@@ -12,6 +12,7 @@ use gpui::{
 use olivin_markdown::syntax::{Callout, CalloutKind, Line, Prefix, Span, SpanKind, Syntax};
 use olivin_ui::{Hue, ICON_SIZE, IconName, RADIUS_S};
 
+use super::list;
 use super::quote;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
@@ -167,6 +168,8 @@ pub struct State {
     /// Whether a click on a title was answered with no frame drawn since: a
     /// click can be delivered twice, and the second one must not fold it back.
     pending: bool,
+    /// The box of a task on a line of the callout, as a click left it.
+    ticked: list::Ticked,
 }
 
 /// What a line of a callout paints of its own.
@@ -307,6 +310,15 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     if stage != Stage::Before || painted.mode != Mode::LivePreview {
         return;
     }
+    boxed(line, state, painted);
+    // Over the box of the callout: a task on one of its lines is a task as
+    // anywhere else.
+    list::paint_task(line, stage, painted);
+}
+
+/// Paints the box of a callout over the line, and the icon of its type and the
+/// chevron that folds it on the line of its title.
+fn boxed(line: &Line, state: &State, painted: &mut Painted<'_>) {
     let Some((_, callout)) = callout(line) else {
         return;
     };
@@ -381,6 +393,10 @@ pub fn rects(
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     if click.mode != Mode::LivePreview || click.button != MouseButton::Left || click.modifiers.secondary() {
         return Answer::Pass;
+    }
+    if let Some(answer) = state.ticked.click(line, click) {
+        // A task on a line of the callout is ticked as one anywhere else.
+        return answer;
     }
     let Some((_, kind)) = callout(line) else {
         return Answer::Pass;

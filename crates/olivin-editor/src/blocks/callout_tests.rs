@@ -299,6 +299,25 @@ fn a_fold_of_a_callout_that_reads_like_another_is_its_own(cx: &mut TestAppContex
     assert!(heights.get(4).is_some_and(|height| *height > px(0.)), "the second callout opened: {heights:?}");
 }
 
+#[gpui::test]
+fn a_task_in_a_callout_ticks_from_its_box(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!todo] Tasks\n> - [ ] one\n", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    // The box stands in the margin, where the characters it hides were written.
+    assert_eq!(drawn(&view, cx, 1).as_deref(), Some("one"));
+
+    focus(&view, cx);
+    click_at(&view, cx, 1, px(24.), px(8.));
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "> [!todo] Tasks\n> - [x] one\n");
+    assert!(faces(&view, cx, 1).iter().any(|(_, face)| face.struck), "a done task is struck through");
+
+    // One click, one undo step.
+    press(&view, cx, "secondary-z");
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "> [!todo] Tasks\n> - [ ] one\n");
+}
+
 #[test]
 fn every_kind_of_callout_has_a_name_and_a_place_in_the_palette() {
     let kinds = [

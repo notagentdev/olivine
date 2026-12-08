@@ -1,6 +1,6 @@
 //! What a quote answers to the keys in a headless window.
 
-use gpui::{AnyView, Entity, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 
 use crate::Editor;
 
@@ -48,6 +48,23 @@ fn press(view: &Entity<Editor>, cx: &mut VisualTestContext, keys: &str) {
     paint(view, cx);
 }
 
+/// The text drawn for the paragraph at `index`: `None` when it draws none.
+fn drawn(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Option<String> {
+    view.read_with(cx, |view, _| view.layout.borrow().paragraph_text(index).map(str::to_owned))
+}
+
+/// Clicks `x` pixels from the left of the column and `y` pixels down the
+/// paragraph at `index`.
+fn click_at(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, x: Pixels, y: Pixels) {
+    let (left, column_top, above) = view.read_with(cx, |view, _| {
+        let column = view.column.get();
+        let heights = view.layout.borrow().paragraph_heights();
+        let above = heights.into_iter().take(index).fold(px(0.), |top, height| top + height);
+        (column.left(), column.top(), above)
+    });
+    cx.simulate_click(point(left + x, column_top + px(crate::PADDING) + above + y), Modifiers::none());
+}
+
 #[gpui::test]
 fn enter_starts_the_next_line_of_the_quote_with_its_marker(cx: &mut TestAppContext) {
     let (view, cx) = open("> quoted", cx);
@@ -83,4 +100,21 @@ fn enter_outside_a_quote_is_the_editors_own(cx: &mut TestAppContext) {
     move_caret(&view, cx, 5);
     press(&view, cx, "enter");
     assert_eq!(text(&view, cx), "plain\n");
+}
+
+#[gpui::test]
+fn a_task_in_a_quote_ticks_from_its_box(cx: &mut TestAppContext) {
+    let (view, cx) = open("> - [ ] one\n\nafter", cx);
+    focus(&view, cx);
+    view.update(cx, |view, cx| view.move_to_end(cx));
+    paint(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("one"), "the box stands in place of the characters");
+
+    click_at(&view, cx, 0, px(24.), px(8.));
+    paint(&view, cx);
+    assert_eq!(text(&view, cx), "> - [x] one\n\nafter");
+
+    // One click, one undo step.
+    press(&view, cx, "secondary-z");
+    assert_eq!(text(&view, cx), "> - [ ] one\n\nafter");
 }

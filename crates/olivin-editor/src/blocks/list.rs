@@ -115,12 +115,45 @@ fn label<'a>(marker: &Range<usize>, text: &'a str, base: usize) -> Option<&'a st
 /// What a line of this kind keeps between frames.
 #[derive(Default)]
 pub struct State {
-    /// The line of the last task ticked, and how it was ticked: a click can be
-    /// delivered twice, and the second delivery sees the line as it was.
-    toggled: Option<(usize, bool)>,
+    /// The box of the task of the line, as the last click left it.
+    clicked: Ticked,
     /// Per line on screen, each footnote reference on it and where the text of
     /// the definition it stands for starts.
     refs: HashMap<usize, Vec<(Range<usize>, usize)>>,
+}
+
+/// The box of a task as a click left it. A click can be delivered twice, and
+/// the second delivery sees the line as it was before the first: the tick is
+/// remembered, so that one click is one undo step wherever the task is.
+#[derive(Default)]
+pub struct Ticked {
+    last: Option<(usize, bool)>,
+}
+
+impl Ticked {
+    /// What a click on the box of the task of `line` does: ticks it, one edit
+    /// and so one undo step. `None` when the click is for something else.
+    pub fn click(&mut self, line: &Line, click: &Click) -> Option<Answer> {
+        if click.button != MouseButton::Left || click.modifiers.shift || click.mode != Mode::LivePreview {
+            return None;
+        }
+        let bounds = box_bounds(line, click.bounds)?;
+        let (_, task) = task_of(line)?;
+        if !bounds.contains(&click.point) {
+            return None;
+        }
+        let done = !task.done;
+        if self.last == Some((line.range.start, done)) {
+            return Some(Answer::Repaint);
+        }
+        self.last = Some((line.range.start, done));
+        let text = if done { "[x]" } else { "[ ]" };
+        Some(Answer::Edit(Edit::Replace {
+            range: task.range.clone(),
+            text: text.to_owned(),
+            select: task.range.end..task.range.end,
+        }))
+    }
 }
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
@@ -363,6 +396,12 @@ fn definition(syntax: &Syntax, text: &str, label: &str) -> Option<usize> {
 /// What a line of this kind paints of its own, before or after its text: the
 /// box of a task, in place of the source it hides.
 pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    paint_task(line, stage, painted);
+}
+
+/// Paints the box of the task of `line` in place of the characters it hides: a
+/// line of a quote or of a callout hands its own paint to this.
+pub fn paint_task(line: &Line, stage: Stage, painted: &mut Painted<'_>) {
     if stage != Stage::Before || painted.mode != Mode::LivePreview {
         return;
     }
@@ -437,26 +476,7 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
         };
         return Answer::Edit(Edit::Select(*target..*target));
     }
-    let Some(bounds) = box_bounds(line, click.bounds) else {
-        return Answer::Pass;
-    };
-    let Some((_, task)) = task_of(line) else {
-        return Answer::Pass;
-    };
-    if !bounds.contains(&click.point) {
-        return Answer::Pass;
-    }
-    let done = !task.done;
-    if state.toggled == Some((line.range.start, done)) {
-        return Answer::Repaint;
-    }
-    state.toggled = Some((line.range.start, done));
-    let text = if done { "[x]" } else { "[ ]" };
-    Answer::Edit(Edit::Replace {
-        range: task.range.clone(),
-        text: text.to_owned(),
-        select: task.range.end..task.range.end,
-    })
+    state.clicked.click(line, click).unwrap_or_default()
 }
 
 /// The element a line of this kind draws over the editor, a menu: none.

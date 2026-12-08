@@ -6,6 +6,7 @@ use std::ops::Range;
 use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, px};
 use olivin_markdown::syntax::{Line, Prefix};
 
+use super::list;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
 use crate::display::Piece;
@@ -28,9 +29,12 @@ pub fn draw(drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret
 // The ten places a later task plugs in: see the comment at the top of this
 // module. Today a quote takes nothing and answers the default everywhere.
 
-/// What a line of this kind keeps between frames: nothing yet.
+/// What a line of this kind keeps between frames: the box of the task on it, as
+/// a click left it.
 #[derive(Default)]
-pub struct State;
+pub struct State {
+    ticked: list::Ticked,
+}
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
 /// on a line of this kind: `enter` starts the next line of the quote.
@@ -77,9 +81,11 @@ pub fn own(_line: &Line, _state: &mut State, _space: &Space<'_>, _text_system: &
     None
 }
 
-/// What a line of this kind paints of its own, before or after its text:
-/// nothing.
-pub fn paint(_line: &Line, _state: &mut State, _stage: Stage, _painted: &mut Painted<'_>) {}
+/// What a line of this kind paints of its own, before or after its text: the
+/// box of a task, which sits over the bar of the quote.
+pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    list::paint_task(line, stage, painted);
+}
 
 /// Where the caret for `offset` is on a line of this kind: the layout's own
 /// answer, since the line is drawn as its text.
@@ -103,9 +109,10 @@ pub fn rects(
     None
 }
 
-/// What a click on a line of this kind does: pass, the editor handles it.
-pub fn click(_line: &Line, _state: &mut State, _click: &Click) -> Answer {
-    Answer::Pass
+/// What a click on a line of this kind does: a click on the box of a task ticks
+/// it; everywhere else the editor handles it.
+pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
+    state.ticked.click(line, click).unwrap_or_default()
 }
 
 /// The element a line of this kind draws over the editor, a menu: none.
