@@ -23,6 +23,8 @@ use olivin_ui::{FONT_TEXT, theme};
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
 use crate::layout::{Column, Layout, PADDING, Style, Viewport, text_width};
 
+pub use blocks::embed::Embed;
+
 actions!(
     editor,
     [
@@ -137,6 +139,10 @@ pub enum EditorEvent {
     OpenLink(Link),
     /// The user `secondary`-clicked a link that opens a URL.
     OpenUrl(String),
+    /// The embeds of the text are not the ones they were: the host resolves them
+    /// again and calls [`Editor::set_embeds`]. Sent after an edit only, never
+    /// when the text was set.
+    EmbedsChanged,
 }
 
 /// How much of the Markdown source the editor draws.
@@ -277,6 +283,7 @@ impl Editor {
         self.reveal.set(true);
         if changed {
             cx.emit(EditorEvent::Changed);
+            self.embeds_changed(cx);
         }
         cx.notify();
     }
@@ -805,6 +812,7 @@ impl EntityInputHandler for Editor {
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
         if changed {
             cx.emit(EditorEvent::Changed);
+            self.embeds_changed(cx);
         }
         self.reveal.set(true);
         cx.notify();

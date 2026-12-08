@@ -140,6 +140,7 @@ pub struct Drawn {
 }
 
 /// Where the caret is, and what is selected, when a line is drawn.
+#[derive(Clone, Copy)]
 pub struct Caret<'a> {
     pub cursor: usize,
     pub selection: Option<&'a Range<usize>>,
@@ -395,6 +396,12 @@ pub struct Space<'a> {
     pub width: Pixels,
     pub font_size: Pixels,
     pub line_height: Pixels,
+    /// How the note is drawn: a block that draws something the text stands for
+    /// draws nothing in Source mode.
+    pub mode: Mode,
+    /// Where the caret is: a block that hides its text draws it while the caret
+    /// is on the line.
+    pub caret: Caret<'a>,
 }
 
 /// When a line is painted (place 6): before its text and after it.
@@ -508,7 +515,7 @@ pub fn own(
     match owner_of(syntax, line) {
         Owner::Callout => callout::own(line, &mut state.callout, space, text_system),
         Owner::Code => code::own(line, &mut state.code, space, text_system),
-        Owner::Embed => embed::own(line, &mut state.embed, space, text_system),
+        Owner::Embed => embed::own(syntax, line, &mut state.embed, space, text_system),
         Owner::List => list::own(line, &mut state.list, space, text_system),
         Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
         Owner::Rule => rule::own(line, &mut state.rule, space, text_system),

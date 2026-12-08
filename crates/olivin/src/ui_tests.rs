@@ -17,7 +17,7 @@ use gpui::{
 };
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Camera, Link, LinkKind, VaultPath};
-use olivin_editor::{Editor, EditorEvent, Mode};
+use olivin_editor::{Editor, EditorEvent, Embed, Mode};
 use olivin_graph_view::{GraphViewEvent, NodeGroup};
 use olivin_ui::Hue;
 use olivin_vault::{VaultEvent, VaultRegistry};
@@ -2549,4 +2549,43 @@ fn dragging_a_tab_moves_it_and_keeps_the_open_note(cx: &mut TestAppContext) {
     drag(cx, from, point(line.origin.x + px(4.), from.y));
     assert_eq!(titles(cx, &workspace), ["a", "b", "c"]);
     assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"), "a drag does not activate a tab");
+}
+
+/// The embeds last handed to an editor, in text order.
+fn embeds(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<olivin_editor::Embed> {
+    cx.read(|app| workspace.read(app).embeds_for_test().iter().map(|(_, embed)| embed.clone()).collect())
+}
+
+#[gpui::test]
+fn an_opened_note_gets_what_its_embeds_show(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("host.md", "![[target]]\n\n![[pic.png]]\n\ntext ![[target]]"),
+        ("target.md", "one"),
+        ("pic.png", "png"),
+        ("doc.pdf", "pdf"),
+    ]);
+    let launch = Launch { open: vec!["host.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+
+    // The same link twice shows once, and a picture shows its file.
+    let shown = embeds(cx, &workspace);
+    assert_eq!(shown.len(), 2, "{shown:?}");
+    assert_eq!(shown.first(), Some(&Embed::Note { name: "target".to_string(), text: "one".to_string() }));
+    let Some(Embed::Image(file)) = shown.get(1) else { panic!("a picture: {shown:?}") };
+    assert!(file.ends_with("pic.png"), "{file:?}");
+
+    // Another note that changes on disk reaches the editor that embeds it.
+    write(&fixture.root, "target.md", "# Two\n\nbody");
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("target.md"))]);
+    assert_eq!(
+        embeds(cx, &workspace).first(),
+        Some(&Embed::Note { name: "target".to_string(), text: "# Two\n\nbody".to_string() })
+    );
+
+    // A link typed into the note shows its file's name, at the caret it was typed.
+    repaint(cx);
+    cx.simulate_input("![[doc.pdf]] ");
+    repaint(cx);
+    assert_eq!(embeds(cx, &workspace).first(), Some(&Embed::File { name: "doc.pdf".to_string() }));
 }

@@ -153,7 +153,7 @@ pub fn pieces(syntax: &Syntax, line: &Line, caret: &Caret<'_>) -> Vec<Piece> {
             }
             SpanKind::Image { .. } => {
                 if !caret.touches(&span.range)
-                    && let Some(piece) = embed::piece(span)
+                    && let Some(piece) = embed::piece(span, line)
                 {
                     pieces.push(piece);
                 }

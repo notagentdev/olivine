@@ -309,6 +309,8 @@ impl Layout {
                 width: pass.width,
                 font_size: paragraph.font_size,
                 line_height: paragraph.line_height,
+                mode: pass.mode,
+                caret,
             };
             paragraph.own = blocks::own(pass.syntax, &mut state.borrow_mut(), index, &space, text_system);
             let own = paragraph.own;
@@ -406,6 +408,8 @@ impl Layout {
             width: self.width,
             font_size: paragraph.font_size,
             line_height: paragraph.line_height,
+            mode: self.mode,
+            caret: blocks::Caret { cursor: usize::MAX, selection: None },
         })
     }
 

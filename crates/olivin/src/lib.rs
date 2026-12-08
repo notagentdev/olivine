@@ -23,6 +23,7 @@ pub mod tabs;
 pub mod tree;
 pub mod workspace;
 
+pub(crate) mod embeds;
 pub(crate) mod graph_groups;
 pub(crate) mod history;
 pub(crate) mod settings;
