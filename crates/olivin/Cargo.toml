@@ -20,6 +20,7 @@ olivin-graph-view.workspace = true
 olivin-whiteboard.workspace = true
 olivin-editor.workspace = true
 gpui.workspace = true
+async-channel = "2"
 
 [dev-dependencies]
 tempfile = "3"
