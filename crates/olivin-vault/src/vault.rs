@@ -4,8 +4,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use olivin_core::VaultPath;
+use olivin_core::{FileKind, VaultPath};
 
+use crate::config::AttachmentPlace;
 use crate::error::VaultError;
 use crate::watch::{self, VaultEvent, Watcher};
 
@@ -65,10 +66,92 @@ impl Vault {
         Ok(fs::read_to_string(path.to_fs(&self.root))?)
     }
 
+    pub fn read_bytes(&self, path: &VaultPath) -> Result<Vec<u8>, VaultError> {
+        Ok(fs::read(path.to_fs(&self.root))?)
+    }
+
     /// Writes `text` atomically: a temporary dot file in the same folder, then a
     /// rename over the target, so a crash never leaves a half-written note.
     pub fn write(&self, path: &VaultPath, text: &str) -> Result<(), VaultError> {
-        Ok(atomic_write(&path.to_fs(&self.root), text.as_bytes())?)
+        self.write_bytes(path, text.as_bytes())
+    }
+
+    /// Writes `bytes` atomically, as [`Vault::write`] does.
+    pub fn write_bytes(&self, path: &VaultPath, bytes: &[u8]) -> Result<(), VaultError> {
+        Ok(atomic_write(&path.to_fs(&self.root), bytes)?)
+    }
+
+    /// The free path for a new attachment of `note` named `name` (a file name with
+    /// its extension): in the folder `place` means, as `name 1.ext`, `name 2.ext`, …
+    /// when the name is taken. Creates nothing.
+    pub fn attachment_path(
+        &self,
+        note: &VaultPath,
+        name: &str,
+        place: &AttachmentPlace,
+    ) -> Result<VaultPath, VaultError> {
+        let invalid = || VaultError::InvalidName(name.to_string());
+        if name.trim().is_empty()
+            || name.contains(['/', '\\'])
+            || VaultPath::new(name).is_none_or(|valid| valid.as_str() != name)
+        {
+            return Err(invalid());
+        }
+        let folder = match place {
+            AttachmentPlace::VaultRoot => None,
+            AttachmentPlace::Folder(folder) => Some(folder.clone()),
+            AttachmentPlace::SameFolder => note.parent(),
+            AttachmentPlace::Subfolder(sub) => Some(
+                match note.parent() {
+                    Some(parent) => parent.join(sub),
+                    None => VaultPath::new(sub),
+                }
+                .ok_or_else(|| VaultError::InvalidName(sub.clone()))?,
+            ),
+        };
+        (0..)
+            .map(|suffix| {
+                let file_name = numbered(name, suffix);
+                match &folder {
+                    Some(folder) => folder.join(&file_name),
+                    None => VaultPath::new(&file_name),
+                }
+            })
+            .find_map(|candidate| match candidate {
+                Some(path) => match path.to_fs(&self.root).try_exists() {
+                    Ok(true) => None,
+                    Ok(false) => Some(Ok(path)),
+                    Err(error) => Some(Err(error.into())),
+                },
+                None => Some(Err(invalid())),
+            })
+            .unwrap_or_else(|| Err(invalid()))
+    }
+
+    /// Copies a file from anywhere on the disk to where `attachment_path` puts it
+    /// and returns its path in the vault. A file already inside the vault is not copied.
+    pub fn import_file(&self, file: &Path, note: &VaultPath, place: &AttachmentPlace) -> Result<VaultPath, VaultError> {
+        if let Some(inside) = file.canonicalize().ok().and_then(|file| VaultPath::from_fs(&self.root, &file)) {
+            return Ok(inside);
+        }
+        let name = file.file_name().and_then(OsStr::to_str).unwrap_or_default();
+        let bytes = fs::read(file)?;
+        let target = self.attachment_path(note, name, place)?;
+        self.write_bytes(&target, &bytes)?;
+        Ok(target)
+    }
+
+    /// The notes below `folder`, sorted by path. Empty when the folder is not there.
+    pub fn templates(&self, folder: &VaultPath) -> Result<Vec<VaultPath>, VaultError> {
+        let prefix = format!("{}/", folder.as_str());
+        Ok(self
+            .scan()?
+            .into_iter()
+            .filter(|entry| {
+                !entry.is_dir && entry.path.as_str().starts_with(&prefix) && entry.path.kind() == FileKind::Note
+            })
+            .map(|entry| entry.path)
+            .collect())
     }
 
     /// Creates an empty note from a name without extension, adding ` 1`, ` 2`, …
@@ -81,10 +164,7 @@ impl Vault {
         }
         let mut suffix = 0;
         loop {
-            let file_name = match suffix {
-                0 => format!("{name}.md"),
-                suffix => format!("{name} {suffix}.md"),
-            };
+            let file_name = numbered(&format!("{name}.md"), suffix);
             let Some(path) = VaultPath::new(&match folder {
                 Some(folder) => format!("{}/{file_name}", folder.as_str()),
                 None => file_name,
@@ -199,6 +279,11 @@ fn write_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = File::create(target)?;
     file.write_all(bytes)?;
     file.sync_all()
+}
+
+/// `name` itself for suffix 0, else `suffixed`.
+fn numbered(name: &str, suffix: u32) -> String {
+    if suffix == 0 { name.to_string() } else { suffixed(name, suffix) }
 }
 
 /// `b.md` with suffix 2 gives `b 2.md`, the same shape as `create_note` uses.
