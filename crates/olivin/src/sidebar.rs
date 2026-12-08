@@ -10,6 +10,7 @@ use olivin_core::VaultPath;
 use olivin_ui::theme;
 use olivin_vault::Entry;
 
+use crate::named;
 use crate::tree::Tree;
 
 const ROW_HEIGHT: f32 = 22.0;
@@ -157,12 +158,7 @@ fn row_index(rows: &[RowInfo], path: &VaultPath) -> Option<usize> {
 fn button(label: &'static str, event: SidebarEvent, cx: &mut Context<Sidebar>) -> Stateful<Div> {
     let theme = theme(cx);
     let (text, hover) = (theme.text, theme.surface_hover);
-    div()
-        .id(label)
-        .px_2()
-        .py_1()
-        .rounded_md()
-        .cursor_pointer()
+    named(div().px_2().py_1().rounded_md().cursor_pointer(), label)
         .text_color(text)
         .hover(move |style| style.bg(hover))
         .child(label)
@@ -211,10 +207,13 @@ impl Render for Sidebar {
             )
             .child(
                 div().flex_1().overflow_hidden().child(
+                    // The list draws no rows without a height of its own: it is
+                    // not a flex item, so nothing else gives it one.
                     uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, _| {
                         rows_in_range(&rows, range, active, &sidebar, hover, accent)
                     })
-                    .track_scroll(scroll),
+                    .track_scroll(scroll)
+                    .h_full(),
                 ),
             )
     }
@@ -237,26 +236,35 @@ fn rows_in_range(
             let marker = row.is_dir.then(|| div().w(px(INDENT * 0.8)).child(if row.expanded { "▾" } else { "▸" }));
             let sidebar = sidebar.clone();
             Some(
-                div()
-                    .id(index)
-                    .flex()
-                    .items_center()
-                    .w_full()
-                    .h(px(ROW_HEIGHT))
-                    .gap_1()
-                    .pl(px(PADDING + row.depth as f32 * INDENT))
-                    .pr(px(PADDING))
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(hover))
-                    .when(active == Some(index), |row| row.text_color(accent))
-                    .when_some(marker, |row, marker| row.child(marker))
-                    .child(div().flex_1().truncate().child(row.name.clone()))
-                    .on_click(move |_, _, cx| {
-                        sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
-                    }),
+                named(
+                    div().flex().items_center().w_full().h(px(ROW_HEIGHT)).gap_1().pr(px(PADDING)),
+                    format!("row-{index}"),
+                )
+                .pl(px(PADDING + row.depth as f32 * INDENT))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .when(active == Some(index), |row| row.text_color(accent))
+                .when_some(marker, |row, marker| row.child(marker))
+                .child(div().flex_1().truncate().child(row.name.clone()))
+                .on_click(move |_, _, cx| {
+                    sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
+                }),
             )
         })
         .collect()
+}
+
+#[cfg(test)]
+impl Sidebar {
+    /// The visible rows, top to bottom, as their paths.
+    pub(crate) fn rows_for_test(&self) -> Vec<String> {
+        self.rows.iter().map(|row| row.path.as_str().to_string()).collect()
+    }
+
+    /// The row marked as the open file.
+    pub(crate) fn active_for_test(&self) -> Option<String> {
+        self.active.as_ref().map(|path| path.as_str().to_string())
+    }
 }
 
 #[cfg(test)]

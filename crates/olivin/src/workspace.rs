@@ -20,6 +20,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::live::{self, DiskChange, LiveVault};
+use crate::named;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 
@@ -579,7 +580,7 @@ impl Render for Workspace {
                     .h_full()
                     .overflow_hidden()
                     .child(self.tab_bar.clone())
-                    .child(div().flex_1().overflow_hidden().children(document))
+                    .child(named(div().flex_1().overflow_hidden(), "document").children(document))
                     .child(
                         div()
                             .flex_shrink_0()
@@ -594,6 +595,69 @@ impl Render for Workspace {
                             .child(status),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    /// The tab titles and dirty marks, as the tab bar shows them, plus the active one.
+    pub(crate) fn tabs_for_test(&self) -> Vec<(String, bool)> {
+        self.tabs.iter().map(|tab| (title(&tab.target), tab.save.dirty)).collect()
+    }
+
+    pub(crate) fn active_for_test(&self) -> Option<usize> {
+        self.active
+    }
+
+    /// The last error or warning; `None` while the status bar shows the note count.
+    pub(crate) fn status_for_test(&self) -> Option<&str> {
+        self.status.as_deref()
+    }
+
+    pub(crate) fn sidebar_for_test(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    /// The text of the active tab, when it is a note.
+    pub(crate) fn text_for_test(&self, cx: &App) -> Option<String> {
+        match &self.tabs.get(self.active?)?.kind {
+            TabKind::Note(view) => Some(view.read(cx).text().to_string()),
+            _ => None,
+        }
+    }
+
+    /// How many cards the active whiteboard has.
+    pub(crate) fn nodes_for_test(&self, cx: &App) -> Option<usize> {
+        match &self.tabs.get(self.active?)?.kind {
+            TabKind::Canvas(view) => Some(view.read(cx).doc().nodes.len()),
+            _ => None,
+        }
+    }
+
+    /// The file the active tab shows, unless it is the graph.
+    pub(crate) fn active_path_for_test(&self) -> Option<String> {
+        self.tabs.get(self.active?).and_then(Tab::path).map(|path| path.as_str().to_string())
+    }
+
+    /// The editor of the active tab, when it is a note.
+    pub(crate) fn note_for_test(&self) -> Option<&Entity<Editor>> {
+        match &self.tabs.get(self.active?)?.kind {
+            TabKind::Note(view) => Some(view),
+            _ => None,
+        }
+    }
+
+    /// The graph view, whichever tab it is in.
+    pub(crate) fn graph_for_test(&self) -> Option<&Entity<GraphView>> {
+        self.tabs.iter().find_map(|tab| match &tab.kind {
+            TabKind::Graph(view) => Some(view),
+            _ => None,
+        })
+    }
+
+    /// What the file watcher calls with a batch of events.
+    pub(crate) fn apply_events_for_test(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
+        self.apply_events(events, cx);
     }
 }
 
