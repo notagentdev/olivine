@@ -210,7 +210,12 @@ pub enum PickerEvent { Open(PathBuf) }
 // root.rs: the window's root view: picker, then loading, then workspace.
 pub struct Launch { pub vault: Option<PathBuf>, pub open: Vec<String>, pub graph: bool }
 impl Launch { pub fn from_args(args: impl IntoIterator<Item = String>) -> Self; }
-impl Root { pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self; }
+impl Root {
+    pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    /// As `new`, with the list of known vaults given instead of read from the user's
+    /// configuration folder. For tests, which must not read or write the real list.
+    pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self;
+}
 
 // workspace.rs: an open vault on screen: sidebar, tabs, status bar.
 impl Workspace {
