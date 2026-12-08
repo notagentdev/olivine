@@ -135,9 +135,12 @@ impl Vault {
             return Ok(inside);
         }
         let name = file.file_name().and_then(OsStr::to_str).unwrap_or_default();
-        let bytes = fs::read(file)?;
         let target = self.attachment_path(note, name, place)?;
-        self.write_bytes(&target, &bytes)?;
+        // Copied, not read: an attachment can be a video of several GiB.
+        atomic_with(&target.to_fs(&self.root), |temporary| {
+            fs::copy(file, temporary)?;
+            OpenOptions::new().write(true).open(temporary)?.sync_all()
+        })?;
         Ok(target)
     }
 
@@ -258,6 +261,12 @@ fn create_empty(target: &Path) -> io::Result<()> {
 /// Writes `bytes` to `target` through a temporary dot file in the same folder, so
 /// `target` is either the old file or the complete new one.
 pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_with(target, |temporary| write_file(temporary, bytes))
+}
+
+/// Lets `fill` create a temporary dot file in the folder of `target`, then renames
+/// it over `target`; the temporary file is removed when anything fails.
+pub(crate) fn atomic_with(target: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = target.parent() else {
         return Err(io::Error::other("target has no parent folder"));
@@ -268,7 +277,7 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
     temporary.push(name);
     temporary.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
     let temporary = parent.join(temporary);
-    let written = write_file(&temporary, bytes).and_then(|()| fs::rename(&temporary, target));
+    let written = fill(&temporary).and_then(|()| fs::rename(&temporary, target));
     if written.is_err() {
         let _ = fs::remove_file(&temporary);
     }

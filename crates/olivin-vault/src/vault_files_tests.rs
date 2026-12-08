@@ -124,3 +124,16 @@ fn a_taken_note_name_still_gets_its_number() {
     assert_eq!(vault.create_note(None, "a.b").unwrap(), path("a.b.md"));
     assert_eq!(vault.create_note(None, "a.b").unwrap(), path("a.b 1.md"));
 }
+
+#[test]
+fn import_file_of_3_mib_arrives_byte_for_byte_without_a_temporary_file() {
+    let (_dir, vault) = new_vault();
+    let outside = tempdir().unwrap();
+    let bytes: Vec<u8> = (0..3 * 1024 * 1024_usize).map(|i| (i * 7 % 251) as u8).collect();
+    let file = outside.path().join("video.mp4");
+    fs::write(&file, &bytes).unwrap();
+
+    let imported = vault.import_file(&file, &path("a.md"), &AttachmentPlace::Folder(path("Assets"))).unwrap();
+    assert_eq!(vault.read_bytes(&imported).unwrap(), bytes);
+    assert_eq!(fs::read_dir(vault.root().join("Assets")).unwrap().count(), 1);
+}
