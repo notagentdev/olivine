@@ -12,12 +12,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px, size,
+    Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px,
+    size,
 };
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Camera, Link, LinkKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
-use olivin_graph_view::GraphViewEvent;
+use olivin_graph_view::{GraphViewEvent, NodeGroup};
+use olivin_ui::Hue;
 use olivin_vault::{VaultEvent, VaultRegistry};
 use olivin_whiteboard::WhiteboardView;
 use tempfile::TempDir;
@@ -987,6 +989,26 @@ fn graph_box(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
     bounds(cx, "graph-controls-box")
 }
 
+/// The groups the graph view draws, in the order the workspace gave them.
+fn node_groups(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<NodeGroup> {
+    let graph = cx.read(|app| workspace.read(app).graph_for_test().cloned()).expect("a graph tab");
+    cx.read(|app| graph.read(app).groups().to_vec())
+}
+
+/// The colour of `hue` in the theme in use.
+fn palette(cx: &TestAppContext, hue: Hue) -> Hsla {
+    cx.read(|app| olivin_ui::theme(app).hue(hue))
+}
+
+/// Adds a group in the box and types `term` into its field.
+fn add_group(cx: &mut VisualTestContext, index: usize, term: &str) {
+    click(cx, "graph-new-group");
+    let field = format!("graph-group-{index}-term");
+    click(cx, &field);
+    cx.simulate_input(term);
+    repaint(cx);
+}
+
 fn board_texts(cx: &TestAppContext, workspace: &Entity<Workspace>) -> HashMap<String, String> {
     cx.read(|app| workspace.read(app).board_texts_for_test())
 }
@@ -1280,6 +1302,176 @@ fn the_status_box_and_the_graph_controls_do_not_overlap(cx: &mut TestAppContext)
     let status = bounds(cx, "status");
     let open = graph_box(cx);
     assert!(!open.intersects(&status), "the box {open:?} touches the status box {status:?}");
+}
+
+#[gpui::test]
+fn a_group_takes_the_notes_its_search_term_finds(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("a.md", "see [[b]]"),
+        ("notes/b.md", "in a folder"),
+        ("notes/c.md", "also in a folder"),
+        ("d.md", "elsewhere"),
+    ]);
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    assert!(node_groups(cx, &workspace).is_empty(), "no groups yet");
+
+    // A new group: a dot, a field and a way to remove it, with no nodes but a
+    // colour of its own.
+    click(cx, "graph-new-group");
+    bounds(cx, "graph-group-0-color");
+    bounds(cx, "graph-group-0-term");
+    bounds(cx, "graph-group-0-remove");
+    let empty = node_groups(cx, &workspace);
+    assert_eq!(empty.len(), 1);
+    assert!(empty[0].ids.is_empty(), "an empty term has no nodes");
+    assert_eq!(empty[0].color, palette(cx, Hue::Red), "a new group takes the first unused hue");
+
+    // The term keeps the notes in the folder, in the colour of the group's hue.
+    click(cx, "graph-group-0-term");
+    cx.simulate_input("path:notes");
+    repaint(cx);
+    let groups = node_groups(cx, &workspace);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids, ["notes/b.md", "notes/c.md"]);
+    assert_eq!(groups[0].color, palette(cx, Hue::Red));
+}
+
+#[gpui::test]
+fn the_dot_opens_the_colours_and_a_pick_recolours_the_group(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, Launch { graph: true, ..opening(&fixture) });
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "path:notes");
+    let closed = graph_box(cx).size.height;
+
+    // The dot opens one dot per colour of the palette.
+    click(cx, "graph-group-0-color");
+    for hue in Hue::ALL {
+        bounds(cx, &format!("graph-group-0-hue-{}", hue.as_str()));
+    }
+    assert!(graph_box(cx).size.height > closed, "the row of colours opened");
+
+    // A click sets the colour and closes the row.
+    click(cx, "graph-group-0-hue-pink");
+    assert_eq!(node_groups(cx, &workspace)[0].color, palette(cx, Hue::Pink));
+    assert_eq!(graph_box(cx).size.height, closed, "the row of colours closed");
+}
+
+#[gpui::test]
+fn a_note_in_two_groups_is_in_both_lists_in_their_order(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one"), ("notes/b.md", "two"), ("other/c.md", "three")]);
+    let (root, cx) = start(cx, &fixture, Launch { graph: true, ..opening(&fixture) });
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "path:notes");
+    add_group(cx, 1, "path:notes/a");
+
+    // Each group keeps its own list: the view lets the first win.
+    let groups = node_groups(cx, &workspace);
+    assert_eq!(groups.len(), 2);
+    assert_eq!(groups[0].ids, ["notes/a.md", "notes/b.md"]);
+    assert_eq!(groups[1].ids, ["notes/a.md"]);
+    assert_eq!(groups[0].color, palette(cx, Hue::Red));
+    assert_eq!(groups[1].color, palette(cx, Hue::Orange), "the second group takes the next unused hue");
+}
+
+#[gpui::test]
+fn removing_a_group_takes_its_nodes_and_its_colour_from_the_graph(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, Launch { graph: true, ..opening(&fixture) });
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "path:notes");
+    assert_eq!(node_groups(cx, &workspace)[0].ids, ["notes/a.md"]);
+
+    click(cx, "graph-group-0-remove");
+    assert!(node_groups(cx, &workspace).is_empty(), "the group and its colour are gone");
+}
+
+#[gpui::test]
+fn a_tag_group_follows_the_tags_of_a_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", ""), ("b.md", "#idea")]);
+    let launch = Launch { open: vec!["a.md".to_string()], graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "tag:idea");
+    assert_eq!(node_groups(cx, &workspace)[0].ids, ["b.md"]);
+
+    // A tag typed into the open note joins the group once the note is saved.
+    click(cx, "tab-0-label");
+    repaint(cx);
+    cx.simulate_input("#idea");
+    repaint(cx);
+    assert_eq!(node_groups(cx, &workspace)[0].ids, ["b.md"], "not before the save");
+    advance(cx, 1100);
+    assert_eq!(node_groups(cx, &workspace)[0].ids, ["a.md", "b.md"]);
+
+    // Deleting the tag takes the note out again.
+    click(cx, "tab-0-label");
+    repaint(cx);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("no tag");
+    advance(cx, 1100);
+    assert_eq!(node_groups(cx, &workspace)[0].ids, ["b.md"]);
+}
+
+#[gpui::test]
+fn a_change_of_the_theme_recolours_the_groups(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, Launch { graph: true, ..opening(&fixture) });
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "path:notes");
+    let dark = palette(cx, Hue::Red);
+    assert_eq!(node_groups(cx, &workspace)[0].color, dark);
+
+    click(cx, "ribbon-theme");
+    repaint(cx);
+    let light = palette(cx, Hue::Red);
+    assert_ne!(light, dark, "the other theme has other colours");
+    assert_eq!(node_groups(cx, &workspace)[0].color, light);
+}
+
+#[gpui::test]
+fn the_groups_of_a_vault_are_kept_with_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one"), ("b.md", "two")]);
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let first = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "graph-controls");
+    add_group(cx, 0, "path:notes");
+    click(cx, "graph-group-0-color");
+    click(cx, "graph-group-0-hue-purple");
+    assert_eq!(node_groups(cx, &first)[0].color, palette(cx, Hue::Purple));
+
+    // The groups live in the vault's own folder, which the tree does not show.
+    let saved = disk(&fixture, ".olivin/graph.json");
+    let json: serde_json::Value = serde_json::from_str(&saved).expect("a JSON file");
+    assert_eq!(json["groups"][0]["query"], "path:notes");
+    assert_eq!(json["groups"][0]["color"], "purple");
+    let rows = rows(cx, &first);
+    assert!(rows.iter().all(|row| !row.contains(".olivin")), "{rows:?}");
+
+    // A window opened again on the same vault draws the same groups.
+    let (second, cx) = start(&mut cx.cx, &fixture, opening(&fixture));
+    let again = workspace(cx, &second);
+    click(cx, "Graph");
+    let groups = node_groups(cx, &again);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].ids, ["notes/a.md"]);
+    assert_eq!(groups[0].color, palette(cx, Hue::Purple));
 }
 
 #[gpui::test]

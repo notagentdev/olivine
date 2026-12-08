@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Window, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
-use olivin_graph_view::{GraphView, GraphViewEvent};
-use olivin_index::{GraphOptions, LinkIndex};
+use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
+use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, ThemeMode, theme_mode};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, ThemeMode, theme_mode};
 use olivin_vault::VaultEvent;
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
@@ -28,6 +28,7 @@ use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
 use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
@@ -197,6 +198,8 @@ pub struct Workspace {
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
+    /// The groups of the graph, kept with the vault.
+    graph_groups: Vec<GraphGroup>,
     /// What a click on the chrome (sidebar, tab bar, status bar) focuses, so
     /// the workspace keys also work with no note focused.
     chrome: FocusHandle,
@@ -222,6 +225,8 @@ pub struct Workspace {
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
     _live: Option<LiveVault>,
+    /// Recolours the groups when the theme changes.
+    _theme: Subscription,
     /// What the graph view was given, for the tests only.
     #[cfg(test)]
     graph_trace: GraphTrace,
@@ -246,6 +251,7 @@ struct GraphTrace {
 
 impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let graph_groups = graph_groups::load_from(&graph_groups::path(session.vault().root()));
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
         let tab_bar = cx.new(TabBar::new);
         let graph_bar = cx.new(GraphBar::new);
@@ -274,6 +280,7 @@ impl Workspace {
         .detach();
 
         let mut status = warnings_line(&warnings);
+        let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
         let this = cx.weak_entity();
         let live = match live::watch(session.vault(), cx, move |events, app| {
             this.update(app, |workspace, cx| workspace.apply_events(events, cx)).ok();
@@ -300,6 +307,7 @@ impl Workspace {
             graph_depth: 1,
             graph_centre: None,
             graph_key: None,
+            graph_groups,
             graph_counts: (0, 0),
             chrome,
             tabs: Vec::new(),
@@ -314,6 +322,7 @@ impl Workspace {
             search_query: String::new(),
             board_open: false,
             _live: live,
+            _theme: recolour,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
         }
@@ -504,8 +513,9 @@ impl Workspace {
         }
         let centre = self.graph_centre.as_ref().map(|path| path.stem().to_string());
         let bar = self.graph_bar.clone();
-        let (options, mode, depth) = (self.graph_options, self.graph_mode, self.graph_depth);
-        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, cx));
+        let (options, mode, depth, groups) =
+            (self.graph_options, self.graph_mode, self.graph_depth, self.graph_groups.clone());
+        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, groups, cx));
         if let Some(index) = self.index_of(&Target::Graph)
             && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
         {
@@ -567,12 +577,16 @@ impl Workspace {
     fn set_graph_view(&mut self, view: &Entity<GraphView>, graph: GraphData, cx: &mut Context<Self>) {
         self.graph_key = Some(self.current_graph_key());
         self.graph_counts = (graph.nodes.len(), graph.edges.len());
+        let groups = self.group_nodes(cx);
         #[cfg(test)]
         {
             self.graph_trace.sets += 1;
             self.graph_trace.graph = Some(graph.clone());
         }
-        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        view.update(cx, |view, cx| {
+            view.set_graph(graph, cx);
+            view.set_groups(groups, cx);
+        });
     }
 
     /// Rebuilds the open graph only when the bar or the centre changed it.
@@ -606,9 +620,9 @@ impl Workspace {
         matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Graph(_), .. }))
     }
 
-    /// What the bar asks for: new filters, a new mode or a new depth.
+    /// What the bar asks for: new filters, a new mode, a new depth or a new group.
     fn graph_bar_event(&mut self, event: &GraphBarEvent, cx: &mut Context<Self>) {
-        match *event {
+        match event {
             GraphBarEvent::Toggle(switch) => {
                 let options = &mut self.graph_options;
                 match switch {
@@ -618,10 +632,72 @@ impl Workspace {
                     GraphSwitch::Attachments => options.attachments = !options.attachments,
                 }
             }
-            GraphBarEvent::Mode(mode) => self.graph_mode = mode,
-            GraphBarEvent::Depth(depth) => self.graph_depth = depth.clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
+            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::NewGroup => {
+                let hue = Hue::ALL
+                    .into_iter()
+                    .find(|hue| self.graph_groups.iter().all(|group| group.hue != *hue))
+                    .unwrap_or_else(graph_groups::first_hue);
+                self.graph_groups.push(GraphGroup { query: String::new(), hue });
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::GroupTerm(index, term) => {
+                if let Some(group) = self.graph_groups.get_mut(*index) {
+                    group.query = term.clone();
+                }
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::GroupColor(index, hue) => {
+                if let Some(group) = self.graph_groups.get_mut(*index) {
+                    group.hue = *hue;
+                }
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::RemoveGroup(index) => {
+                if *index < self.graph_groups.len() {
+                    self.graph_groups.remove(*index);
+                }
+                return self.groups_changed(cx);
+            }
         }
         self.refresh(cx);
+    }
+
+    /// Keeps the groups on disk and in the graph, then refreshes the views.
+    fn groups_changed(&mut self, cx: &mut Context<Self>) {
+        let file = graph_groups::path(self.session.vault().root());
+        if let Err(error) = graph_groups::save_to(&file, &self.graph_groups) {
+            self.report(format!("cannot save the graph groups: {error}"), cx);
+        }
+        self.set_groups(cx);
+        self.refresh(cx);
+    }
+
+    /// Works out the nodes of every group again and gives them to the graph view.
+    fn set_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::Graph) else { return };
+        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
+        let groups = self.group_nodes(cx);
+        view.update(cx, |view, cx| view.set_groups(groups, cx));
+    }
+
+    /// The nodes of every group, in the group's colour of the theme in use.
+    fn group_nodes(&self, cx: &App) -> Vec<NodeGroup> {
+        let theme = theme(cx);
+        self.graph_groups
+            .iter()
+            .map(|group| NodeGroup {
+                color: theme.hue(group.hue),
+                ids: self
+                    .session
+                    .matching(&Query::parse(&group.query))
+                    .iter()
+                    .map(|path| path.as_str().to_string())
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Flips between the whole vault and the note in the centre.
