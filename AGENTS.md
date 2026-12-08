@@ -42,13 +42,13 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-index` | `ParsedNote`s → link resolution, backlinks, `GraphData`. | no |
 | `olivin-layout` | Force-directed layout: `Simulation`, background `LayoutHandle`. | no |
 | `olivin-canvas` | Whiteboard document, JSON Canvas 1.0. | no |
-| `olivin-ui` | Theme, gpui ↔ core conversions. Owned by the orchestrator. | yes |
+| `olivin-ui` | The two themes, icons, shared sizes, gpui ↔ core conversions. Owned by the orchestrator. | yes |
 | `olivin-graph-view` | The graph view. | yes |
 | `olivin-whiteboard` | The whiteboard view. | yes |
 | `olivin-editor` | The note editor. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
-`docs/contracts.md` has the public API each crate must provide. `docs/gpui.md` has the gpui patterns that are verified to work here.
+`docs/contracts.md` has the public API each crate must provide. `docs/design.md` has the look of every view: sizes, colours by theme field, icons. `docs/gpui.md` has the gpui patterns that are verified to work here.
 
 ## Dependencies
 
@@ -60,7 +60,7 @@ gpui 0.2.2 from crates.io. Its API differs from other versions and from most exa
 
 `~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/` (`src/`, `examples/`)
 
-Colours come from `olivin_ui::theme(cx)`. Pan/zoom math comes from `olivin_core::Camera`. Do not duplicate either.
+Colours come from `olivin_ui::theme(cx)`, read in every frame: there is a dark and a light theme, and the user can switch while the app runs. Icons come from `olivin_ui::icon` and `olivin_ui::icon_button`, sizes from the constants of `olivin-ui`. Pan/zoom math comes from `olivin_core::Camera`. Do not duplicate any of them.
 
 ## Git
 
