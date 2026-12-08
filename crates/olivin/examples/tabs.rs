@@ -33,6 +33,12 @@ impl TabsExample {
             eprintln!("tabs example: {event:?}");
             match *event {
                 TabBarEvent::Activate(index) => this.active = Some(index),
+                TabBarEvent::Move { from, to } => {
+                    if from < this.tabs.len() && to < this.tabs.len() {
+                        let tab = this.tabs.remove(from);
+                        this.tabs.insert(to, tab);
+                    }
+                }
                 TabBarEvent::NewNote => {
                     this.tabs.push(TabLabel { title: "Untitled".to_string(), dirty: true, icon: None });
                     this.active = this.tabs.len().checked_sub(1);
