@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use olivin_markdown::{Alignment, CalloutKind, LineKind, Prefix, Span, SpanKind, SyntaxCache, syntax};
+use olivin_markdown::{Alignment, CalloutKind, LineKind, Prefix, Span, SpanKind, Syntax, SyntaxCache, syntax};
 
 /// The source text of a range; an empty string when the range is wrong.
 fn slice<'a>(text: &'a str, range: &std::ops::Range<usize>) -> &'a str {
@@ -65,28 +65,32 @@ fn span_kinds(text: &str, needle: &str) -> Vec<SpanKind> {
 
 // ---------------------------------------------------------------- lines
 
+/// The lines of `parsed` cover `text` without its line breaks, in order.
+fn check_lines(text: &str, parsed: &Syntax) {
+    assert_eq!(parsed.lines.len(), text.split('\n').count(), "{text:?}");
+    let mut expected = 0;
+    for line in &parsed.lines {
+        assert_eq!(line.range.start, expected, "a line starts where the last one ended, in {text:?}");
+        assert!(line.range.start <= line.range.end, "a line runs forwards, in {text:?}");
+        assert!(line.range.end <= text.len(), "a line is inside the text, in {text:?}");
+        assert!(text.is_char_boundary(line.range.start) && text.is_char_boundary(line.range.end));
+        expected = line.range.end;
+        let rest = text.get(expected..).unwrap_or_default();
+        expected += if rest.starts_with("\r\n") {
+            2
+        } else if rest.starts_with('\n') {
+            1
+        } else {
+            0
+        };
+    }
+    assert_eq!(expected, text.len(), "{text:?}");
+}
+
 #[test]
 fn lines_cover_the_text_without_the_line_breaks() {
     for text in SAMPLES {
-        let parsed = syntax(text);
-        assert_eq!(parsed.lines.len(), text.split('\n').count(), "{text:?}");
-        let mut expected = 0;
-        for line in &parsed.lines {
-            assert_eq!(line.range.start, expected, "a line starts where the last one ended, in {text:?}");
-            assert!(line.range.start <= line.range.end, "a line runs forwards, in {text:?}");
-            assert!(line.range.end <= text.len(), "a line is inside the text, in {text:?}");
-            assert!(text.is_char_boundary(line.range.start) && text.is_char_boundary(line.range.end));
-            expected = line.range.end;
-            let rest = text.get(expected..).unwrap_or_default();
-            expected += if rest.starts_with("\r\n") {
-                2
-            } else if rest.starts_with('\n') {
-                1
-            } else {
-                0
-            };
-        }
-        assert_eq!(expected, text.len(), "{text:?}");
+        check_lines(text, &syntax(text));
     }
 }
 
@@ -657,45 +661,77 @@ const SAMPLES: &[&str] = &[
     "$$unclosed\n",
 ];
 
+/// The spans of `parsed` are sorted inside their line, lie in it, and belong to a line.
+fn check_spans(text: &str, parsed: &Syntax) {
+    for line in &parsed.lines {
+        let spans = parsed.spans.get(line.spans.clone()).unwrap_or_default();
+        let mut seen: Option<&Span> = None;
+        for span in spans {
+            assert!(span.range.start < span.range.end, "{:?} in {text:?}", span.range);
+            assert!(
+                line.range.start <= span.range.start && span.range.end <= line.range.end,
+                "{:?} lies inside its line in {text:?}",
+                span.range
+            );
+            assert!(text.is_char_boundary(span.range.start) && text.is_char_boundary(span.range.end));
+            if let Some(above) = seen {
+                assert!(above.range.start <= span.range.start, "spans are sorted in {text:?}");
+                if above.range.start == span.range.start {
+                    assert!(above.range.end >= span.range.end, "the longer span comes first in {text:?}");
+                }
+                let overlap = above.range.start < span.range.end && span.range.start < above.range.end;
+                let nested = (above.range.start <= span.range.start && span.range.end <= above.range.end)
+                    || (span.range.start <= above.range.start && above.range.end <= span.range.end);
+                let adjacent = above.range.end <= span.range.start || span.range.end <= above.range.start;
+                assert!(
+                    !overlap || nested || adjacent,
+                    "{:?} and {:?} overlap partly in {text:?}",
+                    above.range,
+                    span.range
+                );
+            }
+            seen = Some(span);
+        }
+    }
+    for (index, spans) in parsed.spans.iter().enumerate() {
+        assert!(
+            parsed.lines.iter().any(|line| line.spans.contains(&index)),
+            "span {spans:?} belongs to no line in {text:?}"
+        );
+    }
+}
+
 #[test]
 fn spans_are_sorted_inside_their_line_and_never_overlap_partly() {
     for text in SAMPLES {
-        let parsed = syntax(text);
-        for line in &parsed.lines {
-            let spans = parsed.spans.get(line.spans.clone()).unwrap_or_default();
-            let mut seen: Option<&Span> = None;
-            for span in spans {
-                assert!(span.range.start < span.range.end, "{:?} in {text:?}", span.range);
-                assert!(
-                    line.range.start <= span.range.start && span.range.end <= line.range.end,
-                    "{:?} lies inside its line in {text:?}",
-                    span.range
-                );
-                assert!(text.is_char_boundary(span.range.start) && text.is_char_boundary(span.range.end));
-                if let Some(above) = seen {
-                    assert!(above.range.start <= span.range.start, "spans are sorted in {text:?}");
-                    if above.range.start == span.range.start {
-                        assert!(above.range.end >= span.range.end, "the longer span comes first in {text:?}");
-                    }
-                    let overlap = above.range.start < span.range.end && span.range.start < above.range.end;
-                    let nested = (above.range.start <= span.range.start && span.range.end <= above.range.end)
-                        || (span.range.start <= above.range.start && above.range.end <= span.range.end);
-                    let adjacent = above.range.end <= span.range.start || span.range.end <= above.range.start;
-                    assert!(
-                        !overlap || nested || adjacent,
-                        "{:?} and {:?} overlap partly in {text:?}",
-                        above.range,
-                        span.range
-                    );
-                }
-                seen = Some(span);
+        check_spans(text, &syntax(text));
+    }
+}
+
+/// Every table of `parsed` holds its lines, its cells and its rows.
+fn check_tables(text: &str, parsed: &Syntax) {
+    for (index, table) in parsed.tables.iter().enumerate() {
+        assert!(table.lines.start < table.lines.end, "{text:?}");
+        assert!(table.lines.end <= parsed.lines.len(), "{text:?}");
+        let width = table.rows.first().map_or(0, |row| row.len());
+        assert_eq!(table.alignments.len(), width, "{text:?}");
+        for row in &table.rows {
+            assert_eq!(row.len(), width, "every row has as many cells as the head in {text:?}");
+            for cell in row {
+                assert!(cell.start <= cell.end, "{text:?}");
             }
         }
-        for (index, spans) in parsed.spans.iter().enumerate() {
-            assert!(
-                parsed.lines.iter().any(|line| line.spans.contains(&index)),
-                "span {spans:?} belongs to no line in {text:?}"
-            );
+        let head = parsed.lines.get(table.lines.start).map(|line| line.kind);
+        assert_eq!(head, Some(LineKind::TableHead(index)), "{text:?}");
+        assert_eq!(
+            parsed.lines.get(table.lines.start + 1).map(|line| line.kind),
+            Some(LineKind::TableDelimiter(index)),
+            "{text:?}"
+        );
+    }
+    for line in &parsed.lines {
+        if let LineKind::TableRow(index) | LineKind::TableHead(index) | LineKind::TableDelimiter(index) = line.kind {
+            assert!(index < parsed.tables.len(), "table {index} exists in {text:?}");
         }
     }
 }
@@ -703,32 +739,7 @@ fn spans_are_sorted_inside_their_line_and_never_overlap_partly() {
 #[test]
 fn tables_hold_their_lines_and_cells() {
     for text in SAMPLES {
-        let parsed = syntax(text);
-        for (index, table) in parsed.tables.iter().enumerate() {
-            assert!(table.lines.start < table.lines.end, "{text:?}");
-            assert!(table.lines.end <= parsed.lines.len(), "{text:?}");
-            let width = table.rows.first().map_or(0, |row| row.len());
-            assert_eq!(table.alignments.len(), width, "{text:?}");
-            for row in &table.rows {
-                assert_eq!(row.len(), width, "every row has as many cells as the head in {text:?}");
-                for cell in row {
-                    assert!(cell.start <= cell.end, "{text:?}");
-                }
-            }
-            let head = parsed.lines.get(table.lines.start).map(|line| line.kind);
-            assert_eq!(head, Some(LineKind::TableHead(index)), "{text:?}");
-            assert_eq!(
-                parsed.lines.get(table.lines.start + 1).map(|line| line.kind),
-                Some(LineKind::TableDelimiter(index)),
-                "{text:?}"
-            );
-        }
-        for line in &parsed.lines {
-            if let LineKind::TableRow(index) | LineKind::TableHead(index) | LineKind::TableDelimiter(index) = line.kind
-            {
-                assert!(index < parsed.tables.len(), "table {index} exists in {text:?}");
-            }
-        }
+        check_tables(text, &syntax(text));
     }
 }
 
@@ -783,6 +794,88 @@ fn the_cache_types_a_note_character_by_character() {
             check(&mut cache, &typed);
         }
     }
+}
+
+#[test]
+fn the_cache_keeps_table_indices_in_step_when_a_table_follows_the_window() {
+    // The window holds the first table, the tail only moves: the second table's index must not move with it.
+    let note = "# Title\n\n| a |\n| - |\n| 1 |\n\n| b |\n| - |\n| 2 |\n";
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, note);
+    check(&mut cache, &note.replace("| 1 |", "| 3 |"));
+}
+
+#[test]
+fn try_update_with_the_widest_bound_gives_what_update_gives() {
+    let note = "# Title\n\nA **bold** paragraph.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [ ] task\n- item\n";
+    let mut exact = SyntaxCache::new();
+    let mut bounded = SyntaxCache::new();
+    let mut typed = String::new();
+    for character in note.chars() {
+        typed.push(character);
+        assert_eq!(bounded.try_update(&typed, usize::MAX), Some(exact.update(&typed)));
+    }
+    while !typed.is_empty() {
+        let at = typed.len() / 2;
+        let at = (0..=at).rev().find(|at| typed.is_char_boundary(*at)).unwrap_or(0);
+        typed.replace_range(at..at + 1, "");
+        assert_eq!(bounded.try_update(&typed, usize::MAX), Some(exact.update(&typed)));
+    }
+}
+
+#[test]
+fn try_update_with_no_room_reads_nothing_and_changes_nothing() {
+    let note = "# Title\n\ntext\n";
+    let mut cache = SyntaxCache::new();
+    assert_eq!(cache.try_update(note, 0), None, "nothing to reuse and no room to read the note");
+    assert!(cache.syntax().lines.is_empty(), "a refused update leaves the cache empty");
+    cache.update(note);
+    let wider = "# Title\n\ntext and **more**\n";
+    assert_eq!(cache.try_update(wider, 0), None);
+    assert_eq!(cache.syntax(), &syntax(note), "a refused update leaves the cache as it was");
+    // Not even the remembered text moved: the next update is the one that changed nothing.
+    assert_eq!(cache.update(wider), &syntax(wider));
+}
+
+#[test]
+fn try_update_reads_only_the_window_when_the_bound_allows_it() {
+    let note = "first\n\nsecond line\n\nthird\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("second line", "second xline");
+    // The window is the changed line; the note is bigger than it.
+    let bound = 20;
+    assert!(changed.len() > bound);
+    assert_eq!(cache.try_update(&changed, bound), Some(&syntax(&changed)));
+    assert_eq!(cache.syntax(), &syntax(&changed));
+}
+
+#[test]
+fn try_update_does_not_cut_a_note_it_cannot_cut() {
+    let note = "text[^1]\n\n[^1]: the note\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("the note", "another note");
+    assert_eq!(cache.try_update(&changed, changed.len() - 1), None, "a note that needs a whole read");
+    assert_eq!(cache.syntax(), &syntax(note));
+    assert_eq!(cache.try_update(&changed, changed.len()), Some(&syntax(&changed)));
+}
+
+#[test]
+fn try_update_counts_the_window_it_refused_towards_the_bound() {
+    let note = "first\n\nsecond\n\nthird\n\nfourth\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    // A fence typed before the third line opens a code block over the end of the window, so the
+    // window reads back differently, is refused, and the whole note has to be read instead.
+    let changed = note.replace("third", "```\nthird");
+    let window = 11;
+    assert_eq!(changed.len(), 33);
+    assert_eq!(cache.try_update(&changed, changed.len()), None, "the refused window is spent too");
+    assert_eq!(cache.syntax(), &syntax(note), "a refused update leaves the cache as it was");
+    let bound = changed.len() + window;
+    assert_eq!(cache.try_update(&changed, bound), Some(&syntax(&changed)));
+    assert_eq!(cache.syntax(), &syntax(&changed));
 }
 
 #[test]
@@ -1066,5 +1159,228 @@ fn the_cache_keeps_up_with_edits_in_one_very_long_line() {
         let typed = format!("{}{}{}", line.get(..at).unwrap_or_default(), 'x', line.get(at..).unwrap_or_default());
         check(&mut cache, &typed);
         check(&mut cache, &line);
+    }
+}
+
+// ---------------------------------------------------------------- the stand-in
+
+/// The byte at `at`, moved left to the start of its character when it lands inside one.
+fn boundary(text: &str, at: usize) -> usize {
+    let at = at.min(text.len());
+    (0..=at).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0)
+}
+
+/// A small generator, so a case that fails is found again on the next run.
+struct Rng(u64);
+
+impl Rng {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        let bound = u64::try_from(bound.max(1)).unwrap_or(u64::MAX);
+        usize::try_from(self.0 % bound).unwrap_or_default()
+    }
+}
+
+/// The end of the character at `at`.
+fn end_of(text: &str, at: usize) -> usize {
+    text.get(at..).and_then(|rest| rest.chars().next()).map_or(at, |ch| at.saturating_add(ch.len_utf8()))
+}
+
+#[test]
+fn a_stand_in_holds_the_lines_spans_and_tables_of_every_edit() {
+    // Typed pieces: text, a line break, a blank line, the bytes markup is made of, wide characters.
+    let pieces = ["", "x", " ", "\n", "\n\n", "**", "|", "# ", "- ", "`", "é", "→", "😀"];
+    let mut rng = Rng(0x5eed_1234_9abc_def0);
+    let mut cache = SyntaxCache::new();
+    let mut edits = 0;
+    for _ in 0..50 {
+        let sample = SAMPLES.get(rng.below(SAMPLES.len())).copied().unwrap_or_default();
+        let mut text = sample.to_string();
+        cache.update(&text);
+        for _ in 0..50 {
+            let at = boundary(&text, rng.below(text.len().saturating_add(1)));
+            let piece = pieces.get(rng.below(pieces.len())).copied().unwrap_or_default();
+            let end = end_of(&text, at);
+            match rng.below(3) {
+                0 => text.insert_str(at, piece),
+                1 => text.replace_range(at..end, ""),
+                _ => text.replace_range(at..end, piece),
+            }
+            let guessed = cache.stand_in(&text).clone();
+            // A stand-in is not exact, but the editor leans on these three all the same.
+            check_lines(&text, &guessed);
+            check_spans(&text, &guessed);
+            check_tables(&text, &guessed);
+            edits += 1;
+        }
+    }
+    assert!(edits >= 2000, "{edits} edits");
+}
+
+#[test]
+fn a_stand_in_leaves_the_lines_and_tables_away_from_the_edit_alone() {
+    let note = "# Title\n\nA **bold** paragraph.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n> quote\n\nlast\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("A **bold** paragraph.", "A **bold** paragraph with more words.");
+    let guessed = cache.stand_in(&changed).clone();
+    let read = syntax(&changed);
+    assert_eq!(guessed.lines.len(), read.lines.len());
+    for (index, (guess, exact)) in guessed.lines.iter().zip(read.lines.iter()).enumerate() {
+        if index == 2 {
+            continue; // the line that was typed in
+        }
+        assert_eq!(guess.range, exact.range, "line {index} moved when it should have stayed");
+        assert_eq!(guess.kind, exact.kind, "line {index} changed kind");
+        assert_eq!(guess.prefix, exact.prefix, "line {index} changed prefix");
+        assert_eq!(
+            guessed.spans.get(guess.spans.clone()),
+            read.spans.get(exact.spans.clone()),
+            "the spans of line {index} moved when they should have stayed"
+        );
+    }
+    assert_eq!(guessed.tables, read.tables);
+}
+
+#[test]
+fn a_stand_in_keeps_the_kind_and_the_prefix_of_the_line_it_types_in() {
+    let cases = [
+        ("## Heading\n\nbody\n", "## Headxng\n\nbody\n"),
+        ("- [ ] a task\n\nbody\n", "- [ ] a taskx\n\nbody\n"),
+        ("> [!note] title\n\nbody\n", "> [!note] titlx\n\nbody\n"),
+        ("| a | b |\n| - | - |\n| 1 | 2 |\n", "| a | b |\n| - | - |\n| 1x | 2 |\n"),
+        ("A **bold** word\n\nbody\n", "A **bolxd** word\n\nbody\n"),
+        ("a #tag and a [[link]]\n\nbody\n", "a #tag and a [[linked]]\n\nbody\n"),
+    ];
+    for (note, changed) in cases {
+        let mut cache = SyntaxCache::new();
+        cache.update(note);
+        assert_eq!(cache.stand_in(changed), &syntax(changed), "{changed:?}");
+    }
+}
+
+#[test]
+fn a_stand_in_says_so_until_a_read_replaces_it() {
+    let mut cache = SyntaxCache::new();
+    assert!(!cache.is_stand_in(), "a cache that read nothing is no stand-in");
+    let note = "# Title\n\nfirst\n";
+    cache.update(note);
+    assert!(!cache.is_stand_in(), "an exact read is no stand-in");
+    let changed = "# Title\n\nfirst and more\n";
+    cache.stand_in(changed);
+    assert!(cache.is_stand_in());
+    assert_eq!(cache.update(changed), &syntax(changed), "the read the stand-in stood in for");
+    assert!(!cache.is_stand_in());
+}
+
+#[test]
+fn a_stand_in_with_the_text_the_cache_holds_changes_nothing() {
+    let note = "# Title\n\n**bold**\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let read = cache.syntax().clone();
+    cache.stand_in(note);
+    assert_eq!(cache.syntax(), &read, "nothing changed, so nothing moved");
+    assert!(!cache.is_stand_in(), "and the syntax is still the one that was read");
+    // From a stand-in, the same text stays that stand-in.
+    cache.stand_in("# Title\n\n**bold** and more\n");
+    assert!(cache.is_stand_in());
+    let text = cache.syntax().clone();
+    cache.stand_in("# Title\n\n**bold** and more\n");
+    assert_eq!(cache.syntax(), &text);
+    assert!(cache.is_stand_in());
+}
+
+#[test]
+fn a_set_syntax_stands_for_the_note_it_was_read_for() {
+    let mut cache = SyntaxCache::new();
+    // A stand-in on a cache that read nothing yet: guessed lines, and nothing else.
+    cache.stand_in("# Title\n\nbody\n");
+    assert!(cache.is_stand_in());
+    assert_eq!(cache.syntax().lines.len(), 4);
+    assert!(cache.syntax().spans.is_empty() && cache.syntax().tables.is_empty());
+    // Several stand-ins on top of each other, then the syntax a read elsewhere gives.
+    let text = "# Title\n\nbody and more again\n";
+    cache.stand_in("# Title\n\nbody and more\n");
+    cache.stand_in(text);
+    assert!(cache.is_stand_in());
+    cache.set(text, syntax(text));
+    assert!(!cache.is_stand_in());
+    assert_eq!(cache.syntax(), &syntax(text));
+    // And the cache carries on from there, exact.
+    let changed = "# Title\n\nbody and more again, twice\n";
+    assert_eq!(cache.update(changed), &syntax(changed));
+    check(&mut cache, text);
+    check(&mut cache, changed);
+}
+
+#[test]
+fn a_stand_in_holds_at_the_edges_of_the_text_and_on_every_line() {
+    for sample in SAMPLES {
+        let mut cache = SyntaxCache::new();
+        cache.update(sample);
+        let lines = cache.syntax().lines.clone();
+        let places = std::iter::once(0)
+            .chain(lines.iter().flat_map(|line| [line.range.start, line.range.end]))
+            .chain(std::iter::once(sample.len()));
+        for at in places {
+            for piece in ["x", "\n"] {
+                let mut text = sample.to_string();
+                text.insert_str(at, piece);
+                let guessed = cache.stand_in(&text).clone();
+                check_lines(&text, &guessed);
+                check_spans(&text, &guessed);
+                check_tables(&text, &guessed);
+                // And a character taken away there again.
+                let mut taken = text.clone();
+                taken.replace_range(at..end_of(&taken, at), "");
+                let guessed = cache.stand_in(&taken).clone();
+                check_lines(&taken, &guessed);
+                check_spans(&taken, &guessed);
+                check_tables(&taken, &guessed);
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the stand-in benchmark
+
+/// The fastest of `rounds` stand-ins after `piece` typed in the middle of `text`.
+fn fastest_stand_in(cache: &mut SyntaxCache, text: &str, piece: &str, rounds: usize) -> Duration {
+    let mut best = Duration::MAX;
+    for _ in 0..rounds {
+        let middle = text.len() / 2;
+        let at = (0..middle).next_back().filter(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), piece, text.get(at..).unwrap_or_default());
+        let start = Instant::now();
+        cache.stand_in(&changed);
+        best = best.min(start.elapsed());
+    }
+    best
+}
+
+#[test]
+#[ignore = "benchmark: 300,000 bytes take a moment to read"]
+fn a_stand_in_is_far_cheaper_than_a_read() {
+    let notes = [
+        ("with blank lines", big_note(1800)),
+        ("without blank lines", editor_note(5000)),
+        ("in one line", editor_note(5000).replace('\n', " ")),
+    ];
+    for (name, text) in notes {
+        let read = fastest_read(&text, 5);
+        let mut cache = SyntaxCache::new();
+        cache.update(&text);
+        let typed = fastest_stand_in(&mut cache, &text, "x", 15);
+        let broken = fastest_stand_in(&mut cache, &text, "\n", 15);
+        println!(
+            "stand_in: {} bytes {name} in {typed:?} after a character and {broken:?} after a line break, a read {read:?}",
+            text.len()
+        );
+        // A quarter of a read, so that a loaded machine does not break it.
+        assert!(typed * 4 < read, "a character in {name} took {typed:?}, a read {read:?}");
+        assert!(broken * 4 < read, "a line break in {name} took {broken:?}, a read {read:?}");
     }
 }
