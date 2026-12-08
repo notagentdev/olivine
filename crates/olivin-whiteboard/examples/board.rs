@@ -3,6 +3,7 @@
 //! Opens a window with a small board, prints every event the view emits, and
 //! quits by itself. It does not take focus from the user.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
@@ -19,6 +20,7 @@ fn main() {
         olivin_whiteboard::init(cx);
 
         let doc = board();
+        let texts = notes();
         eprintln!("board: {} nodes, {} edges, {seconds} s", doc.nodes.len(), doc.edges.len());
 
         // The example closes itself; the user keeps working in their own window.
@@ -34,7 +36,11 @@ fn main() {
             ..Default::default()
         };
         let window = cx.open_window(options, move |_, cx| {
-            let view = cx.new(|cx| WhiteboardView::new(doc, cx));
+            let view = cx.new(|cx| {
+                let mut view = WhiteboardView::new(doc, cx);
+                view.set_file_texts(texts, cx);
+                view
+            });
             let _subscription = cx.subscribe(&view, |_, event: &WhiteboardEvent, _| match event {
                 WhiteboardEvent::Changed => eprintln!("board: changed"),
                 WhiteboardEvent::OpenFile(file) => eprintln!("board: open {file}"),
@@ -49,7 +55,7 @@ fn main() {
     });
 }
 
-/// A group with four coloured cards in it, a file card and three edges.
+/// A group with four coloured cards in it, two file cards and three edges.
 fn board() -> CanvasDoc {
     let mut doc = CanvasDoc::default();
     doc.nodes.push(Node {
@@ -77,11 +83,24 @@ fn board() -> CanvasDoc {
 
     let file =
         doc.add_file_node(Rect::from_origin_size(Vec2::new(80.0, 480.0), Vec2::new(260.0, 90.0)), "Notes/Ideas.md");
+    let long =
+        doc.add_file_node(Rect::from_origin_size(Vec2::new(380.0, 480.0), Vec2::new(260.0, 90.0)), "Notes/Long.md");
 
     doc.add_edge(&one, &two);
     doc.add_edge(&two, &three);
     doc.add_edge(&four, &file);
+    doc.add_edge(&file, &long);
     doc
+}
+
+/// What the file cards of the example board show. The second one is far longer
+/// than a card can hold, so only its head is drawn.
+fn notes() -> HashMap<String, String> {
+    let long = "A whiteboard is a graph you can arrange by hand. ".repeat(80);
+    HashMap::from([
+        ("Notes/Ideas.md".to_owned(), "# Ideas\n\n- a graph to think in\n- a board to think with".to_owned()),
+        ("Notes/Long.md".to_owned(), long),
+    ])
 }
 
 /// A text card of one of the preset colours.
