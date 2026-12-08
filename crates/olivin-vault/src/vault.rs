@@ -1,0 +1,210 @@
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use olivin_core::VaultPath;
+
+use crate::error::VaultError;
+use crate::watch::{self, VaultEvent, Watcher};
+
+/// Where `delete` puts things: inside the vault, so the caller can still undo.
+const TRASH: &str = ".trash";
+
+/// One file or folder found by [`Vault::scan`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub path: VaultPath,
+    pub is_dir: bool,
+}
+
+/// A folder of notes on disk: the only place in Olivin that touches a vault's files.
+#[derive(Debug)]
+pub struct Vault {
+    root: PathBuf,
+    name: String,
+}
+
+impl Vault {
+    /// Opens the folder at `root`. The root is canonicalized, so every path this
+    /// vault reports matches what a file system watcher reports.
+    pub fn open(root: impl Into<PathBuf>) -> Result<Self, VaultError> {
+        let requested = root.into();
+        let canonical = requested.canonicalize().map_err(|_| VaultError::NotADirectory(requested.clone()))?;
+        if !canonical.is_dir() {
+            return Err(VaultError::NotADirectory(requested));
+        }
+        let name = match canonical.file_name() {
+            Some(name) => name.to_string_lossy().into_owned(),
+            None => canonical.display().to_string(),
+        };
+        Ok(Self { root: canonical, name })
+    }
+
+    /// The canonical vault root.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// The name of the vault folder.
+    pub fn name(&self) -> String {
+        self.name.clone()
+    }
+
+    /// Every file and folder below the root, sorted by path. Dot entries are
+    /// skipped together with everything below them, and symlinks are not followed.
+    pub fn scan(&self) -> Result<Vec<Entry>, VaultError> {
+        let mut entries = Vec::new();
+        walk(&self.root, &self.root, &mut entries)?;
+        entries.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(entries)
+    }
+
+    pub fn read(&self, path: &VaultPath) -> Result<String, VaultError> {
+        Ok(fs::read_to_string(path.to_fs(&self.root))?)
+    }
+
+    /// Writes `text` atomically: a temporary dot file in the same folder, then a
+    /// rename over the target, so a crash never leaves a half-written note.
+    pub fn write(&self, path: &VaultPath, text: &str) -> Result<(), VaultError> {
+        Ok(atomic_write(&path.to_fs(&self.root), text.as_bytes())?)
+    }
+
+    /// Creates an empty note from a name without extension, adding ` 1`, ` 2`, …
+    /// until the name is free.
+    pub fn create_note(&self, folder: Option<&VaultPath>, name: &str) -> Result<VaultPath, VaultError> {
+        let given = name;
+        let name = name.trim();
+        if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+            return Err(VaultError::InvalidName(given.to_string()));
+        }
+        let mut suffix = 0;
+        loop {
+            let file_name = match suffix {
+                0 => format!("{name}.md"),
+                suffix => format!("{name} {suffix}.md"),
+            };
+            let Some(path) = VaultPath::new(&match folder {
+                Some(folder) => format!("{}/{file_name}", folder.as_str()),
+                None => file_name,
+            }) else {
+                return Err(VaultError::InvalidName(given.to_string()));
+            };
+            let absolute = path.to_fs(&self.root);
+            match create_empty(&absolute) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => suffix += 1,
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    pub fn create_folder(&self, path: &VaultPath) -> Result<(), VaultError> {
+        Ok(fs::create_dir_all(path.to_fs(&self.root))?)
+    }
+
+    /// Moves a file or folder, creating missing parent folders. Links in other
+    /// notes are not rewritten.
+    pub fn rename(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError> {
+        let target = to.to_fs(&self.root);
+        if target.try_exists()? {
+            return Err(VaultError::AlreadyExists(to.clone()));
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        Ok(fs::rename(from.to_fs(&self.root), &target)?)
+    }
+
+    /// Moves a file or folder into `.trash/`, never deleting it for good. A name
+    /// already in the trash gets a numeric suffix.
+    pub fn delete(&self, path: &VaultPath) -> Result<(), VaultError> {
+        let trash = self.root.join(TRASH);
+        fs::create_dir_all(&trash)?;
+        let name = path.file_name();
+        let mut candidate = name.to_string();
+        let mut suffix = 1;
+        while trash.join(&candidate).try_exists()? {
+            candidate = suffixed(name, suffix);
+            suffix += 1;
+        }
+        Ok(fs::rename(path.to_fs(&self.root), trash.join(candidate))?)
+    }
+
+    /// Reports changes below the root, on another thread.
+    pub fn watch(&self, on_event: impl Fn(VaultEvent) + Send + 'static) -> Result<Watcher, VaultError> {
+        watch::spawn(self.root.clone(), on_event)
+    }
+}
+
+/// True for a path with any segment that starts with a dot: invisible to `scan`
+/// and to `watch`, and where `write` puts its temporary files.
+pub(crate) fn is_hidden(path: &VaultPath) -> bool {
+    path.as_str().split('/').any(|segment| segment.starts_with('.'))
+}
+
+fn walk(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let file_type = entry.file_type()?;
+        // A symlink could point out of the vault: not followed, not listed.
+        if file_type.is_symlink() {
+            continue;
+        }
+        let Some(path) = VaultPath::from_fs(root, &entry.path()) else {
+            continue;
+        };
+        if is_hidden(&path) {
+            continue;
+        }
+        let is_dir = file_type.is_dir();
+        entries.push(Entry { path, is_dir });
+        if is_dir {
+            walk(root, &entry.path(), entries)?;
+        }
+    }
+    Ok(())
+}
+
+fn create_empty(target: &Path) -> io::Result<()> {
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    OpenOptions::new().write(true).create_new(true).open(target)?;
+    Ok(())
+}
+
+/// Writes `bytes` to `target` through a temporary dot file in the same folder, so
+/// `target` is either the old file or the complete new one.
+pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let Some(parent) = target.parent() else {
+        return Err(io::Error::other("target has no parent folder"));
+    };
+    fs::create_dir_all(parent)?;
+    let name = target.file_name().unwrap_or_else(|| OsStr::new("file"));
+    let mut temporary = std::ffi::OsString::from(".");
+    temporary.push(name);
+    temporary.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
+    let temporary = parent.join(temporary);
+    let written = write_file(&temporary, bytes).and_then(|()| fs::rename(&temporary, target));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+fn write_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(target)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
+/// `b.md` with suffix 2 gives `b 2.md`, the same shape as `create_note` uses.
+fn suffixed(name: &str, suffix: u32) -> String {
+    match name.rsplit_once('.') {
+        Some((stem, extension)) if !stem.is_empty() => format!("{stem} {suffix}.{extension}"),
+        _ => format!("{name} {suffix}"),
+    }
+}

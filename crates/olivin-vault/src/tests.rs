@@ -1,0 +1,245 @@
+use std::fs;
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use olivin_core::VaultPath;
+use tempfile::{TempDir, tempdir};
+
+use super::*;
+
+fn new_vault() -> (TempDir, Vault) {
+    let dir = tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    (dir, vault)
+}
+
+fn path(text: &str) -> VaultPath {
+    VaultPath::new(text).unwrap()
+}
+
+fn names(vault: &Vault) -> Vec<String> {
+    vault.scan().unwrap().into_iter().map(|entry| entry.path.as_str().to_string()).collect()
+}
+
+#[test]
+fn open_needs_an_existing_folder() {
+    let dir = tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    match Vault::open(&missing) {
+        Err(VaultError::NotADirectory(name)) => assert_eq!(name, missing),
+        other => panic!("expected NotADirectory, got {other:?}"),
+    }
+
+    let file = dir.path().join("note.md");
+    fs::write(&file, "text").unwrap();
+    assert!(matches!(Vault::open(&file), Err(VaultError::NotADirectory(_))));
+
+    let vault = Vault::open(dir.path()).unwrap();
+    assert_eq!(vault.root(), dir.path().canonicalize().unwrap());
+    assert_eq!(vault.name(), dir.path().file_name().unwrap().to_string_lossy());
+}
+
+#[test]
+fn scan_lists_a_tree_sorted_and_skips_dot_entries() {
+    let (_dir, vault) = new_vault();
+    for note in ["z.md", "a.md", "folder/b.md", "folder/.dot.md", ".hidden/c.md", ".hidden/deeper/d.md"] {
+        vault.write(&path(note), "text").unwrap();
+    }
+    vault.create_folder(&path("folder/empty")).unwrap();
+
+    assert_eq!(names(&vault), vec!["a.md", "folder", "folder/b.md", "folder/empty", "z.md"]);
+    let entries = vault.scan().unwrap();
+    assert!(!entries[0].is_dir && entries[0].path.as_str() == "a.md");
+    assert!(entries[1].is_dir && entries[1].path.as_str() == "folder");
+    assert!(entries[3].is_dir && entries[3].path.as_str() == "folder/empty");
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_does_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let (dir, vault) = new_vault();
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("secret.md"), "text").unwrap();
+    vault.write(&path("real/note.md"), "text").unwrap();
+    symlink(vault.root().join("real"), dir.path().join("linked")).unwrap();
+    symlink(outside.path().join("secret.md"), vault.root().join("secret.md")).unwrap();
+
+    assert_eq!(names(&vault), vec!["real", "real/note.md"]);
+}
+
+#[test]
+fn write_then_read_round_trip() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/deep/note.md");
+
+    vault.write(&note, "one").unwrap();
+    assert_eq!(vault.read(&note).unwrap(), "one");
+
+    vault.write(&note, "two").unwrap();
+    assert_eq!(vault.read(&note).unwrap(), "two");
+
+    // Missing parents were created and no temporary file was left behind.
+    let folder = vault.root().join("notes").join("deep");
+    let left: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("note.md")]);
+
+    assert!(vault.read(&path("nope.md")).is_err());
+}
+
+#[test]
+fn create_note_numbers_taken_names() {
+    let (_dir, vault) = new_vault();
+
+    assert_eq!(vault.create_note(None, "note").unwrap().as_str(), "note.md");
+    assert_eq!(vault.create_note(None, "note").unwrap().as_str(), "note 1.md");
+    assert_eq!(vault.create_note(None, "note").unwrap().as_str(), "note 2.md");
+    assert_eq!(vault.read(&path("note 2.md")).unwrap(), "");
+
+    let folder = path("journal/2026");
+    assert_eq!(vault.create_note(Some(&folder), "day").unwrap().as_str(), "journal/2026/day.md");
+    assert_eq!(vault.read(&path("journal/2026/day.md")).unwrap(), "");
+
+    for bad in ["", "   ", "a/b", "a\\b"] {
+        assert!(matches!(vault.create_note(None, bad), Err(VaultError::InvalidName(name)) if name == bad));
+    }
+}
+
+#[test]
+fn rename_moves_files_and_folders() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("a.md"), "text").unwrap();
+
+    vault.rename(&path("a.md"), &path("b.md")).unwrap();
+    assert_eq!(vault.read(&path("b.md")).unwrap(), "text");
+    assert!(!vault.root().join("a.md").exists());
+
+    vault.write(&path("folder/inner.md"), "inner").unwrap();
+    vault.rename(&path("folder"), &path("moved")).unwrap();
+    assert_eq!(vault.read(&path("moved/inner.md")).unwrap(), "inner");
+    assert!(!vault.root().join("folder").exists());
+
+    // Into a folder that does not exist yet.
+    vault.rename(&path("b.md"), &path("new/deep/c.md")).unwrap();
+    assert_eq!(vault.read(&path("new/deep/c.md")).unwrap(), "text");
+
+    match vault.rename(&path("new/deep/c.md"), &path("moved/inner.md")) {
+        Err(VaultError::AlreadyExists(existing)) => assert_eq!(existing.as_str(), "moved/inner.md"),
+        other => panic!("expected AlreadyExists, got {other:?}"),
+    }
+    assert_eq!(vault.read(&path("new/deep/c.md")).unwrap(), "text");
+    assert_eq!(vault.read(&path("moved/inner.md")).unwrap(), "inner");
+}
+
+#[test]
+fn delete_moves_into_the_trash() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("a.md"), "first").unwrap();
+    vault.delete(&path("a.md")).unwrap();
+
+    assert!(vault.scan().unwrap().is_empty());
+    assert!(!vault.root().join("a.md").exists());
+    assert_eq!(fs::read_to_string(vault.root().join(".trash").join("a.md")).unwrap(), "first");
+
+    vault.write(&path("a.md"), "second").unwrap();
+    vault.delete(&path("a.md")).unwrap();
+    assert_eq!(fs::read_to_string(vault.root().join(".trash").join("a.md")).unwrap(), "first");
+    assert_eq!(fs::read_to_string(vault.root().join(".trash").join("a 1.md")).unwrap(), "second");
+
+    vault.write(&path("box/inner.md"), "inner").unwrap();
+    vault.delete(&path("box")).unwrap();
+    assert!(vault.root().join(".trash").join("box").join("inner.md").exists());
+}
+
+fn watcher(vault: &Vault) -> (Watcher, Receiver<VaultEvent>) {
+    let (sender, receiver) = mpsc::channel();
+    let watcher = vault
+        .watch(move |event| {
+            let _ = sender.send(event);
+        })
+        .unwrap();
+    // File system events take a moment to reach a fresh watcher.
+    thread::sleep(Duration::from_millis(700));
+    (watcher, receiver)
+}
+
+fn wait_for(events: &Receiver<VaultEvent>, wanted: impl Fn(&VaultEvent) -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(event) if wanted(&event) => return true,
+            Ok(_) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[test]
+fn watch_reports_changes() {
+    let (_dir, vault) = new_vault();
+    let (_watcher, events) = watcher(&vault);
+    let note = vault.root().join("note.md");
+
+    fs::write(&note, "one").unwrap();
+    assert!(wait_for(&events, |event| *event == VaultEvent::Changed(path("note.md"))), "create");
+
+    fs::write(&note, "two").unwrap();
+    assert!(wait_for(&events, |event| *event == VaultEvent::Changed(path("note.md"))), "modify");
+
+    let moved = vault.root().join("moved.md");
+    fs::rename(&note, &moved).unwrap();
+    assert!(wait_for(&events, |event| *event == VaultEvent::Removed(path("note.md"))), "rename from");
+    assert!(wait_for(&events, |event| *event == VaultEvent::Changed(path("moved.md"))), "rename to");
+
+    fs::remove_file(&moved).unwrap();
+    assert!(wait_for(&events, |event| *event == VaultEvent::Removed(path("moved.md"))), "delete");
+
+    // Nothing at all is reported for a dot folder.
+    fs::create_dir(vault.root().join(".hidden")).unwrap();
+    fs::write(vault.root().join(".hidden").join("inner.md"), "text").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match events.recv_timeout(left) {
+            Ok(VaultEvent::Changed(path) | VaultEvent::Removed(path)) => {
+                assert!(!path.as_str().starts_with('.'), "hidden path reported: {path}");
+            }
+            Ok(VaultEvent::Rescan) | Err(_) => {}
+        }
+    }
+}
+
+#[test]
+fn registry_remembers_vaults() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("config").join("vaults.json");
+    assert!(VaultRegistry::load_from(file.clone()).vaults().is_empty());
+
+    fs::create_dir(dir.path().join("config")).unwrap();
+    fs::write(&file, "this is not json").unwrap();
+    assert!(VaultRegistry::load_from(file.clone()).vaults().is_empty());
+
+    let first = dir.path().join("first");
+    let second = dir.path().join("second");
+    fs::create_dir(&first).unwrap();
+    fs::create_dir(&second).unwrap();
+    let (first, second) = (first.canonicalize().unwrap(), second.canonicalize().unwrap());
+
+    let mut registry = VaultRegistry::load_from(file.clone());
+    registry.touch(&first).unwrap();
+    registry.touch(&second).unwrap();
+    registry.touch(&first).unwrap();
+    let paths: Vec<PathBuf> = registry.vaults().iter().map(|vault| vault.path.clone()).collect();
+    assert_eq!(paths, vec![first.clone(), second.clone()]);
+    assert!(registry.vaults()[0].last_opened > 0);
+
+    let mut reloaded = VaultRegistry::load_from(file);
+    assert_eq!(reloaded.vaults(), registry.vaults());
+
+    reloaded.forget(&first).unwrap();
+    assert_eq!(reloaded.vaults().len(), 1);
+    assert_eq!(reloaded.vaults()[0].path, second);
+}
