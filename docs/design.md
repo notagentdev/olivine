@@ -128,7 +128,7 @@ from (c: Obsidian opens a free colour picker). A new group takes the first colou
 
 **Vault picker.** Two columns (m). Left, 280 wide, `surface`, a border on its right: the known vaults, each a row
 with the folder name in `text` and its path below in `FONT_UI_SMALLER`, `text_faint`. Right, `background`, centred:
-"Olivin" at 20, then a row "Open folder as vault" with one line of explanation in `text_muted` and a plain button
+the app icon at 96 × 96 (c), "Olivin" at 20, then a row "Open folder as vault" with one line of explanation in `text_muted` and a plain button
 "Open" (`control`, `control_hover` under the pointer, `RADIUS_S`, padding 4 and 12).
 
 ## Editor

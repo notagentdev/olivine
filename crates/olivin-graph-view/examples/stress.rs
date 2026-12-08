@@ -1,18 +1,19 @@
-//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds] [pan]`.
+//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds] [groups] [pan]`.
 //!
 //! Opens a window with a generated graph, prints what it draws when
 //! `OLIVIN_PERF` is set, and quits by itself. It does not take focus from the
-//! user. With `pan` it keeps the camera moving, so frames are drawn also once
-//! the layout rests. `--size <width>x<height>` sets the window, `--size max`
-//! the size of the display it opens on.
+//! user. With `groups` the nodes are spread over that many groups of different
+//! colours; with `pan` it keeps the camera moving, so frames are drawn also
+//! once the layout rests. `--size <width>x<height>` sets the window, `--size
+//! max` the size of the display it opens on.
 
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+    App, Application, Bounds, Hsla, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use olivin_core::{Camera, GraphData, GraphEdge, GraphNode, NodeKind, Vec2};
-use olivin_graph_view::GraphView;
+use olivin_graph_view::{GraphView, NodeGroup};
 use olivin_ui::init;
 
 /// About four links per node; earlier nodes are picked more often, which gives
@@ -51,6 +52,25 @@ fn graph(node_count: u32) -> GraphData {
     GraphData { nodes, edges }
 }
 
+/// `count` groups of spread hues with node `i` in group `i % count`.
+fn spread_groups(nodes: u32, count: u32) -> Vec<NodeGroup> {
+    let Some(count) = std::num::NonZeroU32::new(count) else {
+        return Vec::new();
+    };
+    let mut groups: Vec<NodeGroup> = (0..count.get())
+        .map(|index| NodeGroup {
+            color: Hsla { h: index as f32 / count.get() as f32, s: 0.7, l: 0.6, a: 1.0 },
+            ids: Vec::new(),
+        })
+        .collect();
+    for index in 0..nodes {
+        if let Some(group) = groups.get_mut(index as usize % count.get() as usize) {
+            group.ids.push(format!("note-{index}.md"));
+        }
+    }
+    groups
+}
+
 /// `1200x800`, or `None` for anything else.
 fn parse_size(text: &str) -> Option<Size<Pixels>> {
     let (width, height) = text.split_once('x')?;
@@ -67,6 +87,7 @@ fn main() {
     let mut args = argv.into_iter();
     let nodes: u32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(2000);
     let seconds: u64 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(8);
+    let group_count: u32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(0);
     let pan = args.next().is_some_and(|arg| arg == "pan");
 
     Application::new().run(move |cx: &mut App| {
@@ -78,6 +99,10 @@ fn main() {
         eprintln!("stress: window {}x{}, {nodes} nodes", f32::from(window_size.width), f32::from(window_size.height));
         let graph = graph(nodes);
         eprintln!("stress: {} nodes, {} edges, {seconds} s", graph.nodes.len(), graph.edges.len());
+        let groups = spread_groups(nodes, group_count);
+        if group_count > 0 {
+            eprintln!("stress: {} groups", groups.len());
+        }
 
         // The example closes itself; the user keeps working in their own window.
         cx.spawn(async move |cx| {
@@ -94,6 +119,7 @@ fn main() {
         let view = cx.open_window(options, move |_, cx| {
             let view = cx.new(|cx| {
                 let mut view = GraphView::new(cx);
+                view.set_groups(groups, cx);
                 view.set_graph(graph, cx);
                 view
             });

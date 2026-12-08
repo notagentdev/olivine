@@ -1,0 +1,859 @@
+//! `syntax`: the structure of a note, the spans in it and the cache, against `docs/contracts.md`.
+
+use std::time::{Duration, Instant};
+
+use olivin_markdown::{Alignment, CalloutKind, LineKind, Prefix, Span, SpanKind, SyntaxCache, syntax};
+
+/// The source text of a range; an empty string when the range is wrong.
+fn slice<'a>(text: &'a str, range: &std::ops::Range<usize>) -> &'a str {
+    text.get(range.clone()).unwrap_or_default()
+}
+
+/// Every line of `text` as one line of text: its kind, its prefixes and its spans.
+fn render(text: &str) -> Vec<String> {
+    let parsed = syntax(text);
+    parsed
+        .lines
+        .iter()
+        .map(|line| {
+            let mut row = format!("{:?}", line.kind);
+            for prefix in &line.prefix {
+                row.push(' ');
+                row.push_str(&format!("{prefix:?}"));
+            }
+            for span in parsed.spans.get(line.spans.clone()).unwrap_or_default() {
+                row.push_str(&format!(" {:?}={:?}", span.kind, slice(text, &span.range)));
+            }
+            row
+        })
+        .collect()
+}
+
+/// The kinds of the lines of `text`.
+fn kinds(text: &str) -> Vec<LineKind> {
+    syntax(text).lines.into_iter().map(|line| line.kind).collect()
+}
+
+/// The prefixes of the lines of `text`.
+fn prefixes(text: &str) -> Vec<Vec<Prefix>> {
+    syntax(text).lines.into_iter().map(|line| line.prefix).collect()
+}
+
+/// The spans of the line that holds `needle`, with their source text.
+fn spans(text: &str, needle: &str) -> Vec<(SpanKind, String)> {
+    let parsed = syntax(text);
+    let at = text.find(needle).unwrap_or_else(|| panic!("{needle:?} is not in {text:?}"));
+    let index = parsed
+        .lines
+        .iter()
+        .position(|line| line.range.start <= at && at < line.range.end.max(line.range.start + 1))
+        .unwrap_or_default();
+    let Some(line) = parsed.lines.get(index) else { return Vec::new() };
+    parsed
+        .spans
+        .get(line.spans.clone())
+        .unwrap_or_default()
+        .iter()
+        .map(|span| (span.kind.clone(), slice(text, &span.range).to_string()))
+        .collect()
+}
+
+/// The kinds of the spans of the line that holds `needle`.
+fn span_kinds(text: &str, needle: &str) -> Vec<SpanKind> {
+    spans(text, needle).into_iter().map(|(kind, _)| kind).collect()
+}
+
+// ---------------------------------------------------------------- lines
+
+#[test]
+fn lines_cover_the_text_without_the_line_breaks() {
+    for text in SAMPLES {
+        let parsed = syntax(text);
+        assert_eq!(parsed.lines.len(), text.split('\n').count(), "{text:?}");
+        let mut expected = 0;
+        for line in &parsed.lines {
+            assert_eq!(line.range.start, expected, "a line starts where the last one ended, in {text:?}");
+            assert!(line.range.start <= line.range.end, "a line runs forwards, in {text:?}");
+            assert!(line.range.end <= text.len(), "a line is inside the text, in {text:?}");
+            assert!(text.is_char_boundary(line.range.start) && text.is_char_boundary(line.range.end));
+            expected = line.range.end;
+            let rest = text.get(expected..).unwrap_or_default();
+            expected += if rest.starts_with("\r\n") {
+                2
+            } else if rest.starts_with('\n') {
+                1
+            } else {
+                0
+            };
+        }
+        assert_eq!(expected, text.len(), "{text:?}");
+    }
+}
+
+#[test]
+fn an_empty_text_is_one_empty_line() {
+    assert_eq!(kinds(""), vec![LineKind::Blank]);
+    assert_eq!(syntax("").lines.first().map(|line| line.range.clone()), Some(0..0));
+    assert_eq!(kinds("\n"), vec![LineKind::Blank, LineKind::Blank]);
+    assert_eq!(kinds("a\r\nb"), vec![LineKind::Text, LineKind::Text]);
+}
+
+#[test]
+fn text_and_blank_lines() {
+    assert_eq!(
+        kinds("a\n\n \n\t\nb\n"),
+        vec![LineKind::Text, LineKind::Blank, LineKind::Blank, LineKind::Blank, LineKind::Text, LineKind::Blank,]
+    );
+}
+
+#[test]
+fn headings() {
+    let text = "# One\n## Two ##\n###### Six\n";
+    assert_eq!(kinds(text), vec![LineKind::Heading(1), LineKind::Heading(2), LineKind::Heading(6), LineKind::Blank,]);
+    assert_eq!(render(text)[0], "Heading(1) Markup=\"# \"");
+    // The closing `#`s go, with the spaces before them.
+    assert_eq!(render(text)[1], "Heading(2) Markup=\"## \" Markup=\"##\"");
+}
+
+#[test]
+fn setext_headings() {
+    let text = "One\n===\n\nTwo\n---\n";
+    assert_eq!(
+        kinds(text),
+        vec![
+            LineKind::Heading(1),
+            LineKind::HeadingUnderline(1),
+            LineKind::Blank,
+            LineKind::Heading(2),
+            LineKind::HeadingUnderline(2),
+            LineKind::Blank,
+        ]
+    );
+    assert_eq!(render(text)[0], "Heading(1)");
+    assert_eq!(render(text)[1], "HeadingUnderline(1) Markup=\"===\"");
+}
+
+#[test]
+fn a_rule_is_not_a_setext_heading() {
+    let text = "\n---\n\na\n\n---\n";
+    assert_eq!(
+        kinds(text),
+        vec![
+            LineKind::Blank,
+            LineKind::Rule,
+            LineKind::Blank,
+            LineKind::Text,
+            LineKind::Blank,
+            LineKind::Rule,
+            LineKind::Blank,
+        ]
+    );
+    assert_eq!(render(text)[1], "Rule Markup=\"---\"");
+}
+
+#[test]
+fn front_matter_only_at_the_start() {
+    let text = "---\ntitle: x\n---\n\nBody\n";
+    assert_eq!(
+        kinds(text),
+        vec![
+            LineKind::FrontMatterEdge,
+            LineKind::FrontMatter,
+            LineKind::FrontMatterEdge,
+            LineKind::Blank,
+            LineKind::Text,
+            LineKind::Blank,
+        ]
+    );
+    assert_eq!(render(text)[1], "FrontMatter");
+
+    let late = "Body\n\n---\ntitle: x\n---\n";
+    // A `---` later in the note is a rule, or the underline of the line above it.
+    assert_eq!(
+        kinds(late),
+        vec![
+            LineKind::Text,
+            LineKind::Blank,
+            LineKind::Rule,
+            LineKind::Heading(2),
+            LineKind::HeadingUnderline(2),
+            LineKind::Blank,
+        ]
+    );
+}
+
+#[test]
+fn fenced_and_indented_code() {
+    let text = "```rust ignore\n# not a tag\n```\n\n    indented\n";
+    assert_eq!(
+        kinds(text),
+        vec![LineKind::Fence, LineKind::Code, LineKind::Fence, LineKind::Blank, LineKind::Code, LineKind::Blank,]
+    );
+    assert_eq!(render(text)[0], "Fence Info=\"rust\"");
+    assert_eq!(render(text)[1], "Code");
+    assert_eq!(render(text)[4], "Code");
+}
+
+#[test]
+fn a_fence_that_never_closes_is_all_code() {
+    let text = "~~~\nx\n";
+    assert_eq!(kinds(text), vec![LineKind::Fence, LineKind::Code, LineKind::Blank]);
+    // The closing line has to be a fence of the same character and at least as long.
+    let text = "````\n```\n````\n";
+    assert_eq!(kinds(text), vec![LineKind::Fence, LineKind::Code, LineKind::Fence, LineKind::Blank]);
+}
+
+#[test]
+fn math_lines_and_spans() {
+    let text = "$$\nx^2\n$$\n\n$a$\n\n$$d$$\n";
+    assert_eq!(
+        kinds(text),
+        vec![
+            LineKind::MathEdge,
+            LineKind::Math,
+            LineKind::MathEdge,
+            LineKind::Blank,
+            LineKind::Text,
+            LineKind::Blank,
+            LineKind::Text,
+            LineKind::Blank,
+        ]
+    );
+    assert_eq!(render(text)[4], "Text Math=\"$a$\" Markup=\"$\" Markup=\"$\"");
+    assert_eq!(render(text)[6], "Text Math=\"$$d$$\" Markup=\"$$\" Markup=\"$$\"");
+}
+
+#[test]
+fn html_blocks_and_inline_html() {
+    let text = "<div>\nhi\n</div>\n\na <b>bold</b> span\n";
+    assert_eq!(
+        kinds(text),
+        vec![LineKind::Html, LineKind::Html, LineKind::Html, LineKind::Blank, LineKind::Text, LineKind::Blank,]
+    );
+    assert_eq!(span_kinds(text, "span"), vec![SpanKind::Html, SpanKind::Html,]);
+}
+
+#[test]
+fn link_reference_definitions() {
+    let text = "[a]: https://x.y\n[b]: <https://x.y> \"t\"\n";
+    assert_eq!(kinds(text), vec![LineKind::Definition, LineKind::Definition, LineKind::Blank]);
+    assert!(spans(text, "[a]:").is_empty());
+}
+
+// ---------------------------------------------------------------- prefixes
+
+#[test]
+fn quote_prefixes() {
+    let text = "> a\nlazy\n> > nested\n";
+    let lines = prefixes(text);
+    assert_eq!(
+        lines.first().and_then(|line| line.first()).cloned(),
+        Some(Prefix::Quote { marker: 0..2, callout: None })
+    );
+    // A lazy line goes on in the quote without a marker, where its own text starts.
+    assert_eq!(
+        lines.get(1).and_then(|line| line.first()).cloned(),
+        Some(Prefix::Quote { marker: 4..4, callout: None })
+    );
+    assert_eq!(lines.get(2).map(|line| line.len()), Some(2));
+    assert_eq!(render(text)[2], "Text Quote { marker: 9..11, callout: None } Quote { marker: 11..13, callout: None }");
+}
+
+#[test]
+fn callouts() {
+    let text = "> [!tip]- Folded\n> more\n";
+    assert_eq!(
+        prefixes(text)[0],
+        vec![Prefix::Quote {
+            marker: 0..2,
+            callout: Some(olivin_markdown::Callout { kind: CalloutKind::Tip, title: true, fold: Some(true) }),
+        }]
+    );
+    assert_eq!(
+        prefixes(text)[1],
+        vec![Prefix::Quote {
+            marker: 17..19,
+            callout: Some(olivin_markdown::Callout { kind: CalloutKind::Tip, title: false, fold: Some(true) }),
+        }]
+    );
+    assert_eq!(
+        render(text)[0],
+        "Text Quote { marker: 0..2, callout: Some(Callout { kind: Tip, title: true, fold: Some(true) }) } Markup=\"[!tip]- \""
+    );
+
+    for (name, kind) in [
+        ("note", CalloutKind::Note),
+        ("abstract", CalloutKind::Abstract),
+        ("summary", CalloutKind::Abstract),
+        ("tldr", CalloutKind::Abstract),
+        ("info", CalloutKind::Info),
+        ("todo", CalloutKind::Todo),
+        ("tip", CalloutKind::Tip),
+        ("hint", CalloutKind::Tip),
+        ("important", CalloutKind::Tip),
+        ("success", CalloutKind::Success),
+        ("check", CalloutKind::Success),
+        ("done", CalloutKind::Success),
+        ("question", CalloutKind::Question),
+        ("help", CalloutKind::Question),
+        ("faq", CalloutKind::Question),
+        ("warning", CalloutKind::Warning),
+        ("caution", CalloutKind::Warning),
+        ("attention", CalloutKind::Warning),
+        ("failure", CalloutKind::Failure),
+        ("fail", CalloutKind::Failure),
+        ("missing", CalloutKind::Failure),
+        ("danger", CalloutKind::Danger),
+        ("error", CalloutKind::Danger),
+        ("bug", CalloutKind::Bug),
+        ("example", CalloutKind::Example),
+        ("quote", CalloutKind::Quote),
+        ("cite", CalloutKind::Quote),
+        ("nonsense", CalloutKind::Note),
+    ] {
+        let text = format!("> [!{name}]\n> x\n");
+        match prefixes(&text).first().and_then(|line| line.first()).cloned() {
+            Some(Prefix::Quote { callout: Some(callout), .. }) => {
+                assert_eq!(callout.kind, kind, "{name}");
+                assert_eq!(callout.fold, None, "{name}");
+                assert!(callout.title, "{name}");
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+    // `[!type]` alone is not enough: a space or the end of the line must follow.
+    let not = "> [!tip]x\n";
+    assert_eq!(prefixes(not)[0], vec![Prefix::Quote { marker: 0..2, callout: None }]);
+}
+
+#[test]
+fn item_prefixes() {
+    let text = "- a\n  continued\n\n* b\n\n1. one\n2) two\n10. ten\n";
+    let lines = prefixes(text);
+    assert_eq!(
+        lines.first().and_then(|line| line.first()).cloned(),
+        Some(Prefix::Item { marker: 0..2, number: None, task: None })
+    );
+    // A later line of an item has no marker; it lies where the line's own text starts.
+    assert_eq!(
+        lines.get(1).and_then(|line| line.first()).cloned(),
+        Some(Prefix::Item { marker: 6..6, number: None, task: None })
+    );
+    assert_eq!(
+        lines.get(5).and_then(|line| line.first()).cloned(),
+        Some(Prefix::Item { marker: 22..25, number: Some(1), task: None })
+    );
+    assert_eq!(
+        lines.get(6).and_then(|line| line.first()).cloned(),
+        Some(Prefix::Item { marker: 29..32, number: Some(2), task: None })
+    );
+    assert_eq!(
+        lines.get(7).and_then(|line| line.first()).cloned(),
+        Some(Prefix::Item { marker: 36..40, number: Some(10), task: None })
+    );
+}
+
+#[test]
+fn task_boxes() {
+    let text = "- [ ] open\n- [x] done\n";
+    assert_eq!(
+        render(text)[0],
+        "Text Item { marker: 0..2, number: None, task: Some(Task { range: 2..5, done: false }) }"
+    );
+    assert_eq!(
+        render(text)[1],
+        "Text Item { marker: 11..13, number: None, task: Some(Task { range: 13..16, done: true }) }"
+    );
+}
+
+#[test]
+fn nested_items_and_quotes() {
+    let text = "> - a\n>   - b\n";
+    assert_eq!(
+        prefixes(text)[1],
+        vec![
+            Prefix::Quote { marker: 6..8, callout: None },
+            Prefix::Item { marker: 10..10, number: None, task: None },
+            Prefix::Item { marker: 10..12, number: None, task: None },
+        ]
+    );
+}
+
+#[test]
+fn footnote_definitions_and_references() {
+    let text = "a[^n]\n\n[^n]: the note\n";
+    assert_eq!(prefixes(text)[2], vec![Prefix::Footnote { marker: 7..13 }]);
+    assert_eq!(
+        spans(text, "a[^n]"),
+        vec![(SpanKind::FootnoteRef, "[^n]".to_string()), (SpanKind::Shown("[n]".to_string()), "[^n]".to_string()),]
+    );
+}
+
+// ---------------------------------------------------------------- spans
+
+#[test]
+fn emphasis_kinds() {
+    let text = "**b** *i* ~~s~~ ==h== `c`\n";
+    assert_eq!(
+        render(text)[0],
+        concat!(
+            "Text Strong=\"**b**\" Markup=\"**\" Markup=\"**\"",
+            " Emphasis=\"*i*\" Markup=\"*\" Markup=\"*\"",
+            " Strikethrough=\"~~s~~\" Markup=\"~~\" Markup=\"~~\"",
+            " Highlight=\"==h==\" Markup=\"==\" Markup=\"==\"",
+            " Code=\"`c`\" Markup=\"`\" Markup=\"`\"",
+        )
+    );
+}
+
+#[test]
+fn markup_spans_cover_the_whole_delimiters() {
+    let text = "***a***\n";
+    assert_eq!(
+        render(text)[0],
+        "Text Emphasis=\"***a***\" Markup=\"*\" Strong=\"**a**\" Markup=\"**\" Markup=\"**\" Markup=\"*\""
+    );
+
+    let mixed = "**a *b* c**\n";
+    assert!(render(mixed)[0].contains("Emphasis=\"*b*\""), "{:?}", render(mixed));
+}
+
+#[test]
+fn links_into_and_out_of_the_vault() {
+    let text = "[in](note.md) [out](https://x.y) <https://x.y> http://bare\n";
+    let kinds = span_kinds(text, "in");
+    assert_eq!(kinds.first(), Some(&SpanKind::Link { url: None }));
+    assert!(matches!(kinds.get(3), Some(SpanKind::Link { url: Some(url) }) if url == "https://x.y"));
+    assert!(
+        matches!(span_kinds("http://bare\n", "http").first(), Some(SpanKind::Link { url: Some(url) }) if url == "http://bare")
+    );
+    assert_eq!(
+        render(text)[0],
+        concat!(
+            "Text Link { url: None }=\"[in](note.md)\" Markup=\"[\" Markup=\"](note.md)\"",
+            " Link { url: Some(\"https://x.y\") }=\"[out](https://x.y)\" Markup=\"[\" Markup=\"](https://x.y)\"",
+            " Link { url: Some(\"https://x.y\") }=\"<https://x.y>\" Markup=\"<\" Markup=\">\"",
+            " Link { url: Some(\"http://bare\") }=\"http://bare\"",
+        )
+    );
+}
+
+#[test]
+fn wikilinks() {
+    let text = "[[a]] [[b|text]] [[c#h]] [[#h]]\n";
+    assert_eq!(
+        render(text)[0],
+        concat!(
+            "Text Link { url: None }=\"[[a]]\" Markup=\"[[\" Markup=\"]]\"",
+            " Link { url: None }=\"[[b|text]]\" Markup=\"[[b|\" Markup=\"]]\"",
+            " Link { url: None }=\"[[c#h]]\" Markup=\"[[\" Shown(\"c > h\")=\"c#h\" Markup=\"]]\"",
+            " Link { url: None }=\"[[#h]]\" Markup=\"[[\" Shown(\"h\")=\"#h\" Markup=\"]]\"",
+        )
+    );
+}
+
+#[test]
+fn images_carry_their_size() {
+    let text = "![alt](p.png) ![[f.png]] ![[g.png|300]] ![[h.png|300x200]]\n";
+    assert_eq!(
+        render(text)[0],
+        concat!(
+            "Text Image { target: \"p.png\", width: None, height: None }=\"![alt](p.png)\" Markup=\"![\" Markup=\"](p.png)\"",
+            " Image { target: \"f.png\", width: None, height: None }=\"![[f.png]]\" Markup=\"![[\" Markup=\"]]\"",
+            " Image { target: \"g.png\", width: Some(300), height: None }=\"![[g.png|300]]\" Markup=\"![[g.png|\" Markup=\"]]\"",
+            " Image { target: \"h.png\", width: Some(300), height: Some(200) }=\"![[h.png|300x200]]\" Markup=\"![[h.png|\" Markup=\"]]\"",
+        )
+    );
+}
+
+#[test]
+fn obsidians_own_syntax() {
+    let text = "#tag ==hl== %%c%% ^id\n";
+    assert_eq!(
+        render(text)[0],
+        concat!(
+            "Text Tag=\"#tag\" Highlight=\"==hl==\" Markup=\"==\" Markup=\"==\"",
+            " Comment=\"%%c%%\" BlockId=\"^id\"",
+        )
+    );
+    assert_eq!(
+        rendered_kinds(text),
+        vec![
+            SpanKind::Tag,
+            SpanKind::Highlight,
+            SpanKind::Markup,
+            SpanKind::Markup,
+            SpanKind::Comment,
+            SpanKind::BlockId,
+        ]
+    );
+}
+
+/// The kinds of every span of `text`, in order.
+fn rendered_kinds(text: &str) -> Vec<SpanKind> {
+    syntax(text).spans.into_iter().map(|span| span.kind).collect()
+}
+
+#[test]
+fn tags_need_the_start_of_a_line_or_whitespace() {
+    assert_eq!(spans("a#nope", "a#nope"), Vec::<(SpanKind, String)>::new());
+    assert_eq!(spans("# Heading", "# Heading"), vec![(SpanKind::Markup, "# ".to_string())]);
+    assert_eq!(spans("#tag", "#tag"), vec![(SpanKind::Tag, "#tag".to_string())]);
+    assert_eq!(spans("a #tag", "#tag"), vec![(SpanKind::Tag, "#tag".to_string())]);
+    // A tag needs one character that is not a digit.
+    assert_eq!(spans("#123", "#123"), Vec::<(SpanKind, String)>::new());
+}
+
+#[test]
+fn a_block_id_ends_its_block() {
+    let text = "text ^abc-1\n\nnot ^id here\n";
+    assert_eq!(spans(text, "^abc-1"), vec![(SpanKind::BlockId, "^abc-1".to_string())]);
+    assert!(spans(text, "^id").is_empty());
+}
+
+#[test]
+fn comments_run_over_lines() {
+    let text = "a %%one\ntwo\nthree%% b\n";
+    assert_eq!(
+        render(text),
+        vec![
+            "Text Comment=\"%%one\"".to_string(),
+            "Text Comment=\"two\"".to_string(),
+            "Text Comment=\"three%%\"".to_string(),
+            "Blank".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn entities_and_escapes() {
+    let text = "&amp; &#65; \\* \\\\\n";
+    assert_eq!(
+        spans(text, "&amp;").into_iter().map(|(kind, _)| kind).collect::<Vec<_>>(),
+        vec![SpanKind::Shown("&".to_string()), SpanKind::Shown("A".to_string()), SpanKind::Markup, SpanKind::Markup]
+    );
+}
+
+#[test]
+fn a_backslash_before_a_break_is_its_own_markup() {
+    let text = "a\\\nb\n";
+    assert_eq!(render(text)[0], "Text Markup=\"\\\\\"");
+}
+
+#[test]
+fn inline_code_hides_its_insides() {
+    let text = "`#tag ==x==`\n";
+    assert_eq!(render(text)[0], "Text Code=\"`#tag ==x==`\" Markup=\"`\" Markup=\"`\"");
+}
+
+// ---------------------------------------------------------------- tables
+
+#[test]
+fn tables() {
+    let text = "| a | b |\n|:--|--:|\n| 1 | 2 |\n| 3 |\n";
+    let parsed = syntax(text);
+    assert_eq!(parsed.tables.len(), 1);
+    let table = parsed.tables.first().unwrap();
+    assert_eq!(table.lines, 0..4);
+    assert_eq!(table.alignments, vec![Alignment::Left, Alignment::Right]);
+    assert_eq!(table.rows.len(), 3);
+    assert_eq!(table.rows.first().map(|row| row.len()), Some(2));
+    assert_eq!(table.rows.get(1).map(|row| row.len()), Some(2));
+    // A row with fewer cells than the head is padded at its end.
+    assert_eq!(table.rows.get(2).map(|row| row.len()), Some(2));
+    assert_eq!(slice(text, &table.rows[0][0]), "a");
+    assert_eq!(slice(text, &table.rows[1][1]), "2");
+    assert_eq!(slice(text, &table.rows[2][0]), "3");
+    assert_eq!(slice(text, &table.rows[2][1]), "");
+    assert_eq!(
+        kinds(text),
+        vec![
+            LineKind::TableHead(0),
+            LineKind::TableDelimiter(0),
+            LineKind::TableRow(0),
+            LineKind::TableRow(0),
+            LineKind::Blank,
+        ]
+    );
+}
+
+#[test]
+fn table_cells_keep_escapes_and_inline_markup() {
+    let text = "| a\\|b | *c* |\n| --- | --- |\n| 1 | 2 | 3 |\n";
+    let parsed = syntax(text);
+    let table = parsed.tables.first().unwrap();
+    assert_eq!(slice(text, &table.rows[0][0]), "a\\|b");
+    assert_eq!(slice(text, &table.rows[0][1]), "*c*");
+    // More cells than the head are dropped.
+    assert_eq!(table.rows.get(1).map(|row| row.len()), Some(2));
+    assert!(span_kinds(text, "*c*").contains(&SpanKind::Emphasis));
+}
+
+#[test]
+fn a_table_inside_a_quote() {
+    let text = "> | a | b |\n> | - | - |\n> | 1 | 2 |\n";
+    let parsed = syntax(text);
+    assert_eq!(parsed.tables.len(), 1);
+    let table = parsed.tables.first().unwrap();
+    assert_eq!(slice(text, &table.rows[0][0]), "a");
+    assert_eq!(slice(text, &table.rows[1][1]), "2");
+    assert_eq!(render(text)[2], "TableRow(0) Quote { marker: 24..26, callout: None }");
+}
+
+// ---------------------------------------------------------------- invariants
+
+/// A batch of notes that between them hold everything the reader knows.
+const SAMPLES: &[&str] = &[
+    "",
+    "\n",
+    "\n\n\n",
+    "a",
+    "a\n",
+    "a\n\nb\n",
+    "# Title\n",
+    "###### Six ######\n",
+    "One\n===\n",
+    "Two\n---\n",
+    "---\ntitle: \"x\"\ntags: [a, b]\n---\n\nBody\n",
+    "---\n--\n---\n",
+    "> a\nlazy\n> > nested\n",
+    "> [!tip]- Folded\n> more **b**\n",
+    "> [!nonsense]+\n> x\n",
+    "- a\n  continued\n\n* b\n",
+    "1. one\n2) two\n10. ten\n",
+    "- [ ] open\n- [x] done\n",
+    "- a\n  - b\n    - c\n",
+    "```rust ignore\n# not a tag\n```\n",
+    "~~~\nnever closed\n",
+    "    indented\n    code\n",
+    "| a | b |\n|:--|--:|\n| 1 | 2 |\n| 3 |\n",
+    "| a\\|b | *c* |\n| - | - |\n| 1 | 2 | 3 |\n",
+    "> | a | b |\n> | - | - |\n> | 1 | 2 |\n",
+    "$$\nx^2\n$$\n",
+    "$a$ and $$d$$\n",
+    "<div>\nhi\n</div>\n",
+    "a <b>bold</b> span\n",
+    "[a]: https://x.y\n",
+    "text[^1]\n\n[^1]: the note\n",
+    "**b** *i* ~~s~~ ==h== `c`\n",
+    "***a*** **a *b* c**\n",
+    "[in](note.md) [out](https://x.y) <https://x.y> http://bare\n",
+    "[[a]] [[b|text]] [[c#h]] [[#h]]\n",
+    "![alt](p.png) ![[f.png]] ![[g.png|300]] ![[h.png|300x200]]\n",
+    "#tag ==hl== %%c%% ^id\n",
+    "a %%one\ntwo\nthree%% b\n",
+    "&amp; &#65; \\* \\\\\n",
+    "a\\\nb\n",
+    "`#tag ==x==`\n",
+    "\u{1f600} emoji **\u{4e2d}\u{6587}** #tag\u{4e2d}\n",
+    "a\r\nb\r\n\r\n# t\r\n",
+    "\ta\n\t\tb\n",
+    "> - [ ] a\n>   continued\n>\n> ```\n> x\n> ```\n",
+    "| a |\n| - |\n| `|` |\n",
+    "**unclosed *a\n",
+    "[a](b",
+    "[[a",
+    "%%unclosed\n",
+    "$$unclosed\n",
+];
+
+#[test]
+fn spans_are_sorted_inside_their_line_and_never_overlap_partly() {
+    for text in SAMPLES {
+        let parsed = syntax(text);
+        for line in &parsed.lines {
+            let spans = parsed.spans.get(line.spans.clone()).unwrap_or_default();
+            let mut seen: Option<&Span> = None;
+            for span in spans {
+                assert!(span.range.start < span.range.end, "{:?} in {text:?}", span.range);
+                assert!(
+                    line.range.start <= span.range.start && span.range.end <= line.range.end,
+                    "{:?} lies inside its line in {text:?}",
+                    span.range
+                );
+                assert!(text.is_char_boundary(span.range.start) && text.is_char_boundary(span.range.end));
+                if let Some(above) = seen {
+                    assert!(above.range.start <= span.range.start, "spans are sorted in {text:?}");
+                    if above.range.start == span.range.start {
+                        assert!(above.range.end >= span.range.end, "the longer span comes first in {text:?}");
+                    }
+                    let overlap = above.range.start < span.range.end && span.range.start < above.range.end;
+                    let nested = (above.range.start <= span.range.start && span.range.end <= above.range.end)
+                        || (span.range.start <= above.range.start && above.range.end <= span.range.end);
+                    let adjacent = above.range.end <= span.range.start || span.range.end <= above.range.start;
+                    assert!(
+                        !overlap || nested || adjacent,
+                        "{:?} and {:?} overlap partly in {text:?}",
+                        above.range,
+                        span.range
+                    );
+                }
+                seen = Some(span);
+            }
+        }
+        for (index, spans) in parsed.spans.iter().enumerate() {
+            assert!(
+                parsed.lines.iter().any(|line| line.spans.contains(&index)),
+                "span {spans:?} belongs to no line in {text:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tables_hold_their_lines_and_cells() {
+    for text in SAMPLES {
+        let parsed = syntax(text);
+        for (index, table) in parsed.tables.iter().enumerate() {
+            assert!(table.lines.start < table.lines.end, "{text:?}");
+            assert!(table.lines.end <= parsed.lines.len(), "{text:?}");
+            let width = table.rows.first().map_or(0, |row| row.len());
+            assert_eq!(table.alignments.len(), width, "{text:?}");
+            for row in &table.rows {
+                assert_eq!(row.len(), width, "every row has as many cells as the head in {text:?}");
+                for cell in row {
+                    assert!(cell.start <= cell.end, "{text:?}");
+                }
+            }
+            let head = parsed.lines.get(table.lines.start).map(|line| line.kind);
+            assert_eq!(head, Some(LineKind::TableHead(index)), "{text:?}");
+            assert_eq!(
+                parsed.lines.get(table.lines.start + 1).map(|line| line.kind),
+                Some(LineKind::TableDelimiter(index)),
+                "{text:?}"
+            );
+        }
+        for line in &parsed.lines {
+            if let LineKind::TableRow(index) | LineKind::TableHead(index) | LineKind::TableDelimiter(index) = line.kind
+            {
+                assert!(index < parsed.tables.len(), "table {index} exists in {text:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_prefix_cut_and_every_removed_line_is_read_without_a_panic() {
+    for text in SAMPLES {
+        for (at, _) in text.char_indices() {
+            let head = text.get(..at).unwrap_or_default();
+            let rest = text.get(at..).unwrap_or_default();
+            syntax(head);
+            syntax(rest);
+        }
+        for line in text.split('\n') {
+            let rest = text.replacen(line, "", 1);
+            syntax(&rest);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- the cache
+
+/// What `update` gives must be what `syntax` gives, every step of the way.
+fn check(cache: &mut SyntaxCache, text: &str) {
+    let got = cache.update(text).clone();
+    assert_eq!(got, syntax(text), "the cache differs for {text:?}");
+}
+
+#[test]
+fn the_cache_types_a_note_character_by_character() {
+    let notes = [
+        "# Title\n\nSome **bold** and `code` and [[note|alias]].\n\n- [x] done\n- item\n",
+        "| a | b |\n|:--|--:|\n| 1 | 2 |\n\n> [!tip]- Folded\n> quoted\n\n```rust\nx\n```\n",
+        "a %%comment\nover lines%% b\n\nfoot[^1]\n\n[^1]: note\n",
+    ];
+    for note in notes {
+        let mut cache = SyntaxCache::new();
+        let mut typed = String::new();
+        for ch in note.chars() {
+            typed.push(ch);
+            check(&mut cache, &typed);
+        }
+    }
+}
+
+#[test]
+fn the_cache_takes_characters_away_from_the_middle_outwards() {
+    let note = "# Title\n\nA paragraph with **bold**, `code`, [[link]] and a #tag.\n\n- a\n- b\n\n> quote\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, note);
+    let mut text = note.to_string();
+    while !text.is_empty() {
+        let middle = text.len() / 2;
+        let at = (0..middle).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        text.replace_range(at..at + 1, "");
+        check(&mut cache, &text);
+    }
+}
+
+#[test]
+fn the_cache_replaces_a_middle_line_without_reading_the_rest_again() {
+    let note = "# Title\n\nfirst\n\nsecond\n\nthird\n\n- a\n- b\n\n> quote\n\nlast\n";
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, note);
+    for replacement in ["changed", "a much longer line than before", "", "**bold**", "| a | b |"] {
+        let text = note.replacen("second", replacement, 1);
+        check(&mut cache, &text);
+    }
+    // Changing the line that holds the whole document still reads the same.
+    let text = note.replacen("# Title", "## Other", 1);
+    check(&mut cache, &text);
+}
+
+#[test]
+fn the_cache_keeps_up_with_shifting_offsets() {
+    // Inserting a block moves everything after it; the cache must follow.
+    let note = "one\n\ntwo\n\nthree\n\nfour\n";
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, note);
+    check(&mut cache, "one\n\nnew line\n\ntwo\n\nthree\n\nfour\n");
+    check(&mut cache, "one\n\ntwo\n\nthree\n\nfour\n");
+    check(&mut cache, "one\n\ntwo\n\nthree\n\nfour\n\nfive\n");
+    check(&mut cache, "zero\n\none\n\ntwo\n\nthree\n\nfour\n");
+}
+
+/// A note of about 300,000 bytes, with blank lines between its blocks.
+fn big_note(blocks: usize) -> String {
+    let mut text = String::with_capacity(blocks * 180);
+    for index in 0..blocks {
+        text.push_str(&format!("## Block {index}\n\n"));
+        text.push_str("Some **bold**, *emphasis* and `code` with a [[link]] and #tag.\n\n");
+        text.push_str("- [x] done\n- an item with ==highlight==\n\n");
+        text.push_str("> a quote\n> over two lines\n\n");
+        text.push_str("| a | b |\n| - | - |\n| 1 | 2 |\n\n");
+    }
+    text
+}
+
+#[test]
+#[ignore = "benchmark: 300,000 bytes take a moment to read"]
+fn a_big_note_is_read_and_updated_fast() {
+    let text = big_note(1800);
+    assert!(text.len() > 300_000, "the note is {} bytes", text.len());
+    let mut best = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let parsed = syntax(&text);
+        best = best.min(start.elapsed());
+        assert!(!parsed.lines.is_empty());
+    }
+    println!("syntax: {} bytes read in {best:?}", text.len());
+
+    let mut cache = SyntaxCache::new();
+    cache.update(&text);
+    let middle = text.len() / 2;
+    let at = (0..middle).next_back().filter(|at| text.is_char_boundary(*at)).unwrap_or(middle);
+    let mut times = Vec::new();
+    for _ in 0..15 {
+        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), "x", text.get(at..).unwrap_or_default());
+        let start = Instant::now();
+        let parsed = cache.update(&changed).clone();
+        times.push(start.elapsed());
+        assert_eq!(parsed.lines.len(), syntax(&changed).lines.len());
+    }
+    times.sort();
+    let median = times.get(times.len() / 2).copied().unwrap_or_default();
+    println!("update: {} bytes updated in {median:?}", text.len());
+    assert!(median < Duration::from_millis(1), "an update of {} bytes took {median:?}", text.len());
+}

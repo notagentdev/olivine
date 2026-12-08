@@ -519,8 +519,6 @@ impl Render for Sidebar {
             .bg(theme.surface)
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
-            .border_r_1()
-            .border_color(theme.border)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))

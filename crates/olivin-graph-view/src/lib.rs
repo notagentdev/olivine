@@ -51,6 +51,14 @@ pub enum GraphViewEvent {
     NodeActivated(String),
 }
 
+/// A colour for the nodes it names. A node in several groups takes the first
+/// group's colour; the colours are the caller's and do not follow the theme.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeGroup {
+    pub color: Hsla,
+    pub ids: Vec<String>,
+}
+
 /// The colour of a node of `kind`.
 fn node_color(kind: NodeKind, theme: &Theme) -> Hsla {
     match kind {
@@ -78,12 +86,37 @@ fn alpha(near: &[bool], kept: bool) -> f32 {
     if near.is_empty() || kept { 1.0 } else { DIM }
 }
 
-/// The colour of a node mark: the hovered neighbourhood takes
-/// [`olivin_ui::Theme::graph_node_focused`], the rest fades.
-fn node_paint(near: &[bool], node: u32, stock: Hsla, focused: Hsla) -> Hsla {
-    let kept = is_near(near, node);
-    let color = if kept { focused } else { stock };
-    color.opacity(alpha(near, kept))
+/// The colour of a node mark: the hovered node takes
+/// [`olivin_ui::Theme::graph_node_focused`], a neighbour keeps its own colour
+/// when it has a group and is focused otherwise, and the rest fades in its own
+/// colour. `stock` is the node's own colour, `grouped` whether a group gave it.
+fn node_paint(near: &[bool], hovered: Option<u32>, node: u32, stock: Hsla, grouped: bool, focused: Hsla) -> Hsla {
+    if near.is_empty() {
+        return stock;
+    }
+    if !is_near(near, node) {
+        return stock.opacity(DIM);
+    }
+    if hovered != Some(node) && grouped { stock } else { focused }
+}
+
+/// Each node's group colour, by node index, worked out once per change of the
+/// groups or of the graph. A group naming an id the graph does not have
+/// colours nothing; the first group naming a node wins.
+fn group_colors(scene: &Scene, groups: &[NodeGroup]) -> Vec<Option<Hsla>> {
+    let mut colors = vec![None; scene.len()];
+    if groups.is_empty() || colors.is_empty() {
+        return colors;
+    }
+    let index_of: HashMap<&str, usize> = scene.ids.iter().enumerate().map(|(index, id)| (id.as_str(), index)).collect();
+    for group in groups {
+        for id in &group.ids {
+            if let Some(slot) = index_of.get(id.as_str()).and_then(|&index| colors.get_mut(index)) {
+                slot.get_or_insert(group.color);
+            }
+        }
+    }
+    colors
 }
 
 /// What the pointer is dragging.
@@ -221,6 +254,9 @@ pub struct GraphView {
     labels: Rc<RefCell<HashMap<u32, ShapedLine>>>,
     /// Each node's colour, for the theme in `colors_for`.
     node_colors: Rc<Vec<Hsla>>,
+    /// The groups the caller gave, and each node's group colour by index.
+    groups: Vec<NodeGroup>,
+    group_colors: Rc<Vec<Option<Hsla>>>,
     /// The theme `node_colors` were built for; a change of the theme rebuilds
     /// them in the next frame and never otherwise.
     colors_for: Option<Appearance>,
@@ -261,6 +297,8 @@ impl GraphView {
             bounds: Rc::new(Cell::new(None)),
             labels: Rc::new(RefCell::new(HashMap::new())),
             node_colors: Rc::new(Vec::new()),
+            groups: Vec::new(),
+            group_colors: Rc::new(Vec::new()),
             colors_for: None,
             near: Rc::new(Vec::new()),
             hovered: None,
@@ -313,12 +351,25 @@ impl GraphView {
             self.fitting = true;
         }
         self.scene = Rc::new(scene);
+        self.group_colors = Rc::new(group_colors(&self.scene, &self.groups));
         self.labels.borrow_mut().clear();
         self.hovered = None;
         self.near = Rc::new(Vec::new());
         self.drag = None;
         self.resolve_highlighted();
         cx.notify();
+    }
+
+    /// Colours the nodes these groups name; the groups stay for later graphs.
+    pub fn set_groups(&mut self, groups: Vec<NodeGroup>, cx: &mut Context<Self>) {
+        self.groups = groups;
+        self.group_colors = Rc::new(group_colors(&self.scene, &self.groups));
+        cx.notify();
+    }
+
+    /// The groups the view draws, in the order they were given.
+    pub fn groups(&self) -> &[NodeGroup] {
+        &self.groups
     }
 
     /// Marks one node, e.g. the note open in the editor.
@@ -550,6 +601,8 @@ struct Paint {
     labels: Rc<RefCell<HashMap<u32, ShapedLine>>>,
     /// Each node's colour by kind, for the theme the view was drawn in.
     node_colors: Rc<Vec<Hsla>>,
+    /// Each node's group colour, where a group gave it one.
+    group_colors: Rc<Vec<Option<Hsla>>>,
     colors: PaintColors,
     bounds: Rc<Cell<Option<Rect>>>,
     meter: Rc<RefCell<Meter>>,
@@ -677,11 +730,12 @@ impl Paint {
             }
             let screen_radius = (radius * camera.zoom).max(MIN_SCREEN_RADIUS);
             let center = to_view(position);
+            let group = self.group_colors.get(node).copied().flatten();
             let color = if self.highlighted == Some(index) {
                 self.colors.highlighted
             } else {
-                let stock = self.node_colors.get(node).copied().unwrap_or(self.colors.highlighted);
-                node_paint(&self.near, index, stock, self.colors.focused)
+                let stock = group.or_else(|| self.node_colors.get(node).copied()).unwrap_or(self.colors.highlighted);
+                node_paint(&self.near, self.hovered, index, stock, group.is_some(), self.colors.focused)
             };
             let batch = match batches.iter().position(|(batch, _)| *batch == color) {
                 Some(batch) => batch,
@@ -1011,6 +1065,7 @@ impl Render for GraphView {
             grab,
             labels: self.labels.clone(),
             node_colors: self.node_colors.clone(),
+            group_colors: self.group_colors.clone(),
             colors,
             bounds: self.bounds.clone(),
             meter: self.meter.clone(),
@@ -1124,16 +1179,90 @@ mod tests {
 
         assert_eq!(alpha(&near, true), 1.0, "a node of the neighbourhood");
         assert_eq!(alpha(&near, false), DIM, "a node outside it");
-        assert_eq!(node_paint(&near, 0, stock, focused), focused, "the hovered node takes the focused colour");
-        assert_eq!(node_paint(&near, 1, stock, focused), focused, "so does its neighbour");
-        assert_eq!(node_paint(&near, 2, stock, focused), stock.opacity(DIM), "the rest fades");
+        assert_eq!(
+            node_paint(&near, Some(0), 0, stock, false, focused),
+            focused,
+            "the hovered node takes the focused colour"
+        );
+        assert_eq!(node_paint(&near, Some(0), 1, stock, false, focused), focused, "so does its neighbour");
+        assert_eq!(node_paint(&near, Some(0), 2, stock, false, focused), stock.opacity(DIM), "the rest fades");
         assert!(is_near_edge(&near, 0, 1), "a link of the neighbourhood");
         assert!(!is_near_edge(&near, 1, 2), "a link out of it fades with its node");
 
         let none: [bool; 0] = [];
         assert_eq!(alpha(&none, false), 1.0, "no hover, no fade");
         assert!(!is_near(&none, 0));
-        assert_eq!(node_paint(&none, 2, stock, focused), stock, "nothing is focused or faded");
+        assert_eq!(node_paint(&none, Some(0), 2, stock, false, focused), stock, "nothing is focused or faded");
+    }
+
+    /// The graph of the group tests: `GraphData` of one note per id.
+    fn scene_of(ids: &[&str]) -> Scene {
+        let nodes = ids
+            .iter()
+            .map(|id| olivin_core::GraphNode {
+                id: (*id).to_owned(),
+                label: (*id).to_owned(),
+                kind: NodeKind::Note,
+                degree: 0,
+            })
+            .collect();
+        Scene::build(&GraphData { nodes, edges: Vec::new() })
+    }
+
+    fn red() -> Hsla {
+        Hsla::from(gpui::rgb(0xfb464c))
+    }
+
+    fn blue() -> Hsla {
+        Hsla::from(gpui::rgb(0x53dfdd))
+    }
+
+    /// A node in no group, in one and in two: the first group wins.
+    #[test]
+    fn a_group_colours_its_nodes_and_the_first_one_naming_a_node_wins() {
+        let scene = scene_of(&["a.md", "b.md", "c.md"]);
+        assert_eq!(group_colors(&scene, &[]), vec![None, None, None], "no group, no colour");
+
+        let one = [NodeGroup { color: red(), ids: vec!["a.md".to_owned(), "b.md".to_owned()] }];
+        assert_eq!(group_colors(&scene, &one), vec![Some(red()), Some(red()), None], "a node of one group");
+
+        let two = [
+            NodeGroup { color: red(), ids: vec!["b.md".to_owned()] },
+            NodeGroup { color: blue(), ids: vec!["b.md".to_owned(), "c.md".to_owned()] },
+        ];
+        assert_eq!(
+            group_colors(&scene, &two),
+            vec![None, Some(red()), Some(blue())],
+            "a node in two groups takes the colour of the first"
+        );
+    }
+
+    /// An id the graph does not have colours nothing, and an empty list leaves
+    /// every node with its kind's colour.
+    #[test]
+    fn a_group_naming_an_unknown_node_is_ignored() {
+        let scene = scene_of(&["a.md", "b.md"]);
+        let groups = [NodeGroup { color: red(), ids: vec!["gone.md".to_owned(), "b.md".to_owned()] }];
+        assert_eq!(group_colors(&scene, &groups), vec![None, Some(red())], "the unknown id is skipped");
+
+        let empty = scene_of(&[]);
+        assert!(group_colors(&empty, &groups).is_empty(), "an empty graph needs no colours");
+        assert_eq!(group_colors(&scene, &[]), vec![None, None], "without groups the kind colours are drawn");
+    }
+
+    /// A hover focuses the hovered node; a neighbour keeps its group's colour
+    /// and is focused without one; everything else fades in its own colour.
+    #[test]
+    fn a_hover_keeps_a_group_colour_on_its_neighbours_and_fades_the_rest() {
+        let theme = Theme::dark();
+        let (own, focused) = (theme.graph_node, theme.graph_node_focused);
+        let near = [true, true, true, false];
+
+        assert_eq!(node_paint(&near, Some(0), 0, red(), true, focused), focused, "the hovered node is focused");
+        assert_eq!(node_paint(&near, Some(0), 1, own, false, focused), focused, "a neighbour without a group");
+        assert_eq!(node_paint(&near, Some(0), 2, blue(), true, focused), blue(), "a neighbour keeps its group colour");
+        assert_eq!(node_paint(&near, Some(0), 3, blue(), true, focused), blue().opacity(DIM), "the rest fades");
+        assert_eq!(node_paint(&near, Some(0), 3, own, false, focused), own.opacity(DIM));
     }
 }
 
@@ -1713,6 +1842,74 @@ mod ui_tests {
         assert!(animating(&view, cx), "a drag keeps the frames coming");
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         assert!(!animating(&view, cx));
+    }
+
+    /// The colour each node is drawn in by its group, where it has one.
+    fn node_groups(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Vec<Option<Hsla>> {
+        view.read_with(cx, |view, _| view.group_colors.as_ref().clone())
+    }
+
+    fn group(color: Hsla, ids: &[&str]) -> NodeGroup {
+        NodeGroup { color, ids: ids.iter().map(|id| (*id).to_owned()).collect() }
+    }
+
+    fn red() -> Hsla {
+        Hsla::from(gpui::rgb(0xfb464c))
+    }
+
+    fn blue() -> Hsla {
+        Hsla::from(gpui::rgb(0x53dfdd))
+    }
+
+    /// Groups set before their nodes arrive colour the nodes of a later graph,
+    /// and the groups read back as given.
+    #[gpui::test]
+    fn groups_colour_the_nodes_of_a_graph_that_comes_later(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        view.update(cx, |view, cx| view.set_groups(vec![group(red(), &["d.md"]), group(blue(), &["a.md"])], cx));
+        paint(&view, cx);
+        assert_eq!(node_groups(&view, cx), vec![Some(blue()), None, None], "`d.md` is not in this graph yet");
+        assert_eq!(view.read_with(cx, |view, _| view.groups().len()), 2, "the groups read back");
+
+        let graph = GraphData {
+            nodes: vec![graph_node("a.md", NodeKind::Note, 1), graph_node("d.md", NodeKind::Note, 1)],
+            edges: vec![edge(0, 1)],
+        };
+        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        paint(&view, cx);
+        assert_eq!(
+            node_groups(&view, cx),
+            vec![Some(blue()), Some(red())],
+            "a node of the new graph takes the colour of its group"
+        );
+
+        view.update(cx, |view, cx| view.set_groups(Vec::new(), cx));
+        paint(&view, cx);
+        assert_eq!(node_groups(&view, cx), vec![None, None], "no groups, the kind colours are drawn again");
+        assert!(view.read_with(cx, |view, _| view.groups().is_empty()));
+    }
+
+    /// A change of the theme recolours the nodes by kind and leaves the group
+    /// colours as the caller gave them.
+    #[gpui::test]
+    fn a_theme_change_keeps_the_group_colours(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        view.update(cx, |view, cx| view.set_groups(vec![group(red(), &["b.md"])], cx));
+        paint(&view, cx);
+        let (kind, groups) =
+            view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.group_colors.clone()));
+        assert_eq!(kind, vec![Theme::dark().graph_node; 3], "the kind colours of the dark theme");
+        assert_eq!(groups.as_ref().clone(), vec![None, Some(red()), None], "the group colour of `b.md`");
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app));
+        paint(&view, cx);
+        let (kind, groups) =
+            view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.group_colors.clone()));
+        assert_eq!(kind, vec![Theme::light().graph_node; 3], "the node colours follow the theme");
+        assert_eq!(groups.as_ref().clone(), vec![None, Some(red()), None], "the group colours do not");
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
+        paint(&view, cx);
     }
 
     /// A vault-sized random graph like the one the stress example generates:

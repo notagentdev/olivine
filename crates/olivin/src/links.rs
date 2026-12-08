@@ -133,8 +133,6 @@ impl Render for LinksPanel {
             .bg(theme.surface)
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
-            .border_l_1()
-            .border_color(theme.border)
             .overflow_hidden()
             .children(body)
     }
