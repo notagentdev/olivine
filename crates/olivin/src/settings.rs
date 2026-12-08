@@ -1,7 +1,7 @@
 //! The user's settings, one small JSON file beside the vault list.
 
-use std::io;
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeMap, io};
 
 use olivin_editor::Mode;
 use olivin_ui::ThemeMode;
@@ -14,13 +14,42 @@ pub(crate) const LINKS_WIDTH: f32 = 240.;
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
 pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 
+/// The tab the right panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RightTab {
+    #[default]
+    Links,
+    Outline,
+}
+
+impl RightTab {
+    /// The name of the tab, as the settings file spells it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Links => "links",
+            Self::Outline => "outline",
+        }
+    }
+
+    /// The tab a name stands for, unless no version of the app knows it.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "links" => Some(Self::Links),
+            "outline" => Some(Self::Outline),
+            _ => None,
+        }
+    }
+}
+
 /// What the app keeps between windows.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub theme: ThemeMode,
     pub editor_mode: Mode,
     pub sidebar_width: f32,
     pub links_width: f32,
+    pub right_tab: RightTab,
+    pub hotkeys: BTreeMap<String, Option<String>>,
 }
 
 impl Default for Settings {
@@ -30,6 +59,8 @@ impl Default for Settings {
             editor_mode: Mode::default(),
             sidebar_width: SIDEBAR_WIDTH,
             links_width: LINKS_WIDTH,
+            right_tab: RightTab::default(),
+            hotkeys: BTreeMap::new(),
         }
     }
 }
@@ -52,6 +83,22 @@ pub(crate) fn load_from(file: &Path) -> Settings {
         },
         sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
         links_width: width(&json, "links_width", LINKS_WIDTH),
+        right_tab: json
+            .get("right_tab")
+            .and_then(serde_json::Value::as_str)
+            .and_then(RightTab::from_name)
+            .unwrap_or_default(),
+        hotkeys: json
+            .get("hotkeys")
+            .and_then(serde_json::Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, key)| match key {
+                serde_json::Value::String(key) => Some((id.clone(), Some(key.clone()))),
+                serde_json::Value::Null => Some((id.clone(), None)),
+                _ => None,
+            })
+            .collect(),
     }
 }
 
@@ -72,21 +119,19 @@ fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
 }
 
 /// Writes `settings` to `file`, creating the folder around it when it is not there.
-pub(crate) fn save_to(file: &Path, settings: Settings) -> io::Result<()> {
+pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let Settings { theme, editor_mode, sidebar_width, links_width } = settings;
-    std::fs::write(
-        file,
-        format!(
-            "{{\n  \"theme\": \"{}\",\n  \"editor_mode\": \"{}\",\n  \"sidebar_width\": {},\n  \"links_width\": {}\n}}\n",
-            theme.as_str(),
-            editor_mode_name(editor_mode),
-            sidebar_width.round(),
-            links_width.round()
-        ),
-    )
+    let json = serde_json::json!({
+        "theme": settings.theme.as_str(),
+        "editor_mode": editor_mode_name(settings.editor_mode),
+        "sidebar_width": settings.sidebar_width.round(),
+        "links_width": settings.links_width.round(),
+        "right_tab": settings.right_tab.as_str(),
+        "hotkeys": settings.hotkeys,
+    });
+    std::fs::write(file, format!("{json:#}\n"))
 }
 
 #[cfg(test)]
@@ -108,9 +153,15 @@ mod tests {
     #[test]
     fn the_widths_the_editor_mode_and_the_theme_round_trip() {
         let (_dir, file) = temporary();
-        let settings =
-            Settings { theme: ThemeMode::Light, editor_mode: Mode::Source, sidebar_width: 360., links_width: 200. };
-        save_to(&file, settings).expect("the settings are written");
+        let settings = Settings {
+            theme: ThemeMode::Light,
+            editor_mode: Mode::Source,
+            sidebar_width: 360.,
+            links_width: 200.,
+            right_tab: RightTab::Outline,
+            ..Settings::default()
+        };
+        save_to(&file, &settings).expect("the settings are written");
         assert_eq!(load_from(&file), settings);
     }
 
@@ -131,9 +182,10 @@ mod tests {
     #[test]
     fn a_saved_mode_reads_back() {
         let (_dir, file) = temporary();
-        save_to(&file, Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
+        save_to(&file, &Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
         assert_eq!(load_from(&file).theme, ThemeMode::Dark);
-        save_to(&file, Settings { theme: ThemeMode::System, ..Settings::default() }).expect("the settings are written");
+        save_to(&file, &Settings { theme: ThemeMode::System, ..Settings::default() })
+            .expect("the settings are written");
         assert_eq!(load_from(&file).theme, ThemeMode::System);
     }
 
@@ -141,7 +193,7 @@ mod tests {
     fn a_missing_folder_is_created_on_save() {
         let (dir, file) = temporary();
         assert!(!dir.path().join("olivin").exists());
-        save_to(&file, Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
+        save_to(&file, &Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
         assert_eq!(load_from(&file).theme, ThemeMode::Dark);
     }
 

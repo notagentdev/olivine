@@ -13,7 +13,7 @@ use crate::query::{Query, fold};
 const CUT_AFTER: usize = 200;
 const CUT_BEFORE: usize = 60;
 /// At most this many lines of one note are reported.
-const MAX_LINES: usize = 5;
+pub(crate) const MAX_LINES: usize = 5;
 
 /// One line of a note that contains a term of the query.
 #[derive(Clone, Debug, PartialEq)]
@@ -45,18 +45,18 @@ pub struct SearchResult {
 #[derive(Default)]
 pub struct SearchIndex {
     /// Sorted, so equal matches come out in path order.
-    notes: BTreeMap<VaultPath, Note>,
+    pub(crate) notes: BTreeMap<VaultPath, Note>,
     /// The tags of the notes that have them.
     tags: BTreeMap<VaultPath, Vec<String>>,
 }
 
 /// What the index keeps per note.
-struct Note {
+pub(crate) struct Note {
     /// The text as it was given, for display.
-    text: String,
+    pub(crate) text: String,
     /// `text` lower-cased. Same bytes and same length, so an offset in one is an
     /// offset in the other.
-    lower: String,
+    pub(crate) lower: String,
     /// The path lower-cased, for name matches.
     lower_path: String,
 }
@@ -178,6 +178,17 @@ fn line_hit(line: u32, offset: usize, text: &str, lower: &str, terms: &[String])
             ranges.push(start..start + found.len());
         }
     }
+    line_hit_from(line, offset, text, lower, ranges)
+}
+
+/// [`line_hit`] for byte ranges that are already found in `lower`.
+pub(crate) fn line_hit_from(
+    line: u32,
+    offset: usize,
+    text: &str,
+    lower: &str,
+    mut ranges: Vec<Range<usize>>,
+) -> Option<LineHit> {
     ranges.sort_by_key(|range| (range.start, range.end));
     let first = ranges.first()?.start;
     let from = boundary_down(lower, first.saturating_sub(CUT_BEFORE));
