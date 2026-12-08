@@ -484,6 +484,7 @@ impl Editor {
     pub fn select_all(&mut self, cx: &mut Context<Self>);
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
+#[non_exhaustive]   // it grows with the editor: match what you need and end with a `_` arm
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link), OpenUrl(String), EmbedsChanged }
 
 // the files a note shows inside itself

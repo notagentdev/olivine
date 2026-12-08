@@ -134,6 +134,7 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum EditorEvent {
     /// The text was edited.
     Changed,
