@@ -65,6 +65,12 @@ gpui has a test platform: a window that exists only in memory, with simulated mo
 9. Caches survive frames, and the window drew frames while it opened: a test that asserts "nothing was shaped in this frame" must clear the cache first.
 10. `draw` returns no image: tests prove behaviour and that painting does not panic, not colours.
 
+11. Keys and typed text reach a view only while its focus handle is focused and a frame has been drawn since: click the view (or `window.focus`), draw, then `simulate_keystrokes` / `simulate_input`. Input before that is dropped without an error.
+12. `simulate_keystrokes("secondary-shift-z")` and the like work as written. `Modifiers::secondary_key()` is the modifier for a `secondary`-click. `simulate_click` is always a single click: a double-click is a raw `MouseDownEvent { click_count: 2, .. }` followed by its `MouseUpEvent`.
+13. `VisualTestContext::draw` leaves the window dirty, and the frame the window then draws by itself registers the same listeners again: a mouse event can arrive twice. Call `window.refresh()` after `draw` in the test's paint helper (see `crates/olivin-whiteboard/src/ui_tests.rs`), or assert only what is the same after one or two deliveries.
+14. To click an element of a view built from `div`s, give it a `debug_selector` and ask `cx.debug_bounds("name")` for its bounds (see `named` in `crates/olivin/src/lib.rs`).
+15. A parent that uses `track_focus` takes the focus on every press inside it. A child that focuses something else in its own mouse-down handler must call `window.prevent_default()`, or the parent takes the focus back in the same press.
+
 After every step of a test, draw, so every paint path runs: a panic while painting must fail a test, not the first frame on a user's screen.
 
 ## Running a window while you work

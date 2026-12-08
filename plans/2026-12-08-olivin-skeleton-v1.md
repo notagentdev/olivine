@@ -35,7 +35,7 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 14. Verify every worker result by reading the diff and running its build and tests, then merge the branches into main one at a time, fixing interface drift at the seams.
 - [x] 15. Wire the real crates into the app shell: vault picker and recent vaults, file tree, opening notes in the editor, the graph tab fed by the index, whiteboard tabs, and live refresh from the file watcher.
 - [x] 16. Measure the graph view on a generated vault of several thousand notes and tune simulation and drawing until frame times stay within one display refresh during pan, zoom and drag.
-- [ ] 17. Add the continuous-integration workflow that builds and tests on macOS, Windows and Linux, and resolve platform differences it reveals in paths, key bindings and system libraries.
+- [ ] 17. (Workflow added in `.github/workflows/ci.yml`; it has not run, the repository has no remote yet, so platform differences are still unknown.) Add the continuous-integration workflow that builds and tests on macOS, Windows and Linux, and resolve platform differences it reveals in paths, key bindings and system libraries.
 
 ## Verification Criteria
 
