@@ -1598,6 +1598,7 @@ impl Workspace {
                     LinkAction::Nothing => {}
                 }
             }
+            EditorEvent::OpenUrl(url) => cx.open_url(url),
         }
     }
 
