@@ -13,6 +13,7 @@ fn main() {
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);
+        olivin::init(cx);
 
         // `OLIVIN_QUIT_AFTER=<seconds>`: quit by itself, for scripted checks, and
         // never take the focus from whoever is using the machine.
