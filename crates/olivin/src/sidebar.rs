@@ -574,6 +574,13 @@ impl Sidebar {
     pub(crate) fn active_for_test(&self) -> Option<String> {
         self.active.as_ref().map(|path| path.as_str().to_string())
     }
+
+    /// The labels of the open menu, top to bottom.
+    pub(crate) fn menu_for_test(&self) -> Vec<&'static str> {
+        let Some(menu) = self.menu.as_ref() else { return Vec::new() };
+        let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
+        menu_actions(target, self.board_open).iter().map(MenuAction::label).collect()
+    }
 }
 
 #[cfg(test)]

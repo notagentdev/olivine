@@ -115,6 +115,12 @@ impl Switcher {
         self.input.read(cx).text().to_string()
     }
 
+    /// How many files the panel offers.
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Moves the mark to `index`, wrapping around, and shows it.
     fn mark(&mut self, index: usize, cx: &mut Context<Self>) {
         if self.rows.is_empty() {
