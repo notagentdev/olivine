@@ -680,12 +680,17 @@ pub fn rename_property(text: &str, from: &str, to: &str) -> Option<Edit>;
   `Number`; a date is a `Date`, with a time a `DateTime`; any other scalar is `Text`, without its quotes and with
   its escapes resolved. A flow list (`[a, b]`) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
   `aliases` and `cssclasses` are always a `List`: a scalar there is a list of one, and `tags: a, b` is the two tags
-  `a` and `b`. Everything else is `Other`.
+  `a` and `b`. Everything else is `Other`. A flow list that holds a list or a mapping (`[{a: 1}]`, `[[a, b], c]`, the
+  unquoted `[[Link]]`) is `Other`: the reader does not flatten what it cannot give back.
 - `set_property`: an entry with that key is replaced, and every other byte of the note stays as it is: the other
   entries, their order, comments, nested values, the text below. A new key is added after the last entry. A note
   without front matter gets one at its start. Written forms: `Text` bare when YAML reads it back as the same text,
   else in double quotes; a `List` as a block list (`key:` and one `  - item` line per item), an empty one as
   `key: []`; a `Number` in its shortest form; `true` and `false`; `Other` as given.
+- The writer never writes what the reader would give back as another type. For `tags`, `aliases` and `cssclasses`
+  a value that is no `List` is written as a list of one. A `Number` that is not finite, and a `Date` or `DateTime`
+  whose text is no date, are written as quoted text and read back as `Text`. The law below holds for every value
+  the reader can give back.
 - `remove_property`: the entry goes; when it was the last one the front matter goes with its two fences.
   `rename_property`: only the key changes. Both are `None` when no entry has the key.
 - Law, tested with generated values: after `set_property(text, key, value)` is applied, `properties` gives
