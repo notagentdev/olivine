@@ -124,9 +124,175 @@ pub struct State {
 }
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
-/// on a line of this kind: the editor's own, on every key.
-pub fn keys(_line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
-    Keys::default()
+/// on a line of this kind: `enter` starts the next item, `tab` pushes the items
+/// the caret or the selection touches one level in and `shift-tab` one level
+/// out. Every key that changes the note is one edit, so one undo step.
+pub fn keys(
+    syntax: &Syntax,
+    text: &str,
+    line: &Line,
+    _state: &mut State,
+    offset: usize,
+    selection: Option<&Range<usize>>,
+) -> Keys {
+    let Some(item) = item_of(line) else {
+        return Keys::default();
+    };
+    let mut keys = Keys { enter: Some(enter(text, line, item)), ..Keys::default() };
+    let touched = selection.cloned().unwrap_or(offset..offset);
+    let affected: Vec<&Line> = syntax
+        .lines
+        .iter()
+        .filter(|line| item_of(line).is_some())
+        .filter(|line| line.range.start <= touched.end && touched.start <= line.range.end)
+        .collect();
+    let Some(level) = level(syntax, affected.first().copied().unwrap_or(line)) else {
+        return keys;
+    };
+    let indented: Vec<&Line> = affected.iter().copied().filter(|line| may_indent(syntax, line, level)).collect();
+    let outdented: Vec<&Line> =
+        affected.iter().copied().filter(|line| indent(line).is_some_and(|inset| inset > 0)).collect();
+    // An item that cannot go deeper still claims `tab`, so no tab character
+    // lands in it: the key does nothing at all.
+    let nothing = Edit::Replace { range: offset..offset, text: String::new(), select: offset..offset };
+    keys.tab = Some(shift(text, &indented, offset, level, Stage::Before).unwrap_or(nothing));
+    keys.shift_tab = shift(text, &outdented, offset, level, Stage::After);
+    keys
+}
+
+/// The innermost item of a line that has a marker of its own: `None` on a
+/// continuation line, and on a line that is no item at all.
+fn item_of(line: &Line) -> Option<&Prefix> {
+    line.prefix.iter().rev().find(|prefix| matches!(prefix, Prefix::Item { marker, .. } if !marker.is_empty()))
+}
+
+/// The text of a new item after `enter` on `line`: the next number, an empty
+/// task box, and the same markers and inset before it.
+fn enter(text: &str, line: &Line, item: &Prefix) -> Edit {
+    let Prefix::Item { marker, number, task } = item else {
+        return Edit::Insert("\n".to_owned());
+    };
+    let content = content_start(text, marker, task.as_ref());
+    if text.get(content..line.range.end).is_none_or(|content| content.trim().is_empty()) {
+        // An empty item: `enter` takes its marker away and leaves an empty line.
+        return Edit::Replace {
+            range: line.range.clone(),
+            text: String::new(),
+            select: line.range.start..line.range.start,
+        };
+    }
+    let source = text.get(line.range.start..marker.start).unwrap_or_default();
+    let marker = text.get(marker.start..marker.end).unwrap_or_default();
+    let next = next_marker(marker, *number, task.is_some());
+    Edit::Insert(format!("\n{source}{next}"))
+}
+
+/// Where the text of an item starts: after its marker, its task box and the
+/// space that follows either.
+fn content_start(text: &str, marker: &Range<usize>, task: Option<&Task>) -> usize {
+    let mut start = task.map_or(marker.end, |task| task.range.end);
+    if text.as_bytes().get(start) == Some(&b' ') {
+        start += 1;
+    }
+    start
+}
+
+/// The marker of the item after `marker`: a number one higher, an empty task
+/// box in place of a done one.
+fn next_marker(marker: &str, number: Option<u64>, task: bool) -> String {
+    let mut next = marker.to_owned();
+    if let Some(number) = number
+        && let Some(rest) = marker.strip_prefix(&number.to_string())
+    {
+        next = format!("{}{rest}", number + 1);
+    }
+    if task {
+        next.push_str("[ ] ");
+    }
+    next
+}
+
+/// How many spaces an item is pushed in by: what lies before its marker.
+fn indent(line: &Line) -> Option<usize> {
+    let Prefix::Item { marker, .. } = item_of(line)? else {
+        return None;
+    };
+    marker.start.checked_sub(line.range.start)
+}
+
+/// Whether `tab` may push `line` one level in: no deeper than one level below
+/// the item above it.
+fn may_indent(syntax: &Syntax, line: &Line, level: usize) -> bool {
+    let Some(index) = syntax.lines.iter().position(|candidate| candidate.range == line.range) else {
+        return false;
+    };
+    let above = syntax.lines.get(..index).and_then(|lines| lines.iter().rev().find_map(indent));
+    let Some(above) = above else {
+        return false;
+    };
+    indent(line).is_some_and(|indent| indent < above + level)
+}
+
+/// How many spaces one level of the list in front of `line` is: the width of
+/// the marker of the item above it.
+fn level(syntax: &Syntax, line: &Line) -> Option<usize> {
+    let index = syntax.lines.iter().position(|candidate| candidate.range == line.range)?;
+    let above = syntax.lines.get(..index)?.iter().rev().find_map(item_of)?;
+    let Prefix::Item { marker, .. } = above else {
+        return None;
+    };
+    marker.end.checked_sub(marker.start)
+}
+
+/// The lines whose text the note gives back, one level of inset added
+/// (`Stage::Before`) or taken away (`Stage::After`) — as one edit, so as one
+/// undo step. `None` when nothing changes.
+fn shift(text: &str, lines: &[&Line], offset: usize, level: usize, stage: Stage) -> Option<Edit> {
+    let first = lines.first()?;
+    let last = lines.last()?;
+    let range = first.range.start..last.range.end;
+    let mut rebuilt = String::with_capacity(range.len());
+    let mut delta: isize = 0;
+    let mut changed = false;
+    let mut cursor = range.start;
+    for line in lines {
+        rebuilt.push_str(text.get(cursor..line.range.start)?);
+        cursor = line.range.end;
+        let Prefix::Item { marker, .. } = item_of(line)? else {
+            return None;
+        };
+        let source = text.get(line.range.start..line.range.end)?;
+        let cut = marker.start.checked_sub(line.range.start)?;
+        let before = source.get(..cut)?;
+        match stage {
+            Stage::Before => {
+                rebuilt.push_str(before);
+                rebuilt.push_str(&" ".repeat(level));
+                if marker.start <= offset {
+                    delta += level as isize;
+                }
+                changed = true;
+            }
+            Stage::After => {
+                let trimmed = before.trim_end_matches(' ');
+                let removed = (before.len() - trimmed.len()).min(level);
+                rebuilt.push_str(before.get(..before.len() - removed)?);
+                if removed > 0 && marker.start.saturating_sub(removed) <= offset && offset <= marker.start {
+                    delta -= removed as isize;
+                }
+                changed |= removed > 0;
+            }
+        }
+        rebuilt.push_str(source.get(cut..)?);
+    }
+    rebuilt.push_str(text.get(cursor..range.end)?);
+    if !changed {
+        return None;
+    }
+    let start = range.start as isize;
+    let end = range.end as isize;
+    let caret = ((offset as isize + delta).clamp(start, end)) as usize;
+    Some(Edit::Replace { range, text: rebuilt, select: caret..caret })
 }
 
 /// What typed or pasted text does in place of the selection: the editor's own,

@@ -182,9 +182,9 @@ struct Boxed {
 }
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
-/// on a line of this kind: the editor's own, on every key.
-pub fn keys(_line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
-    Keys::default()
+/// on a line of this kind: `enter` starts the next line of the quote.
+pub fn keys(text: &str, line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
+    quote::next_line(text, line)
 }
 
 /// What typed or pasted text does in place of the selection: the editor's own,

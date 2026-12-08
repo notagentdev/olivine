@@ -473,11 +473,11 @@ pub fn keys(syntax: &Syntax, text: &str, state: &mut State, offset: usize, selec
         return Keys::default();
     };
     match owner_of(syntax, line) {
-        Owner::Callout => callout::keys(line, &mut state.callout, selection),
+        Owner::Callout => callout::keys(text, line, &mut state.callout, selection),
         Owner::Code => code::keys(line, &mut state.code, selection),
         Owner::Embed => embed::keys(line, &mut state.embed, selection),
-        Owner::List => list::keys(line, &mut state.list, selection),
-        Owner::Quote => quote::keys(line, &mut state.quote, selection),
+        Owner::List => list::keys(syntax, text, line, &mut state.list, offset, selection),
+        Owner::Quote => quote::keys(text, line, &mut state.quote, selection),
         Owner::Rule => rule::keys(line, &mut state.rule, selection),
         Owner::Table => table::keys(syntax, text, line, &mut state.table, offset, selection),
         #[cfg(test)]
@@ -910,10 +910,11 @@ mod tests {
     }
 
     #[test]
-    fn no_block_claims_a_key_or_a_click_of_its_own_yet() {
+    fn a_line_of_no_kind_of_its_own_claims_no_key() {
         // A table is not in the note: it claims its keys, its text and its
-        // moves of its own, which `table` tests.
-        let text = "# h\n\n- a\n\n> b\n\n```\nx\n```\n\n![[p.png]]";
+        // moves of its own, which `table` tests. A list item and a quote do
+        // claim `enter`, which their own tests cover.
+        let text = "# h\n\nparagraph\n\n```\nx\n```\n\n![[p.png]]";
         let parsed = syntax::syntax(text);
         let mut state = State::default();
         for (index, line) in parsed.lines.iter().enumerate() {

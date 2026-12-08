@@ -161,3 +161,113 @@ fn source_mode_ticks_a_task_from_its_characters(cx: &mut TestAppContext) {
     click_at(&view, cx, 0, box_middle(), px(8.));
     assert_eq!(text(&view, cx), "- [ ] open");
 }
+
+/// Puts the caret at `offset`, with nothing selected.
+fn move_caret(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) {
+    view.update(cx, |view, _| view.buffer.move_to(offset, false));
+}
+
+#[gpui::test]
+fn enter_starts_the_next_item_with_the_same_marker(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 3);
+    press(&view, cx, "enter");
+    assert_eq!(text(&view, cx), "- a\n- ");
+    assert_eq!(caret(&view, cx), 6, "the caret waits for the text of the new item");
+}
+
+#[gpui::test]
+fn enter_numbers_the_next_item_one_higher(cx: &mut TestAppContext) {
+    let (view, cx) = open("1. one", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 6);
+    press(&view, cx, "enter");
+    assert_eq!(text(&view, cx), "1. one\n2. ");
+}
+
+#[gpui::test]
+fn enter_in_a_task_starts_an_empty_task_box(cx: &mut TestAppContext) {
+    let (view, cx) = open("- [x] done", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 10);
+    press(&view, cx, "enter");
+    assert_eq!(text(&view, cx), "- [x] done\n- [ ] ");
+}
+
+#[gpui::test]
+fn enter_in_an_empty_item_takes_its_marker_away(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a\n- ", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 6);
+    press(&view, cx, "enter");
+    assert_eq!(text(&view, cx), "- a\n");
+    assert_eq!(caret(&view, cx), 4);
+}
+
+#[gpui::test]
+fn shift_enter_breaks_the_line_without_a_new_item(cx: &mut TestAppContext) {
+    let (view, cx) = open("- ab", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 3);
+    press(&view, cx, "shift-enter");
+    assert_eq!(text(&view, cx), "- a\nb");
+}
+
+#[gpui::test]
+fn tab_indents_an_item_one_level_below_the_one_above(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a\n- b", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 5);
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "- a\n  - b");
+
+    // One key, one undo step.
+    press(&view, cx, "secondary-z");
+    assert_eq!(text(&view, cx), "- a\n- b");
+}
+
+#[gpui::test]
+fn tab_goes_no_deeper_than_one_level_below_the_item_above(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a\n  - b\n  - c", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 17);
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "- a\n  - b\n    - c");
+    // It is already one below the item above: nothing deeper.
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "- a\n  - b\n    - c");
+}
+
+#[gpui::test]
+fn shift_tab_takes_a_level_away(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a\n  - b", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 8);
+    press(&view, cx, "shift-tab");
+    assert_eq!(text(&view, cx), "- a\n- b");
+    // A top level item is already out: the key does nothing.
+    press(&view, cx, "shift-tab");
+    assert_eq!(text(&view, cx), "- a\n- b");
+}
+
+#[gpui::test]
+fn tab_indents_every_item_the_selection_touches_in_one_undo_step(cx: &mut TestAppContext) {
+    let (view, cx) = open("- a\n- b\n- c", cx);
+    focus(&view, cx);
+    view.update(cx, |view, _| view.buffer.select(4..11));
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "- a\n  - b\n  - c");
+
+    press(&view, cx, "secondary-z");
+    assert_eq!(text(&view, cx), "- a\n- b\n- c");
+}
+
+#[gpui::test]
+fn enter_feeds_a_list_item_inside_a_quote_with_its_markers(cx: &mut TestAppContext) {
+    let (view, cx) = open("> - a", cx);
+    focus(&view, cx);
+    move_caret(&view, cx, 5);
+    press(&view, cx, "enter");
+    assert_eq!(text(&view, cx), "> - a\n> - ");
+}

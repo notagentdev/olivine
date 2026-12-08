@@ -274,3 +274,27 @@ fn every_kind_of_callout_has_a_name_and_a_place_in_the_palette() {
     assert_eq!(hue(CalloutKind::Example), Some(Hue::Purple));
     assert_eq!(hue(CalloutKind::Note), Some(Hue::Blue));
 }
+
+fn press(view: &Entity<Editor>, cx: &mut VisualTestContext, keys: &str) {
+    paint(view, cx);
+    cx.simulate_keystrokes(keys);
+    paint(view, cx);
+}
+
+#[gpui::test]
+fn enter_starts_the_next_line_of_the_callout_with_its_marker(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!tip] A title", cx);
+    focus(&view, cx);
+    view.update(cx, |view, _| view.buffer.move_to(17, false));
+    press(&view, cx, "enter");
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "> [!tip] A title\n> ");
+}
+
+#[gpui::test]
+fn enter_in_a_line_of_nothing_but_markers_takes_them_away(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]\n> ", cx);
+    focus(&view, cx);
+    view.update(cx, |view, _| view.buffer.move_to(13, false));
+    press(&view, cx, "enter");
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "> [!note]\n");
+}
