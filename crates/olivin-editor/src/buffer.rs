@@ -1,0 +1,693 @@
+//! The text buffer: text, selection and edit history. No gpui in here.
+
+use std::ops::Range;
+
+use unicode_segmentation::UnicodeSegmentation;
+
+/// How many undo steps are kept.
+pub const MAX_UNDO: usize = 200;
+
+/// One undo step.
+#[derive(Clone, Debug)]
+struct Snapshot {
+    text: String,
+    anchor: usize,
+    head: usize,
+}
+
+/// The text being edited, its selection (anchor and head) and its history.
+///
+/// Offsets are byte offsets. They always sit on a grapheme boundary, so a
+/// `\r\n` line break or an emoji is one step for the caret and for delete.
+#[derive(Clone, Debug)]
+pub struct Buffer {
+    text: String,
+    anchor: usize,
+    head: usize,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The last edit was a single typed character, so the next one joins it.
+    merging: bool,
+    version: u64,
+}
+
+impl Buffer {
+    pub fn new(text: String) -> Self {
+        Self { text, anchor: 0, head: 0, undo: Vec::new(), redo: Vec::new(), merging: false, version: 1 }
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// Bumped after every change, so a layout can tell whether it is stale.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The moving end of the selection: where the caret is.
+    pub fn cursor(&self) -> usize {
+        self.head
+    }
+
+    /// The fixed end of the selection.
+    pub fn anchor(&self) -> usize {
+        self.anchor
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.anchor != self.head
+    }
+
+    /// The selection as an ordered byte range, if there is one.
+    pub fn selection(&self) -> Option<Range<usize>> {
+        self.has_selection().then(|| self.anchor.min(self.head)..self.anchor.max(self.head))
+    }
+
+    /// Replaces the whole text without recording undo. The user did not type this.
+    pub fn set_text(&mut self, text: String) {
+        if text == self.text {
+            return;
+        }
+        self.text = text;
+        self.anchor = 0;
+        self.head = 0;
+        self.undo.clear();
+        self.redo.clear();
+        self.merging = false;
+        self.version += 1;
+    }
+
+    /// The largest grapheme boundary at or before `offset`, clamped to the text.
+    pub fn clamp_offset(&self, offset: usize) -> usize {
+        if offset >= self.text.len() {
+            return self.text.len();
+        }
+        let mut boundary = 0;
+        for (start, _) in self.text.grapheme_indices(true) {
+            if start > offset {
+                break;
+            }
+            boundary = start;
+        }
+        boundary
+    }
+
+    /// The first grapheme boundary after `offset`, or the end of the text.
+    pub fn next_boundary(&self, offset: usize) -> usize {
+        for (start, _) in self.text.grapheme_indices(true) {
+            if start > offset {
+                return start;
+            }
+        }
+        self.text.len()
+    }
+
+    /// The grapheme boundary before `offset`, or 0.
+    pub fn prev_boundary(&self, offset: usize) -> usize {
+        let mut boundary = 0;
+        for (start, _) in self.text.grapheme_indices(true) {
+            if start >= offset {
+                break;
+            }
+            boundary = start;
+        }
+        boundary
+    }
+
+    /// Whether the grapheme at `offset` is part of a word.
+    fn is_word_at(&self, offset: usize) -> bool {
+        self.text.get(offset..).and_then(|rest| rest.chars().next()).is_some_and(is_word)
+    }
+
+    /// Pushes the current state as an undo step, unless it continues the last one.
+    fn record(&mut self, merging: bool) {
+        if merging && self.merging {
+            return;
+        }
+        self.merging = merging;
+        self.undo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        if self.undo.len() > MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn replace_with(&mut self, range: Range<usize>, text: &str, merging: bool) -> bool {
+        let start = self.clamp_offset(range.start);
+        let end = self.clamp_offset(range.end).max(start);
+        if start == end && text.is_empty() {
+            return false;
+        }
+        self.record(merging);
+        self.text.replace_range(start..end, text);
+        self.head = start + text.len();
+        self.anchor = self.head;
+        self.version += 1;
+        true
+    }
+
+    /// Inserts typed text over the selection. Single characters in a row share one undo step.
+    pub fn insert(&mut self, text: &str) -> bool {
+        let merging = !self.has_selection() && text.chars().count() == 1;
+        let range = self.selection().unwrap_or(self.head..self.head);
+        self.replace_with(range, text, merging)
+    }
+
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.replace_with(range, text, false)
+    }
+
+    /// Replaces `range` as part of an IME composition: the steps share one undo entry.
+    pub fn compose(&mut self, range: Range<usize>, text: &str) -> bool {
+        self.replace_with(range, text, true)
+    }
+
+    pub fn delete_selection(&mut self) -> bool {
+        let Some(range) = self.selection() else {
+            return false;
+        };
+        self.replace_with(range, "", false)
+    }
+
+    pub fn delete_backward(&mut self) -> bool {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        let start = self.prev_boundary(self.head);
+        self.replace_with(start..self.head, "", false)
+    }
+
+    pub fn delete_forward(&mut self) -> bool {
+        if self.has_selection() {
+            return self.delete_selection();
+        }
+        let end = self.next_boundary(self.head);
+        self.replace_with(self.head..end, "", false)
+    }
+
+    /// Puts the caret at `offset`, keeping the anchor when `extend` is set.
+    pub fn move_to(&mut self, offset: usize, extend: bool) {
+        let offset = self.clamp_offset(offset);
+        if !extend {
+            self.anchor = offset;
+        }
+        self.head = offset;
+        self.merging = false;
+    }
+
+    /// Selects `range`, with the caret at its end.
+    pub fn select(&mut self, range: Range<usize>) {
+        let start = self.clamp_offset(range.start);
+        let end = self.clamp_offset(range.end).max(start);
+        self.anchor = start;
+        self.head = end;
+        self.merging = false;
+    }
+
+    pub fn select_all(&mut self) {
+        self.select(0..self.text.len());
+    }
+
+    pub fn left(&mut self, extend: bool) {
+        match self.selection() {
+            Some(range) if !extend => self.move_to(range.start, false),
+            _ => self.move_to(self.prev_boundary(self.head), extend),
+        }
+    }
+
+    pub fn right(&mut self, extend: bool) {
+        match self.selection() {
+            Some(range) if !extend => self.move_to(range.end, false),
+            _ => self.move_to(self.next_boundary(self.head), extend),
+        }
+    }
+
+    pub fn line_start(&mut self, extend: bool) {
+        let start = self.text.get(..self.head).unwrap_or_default().rfind('\n').map_or(0, |index| index + 1);
+        self.move_to(start, extend);
+    }
+
+    pub fn line_end(&mut self, extend: bool) {
+        let rest = self.text.get(self.head..).unwrap_or_default();
+        let end = rest.find('\n').map_or(self.text.len(), |index| self.head + index);
+        // A `\r\n` break: stop before the `\r`.
+        let end = self.text.get(..end).and_then(|line| line.strip_suffix('\r')).map_or(end, |line| line.len());
+        self.move_to(end, extend);
+    }
+
+    pub fn doc_start(&mut self, extend: bool) {
+        self.move_to(0, extend);
+    }
+
+    pub fn doc_end(&mut self, extend: bool) {
+        self.move_to(self.text.len(), extend);
+    }
+
+    /// Moves the caret to the start of the word before it, e.g. for `alt-left`.
+    pub fn word_left(&mut self, extend: bool) {
+        let mut offset = self.head;
+        while offset > 0 {
+            let previous = self.prev_boundary(offset);
+            if self.is_word_at(previous) {
+                break;
+            }
+            offset = previous;
+        }
+        while offset > 0 {
+            let previous = self.prev_boundary(offset);
+            if !self.is_word_at(previous) {
+                break;
+            }
+            offset = previous;
+        }
+        self.move_to(offset, extend);
+    }
+
+    /// Moves the caret past the word at it and the gap after it, e.g. for `alt-right`.
+    pub fn word_right(&mut self, extend: bool) {
+        let mut offset = self.head;
+        while offset < self.text.len() {
+            if !self.is_word_at(offset) {
+                break;
+            }
+            offset = self.next_boundary(offset);
+        }
+        while offset < self.text.len() {
+            if self.is_word_at(offset) {
+                break;
+            }
+            offset = self.next_boundary(offset);
+        }
+        self.move_to(offset, extend);
+    }
+
+    /// Selects the word (or the run of non-word characters) at `offset`.
+    pub fn select_word_at(&mut self, offset: usize) -> bool {
+        let mut start = self.clamp_offset(offset);
+        if start == self.text.len() && start > 0 {
+            start = self.prev_boundary(start);
+        }
+        let word = self.is_word_at(start);
+        let mut end = self.next_boundary(start);
+        while start > 0 {
+            let previous = self.prev_boundary(start);
+            if self.is_word_at(previous) != word {
+                break;
+            }
+            start = previous;
+        }
+        while end < self.text.len() {
+            if self.is_word_at(end) != word {
+                break;
+            }
+            end = self.next_boundary(end);
+        }
+        if start == end {
+            return false;
+        }
+        self.anchor = start;
+        self.head = end;
+        self.merging = false;
+        true
+    }
+
+    pub fn undo(&mut self) -> bool {
+        let Some(snapshot) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        self.restore(snapshot);
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        let Some(snapshot) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        self.restore(snapshot);
+        true
+    }
+
+    fn restore(&mut self, snapshot: Snapshot) {
+        self.text = snapshot.text;
+        self.anchor = self.clamp_offset(snapshot.anchor);
+        self.head = self.clamp_offset(snapshot.head);
+        self.merging = false;
+        self.version += 1;
+    }
+
+    /// How many undo steps are recorded.
+    pub fn undo_depth(&self) -> usize {
+        self.undo.len()
+    }
+}
+
+fn is_word(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The byte offset of the UTF-16 offset `offset`, clamped to the text.
+///
+/// An offset inside a surrogate pair or inside a multi-byte character rounds
+/// down to the start of that character.
+pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    let mut utf16 = 0;
+    for (byte, c) in text.char_indices() {
+        if utf16 >= offset {
+            return byte;
+        }
+        utf16 += c.len_utf16();
+        if utf16 > offset {
+            return byte;
+        }
+    }
+    text.len()
+}
+
+/// The UTF-16 offset of the byte offset `byte`, clamped to the text.
+pub fn byte_to_utf16(text: &str, byte: usize) -> usize {
+    let mut utf16 = 0;
+    for (start, c) in text.char_indices() {
+        if start + c.len_utf8() > byte {
+            break;
+        }
+        utf16 += c.len_utf16();
+    }
+    utf16
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn buffer(text: &str) -> Buffer {
+        Buffer::new(text.to_string())
+    }
+
+    #[test]
+    fn new_starts_at_the_top_without_selection() {
+        let buffer = buffer("hello");
+        assert_eq!(buffer.cursor(), 0);
+        assert_eq!(buffer.selection(), None);
+        assert!(!buffer.has_selection());
+        assert_eq!(buffer.version(), 1);
+    }
+
+    #[test]
+    fn typing_advances_the_caret() {
+        let mut buffer = buffer("");
+        assert!(buffer.insert("a"));
+        assert!(buffer.insert("é"));
+        assert_eq!(buffer.text(), "aé");
+        assert_eq!(buffer.cursor(), "aé".len());
+        assert_eq!(buffer.version(), 3);
+        assert!(!buffer.insert(""));
+    }
+
+    #[test]
+    fn typing_over_a_selection_replaces_it() {
+        let mut buffer = buffer("hello world");
+        buffer.select(6..11);
+        assert!(buffer.insert("there"));
+        assert_eq!(buffer.text(), "hello there");
+        assert_eq!(buffer.cursor(), 11);
+        assert_eq!(buffer.selection(), None);
+    }
+
+    #[test]
+    fn a_run_of_single_characters_is_one_undo_step() {
+        let mut buffer = buffer("");
+        for c in ["a", "b", "c"] {
+            assert!(buffer.insert(c));
+        }
+        assert_eq!(buffer.undo_depth(), 1);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+        assert!(!buffer.undo());
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "abc");
+    }
+
+    #[test]
+    fn a_longer_insert_breaks_the_run() {
+        let mut buffer = buffer("");
+        assert!(buffer.insert("a"));
+        assert!(buffer.insert("b"));
+        assert!(buffer.insert(" "));
+        assert_eq!(buffer.undo_depth(), 1);
+        assert!(buffer.insert("hi"));
+        assert_eq!(buffer.undo_depth(), 2);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "ab ");
+    }
+
+    #[test]
+    fn a_new_edit_clears_redo() {
+        let mut buffer = buffer("");
+        assert!(buffer.insert("a"));
+        assert!(buffer.insert(" "));
+        assert!(buffer.undo());
+        assert!(buffer.insert("b"));
+        assert!(!buffer.redo());
+        assert_eq!(buffer.text(), "b");
+    }
+
+    #[test]
+    fn undo_is_capped() {
+        let mut buffer = buffer("");
+        for _ in 0..(MAX_UNDO + 50) {
+            buffer.move_to(buffer.text().len(), false);
+            assert!(buffer.insert("x"));
+        }
+        assert_eq!(buffer.undo_depth(), MAX_UNDO);
+        while buffer.undo() {}
+        assert_eq!(buffer.text().len(), 50);
+    }
+
+    #[test]
+    fn deleting_takes_whole_graphemes() {
+        let mut buffer = buffer("aé😀");
+        buffer.doc_end(false);
+        assert!(buffer.delete_backward());
+        assert_eq!(buffer.text(), "aé");
+        assert!(buffer.delete_backward());
+        assert_eq!(buffer.text(), "a");
+        assert!(buffer.delete_backward());
+        assert!(!buffer.delete_backward());
+        assert_eq!(buffer.text(), "");
+    }
+
+    #[test]
+    fn a_crlf_break_is_one_grapheme() {
+        let mut buffer = buffer("a\r\nb");
+        buffer.move_to(3, false);
+        assert!(buffer.delete_backward());
+        assert_eq!(buffer.text(), "ab");
+        assert_eq!(buffer.cursor(), 1);
+    }
+
+    #[test]
+    fn delete_forward_removes_the_next_grapheme() {
+        let mut buffer = buffer("😀b");
+        assert!(buffer.delete_forward());
+        assert_eq!(buffer.text(), "b");
+        assert!(buffer.delete_forward());
+        assert_eq!(buffer.text(), "");
+        assert!(!buffer.delete_forward());
+    }
+
+    #[test]
+    fn deleting_a_selection_keeps_one_undo_step() {
+        let mut buffer = buffer("hello");
+        buffer.select(1..4);
+        assert!(buffer.delete_backward());
+        assert_eq!(buffer.text(), "ho");
+        assert_eq!(buffer.cursor(), 1);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "hello");
+        assert_eq!(buffer.selection(), Some(1..4));
+    }
+
+    #[test]
+    fn offsets_are_clamped_to_graphemes() {
+        let buffer = buffer("a😀b");
+        assert_eq!(buffer.clamp_offset(0), 0);
+        assert_eq!(buffer.clamp_offset(2), 1);
+        assert_eq!(buffer.clamp_offset(5), 5);
+        assert_eq!(buffer.clamp_offset(99), 6);
+        assert_eq!(buffer.next_boundary(1), 5);
+        assert_eq!(buffer.next_boundary(5), 6);
+        assert_eq!(buffer.prev_boundary(5), 1);
+        assert_eq!(buffer.prev_boundary(2), 1);
+        assert_eq!(buffer.prev_boundary(0), 0);
+    }
+
+    #[test]
+    fn line_limits_skip_the_cr_of_a_crlf() {
+        let mut buffer = buffer("one\r\ntwo");
+        buffer.move_to(1, false);
+        buffer.line_end(false);
+        assert_eq!(buffer.cursor(), 3);
+        buffer.line_end(false);
+        assert_eq!(buffer.cursor(), 3);
+        buffer.move_to(6, false);
+        buffer.line_end(false);
+        assert_eq!(buffer.cursor(), 8);
+        buffer.line_start(false);
+        assert_eq!(buffer.cursor(), 5);
+        buffer.move_to(2, false);
+        buffer.line_end(false);
+        assert_eq!(buffer.cursor(), 3);
+    }
+
+    #[test]
+    fn document_limits() {
+        let mut buffer = buffer("abc");
+        buffer.doc_end(false);
+        assert_eq!(buffer.cursor(), 3);
+        buffer.doc_start(false);
+        assert_eq!(buffer.cursor(), 0);
+    }
+
+    #[test]
+    fn moving_without_extend_collapses_the_selection() {
+        let mut buffer = buffer("hello world");
+        buffer.select(2..7);
+        buffer.left(false);
+        assert_eq!(buffer.cursor(), 2);
+        assert_eq!(buffer.selection(), None);
+        buffer.select(2..7);
+        buffer.right(false);
+        assert_eq!(buffer.cursor(), 7);
+        assert_eq!(buffer.selection(), None);
+    }
+
+    #[test]
+    fn moving_with_extend_grows_the_selection() {
+        let mut buffer = buffer("abc");
+        buffer.move_to(0, false);
+        buffer.right(true);
+        buffer.right(true);
+        assert_eq!(buffer.selection(), Some(0..2));
+        assert_eq!(buffer.cursor(), 2);
+    }
+
+    #[test]
+    fn word_steps_skip_punctuation() {
+        let mut buffer = buffer("foo, bar-baz");
+        buffer.move_to(0, false);
+        buffer.word_right(false);
+        assert_eq!(buffer.cursor(), 5);
+        buffer.word_right(false);
+        assert_eq!(buffer.cursor(), 9);
+        buffer.word_right(false);
+        assert_eq!(buffer.cursor(), 12);
+        buffer.word_right(false);
+        assert_eq!(buffer.cursor(), 12);
+        buffer.word_left(false);
+        assert_eq!(buffer.cursor(), 9);
+        buffer.word_left(false);
+        assert_eq!(buffer.cursor(), 5);
+        buffer.word_left(false);
+        assert_eq!(buffer.cursor(), 0);
+    }
+
+    #[test]
+    fn selecting_a_word_takes_the_whole_word() {
+        let mut buffer = buffer("foo bar");
+        assert!(buffer.select_word_at(5));
+        assert_eq!(buffer.selection(), Some(4..7));
+        assert!(buffer.select_word_at(1));
+        assert_eq!(buffer.selection(), Some(0..3));
+        assert!(buffer.select_word_at(7));
+        assert_eq!(buffer.selection(), Some(4..7));
+        buffer.select_word_at(3);
+        assert_eq!(buffer.selection(), Some(3..4));
+    }
+
+    #[test]
+    fn selecting_all_covers_the_text() {
+        let mut buffer = buffer("hi");
+        buffer.select_all();
+        assert_eq!(buffer.selection(), Some(0..2));
+        assert_eq!(buffer.cursor(), 2);
+    }
+
+    #[test]
+    fn set_text_resets_the_history() {
+        let mut buffer = buffer("old");
+        buffer.insert("!");
+        buffer.select_all();
+        buffer.set_text("new".to_string());
+        assert_eq!(buffer.text(), "new");
+        assert_eq!(buffer.cursor(), 0);
+        assert_eq!(buffer.selection(), None);
+        assert!(!buffer.undo());
+        let version = buffer.version();
+        buffer.set_text("new".to_string());
+        assert_eq!(buffer.version(), version);
+    }
+
+    #[test]
+    fn replace_range_composes_text() {
+        let mut buffer = buffer("hello world");
+        assert!(buffer.replace_range(6..11, "there"));
+        assert_eq!(buffer.text(), "hello there");
+        assert_eq!(buffer.cursor(), 11);
+        assert!(!buffer.replace_range(0..0, ""));
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "hello world");
+    }
+
+    #[test]
+    fn composing_merges_the_steps() {
+        let mut buffer = buffer("");
+        assert!(buffer.compose(0..0, "k"));
+        assert!(buffer.compose(0..1, "か"));
+        assert_eq!(buffer.text(), "か");
+        assert_eq!(buffer.undo_depth(), 1);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "");
+    }
+
+    #[test]
+    fn moving_resets_the_merging() {
+        let mut buffer = buffer("");
+        assert!(buffer.insert("a"));
+        buffer.move_to(1, false);
+        assert!(buffer.insert("b"));
+        assert_eq!(buffer.undo_depth(), 2);
+    }
+
+    #[test]
+    fn undo_restores_the_caret() {
+        let mut buffer = buffer("abc");
+        buffer.move_to(3, false);
+        assert!(buffer.insert("d"));
+        assert!(buffer.undo());
+        assert_eq!(buffer.cursor(), 3);
+        assert!(buffer.redo());
+        assert_eq!(buffer.text(), "abcd");
+        assert_eq!(buffer.cursor(), 4);
+    }
+
+    #[test]
+    fn utf16_round_trips() {
+        let text = "a😀é";
+        assert_eq!(utf16_to_byte(text, 0), 0);
+        assert_eq!(utf16_to_byte(text, 1), 1);
+        assert_eq!(utf16_to_byte(text, 3), 5);
+        assert_eq!(utf16_to_byte(text, 2), 1);
+        assert_eq!(utf16_to_byte(text, 4), 7);
+        assert_eq!(utf16_to_byte(text, 99), 7);
+        assert_eq!(byte_to_utf16(text, 0), 0);
+        assert_eq!(byte_to_utf16(text, 1), 1);
+        assert_eq!(byte_to_utf16(text, 5), 3);
+        assert_eq!(byte_to_utf16(text, 99), 4);
+        for byte in [0, 1, 5, 7] {
+            assert_eq!(utf16_to_byte(text, byte_to_utf16(text, byte)), byte);
+        }
+    }
+}

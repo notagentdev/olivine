@@ -12,3 +12,4 @@ workspace = true
 olivin-core.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
+unicode-segmentation = "1.13.3"
