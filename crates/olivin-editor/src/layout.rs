@@ -309,8 +309,9 @@ impl Layout {
                 width: pass.width,
                 font_size: paragraph.font_size,
                 line_height: paragraph.line_height,
+                mode: pass.mode,
             };
-            paragraph.own = blocks::own(pass.syntax, &mut state.borrow_mut(), index, &space, text_system);
+            paragraph.own = blocks::own(pass.syntax, text, &caret, &mut state.borrow_mut(), index, &space, text_system);
             let own = paragraph.own;
             // A line drawn as it was keeps its shape: a caret move reshapes only
             // the lines it reveals or hides syntax on.
@@ -360,7 +361,7 @@ impl Layout {
     pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
         let state = self.state.clone();
         let syntax = self.syntax.update(text);
-        blocks::keys(syntax, &mut state.borrow_mut(), offset, selection)
+        blocks::keys(syntax, text, &mut state.borrow_mut(), offset, selection)
     }
 
     /// What the block of the line under the selection does with `typed` text, if
@@ -368,7 +369,7 @@ impl Layout {
     pub fn typed(&mut self, text: &str, typed: &str, selection: Range<usize>) -> Option<blocks::Edit> {
         let state = self.state.clone();
         let syntax = self.syntax.update(text);
-        blocks::typed(syntax, &mut state.borrow_mut(), typed, selection)
+        blocks::typed(syntax, text, &mut state.borrow_mut(), typed, selection)
     }
 
     /// Where the caret may go, from `from` to `to`, if a block claims the move
@@ -406,6 +407,7 @@ impl Layout {
             width: self.width,
             font_size: paragraph.font_size,
             line_height: paragraph.line_height,
+            mode: self.mode,
         })
     }
 
