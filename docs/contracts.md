@@ -722,8 +722,9 @@ pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit;                // g
 
 - Blocks are built on `syntax` (`Syntax::lines`, their kinds and prefixes), not on a second reading of Markdown:
   what is a list item, a quote or code there is one here. Ranges are whole lines with their line ends, except that
-  the last line of a note may have none. Blank lines belong to no block's `own`; a `whole` ends after the last line
-  that is not blank.
+  the last line of a note may have none. Blank lines between blocks belong to no block's `own`; a `whole` ends after
+  the last line that is not blank. A fenced block (code between its fences, math between its `$$` lines, the front
+  matter) holds every line from its first to its last, blank ones too, and its `own` is its `whole`.
 - Block ids follow Obsidian's help, "Internal links", "Link to a block in a note": `^` and then letters, digits
   and `-`, at the end of the block's last line after a space; for a block that cannot carry it on its own line (a
   quote, a callout, a code block, a table, a math block) on a line of its own below the block, with a blank line
