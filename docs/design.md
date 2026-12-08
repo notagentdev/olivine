@@ -8,7 +8,8 @@ The look follows the default look of Obsidian. The values come from three source
 - **(m)** measured in a screenshot of Obsidian (20 screenshots from obsidian.md and its public help and developer
   documentation; they are third-party material and are not in this repository);
 - **(d)** a default from Obsidian's developer documentation, "CSS variables";
-- **(c)** chosen for Olivin.
+- **(c)** chosen for Olivin;
+- **(o)** a statement of Obsidian's public help (obsidian.md/help, pages named where used).
 
 The accent is not Obsidian's purple: it is the green of olivine, measured in photos of the mineral.
 
@@ -58,6 +59,9 @@ toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel 
 - The close icon (`Close`, 14) is shown on the active tab and on the tab under the pointer (m).
 - After the last tab: an icon button `Add` that makes a new note (m).
 
+- Tabs can be moved: a tab that is dragged along the header shows a line of 2 in `accent` at the place it would
+  go to, and is put there when it is dropped (c). A press that does not move 4 pixels is a click, as before.
+
 **Ribbon.** 44 wide (m), `surface`, a border on its right. Icon buttons, 8 apart, a group at the top and a group at
 the bottom (m). Top: quick switcher (`GoToFile`), graph (`RepoForked`), new whiteboard (`Layout`). Bottom: theme
 (`ColorMode`), which goes System → Dark → Light → System and says the mode in its tooltip (c).
@@ -81,6 +85,15 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
   10, semibold, `badge` behind, `text_muted`, `RADIUS_S`, padding 1 and 4 (m).
 - Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right an icon button to close the vault
   (`ArrowSwap`) (m).
+
+**Splitters.** The sidebar (or the search panel in its place) and the links panel can be made wider and narrower.
+On the border between such a panel and the document lies a splitter: the 1 px border line, with 4 on each side of
+it that also take the pointer (c). Under the pointer and while it is dragged the line is 3 wide and `accent`, and
+the pointer is the column-resize cursor (o: "Divider border color (hover)", "Divider border width (hover)"; the
+values are chosen). A drag changes the width of the panel: at least 180, at most 600, and the document keeps at
+least 320 (c). A double click sets the width back to its default (260 for the sidebar, 240 for the links panel).
+The left part of the header stays as wide as ribbon and sidebar together. The two widths are kept in the settings
+file.
 
 **Menu** (right click). Item 28 high, `RADIUS_S`, padding 6 around the items, text `FONT_UI_SMALL`; a destructive
 item ("Delete") in `error` (m).
@@ -107,6 +120,12 @@ knob of 14 in `on_accent` (on) or `text_muted` (off) (m); then the choice betwee
 as two segments, and for the note the depth 1 to 3 as three segments: the chosen segment `accent` with `on_accent`,
 the others `control` (c).
 
+Below the filters, a title row "Groups" and one row of 28 per group: a round colour dot of 14, the search term of
+the group in a field, and a close icon that removes the group; last a plain button "New group" (o: Graph view,
+"Groups": "Create groups of notes to distinguish them from each other using color", made by a search term and a
+click on the coloured circle). A click on the dot opens a row of the eight colours of `Theme::palette` to pick
+from (c: Obsidian opens a free colour picker). A new group takes the first colour no other group uses.
+
 **Vault picker.** Two columns (m). Left, 280 wide, `surface`, a border on its right: the known vaults, each a row
 with the folder name in `text` and its path below in `FONT_UI_SMALLER`, `text_faint`. Right, `background`, centred:
 "Olivin" at 20, then a row "Open folder as vault" with one line of explanation in `text_muted` and a plain button
@@ -125,12 +144,117 @@ with the folder name in `text` and its path below in `FONT_UI_SMALLER`, `text_fa
 - A quote: `text_muted`, with a line of 2 in `accent` at the left edge of the text column (m).
 - Front matter: `text_muted`.
 
+## Editor: Live Preview
+
+The editor has two modes (o: "Views and editing mode"). **Source mode** shows every character, as the section
+above says. **Live Preview** is the mode a note opens in: it "shows formatted text inline while hiding most Markdown
+syntax. When your cursor enters formatted content, the underlying syntax becomes visible for editing" (o). The text
+that is edited and saved is always the Markdown source; only what is drawn differs. A one-line input field has no
+modes.
+
+What counts as Markdown here is what Obsidian's help lists (o: "Basic formatting syntax", "Advanced formatting
+syntax", "Obsidian Flavored Markdown", "Callouts", "Embed files"): CommonMark, the tables, task lists,
+strikethrough, footnotes and autolinks of GitHub Flavored Markdown, and Obsidian's wikilinks, embeds, tags,
+highlights, comments, block ids, callouts and math.
+
+### What is hidden, and when it shows (c)
+
+1. **Inside a line.** The syntax characters of an element (the `**` of strong text, the `` ` `` of code, the `[[`,
+   `]]` and the target of a link with another text, the `(url)` of a link, the `\` of an escape) are hidden. They
+   show while the caret is inside the element or at one of its two edges, and while the selection touches it.
+2. **Markers of a line.** The `#`s of a heading, the `>` of a quote, the `[!type]` of a callout, the characters of
+   a rule, the `[^id]:` of a footnote are hidden, and show while the caret or the selection is on that line.
+3. **Edges of a block.** The fence lines of a code block, the `---` lines of front matter, the `$$` lines of a math
+   block and the underline of a setext heading are drawn as an empty strip of half a line, and show as text while
+   the caret or the selection is anywhere inside the block.
+4. **List markers are never hidden.** `-`, `*` and `+` are drawn as a bullet, a task box as a checkbox, a number as
+   typed. The source characters of a marker show while the caret is inside the marker.
+5. **Comments stay visible**, in `text_faint`: nothing is hidden for good.
+6. The caret is never inside hidden text: by rules 1 to 3, where the caret is, the syntax shows.
+
+### Elements
+
+Text sizes, the column and the colours of plain text are those of the section "Editor". All of the following is
+chosen (c) unless marked; Obsidian has these elements (o) and its own values are not in its documentation.
+
+| Element | Source | How it is drawn |
+|---|---|---|
+| Heading | `# Title`, also `Title` over `===` or `---` | As in "Editor": bold, larger by level; 0.5 of a body line free above it. |
+| Strong, emphasis, strikethrough | `**a**`, `*a*`, `~~a~~` | Bold, italic, struck through. |
+| Highlight | `==a==` | `highlight` behind the text. |
+| Inline code | `` `a` `` | Monospace, `surface` behind, `RADIUS_S`. |
+| Internal link | `[[Note]]`, `[[Note\|text]]`, `[[Note#Heading]]` | `accent_text`, underlined. Shown: `Note`, `text`, `Note > Heading`. |
+| External link | `[text](url)`, `<https://…>`, a bare URL | `accent_text`, underlined; shown: `text`, or the URL. |
+| Tag | `#tag` | `accent_text` on a round patch of `accent` at 15 % alpha. |
+| Footnote | `[^1]`, and `[^1]: text` | The reference as `[1]` in `accent_text`; the marker of the definition as `1.` in `text_faint`. |
+| Comment | `%%a%%` | `text_faint`. |
+| Escape, entity | `\*`, `&amp;` | The character itself: `*`, `&`. |
+| HTML | `<b>`, an HTML block | Not rendered: monospace, `text_faint`. |
+| Math | `$a$`, a `$$` block | Not typeset: monospace, `text_muted`; a block on `surface`. |
+| Block id | `^id` at the end of a block | `text_faint`. |
+| Bullet list | `- a`, `* a`, `+ a` | A round dot of 5 in `text_faint` in place of the marker. Each level is 24 further in. The text of an item wraps under its own text, not under the marker. |
+| Numbered list | `1. a`, `1) a` | The number as typed, `text_faint`, in the same place as a bullet. |
+| Task | `- [ ] a`, `- [x] a` | A box of 16 with `RADIUS_S` in place of the marker: a border of 1 in `text_faint`; when done, filled with `accent` and a `Check` icon of 12 in `on_accent`, the text `text_muted` and struck through (o: "Checked text decoration"). A click on the box sets or clears it. |
+| Quote | `> a` | `text_muted`; a bar of 2 in `accent` at the left edge, the text 16 further in; a quote inside a quote has its own bar, 16 further in. |
+| Callout | `> [!tip] Title` and `>` lines | A box over all its lines: the callout's colour at 10 % alpha over `background`, `RADIUS_S`, 12 free inside at the left and the right. Title line: an icon of 16 and the title, both in the callout's colour, semibold; with no title, the type with a capital first letter. Types, aliases and that an unknown type is a note: (o) "Callouts", "Supported types". A `-` or `+` after the type makes the callout foldable: a chevron at the right end of the title line, a click on the title line folds or unfolds the body; `-` starts folded. |
+| Rule | `---`, `***`, `___` | A line of 2 in `border` across the column, in the middle of the line's height (o: "Horizontal rule border thickness"; the value is chosen). |
+| Code block | fenced with `` ``` `` or `~~~`, or indented | Monospace at 0.875 of the text size; `surface` behind the whole block, across the column, `RADIUS_S` at its four corners; 12 free inside at the left; the language of the fence at the right end of the first strip, `FONT_UI_SMALLER`, `text_faint`. Lines do not wrap: a long line is cut off at the edge of the block. No colours for the code itself. |
+| Front matter | `---` … `---` at the start | Like a code block, text `text_muted`. |
+| Table | rows of cells between `\|` | See "Tables". |
+| Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. A picture that cannot be loaded: a box with the name in `text_muted`. |
+| Embedded note | `![[Note]]`, `![[Note#Heading]]` | Below its line, a box with a bar of 2 in `accent` at the left: the name of the note in `text_muted`, `FONT_UI_SMALL`, then the text of the note (or of that section), formatted, at most 400 high, cut off below; it cannot be edited there. A click on the name opens the note. |
+| Other embeds | audio, PDF, a whiteboard, a search | A box with the file's name; a click opens the file. |
+| Diagram | a code block with the language `mermaid` | A code block. |
+
+The colour and icon of a callout, by type (c; the eight colours are `Theme::palette`):
+
+| Type (aliases) | Colour | Icon |
+|---|---|---|
+| note | blue | `Edit` |
+| abstract (summary, tldr) | cyan | `ListUnordered` |
+| info | blue | `Info` |
+| todo | blue | `Checklist` |
+| tip (hint, important) | cyan | `Lightbulb` |
+| success (check, done) | green | `Check` |
+| question (help, faq) | orange | `Question` |
+| warning (caution, attention) | orange | `Warning` |
+| failure (fail, missing) | red | `Close` |
+| danger (error) | red | `Flame` |
+| bug | red | `Bug` |
+| example | purple | `ListOrdered` |
+| quote (cite) | `text_muted` | `Quote` |
+
+### Tables
+
+A table is drawn as a grid in both of the caret's states: its cells are edited in place, and the `|` and the
+delimiter row are never shown in Live Preview (o: tables are edited in place and changed through a menu on a right
+click: "you can right-click a table to add or delete columns and rows").
+
+- Lines of 1 in `border` around the table and between all cells. A cell has 6 free above and below its text and 10
+  at the left and the right. The header row is semibold on `surface`.
+- A column is as wide as its widest cell, at least 48. If the table is wider than the column of the text, the
+  columns are made narrower in proportion and the text of a cell wraps inside it.
+- A column is aligned left, centre or right as its delimiter cell says (`:--`, `:-:`, `--:`).
+- Inline elements in a cell are drawn and revealed as anywhere else.
+- `tab` goes to the next cell and `shift-tab` to the one before, with the text of the cell selected; `tab` in the
+  last cell adds an empty row. `enter` goes to the cell below, and adds an empty row below the last row. A `|` that
+  is typed into a cell is written as `\|`.
+- A right click on a cell opens a menu (as "Menu" under "Window"): Insert row above, Insert row below, Insert
+  column left, Insert column right, Delete row, Delete column, Align left, Align centre, Align right.
+- After every change through the keys or the menu, the source of the table is written again with its columns
+  padded to one width.
+
 ## Graph
 
 - Background `background`. A note is `graph_node`, a missing note `graph_node_unresolved`, a tag `graph_node_tag`, an
   attachment or whiteboard `graph_node_attachment`. Links are `graph_edge`. Labels are `graph_text` (d).
 - While a node is under the pointer: it and its neighbours are `graph_node_focused`, their links
   `graph_edge_highlight`, and every other node, link and label is drawn at 20 % alpha (m).
+
+- A node that belongs to a group is drawn in the colour of its group, whatever kind it is. Where a node matches
+  several groups, the first group in the list wins (c). While a node is under the pointer it is
+  `graph_node_focused`; its neighbours keep the colour of their group, or are `graph_node_focused` if they have
+  none; all others are drawn at 20 % alpha in their own colour (c).
 
 ## Whiteboard
 

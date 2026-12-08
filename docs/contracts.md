@@ -101,6 +101,25 @@ pub fn to_point(vec: Vec2) -> Point<Pixels>;
 
 An app must start with `Application::new().with_assets(olivin_ui::Assets)`, or no icon is drawn.
 
+### The palette (planned, step 36)
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hue { Red, Orange, Yellow, Green, Cyan, Blue, Purple, Pink }
+impl Hue {
+    pub const ALL: [Hue; 8];                         // in the order above
+    pub fn as_str(self) -> &'static str;             // "red" … "pink"
+    pub fn from_name(name: &str) -> Option<Hue>;     // the reverse; case is ignored
+}
+// Theme gets one field and one method:
+pub palette: [Hsla; 8],                              // in the order of Hue::ALL
+impl Theme { pub fn hue(&self, hue: Hue) -> Hsla; }
+```
+
+- Values, dark / light, from Obsidian's documented extended colours: red #FB464C / #E93147, orange #E9973F / #EC7500, yellow #E0DE71 / #E0AC00, green #44CF6E / #08B94E, cyan #53DFDD / #00BFBC, blue #027AFF / #086DDD, purple #A882FF / #7852EE, pink #FA99CD / #D53984.
+- `canvas_colors` and `canvas_color` stay as they are (the six presets of JSON Canvas).
+- Five more icons from the same Codicons commit: `checklist`, `lightbulb`, `flame`, `bug`, `list-ordered`.
+
 ## olivin-vault
 
 ```rust
@@ -188,6 +207,82 @@ pub enum Style { Heading(u8), Strong, Emphasis, Strikethrough, Code, CodeBlock, 
 - `title`: front matter `title`, else the first level-1 heading.
 - `Link::range` covers the whole link syntax including a leading `!`, in bytes of `text`.
 
+### `syntax`: the structure of a note for a view that formats it (planned, step 37)
+
+A second reader beside `parse` and `styles`, in its own file `src/syntax.rs`, built on the crate `pulldown-cmark` (CommonMark and the GitHub extensions) plus Obsidian's own syntax. `parse` and `styles` stay as they are.
+
+```rust
+pub fn syntax(text: &str) -> Syntax;
+
+pub struct SyntaxCache { /* private */ }             // implements Default
+impl SyntaxCache {
+    pub fn new() -> Self;
+    /// The same as `syntax(text)`; work of the last call is used again for the parts that did not change.
+    pub fn update(&mut self, text: &str) -> &Syntax;
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Syntax { pub lines: Vec<Line>, pub spans: Vec<Span>, pub tables: Vec<Table> }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    pub range: Range<usize>,          // the line without its line break (`\n` or `\r\n`)
+    pub kind: LineKind,
+    pub prefix: Vec<Prefix>,          // the quotes, list items and footnotes the line is in, outermost first
+    pub spans: Range<usize>,          // the spans of this line, as indices into `Syntax::spans`
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Blank, Text, Heading(u8), HeadingUnderline(u8), Rule,
+    Fence, Code,
+    TableHead(usize), TableDelimiter(usize), TableRow(usize),      // the index into `Syntax::tables`
+    FrontMatterEdge, FrontMatter, MathEdge, Math, Html, Definition,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prefix {
+    Quote { marker: Range<usize>, callout: Option<Callout> },
+    Item { marker: Range<usize>, number: Option<u64>, task: Option<Task> },
+    Footnote { marker: Range<usize> },
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Callout { pub kind: CalloutKind, pub title: bool, pub fold: Option<bool> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutKind { Note, Abstract, Info, Todo, Tip, Success, Question, Warning, Failure, Danger, Bug, Example, Quote }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task { pub range: Range<usize>, pub done: bool }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span { pub range: Range<usize>, pub kind: SpanKind }
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpanKind {
+    Strong, Emphasis, Strikethrough, Highlight, Code, Math,
+    Link { url: Option<String> },
+    Image { target: String, width: Option<u32>, height: Option<u32> },
+    FootnoteRef, Tag, Comment, Html, BlockId, Info,
+    Markup,
+    Shown(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table { pub lines: Range<usize>, pub alignments: Vec<Alignment>, pub rows: Vec<Vec<Range<usize>>> }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment { None, Left, Centre, Right }
+```
+
+- All ranges are bytes of `text` on character boundaries. `syntax` and `update` never panic, whatever the text.
+- **Lines.** `lines` has one entry for each line of the text, in order (as many as `text.split('\n')` gives). Every byte of the text is in exactly one line's `range` or is part of a line break.
+- **Kinds.** `Heading(level)`: an ATX heading, or a text line of a setext heading, whose `===` or `---` line is `HeadingUnderline(level)`. `Fence`: the opening or closing line of a fenced code block; `Code`: a line inside a fenced block or of an indented one. `FrontMatterEdge`: the two `---` lines of the front matter, `FrontMatter` the lines between. `MathEdge`: a line that is only `$$`, `Math` the lines between two of them. `Html`: a line of an HTML block. `Definition`: a link reference definition (`[label]: url`). `Rule`: a thematic break. `Text`: every other line with text, also inside a quote or a list item.
+- **Prefix.** What comes before the line's own text, outermost first. `marker` is the marker with the one space after it: `> ` for a quote, `- ` or `12. ` for a list item, `[^id]: ` for a footnote definition. On a line that goes on inside the container without the marker (a later line of a list item, a lazy line of a quote) `marker` is empty and lies where the line's own text starts. `number` is the number of an ordered item as typed. `task.range` is the three characters `[ ]` or `[x]`.
+- **Callout.** A quote whose first line starts with `[!type]` is a callout. Every line of it has `callout: Some`, `title` is true on the first. The type is matched without regard to case; the aliases are those of Obsidian's help (summary, tldr: Abstract; hint, important: Tip; check, done: Success; help, faq: Question; caution, attention: Warning; fail, missing: Failure; error: Danger; cite: Quote); an unknown type is `Note`. `fold` is `Some(true)` for `[!type]-` (folded at first), `Some(false)` for `[!type]+`, else `None`. The `[!type]`, its `-` or `+` and the space after it are one `Markup` span.
+- **Spans.** Sorted by start, the longer first where two start together. Two spans never overlap partly. A span lies inside one line: an element that runs over several lines has one span on each of them. Lines of kind `Code`, `FrontMatter`, `Math`, `Html` and the edges have no spans, except `Info` on a `Fence`: the language word.
+- **`Markup` and `Shown`.** The syntax characters of an element, inside the span of the element: the `**` of `Strong`, the `` ` `` of `Code`, the `==` of `Highlight`, the `$` of `Math`, the `[[` and `]]` of a wikilink and its `target|` when it has another text, the `[`, `](url)` of a link, the `!` of an image, the `<` and `>` of an autolink. Directly in the line: the `#`s of a heading with the space after them and its closing `#`s, the characters of a `Rule`, the `\` of an escape, the `\` of a hard break. `Shown(text)` is syntax that is drawn as `text` while it is hidden: `Note#Heading` in a wikilink without another text is `Shown("Note > Heading")`, an entity like `&amp;` is `Shown("&")`, a footnote reference `[^1]` is `FootnoteRef` with one `Shown("[1]")` over all of it.
+- **Links.** `Link` covers the whole syntax of the link. `url` is `Some` for a link that leaves the vault: a destination with a scheme (`https:`, `mailto:`, …), an autolink, a bare URL. For a link into the vault it is `None`, and `parse` reports the link with the same range. `Image`: `![alt](dest)` and `![[file]]`; `target` is the destination or the file as written, `width` and `height` come from `|300` and `|300x200`.
+- **Obsidian's syntax**, which pulldown-cmark does not know: `==highlight==`, `%%comment%%` (also over several lines), `#tag` (the rules of `parse`), `^id` at the end of a block, callouts, the size of an image.
+- **Tables.** `lines` are the indices of the table's lines: the head, the delimiter, the rows. `rows` has the cells of the head first, then of each body row; a cell is the range of its text without the spaces around it and without the `|`; an empty cell is an empty range at its place. Every row has as many cells as the head. `alignments` come from the delimiter row.
+- **Cache.** `update` gives exactly what `syntax` gives for the same text. After a change of one character in a note of 300,000 bytes it takes at most 1 ms on the development machine in the dev profile; a note read for the first time takes as long as `syntax`.
+
 ## olivin-index
 
 ```rust
@@ -269,6 +364,30 @@ pub struct LineHit { pub line: u32, pub offset: usize, pub text: String, pub mat
 - `SearchIndex::search`: the query is split at whitespace into terms; a part in double quotes is one term. Case is ignored. A note matches if every term occurs in its text or its path. `count` is the number of occurrences of the terms in the text; `name_match` says that every term occurs in the path. `lines` holds the first lines that contain a term, at most 5 per note: `line` counts from 0, `offset` is the byte offset of the line's start in the note, `text` is the line without its line break, cut to about 200 bytes around the first match on a character boundary, and `matches` are the term occurrences as byte ranges in `text`. Results: notes with `name_match` first, then by `count` descending, then by path; at most `limit` notes. An empty query (no terms) gives no results.
 - Both are made for a keystroke: 10,000 names, or 10,000 notes of 2 KB, are answered in a few milliseconds.
 
+### Search terms with operators (planned, step 38)
+
+```rust
+// query.rs
+#[derive(Clone, Debug, PartialEq)]
+pub struct Query { /* private */ }
+impl Query {
+    pub fn parse(text: &str) -> Query;               // never fails: what cannot be read is taken as a word
+    pub fn is_empty(&self) -> bool;                  // no term at all: matches nothing
+    pub fn matches(&self, file: &FileFacts<'_>) -> bool;
+}
+pub struct FileFacts<'a> { pub path: &'a VaultPath, pub text: Option<&'a str>, pub tags: &'a [String] }
+
+impl SearchIndex {
+    pub fn set_tags(&mut self, path: &VaultPath, tags: Vec<String>);   // the tags `parse` found in that note
+    pub fn matching(&self, query: &Query) -> Vec<VaultPath>;           // every note that matches, sorted by path
+}
+```
+
+- A term is a word, a part in double quotes, or an operator with its value: `file:x` (in the file name), `path:x` (in the path), `content:x` (in the text), `tag:x` or `tag:#x` (the note has the tag `x` or a tag below it, `x/…`; not `y/x`), `line:(a b)` (one line has all the words). A value may be in double quotes or in brackets. A word or quoted part alone matches in the file name, the path or the text. Case is ignored.
+- Terms side by side must all match. `OR` between two terms: one of them must. `-` before a term: it must not match.
+- These are a part of the operators of Obsidian's search. Not read as operators: `block:`, `section:`, `task:`, `task-todo:`, `task-done:`, `match-case:`, `ignore-case:`, properties in square brackets, regular expressions between slashes.
+- `SearchIndex::search` reads its query with `Query::parse`: the same operators work in the search panel. A query without operators gives what it gave before.
+
 ## olivin-layout
 
 Already has its public API and a working but slow implementation; see `crates/olivin-layout/src/`. Keep every public item and its documented behaviour.
@@ -304,8 +423,17 @@ impl GraphView {
     pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>);
 }
 pub enum GraphViewEvent { NodeActivated(String) }
+
+// planned, step 39
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeGroup { pub color: Hsla, pub ids: Vec<String> }
+impl GraphView {
+    pub fn set_groups(&mut self, groups: Vec<NodeGroup>, cx: &mut Context<Self>);
+    pub fn groups(&self) -> &[NodeGroup];
+}
 ```
 
+- `set_groups`: a node whose id is in a group is drawn in that group's colour; in several groups, the first wins. The groups stay when `set_graph` brings a new graph, and apply to nodes that come later. The colours are the caller's: the view does not change them with the theme. Hover and dimming: `docs/design.md`, "Graph".
 - `set_graph`: nodes whose `id` was already shown keep their position; a new node starts next to a neighbour. The camera stays, except for the first non-empty graph: the camera follows that one while its layout unfolds, until the layout rests or the user moves the camera. A double-click on the background fits the whole graph again.
 - `set_highlighted`: marks one node, e.g. the note open in the editor. `highlighted` returns the id last set, also when the graph has no node of that id (it becomes visible as soon as the node exists).
 - `camera` / `set_camera`: what the view shows. `set_camera` counts as the user taking the camera over: the view stops following the layout.
@@ -352,7 +480,17 @@ impl Editor {
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
+
+// planned, step 40
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode { LivePreview, Source }
+impl Editor {
+    pub fn mode(&self) -> Mode;
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>);
+}
 ```
+
+- Modes: `docs/design.md`, "Editor: Live Preview". An editor made with `new` starts in `LivePreview`. `set_mode` keeps the text, the caret, the selection and the undo history. A `single_line` editor has no modes: `set_mode` does nothing there. The buffer always holds the Markdown source; `text()` returns it in both modes.
 
 - An editor made with `new` shows its text as Markdown source with the styles of `olivin_markdown::styles`, drawn as `docs/design.md`, "Editor", says: a column of at most 700 in the middle of the view, text at `FONT_TEXT`, headings larger by level, markup faint, links underlined, tags and code on patches, quotes with a bar. Every character stays visible and editable. An editor made with `single_line` takes its text size from its parent and fills its width.
 - `move_to`: the caret goes to the byte `offset` (clamped to the text, moved back to a character boundary), with no selection, and is scrolled into view. `select_all` selects the whole text. Neither emits anything.
