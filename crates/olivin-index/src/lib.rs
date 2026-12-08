@@ -9,6 +9,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, NodeKind, ParsedNote, VaultPath};
 
+mod names;
+mod search;
+
+pub use names::{NameMatch, match_names};
+pub use search::{LineHit, SearchIndex, SearchResult};
+
 /// What [`LinkIndex::graph`] includes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GraphOptions {

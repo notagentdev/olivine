@@ -1,0 +1,613 @@
+//! Full-text search over the notes of a vault: which notes contain the words of
+//! a query, and where.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use olivin_core::VaultPath;
+
+/// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
+/// and before it.
+const CUT_AFTER: usize = 200;
+const CUT_BEFORE: usize = 60;
+/// At most this many lines of one note are reported.
+const MAX_LINES: usize = 5;
+
+/// One line of a note that contains a term of the query.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineHit {
+    /// The line number in the note, counting from 0.
+    pub line: u32,
+    /// The byte offset of the line's start in the note.
+    pub offset: usize,
+    /// The line without its line break, cut to about 200 bytes around the first match.
+    pub text: String,
+    /// The term occurrences in `text`, as byte ranges.
+    pub matches: Vec<Range<usize>>,
+}
+
+/// A note the query matches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResult {
+    /// The note that matches.
+    pub path: VaultPath,
+    /// Whether every term occurs in the path.
+    pub name_match: bool,
+    /// How often the terms occur in the text.
+    pub count: u32,
+    /// The first lines that contain a term, at most five.
+    pub lines: Vec<LineHit>,
+}
+
+/// The text of every note, searchable by word.
+#[derive(Default)]
+pub struct SearchIndex {
+    /// Sorted, so equal matches come out in path order.
+    notes: BTreeMap<VaultPath, Note>,
+}
+
+/// What the index keeps per note.
+struct Note {
+    /// The text as it was given, for display.
+    text: String,
+    /// `text` lower-cased. Same bytes and same length, so an offset in one is an
+    /// offset in the other.
+    lower: String,
+    /// The path lower-cased, for name matches.
+    lower_path: String,
+}
+
+impl SearchIndex {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets or replaces the text of a note.
+    pub fn set(&mut self, path: VaultPath, text: &str) {
+        let index = Note { lower: fold(text), text: text.to_string(), lower_path: fold(path.as_str()) };
+        self.notes.insert(path, index);
+    }
+
+    /// Forgets a note.
+    pub fn remove(&mut self, path: &VaultPath) {
+        self.notes.remove(path);
+    }
+
+    /// The notes `query` matches, best first, at most `limit`.
+    ///
+    /// A note matches when every term occurs in its text or its path. Notes
+    /// whose path contains every term come first, then the higher occurrence
+    /// count, then the smaller path. An empty query matches nothing.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
+        let terms = terms(query);
+        if terms.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+
+        // (name match, count, path) instead of a whole result: the lines are
+        // only worth building for the notes that are returned.
+        let mut found: Vec<(bool, u32, &VaultPath)> = Vec::new();
+        for (path, note) in &self.notes {
+            let name_match = terms.iter().all(|term| note.lower_path.contains(term.as_str()));
+            // A term in the path is enough; a term in the text can stop at its
+            // first occurrence. Counting every occurrence is left for the notes
+            // that matched.
+            let matched = name_match
+                || terms
+                    .iter()
+                    .all(|term| note.lower_path.contains(term.as_str()) || note.lower.contains(term.as_str()));
+            if !matched {
+                continue;
+            }
+            let count = terms.iter().fold(0u32, |count, term| {
+                let occurrences = note.lower.matches(term.as_str()).count();
+                count.saturating_add(u32::try_from(occurrences).unwrap_or(u32::MAX))
+            });
+            found.push((name_match, count, path));
+        }
+
+        // Stable: equal pairs keep the path order of the map.
+        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        found.truncate(limit);
+        found
+            .into_iter()
+            .map(|(name_match, count, path)| SearchResult {
+                path: path.clone(),
+                name_match,
+                count,
+                lines: self.notes.get(path).map_or_else(Vec::new, |note| hits(note, &terms)),
+            })
+            .collect()
+    }
+}
+
+/// The terms of `query`, lower-cased: split at whitespace outside double quotes.
+fn terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut current = String::new();
+    let mut quoted = false;
+    for c in query.chars() {
+        if c == '"' {
+            quoted = !quoted;
+            if !quoted {
+                push_term(&mut terms, &mut current);
+            }
+        } else if !quoted && c.is_whitespace() {
+            push_term(&mut terms, &mut current);
+        } else {
+            current.push(c);
+        }
+    }
+    push_term(&mut terms, &mut current);
+    terms
+}
+
+fn push_term(terms: &mut Vec<String>, current: &mut String) {
+    if !current.is_empty() {
+        terms.push(fold(current));
+        current.clear();
+    }
+}
+
+/// `text` lower-cased. A character whose lower-case form takes a different
+/// number of bytes keeps its original form, so both strings have the same
+/// length and offsets carry over.
+///
+/// shortcut: a note that only matches in the other case of such a character
+/// (`İ`, `ẞ`) is missed; fold with a proper case-folding table if that matters.
+fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        let lower = c.to_lowercase().next().unwrap_or(c);
+        out.push(if lower.len_utf8() == c.len_utf8() { lower } else { c });
+    }
+    out
+}
+
+/// The first lines of `note` that contain a term.
+fn hits(note: &Note, terms: &[String]) -> Vec<LineHit> {
+    let mut hits = Vec::new();
+    let mut offset = 0;
+    for (line, raw) in note.text.split('\n').enumerate() {
+        let start = offset;
+        offset += raw.len() + 1;
+        let Some(lower) = note.lower.get(start..start + raw.len()) else {
+            continue;
+        };
+        if !terms.iter().any(|term| lower.contains(term.as_str())) {
+            continue;
+        }
+        // A line break is `\n`, and `\r\n` on Windows; neither belongs to the text.
+        let text = raw.strip_suffix('\r').unwrap_or(raw);
+        let lower = lower.get(..text.len()).unwrap_or(lower);
+        if let Some(hit) = line_hit(u32::try_from(line).unwrap_or(u32::MAX), start, text, lower, terms) {
+            hits.push(hit);
+            if hits.len() >= MAX_LINES {
+                break;
+            }
+        }
+    }
+    hits
+}
+
+/// One line of a note as a [`LineHit`], cut around the first match.
+fn line_hit(line: u32, offset: usize, text: &str, lower: &str, terms: &[String]) -> Option<LineHit> {
+    let mut ranges: Vec<Range<usize>> = Vec::new();
+    for term in terms {
+        for (start, found) in lower.match_indices(term.as_str()) {
+            ranges.push(start..start + found.len());
+        }
+    }
+    ranges.sort_by_key(|range| (range.start, range.end));
+    let first = ranges.first()?.start;
+    let from = boundary_down(lower, first.saturating_sub(CUT_BEFORE));
+    let to = boundary_up(lower, first.saturating_add(CUT_AFTER).min(lower.len()));
+    let matches = ranges
+        .iter()
+        .filter(|range| range.start >= from && range.end <= to)
+        .map(|range| (range.start - from)..(range.end - from))
+        .collect();
+    let text = text.get(from..to).unwrap_or_default().to_string();
+    Some(LineHit { line, offset, text, matches })
+}
+
+/// `offset`, moved back to the nearest character boundary of `text`.
+fn boundary_down(text: &str, mut offset: usize) -> usize {
+    while offset > 0 && !text.is_char_boundary(offset) {
+        offset -= 1;
+    }
+    offset
+}
+
+/// `offset`, moved forward to the nearest character boundary of `text`.
+fn boundary_up(text: &str, mut offset: usize) -> usize {
+    while offset < text.len() && !text.is_char_boundary(offset) {
+        offset += 1;
+    }
+    offset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::{Duration, Instant};
+
+    fn path(text: &str) -> VaultPath {
+        VaultPath::new(text).unwrap()
+    }
+
+    fn index(notes: &[(&str, &str)]) -> SearchIndex {
+        let mut index = SearchIndex::new();
+        for (path_text, text) in notes {
+            index.set(path(path_text), text);
+        }
+        index
+    }
+
+    fn paths(results: &[SearchResult]) -> Vec<&str> {
+        results.iter().map(|result| result.path.as_str()).collect()
+    }
+
+    #[test]
+    fn finds_a_note_by_a_word_in_its_text() {
+        let index = index(&[("quiet.md", "The Harbor is quiet.\nAnother line."), ("other.md", "Nothing here.")]);
+        let results = index.search("harbor", 10);
+        assert_eq!(paths(&results), ["quiet.md"]);
+        let result = results.first().unwrap();
+        assert!(!result.name_match);
+        assert_eq!(result.count, 1);
+        let hit = result.lines.first().cloned().unwrap();
+        assert_eq!(result.lines.len(), 1);
+        assert_eq!(hit.line, 0);
+        assert_eq!(hit.offset, 0);
+        assert_eq!(hit.text, "The Harbor is quiet.");
+        assert_eq!(hit.matches.first(), Some(&(4..10)));
+        assert_eq!(hit.matches.len(), 1);
+    }
+
+    #[test]
+    fn ignores_case_in_text_path_and_query() {
+        let index = index(&[("Harbor.md", "nothing"), ("else.md", "A HARBOR at last")]);
+        assert_eq!(paths(&index.search("harbor", 10)), ["Harbor.md", "else.md"]);
+        assert!(index.search("HARBOR", 10).iter().all(|result| result.count == 0 || result.count == 1));
+    }
+
+    #[test]
+    fn every_term_must_occur() {
+        let index = index(&[("a.md", "alpha beta"), ("b.md", "alpha only"), ("c.md", "beta only")]);
+        let results = index.search("alpha beta", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| result.count), Some(2));
+    }
+
+    #[test]
+    fn a_term_may_be_in_the_path_instead_of_the_text() {
+        let index = index(&[("solo/harbor.md", "a quiet place"), ("other.md", "harbor solo")]);
+        let results = index.search("solo harbor", 10);
+        assert_eq!(paths(&results), ["solo/harbor.md", "other.md"]);
+        let first = results.first().unwrap();
+        assert!(first.name_match);
+        assert_eq!(first.count, 0);
+        assert_eq!(first.lines.len(), 0);
+    }
+
+    #[test]
+    fn name_matches_come_first_then_count_then_path() {
+        let index = index(&[
+            ("zzz/harbor.md", "nothing"),
+            ("b.md", "harbor harbor"),
+            ("a.md", "harbor harbor"),
+            ("c.md", "harbor"),
+        ]);
+        assert_eq!(paths(&index.search("harbor", 10)), ["zzz/harbor.md", "a.md", "b.md", "c.md"]);
+    }
+
+    #[test]
+    fn limit_caps_the_result_but_not_the_order() {
+        let index = index(&[("a.md", "harbor"), ("b.md", "harbor harbor")]);
+        assert_eq!(paths(&index.search("harbor", 1)), ["b.md"]);
+        assert_eq!(index.search("harbor", 0).len(), 0);
+    }
+
+    #[test]
+    fn quotes_keep_spaces_inside_a_term() {
+        let index = index(&[("a.md", "a narrow harbor here"), ("b.md", "quiet but no")]);
+        assert_eq!(paths(&index.search("\"narrow harbor\"", 10)), ["a.md"]);
+        assert_eq!(paths(&index.search("narrow \"harbor here\"", 10)), ["a.md"]);
+        assert_eq!(paths(&index.search("\"narrow", 10)), ["a.md"]);
+    }
+
+    #[test]
+    fn empty_query_has_no_results() {
+        let index = index(&[("a.md", "harbor")]);
+        assert!(index.search("", 10).is_empty());
+        assert!(index.search(" \t\n ", 10).is_empty());
+        assert!(index.search("\"\"", 10).is_empty());
+    }
+
+    #[test]
+    fn reports_at_most_five_lines_with_their_offsets() {
+        let mut text = String::new();
+        for line in 0..10 {
+            text.push_str(&format!("line {line} harbor\n"));
+        }
+        let index = index(&[("a.md", &text)]);
+        let result = index.search("harbor", 10).first().cloned().unwrap();
+        assert_eq!(result.count, 10);
+        assert_eq!(result.lines.len(), 5);
+        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        for hit in &result.lines {
+            assert_eq!(text.get(hit.offset..).map(|rest| rest.starts_with(&hit.text)), Some(true));
+            assert_eq!(hit.text.get(hit.matches.first().map_or(0, |range| range.start)..).map(|_| ()), Some(()));
+            for range in &hit.matches {
+                assert!(hit.text.get(range.clone()).is_some_and(|found| found.eq_ignore_ascii_case("harbor")));
+            }
+        }
+    }
+
+    #[test]
+    fn long_lines_are_cut_on_a_character_boundary() {
+        let filler = "ä".repeat(400);
+        let text = format!("{filler} harbor {filler}");
+        let index = index(&[("a.md", &text)]);
+        let hit = index.search("harbor", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
+        assert!(hit.text.len() < text.len());
+        assert!(hit.text.chars().count() > 0);
+        assert!(hit.text.len() <= CUT_BEFORE + CUT_AFTER + 2, "cut to {} bytes", hit.text.len());
+        let range = hit.matches.first().cloned().unwrap();
+        assert_eq!(hit.text.get(range).map(|found| found.to_string()), Some("harbor".to_string()));
+    }
+
+    #[test]
+    fn every_occurrence_on_a_line_is_a_match() {
+        let index = index(&[("a.md", "harbor and Harbor and HARBOR")]);
+        let hit = index.search("harbor", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
+        assert_eq!(hit.matches.len(), 3);
+        assert_eq!(hit.matches.iter().map(|range| range.start).collect::<Vec<_>>(), [0, 11, 22]);
+    }
+
+    #[test]
+    fn crlf_lines_lose_the_carriage_return() {
+        let index = index(&[("a.md", "first\r\na harbor\r\n")]);
+        let hit = index.search("harbor", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
+        assert_eq!(hit.line, 1);
+        assert_eq!(hit.text, "a harbor");
+        assert_eq!(hit.offset, 7);
+    }
+
+    #[test]
+    fn set_replaces_and_remove_forgets() {
+        let mut index = index(&[("a.md", "harbor")]);
+        index.set(path("a.md"), "nothing");
+        assert!(index.search("harbor", 10).is_empty());
+        index.set(path("a.md"), "harbor");
+        index.remove(&path("a.md"));
+        assert!(index.search("harbor", 10).is_empty());
+    }
+
+    #[test]
+    fn non_ascii_text_keeps_its_offsets() {
+        let text = "Über den Wolken\nzweite Zeile";
+        let index = index(&[("a.md", text)]);
+        let hit = index.search("wolken", 10).first().and_then(|result| result.lines.first()).cloned().unwrap();
+        assert_eq!(hit.text, "Über den Wolken");
+        assert_eq!(hit.matches.first(), Some(&(10..16)));
+        assert_eq!(hit.matches.len(), 1);
+        assert_eq!(text.get(10..16), Some("Wolken"));
+    }
+
+    // ------------------------------------------------------------ benchmarks
+
+    /// xorshift64: the benchmark input is the same on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, limit: usize) -> usize {
+            if limit == 0 {
+                return 0;
+            }
+            let mut x = self.0;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            self.0 = x;
+            (x % limit as u64) as usize
+        }
+
+        fn pick(&mut self, items: &[&'static str]) -> &'static str {
+            items.get(self.below(items.len())).copied().unwrap_or_default()
+        }
+    }
+
+    const ADJECTIVES: &[&str] = &[
+        "Quiet",
+        "Hidden",
+        "Golden",
+        "Broken",
+        "Slow",
+        "Bright",
+        "Forgotten",
+        "Narrow",
+        "Distant",
+        "Common",
+        "Gentle",
+        "Rough",
+        "Patient",
+        "Restless",
+        "Ancient",
+    ];
+
+    const NOUNS: &[&str] = &[
+        "Harbor",
+        "Meridian",
+        "Lighthouse",
+        "Orchard",
+        "Furnace",
+        "Compass",
+        "Lantern",
+        "Terrace",
+        "Wanderer",
+        "Bastion",
+        "Current",
+        "Anchor",
+        "Marble",
+        "Verdict",
+        "Pilot",
+        "Archive",
+        "Threshold",
+        "Chorus",
+        "Meadow",
+        "Anvil",
+        "Sparrow",
+        "Quarry",
+        "Signal",
+        "Vellum",
+    ];
+
+    const PLACES: &[&str] = &[
+        "Über den Wolken",
+        "Café Kränzchen",
+        "České Budějovice",
+        "Naïve Bayes",
+        "東京の夜",
+        "Привет из Москвы",
+        "Señor y Señora",
+    ];
+
+    const FILLER: &[&str] = &[
+        "the",
+        "a",
+        "this",
+        "note",
+        "idea",
+        "thread",
+        "sketch",
+        "draft",
+        "problem",
+        "answer",
+        "question",
+        "later",
+        "still",
+        "again",
+        "mostly",
+        "maybe",
+        "because",
+        "and",
+        "but",
+        "so",
+        "with",
+        "from",
+        "into",
+        "over",
+        "under",
+        "between",
+        "around",
+        "carefully",
+        "quickly",
+        "slowly",
+        "some",
+        "every",
+        "few",
+        "many",
+        "other",
+        "same",
+        "next",
+        "old",
+        "new",
+        "small",
+        "long",
+        "short",
+        "clear",
+    ];
+
+    const HEADINGS: &[&str] = &["Background", "Details", "Open questions", "Notes", "Sources", "Next steps", "Context"];
+
+    /// A vault of `count` notes of about two kilobytes each, and a path of
+    /// about forty bytes per note.
+    fn benchmark_notes(count: usize) -> Vec<(VaultPath, String)> {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        (0..count)
+            .map(|index| {
+                let place = rng.pick(PLACES);
+                let adjective = rng.pick(ADJECTIVES);
+                let noun = rng.pick(NOUNS);
+                let other = rng.pick(NOUNS);
+                let name = format!("notes/{place}/{adjective} {noun}/{other} {index}.md");
+                let mut text = String::with_capacity(2048);
+                while text.len() < 2048 {
+                    if rng.below(8) == 0 {
+                        text.push_str("## ");
+                        text.push_str(rng.pick(HEADINGS));
+                        text.push_str("\n\n");
+                    }
+                    for word in 0..rng.below(12) + 4 {
+                        if word > 0 {
+                            text.push(' ');
+                        }
+                        text.push_str(rng.pick(FILLER));
+                        if rng.below(6) == 0 {
+                            text.push(' ');
+                            text.push_str(rng.pick(NOUNS));
+                        }
+                    }
+                    text.push_str("\n\n");
+                }
+                (path(&name), text)
+            })
+            .collect()
+    }
+
+    fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
+        let start = Instant::now();
+        let value = run();
+        (value, start.elapsed())
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_set_ten_thousand_notes() {
+        let notes = benchmark_notes(10_000);
+        let bytes: usize = notes.iter().map(|(_, text)| text.len()).sum();
+        let mut index = SearchIndex::new();
+        let (_, elapsed) = timed(|| {
+            for (path, text) in &notes {
+                index.set(path.clone(), text);
+            }
+        });
+        println!("set 10,000 notes ({:.1} MB): {elapsed:?}", bytes as f64 / 1e6);
+        assert_eq!(index.search("Harbor", 0).len(), 0);
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_two_terms_over_ten_thousand_notes() {
+        let mut index = SearchIndex::new();
+        for (path, text) in benchmark_notes(10_000) {
+            index.set(path, &text);
+        }
+        // One term in the path of a seventh of the notes, one in every text:
+        // a few hundred notes match, and each of those is counted.
+        let (results, elapsed) = timed(|| index.search("東京 sketch", 20));
+        println!("search two terms over 10,000 notes: {elapsed:?}, {} results", results.len());
+        assert!(!results.is_empty(), "the query matches nothing");
+        assert!(elapsed < Duration::from_millis(15), "two-term search took {elapsed:?}");
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_term_everywhere_over_ten_thousand_notes() {
+        let mut index = SearchIndex::new();
+        for (path, text) in benchmark_notes(10_000) {
+            index.set(path, &text);
+        }
+        // `the` is in nearly every line, so the count is large everywhere.
+        let (results, elapsed) = timed(|| index.search("the", 50));
+        let total: u32 = results.iter().map(|result| result.count).sum();
+        println!(
+            "search a term everywhere over 10,000 notes: {elapsed:?}, {} results, {total} occurrences",
+            results.len()
+        );
+        assert!(elapsed < Duration::from_millis(30), "everywhere search took {elapsed:?}");
+    }
+}
