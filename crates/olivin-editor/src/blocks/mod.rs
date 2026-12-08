@@ -96,6 +96,7 @@ pub mod probe;
 pub mod quote;
 pub mod rule;
 pub mod table;
+pub mod table_source;
 
 use std::ops::Range;
 
@@ -446,8 +447,9 @@ pub struct Click {
     pub modifiers: Modifiers,
 }
 
-/// What the keys do while the caret is in `offset` (place 3).
-pub fn keys(syntax: &Syntax, state: &mut State, offset: usize, selection: Option<&Range<usize>>) -> Keys {
+/// What the keys do while the caret is in `offset` (place 3). `text` is the
+/// note, for the block that writes a whole line back after a key.
+pub fn keys(syntax: &Syntax, text: &str, state: &mut State, offset: usize, selection: Option<&Range<usize>>) -> Keys {
     let Some(line) = line_at(syntax, offset) else {
         return Keys::default();
     };
@@ -458,26 +460,27 @@ pub fn keys(syntax: &Syntax, state: &mut State, offset: usize, selection: Option
         Owner::List => list::keys(line, &mut state.list, selection),
         Owner::Quote => quote::keys(line, &mut state.quote, selection),
         Owner::Rule => rule::keys(line, &mut state.rule, selection),
-        Owner::Table => table::keys(line, &mut state.table, selection),
+        Owner::Table => table::keys(syntax, text, line, &mut state.table, offset, selection),
         #[cfg(test)]
         Owner::Probe => probe::keys(line, &mut state.probe, selection),
         Owner::Nothing => Keys::default(),
     }
 }
 
-/// What typed or pasted `text` does, in place of the selection (place 3).
-pub fn typed(syntax: &Syntax, state: &mut State, text: &str, selection: Range<usize>) -> Option<Edit> {
+/// What typed or pasted `typed` does, in place of the selection (place 3).
+/// `text` is the note, for the block that writes a whole line back.
+pub fn typed(syntax: &Syntax, text: &str, state: &mut State, typed: &str, selection: Range<usize>) -> Option<Edit> {
     let line = line_at(syntax, selection.end)?;
     match owner_of(syntax, line) {
-        Owner::Callout => callout::typed(line, &mut state.callout, text, selection),
-        Owner::Code => code::typed(line, &mut state.code, text, selection),
-        Owner::Embed => embed::typed(line, &mut state.embed, text, selection),
-        Owner::List => list::typed(line, &mut state.list, text, selection),
-        Owner::Quote => quote::typed(line, &mut state.quote, text, selection),
-        Owner::Rule => rule::typed(line, &mut state.rule, text, selection),
-        Owner::Table => table::typed(line, &mut state.table, text, selection),
+        Owner::Callout => callout::typed(line, &mut state.callout, typed, selection),
+        Owner::Code => code::typed(line, &mut state.code, typed, selection),
+        Owner::Embed => embed::typed(line, &mut state.embed, typed, selection),
+        Owner::List => list::typed(line, &mut state.list, typed, selection),
+        Owner::Quote => quote::typed(line, &mut state.quote, typed, selection),
+        Owner::Rule => rule::typed(line, &mut state.rule, typed, selection),
+        Owner::Table => table::typed(syntax, text, line, &mut state.table, typed, selection),
         #[cfg(test)]
-        Owner::Probe => probe::typed(line, &mut state.probe, text, selection),
+        Owner::Probe => probe::typed(line, &mut state.probe, typed, selection),
         Owner::Nothing => None,
     }
 }
@@ -506,6 +509,8 @@ pub fn allowed(syntax: &Syntax, state: &mut State, from: usize, to: usize) -> us
 /// (place 5).
 pub fn own(
     syntax: &Syntax,
+    text: &str,
+    caret: &Caret<'_>,
     state: &mut State,
     index: usize,
     space: &Space<'_>,
@@ -519,7 +524,7 @@ pub fn own(
         Owner::List => list::own(line, &mut state.list, space, text_system),
         Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
         Owner::Rule => rule::own(line, &mut state.rule, space, text_system),
-        Owner::Table => table::own(line, &mut state.table, space, text_system),
+        Owner::Table => table::own(syntax, text, caret, line, &mut state.table, space, text_system),
         #[cfg(test)]
         Owner::Probe => probe::own(line, &mut state.probe, space, text_system),
         Owner::Nothing => None,
@@ -873,12 +878,18 @@ mod tests {
 
     #[test]
     fn no_block_claims_a_key_or_a_click_of_its_own_yet() {
-        let text = "# h\n\n- a\n\n> b\n\n```\nx\n```\n\n| a | b |\n| - | - |\n\n![[p.png]]";
+        // A table is not in the note: it claims its keys, its text and its
+        // moves of its own, which `table` tests.
+        let text = "# h\n\n- a\n\n> b\n\n```\nx\n```\n\n![[p.png]]";
         let parsed = syntax::syntax(text);
         let mut state = State::default();
         for (index, line) in parsed.lines.iter().enumerate() {
-            assert_eq!(keys(&parsed, &mut state, line.range.start, None), Keys::default(), "line {index} takes no key");
-            assert_eq!(typed(&parsed, &mut state, "x", line.range.clone()), None, "line {index} takes no text");
+            assert_eq!(
+                keys(&parsed, text, &mut state, line.range.start, None),
+                Keys::default(),
+                "line {index} takes no key"
+            );
+            assert_eq!(typed(&parsed, text, &mut state, "x", line.range.clone()), None, "line {index} takes no text");
             assert_eq!(allowed(&parsed, &mut state, line.range.start, line.range.end), line.range.end);
             let asked = Click {
                 point: point(px(0.), px(0.)),
