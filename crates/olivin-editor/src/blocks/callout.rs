@@ -12,6 +12,7 @@ use gpui::{
 use olivin_markdown::syntax::{Callout, CalloutKind, Line, Prefix, Span, SpanKind, Syntax};
 use olivin_ui::{Hue, ICON_SIZE, IconName, RADIUS_S};
 
+use super::list;
 use super::quote;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
@@ -25,6 +26,9 @@ pub const PAD: Pixels = px(12.);
 pub const GAP: Pixels = px(8.);
 /// The alpha of the background of the box.
 const BOX_ALPHA: f32 = 0.1;
+/// The width of the area at the right end of a title line that a click folds
+/// with, around the chevron.
+const CHEVRON: Pixels = px(24.);
 
 /// Whether `span` is the `[!type]- ` of the callout a line starts.
 pub fn marker(line: &Line, span: &Span) -> bool {
@@ -113,6 +117,7 @@ pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Li
         return;
     }
     drawn.inset = drawn.inset - quote::INDENT + PAD;
+    drawn.right = PAD;
     if callout.title {
         drawn.inset += ICON_SIZE + GAP;
     }
@@ -161,17 +166,21 @@ pub fn title(drawn: &mut Drawn, line: &Line) {
 pub struct State {
     /// The box drawn for the line, by the start of the line on screen.
     boxes: HashMap<usize, Boxed>,
-    /// Whether a callout is folded, by the start of its first line: how a
+    /// Whether a callout is folded, by what makes it that callout: how a
     /// callout is drawn, not what the note says.
-    folded: HashMap<usize, bool>,
+    folded: HashMap<Key, bool>,
     /// Whether a click on a title was answered with no frame drawn since: a
     /// click can be delivered twice, and the second one must not fold it back.
     pending: bool,
+    /// The box of a task on a line of the callout, as a click left it.
+    ticked: list::Ticked,
 }
 
 /// What a line of a callout paints of its own.
 #[derive(Clone, Copy)]
 struct Boxed {
+    /// The callout this line belongs to, which a click on its title asks for.
+    key: Key,
     callout: Callout,
     /// Whether the line is the first of its callout: the box rounds its top.
     top: bool,
@@ -231,19 +240,20 @@ pub fn own(
     state.pending = false;
     let (_, kind) = callout(line)?;
     let title = first(syntax, index)?;
+    let key = key(syntax, title)?;
     let folded_now = folded(syntax, title, state)?;
     let top = title == index;
     let next = syntax.lines.get(index + 1).is_some_and(belongs);
     // A folded body is not on screen: the box rounds its bottom at the title.
     let bottom = !next || (top && folded_now);
-    state.boxes.insert(line.range.start, Boxed { callout: *kind, top, bottom, folded: folded_now });
+    state.boxes.insert(line.range.start, Boxed { key, callout: *kind, top, bottom, folded: folded_now });
     if top || !folded_now {
         return None;
     }
     if space.caret.touches(&line.range) {
         // The caret was put into the body: the callout unfolds rather than
         // swallowing it.
-        state.folded.insert(syntax.lines.get(title)?.range.start, false);
+        state.folded.insert(key, false);
         return None;
     }
     // A folded body takes no height.
@@ -266,9 +276,31 @@ fn first(syntax: &Syntax, index: usize) -> Option<usize> {
 /// Whether the callout that starts at `title` is folded, from the `-` or `+` of
 /// its type the first time the line is drawn.
 fn folded(syntax: &Syntax, title: usize, state: &mut State) -> Option<bool> {
-    let line = syntax.lines.get(title)?;
-    let (_, callout) = callout(line)?;
-    Some(*state.folded.entry(line.range.start).or_insert(callout.fold == Some(true)))
+    let key = key(syntax, title)?;
+    Some(*state.folded.entry(key).or_insert(key.fold == Some(true)))
+}
+
+/// What makes a callout that callout while the lines above it come and go: its
+/// type, the way its type line folds, and how many callouts of that type start
+/// before it. A fold is kept by this rather than by the offset of the line, so
+/// that a line typed or deleted above it does not lose it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    kind: &'static str,
+    fold: Option<bool>,
+    number: usize,
+}
+
+/// The identity of the callout that starts at `title`.
+fn key(syntax: &Syntax, title: usize) -> Option<Key> {
+    let (_, mine) = callout(syntax.lines.get(title)?)?;
+    let number = syntax.lines.iter().take(title).filter(|line| starts_like(line, mine)).count();
+    Some(Key { kind: name(mine.kind), fold: mine.fold, number })
+}
+
+/// Whether a line starts a callout that reads like the callout of `mine`.
+fn starts_like(line: &Line, mine: &Callout) -> bool {
+    callout(line).is_some_and(|(_, other)| other.title && other.kind == mine.kind && other.fold == mine.fold)
 }
 
 /// Whether a line is one of the body lines of a callout that started above it.
@@ -282,6 +314,15 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     if stage != Stage::Before || painted.mode != Mode::LivePreview {
         return;
     }
+    boxed(line, state, painted);
+    // Over the box of the callout: a task on one of its lines is a task as
+    // anywhere else.
+    list::paint_task(line, stage, painted);
+}
+
+/// Paints the box of a callout over the line, and the icon of its type and the
+/// chevron that folds it on the line of its title.
+fn boxed(line: &Line, state: &State, painted: &mut Painted<'_>) {
     let Some((_, callout)) = callout(line) else {
         return;
     };
@@ -350,12 +391,17 @@ pub fn rects(
     None
 }
 
-/// What a click on a line of this kind does: on the line of the title of a
-/// callout that folds, it folds or unfolds the body; everywhere else the editor
-/// handles it.
+/// What a click on a line of this kind does: on the chevron at the right end of
+/// the line of the title of a callout that folds, it folds or unfolds the body;
+/// everywhere else the editor handles it, so that a click on the title puts the
+/// caret there.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     if click.mode != Mode::LivePreview || click.button != MouseButton::Left || click.modifiers.secondary() {
         return Answer::Pass;
+    }
+    if let Some(answer) = state.ticked.click(line, click) {
+        // A task on a line of the callout is ticked as one anywhere else.
+        return answer;
     }
     let Some((_, kind)) = callout(line) else {
         return Answer::Pass;
@@ -363,11 +409,18 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     if !kind.title || kind.fold.is_none() || !click.bounds.contains(&click.point) {
         return Answer::Pass;
     }
+    if click.point.x < click.bounds.right() - CHEVRON {
+        // Off the chevron: the caret goes where the click landed.
+        return Answer::Pass;
+    }
+    let Some(key) = state.boxes.get(&line.range.start).map(|boxed| boxed.key) else {
+        return Answer::Pass;
+    };
     if std::mem::replace(&mut state.pending, true) {
         // The second delivery of one click: the callout is already folded.
         return Answer::Repaint;
     }
-    let folded = state.folded.entry(line.range.start).or_insert(kind.fold == Some(true));
+    let folded = state.folded.entry(key).or_insert(kind.fold == Some(true));
     *folded = !*folded;
     Answer::Repaint
 }
@@ -407,5 +460,19 @@ mod tests {
     fn a_plain_quote_and_a_later_line_of_a_callout_have_no_marker() {
         assert!(!marked("> quoted"));
         assert!(!marked_at("> [!tip] A title\n> more text", 1), "only the first line carries the type");
+    }
+
+    #[test]
+    fn the_text_of_a_callout_wraps_twelve_before_the_right_edge_of_its_box() {
+        let note = syntax("> [!tip] A title\n> body\n");
+        let line = note.lines.get(1).cloned().expect("a body line");
+        let marker = callout(&line).map(|(marker, _)| marker.clone()).expect("the marker of a callout");
+        let away = Caret { cursor: usize::MAX, selection: None };
+        let mut drawn = Drawn::default();
+        draw(&note, &mut drawn, &marker, &line, &away, true);
+        assert_eq!(drawn.right, PAD, "the free inside of the box is kept at the right too");
+        let mut source = Drawn::default();
+        draw(&note, &mut source, &marker, &line, &away, false);
+        assert_eq!(source.right, px(0.), "source mode draws every character, to the edge");
     }
 }

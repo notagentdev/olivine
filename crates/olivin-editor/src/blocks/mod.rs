@@ -133,6 +133,9 @@ pub struct Drawn {
     pub patches: Vec<(Range<usize>, Patch)>,
     pub dots: Vec<Pixels>,
     pub inset: Pixels,
+    /// How much of the width the block keeps free at the right, where its text
+    /// wraps: the free inside of a callout.
+    pub right: Pixels,
     pub bars: usize,
     pub strip: bool,
     pub band: bool,

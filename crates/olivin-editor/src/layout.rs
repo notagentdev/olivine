@@ -129,6 +129,8 @@ struct Paragraph {
     line_height: Pixels,
     /// How far the text is pushed in by a quote or a list level.
     inset: Pixels,
+    /// How much of the width is kept free at the right of the text.
+    right: Pixels,
     /// How many quote bars stand beside the paragraph.
     bars: usize,
     /// Free space above the paragraph: half a line above a heading.
@@ -309,6 +311,7 @@ impl Layout {
             paragraph.strip = drawn.strip;
             if live {
                 paragraph.inset = drawn.inset;
+                paragraph.right = drawn.right;
                 paragraph.bars = drawn.bars;
                 paragraph.unwrapped = drawn.unwrapped;
             }
@@ -342,12 +345,13 @@ impl Layout {
                     paragraph.height = paragraph.line_height * 0.5;
                 } else {
                     let display = Display::new(line, pieces);
+                    let width = pass.width - paragraph.inset - paragraph.right;
                     paragraph.shaped = shape(
                         &pass,
                         display,
                         &paragraph.faces,
                         paragraph.font_size,
-                        paragraph.inset,
+                        width,
                         paragraph.unwrapped,
                         text_system,
                     );
@@ -609,7 +613,7 @@ impl Layout {
             let right = if end < finish {
                 self.x_for(shaped, paragraph.line_height, end)
             } else if index + 1 == last && to_line_end {
-                self.width - paragraph.inset
+                self.width - paragraph.inset - paragraph.right
             } else {
                 self.x_for(shaped, paragraph.line_height, finish)
             };
@@ -708,7 +712,7 @@ impl Layout {
                 }
                 let text = Bounds::new(
                     point(origin.x + paragraph.inset, top),
-                    size((self.width - paragraph.inset).max(px(0.)), paragraph.height),
+                    size((self.width - paragraph.inset - paragraph.right).max(px(0.)), paragraph.height),
                 );
                 let start = text.origin;
                 let painted = shaped.line.paint(start, paragraph.line_height, TextAlign::Left, Some(text), window, cx);
@@ -864,6 +868,10 @@ impl Layout {
         self.paragraphs.get(index).map_or(px(0.), |paragraph| paragraph.inset)
     }
 
+    pub fn right(&self, index: usize) -> Pixels {
+        self.paragraphs.get(index).map_or(px(0.), |paragraph| paragraph.right)
+    }
+
     pub fn height(&self) -> Pixels {
         self.height
     }
@@ -940,6 +948,7 @@ fn paragraph(
         font_size,
         line_height,
         inset,
+        right: px(0.),
         bars,
         above,
         strip: false,
@@ -971,13 +980,14 @@ fn estimated_height(line: &str, font_size: Pixels, line_height: Pixels, pass: &P
     px(lines * f32::from(line_height))
 }
 
-/// Shapes one paragraph: the faces of its source, mapped onto the text drawn.
+/// Shapes one paragraph: the faces of its source, mapped onto the text drawn,
+/// at `width`.
 fn shape(
     pass: &Pass<'_>,
     display: Display,
     faces: &[(Range<usize>, Face)],
     font_size: Pixels,
-    inset: Pixels,
+    width: Pixels,
     unwrapped: bool,
     text_system: &WindowTextSystem,
 ) -> Option<Shaped> {
@@ -988,7 +998,6 @@ fn shape(
         .into_iter()
         .map(|(range, face)| inline::text_run(pass.style, range.len(), face))
         .collect();
-    let width = pass.width - inset;
     let wrap_width = (!pass.single_line && !unwrapped && width > px(0.)).then_some(width);
     let lines = match text_system.shape_text(text, font_size, &runs, wrap_width, None) {
         Ok(lines) => lines,
