@@ -13,6 +13,7 @@ pub mod links;
 pub mod live;
 pub mod picker;
 pub mod root;
+pub mod search_panel;
 pub mod session;
 pub mod sidebar;
 pub mod tabs;
