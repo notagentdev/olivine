@@ -169,6 +169,8 @@ pub struct SyntaxCache {
     syntax: Syntax,
     /// The note holds something a window of it cannot be cut out of safely; parse it whole.
     whole: bool,
+    /// The syntax is a stand-in, moved to the note without reading it; it is not exact.
+    guessed: bool,
 }
 
 impl SyntaxCache {
@@ -183,25 +185,59 @@ impl SyntaxCache {
     }
 
     /// The same as [`syntax`], using the work of the last call for the parts that did not change.
-    /// The same as [`syntax`], using the work of the last call for the parts that did not change.
     pub fn update(&mut self, text: &str) -> &Syntax {
-        self.renew(text);
+        self.renew(text, usize::MAX);
         &self.syntax
     }
 
-    /// Read the part of the note that changed, or all of it when that cannot be done safely.
-    fn renew(&mut self, text: &str) {
-        if text == self.text {
-            return;
+    /// [`update`](Self::update), when it can be done by handing the reader at most `limit` bytes in
+    /// all. Then `Some`, with the same result and the same state as after `update(text)`. Else
+    /// `None`, and the cache is as it was before the call.
+    pub fn try_update(&mut self, text: &str, limit: usize) -> Option<&Syntax> {
+        self.renew(text, limit).then_some(&self.syntax)
+    }
+
+    /// Read the part of the note that changed, or all of it when that cannot be done safely, handing
+    /// the reader at most `limit` bytes in all. `false` when that bound was too small.
+    fn renew(&mut self, text: &str, limit: usize) -> bool {
+        if !self.guessed && text == self.text {
+            return true;
         }
-        let spliced = if self.whole { None } else { splice(&self.text, &mut self.syntax, text) };
-        match spliced {
-            Some(()) => self.whole = false,
-            None => {
-                self.syntax = syntax(text);
-                self.whole = volatile(text);
-            }
+        if self.splice_in_place(text, limit) {
+            return true;
         }
+        if text.len() > limit {
+            return false;
+        }
+        self.syntax = syntax(text);
+        self.whole = volatile(text);
+        self.guessed = false;
+        self.remember(text);
+        true
+    }
+
+    /// Read again the lines round the change and put them back in place, handing the reader at most
+    /// `limit` bytes. `false` when that cannot be done.
+    fn splice_in_place(&mut self, text: &str, limit: usize) -> bool {
+        // Only a syntax that was read exactly can have a window cut out of it.
+        if self.guessed || self.whole {
+            return false;
+        }
+        let read = Plan::find(&self.text, &self.syntax, text)
+            .filter(|plan| plan.window.len() <= limit)
+            .and_then(|plan| plan.read(&self.syntax, text).map(|window| (plan, window)));
+        let Some((plan, window)) = read else {
+            return false;
+        };
+        if !plan.apply(&mut self.syntax, &window) {
+            return false;
+        }
+        self.whole = false;
+        self.remember(text);
+        true
+    }
+
+    fn remember(&mut self, text: &str) {
         self.text.clear();
         self.text.push_str(text);
     }
@@ -446,13 +482,6 @@ impl Plan {
         }
         true
     }
-}
-
-/// Read again only the changed part of a note, in place, or `None` when that cannot be done safely.
-fn splice(old: &str, cached: &mut Syntax, new: &str) -> Option<()> {
-    let plan = Plan::find(old, cached, new)?;
-    let window = plan.read(cached, new)?;
-    plan.apply(cached, &window).then_some(())
 }
 
 /// Whether a window of the note may start or end at the line at `index`: where the note can be split

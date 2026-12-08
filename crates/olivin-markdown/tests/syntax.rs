@@ -795,6 +795,62 @@ fn the_cache_keeps_table_indices_in_step_when_a_table_follows_the_window() {
 }
 
 #[test]
+fn try_update_with_the_widest_bound_gives_what_update_gives() {
+    let note = "# Title\n\nA **bold** paragraph.\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n- [ ] task\n- item\n";
+    let mut exact = SyntaxCache::new();
+    let mut bounded = SyntaxCache::new();
+    let mut typed = String::new();
+    for character in note.chars() {
+        typed.push(character);
+        assert_eq!(bounded.try_update(&typed, usize::MAX), Some(exact.update(&typed)));
+    }
+    while !typed.is_empty() {
+        let at = typed.len() / 2;
+        let at = (0..=at).rev().find(|at| typed.is_char_boundary(*at)).unwrap_or(0);
+        typed.replace_range(at..at + 1, "");
+        assert_eq!(bounded.try_update(&typed, usize::MAX), Some(exact.update(&typed)));
+    }
+}
+
+#[test]
+fn try_update_with_no_room_reads_nothing_and_changes_nothing() {
+    let note = "# Title\n\ntext\n";
+    let mut cache = SyntaxCache::new();
+    assert_eq!(cache.try_update(note, 0), None, "nothing to reuse and no room to read the note");
+    assert!(cache.syntax().lines.is_empty(), "a refused update leaves the cache empty");
+    cache.update(note);
+    let wider = "# Title\n\ntext and **more**\n";
+    assert_eq!(cache.try_update(wider, 0), None);
+    assert_eq!(cache.syntax(), &syntax(note), "a refused update leaves the cache as it was");
+    // Not even the remembered text moved: the next update is the one that changed nothing.
+    assert_eq!(cache.update(wider), &syntax(wider));
+}
+
+#[test]
+fn try_update_reads_only_the_window_when_the_bound_allows_it() {
+    let note = "first\n\nsecond line\n\nthird\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("second line", "second xline");
+    // The window is the changed line; the note is bigger than it.
+    let bound = 20;
+    assert!(changed.len() > bound);
+    assert_eq!(cache.try_update(&changed, bound), Some(&syntax(&changed)));
+    assert_eq!(cache.syntax(), &syntax(&changed));
+}
+
+#[test]
+fn try_update_does_not_cut_a_note_it_cannot_cut() {
+    let note = "text[^1]\n\n[^1]: the note\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("the note", "another note");
+    assert_eq!(cache.try_update(&changed, changed.len() - 1), None, "a note that needs a whole read");
+    assert_eq!(cache.syntax(), &syntax(note));
+    assert_eq!(cache.try_update(&changed, changed.len()), Some(&syntax(&changed)));
+}
+
+#[test]
 fn the_cache_takes_characters_away_from_the_middle_outwards() {
     let note = "# Title\n\nA paragraph with **bold**, `code`, [[link]] and a #tag.\n\n- a\n- b\n\n> quote\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
     let mut cache = SyntaxCache::new();
