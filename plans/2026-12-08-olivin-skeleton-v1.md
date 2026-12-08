@@ -58,17 +58,17 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 31. Restyle the editor: readable column, heading sizes, faint markup, links, tags, code, quotes.
 - [x] 32. Restyle the graph view with the new colours, dimming on hover and a live theme change, at the same frame rate.
 - [x] 33. Restyle the whiteboard: dot grid, cards and groups by colour, floating controls.
-- [ ] 34. Put the chosen app icon into the app and the bundles, and bring `README.md` in step with the look.
+- [x] 34. Put the chosen app icon into the app and the bundles, and bring `README.md` in step with the look.
 
 ### Fourth stage: Live Preview, graph groups, splitters
 
-- [ ] 35. Write the look and the behaviour of Live Preview, tables, graph groups, splitters and movable tabs into `docs/design.md`, and the new APIs into `docs/contracts.md`. Rationale: every worker of this stage builds against the same reference.
-- [ ] 36. Add the eight-colour palette and five more icons to `olivin-ui`. Rationale: graph groups and callouts need colours the theme does not have yet (blue, pink).
-- [ ] 37. Add `syntax` and `SyntaxCache` to `olivin-markdown`, on `pulldown-cmark` plus Obsidian's own syntax. Rationale: Live Preview needs the full structure of a note with the place of every syntax character; a tested CommonMark parser is safer than growing the hand-written one.
-- [ ] 38. Add search terms with operators (`path:`, `file:`, `tag:`, `content:`, `line:`, `OR`, `-`) to `olivin-index`. Rationale: a graph group is defined by a search term, as in Obsidian.
-- [ ] 39. Let the graph view draw groups of nodes in given colours. Rationale: the drawing half of graph groups.
-- [ ] 40. Give the editor its two modes and the mapping between source and what is drawn, hiding the markup that the existing styles already mark. Rationale: the offset mapping is the risky core of Live Preview and can be built and tested before the new syntax exists.
-- [ ] 41. Add splitters for the sidebar and the links panel and moving of tabs by dragging to the app.
+- [x] 35. Write the look and the behaviour of Live Preview, tables, graph groups, splitters and movable tabs into `docs/design.md`, and the new APIs into `docs/contracts.md`. Rationale: every worker of this stage builds against the same reference.
+- [x] 36. Add the eight-colour palette and five more icons to `olivin-ui`. Rationale: graph groups and callouts need colours the theme does not have yet (blue, pink).
+- [x] 37. Add `syntax` and `SyntaxCache` to `olivin-markdown`, on `pulldown-cmark` plus Obsidian's own syntax. Rationale: Live Preview needs the full structure of a note with the place of every syntax character; a tested CommonMark parser is safer than growing the hand-written one.
+- [x] 38. Add search terms with operators (`path:`, `file:`, `tag:`, `content:`, `line:`, `OR`, `-`) to `olivin-index`. Rationale: a graph group is defined by a search term, as in Obsidian.
+- [x] 39. Let the graph view draw groups of nodes in given colours. Rationale: the drawing half of graph groups.
+- [x] 40. Give the editor its two modes and the mapping between source and what is drawn, hiding the markup that the existing styles already mark. Rationale: the offset mapping is the risky core of Live Preview and can be built and tested before the new syntax exists.
+- [x] 41. Add splitters for the sidebar and the links panel and moving of tabs by dragging to the app.
 - [ ] 42. Add the groups to the graph controls of the app: terms, colours, saving per vault, and the search index fed with tags.
 - [ ] 43. Move the editor onto `syntax`: every inline element, list markers, quotes, rules, code blocks and front matter drawn as designed, with one file per kind of block.
 - [ ] 44. Build tables in the editor: the grid, editing in cells, keys and the menu.
