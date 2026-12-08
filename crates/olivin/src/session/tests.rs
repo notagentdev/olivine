@@ -347,3 +347,347 @@ fn a_session_can_be_moved_to_another_thread() {
     let ids = std::thread::spawn(move || node_ids(&session)).join().unwrap();
     assert_eq!(ids, vec!["?b", "a.md"]);
 }
+
+#[test]
+fn rename_keeps_bare_path_alias_and_heading_links() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/target.md", "---\naliases: [alpha]\n---\n# Head\n\n[[b]]\n");
+    write(
+        dir.path(),
+        "linker.md",
+        "bare [[target]]\npath [[notes/target]]\nalias [[alpha]]\nheading [[target#Head]]\n",
+    );
+    write(dir.path(), "b.md", "b\n");
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("notes/target.md"), &path("notes/renamed.md")).unwrap();
+    assert!(renamed.change.entries && renamed.change.graph);
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(renamed.moves, vec![(path("notes/target.md"), path("notes/renamed.md"))]);
+    // The link inside the moved note had nothing to follow.
+    let note = "---\naliases: [alpha]\n---\n# Head\n\n[[b]]\n";
+    assert_eq!(session.read_note(&path("notes/renamed.md")).unwrap(), note);
+    // The alias still means the note, so only the three other links change.
+    let linker = "bare [[renamed]]\npath [[notes/renamed]]\nalias [[alpha]]\nheading [[renamed#Head]]\n";
+    assert_eq!(session.read_note(&path("linker.md")).unwrap(), linker);
+    assert_eq!(backlinks(&session, "notes/renamed.md"), vec!["linker.md"]);
+    assert_eq!(names(&session), vec!["b.md", "linker.md", "notes", "notes/renamed.md"]);
+    assert_eq!(edges(&session), vec![edge("b.md", "notes/renamed.md"), edge("linker.md", "notes/renamed.md")]);
+}
+
+#[test]
+fn rename_of_a_folder_moves_everything_below_it() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "project/a.md", "[[project/b]] and [[b]]\n");
+    write(dir.path(), "project/b.md", "b\n");
+    write(dir.path(), "project/pic.png", "png\n");
+    write(dir.path(), "project/board.canvas", "");
+    write(dir.path(), "outside.md", "[[project/a]] [[project/b]] [[board.canvas]]\n");
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("project"), &path("archive")).unwrap();
+    assert!(renamed.change.entries && renamed.change.graph);
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(
+        renamed.moves,
+        vec![
+            (path("project/a.md"), path("archive/a.md")),
+            (path("project/b.md"), path("archive/b.md")),
+            (path("project/board.canvas"), path("archive/board.canvas")),
+            (path("project/pic.png"), path("archive/pic.png")),
+        ]
+    );
+    assert!(!dir.path().join("project").exists());
+    assert!(dir.path().join("archive/pic.png").exists());
+    // A bare name still means the same note, so it is left alone; a path is not.
+    assert_eq!(session.read_note(&path("archive/a.md")).unwrap(), "[[archive/b]] and [[b]]\n");
+    assert_eq!(session.read_note(&path("outside.md")).unwrap(), "[[archive/a]] [[archive/b]] [[board.canvas]]\n");
+    assert_eq!(
+        names(&session),
+        vec!["archive", "archive/a.md", "archive/b.md", "archive/board.canvas", "archive/pic.png", "outside.md"]
+    );
+    assert_eq!(backlinks(&session, "archive/a.md"), vec!["outside.md"]);
+    assert_eq!(
+        edges(&session),
+        vec![
+            edge("archive/a.md", "archive/b.md"),
+            edge("archive/a.md", "outside.md"),
+            edge("archive/b.md", "outside.md"),
+            edge("archive/board.canvas", "outside.md"),
+        ]
+    );
+}
+
+#[test]
+fn rename_refuses_what_the_vault_cannot_hold() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/target.md", "target\n");
+    write(dir.path(), "notes/other.md", "other\n");
+    write(dir.path(), "folder/deep/a.md", "a\n");
+    write(dir.path(), "linker.md", "[[target]]\n");
+    let mut session = loaded(dir.path());
+    let before = names(&session);
+
+    let refusals = [
+        (path("notes/target.md"), path("notes/.hidden.md")),
+        (path("notes/target.md"), path("notes/bad:name.md")),
+        (path("notes/target.md"), path("notes/a|b.md")),
+        (path("notes/target.md"), path("notes/a#b.md")),
+        (path("notes/target.md"), path("notes/other.md")),
+        (path("notes/missing.md"), path("notes/fresh.md")),
+        (path("folder"), path("folder/nested")),
+    ];
+    for (from, to) in refusals {
+        assert!(session.rename(&from, &to).is_err(), "{from} -> {to}");
+        assert_eq!(names(&session), before, "{from} -> {to}");
+    }
+    // Nothing was written, moved or re-indexed by a refusal.
+    assert_eq!(session.read_note(&path("linker.md")).unwrap(), "[[target]]\n");
+    assert_eq!(session.read_note(&path("notes/target.md")).unwrap(), "target\n");
+    assert_eq!(backlinks(&session, "notes/target.md"), vec!["linker.md"]);
+}
+
+#[test]
+fn rename_reindexes_a_note_changed_behind_the_sessions_back() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "target.md", "target\n");
+    write(dir.path(), "linker.md", "[[target]]\n");
+    let mut session = loaded(dir.path());
+
+    // Another program prepends a line, so the ranges the index holds no longer fit.
+    write(dir.path(), "linker.md", "a new first line\n\n[[target]]\n");
+    let renamed = session.rename(&path("target.md"), &path("renamed.md")).unwrap();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(session.read_note(&path("linker.md")).unwrap(), "a new first line\n\n[[renamed]]\n");
+    assert_eq!(backlinks(&session, "renamed.md"), vec!["linker.md"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn rename_reports_a_note_it_cannot_rewrite_and_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/target.md", "target\n");
+    write(dir.path(), "locked/linker.md", "[[target]]\n");
+    let mut session = loaded(dir.path());
+
+    // Writing is a rename over the note, so a folder that is not writable stops it.
+    let locked = dir.path().join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let renamed = session.rename(&path("notes/target.md"), &path("notes/renamed.md")).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert!(renamed.change.entries && renamed.change.graph);
+    assert_eq!(renamed.failed.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), vec![path("locked/linker.md")]);
+    assert_eq!(session.read_note(&path("locked/linker.md")).unwrap(), "[[target]]\n");
+    assert!(dir.path().join("notes/renamed.md").exists());
+    // The note the link was written for is gone, so the link is unresolved.
+    assert_eq!(node_ids(&session), vec!["?target", "locked/linker.md", "notes/renamed.md"]);
+}
+
+#[test]
+fn delete_moves_a_note_to_the_trash_and_forgets_it() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "[[b]]\n");
+    write(dir.path(), "notes/b.md", "b\n");
+    write(dir.path(), "notes/c.md", "gamma\n");
+    let mut session = loaded(dir.path());
+
+    let change = session.delete(&path("notes")).unwrap();
+    assert!(change.entries && change.graph);
+    assert_eq!(change.paths, vec![path("notes"), path("notes/b.md"), path("notes/c.md")]);
+    assert!(dir.path().join(".trash/notes/b.md").exists());
+    assert_eq!(names(&session), vec!["a.md"]);
+    assert!(session.search("gamma", 10).is_empty());
+    assert!(session.find_files("b.md", 10).is_empty());
+    // The link stays in the note and is now unresolved.
+    assert_eq!(session.read_note(&path("a.md")).unwrap(), "[[b]]\n");
+    assert_eq!(node_ids(&session), vec!["?b", "a.md"]);
+
+    // Only what is there can go.
+    let missing = session.delete(&path("notes"));
+    assert!(
+        matches!(missing, Err(SessionError::Vault(VaultError::Io(error))) if error.kind() == io::ErrorKind::NotFound)
+    );
+}
+
+#[test]
+fn create_folder_takes_a_free_name() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "a\n");
+    write(dir.path(), "projects/one.md", "one\n");
+    let mut session = loaded(dir.path());
+
+    assert_eq!(session.create_folder(None, "projects").unwrap().as_str(), "projects 1");
+    assert_eq!(session.create_folder(None, "projects").unwrap().as_str(), "projects 2");
+    assert_eq!(session.create_folder(Some(&path("projects")), " inner ").unwrap().as_str(), "projects/inner");
+    assert!(dir.path().join("projects 1").is_dir());
+    assert_eq!(
+        names(&session),
+        vec!["a.md", "projects", "projects 1", "projects 2", "projects/inner", "projects/one.md"]
+    );
+
+    for name in ["", " . ", "a/b", "note: 1", "has|pipe", "[x]", "#tag", "^caret", "back\\slash"] {
+        let refused = session.create_folder(None, name);
+        assert!(matches!(refused, Err(SessionError::Vault(VaultError::InvalidName(_)))), "{name:?}");
+    }
+    // A folder was made only by the three calls that were allowed.
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 4);
+}
+
+#[test]
+fn search_follows_the_notes() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "alpha beta\n");
+    write(dir.path(), "notes/b.md", "beta gamma\n");
+    let mut session = loaded(dir.path());
+
+    fn found(session: &Session, query: &str) -> Vec<String> {
+        session.search(query, 10).into_iter().map(|result| result.path.as_str().to_string()).collect()
+    }
+    assert_eq!(found(&session, "beta"), vec!["a.md", "notes/b.md"]);
+    assert_eq!(found(&session, "gamma"), vec!["notes/b.md"]);
+    assert_eq!(session.search("beta", 1).len(), 1);
+    assert!(found(&session, "delta").is_empty());
+    // A term in the path matches before the text does.
+    assert_eq!(found(&session, "notes"), vec!["notes/b.md"]);
+
+    // A save reaches the search index.
+    session.save_note(&path("a.md"), "alpha delta\n").unwrap();
+    assert_eq!(found(&session, "delta"), vec!["a.md"]);
+    assert_eq!(found(&session, "beta"), vec!["notes/b.md"]);
+
+    // A new note is empty; what a change event brings into it can be found.
+    let created = session.create_note(Some(&path("notes")), "delta").unwrap();
+    assert_eq!(found(&session, "delta"), vec!["notes/delta.md", "a.md"]);
+    write(dir.path(), "notes/delta.md", "gamma\n");
+    session.apply(&VaultEvent::Changed(created)).unwrap();
+    assert_eq!(found(&session, "gamma"), vec!["notes/b.md", "notes/delta.md"]);
+
+    // A rename takes the text along, and a delete takes it away.
+    session.rename(&path("notes/b.md"), &path("notes/zeta.md")).unwrap();
+    assert_eq!(found(&session, "beta"), vec!["notes/zeta.md"]);
+    session.delete(&path("notes/zeta.md")).unwrap();
+    assert!(found(&session, "beta").is_empty());
+}
+
+#[test]
+fn find_files_matches_names_and_stays_in_step() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "alpha.md", "a\n");
+    write(dir.path(), "notes/alpha-two.md", "a\n");
+    write(dir.path(), "notes/deep/other.md", "a\n");
+    let mut session = loaded(dir.path());
+
+    fn found(session: &Session, query: &str) -> Vec<String> {
+        session.find_files(query, 10).into_iter().map(|found| found.path.as_str().to_string()).collect()
+    }
+    assert_eq!(found(&session, "alpha"), vec!["alpha.md", "notes/alpha-two.md"]);
+    assert_eq!(found(&session, "deep"), vec!["notes/deep/other.md"]);
+    assert!(found(&session, "nowhere").is_empty());
+    assert_eq!(session.find_files("a", 1).len(), 1);
+    // Folders are never offered.
+    assert!(!found(&session, "notes").iter().any(|path| path == "notes" || path == "notes/deep"));
+
+    let first = session.find_files("alpha", 10).remove(0);
+    assert_eq!(first, FileMatch { path: path("alpha.md"), positions: vec![0, 1, 2, 3, 4] });
+
+    // New, renamed and deleted files follow.
+    session.create_note(None, "alphabet").unwrap();
+    assert_eq!(found(&session, "alphabet"), vec!["alphabet.md"]);
+    session.rename(&path("notes/alpha-two.md"), &path("notes/beta.md")).unwrap();
+    assert_eq!(found(&session, "alpha"), vec!["alpha.md", "alphabet.md"]);
+    assert_eq!(found(&session, "beta"), vec!["notes/beta.md"]);
+    session.delete(&path("alphabet.md")).unwrap();
+    assert!(found(&session, "alphabet").is_empty());
+}
+
+#[test]
+fn the_watchers_echo_of_an_own_rename_and_delete_changes_nothing() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "[[b]]\n");
+    write(dir.path(), "b.md", "b\n");
+    let mut session = loaded(dir.path());
+
+    session.rename(&path("b.md"), &path("c.md")).unwrap();
+    assert!(session.apply(&VaultEvent::Changed(path("c.md"))).unwrap().is_empty());
+    assert!(session.apply(&VaultEvent::Removed(path("b.md"))).unwrap().is_empty());
+
+    session.delete(&path("c.md")).unwrap();
+    assert!(session.apply(&VaultEvent::Removed(path("c.md"))).unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "a timing benchmark: cargo test -p olivin -- --ignored --nocapture"]
+fn a_big_vault_loads_renames_and_searches_quickly() {
+    use std::time::{Duration, Instant};
+
+    let dir = tempdir().unwrap();
+    let generated = olivin_vault::generate_vault(dir.path(), 10_000, 7).unwrap();
+
+    let started = Instant::now();
+    let (mut session, warnings) = Session::load(dir.path()).unwrap();
+    let load = started.elapsed();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // What the search index costs over texts already read from disk.
+    let texts: Vec<(VaultPath, String)> =
+        session.notes.keys().filter_map(|path| Some((path.clone(), session.read_note(path).ok()?))).collect();
+    let started = Instant::now();
+    let mut built = SearchIndex::new();
+    for (path, text) in &texts {
+        built.set(path.clone(), text);
+    }
+    let indexed = started.elapsed();
+    assert!(indexed < Duration::from_millis(250), "indexing {generated} took {indexed:?}");
+
+    // One note that twenty notes link to.
+    write(dir.path(), "bench-hub.md", "hub\n");
+    for at in 0..20 {
+        write(dir.path(), &format!("bench-link-{at}.md"), "[[bench-hub]]\n");
+    }
+    session.apply(&VaultEvent::Rescan).unwrap();
+    // The link work for a rename, apart from what the vault writes durably.
+    let moves = [(path("bench-hub.md"), path("bench-hub-two.md"))];
+    let started = Instant::now();
+    let planned = session.index().rename_edits(&moves);
+    let plan = started.elapsed();
+    assert_eq!(planned.len(), 20);
+    assert!(plan < Duration::from_millis(50), "planning twenty link edits took {plan:?}");
+    let started = Instant::now();
+    let renamed = session.rename(&path("bench-hub.md"), &path("bench-hub-two.md")).unwrap();
+    let one = started.elapsed();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(renamed.moves.len(), 1);
+    assert_eq!(backlinks(&session, "bench-hub-two.md").len(), 20);
+    assert!(one < Duration::from_millis(500), "renaming a note with twenty backlinks took {one:?}");
+
+    // A folder of five hundred notes, each linking to the hub.
+    for at in 0..500 {
+        write(dir.path(), &format!("bench-bulk/n{at}.md"), "[[bench-hub-two]]\n");
+    }
+    session.apply(&VaultEvent::Rescan).unwrap();
+    let started = Instant::now();
+    let renamed = session.rename(&path("bench-bulk"), &path("bench-moved")).unwrap();
+    let folder = started.elapsed();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(renamed.moves.len(), 500);
+    assert_eq!(names(&session).iter().filter(|path| path.starts_with("bench-moved/")).count(), 500);
+
+    // A word that is in the vault: the stem of one of its notes.
+    let word = session.notes.keys().next().map(|path| path.stem().to_string()).unwrap_or_default();
+    let started = Instant::now();
+    let hits = session.search(&word, 50).len();
+    let search = started.elapsed();
+    assert!(hits > 0, "{word:?} is in the vault");
+    let started = Instant::now();
+    let names = session.find_files("n42", 50).len();
+    let find = started.elapsed();
+
+    eprintln!(
+        "load {load:?}, search index {indexed:?}, plan of twenty link edits {plan:?}, \
+         rename one note {one:?}, \
+         rename a folder of 500 {folder:?}, search {search:?} ({hits} hits), find_files {find:?} ({names} hits)"
+    );
+}

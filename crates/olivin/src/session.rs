@@ -4,14 +4,15 @@
 //! Nothing here touches a window, so a whole vault can be loaded and exercised on
 //! a background thread.
 
-use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::io;
 use std::path::PathBuf;
 
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
-use olivin_index::{GraphOptions, LinkIndex};
+use olivin_index::{GraphOptions, LinkEdit, LinkIndex, SearchIndex, SearchResult, match_names};
 use olivin_markdown::parse;
 use olivin_vault::{Entry, Vault, VaultError, VaultEvent};
 
@@ -33,15 +34,52 @@ impl Change {
     }
 }
 
+/// What a [`Session::rename`] did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Renamed {
+    /// What the session now differs in; a rename always changes the entries.
+    pub change: Change,
+    /// Every file that moved, as it was named before and after.
+    pub moves: Vec<(VaultPath, VaultPath)>,
+    /// The notes whose links could not be kept, with the reason. The rename is
+    /// not undone for them: everything else happened.
+    pub failed: Vec<(VaultPath, String)>,
+}
+
+/// A file whose path a name search matches.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileMatch {
+    /// The file; never a folder.
+    pub path: VaultPath,
+    /// Where the query's characters matched in `path.as_str()`, in bytes, for
+    /// highlighting.
+    pub positions: Vec<usize>,
+}
+
+/// What the index holds for one note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NoteState {
+    /// A hash of the parts that shape the graph, so a re-parse tells whether the
+    /// graph changed without a diff.
+    graph: u64,
+    /// A hash of the whole text, so a rename can tell whether the link ranges
+    /// the index holds still fit the file on disk.
+    text: u64,
+}
+
 /// An open vault with everything the app knows about it.
 pub struct Session {
     vault: Vault,
     /// Every file and folder below the root, sorted by path.
     entries: Vec<Entry>,
     index: LinkIndex,
-    /// What the index holds for each note, hashed over the parts that shape the
-    /// graph, so a re-parse tells whether the graph changed without a diff.
-    notes: BTreeMap<VaultPath, u64>,
+    /// What the index holds for each note.
+    notes: BTreeMap<VaultPath, NoteState>,
+    /// The text of every note, for full-text search.
+    texts: SearchIndex,
+    /// Every file (not folder) of the vault, sorted by path, so a name search
+    /// does not collect them on every keystroke.
+    files: Vec<VaultPath>,
 }
 
 impl Session {
@@ -59,6 +97,7 @@ impl Session {
             }
         }
         let mut notes = BTreeMap::new();
+        let mut texts = SearchIndex::new();
         let mut warnings = Vec::new();
         for entry in &entries {
             if entry.is_dir || entry.path.kind() != FileKind::Note {
@@ -67,13 +106,15 @@ impl Session {
             match vault.read(&entry.path) {
                 Ok(text) => {
                     let parsed = parse(&text);
-                    notes.insert(entry.path.clone(), graph_key(&parsed));
+                    notes.insert(entry.path.clone(), NoteState { graph: graph_key(&parsed), text: text_key(&text) });
                     index.set_note(entry.path.clone(), parsed);
+                    texts.set(entry.path.clone(), &text);
                 }
                 Err(error) => warnings.push(format!("{}: {error}", entry.path)),
             }
         }
-        Ok((Self { vault, entries, index, notes }, warnings))
+        let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
+        Ok((Self { vault, entries, index, notes, texts, files }, warnings))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
@@ -100,18 +141,40 @@ impl Session {
         Ok(self.vault.read(path)?)
     }
 
+    /// The notes whose text holds the words of `query`, best first, at most
+    /// `limit`: what the search view shows as the user types.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
+        self.texts.search(query, limit)
+    }
+
+    /// The files whose path matches typing `query`, best first, at most `limit`:
+    /// what the quick switcher offers. `positions` are byte offsets in
+    /// `path.as_str()`.
+    pub fn find_files(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        let names: Vec<&str> = self.files.iter().map(VaultPath::as_str).collect();
+        match_names(query, &names, limit)
+            .into_iter()
+            .filter_map(|found| {
+                Some(FileMatch { path: self.files.get(found.index)?.clone(), positions: found.positions })
+            })
+            .collect()
+    }
+
     /// Writes a note and updates the index with what the new text says.
     pub fn save_note(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
         self.vault.write(path, text)?;
         let mut change = Change { paths: vec![path.clone()], ..Change::default() };
         change.entries = self.insert_entry(path.clone(), false);
-        change.graph = change.entries | self.set_note(path.clone(), parse(text));
+        change.graph = change.entries | self.set_note(path.clone(), text);
         Ok(change)
     }
 
     /// Writes a file that is not a note, such as a canvas: it joins the entries
     /// and the index, and is not parsed.
     pub fn save_file(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
+        if path.kind() == FileKind::Note {
+            return self.save_note(path, text);
+        }
         self.vault.write(path, text)?;
         let is_new = self.insert_entry(path.clone(), false);
         self.index.add_file(path.clone());
@@ -123,6 +186,166 @@ impl Session {
         let path = self.vault.create_note(folder, name)?;
         self.apply(&VaultEvent::Changed(path.clone()))?;
         Ok(path)
+    }
+
+    /// Creates a folder under a free name: `name` if it is free, else `name 1`,
+    /// `name 2`, … A name that cannot be written as a link target is refused.
+    pub fn create_folder(&mut self, parent: Option<&VaultPath>, name: &str) -> Result<VaultPath, SessionError> {
+        let name = name.trim();
+        if !name_is_free(name) {
+            return Err(VaultError::InvalidName(name.to_string()).into());
+        }
+        let mut suffix = 0;
+        let path = loop {
+            let folder = match suffix {
+                0 => name.to_string(),
+                suffix => format!("{name} {suffix}"),
+            };
+            let candidate = match parent {
+                Some(parent) => parent.join(&folder),
+                None => VaultPath::new(&folder),
+            };
+            let candidate = candidate.ok_or_else(|| VaultError::InvalidName(name.to_string()))?;
+            if !candidate.to_fs(self.vault.root()).try_exists()? {
+                break candidate;
+            }
+            suffix += 1;
+        };
+        self.vault.create_folder(&path)?;
+        self.apply(&VaultEvent::Changed(path.clone()))?;
+        Ok(path)
+    }
+
+    /// Renames or moves a file or a folder and keeps the links that point at it.
+    ///
+    /// A folder moves with everything below it, and every link that would
+    /// otherwise break is rewritten in the note that holds it. `moves` names the
+    /// files that moved and `failed` the notes whose links could not be kept; the
+    /// rename is not undone for those. The session afterwards describes the vault
+    /// as it is on disk.
+    ///
+    /// A name is refused before anything is touched when its last part starts
+    /// with `.` or holds `/ \ | # ^ [ ] :` or a control character (it could not
+    /// be written as a link target, or it would hide the file), and when `to`
+    /// exists, `from` does not, or `to` lies inside `from`.
+    pub fn rename(&mut self, from: &VaultPath, to: &VaultPath) -> Result<Renamed, SessionError> {
+        if !name_is_free(to.file_name()) {
+            return Err(VaultError::InvalidName(to.file_name().to_string()).into());
+        }
+        let taken = self.entries.binary_search_by(|entry| entry.path.cmp(to)).is_ok()
+            || to.to_fs(self.vault.root()).try_exists()?;
+        if taken {
+            return Err(VaultError::AlreadyExists(to.clone()).into());
+        }
+        let (start, end) = self.subtree(from);
+        if start == end {
+            return Err(
+                VaultError::Io(io::Error::new(io::ErrorKind::NotFound, format!("{from} does not exist"))).into()
+            );
+        }
+        if to.as_str().starts_with(&format!("{}/", from.as_str())) {
+            return Err(
+                VaultError::Io(io::Error::new(io::ErrorKind::InvalidInput, format!("{to} is inside {from}"))).into()
+            );
+        }
+
+        let mut moves = Vec::new();
+        for entry in self.entries.get(start..end).unwrap_or_default() {
+            if entry.is_dir {
+                continue;
+            }
+            let target = moved_below(&entry.path, from, to);
+            moves.push((entry.path.clone(), target));
+        }
+
+        // The rewritten texts, by the path each note has after the move.
+        let mut failed = Vec::new();
+        let mut written = BTreeMap::new();
+        for (path, edits) in self.link_edits(&moves) {
+            let new_path = moved_to(&moves, &path);
+            let text = match self.vault.read(&path) {
+                Ok(text) => text,
+                Err(error) => {
+                    failed.push((path.clone(), error.to_string()));
+                    continue;
+                }
+            };
+            match rewritten(&text, &edits) {
+                Some(text) => {
+                    written.insert(new_path, text);
+                }
+                None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
+            }
+        }
+
+        // The files move as one: moving a folder takes everything below it along.
+        self.vault.rename(from, to)?;
+        written.retain(|path, text| match self.vault.write(path, text) {
+            Ok(()) => true,
+            Err(error) => {
+                failed.push((path.clone(), error.to_string()));
+                false
+            }
+        });
+
+        // The session now describes the vault as it is on disk.
+        let mut touched: BTreeSet<VaultPath> = BTreeSet::new();
+        let mut graph = !written.is_empty() || moves.iter().any(|(old, _)| old.kind() != FileKind::Other);
+        let drained: Vec<Entry> = self.entries.drain(start..end).collect();
+        for entry in &drained {
+            let new_path = moved_below(&entry.path, from, to);
+            touched.insert(entry.path.clone());
+            touched.insert(new_path.clone());
+            if !entry.is_dir {
+                self.forget(&entry.path);
+            }
+            self.insert_entry(new_path, entry.is_dir);
+        }
+        for (path, text) in &written {
+            touched.insert(path.clone());
+            self.set_note(path.clone(), text);
+        }
+        for (_, new) in &moves {
+            if new.kind() != FileKind::Note {
+                self.index.add_file(new.clone());
+            } else if !written.contains_key(new) {
+                // Not rewritten, so what it says is what the file holds now.
+                match self.vault.read(new) {
+                    Ok(text) => {
+                        self.set_note(new.clone(), &text);
+                    }
+                    Err(error) => {
+                        graph = true;
+                        failed.push((new.clone(), error.to_string()));
+                    }
+                }
+            }
+        }
+        let change = Change { entries: true, graph, paths: touched.into_iter().collect() };
+        Ok(Renamed { change, moves, failed })
+    }
+
+    /// Moves a file or a folder into the vault's trash, never deleting it for
+    /// good. Links to it are left alone and become unresolved. The session
+    /// afterwards describes the vault as it is on disk.
+    pub fn delete(&mut self, path: &VaultPath) -> Result<Change, SessionError> {
+        let (start, end) = self.subtree(path);
+        if start == end {
+            return Err(
+                VaultError::Io(io::Error::new(io::ErrorKind::NotFound, format!("{path} does not exist"))).into()
+            );
+        }
+        self.vault.delete(path)?;
+        let gone: Vec<Entry> = self.entries.drain(start..end).collect();
+        let mut change = Change { entries: !gone.is_empty(), ..Change::default() };
+        for entry in gone {
+            change.paths.push(entry.path.clone());
+            if !entry.is_dir {
+                change.graph = true;
+                self.forget(&entry.path);
+            }
+        }
+        Ok(change)
     }
 
     /// Creates an empty canvas under a free name, the way `create_note` finds one
@@ -175,21 +398,20 @@ impl Session {
         self.index.add_file(path.clone());
         if path.kind() == FileKind::Note {
             let text = self.vault.read(path)?;
-            change.graph |= self.set_note(path.clone(), parse(&text));
+            change.graph |= self.set_note(path.clone(), &text);
         }
         Ok(change)
     }
 
     fn removed(&mut self, path: &VaultPath) -> Result<Change, SessionError> {
-        let mut change = Change::default();
         let (start, end) = self.subtree(path);
-        change.entries = start < end;
-        for entry in self.entries.drain(start..end) {
+        let gone: Vec<Entry> = self.entries.drain(start..end).collect();
+        let mut change = Change { entries: !gone.is_empty(), ..Change::default() };
+        for entry in gone {
             change.paths.push(entry.path.clone());
             if !entry.is_dir {
                 change.graph = true;
-                self.index.remove(&entry.path);
-                self.notes.remove(&entry.path);
+                self.forget(&entry.path);
             }
         }
         Ok(change)
@@ -197,16 +419,14 @@ impl Session {
 
     fn rescan(&mut self) -> Result<Change, SessionError> {
         let scanned = self.vault.scan()?;
+        let gone: Vec<Entry> = self.entries.iter().filter(|entry| !contains(&scanned, &entry.path)).cloned().collect();
         let mut change = Change::default();
-        for entry in &self.entries {
-            if !contains(&scanned, &entry.path) {
-                change.entries = true;
-                change.paths.push(entry.path.clone());
-                if !entry.is_dir {
-                    change.graph = true;
-                    self.index.remove(&entry.path);
-                    self.notes.remove(&entry.path);
-                }
+        for entry in gone {
+            change.entries = true;
+            change.paths.push(entry.path.clone());
+            if !entry.is_dir {
+                change.graph = true;
+                self.forget(&entry.path);
             }
         }
         for entry in &scanned {
@@ -220,6 +440,7 @@ impl Session {
             }
         }
         self.entries = scanned;
+        self.files = self.entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
         // The contents of a note can change without an event: re-read them all.
         let notes: Vec<VaultPath> = self
             .entries
@@ -229,16 +450,55 @@ impl Session {
             .collect();
         for path in notes {
             let text = self.vault.read(&path)?;
-            change.graph |= self.set_note(path, parse(&text));
+            change.graph |= self.set_note(path, &text);
         }
         Ok(change)
     }
 
-    /// Puts `parsed` in the index and tells whether that changed the graph.
-    fn set_note(&mut self, path: VaultPath, parsed: ParsedNote) -> bool {
-        let key = graph_key(&parsed);
+    /// Puts the text of a note in the link index and the search index, and tells
+    /// whether that changed the graph.
+    fn set_note(&mut self, path: VaultPath, text: &str) -> bool {
+        let parsed: ParsedNote = parse(text);
+        let state = NoteState { graph: graph_key(&parsed), text: text_key(text) };
         self.index.set_note(path.clone(), parsed);
-        self.notes.insert(path, key) != Some(key)
+        self.texts.set(path.clone(), text);
+        self.notes.insert(path, state) != Some(state)
+    }
+
+    /// Whether the index holds `text` as what `path` says.
+    fn sees(&self, path: &VaultPath, text: &str) -> bool {
+        self.notes.get(path).is_some_and(|state| state.text == text_key(text))
+    }
+
+    /// Forgets everything the session holds about `path`: a file that went away.
+    fn forget(&mut self, path: &VaultPath) {
+        self.index.remove(path);
+        self.notes.remove(path);
+        self.texts.remove(path);
+        if let Ok(at) = self.files.binary_search(path) {
+            self.files.remove(at);
+        }
+    }
+
+    /// The edits that keep the links working when `moves` happen, against the
+    /// text the notes have on disk now.
+    ///
+    /// The ranges of [`LinkIndex::rename_edits`] refer to the text the index last
+    /// saw, so a note that changed behind the session's back is indexed from disk
+    /// and the edits asked for once more.
+    fn link_edits(&mut self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
+        let edits = self.index.rename_edits(moves);
+        let mut stale = false;
+        for (path, _) in &edits {
+            // A note that cannot be read is caught when it is rewritten.
+            let Ok(text) = self.vault.read(path) else { continue };
+            if self.sees(path, &text) {
+                continue;
+            }
+            self.set_note(path.clone(), &text);
+            stale = true;
+        }
+        if stale { self.index.rename_edits(moves) } else { edits }
     }
 
     /// Adds `path` and its missing parent folders to the entries. True if any of
@@ -252,6 +512,10 @@ impl Session {
                 Some(entry) if entry.path == path => {}
                 _ => {
                     self.entries.insert(at, Entry { path: path.clone(), is_dir });
+                    if !is_dir {
+                        let at = self.files.partition_point(|file| *file < path);
+                        self.files.insert(at, path.clone());
+                    }
                     added = true;
                 }
             }
@@ -312,6 +576,45 @@ impl From<std::io::Error> for SessionError {
 /// Whether `entries`, which are sorted by path, hold `path`.
 fn contains(entries: &[Entry], path: &VaultPath) -> bool {
     entries.binary_search_by(|entry| entry.path.cmp(path)).is_ok()
+}
+
+/// Whether `name` can be a file name in a vault: empty, starting with `.` or
+/// holding `/ \ | # ^ [ ] :` or a control character would hide the file or could
+/// not be written as a link target.
+fn name_is_free(name: &str) -> bool {
+    !name.is_empty() && !name.starts_with('.') && !name.chars().any(|ch| ch.is_control() || "/\\|#^[]:".contains(ch))
+}
+
+/// `path`, which lies below `from`, with `from` replaced by `to`.
+fn moved_below(path: &VaultPath, from: &VaultPath, to: &VaultPath) -> VaultPath {
+    let rest = path.as_str().strip_prefix(from.as_str()).unwrap_or_default();
+    VaultPath::new(&format!("{}{rest}", to.as_str())).unwrap_or_else(|| to.clone())
+}
+
+/// Where `path` goes under `moves`, or `path` itself when it does not move.
+fn moved_to(moves: &[(VaultPath, VaultPath)], path: &VaultPath) -> VaultPath {
+    moves.iter().find(|(old, _)| old == path).map_or_else(|| path.clone(), |(_, new)| new.clone())
+}
+
+/// `text` with `edits` applied, or `None` when their ranges do not fit it.
+fn rewritten(text: &str, edits: &[LinkEdit]) -> Option<String> {
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for edit in edits {
+        out.push_str(text.get(at..edit.range.start)?);
+        out.push_str(&edit.text);
+        at = edit.range.end;
+    }
+    out.push_str(text.get(at..)?);
+    Some(out)
+}
+
+/// A hash of a note's whole text, so a rename can tell whether the link ranges
+/// the index holds still fit the file on disk.
+fn text_key(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// The parts of a parsed note that shape the graph: the files it links to, its
