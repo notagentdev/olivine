@@ -40,6 +40,9 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod move_tests;
+
+#[cfg(test)]
 mod ui_tests;
 
 /// An element with the id gpui tracks, and, where gpui was built with

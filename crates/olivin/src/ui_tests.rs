@@ -33,14 +33,14 @@ use crate::workspace::Workspace;
 ///
 /// The registry lives inside the same temporary folder, and the vault in a
 /// `vault/` subfolder, so the app never reads or writes the user's own list.
-struct Fixture {
-    dir: TempDir,
+pub(crate) struct Fixture {
+    pub(crate) dir: TempDir,
     /// The vault folder, canonicalized: a registry stores the canonical path.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl Fixture {
-    fn new(files: &[(&str, &str)]) -> Self {
+    pub(crate) fn new(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let vault = dir.path().join("vault");
         fs::create_dir_all(&vault).expect("the vault folder");
@@ -72,20 +72,20 @@ fn write(root: &Path, rel: &str, text: &str) {
     fs::write(&path, text).expect("write a test file");
 }
 
-fn disk(fixture: &Fixture, rel: &str) -> String {
+pub(crate) fn disk(fixture: &Fixture, rel: &str) -> String {
     fs::read_to_string(fixture.root.join(rel)).expect("read a test file")
 }
 
-fn path(rel: &str) -> VaultPath {
+pub(crate) fn path(rel: &str) -> VaultPath {
     VaultPath::new(rel).expect("a vault path")
 }
 
-fn opening(fixture: &Fixture) -> Launch {
+pub(crate) fn opening(fixture: &Fixture) -> Launch {
     Launch { vault: Some(fixture.root.clone()), ..Launch::default() }
 }
 
 /// Opens a window on the fixture's vault (or on the picker) and waits for it.
-fn start<'a>(
+pub(crate) fn start<'a>(
     cx: &'a mut TestAppContext,
     fixture: &Fixture,
     launch: Launch,
@@ -102,7 +102,7 @@ fn start<'a>(
     (root, cx)
 }
 
-fn workspace(cx: &TestAppContext, root: &Entity<Root>) -> Entity<Workspace> {
+pub(crate) fn workspace(cx: &TestAppContext, root: &Entity<Root>) -> Entity<Workspace> {
     cx.read(|app| root.read(app).workspace_for_test().cloned()).expect("a vault is open")
 }
 
@@ -121,11 +121,11 @@ fn picker_error(cx: &TestAppContext, root: &Entity<Root>) -> Option<String> {
     })
 }
 
-fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool)> {
+pub(crate) fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool)> {
     cx.read(|app| workspace.read(app).tabs_for_test())
 }
 
-fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     tabs(cx, workspace).into_iter().map(|(title, _)| title).collect()
 }
 
@@ -133,15 +133,15 @@ fn active(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
     cx.read(|app| workspace.read(app).active_for_test())
 }
 
-fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).active_path_for_test())
 }
 
-fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).status_for_test().map(str::to_string))
 }
 
-fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).text_for_test(app))
 }
 
@@ -160,7 +160,7 @@ fn highlighted_node(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Optio
     cx.read(|app| graph.read(app).highlighted().map(str::to_owned))
 }
 
-fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).rows_for_test())
 }
 
@@ -178,7 +178,7 @@ fn links_note(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<Stri
     cx.read(|app| panel.read(app).note_for_test())
 }
 
-fn backlinks(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn backlinks(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     let panel = links(cx, workspace);
     cx.read(|app| panel.read(app).backlinks_for_test())
 }
@@ -213,24 +213,24 @@ fn selector(key: &str) -> &'static str {
     Box::leak(key.to_string().into_boxed_str())
 }
 
-fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
+pub(crate) fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
     cx.debug_bounds(selector(key)).unwrap_or_else(|| panic!("no element called {key:?} in the window"))
 }
 
 /// Repaints the window: gpui only hands out bounds and input handlers after a frame.
-fn repaint(cx: &mut VisualTestContext) {
+pub(crate) fn repaint(cx: &mut VisualTestContext) {
     cx.update(|_, _| {});
     cx.run_until_parked();
 }
 
 /// Lets the virtual clock move on, so due timers (autosave) run.
-fn advance(cx: &mut VisualTestContext, millis: u64) {
+pub(crate) fn advance(cx: &mut VisualTestContext, millis: u64) {
     cx.executor().advance_clock(Duration::from_millis(millis));
     cx.run_until_parked();
     repaint(cx);
 }
 
-fn click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn click(cx: &mut VisualTestContext, key: &str) {
     let center = bounds(cx, key).center();
     cx.simulate_click(center, Modifiers::default());
     cx.run_until_parked();
@@ -1030,7 +1030,7 @@ fn shown(cx: &mut VisualTestContext, key: &str) -> bool {
 }
 
 /// A right click on the centre of `key`: how the file tree opens its menu.
-fn right_click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn right_click(cx: &mut VisualTestContext, key: &str) {
     let position = bounds(cx, key).center();
     cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
@@ -1038,7 +1038,7 @@ fn right_click(cx: &mut VisualTestContext, key: &str) {
 }
 
 /// The row of the file tree called `name`.
-fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> String {
+pub(crate) fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> String {
     let rows = rows(cx, workspace);
     match rows.iter().position(|row| row == name) {
         Some(index) => format!("row-{index}"),
