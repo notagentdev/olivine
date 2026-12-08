@@ -107,13 +107,18 @@ impl Scene {
                 continue;
             }
             edges.push((source, target));
-            offsets[source as usize + 1] += 1;
-            offsets[target as usize + 1] += 1;
+            for end in [source, target] {
+                if let Some(slot) = offsets.get_mut(end as usize + 1) {
+                    *slot += 1;
+                }
+            }
         }
-        for index in 0..count {
-            offsets[index + 1] += offsets[index];
+        let mut total = 0;
+        for slot in offsets.iter_mut().skip(1) {
+            *slot += total;
+            total = *slot;
         }
-        let mut neighbours = vec![0u32; offsets[count] as usize];
+        let mut neighbours = vec![0u32; offsets.last().copied().unwrap_or(0) as usize];
         let mut cursor = offsets.clone();
         for &(source, target) in &edges {
             for (from, to) in [(source, target), (target, source)] {
@@ -642,6 +647,11 @@ struct Meter {
     edge_total: f64,
     node_total: f64,
     label_total: f64,
+    /// Time from the previous painted frame to the last one: what is left of
+    /// the frame after `paint` (scene upload, present).
+    previous: Option<Instant>,
+    interval_total: f64,
+    interval_max: f64,
     nodes: u32,
     edges: u32,
 }
@@ -664,18 +674,27 @@ fn unit_circle() -> &'static [(f32, f32); CIRCLE_POINTS] {
     &POINTS
 }
 
-/// A node mark as a triangle fan: many nodes are tiny, so the vertex count
-/// follows the screen radius.
+/// Adds a node mark to `path` as a triangle fan: many nodes are tiny, so the
+/// vertex count follows the screen radius.
 fn push_circle(path: &mut Path<Pixels>, center: Vec2, radius: f32) {
-    let (segments, step) = circle_ring(radius);
     let middle = point(px(center.x), px(center.y));
     let solid = (point(0., 1.), point(0., 1.), point(0., 1.));
-    let vertex = |(x, y): (f32, f32)| -> Point<Pixels> { point(px(center.x + x * radius), px(center.y + y * radius)) };
-    let points = unit_circle();
-    let mut previous = vertex(points[0]);
-    for index in 1..=segments {
-        let next = vertex(points[index * step]);
-        path.push_triangle((middle, previous, next), solid);
+    circle_fan(center, radius, |previous, next| path.push_triangle((middle, previous, next), solid));
+}
+
+/// The fan of a node mark's triangles: `triangle` gets the two ring points of
+/// each segment, the last segment closing the ring on its first point.
+fn circle_fan(center: Vec2, radius: f32, mut triangle: impl FnMut(Point<Pixels>, Point<Pixels>)) {
+    let (_, step) = circle_ring(radius);
+    let vertex =
+        |&(x, y): &(f32, f32)| -> Point<Pixels> { point(px(center.x + x * radius), px(center.y + y * radius)) };
+    let mut ring = unit_circle().iter().step_by(step).map(vertex);
+    let Some(first) = ring.next() else {
+        return;
+    };
+    let mut previous = first;
+    for next in ring.chain(std::iter::once(first)) {
+        triangle(previous, next);
         previous = next;
     }
 }
@@ -683,7 +702,10 @@ fn push_circle(path: &mut Path<Pixels>, center: Vec2, radius: f32) {
 /// Corners and stride of a circle mark; a whole number of strides closes the
 /// ring on its first point.
 fn circle_ring(radius: f32) -> (usize, usize) {
-    let segments = if radius < 4.0 {
+    // A mark under three pixels across reads as a dot, so a triangle is enough.
+    let segments = if radius < 1.5 {
+        3
+    } else if radius < 4.0 {
         6
     } else if radius < 10.0 {
         8
@@ -706,6 +728,9 @@ impl Meter {
             edge_total: 0.0,
             node_total: 0.0,
             label_total: 0.0,
+            previous: None,
+            interval_total: 0.0,
+            interval_max: 0.0,
             nodes: 0,
             edges: 0,
         }
@@ -716,6 +741,13 @@ impl Meter {
         if !self.enabled {
             return;
         }
+        let now = Instant::now();
+        if let Some(previous) = self.previous {
+            let interval = millis(now - previous);
+            self.interval_total += interval;
+            self.interval_max = self.interval_max.max(interval);
+        }
+        self.previous = Some(now);
         self.frames += 1;
         self.edge_total += frame.edges;
         self.node_total += frame.nodes;
@@ -743,17 +775,22 @@ impl Meter {
         }
         let frames = f64::from(self.frames);
         eprintln!(
-            "olivin perf: {:.0} frames/s, paint mean {:.2} ms, max {:.2} ms, edges {:.2} ms, nodes {:.2} ms, labels {:.2} ms, {} nodes, {} edges",
+            "olivin perf: {:.0} frames/s, paint mean {:.2} ms, max {:.2} ms, frame mean {:.2} ms, max {:.2} ms, edges {:.2} ms, nodes {:.2} ms, labels {:.2} ms, {} nodes, {} edges",
             frames / elapsed,
             self.paint_total / frames,
             self.paint_max,
+            self.interval_total / frames,
+            self.interval_max,
             self.edge_total / frames,
             self.node_total / frames,
             self.label_total / frames,
             self.nodes,
             self.edges
         );
+        let previous = self.previous;
         *self = Self::new();
+        // The next interval is the gap to this frame, still.
+        self.previous = previous;
     }
 }
 
@@ -849,5 +886,34 @@ mod tests {
             (previous, previous_step) = (segments, step);
         }
         assert_eq!(circle_ring(100.0), (CIRCLE_POINTS, 1));
+    }
+
+    /// One radius of every size class: the fan has one triangle per ring
+    /// segment, chains along the ring and closes on its first point.
+    #[test]
+    fn node_marks_close_their_fan_on_the_first_ring_point() {
+        let center = Vec2::new(12.0, -7.0);
+        for radius in [1.0, 5.0, 15.0, 100.0] {
+            let (segments, _) = circle_ring(radius);
+            let mut fan: Vec<(Point<Pixels>, Point<Pixels>)> = Vec::new();
+            circle_fan(center, radius, |previous, next| fan.push((previous, next)));
+
+            assert_eq!(fan.len(), segments, "one triangle per segment at radius {radius}");
+            for pair in fan.windows(2) {
+                let (Some(&(_, next)), Some(&(previous, _))) = (pair.first(), pair.get(1)) else {
+                    continue;
+                };
+                assert_eq!(previous, next, "the triangles follow the ring at radius {radius}");
+            }
+            let first = point(px(center.x + radius), px(center.y));
+            assert_eq!(fan.first().map(|&(previous, _)| previous), Some(first), "the fan starts on point 0");
+            assert_eq!(fan.last().map(|&(_, next)| next), Some(first), "and closes on it");
+            for &(previous, next) in &fan {
+                for corner in [previous, next] {
+                    let corner = to_vec2(corner) - center;
+                    assert!((corner.length() - radius).abs() < 1e-3, "{corner:?} is on the ring");
+                }
+            }
+        }
     }
 }
