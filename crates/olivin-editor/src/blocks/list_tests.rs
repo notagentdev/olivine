@@ -1,7 +1,7 @@
 //! What a list draws and answers in a headless window: the box of a task, what
 //! a click on it does, and the keys of an item.
 
-use gpui::{AnyView, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 
 use super::*;
 use crate::{Editor, PADDING};
@@ -70,6 +70,24 @@ fn box_middle() -> Pixels {
     px(4.) + BOX / 2.
 }
 
+/// The point of the glyph at `offset`, in window pixels.
+fn point_at(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> Point<Pixels> {
+    view.read_with(cx, |view, _| {
+        let column = view.column.get();
+        let caret = view.layout.borrow().caret(offset);
+        point(
+            column.left() - view.scroll_x.get() + caret.x + px(2.0),
+            column.top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0),
+        )
+    })
+}
+
+/// Clicks on the glyph at `offset` with `modifiers`.
+fn click_offset(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
+    let at = point_at(view, cx, offset);
+    cx.simulate_click(at, modifiers);
+}
+
 fn press(view: &Entity<Editor>, cx: &mut VisualTestContext, keys: &str) {
     paint(view, cx);
     cx.simulate_keystrokes(keys);
@@ -113,6 +131,24 @@ fn a_click_beside_a_box_leaves_the_task_alone(cx: &mut TestAppContext) {
     click_at(&view, cx, 0, INDENT + px(10.), px(8.));
     assert_eq!(text(&view, cx), "- [ ] open");
     assert!(caret(&view, cx) > 0, "the click moved the caret instead: {}", caret(&view, cx));
+}
+
+#[gpui::test]
+fn a_secondary_click_on_a_footnote_reference_goes_to_its_definition(cx: &mut TestAppContext) {
+    let (view, cx) = open("note[^1] here\n\n[^1]: the note", cx);
+    focus(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("note[1] here"), "the reference is drawn as its label");
+    click_offset(&view, cx, 5, Modifiers::secondary_key());
+    assert_eq!(caret(&view, cx), 21, "the caret sits at the start of the text of the definition");
+}
+
+#[gpui::test]
+fn a_secondary_click_away_from_a_reference_does_not_jump(cx: &mut TestAppContext) {
+    let (view, cx) = open("note[^1] here\n\n[^1]: the note", cx);
+    focus(&view, cx);
+    click_offset(&view, cx, 10, Modifiers::secondary_key());
+    assert_ne!(caret(&view, cx), 21, "a plain word is not a reference");
+    assert_eq!(text(&view, cx), "note[^1] here\n\n[^1]: the note");
 }
 
 #[gpui::test]

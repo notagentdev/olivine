@@ -405,7 +405,15 @@ impl Layout {
             Bounds::new(point(px(0.), paragraph.top + paragraph.height - own.height), size(self.width, own.height))
         });
         let state = self.state.clone();
-        let click = blocks::Click { point: position, bounds, own, button, modifiers, mode: self.drawn_mode() };
+        let click = blocks::Click {
+            point: position,
+            bounds,
+            own,
+            button,
+            modifiers,
+            mode: self.drawn_mode(),
+            offset: self.index_for_point(position),
+        };
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
     }
 

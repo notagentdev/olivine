@@ -2,13 +2,14 @@
 //! a dot, a number and a task box as the characters typed, and each level is
 //! pushed in further so that the text of an item wraps under its own text.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
     AnyElement, Bounds, Context, MouseButton, Pixels, Point, TransformationMatrix, WindowTextSystem, fill, point, px,
     size,
 };
-use olivin_markdown::syntax::{Line, Prefix, Task};
+use olivin_markdown::syntax::{Line, Prefix, Span, SpanKind, Syntax, Task};
 use olivin_ui::{IconName, RADIUS_S, theme};
 
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
@@ -117,6 +118,9 @@ pub struct State {
     /// The line of the last task ticked, and how it was ticked: a click can be
     /// delivered twice, and the second delivery sees the line as it was.
     toggled: Option<(usize, bool)>,
+    /// Per line on screen, each footnote reference on it and where the text of
+    /// the definition it stands for starts.
+    refs: HashMap<usize, Vec<(Range<usize>, usize)>>,
 }
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
@@ -138,8 +142,55 @@ pub fn allowed(_line: &Line, _state: &mut State, _from: usize, _to: usize) -> Op
 }
 
 /// What a line of this kind draws of its own, below its text or instead of it:
-/// nothing, the text is the line.
-pub fn own(_line: &Line, _state: &mut State, _space: &Space<'_>, _text_system: &WindowTextSystem) -> Option<Own> {
+/// nothing, the text is the line. It does remember where each footnote
+/// reference on the line leads, for a `secondary`-click on it.
+pub fn own(
+    syntax: &Syntax,
+    text: &str,
+    line: &Line,
+    state: &mut State,
+    _space: &Space<'_>,
+    _text_system: &WindowTextSystem,
+) -> Option<Own> {
+    // The last line drawn is not the only one a click can land on.
+    state.refs.remove(&line.range.start);
+    let mut refs = Vec::new();
+    let spans = syntax.spans.get(line.spans.clone())?;
+    for reference in spans.iter().filter(|span| matches!(span.kind, SpanKind::FootnoteRef)) {
+        let Some(label) = shown(spans, reference) else { continue };
+        let Some(target) = definition(syntax, text, &label) else { continue };
+        refs.push((reference.range.clone(), target));
+    }
+    if !refs.is_empty() {
+        state.refs.insert(line.range.start, refs);
+    }
+    None
+}
+
+/// The label a footnote reference stands for, as it is drawn: `[^id]` reads
+/// `[id]`, and the syntax keeps that text in a span of its own.
+fn shown(spans: &[Span], reference: &Span) -> Option<String> {
+    let same = |span: &&Span| span.range == reference.range;
+    let span = spans.iter().filter(same).find(|span| matches!(span.kind, SpanKind::Shown(_)))?;
+    let SpanKind::Shown(shown) = &span.kind else {
+        return None;
+    };
+    Some(shown.trim_start_matches('[').trim_end_matches(']').to_lowercase())
+}
+
+/// Where the text of the definition of `label` starts, in the note.
+fn definition(syntax: &Syntax, text: &str, label: &str) -> Option<usize> {
+    let lines = syntax.lines.iter();
+    for line in lines {
+        for prefix in &line.prefix {
+            let Prefix::Footnote { marker } = prefix else { continue };
+            let source = text.get(marker.start..marker.end)?;
+            let name = source.strip_prefix("[^")?.split_once("]:")?.0;
+            if name.to_lowercase() == label {
+                return Some(marker.end);
+            }
+        }
+    }
     None
 }
 
@@ -206,14 +257,19 @@ pub fn rects(
 }
 
 /// What a click on a line of this kind does: a click on the box of a task ticks
-/// it, one undo step.
+/// it, one undo step; a `secondary`-click on a footnote reference puts the
+/// caret at the start of the text of its definition.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
-    if click.button != MouseButton::Left
-        || click.modifiers.shift
-        || click.modifiers.secondary()
-        || click.mode != Mode::LivePreview
-    {
+    if click.button != MouseButton::Left || click.modifiers.shift || click.mode != Mode::LivePreview {
         return Answer::Pass;
+    }
+    if click.modifiers.secondary() {
+        let refs = state.refs.get(&line.range.start);
+        let reference = refs.and_then(|refs| refs.iter().find(|(range, _)| range.contains(&click.offset)));
+        let Some((_, target)) = reference else {
+            return Answer::Pass;
+        };
+        return Answer::Edit(Edit::Select(*target..*target));
     }
     let Some(bounds) = box_bounds(line, click.bounds) else {
         return Answer::Pass;

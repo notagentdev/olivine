@@ -461,6 +461,9 @@ pub struct Click {
     /// The mode the line is drawn in: a block that hides source answers no
     /// click in source mode.
     pub mode: Mode,
+    /// The offset of the note under the point: a block that stands for text
+    /// somewhere else finds it by the word it clicked.
+    pub offset: usize,
 }
 
 /// What the keys do while the caret is in `offset` (place 3). `text` is the
@@ -540,7 +543,7 @@ pub fn own(
         Owner::Callout => callout::own(syntax, index, line, &mut state.callout, space, text_system),
         Owner::Code => code::own(line, &mut state.code, space, text_system),
         Owner::Embed => embed::own(syntax, line, &mut state.embed, space, text_system),
-        Owner::List => list::own(line, &mut state.list, space, text_system),
+        Owner::List => list::own(syntax, text, line, &mut state.list, space, text_system),
         Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
         Owner::Rule => rule::own(line, &mut state.rule, space, text_system),
         Owner::Table => table::own(syntax, text, caret, line, &mut state.table, space, text_system),
@@ -733,7 +736,18 @@ fn owner_of_prefix(syntax: &Syntax, line: &Line) -> Owner {
         .spans
         .get(line.spans.clone())
         .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Image { .. })));
-    if image { Owner::Embed } else { Owner::Nothing }
+    if image {
+        return Owner::Embed;
+    }
+    // A footnote reference can sit in a plain line, and a block answers for it.
+    let reference = syntax
+        .spans
+        .get(line.spans.clone())
+        .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::FootnoteRef)));
+    if reference {
+        return Owner::List;
+    }
+    Owner::Nothing
 }
 
 #[cfg(test)]
@@ -917,6 +931,7 @@ mod tests {
                 button: MouseButton::Left,
                 modifiers: Modifiers::default(),
                 mode: Mode::LivePreview,
+                offset: 0,
             };
             assert_eq!(click(Owner::Nothing, line, &mut state, &asked), Answer::Pass, "line {index} passes the click");
         }
