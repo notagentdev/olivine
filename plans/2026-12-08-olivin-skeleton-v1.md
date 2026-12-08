@@ -52,12 +52,12 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 25. Add the Codicons subset (CC BY 4.0) with its licence note to `crates/olivin-ui/assets/icons/`. Rationale: the icons inside the app.
 - [x] 26. Have five app icon variants painted, each an olivine crystal, and build an icon set from each (`assets/app-icon-candidates/`, not under version control until one is chosen).
 - [x] 27. Give `olivin-ui` a dark and a light theme with the olivine accent, switching at run time, the icons as elements and the shared metrics (`docs/contracts.md`, "olivin-ui").
-- [ ] 28. Restyle the window frame in the app: header with tabs, ribbon, view header with history, status box, theme switch with a settings file.
-- [ ] 29. Restyle the sidebar, the file tree, the menu and the vault picker.
-- [ ] 30. Restyle the quick switcher, the search panel, the links panel and the graph controls.
-- [ ] 31. Restyle the editor: readable column, heading sizes, faint markup, links, tags, code, quotes.
-- [ ] 32. Restyle the graph view with the new colours, dimming on hover and a live theme change, at the same frame rate.
-- [ ] 33. Restyle the whiteboard: dot grid, cards and groups by colour, floating controls.
+- [x] 28. Restyle the window frame in the app: header with tabs, ribbon, view header with history, status box, theme switch with a settings file.
+- [x] 29. Restyle the sidebar, the file tree, the menu and the vault picker.
+- [x] 30. Restyle the quick switcher, the search panel, the links panel and the graph controls.
+- [x] 31. Restyle the editor: readable column, heading sizes, faint markup, links, tags, code, quotes.
+- [x] 32. Restyle the graph view with the new colours, dimming on hover and a live theme change, at the same frame rate.
+- [x] 33. Restyle the whiteboard: dot grid, cards and groups by colour, floating controls.
 - [ ] 34. Put the chosen app icon into the app and the bundles, and bring `README.md` in step with the look.
 
 ## Verification Criteria

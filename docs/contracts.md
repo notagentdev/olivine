@@ -389,7 +389,7 @@ impl Root {
     pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self;
 }
 
-// workspace.rs: an open vault on screen: sidebar, tabs, status bar.
+// workspace.rs: an open vault on screen: header with tabs, ribbon, sidebar, view header, document, status box.
 impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self;
     pub fn open_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>);
@@ -398,7 +398,7 @@ impl Workspace {
 }
 pub enum WorkspaceEvent { CloseVault }
 
-// sidebar.rs: vault name, buttons, file tree.
+// sidebar.rs: toolbar of icon buttons, file tree, foot with the vault name.
 impl Sidebar {
     pub fn new(vault_name: String, entries: Vec<Entry>, cx: &mut Context<Self>) -> Self;
     pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>);
@@ -415,12 +415,12 @@ pub enum SidebarEvent {
 }
 
 // tabs.rs: the tab bar. It shows what it is given; the workspace owns the tabs.
-pub struct TabLabel { pub title: String, pub dirty: bool }
+pub struct TabLabel { pub title: String, pub dirty: bool, pub icon: Option<IconName> }
 impl TabBar {
     pub fn new(cx: &mut Context<Self>) -> Self;
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>);
 }
-pub enum TabBarEvent { Activate(usize), Close(usize) }
+pub enum TabBarEvent { Activate(usize), Close(usize), NewNote }
 
 // links.rs: the links of the open note, at the right edge of the workspace.
 impl LinksPanel {
@@ -459,10 +459,15 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - Sidebar menu: a click with the right mouse button on a row opens a small menu at the pointer. On a file: Rename, Delete, and "Add to whiteboard" while `set_board_open(true)`. On a folder: New note here, New folder here, Rename, Delete. On the empty space below the rows: New note, New folder. A choice emits the event (`NewNoteIn(None)` / `NewFolderIn(None)` for the vault root) and closes the menu; so does a click elsewhere or `escape`, without an event.
 - Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
 - `Switcher`: an input field and below it the matches it was last given, at most 50 rows: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
-- `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }`, on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
-- `TabBar` events carry the index into the list last given to `set_tabs`.
-- `LinksPanel` shows two lists for `note`: the notes that link to it and the files it links to, each with a count; a click on a row emits `Open`. With no note it says so.
-- Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `f2` rename the open file. `secondary-q` quits the app after saving everything.
+- `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }` and folds or unfolds the line rows of that note (all are unfolded after a new query), on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
+- `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab.
+- The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `files-toggle`, `search-toggle`, `links-toggle`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, and `graph-controls-box` for the open box.
+- Theme mode: `<config dir>/olivin/settings.json` holds `{"theme": "system" | "dark" | "light"}`; a missing or broken file means `system`. `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
+- History: every time another tab becomes active its target goes onto a history of at most 100 entries; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
+- Status box: for a note the number of backlinks, words (runs of non-whitespace) and characters; for a whiteboard its cards; for the graph its nodes and links. A message (a warning, a file moved to the trash) stands before them.
+- Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth 1 to 3 for the note. The workspace draws them over the top right corner of the graph.
+- `LinksPanel` shows two sections for `note`, "Linked mentions" (the notes that link to it) and "Outgoing links" (the files it links to), each with its count as a badge; a click on a row emits `Open`, a click on a heading folds or unfolds its rows. With no note it says so.
+- Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `secondary-shift-t` the theme mode, `secondary-[` / `secondary-]` back / forward in the history, `f2` rename the open file. `secondary-q` quits the app after saving everything.
 - `watch`: dropping the `LiveVault` stops watching. Events that arrive close together are delivered as one batch, already passed through `coalesce`.
 - `coalesce`: for each path only its last event survives, in the order of those last events; a batch that contains `Rescan` becomes `[Rescan]`.
 - `disk_change`: equal texts: `Ignore` (the app's own save came back). Different and not dirty: `Reload`. Different and dirty: `Conflict` (keep the user's text and tell them).
