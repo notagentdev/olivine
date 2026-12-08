@@ -9,8 +9,9 @@
 use std::cmp::Reverse;
 use std::ops::Range;
 
-use gpui::{SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px};
+use gpui::{Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px};
 use olivin_markdown::syntax::{Line, LineKind, Span, SpanKind, Syntax};
+use olivin_ui::Hue;
 
 use crate::blocks::{Caret, Patch, callout, embed};
 use crate::display::Piece;
@@ -28,6 +29,21 @@ pub enum Tone {
     Faint,
     /// Links, tags and footnote references.
     Accent,
+    /// A colour of the theme's palette: the title and the icon of a callout.
+    Hue(Hue),
+}
+
+impl Tone {
+    /// The colour of this tone in `style`.
+    pub fn colour(self, style: &Style) -> Hsla {
+        match self {
+            Tone::Body => style.color,
+            Tone::Muted => style.muted,
+            Tone::Faint => style.faint,
+            Tone::Accent => style.accent_text,
+            Tone::Hue(hue) => style.hue(hue),
+        }
+    }
 }
 
 /// How the characters of one element are drawn.
@@ -205,12 +221,7 @@ pub fn runs(faces: &[(Range<usize>, Face)], len: usize) -> Vec<(Range<usize>, Fa
 
 /// The text run drawing `len` bytes in `face`.
 pub fn text_run(style: &Style, len: usize, face: Face) -> TextRun {
-    let colour = match face.tone {
-        Tone::Body => style.color,
-        Tone::Muted => style.muted,
-        Tone::Faint => style.faint,
-        Tone::Accent => style.accent_text,
-    };
+    let colour = face.tone.colour(style);
     let mut font = style.font.clone();
     if face.mono {
         font.family = SharedString::new(MONOSPACE);
@@ -422,6 +433,7 @@ mod tests {
             surface: gpui::black(),
             highlight: gpui::yellow(),
             border: gpui::black(),
+            hues: [gpui::blue(); 8],
             single_line: false,
         };
         let run = text_run(&style, 3, Face::mono(Tone::Muted));
@@ -434,5 +446,6 @@ mod tests {
         assert!(run.underline.is_some(), "a link is underlined");
         assert!(text_run(&style, 1, Face::struck()).strikethrough.is_some());
         assert_eq!(text_run(&style, 1, Face::default()).color, style.color);
+        assert_eq!(text_run(&style, 1, Face::tone(Tone::Hue(Hue::Purple))).color, gpui::blue(), "the palette");
     }
 }

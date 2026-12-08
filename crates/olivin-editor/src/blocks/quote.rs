@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, px};
-use olivin_markdown::syntax::Line;
+use olivin_markdown::syntax::{Line, Prefix};
 
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
@@ -33,9 +33,30 @@ pub fn draw(drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret
 pub struct State;
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
-/// on a line of this kind: the editor's own, on every key.
-pub fn keys(_line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
-    Keys::default()
+/// on a line of this kind: `enter` starts the next line of the quote.
+pub fn keys(text: &str, line: &Line, _state: &mut State, _selection: Option<&Range<usize>>) -> Keys {
+    next_line(text, line)
+}
+
+/// The next line of a quote, for `enter`: it starts with the same markers, and
+/// a line that is nothing but markers gives them up.
+pub fn next_line(text: &str, line: &Line) -> Keys {
+    let mut content = line.range.start;
+    for prefix in &line.prefix {
+        if let Prefix::Quote { marker, .. } = prefix {
+            content = content.max(marker.end);
+        }
+    }
+    if content <= line.range.start {
+        return Keys::default();
+    }
+    let enter = if text.get(content..line.range.end).is_none_or(|rest| rest.trim().is_empty()) {
+        Edit::Replace { range: line.range.clone(), text: String::new(), select: line.range.start..line.range.start }
+    } else {
+        let marker = text.get(line.range.start..content).unwrap_or_default();
+        Edit::Insert(format!("\n{marker}"))
+    };
+    Keys { enter: Some(enter), ..Keys::default() }
 }
 
 /// What typed or pasted text does in place of the selection: the editor's own,
@@ -91,6 +112,10 @@ pub fn click(_line: &Line, _state: &mut State, _click: &Click) -> Answer {
 pub fn element(_state: &mut State, _cx: &mut Context<Editor>) -> Option<AnyElement> {
     None
 }
+
+#[cfg(test)]
+#[path = "quote_tests.rs"]
+mod quote_tests;
 
 #[cfg(test)]
 mod tests {

@@ -19,7 +19,7 @@ use gpui::{
 };
 use olivin_core::Link;
 use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
-use olivin_ui::{FONT_UI_SMALLER, RADIUS_S};
+use olivin_ui::{FONT_UI_SMALLER, Hue, RADIUS_S};
 
 use crate::Mode;
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
@@ -90,8 +90,18 @@ pub struct Style {
     pub highlight: Hsla,
     /// The line of a rule.
     pub border: Hsla,
+    /// The eight colours of the theme's palette, in the order of [`Hue::ALL`].
+    pub hues: [Hsla; 8],
     /// A one-line input field: no wrapping, no Markdown.
     pub single_line: bool,
+}
+
+impl Style {
+    /// The colour of `hue` in the theme's palette.
+    pub fn hue(&self, hue: Hue) -> Hsla {
+        let index = Hue::ALL.iter().position(|other| *other == hue).unwrap_or_default();
+        self.hues.get(index).copied().unwrap_or(self.accent_text)
+    }
 }
 
 /// The part of the editor the text is laid out for.
@@ -395,8 +405,21 @@ impl Layout {
             Bounds::new(point(px(0.), paragraph.top + paragraph.height - own.height), size(self.width, own.height))
         });
         let state = self.state.clone();
-        let click = blocks::Click { point: position, bounds, own, button, modifiers };
+        let click = blocks::Click {
+            point: position,
+            bounds,
+            own,
+            button,
+            modifiers,
+            mode: self.drawn_mode(),
+            offset: self.index_for_point(position),
+        };
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
+    }
+
+    /// The mode a block paints a line in: a one-line field draws its source.
+    fn drawn_mode(&self) -> Mode {
+        if self.single_line { Mode::Source } else { self.mode }
     }
 
     /// What a block shapes its own text with, for a line it drew instead of its
@@ -642,7 +665,7 @@ impl Layout {
             });
             if let Some(line) = &paragraph.line {
                 let state = self.state.clone();
-                let painted = &mut blocks::Painted { bounds, own, style, window, cx };
+                let painted = &mut blocks::Painted { bounds, own, style, window, cx, mode: self.drawn_mode() };
                 blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::Before, painted);
             }
             if let Some(shaped) = &paragraph.shaped {
@@ -695,7 +718,7 @@ impl Layout {
             }
             if let Some(line) = &paragraph.line {
                 let state = self.state.clone();
-                let painted = &mut blocks::Painted { bounds, own, style, window, cx };
+                let painted = &mut blocks::Painted { bounds, own, style, window, cx, mode: self.drawn_mode() };
                 blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::After, painted);
             }
         }

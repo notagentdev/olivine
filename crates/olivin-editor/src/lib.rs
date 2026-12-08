@@ -939,6 +939,7 @@ impl Render for Editor {
                             surface: colors.surface,
                             highlight: colors.highlight,
                             border: colors.border,
+                            hues: colors.palette,
                             single_line,
                         };
                         let viewport = Viewport { width, height: bounds.size.height };

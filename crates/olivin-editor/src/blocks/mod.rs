@@ -249,9 +249,10 @@ pub fn live_inset(line: &Line) -> Pixels {
     inset(line) + code
 }
 
-/// How many quote bars stand beside a line, one per level.
+/// How many quote bars stand beside a line, one per level: the box of a callout
+/// stands where its bar would be.
 pub fn bars(line: &Line) -> usize {
-    line.prefix.iter().filter(|prefix| matches!(prefix, Prefix::Quote { .. })).count()
+    line.prefix.iter().filter(|prefix| matches!(prefix, Prefix::Quote { callout: None, .. })).count()
 }
 
 /// Whether the line stands on the surface of a code block.
@@ -308,20 +309,29 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
     let (mut quotes, mut items) = (0usize, 0usize);
     for prefix in &line.prefix {
         match prefix {
-            Prefix::Quote { marker, .. } => {
+            Prefix::Quote { marker, callout: Some(_) } => {
+                quotes += 1;
+                callout::draw(syntax, &mut drawn, marker, line, caret, live);
+            }
+            Prefix::Quote { marker, callout: None } => {
                 quotes += 1;
                 quote::draw(&mut drawn, marker, line, caret, live);
             }
-            Prefix::Item { marker, number, task } => {
+            Prefix::Item { .. } => {
                 let left = px(16. * quotes as f32 + 24. * items as f32);
                 items += 1;
-                list::item(&mut drawn, marker, *number, task.as_ref(), left, caret, live);
+                list::item(&mut drawn, line, prefix, left, caret, live);
             }
             Prefix::Footnote { marker } => list::footnote(&mut drawn, marker, text, line, caret, live),
         }
     }
 
     drawn.faces.extend(inline::faces(syntax, line));
+    if live {
+        // Last, so that the colour of a callout's title wins over the faint
+        // colour of the markup it is written in.
+        callout::title(&mut drawn, line);
+    }
     drawn.patches.extend(inline::patches(syntax, line));
     if live {
         // Last, so that a hidden piece wins over the piece of a block.
@@ -421,6 +431,9 @@ pub struct Painted<'a> {
     pub style: &'a Style,
     pub window: &'a mut Window,
     pub cx: &'a mut App,
+    /// The mode the line is drawn in: a block that hides source paints nothing
+    /// in source mode.
+    pub mode: Mode,
 }
 
 /// What a block answers a click with (place 8).
@@ -445,6 +458,12 @@ pub struct Click {
     pub own: Option<Bounds<Pixels>>,
     pub button: MouseButton,
     pub modifiers: Modifiers,
+    /// The mode the line is drawn in: a block that hides source answers no
+    /// click in source mode.
+    pub mode: Mode,
+    /// The offset of the note under the point: a block that stands for text
+    /// somewhere else finds it by the word it clicked.
+    pub offset: usize,
 }
 
 /// What the keys do while the caret is in `offset` (place 3). `text` is the
@@ -454,11 +473,11 @@ pub fn keys(syntax: &Syntax, text: &str, state: &mut State, offset: usize, selec
         return Keys::default();
     };
     match owner_of(syntax, line) {
-        Owner::Callout => callout::keys(line, &mut state.callout, selection),
+        Owner::Callout => callout::keys(text, line, &mut state.callout, selection),
         Owner::Code => code::keys(line, &mut state.code, selection),
         Owner::Embed => embed::keys(line, &mut state.embed, selection),
-        Owner::List => list::keys(line, &mut state.list, selection),
-        Owner::Quote => quote::keys(line, &mut state.quote, selection),
+        Owner::List => list::keys(syntax, text, line, &mut state.list, offset, selection),
+        Owner::Quote => quote::keys(text, line, &mut state.quote, selection),
         Owner::Rule => rule::keys(line, &mut state.rule, selection),
         Owner::Table => table::keys(syntax, text, line, &mut state.table, offset, selection),
         #[cfg(test)]
@@ -487,11 +506,14 @@ pub fn typed(syntax: &Syntax, text: &str, state: &mut State, typed: &str, select
 
 /// Where the caret may go, from `from` to `to` (place 4). The default is `to`.
 pub fn allowed(syntax: &Syntax, state: &mut State, from: usize, to: usize) -> usize {
-    let Some(line) = line_at(syntax, to) else {
+    let Some(index) = syntax.lines.iter().position(|line| to <= line.range.end) else {
+        return to;
+    };
+    let Some(line) = syntax.lines.get(index) else {
         return to;
     };
     let allowed = match owner_of(syntax, line) {
-        Owner::Callout => callout::allowed(line, &mut state.callout, from, to),
+        Owner::Callout => callout::allowed(syntax, index, line, &mut state.callout, from, to),
         Owner::Code => code::allowed(line, &mut state.code, from, to),
         Owner::Embed => embed::allowed(line, &mut state.embed, from, to),
         Owner::List => list::allowed(line, &mut state.list, from, to),
@@ -518,10 +540,10 @@ pub fn own(
 ) -> Option<Own> {
     let line = syntax.lines.get(index)?;
     match owner_of(syntax, line) {
-        Owner::Callout => callout::own(line, &mut state.callout, space, text_system),
+        Owner::Callout => callout::own(syntax, index, line, &mut state.callout, space, text_system),
         Owner::Code => code::own(line, &mut state.code, space, text_system),
         Owner::Embed => embed::own(syntax, line, &mut state.embed, space, text_system),
-        Owner::List => list::own(line, &mut state.list, space, text_system),
+        Owner::List => list::own(syntax, text, line, &mut state.list, space, text_system),
         Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
         Owner::Rule => rule::own(line, &mut state.rule, space, text_system),
         Owner::Table => table::own(syntax, text, caret, line, &mut state.table, space, text_system),
@@ -714,7 +736,18 @@ fn owner_of_prefix(syntax: &Syntax, line: &Line) -> Owner {
         .spans
         .get(line.spans.clone())
         .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Image { .. })));
-    if image { Owner::Embed } else { Owner::Nothing }
+    if image {
+        return Owner::Embed;
+    }
+    // A footnote reference can sit in a plain line, and a block answers for it.
+    let reference = syntax
+        .spans
+        .get(line.spans.clone())
+        .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::FootnoteRef)));
+    if reference {
+        return Owner::List;
+    }
+    Owner::Nothing
 }
 
 #[cfg(test)]
@@ -829,10 +862,10 @@ mod tests {
     }
 
     #[test]
-    fn a_task_box_is_drawn_as_its_characters() {
+    fn a_task_box_hides_its_characters() {
         let drawn = drawn("- [ ] open", 0, &caret(6));
         assert!(drawn.dots.is_empty());
-        assert!(drawn.pieces.is_empty(), "{:?}", drawn.pieces);
+        assert_eq!(drawn.pieces.len(), 3, "the marker, the box and the space after it are hidden: {:?}", drawn.pieces);
     }
 
     #[test]
@@ -877,10 +910,11 @@ mod tests {
     }
 
     #[test]
-    fn no_block_claims_a_key_or_a_click_of_its_own_yet() {
+    fn a_line_of_no_kind_of_its_own_claims_no_key() {
         // A table is not in the note: it claims its keys, its text and its
-        // moves of its own, which `table` tests.
-        let text = "# h\n\n- a\n\n> b\n\n```\nx\n```\n\n![[p.png]]";
+        // moves of its own, which `table` tests. A list item and a quote do
+        // claim `enter`, which their own tests cover.
+        let text = "# h\n\nparagraph\n\n```\nx\n```\n\n![[p.png]]";
         let parsed = syntax::syntax(text);
         let mut state = State::default();
         for (index, line) in parsed.lines.iter().enumerate() {
@@ -897,6 +931,8 @@ mod tests {
                 own: None,
                 button: MouseButton::Left,
                 modifiers: Modifiers::default(),
+                mode: Mode::LivePreview,
+                offset: 0,
             };
             assert_eq!(click(Owner::Nothing, line, &mut state, &asked), Answer::Pass, "line {index} passes the click");
         }
