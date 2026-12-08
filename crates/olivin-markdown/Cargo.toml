@@ -10,3 +10,4 @@ workspace = true
 
 [dependencies]
 olivin-core.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false }
