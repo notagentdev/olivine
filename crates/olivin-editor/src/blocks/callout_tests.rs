@@ -56,6 +56,13 @@ fn click_at(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, x: 
     cx.simulate_click(at, Modifiers::none());
 }
 
+/// Clicks the chevron at the right end of the title line of the callout at
+/// `index`, which folds and unfolds its body.
+fn click_chevron(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize) {
+    let width = view.read_with(cx, |view, _| view.column.get().size.width);
+    click_at(view, cx, index, width - PAD - ICON_SIZE / 2., px(8.));
+}
+
 /// Moves the caret to the end of the note, off the callout.
 fn caret_away(view: &Entity<Editor>, cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.move_to_end(cx));
@@ -199,12 +206,12 @@ fn a_click_on_the_title_folds_the_body_and_another_unfolds_it(cx: &mut TestAppCo
     assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "the callout starts folded");
 
     focus(&view, cx);
-    click_at(&view, cx, 0, px(200.), px(8.));
+    click_chevron(&view, cx, 0);
     paint(&view, cx);
     let open_again = heights(&view, cx);
     assert!(open_again.get(1).is_some_and(|height| *height > px(0.)), "a click unfolds it: {open_again:?}");
 
-    click_at(&view, cx, 0, px(200.), px(8.));
+    click_chevron(&view, cx, 0);
     paint(&view, cx);
     assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "a second click folds it again");
 }
@@ -214,7 +221,7 @@ fn a_callout_that_carries_no_fold_marker_does_not_fold(cx: &mut TestAppContext) 
     let (view, cx) = open("> [!note] A title\n> one\n\nafter", cx);
     caret_away(&view, cx);
     focus(&view, cx);
-    click_at(&view, cx, 0, px(200.), px(8.));
+    click_chevron(&view, cx, 0);
     paint(&view, cx);
     let heights = heights(&view, cx);
     assert!(heights.get(1).is_some_and(|height| *height > px(0.)), "there is nothing to fold: {heights:?}");
@@ -243,6 +250,53 @@ fn the_caret_in_the_body_unfolds_the_callout(cx: &mut TestAppContext) {
     paint(&view, cx);
     let heights = heights(&view, cx);
     assert!(heights.get(1).is_some_and(|height| *height > px(0.)), "the body unfolded: {heights:?}");
+}
+
+#[gpui::test]
+fn a_fold_survives_a_line_typed_above_it(cx: &mut TestAppContext) {
+    let (view, cx) = open("before\n\n> [!note]- A title\n> body\n", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(3), Some(&px(0.)), "folded to begin with");
+
+    // A character typed at the top of the note moves every offset below it.
+    focus(&view, cx);
+    view.update(cx, |view, cx| view.move_to(0, cx));
+    press(&view, cx, "x");
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "xbefore\n\n> [!note]- A title\n> body\n");
+    let heights = heights(&view, cx);
+    assert_eq!(heights.get(3), Some(&px(0.)), "the body is still folded: {heights:?}");
+}
+
+#[gpui::test]
+fn a_fold_survives_a_line_deleted_above_it(cx: &mut TestAppContext) {
+    let (view, cx) = open("one\n\n> [!note]- A title\n> body\n", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(3), Some(&px(0.)), "folded to begin with");
+
+    // A backspace at the start of the title takes the blank line above it away.
+    focus(&view, cx);
+    view.update(cx, |view, cx| view.move_to(5, cx));
+    press(&view, cx, "backspace");
+    assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "one\n> [!note]- A title\n> body\n");
+    let heights = heights(&view, cx);
+    assert_eq!(heights.get(2), Some(&px(0.)), "the body is still folded: {heights:?}");
+}
+
+#[gpui::test]
+fn a_fold_of_a_callout_that_reads_like_another_is_its_own(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n\n> [!note]- A title\n> two\n", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+
+    // Both start folded, and a click on the chevron of the second opens only it.
+    focus(&view, cx);
+    click_chevron(&view, cx, 3);
+    paint(&view, cx);
+    let heights = heights(&view, cx);
+    assert_eq!(heights.get(1), Some(&px(0.)), "the first callout is still folded: {heights:?}");
+    assert!(heights.get(4).is_some_and(|height| *height > px(0.)), "the second callout opened: {heights:?}");
 }
 
 #[test]

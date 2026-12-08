@@ -161,9 +161,9 @@ pub fn title(drawn: &mut Drawn, line: &Line) {
 pub struct State {
     /// The box drawn for the line, by the start of the line on screen.
     boxes: HashMap<usize, Boxed>,
-    /// Whether a callout is folded, by the start of its first line: how a
+    /// Whether a callout is folded, by what makes it that callout: how a
     /// callout is drawn, not what the note says.
-    folded: HashMap<usize, bool>,
+    folded: HashMap<Key, bool>,
     /// Whether a click on a title was answered with no frame drawn since: a
     /// click can be delivered twice, and the second one must not fold it back.
     pending: bool,
@@ -172,6 +172,8 @@ pub struct State {
 /// What a line of a callout paints of its own.
 #[derive(Clone, Copy)]
 struct Boxed {
+    /// The callout this line belongs to, which a click on its title asks for.
+    key: Key,
     callout: Callout,
     /// Whether the line is the first of its callout: the box rounds its top.
     top: bool,
@@ -231,19 +233,20 @@ pub fn own(
     state.pending = false;
     let (_, kind) = callout(line)?;
     let title = first(syntax, index)?;
+    let key = key(syntax, title)?;
     let folded_now = folded(syntax, title, state)?;
     let top = title == index;
     let next = syntax.lines.get(index + 1).is_some_and(belongs);
     // A folded body is not on screen: the box rounds its bottom at the title.
     let bottom = !next || (top && folded_now);
-    state.boxes.insert(line.range.start, Boxed { callout: *kind, top, bottom, folded: folded_now });
+    state.boxes.insert(line.range.start, Boxed { key, callout: *kind, top, bottom, folded: folded_now });
     if top || !folded_now {
         return None;
     }
     if space.caret.touches(&line.range) {
         // The caret was put into the body: the callout unfolds rather than
         // swallowing it.
-        state.folded.insert(syntax.lines.get(title)?.range.start, false);
+        state.folded.insert(key, false);
         return None;
     }
     // A folded body takes no height.
@@ -266,9 +269,31 @@ fn first(syntax: &Syntax, index: usize) -> Option<usize> {
 /// Whether the callout that starts at `title` is folded, from the `-` or `+` of
 /// its type the first time the line is drawn.
 fn folded(syntax: &Syntax, title: usize, state: &mut State) -> Option<bool> {
-    let line = syntax.lines.get(title)?;
-    let (_, callout) = callout(line)?;
-    Some(*state.folded.entry(line.range.start).or_insert(callout.fold == Some(true)))
+    let key = key(syntax, title)?;
+    Some(*state.folded.entry(key).or_insert(key.fold == Some(true)))
+}
+
+/// What makes a callout that callout while the lines above it come and go: its
+/// type, the way its type line folds, and how many callouts of that type start
+/// before it. A fold is kept by this rather than by the offset of the line, so
+/// that a line typed or deleted above it does not lose it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    kind: &'static str,
+    fold: Option<bool>,
+    number: usize,
+}
+
+/// The identity of the callout that starts at `title`.
+fn key(syntax: &Syntax, title: usize) -> Option<Key> {
+    let (_, mine) = callout(syntax.lines.get(title)?)?;
+    let number = syntax.lines.iter().take(title).filter(|line| starts_like(line, mine)).count();
+    Some(Key { kind: name(mine.kind), fold: mine.fold, number })
+}
+
+/// Whether a line starts a callout that reads like the callout of `mine`.
+fn starts_like(line: &Line, mine: &Callout) -> bool {
+    callout(line).is_some_and(|(_, other)| other.title && other.kind == mine.kind && other.fold == mine.fold)
 }
 
 /// Whether a line is one of the body lines of a callout that started above it.
@@ -363,11 +388,14 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     if !kind.title || kind.fold.is_none() || !click.bounds.contains(&click.point) {
         return Answer::Pass;
     }
+    let Some(key) = state.boxes.get(&line.range.start).map(|boxed| boxed.key) else {
+        return Answer::Pass;
+    };
     if std::mem::replace(&mut state.pending, true) {
         // The second delivery of one click: the callout is already folded.
         return Answer::Repaint;
     }
-    let folded = state.folded.entry(line.range.start).or_insert(kind.fold == Some(true));
+    let folded = state.folded.entry(key).or_insert(kind.fold == Some(true));
     *folded = !*folded;
     Answer::Repaint
 }
