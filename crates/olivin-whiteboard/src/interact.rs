@@ -1,0 +1,621 @@
+//! What the pointer and the keyboard do to a board: selection, dragging,
+//! resizing, connecting, deleting, creating and undo.
+//!
+//! No window and no gpui here, so every rule below is tested directly. The
+//! view only turns mouse events into these calls.
+
+use olivin_canvas::{CanvasDoc, History, Side};
+use olivin_core::{Camera, Rect, Vec2};
+
+use crate::edge;
+
+/// Side of the square resize handle, in view pixels.
+pub const HANDLE_SIZE: f32 = 10.0;
+/// Radius of a connection port, in view pixels.
+pub const PORT_RADIUS: f32 = 5.0;
+/// Size of the card a double click on the background makes, in world units.
+pub const NEW_CARD: Vec2 = Vec2::new(200.0, 100.0);
+/// Its text.
+///
+/// shortcut: a new card is always "New card" — there is no text editing in the
+/// board yet; once the editor lives inside a card this text goes.
+pub const NEW_CARD_TEXT: &str = "New card";
+
+/// What lies under the pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The resize handle of the one selected node.
+    Resize,
+    /// A connection port on one side of the one selected node.
+    Port(Side),
+    /// A node, by id.
+    Node(String),
+    /// Empty board.
+    Background,
+}
+
+/// What the pointer is doing between press and release.
+pub enum Drag {
+    /// Dragging the background moves the camera.
+    Pan { last: Vec2 },
+    /// Dragging a selected node moves the whole selection.
+    Move { grab: Vec2, ids: Vec<String>, applied: Vec2, before: CanvasDoc },
+    /// Dragging the handle resizes the one selected node.
+    Resize { grab: Vec2, id: String, origin: Vec2, size: Vec2, before: CanvasDoc },
+    /// Dragging from a port draws an edge to the node it is released over.
+    Connect { from: String, side: Side, start: Vec2, cursor: Vec2 },
+}
+
+/// The curve a connection drag is drawing: where it starts, the side it
+/// leaves and where the pointer is now.
+pub type Preview = (Vec2, Side, Vec2);
+
+impl Drag {
+    /// The curve to draw while dragging, if any.
+    pub fn preview(&self) -> Option<Preview> {
+        match self {
+            Self::Connect { side, start, cursor, .. } => Some((*start, *side, *cursor)),
+            _ => None,
+        }
+    }
+}
+
+/// The square around the bottom-right corner of `rect`, `size` wide.
+pub fn handle(rect: Rect, size: f32) -> Rect {
+    Rect::from_center_size(rect.max, Vec2::new(size, size))
+}
+
+/// What is under `point`. The resize handle and the ports win over the nodes,
+/// and both only exist for a lone selection.
+pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> Target {
+    if let Some(node) = single(selected).and_then(|id| doc.node(id)) {
+        let rect = node.rect();
+        if handle(rect, HANDLE_SIZE / zoom).contains(point) {
+            return Target::Resize;
+        }
+        if let Some(side) = port_at(rect, point, PORT_RADIUS / zoom) {
+            return Target::Port(side);
+        }
+    }
+    match doc.node_at(point) {
+        Some(node) => Target::Node(node.id.clone()),
+        None => Target::Background,
+    }
+}
+
+/// The button went down at `view`.
+pub fn press(
+    doc: &mut CanvasDoc,
+    selected: &mut Vec<String>,
+    camera: Camera,
+    viewport: Vec2,
+    view: Vec2,
+    shift: bool,
+) -> Option<Drag> {
+    let point = camera.view_to_world(view, viewport);
+    match target(doc, selected, point, camera.zoom) {
+        Target::Node(id) => {
+            if shift {
+                toggle(selected, id);
+                return None;
+            }
+            if !selected.contains(&id) {
+                *selected = vec![id];
+            }
+            // A press is one action: the move to the front belongs to the drag
+            // it starts, and to its undo step.
+            let before = doc.clone();
+            for id in selected.iter() {
+                doc.bring_to_front(id);
+            }
+            Some(Drag::Move { grab: point, ids: selected.clone(), applied: Vec2::ZERO, before })
+        }
+        Target::Background => {
+            selected.clear();
+            Some(Drag::Pan { last: view })
+        }
+        Target::Port(side) => {
+            let node = single(selected).and_then(|id| doc.node(id))?;
+            let start = edge::port(node.rect(), side);
+            Some(Drag::Connect { from: node.id.clone(), side, start, cursor: point })
+        }
+        Target::Resize => {
+            let node = single(selected).and_then(|id| doc.node(id))?;
+            let rect = node.rect();
+            let before = doc.clone();
+            Some(Drag::Resize { grab: point, id: node.id.clone(), origin: rect.min, size: rect.size(), before })
+        }
+    }
+}
+
+/// The pointer moved to `view` while the button is held.
+pub fn pointer(doc: &mut CanvasDoc, camera: &mut Camera, viewport: Vec2, drag: &mut Drag, view: Vec2) {
+    match drag {
+        Drag::Pan { last } => {
+            camera.pan_by_view(view - *last);
+            *last = view;
+        }
+        _ => edit(doc, drag, camera.view_to_world(view, viewport)),
+    }
+}
+
+/// The button came up at `view`. True when the document changed.
+pub fn release(
+    doc: &mut CanvasDoc,
+    history: &mut History,
+    camera: &mut Camera,
+    viewport: Vec2,
+    mut drag: Drag,
+    view: Vec2,
+) -> bool {
+    // The release point is the last position, whether or not a move happened
+    // there.
+    pointer(doc, camera, viewport, &mut drag, view);
+    match drag {
+        Drag::Pan { .. } => false,
+        Drag::Move { before, .. } | Drag::Resize { before, .. } => commit(history, doc, before),
+        Drag::Connect { from, side, .. } => connect(doc, history, &from, side, camera.view_to_world(view, viewport)),
+    }
+}
+
+/// Deletes the selection with its edges. True when the document changed.
+pub fn delete(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut History) -> bool {
+    if selected.is_empty() {
+        return false;
+    }
+    let ids: Vec<&str> = selected.iter().map(String::as_str).collect();
+    history.record(doc);
+    doc.remove_nodes(&ids);
+    selected.clear();
+    true
+}
+
+/// Adds a card centred on `world`, on top and selected. Always changes the
+/// document.
+pub fn new_card(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut History, world: Vec2) -> bool {
+    history.record(doc);
+    let id = doc.add_text_node(Rect::from_center_size(world, NEW_CARD), NEW_CARD_TEXT);
+    doc.bring_to_front(&id);
+    *selected = vec![id];
+    true
+}
+
+/// Steps back one action. True when the document changed.
+pub fn undo(doc: &mut CanvasDoc, history: &mut History, selected: &mut Vec<String>) -> bool {
+    if !history.undo(doc) {
+        return false;
+    }
+    selected.clear();
+    true
+}
+
+/// Steps forward one action. True when the document changed.
+pub fn redo(doc: &mut CanvasDoc, history: &mut History, selected: &mut Vec<String>) -> bool {
+    if !history.redo(doc) {
+        return false;
+    }
+    selected.clear();
+    true
+}
+
+/// Applies the drag to the document at `world`.
+fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
+    match drag {
+        Drag::Move { grab, ids, applied, .. } => {
+            // The offset is whole world units from where the drag began, so
+            // the cards follow the pointer and never drift with the zoom.
+            let want = Vec2::new((world.x - grab.x).round(), (world.y - grab.y).round());
+            let step = want - *applied;
+            if step != Vec2::ZERO {
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                doc.move_nodes(&ids, step);
+                *applied = want;
+            }
+        }
+        Drag::Resize { grab, id, origin, size, .. } => {
+            let delta = Vec2::new(world.x - grab.x, world.y - grab.y);
+            // `resize_node` rounds and keeps the minimum size.
+            doc.resize_node(id, Rect::from_origin_size(*origin, *size + delta));
+        }
+        Drag::Connect { cursor, .. } => *cursor = world,
+        Drag::Pan { .. } => {}
+    }
+}
+
+/// Records the state before the drag if the drag changed anything.
+fn commit(history: &mut History, doc: &CanvasDoc, before: CanvasDoc) -> bool {
+    if *doc == before {
+        return false;
+    }
+    history.record(&before);
+    true
+}
+
+/// Makes an edge from `from` to the node under `world`.
+fn connect(doc: &mut CanvasDoc, history: &mut History, from: &str, side: Side, world: Vec2) -> bool {
+    let Some(node) = doc.node_at(world) else {
+        return false;
+    };
+    let to = node.id.clone();
+    let before = doc.clone();
+    let Some(id) = doc.add_edge(from, &to) else {
+        return false;
+    };
+    if let Some(edge) = doc.edges.iter_mut().find(|edge| edge.id == id) {
+        edge.from_side = Some(side);
+    }
+    history.record(&before);
+    true
+}
+
+/// The only selected node, if the selection is exactly one.
+fn single(selected: &[String]) -> Option<&String> {
+    match selected {
+        [only] => Some(only),
+        _ => None,
+    }
+}
+
+/// The side of `rect` whose port is within `radius` of `point`.
+fn port_at(rect: Rect, point: Vec2, radius: f32) -> Option<Side> {
+    [Side::Top, Side::Right, Side::Bottom, Side::Left]
+        .into_iter()
+        .find(|side| (edge::port(rect, *side) - point).length() <= radius)
+}
+
+fn toggle(selected: &mut Vec<String>, id: String) {
+    match selected.iter().position(|other| *other == id) {
+        Some(index) => {
+            selected.remove(index);
+        }
+        None => selected.push(id),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olivin_canvas::{Node, NodeType};
+
+    const VIEWPORT: Vec2 = Vec2::new(800.0, 600.0);
+
+    /// A camera whose view point is the same number as its world point, so
+    /// the points below read as both.
+    fn camera() -> Camera {
+        Camera { center: VIEWPORT / 2.0, zoom: 1.0 }
+    }
+
+    /// Two cards, 100 by 100, at (0, 0) and (200, 0), by id.
+    fn board() -> (CanvasDoc, String, String) {
+        let mut doc = CanvasDoc::default();
+        let one = doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
+        let two = doc.add_text_node(Rect::from_origin_size(Vec2::new(200.0, 0.0), Vec2::new(100.0, 100.0)), "two");
+        (doc, one, two)
+    }
+
+    fn group(id: &str, x: i64, y: i64, width: i64, height: i64) -> Node {
+        Node {
+            id: id.to_owned(),
+            x,
+            y,
+            width,
+            height,
+            color: None,
+            kind: NodeType::Group,
+            text: None,
+            file: None,
+            subpath: None,
+            url: None,
+            label: None,
+            background: None,
+            background_style: None,
+            extra: Default::default(),
+        }
+    }
+
+    fn rect(doc: &CanvasDoc, id: &str) -> Rect {
+        doc.node(id).map(Node::rect).unwrap_or_default()
+    }
+
+    fn top(doc: &CanvasDoc) -> Option<String> {
+        doc.nodes.last().map(|node| node.id.clone())
+    }
+
+    /// Presses at `from`, moves to `to` and releases there. True when that
+    /// changed the document.
+    fn gesture(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut History, from: Vec2, to: Vec2) -> bool {
+        let mut camera = camera();
+        let drag = press(doc, selected, camera, VIEWPORT, from, false);
+        let Some(mut drag) = drag else {
+            return false;
+        };
+        pointer(doc, &mut camera, VIEWPORT, &mut drag, to);
+        release(doc, history, &mut camera, VIEWPORT, drag, to)
+    }
+
+    #[test]
+    fn a_click_selects_and_the_background_clears() {
+        let (mut doc, _, two) = board();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+        // The card on top: selecting it changes neither the document nor the
+        // order of the cards.
+        let point = Vec2::new(250.0, 50.0);
+
+        let drag = press(&mut doc, &mut selected, camera(), VIEWPORT, point, false);
+        assert!(matches!(drag, Some(Drag::Move { .. })));
+        assert_eq!(selected, vec![two]);
+        // Without movement there is nothing to record and nothing to save.
+        let Some(drag) = drag else {
+            return;
+        };
+        assert!(!release(&mut doc, &mut history, &mut camera(), VIEWPORT, drag, point));
+        assert!(!history.can_undo());
+
+        assert!(matches!(
+            press(&mut doc, &mut selected, camera(), VIEWPORT, Vec2::new(700.0, 500.0), false),
+            Some(Drag::Pan { .. })
+        ));
+        assert!(selected.is_empty(), "a click on the background clears the selection");
+    }
+
+    #[test]
+    fn shift_click_adds_and_removes_from_the_selection() {
+        let (mut doc, one, two) = board();
+        let mut selected = vec![one.clone()];
+        let point = Vec2::new(250.0, 50.0);
+
+        // Nothing is dragged while the modifier is held.
+        assert!(press(&mut doc, &mut selected, camera(), VIEWPORT, point, true).is_none());
+        assert_eq!(selected, vec![one.clone(), two]);
+        assert!(press(&mut doc, &mut selected, camera(), VIEWPORT, point, true).is_none());
+        assert_eq!(selected, vec![one]);
+    }
+
+    #[test]
+    fn dragging_a_selected_node_moves_the_whole_selection() {
+        let (mut doc, one, two) = board();
+        let mut selected = vec![one.clone(), two.clone()];
+        let mut history = History::new();
+
+        assert!(gesture(&mut doc, &mut selected, &mut history, Vec2::new(50.0, 50.0), Vec2::new(80.0, 30.0)));
+        assert_eq!(rect(&doc, &one).min, Vec2::new(30.0, -20.0));
+        assert_eq!(rect(&doc, &two).min, Vec2::new(230.0, -20.0));
+        assert_eq!(selected.len(), 2, "the selection survives the drag");
+    }
+
+    #[test]
+    fn one_drag_is_one_undo_step_and_a_click_without_movement_is_none() {
+        let (mut doc, one, _) = board();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+        let before = doc.clone();
+
+        assert!(gesture(&mut doc, &mut selected, &mut history, Vec2::new(50.0, 50.0), Vec2::new(80.0, 30.0)));
+        let moved = doc.clone();
+        assert!(undo(&mut doc, &mut history, &mut selected));
+        assert_eq!(doc, before);
+        assert!(!undo(&mut doc, &mut history, &mut selected), "one drag is one step");
+        assert!(redo(&mut doc, &mut history, &mut selected));
+        assert_eq!(doc, moved);
+        assert!(selected.is_empty(), "undo and redo drop a selection that may be gone");
+        assert_eq!(rect(&doc, &one).min, Vec2::new(30.0, -20.0));
+
+        // A click that selects but moves nothing is not an undo step.
+        let mut fresh = History::new();
+        assert!(!gesture(&mut doc, &mut selected, &mut fresh, Vec2::new(60.0, 20.0), Vec2::new(60.0, 20.0)));
+        assert!(!fresh.can_undo());
+    }
+
+    #[test]
+    fn the_drag_follows_the_pointer_at_any_zoom() {
+        for zoom in [0.5, 1.0, 3.0] {
+            let (mut doc, one, _) = board();
+            let mut selected = Vec::new();
+            let mut history = History::new();
+            let mut camera = Camera { center: Vec2::new(50.0, 50.0), zoom };
+            let from = camera.world_to_view(Vec2::new(50.0, 50.0), VIEWPORT);
+            let to = camera.world_to_view(Vec2::new(120.0, 90.0), VIEWPORT);
+
+            let Some(mut drag) = press(&mut doc, &mut selected, camera, VIEWPORT, from, false) else {
+                return;
+            };
+            pointer(&mut doc, &mut camera, VIEWPORT, &mut drag, to);
+            assert!(release(&mut doc, &mut history, &mut camera, VIEWPORT, drag, to));
+            // Seventy world units right and forty down, whatever the pixels in
+            // between.
+            assert_eq!(rect(&doc, &one).min, Vec2::new(70.0, 40.0), "zoom {zoom}");
+        }
+    }
+
+    #[test]
+    fn dragging_a_group_takes_what_lies_inside_it() {
+        let mut doc = CanvasDoc::default();
+        let inside = doc.add_text_node(Rect::from_origin_size(Vec2::new(10.0, 10.0), Vec2::new(50.0, 50.0)), "inside");
+        let outside =
+            doc.add_text_node(Rect::from_origin_size(Vec2::new(500.0, 500.0), Vec2::new(50.0, 50.0)), "outside");
+        let frame = group("group", 0, 0, 200, 200);
+        let id = frame.id.clone();
+        doc.nodes.push(frame);
+
+        let mut selected = Vec::new();
+        let mut history = History::new();
+        // A drag on the group's empty area grabs the group.
+        let drag = press(&mut doc, &mut selected, camera(), VIEWPORT, Vec2::new(150.0, 150.0), false);
+        assert!(matches!(drag, Some(Drag::Move { .. })));
+        assert_eq!(selected, vec![id.clone()]);
+        let Some(mut drag) = drag else {
+            return;
+        };
+        let mut camera = camera();
+        pointer(&mut doc, &mut camera, VIEWPORT, &mut drag, Vec2::new(160.0, 180.0));
+        release(&mut doc, &mut history, &mut camera, VIEWPORT, drag, Vec2::new(160.0, 180.0));
+
+        assert_eq!(rect(&doc, &id).min, Vec2::new(10.0, 30.0));
+        assert_eq!(rect(&doc, &inside).min, Vec2::new(20.0, 40.0), "the card inside moves along");
+        assert_eq!(rect(&doc, &outside).min, Vec2::new(500.0, 500.0), "the card outside stays");
+    }
+
+    #[test]
+    fn the_handle_resizes_down_to_the_smallest_allowed() {
+        let (mut doc, one, _) = board();
+        let mut selected = vec![one.clone()];
+        let mut history = History::new();
+        let corner = Vec2::new(100.0, 100.0);
+
+        assert_eq!(target(&doc, &selected, corner, 1.0), Target::Resize);
+        // Well past the opposite corner: the minimum size stops it.
+        assert!(gesture(&mut doc, &mut selected, &mut history, corner, Vec2::new(-500.0, -500.0)));
+        assert_eq!(rect(&doc, &one).size(), Vec2::new(40.0, 40.0));
+        assert_eq!(rect(&doc, &one).min, Vec2::ZERO, "resizing keeps the top-left corner");
+
+        // And back out again from where the corner is now.
+        assert!(gesture(&mut doc, &mut selected, &mut history, Vec2::new(40.0, 40.0), Vec2::new(140.0, 90.0)));
+        assert_eq!(rect(&doc, &one).size(), Vec2::new(140.0, 90.0));
+    }
+
+    #[test]
+    fn the_handle_and_the_ports_beat_the_card_under_them() {
+        let (doc, one, _) = board();
+        let selected = vec![one.clone()];
+        assert_eq!(target(&doc, &selected, Vec2::new(50.0, 50.0), 1.0), Target::Node(one.clone()));
+        assert_eq!(target(&doc, &selected, Vec2::new(100.0, 100.0), 1.0), Target::Resize);
+        assert_eq!(target(&doc, &selected, Vec2::new(100.0, 50.0), 1.0), Target::Port(Side::Right));
+        assert_eq!(target(&doc, &selected, Vec2::new(0.0, 50.0), 1.0), Target::Port(Side::Left));
+        assert_eq!(target(&doc, &selected, Vec2::new(50.0, 0.0), 1.0), Target::Port(Side::Top));
+        assert_eq!(target(&doc, &selected, Vec2::new(50.0, 100.0), 1.0), Target::Port(Side::Bottom));
+        assert_eq!(target(&doc, &selected, Vec2::new(700.0, 500.0), 1.0), Target::Background);
+
+        // A port belongs to a lone selection, and keeps its size on screen.
+        assert_eq!(target(&doc, &[], Vec2::new(100.0, 50.0), 1.0), Target::Node(one));
+        assert_eq!(target(&doc, &selected, Vec2::new(107.0, 50.0), 1.0), Target::Background);
+        assert_eq!(target(&doc, &selected, Vec2::new(107.0, 50.0), 0.5), Target::Port(Side::Right));
+    }
+
+    #[test]
+    fn a_connection_drag_makes_an_edge_from_the_port_it_started_at() {
+        let (mut doc, one, two) = board();
+        let mut selected = vec![one.clone()];
+        let mut history = History::new();
+
+        let port = Vec2::new(100.0, 50.0); // the right port of the first card
+        assert!(gesture(&mut doc, &mut selected, &mut history, port, Vec2::new(250.0, 50.0)));
+        assert_eq!(doc.edges.len(), 1);
+        let Some(edge) = doc.edges.first().cloned() else {
+            return;
+        };
+        assert_eq!((edge.from_node.as_str(), edge.to_node.as_str()), (one.as_str(), two.as_str()));
+        assert_eq!(edge.from_side, Some(Side::Right));
+        assert!(history.can_undo());
+    }
+
+    #[test]
+    fn a_connection_released_over_nothing_changes_nothing() {
+        let (mut doc, one, _) = board();
+        let mut selected = vec![one];
+        let mut history = History::new();
+        let before = doc.clone();
+        let port = Vec2::new(100.0, 50.0);
+        let empty = Vec2::new(600.0, 400.0);
+
+        let Some(mut drag) = press(&mut doc, &mut selected, camera(), VIEWPORT, port, false) else {
+            return;
+        };
+        assert_eq!(drag.preview(), Some((port, Side::Right, port)));
+        let mut look = camera();
+        pointer(&mut doc, &mut look, VIEWPORT, &mut drag, empty);
+        assert_eq!(drag.preview(), Some((port, Side::Right, empty)), "the preview follows the pointer");
+        assert!(!release(&mut doc, &mut history, &mut camera(), VIEWPORT, drag, empty));
+        assert_eq!(doc, before);
+        assert!(!history.can_undo());
+
+        // Released over the card it started from is not an edge either.
+        let Some(drag) = press(&mut doc, &mut selected, camera(), VIEWPORT, port, false) else {
+            return;
+        };
+        assert!(!release(&mut doc, &mut history, &mut camera(), VIEWPORT, drag, Vec2::new(150.0, 50.0)));
+        assert!(doc.edges.is_empty());
+    }
+
+    #[test]
+    fn dragging_the_background_pans_and_changes_no_document() {
+        let (mut doc, _, _) = board();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+        let mut camera = camera();
+        let before = doc.clone();
+
+        let Some(mut drag) = press(&mut doc, &mut selected, camera, VIEWPORT, Vec2::new(600.0, 400.0), false) else {
+            return;
+        };
+        pointer(&mut doc, &mut camera, VIEWPORT, &mut drag, Vec2::new(500.0, 350.0));
+        assert_eq!(camera.center, before_center() + Vec2::new(100.0, 50.0));
+        assert!(!release(&mut doc, &mut history, &mut camera, VIEWPORT, drag, Vec2::new(500.0, 350.0)));
+        assert_eq!(doc, before);
+    }
+
+    fn before_center() -> Vec2 {
+        camera().center
+    }
+
+    #[test]
+    fn a_click_raises_a_partly_covered_card_and_undo_lowers_it_again() {
+        let (mut doc, one, two) = board();
+        // Half of the first card is under the second one now.
+        doc.move_nodes(&[two.as_str()], Vec2::new(-150.0, 0.0));
+        assert_eq!(top(&doc), Some(two));
+        let before = doc.clone();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+        let free = Vec2::new(20.0, 50.0);
+
+        let drag = press(&mut doc, &mut selected, camera(), VIEWPORT, free, false);
+        assert_eq!(top(&doc), Some(one), "the clicked card is on top now");
+        let Some(drag) = drag else {
+            return;
+        };
+        // Raising a card is part of the action, so it is one undo step.
+        assert!(release(&mut doc, &mut history, &mut camera(), VIEWPORT, drag, free));
+        assert!(undo(&mut doc, &mut history, &mut selected));
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn a_double_click_on_the_background_adds_a_card_there() {
+        let (mut doc, _, _) = board();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+
+        assert!(new_card(&mut doc, &mut selected, &mut history, Vec2::new(400.0, 300.0)));
+        let Some(card) = doc.nodes.last().cloned() else {
+            return;
+        };
+        assert_eq!(card.rect().center(), Vec2::new(400.0, 300.0));
+        assert_eq!(card.rect().size(), NEW_CARD);
+        assert_eq!(card.text.as_deref(), Some(NEW_CARD_TEXT));
+        assert_eq!(card.kind, NodeType::Text);
+        assert_eq!(selected, vec![card.id]);
+
+        assert!(undo(&mut doc, &mut history, &mut selected));
+        assert_eq!(doc.nodes.len(), 2);
+    }
+
+    #[test]
+    fn delete_removes_the_selection_and_its_edges() {
+        let (mut doc, one, two) = board();
+        assert!(doc.add_edge(&one, &two).is_some());
+        let mut selected = vec![one];
+        let mut history = History::new();
+
+        assert!(delete(&mut doc, &mut selected, &mut history));
+        assert_eq!(doc.nodes.len(), 1);
+        assert!(doc.edges.is_empty(), "the edge went with the card");
+        assert!(selected.is_empty());
+        assert!(undo(&mut doc, &mut history, &mut selected));
+        assert_eq!(doc.nodes.len(), 2);
+        assert_eq!(doc.edges.len(), 1);
+
+        // Nothing selected, nothing to do.
+        assert!(!delete(&mut doc, &mut selected, &mut history));
+    }
+}
