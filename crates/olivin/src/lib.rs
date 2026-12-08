@@ -5,7 +5,9 @@
 //! graph, and no window. The views read from it and tell it what happened.
 
 use gpui::prelude::*;
-use gpui::{App, Div, SharedString, Stateful};
+use gpui::{App, Div, Hsla, SharedString, Stateful, div, px};
+use olivin_ui::Theme;
+use olivin_ui::{IconName, RADIUS_S, icon};
 
 pub mod graph_bar;
 pub mod keys;
@@ -20,6 +22,9 @@ pub mod switcher;
 pub mod tabs;
 pub mod tree;
 pub mod workspace;
+
+pub(crate) mod history;
+pub(crate) mod settings;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
@@ -41,4 +46,29 @@ pub(crate) fn named(element: Div, key: impl Into<String>) -> Stateful<Div> {
     let id = key.into();
     let selector = id.clone();
     element.id(SharedString::from(id)).debug_selector(move || selector)
+}
+
+/// An icon button of the window frame: no background until it is hovered, and
+/// an icon that lifts from `color` to `hover`.
+pub(crate) fn chrome_icon_button(
+    id: impl Into<String>,
+    name: IconName,
+    theme: &Theme,
+    color: Hsla,
+    hover: Hsla,
+) -> Stateful<Div> {
+    let surface_hover = theme.surface_hover;
+    named(
+        div()
+            .group("icon-button")
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_none()
+            .size(px(26.))
+            .rounded(RADIUS_S)
+            .hover(move |style| style.bg(surface_hover)),
+        id,
+    )
+    .child(icon(name).text_color(color).group_hover("icon-button", move |style| style.text_color(hover)))
 }
