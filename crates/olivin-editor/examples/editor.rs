@@ -5,14 +5,49 @@
 
 use std::time::Duration;
 
-use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Application, Bounds, Context, Entity, IntoElement, Render, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, div, prelude::*, px, size,
+};
 use olivin_editor::{Editor, EditorEvent, init};
+
+/// The first lines show every style the editor draws: front matter, headings,
+/// strong, emphasis, strikethrough, code, a fenced block, a quote, list markers,
+/// links, a tag, and the markup characters themselves.
+fn head() -> &'static str {
+    "---
+title: Every style
+tags: [demo]
+---
+
+# Links in the editor
+
+A paragraph with **strong text**, *emphasis*, ~~struck out text~~, `inline code`, an [[Note]] link, a
+[markdown link](docs/note.md) and a #tag. The characters that mark the markup are drawn muted.
+
+> A quote line that is long enough to wrap over the few lines that follow it, so a quote
+> looks like a quote and not like a paragraph.
+
+- a list item with a [[Note]]
+- a second item, this one a `[[code]]` span that is not a link
+- [x] a task that is done
+
+```rust
+// A fenced block: nothing inside it is styled again.
+let a = [[not a link]] and [not a link](either.md);
+```
+
+## About 200 lines more
+
+"
+}
 
 /// About 200 lines: headings, long paragraphs, every kind of link, non-Latin
 /// text and an emoji.
 fn note() -> String {
-    let mut text = String::from("# Links in the editor\n\n");
-    for index in 1..=12 {
+    let mut text = String::from(head());
+    text.push_str("## Section 1\n\n");
+    for index in 2..=12 {
         text.push_str(&format!("## Section {index}\n\n"));
         text.push_str(&format!(
             "The editor draws [[Note {index}]] in the accent colour, and a link can point at a heading such as \
@@ -39,6 +74,25 @@ fn note() -> String {
     text
 }
 
+/// The window: a one-line filter field above the note.
+struct Demo {
+    input: Entity<Editor>,
+    editor: Entity<Editor>,
+}
+
+impl Render for Demo {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .size_full()
+            .p_2()
+            .child(div().flex_none().h(px(40.)).child(self.input.clone()))
+            .child(div().flex_1().child(self.editor.clone()))
+    }
+}
+
 fn main() {
     let seconds: u64 = std::env::args().nth(1).and_then(|arg| arg.parse().ok()).unwrap_or(5);
 
@@ -61,9 +115,11 @@ fn main() {
             ..Default::default()
         };
         let opened = cx.open_window(options, move |_, cx| {
+            let input = cx.new(|cx| Editor::single_line(String::new(), "Filter notes…", cx));
             let editor = cx.new(|cx| Editor::new(text, cx));
+            cx.subscribe(&input, |_, event: &EditorEvent, _| eprintln!("input event: {event:?}")).detach();
             cx.subscribe(&editor, |_, event: &EditorEvent, _| eprintln!("editor event: {event:?}")).detach();
-            editor
+            cx.new(|_| Demo { input, editor })
         });
         if let Err(error) = opened {
             eprintln!("editor example: cannot open the window: {error}");

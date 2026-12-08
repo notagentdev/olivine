@@ -83,6 +83,18 @@ impl Buffer {
         if offset >= self.text.len() {
             return self.text.len();
         }
+        // Between two ASCII characters no grapheme cluster spans the offset,
+        // except for the `\r\n` pair. The walk below is only needed otherwise.
+        let bytes = self.text.as_bytes();
+        let before = offset.checked_sub(1).and_then(|index| bytes.get(index));
+        let after = bytes.get(offset);
+        if let (Some(before), Some(after)) = (before, after)
+            && before.is_ascii()
+            && after.is_ascii()
+            && !(*before == b'\r' && *after == b'\n')
+        {
+            return offset;
+        }
         let mut boundary = 0;
         for (start, _) in self.text.grapheme_indices(true) {
             if start > offset {
