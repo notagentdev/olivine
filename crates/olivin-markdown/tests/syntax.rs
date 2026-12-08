@@ -937,6 +937,33 @@ fn editor_note(blocks: usize) -> String {
         .collect()
 }
 
+/// The fastest of `rounds` reads of `text`.
+fn fastest_read(text: &str, rounds: usize) -> Duration {
+    let mut best = Duration::MAX;
+    for _ in 0..rounds {
+        let start = Instant::now();
+        let parsed = syntax(text);
+        best = best.min(start.elapsed());
+        assert!(!parsed.lines.is_empty());
+    }
+    best
+}
+
+/// The fastest of `rounds` updates after one character typed in the middle of `text`.
+fn fastest_update(cache: &mut SyntaxCache, text: &str, rounds: usize) -> Duration {
+    let mut best = Duration::MAX;
+    for step in 0..rounds {
+        let middle = text.len() / 2;
+        let at = (0..middle).next_back().filter(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        let ch = char::from(b'a' + step as u8);
+        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), ch, text.get(at..).unwrap_or_default());
+        let start = Instant::now();
+        cache.update(&changed);
+        best = best.min(start.elapsed());
+    }
+    best
+}
+
 #[test]
 #[ignore = "benchmark: 300,000 bytes take a moment to read"]
 fn a_note_without_blank_lines_is_read_and_updated_fast() {
@@ -995,4 +1022,49 @@ fn a_note_without_blank_lines_is_read_and_updated_fast() {
         paragraph.len(),
         times.first().copied().unwrap_or_default()
     );
+
+    // The same line as a paragraph rather than a heading: a `# ` at its start makes it a heading.
+    let prose = format!("Text {paragraph}");
+    println!("syntax: {} bytes in one paragraph line read in {:?}", prose.len(), fastest_read(&prose, 5));
+    let mut cache = SyntaxCache::new();
+    cache.update(&prose);
+    println!(
+        "update: {} bytes in one paragraph line updated in {:?}",
+        prose.len(),
+        fastest_update(&mut cache, &prose, 3)
+    );
+
+    // A quarter of the line: a read that grows with the length of the line takes about 4 times as
+    // long for 4 times the length, a quadratic one about 16 times.
+    let quarter = editor_note(1250).replace('\n', " ");
+    let one_line = fastest_read(&paragraph, 5);
+    let quarter_time = fastest_read(&quarter, 5);
+    println!("syntax: {} bytes in one line read in {quarter_time:?}", quarter.len());
+    println!("syntax: {} bytes in one line read in {one_line:?}", paragraph.len());
+    let growth = one_line.as_secs_f64() / quarter_time.as_secs_f64();
+    println!("a line 4 times as long is read in {growth:.1} times the time");
+
+    // Ratios, so that a loaded machine does not break it.
+    assert!(one_line < best * 4, "one line of {} bytes took {one_line:?}, {best:?} in 5,000 lines", paragraph.len());
+    assert!(
+        one_line < quarter_time * 8,
+        "{one_line:?} for {} bytes, {quarter_time:?} for {}",
+        paragraph.len(),
+        quarter.len()
+    );
+}
+
+#[test]
+fn the_cache_keeps_up_with_edits_in_one_very_long_line() {
+    // 2,000 lines of each kind of the benchmark pattern, as one line.
+    let line = editor_note(10_000).replace('\n', " ");
+    assert_eq!(syntax(&line).lines.len(), 1, "the note is one line of {} bytes", line.len());
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, &line);
+    for at in [0, line.len() / 2, line.len()] {
+        let at = (0..=at).next_back().filter(|at| line.is_char_boundary(*at)).unwrap_or(0);
+        let typed = format!("{}{}{}", line.get(..at).unwrap_or_default(), 'x', line.get(at..).unwrap_or_default());
+        check(&mut cache, &typed);
+        check(&mut cache, &line);
+    }
 }
