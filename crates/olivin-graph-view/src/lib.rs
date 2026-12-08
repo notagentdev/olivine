@@ -22,11 +22,12 @@ use gpui::{
 };
 use olivin_core::{Camera, GraphData, NodeKind, Rect, Vec2};
 use olivin_layout::{LayoutHandle, LayoutParams, Simulation, Snapshot};
-use olivin_ui::{Theme, theme, to_point, to_vec2};
+use olivin_ui::{Appearance, Theme, theme, to_point, to_vec2};
 
 const EDGE_WIDTH: f32 = 1.0;
-/// Alpha of everything that is not part of the hovered neighbourhood.
-const DIM: f32 = 0.25;
+/// Alpha of a node, link or label that is not part of the hovered
+/// neighbourhood.
+const DIM: f32 = 0.2;
 /// Nodes stay grabbable-looking even when zoomed far out.
 const MIN_SCREEN_RADIUS: f32 = 0.75;
 const LABEL_FONT_SIZE: f32 = 11.0;
@@ -50,6 +51,41 @@ pub enum GraphViewEvent {
     NodeActivated(String),
 }
 
+/// The colour of a node of `kind`.
+fn node_color(kind: NodeKind, theme: &Theme) -> Hsla {
+    match kind {
+        NodeKind::Note => theme.graph_node,
+        NodeKind::Unresolved => theme.graph_node_unresolved,
+        NodeKind::Tag => theme.graph_node_tag,
+        NodeKind::Canvas | NodeKind::Attachment => theme.graph_node_attachment,
+    }
+}
+
+/// Whether `node` is the hovered node or one of its neighbours. Nothing is
+/// near while nothing is hovered.
+fn is_near(near: &[bool], node: u32) -> bool {
+    near.get(node as usize).copied().unwrap_or(false)
+}
+
+/// Whether the link `source`–`target` is one of the hovered neighbourhood's.
+fn is_near_edge(near: &[bool], source: u32, target: u32) -> bool {
+    is_near(near, source) && is_near(near, target)
+}
+
+/// The alpha of a node, link or label: 1 while nothing is hovered and inside
+/// the hovered neighbourhood, [`DIM`] for everything else.
+fn alpha(near: &[bool], kept: bool) -> f32 {
+    if near.is_empty() || kept { 1.0 } else { DIM }
+}
+
+/// The colour of a node mark: the hovered neighbourhood takes
+/// [`olivin_ui::Theme::graph_node_focused`], the rest fades.
+fn node_paint(near: &[bool], node: u32, stock: Hsla, focused: Hsla) -> Hsla {
+    let kept = is_near(near, node);
+    let color = if kept { focused } else { stock };
+    color.opacity(alpha(near, kept))
+}
+
 /// What the pointer is dragging.
 #[derive(Clone, Copy)]
 enum Drag {
@@ -65,7 +101,7 @@ struct Scene {
     ids: Vec<String>,
     labels: Vec<SharedString>,
     radii: Vec<f32>,
-    colors: Vec<Hsla>,
+    kinds: Vec<NodeKind>,
     edges: Vec<(u32, u32)>,
     /// Every edge's slot, for a frame that draws them all.
     slots: Vec<u32>,
@@ -85,7 +121,7 @@ impl Scene {
             ids: Vec::new(),
             labels: Vec::new(),
             radii: Vec::new(),
-            colors: Vec::new(),
+            kinds: Vec::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             edge_rank: Vec::new(),
@@ -95,17 +131,9 @@ impl Scene {
         }
     }
 
-    fn build(graph: &GraphData, theme: &Theme) -> Self {
+    fn build(graph: &GraphData) -> Self {
         let radii: Vec<f32> = graph.nodes.iter().map(|node| plain::node_radius(node.degree)).collect();
-        let colors: Vec<Hsla> = graph
-            .nodes
-            .iter()
-            .map(|node| match node.kind {
-                NodeKind::Note | NodeKind::Canvas | NodeKind::Attachment => theme.graph_node,
-                NodeKind::Unresolved => theme.graph_node_unresolved,
-                NodeKind::Tag => theme.graph_node_tag,
-            })
-            .collect();
+        let kinds: Vec<NodeKind> = graph.nodes.iter().map(|node| node.kind).collect();
         let degrees: Vec<u32> = graph.nodes.iter().map(|node| node.degree).collect();
 
         let count = graph.nodes.len();
@@ -150,7 +178,7 @@ impl Scene {
                 .map(|node| SharedString::from(node.label.replace(['\n', '\r', '\t'], " ")))
                 .collect(),
             radii,
-            colors,
+            kinds,
             slots: (0..edges.len() as u32).collect(),
             edge_rank: plain::edge_rank(&edges, count),
             edges,
@@ -162,6 +190,12 @@ impl Scene {
 
     fn len(&self) -> usize {
         self.ids.len()
+    }
+
+    /// Each node's colour by its kind in `theme`; rebuilt when the theme
+    /// changes, so a frame of an unchanged theme does no work for it.
+    fn colors(&self, theme: &Theme) -> Vec<Hsla> {
+        self.kinds.iter().map(|&kind| node_color(kind, theme)).collect()
     }
 
     fn is_empty(&self) -> bool {
@@ -185,6 +219,11 @@ pub struct GraphView {
     bounds: Rc<Cell<Option<Rect>>>,
     /// Shaped labels, kept between frames; shaping is the expensive part.
     labels: Rc<RefCell<HashMap<u32, ShapedLine>>>,
+    /// Each node's colour, for the theme in `colors_for`.
+    node_colors: Rc<Vec<Hsla>>,
+    /// The theme `node_colors` were built for; a change of the theme rebuilds
+    /// them in the next frame and never otherwise.
+    colors_for: Option<Appearance>,
     /// Per node: hovered or a neighbour of the hovered node. Empty: no hover.
     near: Rc<Vec<bool>>,
     hovered: Option<u32>,
@@ -221,6 +260,8 @@ impl GraphView {
             focus_handle: cx.focus_handle(),
             bounds: Rc::new(Cell::new(None)),
             labels: Rc::new(RefCell::new(HashMap::new())),
+            node_colors: Rc::new(Vec::new()),
+            colors_for: None,
             near: Rc::new(Vec::new()),
             hovered: None,
             highlighted_id: None,
@@ -238,10 +279,9 @@ impl GraphView {
     /// the camera stays where it is; the first non-empty graph is followed
     /// until the layout has settled.
     pub fn set_graph(&mut self, graph: GraphData, cx: &mut Context<Self>) {
-        let scene = {
-            let theme = theme(cx);
-            Scene::build(&graph, theme)
-        };
+        let scene = Scene::build(&graph);
+        self.node_colors = Rc::new(scene.colors(theme(cx)));
+        self.colors_for = Some(theme(cx).appearance);
         let edges: Vec<(u32, u32)> = scene.edges.clone();
 
         // Nodes that were already on screen keep where they were.
@@ -508,6 +548,8 @@ struct Paint {
     /// The dragged node and the world position the cursor holds it at.
     grab: Option<(u32, Vec2)>,
     labels: Rc<RefCell<HashMap<u32, ShapedLine>>>,
+    /// Each node's colour by kind, for the theme the view was drawn in.
+    node_colors: Rc<Vec<Hsla>>,
     colors: PaintColors,
     bounds: Rc<Cell<Option<Rect>>>,
     meter: Rc<RefCell<Meter>>,
@@ -518,8 +560,15 @@ struct Paint {
 
 #[derive(Clone, Copy)]
 struct PaintColors {
+    /// Every label.
     label: Hsla,
-    accent: Hsla,
+    /// The node the view marks, e.g. the note open in the editor.
+    highlighted: Hsla,
+    /// A node of the hovered neighbourhood.
+    focused: Hsla,
+    /// A link of the hovered neighbourhood.
+    focused_edge: Hsla,
+    /// Every other link.
     edge: Hsla,
 }
 
@@ -533,15 +582,10 @@ impl Paint {
         self.snapshot.as_ref()?.positions.get(node as usize).copied()
     }
 
-    fn is_near(&self, node: u32) -> bool {
-        self.near.is_empty() || self.near.get(node as usize).copied().unwrap_or(false)
-    }
-
     /// Whether every edge of `node` is drawn even past the budget: the
     /// hovered node's neighbourhood and the marked node.
     fn keeps_edges_of(&self, node: u32) -> bool {
-        (!self.near.is_empty() && self.near.get(node as usize).copied().unwrap_or(false))
-            || self.highlighted == Some(node)
+        is_near(&self.near, node) || self.highlighted == Some(node)
     }
 
     fn draw_graph(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -556,7 +600,6 @@ impl Paint {
         let origin = to_vec2(bounds.origin);
         let to_view = |world: Vec2| camera.world_to_view(world, viewport_size) + origin;
         let world = plain::visible_world(camera, viewport, plain::CULL_MARGIN);
-        let dimmed = !self.near.is_empty();
 
         // While the picture moves, only the best edges of the graph are drawn
         // when more are in view than one frame can afford; hovering and the
@@ -578,7 +621,7 @@ impl Paint {
         // draw call, no tessellator, no 65k-vertex limit (see `docs/gpui.md`).
         let solid = (point(0., 1.), point(0., 1.), point(0., 1.));
         let mut normal: Option<Path<Pixels>> = None;
-        let mut accent: Option<Path<Pixels>> = None;
+        let mut focused: Option<Path<Pixels>> = None;
         let mut edges_drawn = 0;
         for &slot in chosen.as_deref().unwrap_or(&self.scene.slots) {
             let Some(&(source, target)) = self.scene.edges.get(slot as usize) else {
@@ -602,21 +645,19 @@ impl Paint {
             edges_drawn += 1;
             let across = Vec2::new(-along.y, along.x) * (EDGE_WIDTH * 0.5 / length);
             let corners = [to_point(a + across), to_point(a - across), to_point(b - across), to_point(b + across)];
-            // `is_near` is only true for a hovered node's neighbourhood.
-            let path = if self.is_near(source) && self.is_near(target) && dimmed {
-                accent.get_or_insert_with(|| Path::new(corners[0]))
+            let path = if is_near_edge(&self.near, source, target) {
+                focused.get_or_insert_with(|| Path::new(corners[0]))
             } else {
                 normal.get_or_insert_with(|| Path::new(corners[0]))
             };
             path.push_triangle((corners[0], corners[1], corners[2]), solid);
             path.push_triangle((corners[0], corners[2], corners[3]), solid);
         }
-        let edge_color = if dimmed { self.colors.edge.opacity(DIM) } else { self.colors.edge };
         if let Some(path) = normal {
-            window.paint_path(path, edge_color);
+            window.paint_path(path, self.colors.edge.opacity(alpha(&self.near, false)));
         }
-        if let Some(path) = accent {
-            window.paint_path(path, self.colors.accent);
+        if let Some(path) = focused {
+            window.paint_path(path, self.colors.focused_edge);
         }
         let edges_ms = millis(start.elapsed());
         let nodes_start = Instant::now();
@@ -637,10 +678,10 @@ impl Paint {
             let screen_radius = (radius * camera.zoom).max(MIN_SCREEN_RADIUS);
             let center = to_view(position);
             let color = if self.highlighted == Some(index) {
-                self.colors.accent
+                self.colors.highlighted
             } else {
-                let alpha = if self.is_near(index) { 1.0 } else { DIM };
-                self.scene.colors.get(node).copied().unwrap_or(self.colors.accent).opacity(alpha)
+                let stock = self.node_colors.get(node).copied().unwrap_or(self.colors.highlighted);
+                node_paint(&self.near, index, stock, self.colors.focused)
             };
             let batch = match batches.iter().position(|(batch, _)| *batch == color) {
                 Some(batch) => batch,
@@ -676,7 +717,10 @@ impl Paint {
         });
     }
 
-    fn draw_labels(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    /// Draws the labels of one dimming state: `faded` the ones outside the
+    /// hovered neighbourhood, the rest otherwise. A frame draws each label
+    /// once, in the layer whose opacity is its own.
+    fn draw_labels(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App, faded: bool) {
         let start = Instant::now();
         let Some(snapshot) = &self.snapshot else {
             return;
@@ -689,6 +733,9 @@ impl Paint {
         for node in labels {
             // Already drawn at full opacity in the graph layer.
             if Some(node) == self.hovered {
+                continue;
+            }
+            if (alpha(&self.near, is_near(&self.near, node)) < 1.0) != faded {
                 continue;
             }
             let Some(position) = snapshot.positions.get(node as usize).copied() else {
@@ -901,10 +948,28 @@ impl Meter {
 
 impl Render for GraphView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (background, label_color, accent, edge_color) = {
+        let (background, colors) = {
             let theme = theme(cx);
-            (theme.background, theme.text_muted, theme.accent, theme.graph_edge)
+            (
+                theme.background,
+                PaintColors {
+                    label: theme.graph_text,
+                    highlighted: theme.accent,
+                    focused: theme.graph_node_focused,
+                    focused_edge: theme.graph_edge_highlight,
+                    edge: theme.graph_edge,
+                },
+            )
         };
+        // Node colours and shaped labels carry the theme's colours: rebuilt
+        // when the theme changed, and only then, so an unchanged theme costs
+        // one comparison per frame.
+        let appearance = theme(cx).appearance;
+        if self.colors_for != Some(appearance) {
+            self.node_colors = Rc::new(self.scene.colors(theme(cx)));
+            self.labels.borrow_mut().clear();
+            self.colors_for = Some(appearance);
+        }
         let snapshot = self.layout.as_ref().map(LayoutHandle::snapshot);
 
         // Glide towards the fit of the growing layout; ends for good when the
@@ -945,7 +1010,8 @@ impl Render for GraphView {
             snapshot,
             grab,
             labels: self.labels.clone(),
-            colors: PaintColors { label: label_color, accent, edge: edge_color },
+            node_colors: self.node_colors.clone(),
+            colors,
             bounds: self.bounds.clone(),
             meter: self.meter.clone(),
             full_detail: !moving,
@@ -955,12 +1021,24 @@ impl Render for GraphView {
         let graph_layer =
             canvas(|_, _, _| {}, move |bounds, _, window, cx| graph_paint.draw_graph(bounds, window, cx)).size_full();
 
-        let label_layer = (opacity > 0.0).then(|| {
-            let label_paint = paint;
-            div().absolute().inset_0().opacity(opacity).child(
-                canvas(|_, _, _| {}, move |bounds, _, window, cx| label_paint.draw_labels(bounds, window, cx))
+        // While a node is hovered its neighbourhood's labels stay bright and
+        // the rest fade; without a hover a single layer draws them all.
+        let label_layers = (opacity > 0.0).then(|| {
+            let layer = |faded: bool, opacity: f32| {
+                let label_paint = paint.clone();
+                div().absolute().inset_0().opacity(opacity).child(
+                    canvas(
+                        |_, _, _| {},
+                        move |bounds, _, window, cx| label_paint.draw_labels(bounds, window, cx, faded),
+                    )
                     .size_full(),
-            )
+                )
+            };
+            let mut layers = vec![layer(false, opacity)];
+            if !self.near.is_empty() {
+                layers.push(layer(true, opacity * DIM));
+            }
+            layers
         });
 
         div()
@@ -974,7 +1052,7 @@ impl Render for GraphView {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(graph_layer)
-            .children(label_layer)
+            .children(label_layers.into_iter().flatten())
     }
 }
 
@@ -1021,6 +1099,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Every kind of node takes its own colour in both themes; both files a
+    /// note embeds share one.
+    #[test]
+    fn every_node_kind_takes_its_colour_in_both_themes() {
+        for theme in [Theme::dark(), Theme::light()] {
+            assert_eq!(node_color(NodeKind::Note, &theme), theme.graph_node, "a note");
+            assert_eq!(node_color(NodeKind::Unresolved, &theme), theme.graph_node_unresolved, "a missing note");
+            assert_eq!(node_color(NodeKind::Tag, &theme), theme.graph_node_tag, "a tag");
+            assert_eq!(node_color(NodeKind::Canvas, &theme), theme.graph_node_attachment, "a whiteboard");
+            assert_eq!(node_color(NodeKind::Attachment, &theme), theme.graph_node_attachment, "an attachment");
+        }
+    }
+
+    /// While a node is hovered its neighbourhood keeps full strength and
+    /// everything else drops to [`DIM`]; with no hover nothing fades.
+    #[test]
+    fn a_hover_keeps_its_neighbourhood_bright_and_fades_the_rest() {
+        let theme = Theme::dark();
+        let (stock, focused) = (theme.graph_node, theme.graph_node_focused);
+        let near = [true, true, false];
+
+        assert_eq!(alpha(&near, true), 1.0, "a node of the neighbourhood");
+        assert_eq!(alpha(&near, false), DIM, "a node outside it");
+        assert_eq!(node_paint(&near, 0, stock, focused), focused, "the hovered node takes the focused colour");
+        assert_eq!(node_paint(&near, 1, stock, focused), focused, "so does its neighbour");
+        assert_eq!(node_paint(&near, 2, stock, focused), stock.opacity(DIM), "the rest fades");
+        assert!(is_near_edge(&near, 0, 1), "a link of the neighbourhood");
+        assert!(!is_near_edge(&near, 1, 2), "a link out of it fades with its node");
+
+        let none: [bool; 0] = [];
+        assert_eq!(alpha(&none, false), 1.0, "no hover, no fade");
+        assert!(!is_near(&none, 0));
+        assert_eq!(node_paint(&none, 2, stock, focused), stock, "nothing is focused or faded");
     }
 }
 
@@ -1347,6 +1460,35 @@ mod ui_tests {
         paint(&view, cx);
         assert!(plain::label_opacity(2.0) > 0.0);
         assert!(label_count(&view, cx) > 0, "labels are shaped and drawn once zoomed in");
+    }
+
+    /// A theme picked at runtime repaints the graph in the new colours on the
+    /// next frame, and a frame of an unchanged theme rebuilds nothing.
+    #[gpui::test]
+    fn a_theme_change_repaints_the_graph_in_the_new_colours(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        paint(&view, cx);
+        let (dark, appearance) = view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.colors_for));
+        assert_eq!((dark.clone(), appearance), (vec![Theme::dark().graph_node; 3], Some(Appearance::Dark)));
+
+        let before = view.read_with(cx, |view, _| view.node_colors.clone());
+        paint(&view, cx);
+        let after = view.read_with(cx, |view, _| view.node_colors.clone());
+        assert!(Rc::ptr_eq(&before, &after), "a frame of an unchanged theme rebuilds no colour");
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app));
+        paint(&view, cx);
+        let (light, appearance) = view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.colors_for));
+        assert_eq!(
+            (light, appearance),
+            (vec![Theme::light().graph_node; 3], Some(Appearance::Light)),
+            "the next frame is drawn in the light theme"
+        );
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
+        paint(&view, cx);
+        let (back, appearance) = view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.colors_for));
+        assert_eq!((back, appearance), (dark, Some(Appearance::Dark)), "and back in the dark one");
     }
 
     #[gpui::test]

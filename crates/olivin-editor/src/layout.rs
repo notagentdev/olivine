@@ -10,22 +10,58 @@ use std::cmp::Reverse;
 use std::ops::Range;
 
 use gpui::{
-    App, Bounds, Font, Hsla, Pixels, Point, SharedString, StrikethroughStyle, TextAlign, TextRun, Window,
-    WindowTextSystem, WrappedLine, point, px, size,
+    App, Bounds, Font, Hsla, Pixels, Point, SharedString, StrikethroughStyle, TextAlign, TextRun, UnderlineStyle,
+    Window, WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_markdown::{Style as MarkdownStyle, StyleRun};
+use olivin_ui::RADIUS_S;
 
 use crate::buffer::Buffer;
 
 /// The widest the text column gets.
-pub const MAX_TEXT_WIDTH: f32 = 720.0;
-/// Space between the window edge and the text column.
-pub const PADDING: f32 = 24.0;
+pub const MAX_TEXT_WIDTH: f32 = 700.0;
+/// Space kept free between the window edge and the text column.
+pub const PADDING: f32 = 32.0;
 
 /// Rough advance of one character, as a fraction of the font size.
 const CHAR_WIDTH_RATIO: f32 = 0.55;
+/// Line height of body text, as a multiple of its size.
 const LINE_SPACING: f32 = 1.5;
+/// Line height of a heading, as a multiple of its size.
+const HEADING_SPACING: f32 = 1.2;
+/// The size of each heading level, as a multiple of the body size.
+pub const HEADING_SCALE: [f32; 6] = [1.618, 1.462, 1.318, 1.188, 1.076, 1.0];
+/// The alpha of a tag's background.
+const TAG_ALPHA: f32 = 0.15;
+/// The width of a quote's bar.
+const QUOTE_BAR: f32 = 2.0;
+
+/// The monospace family of the platform; an unknown one falls back to gpui's.
+const MONOSPACE: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "DejaVu Sans Mono"
+};
+
+/// The width of the text column in a view `width` wide: centred, at most
+/// `MAX_TEXT_WIDTH`, with `PADDING` free on both sides.
+pub fn text_width(view_width: f32) -> f32 {
+    (view_width - 2. * PADDING).clamp(0., MAX_TEXT_WIDTH)
+}
+
+/// The font size and the line height of a paragraph of `body` text: a heading
+/// `level` is larger, and every heading is tighter.
+pub fn paragraph_metrics(level: Option<u8>, body: Pixels) -> (Pixels, Pixels) {
+    let Some(level) = level else {
+        return (body, body * LINE_SPACING);
+    };
+    let scale = HEADING_SCALE.get(usize::from(level).saturating_sub(1)).copied().unwrap_or(1.);
+    let size = body * scale;
+    (size, size * HEADING_SPACING)
+}
 
 /// The text style the document is shaped with.
 pub struct Style {
@@ -33,10 +69,16 @@ pub struct Style {
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
-    /// Code, quotes, front matter and the markup characters.
+    /// Quotes and front matter.
     pub muted: Hsla,
-    /// Links, tags and list markers.
+    /// The markup characters and list markers.
+    pub faint: Hsla,
+    /// The quote bar and the background of a tag.
     pub accent: Hsla,
+    /// Links and tags.
+    pub accent_text: Hsla,
+    /// The background of inline code and code blocks.
+    pub surface: Hsla,
     /// A one-line input field: no wrapping, no Markdown styles.
     pub single_line: bool,
 }
@@ -60,6 +102,11 @@ struct Paragraph {
     text_end: usize,
     /// Indices of the styles of this paragraph in `Layout::runs`.
     runs: Range<usize>,
+    /// The size and line height of this paragraph: headings are not body text.
+    font_size: Pixels,
+    line_height: Pixels,
+    /// Whether the paragraph is a quote, which gets a bar beside it.
+    quote: bool,
     top: Pixels,
     height: Pixels,
     shaped: Option<Shaped>,
@@ -71,7 +118,6 @@ pub struct Layout {
     width: Pixels,
     font_size: Pixels,
     line_height: Pixels,
-    char_width: f32,
     style: Option<Style>,
     /// The links of the note, parsed when its text last changed.
     links: Vec<Link>,
@@ -95,7 +141,6 @@ impl Layout {
             width: px(MAX_TEXT_WIDTH),
             font_size: px(16.),
             line_height: px(24.),
-            char_width: 16.0 * CHAR_WIDTH_RATIO,
             style: None,
             links: Vec::new(),
             runs: Vec::new(),
@@ -134,13 +179,15 @@ impl Layout {
         self.width = width;
         self.font_size = style.size;
         self.line_height = style.size * LINE_SPACING;
-        self.char_width = f32::from(style.size) * CHAR_WIDTH_RATIO;
         self.style = Some(Style {
             font: style.font.clone(),
             size: style.size,
             color: style.color,
             muted: style.muted,
+            faint: style.faint,
             accent: style.accent,
+            accent_text: style.accent_text,
+            surface: style.surface,
             single_line: style.single_line,
         });
         self.single_line = style.single_line;
@@ -180,10 +227,10 @@ impl Layout {
             }
             let text = buffer.text().get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let runs = self.runs.get(paragraph.runs.clone()).unwrap_or_default();
-            let Some(shaped) = self.shape(text, runs, paragraph.start, text_system) else {
+            let Some(shaped) = self.shape(text, runs, paragraph.start, paragraph.font_size, text_system) else {
                 continue;
             };
-            let height = shaped.line.size(self.line_height).height;
+            let height = shaped.line.size(paragraph.line_height).height;
             let Some(paragraph) = self.paragraphs.get_mut(index) else {
                 continue;
             };
@@ -211,7 +258,7 @@ impl Layout {
         let local = offset.clamp(paragraph.start, paragraph.text_end) - paragraph.start;
         shaped
             .line
-            .position_for_index(local, self.line_height)
+            .position_for_index(local, paragraph.line_height)
             .map_or(point(px(0.), paragraph.top), |position| point(position.x, paragraph.top + position.y))
     }
 
@@ -230,7 +277,7 @@ impl Layout {
         };
         // Keep the point on the paragraph: below it, gpui reports the start of the paragraph.
         let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.height - px(1.)).max(px(0.)));
-        let local = match shaped.line.closest_index_for_position(point(position.x, y), self.line_height) {
+        let local = match shaped.line.closest_index_for_position(point(position.x, y), paragraph.line_height) {
             Ok(index) | Err(index) => index,
         };
         paragraph.start + local.min(paragraph.text_end - paragraph.start)
@@ -246,61 +293,101 @@ impl Layout {
             if paragraph.end <= range.start || paragraph.start >= range.end {
                 continue;
             }
-            let Some(shaped) = &paragraph.shaped else {
-                continue;
-            };
-            let len = paragraph.text_end - paragraph.start;
-            // A blank line shows the caret column when the selection covers it.
-            if len == 0 {
-                rects.push(Bounds::new(point(origin.x, origin.y + paragraph.top), size(px(4.), self.line_height)));
-                continue;
-            }
-            let mut boundaries = vec![0];
-            let runs = shaped.line.runs();
-            for boundary in shaped.line.wrap_boundaries() {
-                let index = runs
-                    .get(boundary.run_ix)
-                    .and_then(|run| run.glyphs.get(boundary.glyph_ix))
-                    .map_or(len, |glyph| glyph.index.min(len));
-                if boundaries.last().is_some_and(|last| index > *last) {
-                    boundaries.push(index);
-                }
-            }
-            boundaries.push(len);
-
-            let start = range.start.saturating_sub(paragraph.start).min(len);
-            let end = range.end.saturating_sub(paragraph.start).min(len);
-            if start >= end {
-                continue;
-            }
-            let newline_selected = range.end > paragraph.end;
-            let last = boundaries.len() - 1;
-            for (index, pair) in boundaries.windows(2).enumerate() {
-                // `windows(2)` never yields a shorter pair.
-                let &[begin, finish] = pair else {
-                    continue;
-                };
-                if end <= begin || start >= finish {
-                    continue;
-                }
-                let left = if start <= begin { px(0.) } else { self.x_for(shaped, start) };
-                let right = if end < finish {
-                    self.x_for(shaped, end)
-                } else if index + 1 == last && newline_selected {
-                    self.width
-                } else {
-                    self.x_for(shaped, finish)
-                };
-                let top = origin.y + paragraph.top + self.line_height * index as f32;
-                rects
-                    .push(Bounds::new(point(origin.x + left, top), size((right - left).max(px(1.)), self.line_height)));
-            }
+            let start = range.start.saturating_sub(paragraph.start);
+            let end = range.end.saturating_sub(paragraph.start);
+            rects.extend(self.paragraph_rects(paragraph, start, end, origin, range.end > paragraph.end));
         }
         rects
     }
 
+    /// The rectangles `start..end` of one paragraph covers, one per wrapped line,
+    /// in pixels from `origin`. `to_line_end` extends the last one to the end of
+    /// its line, for a selection running past the paragraph.
+    fn paragraph_rects(
+        &self,
+        paragraph: &Paragraph,
+        start: usize,
+        end: usize,
+        origin: Point<Pixels>,
+        to_line_end: bool,
+    ) -> Vec<Bounds<Pixels>> {
+        let mut rects = Vec::new();
+        let len = paragraph.text_end - paragraph.start;
+        let top = origin.y + paragraph.top;
+        // A blank line shows the caret column when the range covers it.
+        if len == 0 {
+            rects.push(Bounds::new(point(origin.x, top), size(px(4.), paragraph.line_height)));
+            return rects;
+        }
+        let (start, end) = (start.min(len), end.min(len));
+        let Some(shaped) = &paragraph.shaped else {
+            return rects;
+        };
+        if start >= end {
+            return rects;
+        }
+        let mut boundaries = vec![0];
+        let runs = shaped.line.runs();
+        for boundary in shaped.line.wrap_boundaries() {
+            let index = runs
+                .get(boundary.run_ix)
+                .and_then(|run| run.glyphs.get(boundary.glyph_ix))
+                .map_or(len, |glyph| glyph.index.min(len));
+            if boundaries.last().is_some_and(|last| index > *last) {
+                boundaries.push(index);
+            }
+        }
+        boundaries.push(len);
+
+        let last = boundaries.len() - 1;
+        for (index, pair) in boundaries.windows(2).enumerate() {
+            // `windows(2)` never yields a shorter pair.
+            let &[begin, finish] = pair else {
+                continue;
+            };
+            if end <= begin || start >= finish {
+                continue;
+            }
+            let left = if start <= begin { px(0.) } else { self.x_for(shaped, paragraph.line_height, start) };
+            let right = if end < finish {
+                self.x_for(shaped, paragraph.line_height, end)
+            } else if index + 1 == last && to_line_end {
+                self.width
+            } else {
+                self.x_for(shaped, paragraph.line_height, finish)
+            };
+            rects.push(Bounds::new(
+                point(origin.x + left, top + paragraph.line_height * index as f32),
+                size((right - left).max(px(1.)), paragraph.line_height),
+            ));
+        }
+        rects
+    }
+
+    /// The backgrounds of a paragraph: code and tags, one rectangle per wrapped
+    /// line with its colour and corner radius, in pixels from `origin`.
+    fn backgrounds(&self, paragraph: &Paragraph, origin: Point<Pixels>) -> Vec<(Bounds<Pixels>, Hsla, Pixels)> {
+        let Some(style) = &self.style else {
+            return Vec::new();
+        };
+        let runs = self.runs.get(paragraph.runs.clone()).unwrap_or_default();
+        let mut backgrounds = Vec::new();
+        for (range, markdown) in spans(paragraph.start, paragraph.text_end - paragraph.start, runs) {
+            let (colour, radius) = match markdown {
+                Some(MarkdownStyle::Code | MarkdownStyle::CodeBlock) => (style.surface, RADIUS_S),
+                Some(MarkdownStyle::Tag) => (style.accent.opacity(TAG_ALPHA), paragraph.line_height / 2.),
+                _ => continue,
+            };
+            for rect in self.paragraph_rects(paragraph, range.start, range.end, origin, false) {
+                backgrounds.push((rect, colour, radius));
+            }
+        }
+        backgrounds
+    }
+
     /// Paints the shaped paragraphs from `origin` (already scrolled).
     pub fn paint_text(&self, origin: Point<Pixels>, viewport_height: Pixels, window: &mut Window, cx: &mut App) {
+        let accent = self.style.as_ref().map(|style| style.accent);
         for paragraph in &self.paragraphs {
             let Some(shaped) = &paragraph.shaped else {
                 continue;
@@ -310,8 +397,18 @@ impl Layout {
                 continue;
             }
             let start = point(origin.x, top);
+            // The quote bar sits on the left edge of the column.
+            if paragraph.quote
+                && let Some(accent) = accent
+            {
+                window.paint_quad(fill(Bounds::new(start, size(px(QUOTE_BAR), paragraph.height)), accent));
+            }
+            for (rect, colour, radius) in self.backgrounds(paragraph, origin) {
+                window.paint_quad(fill(rect, colour).corner_radii(radius));
+            }
             let bounds = Bounds::new(start, size(self.width, paragraph.height));
-            if let Err(error) = shaped.line.paint(start, self.line_height, TextAlign::Left, Some(bounds), window, cx) {
+            let painted = shaped.line.paint(start, paragraph.line_height, TextAlign::Left, Some(bounds), window, cx);
+            if let Err(error) = painted {
                 eprintln!("olivin-editor: cannot paint a paragraph: {error}");
             }
         }
@@ -350,6 +447,35 @@ impl Layout {
         self.line_height
     }
 
+    /// The line height of the paragraph at `offset`: a heading's line is not a body line.
+    pub fn line_height_at(&self, offset: usize) -> Pixels {
+        self.paragraph_at(offset).map_or(self.line_height, |paragraph| paragraph.line_height)
+    }
+
+    /// The top of the line `direction` (-1 up, 1 down) from `offset`, in
+    /// document pixels. `None` when the move leaves the paragraph and there is
+    /// no other: off the first line of the note, or off the last.
+    pub fn line_target(&self, offset: usize, direction: f32) -> Option<Pixels> {
+        let index = self.paragraphs.iter().position(|paragraph| offset <= paragraph.end)?;
+        let paragraph = self.paragraphs.get(index)?;
+        let caret = self.caret(offset).y;
+        // A shaped line height is rounded, so a line is `caret` tall only about:
+        // half of it decides whether there is another line in the paragraph.
+        let half = paragraph.line_height * 0.5;
+        if direction < 0. {
+            if caret > paragraph.top + half {
+                return Some(caret - paragraph.line_height);
+            }
+            // The line above is the last line of the paragraph before.
+            let previous = self.paragraphs.get(index.checked_sub(1)?)?;
+            return Some((previous.top + previous.height - previous.line_height).max(px(0.)));
+        }
+        if caret + paragraph.line_height < paragraph.top + paragraph.height - half {
+            return Some(caret + paragraph.line_height);
+        }
+        Some(self.paragraphs.get(index.checked_add(1)?)?.top)
+    }
+
     /// Whether the document is a one-line input field.
     pub fn single_line(&self) -> bool {
         self.single_line
@@ -361,6 +487,24 @@ impl Layout {
         &self.runs
     }
 
+    /// The colour body text is drawn with.
+    #[cfg(test)]
+    pub fn text_colour(&self) -> Option<Hsla> {
+        self.style.as_ref().map(|style| style.color)
+    }
+
+    /// The font size of body text.
+    #[cfg(test)]
+    pub fn font_size(&self) -> Pixels {
+        self.font_size
+    }
+
+    /// The height of every paragraph, in order.
+    #[cfg(test)]
+    pub fn paragraph_heights(&self) -> Vec<Pixels> {
+        self.paragraphs.iter().map(|paragraph| paragraph.height).collect()
+    }
+
     pub fn height(&self) -> Pixels {
         self.height
     }
@@ -369,8 +513,8 @@ impl Layout {
         self.paragraphs.iter().find(|paragraph| offset <= paragraph.end).or(self.paragraphs.last())
     }
 
-    fn x_for(&self, shaped: &Shaped, index: usize) -> Pixels {
-        shaped.line.position_for_index(index, self.line_height).map_or(px(0.), |position| position.x)
+    fn x_for(&self, shaped: &Shaped, line_height: Pixels, index: usize) -> Pixels {
+        shaped.line.position_for_index(index, line_height).map_or(px(0.), |position| position.x)
     }
 
     /// Rebuilds the paragraphs of `text`, keeping the shaped lines of the
@@ -415,16 +559,24 @@ impl Layout {
         };
         let line = text.get(start..text_end).unwrap_or_default();
         let runs = self.runs_in(start, text_end, next);
+        let styles = self.runs.get(runs.clone()).unwrap_or_default();
+        // Headings are one paragraph: the level is the run the whole line carries.
+        let level = styles.iter().find_map(|run| match run.style {
+            MarkdownStyle::Heading(level) => Some(level),
+            _ => None,
+        });
+        let quote = styles.iter().any(|run| run.style == MarkdownStyle::Quote);
+        let (font_size, line_height) = paragraph_metrics(level, self.font_size);
         let known = survivor.and_then(|(_, old_start, styles, shaped)| {
             let same =
                 shaped.text.as_ref() == line && same_styles(styles, *old_start, self.runs.get(runs.clone())?, start);
             same.then(|| Shaped { line: shaped.clone() })
         });
         let height = match &known {
-            Some(shaped) => shaped.line.size(self.line_height).height,
-            None => px(self.estimated_height(line)),
+            Some(shaped) => shaped.line.size(line_height).height,
+            None => px(self.estimated_height(line, font_size, line_height)),
         };
-        Paragraph { start, end, text_end, runs, top: px(0.), height, shaped: known }
+        Paragraph { start, end, text_end, runs, font_size, line_height, quote, top: px(0.), height, shaped: known }
     }
 
     /// The styles of `start..text_end` in `self.runs`: `next` is where the first
@@ -443,18 +595,26 @@ impl Layout {
         *next..end
     }
 
-    fn estimated_height(&self, line: &str) -> f32 {
+    fn estimated_height(&self, line: &str, font_size: Pixels, line_height: Pixels) -> f32 {
         if self.single_line {
-            return f32::from(self.line_height);
+            return f32::from(line_height);
         }
         let width = f32::from(self.width).max(1.);
+        let char_width = f32::from(font_size) * CHAR_WIDTH_RATIO;
         // A line that cannot wrap is one line; only a longer one is counted.
-        let fits = line.len() as f32 * self.char_width <= width;
-        let lines = if fits { 1. } else { (line.len() as f32 * self.char_width / width).ceil().max(1.) };
-        lines * f32::from(self.line_height)
+        let fits = line.len() as f32 * char_width <= width;
+        let lines = if fits { 1. } else { (line.len() as f32 * char_width / width).ceil().max(1.) };
+        lines * f32::from(line_height)
     }
 
-    fn shape(&self, text: &str, runs: &[StyleRun], base: usize, text_system: &WindowTextSystem) -> Option<Shaped> {
+    fn shape(
+        &self,
+        text: &str,
+        runs: &[StyleRun],
+        base: usize,
+        font_size: Pixels,
+        text_system: &WindowTextSystem,
+    ) -> Option<Shaped> {
         let style = self.style.as_ref()?;
         let text: SharedString = SharedString::new(text);
         let runs: Vec<TextRun> = spans(base, text.len(), runs)
@@ -463,13 +623,14 @@ impl Layout {
                 len: range.len(),
                 font: font(style, markdown),
                 color: colour(style, markdown),
+                // The backgrounds of code and tags are painted as quads, under the glyphs.
                 background_color: None,
-                underline: None,
+                underline: underline(style, markdown),
                 strikethrough: is_struck(markdown).then_some(StrikethroughStyle { thickness: px(1.), color: None }),
             })
             .collect();
         let wrap_width = (!self.single_line && self.width > px(0.)).then_some(self.width);
-        let lines = match text_system.shape_text(text.clone(), self.font_size, &runs, wrap_width, None) {
+        let lines = match text_system.shape_text(text.clone(), font_size, &runs, wrap_width, None) {
             Ok(lines) => lines,
             Err(error) => {
                 eprintln!("olivin-editor: cannot shape a paragraph: {error}");
@@ -563,24 +724,34 @@ fn is_struck(style: Option<MarkdownStyle>) -> bool {
     style == Some(MarkdownStyle::Strikethrough)
 }
 
-/// The font of a span: headings and strong text are bold, emphasis is italic.
+/// Links are drawn underlined.
+fn underline(style: &Style, markdown: Option<MarkdownStyle>) -> Option<UnderlineStyle> {
+    (markdown == Some(MarkdownStyle::Link)).then_some(UnderlineStyle {
+        thickness: px(1.),
+        color: Some(style.accent_text),
+        wavy: false,
+    })
+}
+
+/// The font of a span: code is monospace, headings and strong text are bold,
+/// emphasis is italic.
 fn font(style: &Style, markdown: Option<MarkdownStyle>) -> Font {
     let font = style.font.clone();
     match markdown {
+        Some(MarkdownStyle::Code | MarkdownStyle::CodeBlock) => Font { family: SharedString::new(MONOSPACE), ..font },
         Some(MarkdownStyle::Heading(_) | MarkdownStyle::Strong) => font.bold(),
         Some(MarkdownStyle::Emphasis) => font.italic(),
         _ => font,
     }
 }
 
-/// The colour of a span: accent for links, tags and list markers, muted for the rest of the syntax.
+/// The colour of a span: accent for links and tags, faint for the syntax of the
+/// note, muted for quotes and front matter.
 fn colour(style: &Style, markdown: Option<MarkdownStyle>) -> Hsla {
     match markdown {
-        Some(MarkdownStyle::Link | MarkdownStyle::Tag | MarkdownStyle::ListMarker) => style.accent,
-        Some(MarkdownStyle::Code | MarkdownStyle::CodeBlock | MarkdownStyle::Quote | MarkdownStyle::FrontMatter) => {
-            style.muted
-        }
-        Some(MarkdownStyle::Markup) => style.muted,
+        Some(MarkdownStyle::Link | MarkdownStyle::Tag) => style.accent_text,
+        Some(MarkdownStyle::Quote | MarkdownStyle::FrontMatter) => style.muted,
+        Some(MarkdownStyle::Markup | MarkdownStyle::ListMarker) => style.faint,
         _ => style.color,
     }
 }
@@ -694,6 +865,37 @@ mod tests {
         let paragraph = layout.paragraph(text, 11..text.len(), &mut 0, None);
         let runs = layout.runs.get(paragraph.runs).unwrap_or_default();
         assert_eq!(spans(11, 10, runs), [(0..3, Some(MarkdownStyle::Link)), (3..10, None)]);
+    }
+
+    #[test]
+    fn the_column_is_centred_and_at_most_seven_hundred_wide() {
+        // A wide window leaves the column at its maximum, with space beside it.
+        assert_eq!(text_width(2000.), 700.);
+        // A middling window keeps PADDING free on both sides.
+        assert_eq!(text_width(500.), 436.);
+        assert_eq!(text_width(500.) + 2. * PADDING, 500.);
+        // A narrow window has no column width to give, and never a negative one.
+        assert_eq!(text_width(64.), 0.);
+        assert_eq!(text_width(40.), 0.);
+        assert_eq!(text_width(0.), 0.);
+    }
+
+    #[test]
+    fn a_heading_is_bigger_and_tighter_than_body_text() {
+        let body = px(16.);
+        let (size, line) = paragraph_metrics(None, body);
+        assert_eq!((size, line), (px(16.), px(24.)), "body text is 16 at 1.5");
+
+        for (index, scale) in HEADING_SCALE.iter().enumerate() {
+            let level = index as u8 + 1;
+            let (size, line) = paragraph_metrics(Some(level), body);
+            assert_eq!(size, px(16. * scale), "the size of level {level}");
+            assert_eq!(line, size * 1.2, "the line height of level {level}");
+        }
+        // Every level above the sixth is the size of the sixth.
+        assert_eq!(paragraph_metrics(Some(7), body), paragraph_metrics(Some(6), body));
+        // The body text the level 6 heading matches.
+        assert_eq!(paragraph_metrics(Some(6), body).0, paragraph_metrics(None, body).0);
     }
 
     #[test]

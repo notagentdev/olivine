@@ -134,8 +134,9 @@ with the folder name in `text` and its path below in `FONT_UI_SMALLER`, `text_fa
 
 ## Whiteboard
 
-- Background `background`, with a grid of dots: a dot of 1.5 pixels in `canvas_dot` every 20 board units (m). When
-  zooming out, the step doubles as often as needed so that dots are never closer than 24 pixels on screen (c).
+- Background `background`, with a grid of dots: a dot of 1.5 pixels in `canvas_dot` every 20 board units at zoom 1
+  or more (m). Below zoom 1 the step doubles as often as needed so that dots are at least 24 pixels apart on screen,
+  and never more than 8,000 are drawn in one frame (c).
 - A card: `RADIUS_M`, a border of 2. Without a colour: border `canvas_card_border`, fill `background`. With a preset
   colour 1 to 6 (`Theme::canvas_color`) or a hex colour: border in that colour at 70 % alpha, fill in that colour at
   7 % alpha, over `background` (m). A selected card has a border of 2 in `accent` (c).
