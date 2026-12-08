@@ -5,63 +5,137 @@ use std::path::{Path, PathBuf};
 
 use olivin_ui::ThemeMode;
 
+/// The default width of the sidebar (or the search panel in its place).
+pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
+/// The default width of the links panel.
+pub(crate) const LINKS_WIDTH: f32 = 240.;
+/// The narrowest a panel can be made, and the widest.
+pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
+pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
+
+/// What the app keeps between windows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Settings {
+    pub theme: ThemeMode,
+    pub sidebar_width: f32,
+    pub links_width: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { theme: ThemeMode::default(), sidebar_width: SIDEBAR_WIDTH, links_width: LINKS_WIDTH }
+    }
+}
+
 /// The settings file: `<config dir>/olivin/settings.json`.
 pub(crate) fn path() -> PathBuf {
     dirs::config_dir().map_or_else(|| PathBuf::from("settings.json"), |dir| dir.join("olivin").join("settings.json"))
 }
 
-/// The theme mode in `file`, or the system's when the file is missing, broken
-/// or holds a name no version of the app knows.
-pub(crate) fn load_from(file: &Path) -> ThemeMode {
+/// The settings in `file`, or the defaults when the file is missing, broken
+/// or holds a value no version of the app knows.
+pub(crate) fn load_from(file: &Path) -> Settings {
     let text = std::fs::read_to_string(file).unwrap_or_default();
-    serde_json::from_str::<serde_json::Value>(&text)
-        .ok()
-        .as_ref()
-        .and_then(|json| json.get("theme"))
-        .and_then(|theme| theme.as_str())
-        .and_then(ThemeMode::from_name)
-        .unwrap_or_default()
+    let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    Settings {
+        theme: json.get("theme").and_then(|theme| theme.as_str()).and_then(ThemeMode::from_name).unwrap_or_default(),
+        sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
+        links_width: width(&json, "links_width", LINKS_WIDTH),
+    }
 }
 
-/// Writes `mode` to `file`, creating the folder around it when it is not there.
-pub(crate) fn save_to(file: &Path, mode: ThemeMode) -> io::Result<()> {
+/// A panel width from the file: the default when it is not there, the nearest
+/// limit when it is outside them.
+fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
+    json.get(key)
+        .and_then(serde_json::Value::as_f64)
+        .map_or(default, |width| (width as f32).clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH))
+}
+
+/// Writes `settings` to `file`, creating the folder around it when it is not there.
+pub(crate) fn save_to(file: &Path, settings: Settings) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(file, format!("{{\n  \"theme\": \"{}\"\n}}\n", mode.as_str()))
+    let Settings { theme, sidebar_width, links_width } = settings;
+    std::fs::write(
+        file,
+        format!(
+            "{{\n  \"theme\": \"{}\",\n  \"sidebar_width\": {},\n  \"links_width\": {}\n}}\n",
+            theme.as_str(),
+            sidebar_width.round(),
+            links_width.round()
+        ),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_saved_mode_reads_back() {
+    fn temporary() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let file = dir.path().join("olivin").join("settings.json");
-        save_to(&file, ThemeMode::Light).expect("the settings are written");
-        assert_eq!(load_from(&file), ThemeMode::Light);
-        save_to(&file, ThemeMode::System).expect("the settings are written");
-        assert_eq!(load_from(&file), ThemeMode::System);
+        (dir, file)
+    }
+
+    /// A settings file the test writes itself, folder and all.
+    fn written(file: &Path, text: &str) {
+        std::fs::create_dir_all(file.parent().expect("the file's folder")).expect("the settings folder");
+        std::fs::write(file, text).expect("the file is written");
+    }
+
+    #[test]
+    fn the_widths_round_trip_with_the_theme() {
+        let (_dir, file) = temporary();
+        save_to(&file, Settings { theme: ThemeMode::Light, sidebar_width: 360., links_width: 200. })
+            .expect("the settings are written");
+        assert_eq!(load_from(&file), Settings { theme: ThemeMode::Light, sidebar_width: 360., links_width: 200. });
+    }
+
+    #[test]
+    fn a_saved_mode_reads_back() {
+        let (_dir, file) = temporary();
+        save_to(&file, Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
+        assert_eq!(load_from(&file).theme, ThemeMode::Dark);
+        save_to(&file, Settings { theme: ThemeMode::System, ..Settings::default() }).expect("the settings are written");
+        assert_eq!(load_from(&file).theme, ThemeMode::System);
     }
 
     #[test]
     fn a_missing_folder_is_created_on_save() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let file = dir.path().join("one").join("two").join("settings.json");
-        assert!(!dir.path().join("one").exists());
-        save_to(&file, ThemeMode::Dark).expect("the settings are written");
-        assert_eq!(load_from(&file), ThemeMode::Dark);
+        let (dir, file) = temporary();
+        assert!(!dir.path().join("olivin").exists());
+        save_to(&file, Settings { theme: ThemeMode::Dark, ..Settings::default() }).expect("the settings are written");
+        assert_eq!(load_from(&file).theme, ThemeMode::Dark);
     }
 
     #[test]
-    fn a_broken_or_missing_file_is_the_system_mode() {
-        let dir = tempfile::tempdir().expect("a temporary directory");
-        let missing = dir.path().join("settings.json");
-        assert_eq!(load_from(&missing), ThemeMode::System);
-        std::fs::write(&missing, "{ not json").expect("the file is written");
-        assert_eq!(load_from(&missing), ThemeMode::System);
-        std::fs::write(&missing, "{\"theme\": \"sepia\"}").expect("the file is written");
-        assert_eq!(load_from(&missing), ThemeMode::System);
+    fn a_broken_or_missing_file_is_the_defaults() {
+        let (_dir, file) = temporary();
+        assert_eq!(load_from(&file), Settings::default());
+        written(&file, "{ not json");
+        assert_eq!(load_from(&file), Settings::default());
+        written(&file, "{\"theme\": \"sepia\"}");
+        assert_eq!(load_from(&file), Settings::default());
+    }
+
+    #[test]
+    fn a_file_with_only_the_theme_has_the_default_widths() {
+        let (_dir, file) = temporary();
+        written(&file, "{\"theme\": \"dark\"}");
+        assert_eq!(
+            load_from(&file),
+            Settings { theme: ThemeMode::Dark, sidebar_width: SIDEBAR_WIDTH, links_width: LINKS_WIDTH }
+        );
+    }
+
+    #[test]
+    fn a_width_outside_its_limits_in_the_file_is_clamped() {
+        let (_dir, file) = temporary();
+        written(&file, "{\"sidebar_width\": 20, \"links_width\": 4000}");
+        let settings = load_from(&file);
+        assert_eq!(settings.sidebar_width, MIN_PANEL_WIDTH);
+        assert_eq!(settings.links_width, MAX_PANEL_WIDTH);
     }
 }

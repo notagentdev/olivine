@@ -7,7 +7,7 @@ mod theme;
 
 pub use icons::{Assets, IconName, icon, icon_button, tooltip};
 pub use theme::{
-    Appearance, Theme, ThemeMode, contrast, init, set_theme_mode, system_appearance_changed, theme, theme_mode,
+    Appearance, Hue, Theme, ThemeMode, contrast, init, set_theme_mode, system_appearance_changed, theme, theme_mode,
 };
 
 use gpui::{Pixels, Point, point, px};

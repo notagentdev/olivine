@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
@@ -47,10 +47,11 @@ const RIBBON_WIDTH: f32 = 44.;
 const VIEW_HEADER_HEIGHT: f32 = 36.;
 /// How far a floating box keeps from the edge of the document.
 const FLOAT_GAP: f32 = 8.;
-/// The width of the sidebar, in pixels.
-const SIDEBAR_WIDTH: f32 = 260.;
-/// The width of the links panel, in pixels.
-const LINKS_WIDTH: f32 = 240.;
+/// The width of a splitter: the border line between a panel and the document,
+/// with 4 on each side of it that also take the pointer.
+const SPLITTER_WIDTH: f32 = 9.;
+/// The least width the document keeps while a panel is dragged wider.
+const DOCUMENT_MIN_WIDTH: f32 = 320.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
 /// How far from the top of the window the quick switcher sits.
@@ -153,6 +154,21 @@ impl SaveState {
     }
 }
 
+/// A splitter between a panel and the document.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Splitter {
+    Sidebar,
+    Links,
+}
+
+/// A splitter being dragged: where the pointer and the panel started.
+#[derive(Clone, Copy, Debug)]
+struct SplitterDrag {
+    panel: Splitter,
+    start_x: f32,
+    start_width: f32,
+}
+
 /// An open vault on screen.
 pub struct Workspace {
     session: Session,
@@ -160,6 +176,12 @@ pub struct Workspace {
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
+    /// The width of the sidebar, or of the search panel in its place.
+    sidebar_width: f32,
+    /// The width of the links panel.
+    links_width: f32,
+    /// The splitter being dragged, while one is.
+    splitter_drag: Option<SplitterDrag>,
     /// Whether the links panel is shown.
     links_shown: bool,
     /// The graph's filters.
@@ -246,6 +268,7 @@ impl Workspace {
         cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
             TabBarEvent::Activate(index) => this.activate(index, window, cx),
             TabBarEvent::Close(index) => this.close(index, window, cx),
+            TabBarEvent::Move { from, to } => this.move_tab(from, to, cx),
             TabBarEvent::NewNote => this.create_note(None, "Untitled", window, cx),
         })
         .detach();
@@ -268,6 +291,9 @@ impl Workspace {
             tab_bar,
             graph_bar,
             links,
+            sidebar_width: settings::SIDEBAR_WIDTH,
+            links_width: settings::LINKS_WIDTH,
+            splitter_drag: None,
             links_shown: true,
             graph_options: GraphOptions::default(),
             graph_mode: GraphMode::Vault,
@@ -633,9 +659,26 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the workspace where to keep the theme, so a change outlives the window.
+    /// Tells the workspace where to keep the settings, and reads the panel
+    /// widths kept there.
     pub fn set_settings_file(&mut self, file: PathBuf) {
+        let settings = settings::load_from(&file);
+        self.sidebar_width = settings.sidebar_width;
+        self.links_width = settings.links_width;
         self.settings = Some(file);
+    }
+
+    /// Writes the theme mode and the panel widths, when there is a file to write.
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.settings.clone() else { return };
+        let settings = settings::Settings {
+            theme: theme_mode(cx),
+            sidebar_width: self.sidebar_width,
+            links_width: self.links_width,
+        };
+        if let Err(error) = settings::save_to(&file, settings) {
+            self.report(format!("cannot save the settings: {error}"), cx);
+        }
     }
 
     /// Steps the theme on: system, dark, light, system again.
@@ -646,11 +689,7 @@ impl Workspace {
             ThemeMode::Light => ThemeMode::System,
         };
         olivin_ui::set_theme_mode(mode, cx);
-        if let Some(file) = self.settings.clone()
-            && let Err(error) = settings::save_to(&file, mode)
-        {
-            return self.report(format!("cannot save the settings: {error}"), cx);
-        }
+        self.save_settings(cx);
         cx.notify();
     }
 
@@ -801,7 +840,7 @@ impl Workspace {
             .h(px(HEADER_HEIGHT))
             .w_full()
             .bg(theme.tab_strip)
-            .child(
+            .child(named(
                 div()
                     .flex()
                     .flex_row()
@@ -809,14 +848,57 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(RIBBON_WIDTH + SIDEBAR_WIDTH))
+                    .w(px(RIBBON_WIDTH + self.sidebar_width))
                     .pl(px(FLOAT_GAP))
                     .child(files)
                     .child(search),
-            )
+                "header-left",
+            ))
             .child(div().flex().h_full().flex_1().min_w(px(0.)).child(tab_bar))
             .child(div().flex().items_center().pr(px(FLOAT_GAP)).child(links))
             .into_any_element()
+    }
+
+    /// The line between a panel and the document, 9 wide: the border line and
+    /// 4 on each side of it that also take the pointer.
+    fn splitter(&self, panel: Splitter, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme(cx).clone();
+        let (accent, border) = (theme.accent, theme.border);
+        let dragging = self.splitter_drag.is_some_and(|drag| drag.panel == panel);
+        let group = SharedString::from(format!("{name}-line"));
+
+        named(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_none()
+                .w(px(SPLITTER_WIDTH))
+                .h_full()
+                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .group(group.clone()),
+            name,
+        )
+        .child(
+            div()
+                .w(px(1.))
+                .h_full()
+                .bg(border)
+                .group_hover(group, move |line| line.w(px(3.)).bg(accent))
+                .when(dragging, move |line| line.w(px(3.)).bg(accent)),
+        )
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                this.begin_splitter_drag(panel, f32::from(event.position.x));
+            }),
+        )
+        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            if event.click_count() == 2 {
+                this.reset_splitter(panel, cx);
+            }
+        }))
+        .into_any_element()
     }
 
     /// The line above the document: back and forward, and where the user is.
@@ -1084,6 +1166,64 @@ impl Workspace {
         if let Some(index) = index {
             self.activate(index, window, cx);
         }
+    }
+
+    /// Puts the tabs in a new order: the active document stays active.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || self.tabs.get(from).is_none() || to >= self.tabs.len() {
+            return;
+        }
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.active.map(|index| moved_index(index, from, to));
+        self.refresh(cx);
+    }
+
+    /// Starts a drag of `panel`'s splitter at `x`.
+    fn begin_splitter_drag(&mut self, panel: Splitter, x: f32) {
+        let start_width = match panel {
+            Splitter::Sidebar => self.sidebar_width,
+            Splitter::Links => self.links_width,
+        };
+        self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
+    }
+
+    /// Moves the dragged splitter to `x`: the panel between its own limits and
+    /// the least width the document keeps.
+    fn drag_splitter(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.splitter_drag else { return };
+        let fixed = f32::from(window.bounds().size.width) - RIBBON_WIDTH - SPLITTER_WIDTH - DOCUMENT_MIN_WIDTH;
+        // The links panel is to the right of its splitter: it grows leftwards.
+        let (delta, taken) = match drag.panel {
+            Splitter::Sidebar => {
+                (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
+            }
+            Splitter::Links => (drag.start_x - x, self.sidebar_width + SPLITTER_WIDTH),
+        };
+        let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
+        let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
+        match drag.panel {
+            Splitter::Sidebar => self.sidebar_width = width,
+            Splitter::Links => self.links_width = width,
+        }
+        cx.notify();
+    }
+
+    /// Ends a splitter drag: the widths stay in the settings file.
+    fn end_splitter_drag(&mut self, cx: &mut Context<Self>) {
+        if self.splitter_drag.take().is_some() {
+            self.save_settings(cx);
+        }
+    }
+
+    /// A double click on a splitter: the panel goes back to its default width.
+    fn reset_splitter(&mut self, panel: Splitter, cx: &mut Context<Self>) {
+        match panel {
+            Splitter::Sidebar => self.sidebar_width = settings::SIDEBAR_WIDTH,
+            Splitter::Links => self.links_width = settings::LINKS_WIDTH,
+        }
+        self.save_settings(cx);
+        cx.notify();
     }
 
     /// Shows the next tab, or with `forward` false the previous one. The ends wrap.
@@ -1377,6 +1517,10 @@ impl Render for Workspace {
         let chrome = self.chrome.clone();
         let (header, ribbon, view_header, status_box) =
             (self.header(cx), self.ribbon(cx), self.view_header(cx), self.status_box(cx));
+        let (left_splitter, right_splitter) = (
+            self.splitter(Splitter::Sidebar, "splitter-left", cx),
+            self.splitter(Splitter::Links, "splitter-right", cx),
+        );
 
         div()
             .flex()
@@ -1437,7 +1581,10 @@ impl Render for Workspace {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .child(ribbon)
-                    .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left))
+                    .child(
+                        div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
+                    )
+                    .child(left_splitter)
                     .child(
                         div()
                             .flex()
@@ -1468,9 +1615,17 @@ impl Render for Workspace {
                             ),
                     )
                     .when(links_shown, |this| {
-                        this.child(div().w(px(LINKS_WIDTH)).h_full().flex_shrink_0().child(links))
+                        this.child(right_splitter)
+                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(links))
                     }),
             )
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                if this.splitter_drag.is_some() {
+                    this.drag_splitter(f32::from(event.position.x), window, cx);
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .when_some(switcher, |this, switcher| {
                 this.child(gpui::deferred(
                     div()
@@ -1631,6 +1786,11 @@ impl Workspace {
             _ => None,
         })
     }
+
+    /// The widths of the sidebar and of the links panel.
+    pub(crate) fn panel_widths_for_test(&self) -> (f32, f32) {
+        (self.sidebar_width, self.links_width)
+    }
 }
 
 /// The path `from` becomes when it is renamed to `name`: a file keeps its
@@ -1669,6 +1829,19 @@ fn active_after_close(len: usize, active: Option<usize>, closing: usize) -> Opti
         Some(closing)
     } else {
         len.checked_sub(2)
+    }
+}
+
+/// The index tab `index` takes when the tab at `from` moves to `to`.
+fn moved_index(index: usize, from: usize, to: usize) -> usize {
+    if index == from {
+        to
+    } else if from < index && index <= to {
+        index - 1
+    } else if to <= index && index < from {
+        index + 1
+    } else {
+        index
     }
 }
 
@@ -1860,6 +2033,16 @@ mod tests {
         assert_eq!(active_after_close(1, Some(0), 0), None);
         assert_eq!(active_after_close(2, Some(0), 0), Some(0));
         assert_eq!(active_after_close(3, None, 1), None);
+    }
+
+    #[test]
+    fn moving_a_tab_keeps_the_other_tabs_indexes_in_step() {
+        assert_eq!(moved_index(0, 0, 2), 2);
+        assert_eq!(moved_index(1, 0, 2), 0);
+        assert_eq!(moved_index(2, 0, 2), 1);
+        assert_eq!(moved_index(0, 2, 0), 1);
+        assert_eq!(moved_index(1, 2, 0), 2);
+        assert_eq!(moved_index(1, 1, 1), 1);
     }
 
     #[test]
