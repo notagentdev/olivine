@@ -354,7 +354,7 @@ impl Editor {
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
 ```
 
-- An editor made with `new` shows its text as Markdown source with the styles of `olivin_markdown::styles`: headings and strong text bold, emphasis italic, strikethrough struck, code, quotes and front matter muted, links, tags and list markers in the accent colour, markup characters muted. Every character stays visible and editable, and all text has one size.
+- An editor made with `new` shows its text as Markdown source with the styles of `olivin_markdown::styles`, drawn as `docs/design.md`, "Editor", says: a column of at most 700 in the middle of the view, text at `FONT_TEXT`, headings larger by level, markup faint, links underlined, tags and code on patches, quotes with a bar. Every character stays visible and editable. An editor made with `single_line` takes its text size from its parent and fills its width.
 - `move_to`: the caret goes to the byte `offset` (clamped to the text, moved back to a character boundary), with no selection, and is scrolled into view. `select_all` selects the whole text. Neither emits anything.
 - `single_line`: an input field. One line, no wrapping, no styles; the text scrolls sideways to keep the caret in view; `placeholder` is shown muted while the text is empty. A line break cannot be typed, and pasted line breaks become spaces. Its key context is `Input`, not `Editor`, and `enter`, `escape`, `up`, `down` and `tab` are not bound in it: the view that hosts the field binds those itself. `Changed` is emitted as for any editor.
 

@@ -1631,3 +1631,244 @@ fn the_watcher_changes_nothing_right_after_a_rename_or_a_delete(cx: &mut TestApp
     assert_eq!(text(cx, &workspace).as_deref(), Some("one"));
     assert_eq!(status(cx, &workspace).as_deref(), Some("Moved b.md to the trash"));
 }
+
+/// The breadcrumb the view header shows for the active tab.
+fn breadcrumb(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
+    cx.read(|app| workspace.read(app).breadcrumb_for_test())
+}
+
+/// What the status box says, the last message first.
+fn status_entries(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+    cx.read(|app| workspace.read(app).status_entries_for_test(app))
+}
+
+fn appearance(cx: &TestAppContext) -> olivin_ui::Appearance {
+    cx.read(|app| olivin_ui::theme(app).appearance)
+}
+
+fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
+    cx.read(olivin_ui::theme_mode)
+}
+
+#[gpui::test]
+fn the_ribbon_buttons_do_their_job(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    click(cx, "ribbon-switcher");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+
+    click(cx, "ribbon-graph");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Graph"]);
+    assert_eq!(active_path(cx, &workspace), None);
+
+    click(cx, "ribbon-whiteboard");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Graph", "Untitled.canvas"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Untitled.canvas"));
+    assert!(fixture.root.join("Untitled.canvas").is_file(), "the whiteboard is on disk");
+}
+
+#[gpui::test]
+fn the_theme_button_and_its_key_step_the_theme(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (_root, cx) = start(cx, &fixture, opening(&fixture));
+    repaint(cx);
+
+    // The tests start dark, as `olivin_ui::init` leaves them.
+    assert_eq!(theme_mode(cx), olivin_ui::ThemeMode::Dark);
+    assert_eq!(appearance(cx), olivin_ui::Appearance::Dark);
+
+    click(cx, "ribbon-theme");
+    repaint(cx);
+    assert_eq!(theme_mode(cx), olivin_ui::ThemeMode::Light);
+    assert_eq!(appearance(cx), olivin_ui::Appearance::Light);
+
+    // The tooltip says which mode the theme is in now.
+    assert!(cx.debug_bounds(selector("ribbon-theme")).is_some());
+
+    cx.simulate_keystrokes("secondary-shift-t");
+    repaint(cx);
+    assert_eq!(theme_mode(cx), olivin_ui::ThemeMode::System);
+
+    cx.simulate_keystrokes("secondary-shift-t");
+    repaint(cx);
+    assert_eq!(theme_mode(cx), olivin_ui::ThemeMode::Dark);
+    assert_eq!(appearance(cx), olivin_ui::Appearance::Dark);
+}
+
+#[gpui::test]
+fn the_button_after_the_tabs_makes_a_new_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    click(cx, "new-note");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "Untitled"]);
+    assert_eq!(active(cx, &workspace), Some(1));
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Untitled.md"));
+}
+
+#[gpui::test]
+fn back_and_forward_walk_the_places_the_user_opened(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+
+    click(cx, "row-1");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+
+    click(cx, "nav-back");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+
+    click(cx, "nav-forward");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1));
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+
+    // Neither key goes past either end.
+    click(cx, "nav-forward");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1));
+}
+
+#[gpui::test]
+fn back_at_the_start_does_nothing_and_forward_reopens_a_closed_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "b"]);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    // Nothing before the first place.
+    click(cx, "nav-back");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+    click(cx, "nav-back");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+
+    // The place forward is still the closed tab: forward opens the file again.
+    click(cx, "tab-1-close");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a"]);
+
+    click(cx, "nav-forward");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "b"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+}
+
+#[gpui::test]
+fn opening_a_place_after_back_drops_the_forward_part(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    click(cx, "nav-back");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+
+    click(cx, "row-2");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"));
+
+    // b is no longer forward: c replaced it.
+    click(cx, "nav-forward");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"));
+    click(cx, "nav-back");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+}
+
+#[gpui::test]
+fn the_breadcrumb_names_the_folders_and_the_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("folder/sub/Note.md", "one")]);
+    let launch = Launch { open: vec!["folder/sub/Note.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(breadcrumb(cx, &workspace), "folder / sub / Note");
+
+    click(cx, "ribbon-graph");
+    repaint(cx);
+    assert_eq!(breadcrumb(cx, &workspace), "Graph");
+}
+
+#[gpui::test]
+fn the_status_box_counts_backlinks_words_and_characters(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "one two"), ("other.md", "see [[note]]")]);
+    let launch = Launch { open: vec!["note.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(status_entries(cx, &workspace), ["1 backlinks", "2 words", "7 characters"]);
+    bounds(cx, "status");
+}
+
+#[gpui::test]
+fn the_status_box_counts_the_cards_of_a_whiteboard(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("c.md", "three"), ("board.canvas", BOARD)]);
+    let launch = Launch { open: vec!["board.canvas".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(status_entries(cx, &workspace), ["4 cards"]);
+}
+
+#[gpui::test]
+fn the_status_box_counts_the_nodes_and_links_of_the_graph(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "see [[b]]"), ("b.md", "two")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    click(cx, "ribbon-graph");
+    repaint(cx);
+
+    let entries = status_entries(cx, &workspace);
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let nodes = format!("{} nodes", graph_ids(cx, &workspace).len());
+    assert_eq!(entries.first().map(String::as_str), Some(nodes.as_str()));
+    assert_eq!(entries.get(1).map(String::as_str), Some("1 links"));
+}
+
+#[gpui::test]
+fn the_files_and_search_buttons_switch_the_left_panel(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    assert!(search_shown(cx, &workspace));
+
+    click(cx, "files-toggle");
+    repaint(cx);
+    assert!(!search_shown(cx, &workspace));
+    assert_eq!(rows(cx, &workspace), ["a.md"]);
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    assert!(search_shown(cx, &workspace));
+}

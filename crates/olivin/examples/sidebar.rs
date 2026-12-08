@@ -62,7 +62,7 @@ fn main() -> ExitCode {
     };
     eprintln!("{}: {} entries", vault.name(), entries.len());
 
-    Application::new().run(move |cx: &mut App| {
+    Application::new().with_assets(olivin_ui::Assets).run(move |cx: &mut App| {
         olivin_ui::init(cx);
         // The rename field is an editor: its keys are bound by the editor crate.
         olivin_editor::init(cx);

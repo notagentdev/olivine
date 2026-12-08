@@ -3,13 +3,14 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*};
 use olivin_core::VaultPath;
 use olivin_ui::theme;
 use olivin_vault::VaultRegistry;
 
 use crate::Session;
 use crate::picker::{PickerEvent, VaultPicker, folder_name};
+use crate::settings;
 use crate::workspace::{Workspace, WorkspaceEvent};
 
 /// What the command line asked the app to do.
@@ -54,18 +55,32 @@ enum Phase {
 pub struct Root {
     phase: Phase,
     registry: VaultRegistry,
+    /// The file the theme mode lives in, when this window may write it.
+    settings: Option<PathBuf>,
+    _appearance: Subscription,
 }
 
 impl Root {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with(launch, VaultRegistry::load(), window, cx)
+        let file = settings::path();
+        olivin_ui::set_theme_mode(settings::load_from(&file), cx);
+        let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
+        if let Phase::Workspace(workspace) = &root.phase {
+            let workspace = workspace.clone();
+            workspace.update(cx, |workspace, _| workspace.set_settings_file(file.clone()));
+        }
+        root.settings = Some(file);
+        root
     }
 
     /// [`Root::new`] with the list of known vaults read from somewhere else:
     /// a test points it at a temporary file instead of the user's own list.
     pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The phase below is replaced at once, by `open` or by `show_picker`.
-        let mut root = Self { phase: Phase::Loading(String::new()), registry };
+        let appearance = cx.observe_window_appearance(window, |_: &mut Self, window, cx| {
+            olivin_ui::system_appearance_changed(window.appearance(), cx)
+        });
+        let mut root = Self { phase: Phase::Loading(String::new()), registry, settings: None, _appearance: appearance };
         let this = cx.weak_entity();
         crate::keys::remember_root(this.clone());
         window.on_window_should_close(cx, move |_, cx| {
@@ -153,6 +168,9 @@ impl Root {
             WorkspaceEvent::CloseVault => this.close_vault(window, cx),
         })
         .detach();
+        if let Some(file) = self.settings.clone() {
+            workspace.update(cx, |workspace, _| workspace.set_settings_file(file));
+        }
         window.set_window_title(&format!("Olivin — {}", folder_name(&path)));
         self.phase = Phase::Workspace(workspace.clone());
         cx.notify();

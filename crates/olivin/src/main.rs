@@ -9,7 +9,7 @@ use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOption
 use olivin::root::{Launch, Root};
 
 fn main() {
-    Application::new().run(|cx: &mut App| {
+    Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);

@@ -1,4 +1,5 @@
-//! An open vault on screen: sidebar, tabs and a status bar. Contract: `docs/contracts.md`.
+//! An open vault on screen: header, ribbon, sidebar, document and links.
+//! Contract: `docs/contracts.md`.
 //!
 //! The decisions that need no window (what the tab list does, what a node id or
 //! a link means, when a save is due) are plain functions at the bottom of this
@@ -6,32 +7,46 @@
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, SharedString,
+    Stateful, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
 use olivin_graph_view::{GraphView, GraphViewEvent};
 use olivin_index::{GraphOptions, LinkIndex};
-use olivin_ui::theme;
+use olivin_ui::{self, Theme, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, ThemeMode, theme_mode};
 use olivin_vault::VaultEvent;
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
+use crate::chrome_icon_button;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::history::History;
 use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::settings;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 
+/// The height of the window header that holds the tabs.
+const HEADER_HEIGHT: f32 = 40.;
+/// The width of the ribbon of icons at the far left.
+const RIBBON_WIDTH: f32 = 44.;
+/// The height of the line above the document that holds the breadcrumb.
+const VIEW_HEADER_HEIGHT: f32 = 36.;
+/// How far a floating box keeps from the edge of the document.
+const FLOAT_GAP: f32 = 8.;
 /// The width of the sidebar, in pixels.
 const SIDEBAR_WIDTH: f32 = 260.;
 /// The width of the links panel, in pixels.
@@ -155,6 +170,8 @@ pub struct Workspace {
     graph_depth: u32,
     /// The note last active in a tab: the centre of the local graph.
     graph_centre: Option<VaultPath>,
+    /// How many nodes and links the graph on screen last had.
+    graph_counts: (usize, usize),
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
@@ -165,6 +182,12 @@ pub struct Workspace {
     active: Option<usize>,
     /// The file last marked active in the sidebar, so it is not rebuilt every frame.
     active_shown: Option<VaultPath>,
+    /// Where the user has been, for back and forward.
+    history: History<Target>,
+    /// Set while back or forward is moving, so the move is not remembered twice.
+    history_hold: bool,
+    /// The settings file to save the theme in. `None` in tests, which keep no file.
+    settings: Option<PathBuf>,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
     /// The quick switcher, while it is on screen.
@@ -223,6 +246,7 @@ impl Workspace {
         cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
             TabBarEvent::Activate(index) => this.activate(index, window, cx),
             TabBarEvent::Close(index) => this.close(index, window, cx),
+            TabBarEvent::NewNote => this.create_note(None, "Untitled", window, cx),
         })
         .detach();
 
@@ -250,10 +274,14 @@ impl Workspace {
             graph_depth: 1,
             graph_centre: None,
             graph_key: None,
+            graph_counts: (0, 0),
             chrome,
             tabs: Vec::new(),
             active: None,
             active_shown: None,
+            history: History::new(),
+            history_hold: false,
+            settings: None,
             status,
             switcher: None,
             search: None,
@@ -347,7 +375,11 @@ impl Workspace {
             TabKind::Canvas(view) => view.focus_handle(cx),
             TabKind::Graph(view) => view.focus_handle(cx),
         };
+        let target = tab.target.clone();
         self.active = Some(index);
+        if !self.history_hold {
+            self.history.push(target);
+        }
         window.focus(&handle);
         self.refresh(cx);
         self.set_links(cx);
@@ -432,8 +464,11 @@ impl Workspace {
     /// Relabels the tabs, marks the active file in the sidebar, the bar and the graph.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let active = self.active.filter(|index| *index < self.tabs.len());
-        let labels: Vec<TabLabel> =
-            self.tabs.iter().map(|tab| TabLabel { title: title(&tab.target), dirty: tab.save.dirty }).collect();
+        let labels: Vec<TabLabel> = self
+            .tabs
+            .iter()
+            .map(|tab| TabLabel { title: title(&tab.target), dirty: tab.save.dirty, icon: tab_icon(&tab.kind) })
+            .collect();
         let bar = self.tab_bar.clone();
         bar.update(cx, |bar, cx| bar.set_tabs(labels, active, cx));
 
@@ -505,6 +540,7 @@ impl Workspace {
     /// Gives the graph view `graph` and remembers what it depends on.
     fn set_graph_view(&mut self, view: &Entity<GraphView>, graph: GraphData, cx: &mut Context<Self>) {
         self.graph_key = Some(self.current_graph_key());
+        self.graph_counts = (graph.nodes.len(), graph.edges.len());
         #[cfg(test)]
         {
             self.graph_trace.sets += 1;
@@ -595,6 +631,274 @@ impl Workspace {
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
         cx.notify();
+    }
+
+    /// Tells the workspace where to keep the theme, so a change outlives the window.
+    pub fn set_settings_file(&mut self, file: PathBuf) {
+        self.settings = Some(file);
+    }
+
+    /// Steps the theme on: system, dark, light, system again.
+    fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let mode = match theme_mode(cx) {
+            ThemeMode::System => ThemeMode::Dark,
+            ThemeMode::Dark => ThemeMode::Light,
+            ThemeMode::Light => ThemeMode::System,
+        };
+        olivin_ui::set_theme_mode(mode, cx);
+        if let Some(file) = self.settings.clone()
+            && let Err(error) = settings::save_to(&file, mode)
+        {
+            return self.report(format!("cannot save the settings: {error}"), cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the file tree back in place of the search panel.
+    fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            self.dismiss_search(window, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(false, window, cx);
+    }
+
+    fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(true, window, cx);
+    }
+
+    /// Moves one place back or forward, stepping past the files that are gone.
+    fn navigate(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let mut place = None;
+        loop {
+            let next = {
+                let step = if forward { self.history.forward() } else { self.history.back() };
+                step.cloned()
+            };
+            let Some(next) = next else { break };
+            if self.target_exists(&next) {
+                place = Some(next);
+                break;
+            }
+        }
+        let Some(target) = place else { return };
+        self.history_hold = true;
+        self.show_target(target, window, cx);
+        self.history_hold = false;
+    }
+
+    /// Whether the place `target` names can still be shown.
+    fn target_exists(&self, target: &Target) -> bool {
+        match target {
+            Target::Graph => true,
+            Target::File(path) => self.session.entries().iter().any(|entry| !entry.is_dir && entry.path == *path),
+        }
+    }
+
+    /// Shows the tab of `target`, opening it again when it was closed.
+    fn show_target(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        match target {
+            Target::File(path) => self.open_path(&path, window, cx),
+            Target::Graph => self.open_graph(window, cx),
+        }
+    }
+
+    /// The pieces of the breadcrumb of the active tab.
+    fn crumbs(&self) -> Vec<(Crumb, String)> {
+        match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(tab) => crumbs(&tab.target),
+            None => Vec::new(),
+        }
+    }
+
+    /// What the status box says: the last message first, then what the view holds.
+    fn status_entries(&self, cx: &App) -> Vec<(String, bool)> {
+        let mut entries: Vec<(String, bool)> = self.status.iter().map(|message| (message.clone(), true)).collect();
+        let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else { return entries };
+        match &tab.kind {
+            TabKind::Note(view) => {
+                let backlinks = tab.path().map_or(0, |path| self.session.index().backlinks(path).len());
+                let text = view.read(cx).text();
+                entries.push((format!("{backlinks} backlinks"), false));
+                entries.push((format!("{} words", text.split_whitespace().count()), false));
+                entries.push((format!("{} characters", text.chars().count()), false));
+            }
+            TabKind::Canvas(view) => entries.push((format!("{} cards", view.read(cx).doc().nodes.len()), false)),
+            TabKind::Graph(_) => {
+                let (nodes, links) = self.graph_counts;
+                entries.push((format!("{nodes} nodes"), false));
+                entries.push((format!("{links} links"), false));
+            }
+        }
+        entries
+    }
+
+    /// The ribbon of icons at the far left: the vault, and the theme.
+    fn ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme(cx).clone();
+        let mode = mode_name(theme_mode(cx));
+        let switcher = ribbon_button("ribbon-switcher", IconName::GoToFile, "Quick switcher", &theme)
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_switcher(window, cx)));
+        let graph = ribbon_button("ribbon-graph", IconName::RepoForked, "Graph", &theme)
+            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
+        let whiteboard = ribbon_button("ribbon-whiteboard", IconName::Layout, "New whiteboard", &theme)
+            .on_click(cx.listener(|this, _, window, cx| this.create_canvas(None, "Untitled", window, cx)));
+        let theme_button = ribbon_button("ribbon-theme", IconName::ColorMode, format!("Theme: {mode}"), &theme)
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)));
+
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_shrink_0()
+            .w(px(RIBBON_WIDTH))
+            .h_full()
+            .py(px(FLOAT_GAP))
+            .gap_2()
+            .bg(theme.surface)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(switcher)
+            .child(graph)
+            .child(whiteboard)
+            .child(div().flex_1())
+            .child(theme_button)
+            .into_any_element()
+    }
+
+    /// The window header: the left panel's two icons, the tabs, the links toggle.
+    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme(cx).clone();
+        let search_shown = self.search.is_some();
+        let links_shown = self.links_shown;
+        let rest = |shown: bool| if shown { theme.accent_text } else { theme.text_muted };
+        let hover = |shown: bool| if shown { theme.accent_text } else { theme.text };
+        let files =
+            chrome_icon_button("files-toggle", IconName::Files, &theme, rest(!search_shown), hover(!search_shown))
+                .on_click(cx.listener(|this, _, window, cx| this.show_files(window, cx)));
+        let search =
+            chrome_icon_button("search-toggle", IconName::Search, &theme, rest(search_shown), hover(search_shown))
+                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
+        let links = chrome_icon_button(
+            "links-toggle",
+            IconName::LayoutSidebarRight,
+            &theme,
+            rest(links_shown),
+            hover(links_shown),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
+        let tab_bar = self.tab_bar.clone();
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(HEADER_HEIGHT))
+            .w_full()
+            .bg(theme.tab_strip)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .flex_none()
+                    .h_full()
+                    .w(px(RIBBON_WIDTH + SIDEBAR_WIDTH))
+                    .pl(px(FLOAT_GAP))
+                    .child(files)
+                    .child(search),
+            )
+            .child(div().flex().h_full().flex_1().min_w(px(0.)).child(tab_bar))
+            .child(div().flex().items_center().pr(px(FLOAT_GAP)).child(links))
+            .into_any_element()
+    }
+
+    /// The line above the document: back and forward, and where the user is.
+    fn view_header(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme(cx).clone();
+        let back_colour = if self.history.can_back() { theme.text_muted } else { theme.text_faint };
+        let forward_colour = if self.history.can_forward() { theme.text_muted } else { theme.text_faint };
+        let back = chrome_icon_button("nav-back", IconName::ArrowLeft, &theme, back_colour, theme.text)
+            .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)));
+        let forward = chrome_icon_button("nav-forward", IconName::ArrowRight, &theme, forward_colour, theme.text)
+            .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx)));
+        let crumbs: Vec<AnyElement> = self
+            .crumbs()
+            .into_iter()
+            .map(|(crumb, text)| {
+                let colour = match crumb {
+                    Crumb::Folder => theme.text_muted,
+                    Crumb::Separator => theme.text_faint,
+                    Crumb::Name => theme.text,
+                };
+                div().flex_none().text_color(colour).child(text).into_any_element()
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(VIEW_HEADER_HEIGHT))
+            .w_full()
+            .bg(theme.background)
+            .track_focus(&self.chrome)
+            .child(
+                div().flex().flex_row().items_center().gap_1().w(px(60.)).pl(px(FLOAT_GAP)).child(back).child(forward),
+            )
+            .child(
+                named(
+                    div().flex().flex_1().items_center().justify_center().gap_1().min_w(px(0.)).overflow_hidden(),
+                    "breadcrumb",
+                )
+                .children(crumbs),
+            )
+            .child(div().w(px(60.)))
+            .into_any_element()
+    }
+
+    /// What the active tab holds, in a box in the corner of the document.
+    fn status_box(&self, cx: &App) -> AnyElement {
+        let theme = theme(cx).clone();
+        let entries: Vec<AnyElement> = self
+            .status_entries(cx)
+            .into_iter()
+            .map(|(text, message)| {
+                div()
+                    .flex_none()
+                    .text_color(if message { theme.text } else { theme.text_muted })
+                    .child(text)
+                    .into_any_element()
+            })
+            .collect();
+
+        named(
+            div()
+                .absolute()
+                .bottom(px(0.))
+                .right(px(0.))
+                .flex()
+                .items_center()
+                .gap_3()
+                .py(px(4.))
+                .px(px(10.))
+                .bg(theme.surface)
+                .border_t_1()
+                .border_l_1()
+                .border_color(theme.border)
+                .rounded_tl(RADIUS_M)
+                .text_size(FONT_UI_SMALLER),
+            "status",
+        )
+        .children(entries)
+        .into_any_element()
     }
 
     /// Gives the keys back to the active tab, or to the chrome when there is none.
@@ -1051,53 +1355,37 @@ impl Workspace {
         self.status = Some(message.into());
         cx.notify();
     }
-
-    fn note_count(&self) -> usize {
-        self.session.entries().iter().filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Note).count()
-    }
 }
 
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
-        let status = self.status.clone().unwrap_or_else(|| format!("{} notes", self.note_count()));
-        let document: Option<gpui::AnyElement> =
+        let document: Option<AnyElement> =
             self.active.and_then(|index| self.tabs.get(index)).map(|tab| match &tab.kind {
                 TabKind::Note(view) => view.clone().into_any_element(),
                 TabKind::Canvas(view) => view.clone().into_any_element(),
                 TabKind::Graph(view) => view.clone().into_any_element(),
             });
-        let (sidebar, tab_bar, graph_bar, links) =
-            (self.sidebar.clone(), self.tab_bar.clone(), self.graph_bar.clone(), self.links.clone());
         // The search panel stands in place of the file tree while it is shown.
-        let left: gpui::AnyElement = match self.search.clone() {
+        let left: AnyElement = match self.search.clone() {
             Some(panel) => panel.into_any_element(),
-            None => sidebar.into_any_element(),
+            None => self.sidebar.clone().into_any_element(),
         };
         let switcher = self.switcher.clone();
-        let graph_shown = self.graph_shown();
-        let (links_shown, toggle_color) =
-            (self.links_shown, if self.links_shown { theme.accent } else { theme.text_muted });
-        let hover = theme.surface_hover;
-        let toggle = named(div().px_2().rounded_md().cursor_pointer().text_color(toggle_color), "links-toggle")
-            .hover(move |style| style.bg(hover))
-            .child("Links")
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
-        let search_color = if self.search.is_some() { theme.accent } else { theme.text_muted };
-        let hover = theme.surface_hover;
-        let search = named(div().px_2().rounded_md().cursor_pointer().text_color(search_color), "search-toggle")
-            .hover(move |style| style.bg(hover))
-            .child("Search")
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
+        let (graph_bar, links) = (self.graph_bar.clone(), self.links.clone());
+        let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
+        let chrome = self.chrome.clone();
         let dim = theme.background.opacity(0.7);
+        let (header, ribbon, view_header, status_box) =
+            (self.header(cx), self.ribbon(cx), self.view_header(cx), self.status_box(cx));
 
         div()
             .flex()
-            .flex_row()
+            .flex_col()
             .size_full()
             .bg(theme.background)
             .text_color(theme.text)
-            .text_sm()
+            .text_size(FONT_UI_SMALL)
             .key_context(keys::CONTEXT)
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
                 this.create_note(None, "Untitled", window, cx);
@@ -1138,37 +1426,53 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
-            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left))
+            .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
+            .child(header)
             .child(
                 div()
                     .flex()
-                    .flex_col()
+                    .flex_row()
                     .flex_1()
-                    .h_full()
+                    .min_h(px(0.))
                     .overflow_hidden()
-                    .child(div().track_focus(&self.chrome).child(tab_bar))
-                    .when(graph_shown, |this| this.child(div().track_focus(&self.chrome).child(graph_bar)))
-                    .child(named(div().flex_1().overflow_hidden(), "document").children(document))
+                    .child(ribbon)
+                    .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left))
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .flex_shrink_0()
-                            .px_3()
-                            .py_1()
-                            .gap_2()
-                            .bg(theme.surface)
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .text_color(theme.text_muted)
-                            .text_xs()
-                            .track_focus(&self.chrome)
-                            .child(div().flex_1().truncate().child(status))
-                            .child(search)
-                            .child(toggle),
-                    ),
+                            .flex_col()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .h_full()
+                            .overflow_hidden()
+                            .child(view_header)
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .relative()
+                                    .overflow_hidden()
+                                    .child(named(div().size_full(), "document").children(document))
+                                    .when(graph_shown, |this| {
+                                        this.child(
+                                            div()
+                                                .absolute()
+                                                .top(px(FLOAT_GAP))
+                                                .right(px(FLOAT_GAP))
+                                                .rounded(RADIUS_M)
+                                                .overflow_hidden()
+                                                .track_focus(&chrome)
+                                                .child(graph_bar),
+                                        )
+                                    })
+                                    .child(status_box),
+                            ),
+                    )
+                    .when(links_shown, |this| {
+                        this.child(div().w(px(LINKS_WIDTH)).h_full().flex_shrink_0().child(links))
+                    }),
             )
-            .when(links_shown, |this| this.child(div().w(px(LINKS_WIDTH)).h_full().flex_shrink_0().child(links)))
             .when_some(switcher, |this, switcher| {
                 this.child(gpui::deferred(
                     div()
@@ -1207,6 +1511,16 @@ impl Workspace {
     /// The last error or warning; `None` while the status bar shows the note count.
     pub(crate) fn status_for_test(&self) -> Option<&str> {
         self.status.as_deref()
+    }
+
+    /// The breadcrumb of the active tab, as the view header shows it.
+    pub(crate) fn breadcrumb_for_test(&self) -> String {
+        self.crumbs().into_iter().map(|(_, text)| text).collect::<Vec<String>>().join(" ")
+    }
+
+    /// What the status box says, the last message first.
+    pub(crate) fn status_entries_for_test(&self, cx: &App) -> Vec<String> {
+        self.status_entries(cx).into_iter().map(|(text, _)| text).collect()
     }
 
     pub(crate) fn sidebar_for_test(&self) -> &Entity<Sidebar> {
@@ -1367,6 +1681,60 @@ fn title(target: &Target) -> String {
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
     }
+}
+
+/// The icon a tab shows before its title, when its kind has one.
+fn tab_icon(kind: &TabKind) -> Option<IconName> {
+    match kind {
+        TabKind::Note(_) => None,
+        TabKind::Canvas(_) => Some(IconName::Layout),
+        TabKind::Graph(_) => Some(IconName::RepoForked),
+    }
+}
+
+/// What a piece of the breadcrumb is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Crumb {
+    /// A folder the place is in.
+    Folder,
+    /// The slash between two pieces.
+    Separator,
+    /// The place itself.
+    Name,
+}
+
+/// The breadcrumb of a place: its folders, then its name.
+fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
+    let path = match target {
+        Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
+        Target::File(path) => path,
+    };
+    let segments: Vec<&str> = path.as_str().split('/').filter(|part| !part.is_empty()).collect();
+    let Some((_, folders)) = segments.split_last() else {
+        return Vec::new();
+    };
+    let mut parts: Vec<(Crumb, String)> = Vec::new();
+    for folder in folders {
+        parts.push((Crumb::Folder, (*folder).to_string()));
+        parts.push((Crumb::Separator, "/".to_string()));
+    }
+    let name = if path.kind() == FileKind::Note { path.stem() } else { path.file_name() };
+    parts.push((Crumb::Name, name.to_string()));
+    parts
+}
+
+/// The name of a theme mode, as the user reads it.
+fn mode_name(mode: ThemeMode) -> &'static str {
+    match mode {
+        ThemeMode::System => "System",
+        ThemeMode::Dark => "Dark",
+        ThemeMode::Light => "Light",
+    }
+}
+
+/// An icon button of the ribbon that says what it does.
+fn ribbon_button(id: &str, name: IconName, what: impl Into<SharedString> + 'static, theme: &Theme) -> Stateful<Div> {
+    chrome_icon_button(id, name, theme, theme.text_muted, theme.text).tooltip(olivin_ui::tooltip(what))
 }
 
 /// The files a whiteboard shows on file cards, without repeats, in document order.
