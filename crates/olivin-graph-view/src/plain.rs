@@ -21,6 +21,16 @@ pub const LABEL_ZOOM_FULL: f32 = 1.5;
 pub const LABEL_ALPHA_MAX: f32 = 0.9;
 /// How far the cursor may move between press and release and still count as a click.
 pub const CLICK_SLOP: f32 = 4.0;
+/// Fraction of the remaining distance to the fit that one follow frame covers.
+pub const FIT_FOLLOW: f32 = 0.15;
+/// The follow snaps to the fit once the camera is this close, in view pixels …
+pub const FIT_SNAP_PIXELS: f32 = 0.5;
+/// … and this close in zoom, relative to it.
+pub const FIT_SNAP_ZOOM: f32 = 0.002;
+/// How far from its anchor a node without a previous position starts.
+pub const NEW_NODE_OFFSET: f32 = 14.0;
+/// Spreads the start positions of new nodes around their anchor.
+const GOLDEN_ANGLE: f32 = 2.399_963;
 
 /// A node's drawn radius in world units; hubs stand out.
 pub fn node_radius(degree: u32) -> f32 {
@@ -130,9 +140,76 @@ pub fn is_click(down: Vec2, up: Vec2) -> bool {
     (up - down).length_squared() <= CLICK_SLOP * CLICK_SLOP
 }
 
+/// Moves `camera` a `fraction` of the way to the fit of `world` (see
+/// [`Camera::fit`]), so a following camera glides instead of jumping. Zoom is
+/// interpolated geometrically, which stays even far out; a camera that is
+/// already close enough snaps onto the fit and stays there.
+pub fn approach_fit(camera: &mut Camera, world: Rect, viewport: Vec2, padding: f32, fraction: f32) {
+    let mut target = *camera;
+    target.fit(world, viewport, padding);
+    // Judged in view pixels: what matters is how far the graph is off screen.
+    let shift = (target.center - camera.center).length() * camera.zoom;
+    let ratio = target.zoom / camera.zoom;
+    if shift <= FIT_SNAP_PIXELS && (ratio - 1.0).abs() <= FIT_SNAP_ZOOM {
+        *camera = target;
+        return;
+    }
+    let fraction = fraction.clamp(0.0, 1.0);
+    camera.center = camera.center + (target.center - camera.center) * fraction;
+    camera.zoom *= ratio.powf(fraction);
+}
+
+/// Gives every node without a position a start next to a neighbour that has
+/// one, or at the centre of the placed nodes. Nodes that have a position keep
+/// it exactly, so a graph change does not move what is already on screen.
+pub fn seed_positions(positions: &mut [Option<Vec2>], edges: &[(u32, u32)]) {
+    let count = positions.len();
+    let placed: Vec<Vec2> = positions.iter().flatten().copied().collect();
+    // Nothing to start from, or nothing new to place.
+    if placed.is_empty() || placed.len() == count {
+        return;
+    }
+    let mut neighbours: Vec<Vec<u32>> = vec![Vec::new(); count];
+    for &(a, b) in edges {
+        let (a, b) = (a as usize, b as usize);
+        if a < count && b < count && a != b {
+            neighbours[a].push(b as u32);
+            neighbours[b].push(a as u32);
+        }
+    }
+    let mut sum = Vec2::ZERO;
+    for position in &placed {
+        sum += *position;
+    }
+    let center = sum / placed.len() as f32;
+    // Collected first: a node that is new is not an anchor for another new
+    // node, so the start only depends on the positions that were there before.
+    let mut starts: Vec<(usize, Vec2)> = Vec::new();
+    for index in 0..count {
+        if matches!(positions.get(index), Some(Some(_))) {
+            continue;
+        }
+        let list = neighbours.get(index).map_or(&[][..], Vec::as_slice);
+        let anchor = list
+            .iter()
+            .filter_map(|&neighbour| positions.get(neighbour as usize).copied().flatten())
+            .next()
+            .unwrap_or(center);
+        // The angle only depends on the node, so two new nodes never coincide.
+        let angle = index as f32 * GOLDEN_ANGLE;
+        starts.push((index, anchor + Vec2::new(angle.cos(), angle.sin()) * NEW_NODE_OFFSET));
+    }
+    for (index, start) in starts {
+        if let Some(slot) = positions.get_mut(index) {
+            *slot = Some(start);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::FIT_PADDING;
 
     fn at(center: Vec2, zoom: f32) -> Camera {
         Camera { center, zoom }
@@ -246,5 +323,92 @@ mod tests {
     fn a_click_is_a_short_press() {
         assert!(is_click(Vec2::new(10.0, 10.0), Vec2::new(12.0, 11.0)));
         assert!(!is_click(Vec2::new(10.0, 10.0), Vec2::new(10.0, 20.0)));
+    }
+
+    fn fitted(world: Rect, viewport: Vec2) -> Camera {
+        let mut camera = Camera::default();
+        camera.fit(world, viewport, FIT_PADDING);
+        camera
+    }
+
+    #[test]
+    fn the_follow_glides_to_the_fit_without_overshooting() {
+        let viewport = Vec2::new(800.0, 600.0);
+        let world = Rect::new(Vec2::new(-2000.0, -800.0), Vec2::new(1500.0, 900.0));
+        let target = fitted(world, viewport);
+        let mut camera = Camera::default();
+        let mut previous = camera;
+        for _ in 0..200 {
+            approach_fit(&mut camera, world, viewport, FIT_PADDING, FIT_FOLLOW);
+            // Towards the fit and never past it.
+            assert!(camera.zoom <= previous.zoom);
+            assert!(camera.zoom >= target.zoom * (1.0 - FIT_SNAP_ZOOM));
+            assert!((camera.center - target.center).length() <= (previous.center - target.center).length() + 1e-3);
+            previous = camera;
+        }
+        assert_eq!(camera, target);
+    }
+
+    #[test]
+    fn the_follow_leaves_a_fitted_camera_alone() {
+        let viewport = Vec2::new(800.0, 600.0);
+        let world = Rect::new(Vec2::new(-100.0, -100.0), Vec2::new(100.0, 200.0));
+        for fraction in [0.05, FIT_FOLLOW, 1.0] {
+            let mut camera = fitted(world, viewport);
+            approach_fit(&mut camera, world, viewport, FIT_PADDING, fraction);
+            assert_eq!(camera, fitted(world, viewport));
+        }
+    }
+
+    #[test]
+    fn a_new_node_starts_next_to_a_placed_neighbour() {
+        let anchor = Vec2::new(100.0, -50.0);
+        let mut positions = vec![Some(anchor), None];
+        seed_positions(&mut positions, &[(0, 1)]);
+        let start = positions[1].expect("the new node is placed");
+        assert!(close((start - anchor).length(), NEW_NODE_OFFSET));
+    }
+
+    #[test]
+    fn two_new_nodes_do_not_land_on_one_spot() {
+        let mut positions = vec![Some(Vec2::ZERO), None, None, None];
+        seed_positions(&mut positions, &[(0, 1), (0, 2), (1, 3)]);
+        for (a, b) in [(1, 2), (1, 3), (2, 3)] {
+            let (a, b) = (positions[a].unwrap(), positions[b].unwrap());
+            assert!((a - b).length() > NEW_NODE_OFFSET, "{a:?} and {b:?} are too close");
+        }
+    }
+
+    #[test]
+    fn a_new_node_without_a_placed_neighbour_starts_at_the_centre() {
+        let center = Vec2::new(50.0, 10.0);
+        let mut positions = vec![Some(Vec2::ZERO), Some(Vec2::new(100.0, 20.0)), None, None];
+        seed_positions(&mut positions, &[(2, 3)]);
+        for index in [2, 3] {
+            let start = positions[index].unwrap();
+            assert!(close((start - center).length(), NEW_NODE_OFFSET));
+        }
+        assert_ne!(positions[2], positions[3]);
+    }
+
+    #[test]
+    fn placed_positions_are_kept_untouched() {
+        let placed = [Some(Vec2::new(-7.0, 3.0)), Some(Vec2::new(400.0, -900.0))];
+        let mut positions = vec![placed[0], None, placed[1]];
+        seed_positions(&mut positions, &[(0, 1), (0, 2), (2, 1)]);
+        assert_eq!(positions[0], placed[0]);
+        assert_eq!(positions[2], placed[1]);
+        assert!(positions[1].is_some());
+    }
+
+    #[test]
+    fn a_graph_without_positions_keeps_the_layout_start() {
+        let mut positions = vec![None, None];
+        seed_positions(&mut positions, &[(0, 1)]);
+        assert_eq!(positions, vec![None, None]);
+        // Nothing new: nothing changes either.
+        let mut positions = vec![Some(Vec2::ZERO)];
+        seed_positions(&mut positions, &[]);
+        assert_eq!(positions, vec![Some(Vec2::ZERO)]);
     }
 }
