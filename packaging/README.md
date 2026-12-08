@@ -1,0 +1,53 @@
+# Packaging
+
+The icon of `assets/app-icon/` in the places each system takes it from: the
+window of the vault picker, the macOS app bundle, the Linux desktop entry and
+the Windows program file. Everything here is a development build: no installer,
+no signing, no release profile.
+
+## macOS
+
+```sh
+packaging/macos/bundle.sh
+open target/debug/Olivin.app
+```
+
+`bundle.sh` builds the app in the dev profile and writes `target/debug/Olivin.app`: the program in
+`Contents/MacOS/olivin`, `Info.plist` (`org.olivin.Olivin`, the icon file `Olivin`), and
+`assets/app-icon/Olivin.icns` in `Contents/Resources/`. The bundle carries the icon of the app in the Dock
+and in the Finder.
+
+A program that runs outside a bundle (a `cargo run`) gets the generic icon: gpui 0.2.2 has no call that sets
+the Dock icon of a running program, and there is no way to set it without `unsafe` code, which this workspace
+forbids. Run the bundle instead.
+
+## Linux
+
+```sh
+cp target/debug/olivin ~/.local/bin/          # or anywhere on the PATH
+packaging/linux/install.sh
+```
+
+`install.sh` copies `assets/app-icon/png/olivin-<size>.png` to
+`~/.local/share/icons/hicolor/<size>x<size>/apps/olivin.png` for the sizes 16 to 512, and
+`packaging/linux/olivin.desktop` to `~/.local/share/applications/`. The desktop entry names the icon `olivin`
+and the program `olivin`, and its `StartupWMClass` is `olivin`: the window is given the application id
+`olivin` by `main.rs`, so the desktop environment shows the entry's icon for the window and groups the two.
+
+`XDG_DATA_HOME` is used instead of `~/.local/share` when it is set. The icon cache of the desktop
+environment is not rebuilt; log out and in again if the old icon stays.
+
+## Windows
+
+Nothing to run: `crates/olivin/build.rs` puts `assets/app-icon/olivin.ico` into the program file as resource
+1 while building for Windows, and that is the number gpui's window class loads the icon by. It uses
+[`winresource`](https://crates.io/crates/winresource), which needs `rc.exe` (MSVC) or `windres.exe`
+(the GNU toolchain) on the machine that builds. On every other target the script only records what it
+watches. An Explorer icon cache can keep an old icon for a while after a rebuild.
+
+## What has not been run
+
+- macOS: only the bundle was made and checked on this machine (`plutil -lint`, the program starting and
+  ending by itself). Nobody has looked at the icon in the Dock or the Finder.
+- Linux: no desktop entry was installed on a real desktop, and no icon was seen in a dock or a file manager.
+- Windows: the resource was not built at all: no Windows machine, and no `rc.exe` or `windres.exe` here.
