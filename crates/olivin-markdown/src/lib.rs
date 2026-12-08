@@ -16,12 +16,12 @@ pub fn parse(text: &str) -> ParsedNote {
 
     let mut body = 0;
     if let Some(end) = front_matter_end(&lines) {
-        parse_front_matter(&lines[1..end], &mut note);
+        parse_front_matter(lines.get(1..end).unwrap_or_default(), &mut note);
         body = end + 1;
     }
 
     let mut fence: Option<(char, usize)> = None;
-    for &(offset, line) in &lines[body..] {
+    for &(offset, line) in lines.iter().skip(body) {
         if let Some((ch, count)) = fence {
             if fence_closes(line, ch, count) {
                 fence = None;
@@ -54,9 +54,10 @@ fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
         if done {
             return None;
         }
-        let (line, next) = match text[pos..].find('\n') {
-            Some(i) => (&text[pos..pos + i], Some(pos + i + 1)),
-            None => (&text[pos..], None),
+        let rest = text.get(pos..).unwrap_or_default();
+        let (line, next) = match rest.split_once('\n') {
+            Some((line, _)) => (line, Some(pos + line.len() + 1)),
+            None => (rest, None),
         };
         let start = pos;
         match next {
@@ -146,8 +147,8 @@ fn list_items(value: &str) -> Vec<String> {
 fn unquote(value: &str) -> &str {
     let value = value.trim();
     for quote in ['"', '\''] {
-        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
-            return value[1..value.len() - 1].trim();
+        if let Some(inner) = value.strip_prefix(quote).and_then(|rest| rest.strip_suffix(quote)) {
+            return inner.trim();
         }
     }
     value
@@ -169,7 +170,7 @@ fn fence_closes(line: &str, ch: char, count: usize) -> bool {
     let rest = line.trim_start();
     let closing = rest.chars().take_while(|c| *c == ch).count();
     // `ch` is ASCII, so the number of characters in the run is its byte length.
-    closing >= count && rest[closing..].trim().is_empty()
+    closing >= count && rest.get(closing..).is_some_and(|tail| tail.trim().is_empty())
 }
 
 // ---------------------------------------------------------------- headings
@@ -181,7 +182,7 @@ fn heading_at(line: &str, offset: usize) -> Option<Heading> {
     if level == 0 || level > 6 {
         return None;
     }
-    let content = rest[level..].strip_prefix([' ', '\t'])?;
+    let content = rest.get(level..)?.strip_prefix([' ', '\t'])?;
     let content = content.trim_end().trim_start();
     let without_closing = content.trim_end_matches('#');
     let text = if without_closing.is_empty() || without_closing.ends_with([' ', '\t']) {
@@ -196,7 +197,9 @@ fn heading_at(line: &str, offset: usize) -> Option<Heading> {
 
 fn scan_inline(line: &str, offset: usize, note: &mut ParsedNote) {
     for segment in plain_segments(line) {
-        scan_segment(&line[segment.clone()], offset + segment.start, note);
+        if let Some(part) = line.get(segment.clone()) {
+            scan_segment(part, offset + segment.start, note);
+        }
     }
 }
 
@@ -206,8 +209,8 @@ fn plain_segments(line: &str) -> Vec<Range<usize>> {
     let mut segments = Vec::new();
     let mut start = 0;
     let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] != b'`' {
+    while let Some(byte) = bytes.get(i) {
+        if *byte != b'`' {
             i += 1;
             continue;
         }
@@ -216,8 +219,8 @@ fn plain_segments(line: &str) -> Vec<Range<usize>> {
         let opened = backtick_run(bytes, i);
         let mut j = i + opened;
         let mut closed = None;
-        while j < bytes.len() {
-            if bytes[j] == b'`' {
+        while let Some(byte) = bytes.get(j) {
+            if *byte == b'`' {
                 let run = backtick_run(bytes, j);
                 if run == opened {
                     closed = Some(j + run);
@@ -246,13 +249,13 @@ fn plain_segments(line: &str) -> Vec<Range<usize>> {
 }
 
 fn backtick_run(bytes: &[u8], from: usize) -> usize {
-    bytes[from..].iter().take_while(|b| **b == b'`').count()
+    bytes.get(from..).unwrap_or_default().iter().take_while(|b| **b == b'`').count()
 }
 
 fn scan_segment(text: &str, base: usize, note: &mut ParsedNote) {
     let mut i = 0;
     while i < text.len() {
-        let Some(ch) = text[i..].chars().next() else { break };
+        let Some(ch) = text.get(i..).and_then(|rest| rest.chars().next()) else { break };
         let found = match ch {
             '#' => {
                 if let Some((tag, end)) = tag_at(text, i) {
@@ -268,8 +271,8 @@ fn scan_segment(text: &str, base: usize, note: &mut ParsedNote) {
             '[' => wiki_at(text, i).or_else(|| markdown_at(text, i)),
             '!' => {
                 let start = i + 1;
-                let link =
-                    if text[start..].starts_with("[[") { wiki_at(text, start) } else { markdown_at(text, start) };
+                let opens_wiki = text.get(start..).is_some_and(|rest| rest.starts_with("[["));
+                let link = if opens_wiki { wiki_at(text, start) } else { markdown_at(text, start) };
                 link.map(|(mut link, end)| {
                     link.embed = true;
                     link.range.start = i;
@@ -293,25 +296,15 @@ fn scan_segment(text: &str, base: usize, note: &mut ParsedNote) {
 
 /// `#tag` at `start`: a `#` at the start or after whitespace, then tag characters.
 fn tag_at(text: &str, start: usize) -> Option<(String, usize)> {
-    let after_whitespace = match text[..start].chars().next_back() {
-        Some(ch) => ch.is_whitespace(),
-        None => true,
-    };
-    if !after_whitespace {
+    if !text.get(..start)?.chars().next_back().is_none_or(char::is_whitespace) {
         return None;
     }
-    let mut end = start + 1;
-    let mut has_non_digit = false;
-    for (i, ch) in text[start + 1..].char_indices() {
-        if !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/')) {
-            break;
-        }
-        if !ch.is_numeric() {
-            has_non_digit = true;
-        }
-        end = start + 1 + i + ch.len_utf8();
-    }
-    (has_non_digit && end > start + 1).then(|| (text[start + 1..end].to_string(), end))
+    let body = text.get(start + 1..)?;
+    let tag = match body.find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/'))) {
+        Some(end) => body.get(..end)?,
+        None => body,
+    };
+    (!tag.is_empty() && tag.chars().any(|ch| !ch.is_numeric())).then(|| (tag.to_string(), start + 1 + tag.len()))
 }
 
 /// `[[target#heading|alias]]` at `start`.
@@ -321,8 +314,9 @@ fn wiki_at(text: &str, start: usize) -> Option<(Link, usize)> {
         return None;
     }
     let inner_start = start + 2;
-    let inner_end = inner_start + text.get(inner_start..)?.find("]]")?;
-    let inner = &text[inner_start..inner_end];
+    let after = text.get(inner_start..)?;
+    let inner = after.get(..after.find("]]")?)?;
+    let inner_end = inner_start + inner.len();
     if inner.contains("[[") {
         // An inner link opens before this one closes; let the scan find that one instead.
         return None;
@@ -355,7 +349,7 @@ fn markdown_at(text: &str, start: usize) -> Option<(Link, usize)> {
         return None;
     }
     let dest_end = matching(bytes, close + 1, b'(', b')')?;
-    let dest = destination(&text[close + 2..dest_end])?;
+    let dest = destination(text.get(close + 2..dest_end)?)?;
     if has_scheme(dest) {
         return None;
     }
@@ -371,7 +365,7 @@ fn markdown_at(text: &str, start: usize) -> Option<(Link, usize)> {
         kind: LinkKind::Markdown,
         target: percent_decode(target),
         heading,
-        alias: value(&text[start + 1..close]),
+        alias: value(text.get(start + 1..close)?),
         embed: false,
         range: start..end,
     };
@@ -382,8 +376,7 @@ fn markdown_at(text: &str, start: usize) -> Option<(Link, usize)> {
 fn matching(bytes: &[u8], open: usize, opening: u8, closing: u8) -> Option<usize> {
     let mut depth = 0;
     let mut i = open;
-    while i < bytes.len() {
-        let byte = bytes[i];
+    while let Some(&byte) = bytes.get(i) {
         if byte == b'\\' {
             i += 1;
         } else if byte == opening {
@@ -403,9 +396,9 @@ fn matching(bytes: &[u8], open: usize, opening: u8, closing: u8) -> Option<usize
 fn destination(inner: &str) -> Option<&str> {
     let trimmed = inner.trim_start();
     match trimmed.strip_prefix('<') {
-        Some(rest) => rest.find('>').map(|end| &rest[..end]),
-        None => Some(match trimmed.find(char::is_whitespace) {
-            Some(end) => &trimmed[..end],
+        Some(rest) => rest.split_once('>').map(|(head, _)| head),
+        None => Some(match trimmed.split_once(char::is_whitespace) {
+            Some((head, _)) => head,
             None => trimmed,
         }),
     }
@@ -422,16 +415,18 @@ fn percent_decode(dest: &str) -> String {
     let bytes = dest.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
+    let hex_at = |offset: usize| bytes.get(offset).and_then(|byte| hex(*byte));
     while i < bytes.len() {
-        match (bytes[i], bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b))) {
-            (b'%', Some(high), Some(low)) => {
+        match (bytes.get(i).copied(), hex_at(i + 1), hex_at(i + 2)) {
+            (Some(b'%'), Some(high), Some(low)) => {
                 out.push(high * 16 + low);
                 i += 3;
             }
-            (byte, ..) => {
+            (Some(byte), ..) => {
                 out.push(byte);
                 i += 1;
             }
+            (None, ..) => break,
         }
     }
     String::from_utf8_lossy(&out).into_owned()
