@@ -5,9 +5,18 @@
 //! drift out of step with the files it knows about.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, NodeKind, ParsedNote, VaultPath};
+
+mod edits;
+mod local;
+mod names;
+mod search;
+
+pub use edits::LinkEdit;
+pub use names::{NameMatch, match_names};
+pub use search::{LineHit, SearchIndex, SearchResult};
 
 /// What [`LinkIndex::graph`] includes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,6 +49,13 @@ pub struct LinkIndex {
     by_segment: HashMap<String, BTreeSet<VaultPath>>,
     /// Lower-cased alias to the notes carrying it, for the alias fallback.
     by_alias: HashMap<String, BTreeSet<VaultPath>>,
+    /// Lower-cased tag to the notes carrying it, to walk tags backwards.
+    by_tag: HashMap<String, BTreeSet<VaultPath>>,
+    /// Lower-cased last segment of a link target to the notes writing it, so
+    /// backlinks cost a lookup instead of a scan of every link.
+    by_target_last: HashMap<String, BTreeSet<VaultPath>>,
+    /// Normalized link target to the notes writing it, to walk aliases backwards.
+    by_target: HashMap<String, BTreeSet<VaultPath>>,
 }
 
 impl LinkIndex {
@@ -61,13 +77,9 @@ impl LinkIndex {
     pub fn set_note(&mut self, path: VaultPath, parsed: ParsedNote) {
         self.add_file(path.clone());
         if let Some(old) = self.notes.remove(&path) {
-            for alias in old.aliases {
-                self.unindex_alias(&alias, &path);
-            }
+            self.unindex_note(&path, &old);
         }
-        for alias in &parsed.aliases {
-            self.index_alias(alias, &path);
-        }
+        self.index_note(&path, &parsed);
         self.notes.insert(path, parsed);
     }
 
@@ -84,19 +96,13 @@ impl LinkIndex {
             }
         }
         if let Some(note) = self.notes.remove(path) {
-            for alias in note.aliases {
-                self.unindex_alias(&alias, path);
-            }
+            self.unindex_note(path, &note);
         }
     }
 
     /// The file a link target means, the way Obsidian resolves it.
     pub fn resolve(&self, target: &str, from: &VaultPath) -> Option<&VaultPath> {
-        let target = normalize(target);
-        if target.is_empty() {
-            return self.files.get(from);
-        }
-        self.resolve_file(&target, from).or_else(|| self.resolve_alias(&target, from))
+        self.resolve_with(target, from, None)
     }
 
     /// The files `path` links to: resolved, without duplicates, without itself, sorted.
@@ -117,67 +123,23 @@ impl LinkIndex {
 
     /// The notes that link to `path`, sorted.
     pub fn backlinks(&self, path: &VaultPath) -> Vec<&VaultPath> {
-        let mut out = BTreeSet::new();
-        for (from, note) in &self.notes {
-            if from == path {
-                continue;
-            }
-            if note.links.iter().any(|link| self.resolve(&link.target, from) == Some(path)) {
-                out.insert(from);
-            }
-        }
-        out.into_iter().collect()
+        self.notes_linking_to(path)
     }
 
     /// The graph of the whole vault, as the graph view draws it.
     pub fn graph(&self, options: &GraphOptions) -> GraphData {
-        let mut nodes: BTreeMap<String, (String, NodeKind)> = BTreeMap::new();
+        let mut nodes: BTreeMap<String, NodeEntry> = BTreeMap::new();
         for path in &self.files {
-            let kind = match path.kind() {
-                FileKind::Note => NodeKind::Note,
-                FileKind::Canvas => NodeKind::Canvas,
-                FileKind::Other => continue,
-            };
-            nodes.insert(path.as_str().to_string(), (path.stem().to_string(), kind));
+            if let Some(entry) = file_node(path) {
+                nodes.insert(path.as_str().to_string(), entry);
+            }
         }
 
         let mut pairs = BTreeSet::new();
-        // Lower-cased tag to the id its node got from the first note carrying it.
-        let mut tag_ids: HashMap<String, String> = HashMap::new();
         for (path, note) in &self.notes {
-            let from = path.as_str();
-            for link in &note.links {
-                let target = normalize(&link.target);
-                if target.is_empty() {
-                    continue;
-                }
-                match self.resolve_file(&target, path).or_else(|| self.resolve_alias(&target, path)) {
-                    Some(file) => match file.kind() {
-                        FileKind::Note | FileKind::Canvas => pair(&mut pairs, from, file.as_str()),
-                        FileKind::Other if options.attachments => {
-                            nodes
-                                .entry(file.as_str().to_string())
-                                .or_insert_with(|| (file.file_name().to_string(), NodeKind::Attachment));
-                            pair(&mut pairs, from, file.as_str());
-                        }
-                        FileKind::Other => {}
-                    },
-                    None if options.unresolved => {
-                        let id = format!("?{target}");
-                        nodes
-                            .entry(id.clone())
-                            .or_insert_with(|| (link.target.trim().to_string(), NodeKind::Unresolved));
-                        pair(&mut pairs, from, &id);
-                    }
-                    None => {}
-                }
-            }
-            if options.tags {
-                for tag in &note.tags {
-                    let id = tag_ids.entry(tag.to_lowercase()).or_insert_with(|| format!("#{tag}")).clone();
-                    nodes.entry(id.clone()).or_insert_with(|| (id.clone(), NodeKind::Tag));
-                    pair(&mut pairs, from, &id);
-                }
+            for (to, entry) in self.note_edges(path, note, options) {
+                nodes.entry(to.clone()).or_insert(entry);
+                pair(&mut pairs, path.as_str(), &to);
             }
         }
 
@@ -187,73 +149,304 @@ impl LinkIndex {
             pairs.retain(|(a, b)| nodes.contains_key(a) && nodes.contains_key(b));
         }
 
-        let mut index: HashMap<&str, u32> = HashMap::new();
-        let mut graph_nodes: Vec<GraphNode> = Vec::with_capacity(nodes.len());
-        for (id, (label, kind)) in &nodes {
-            index.insert(id.as_str(), graph_nodes.len() as u32);
-            graph_nodes.push(GraphNode { id: id.clone(), label: label.clone(), kind: *kind, degree: 0 });
-        }
-        let mut edges = Vec::with_capacity(pairs.len());
-        for (a, b) in &pairs {
-            let (Some(&source), Some(&target)) = (index.get(a.as_str()), index.get(b.as_str())) else {
+        assemble(nodes, pairs)
+    }
+
+    /// The nodes one note reaches in `graph(options)`, and those nodes.
+    fn note_edges(&self, path: &VaultPath, note: &ParsedNote, options: &GraphOptions) -> Vec<(String, NodeEntry)> {
+        let mut ids = Vec::new();
+        for link in &note.links {
+            let target = normalize(&link.target);
+            if target.is_empty() {
                 continue;
-            };
-            if let Some(node) = graph_nodes.get_mut(source as usize) {
-                node.degree += 1;
             }
-            if let Some(node) = graph_nodes.get_mut(target as usize) {
-                node.degree += 1;
+            match self.resolve_file(&target, path, None).or_else(|| self.resolve_alias(&target, path, None)) {
+                Some(file) => match file.kind() {
+                    FileKind::Note | FileKind::Canvas => ids.push(file.as_str().to_string()),
+                    FileKind::Other if options.attachments => ids.push(file.as_str().to_string()),
+                    FileKind::Other => {}
+                },
+                None if options.unresolved => ids.push(format!("?{target}")),
+                None => {}
             }
-            edges.push(GraphEdge { source, target });
         }
-        GraphData { nodes: graph_nodes, edges }
+        if options.tags {
+            ids.extend(note.tags.iter().map(|tag| self.tag_id(tag)));
+        }
+        ids.into_iter().filter_map(|id| Some((id.clone(), self.node_entry(&id, options)?))).collect()
+    }
+
+    /// The node `id` stands for in `graph(options)`, if that graph shows it.
+    fn node_entry(&self, id: &str, options: &GraphOptions) -> Option<NodeEntry> {
+        if let Some(path) = self.file_at(id) {
+            return match path.kind() {
+                FileKind::Note | FileKind::Canvas => file_node(&path),
+                FileKind::Other => options
+                    .attachments
+                    .then(|| NodeEntry { label: path.file_name().to_string(), kind: NodeKind::Attachment }),
+            };
+        }
+        if let Some(target) = id.strip_prefix('?') {
+            return options
+                .unresolved
+                .then(|| NodeEntry { label: self.unresolved_label(target), kind: NodeKind::Unresolved });
+        }
+        let tag = id.strip_prefix('#')?;
+        options.tags.then(|| NodeEntry { label: self.tag_id(tag), kind: NodeKind::Tag })
+    }
+
+    /// The label of an unresolved target's node: the target as first written,
+    /// in sorted note order.
+    fn unresolved_label(&self, target: &str) -> String {
+        let spelling = self
+            .by_target
+            .get(target)
+            .and_then(|notes| notes.iter().next())
+            .and_then(|path| self.notes.get(path))
+            .and_then(|note| note.links.iter().find(|link| normalize(&link.target) == target));
+        spelling.map_or_else(|| target.to_string(), |link| link.target.trim().to_string())
+    }
+
+    /// The node id of a tag: `#` plus its first spelling, in sorted note order.
+    fn tag_id(&self, tag: &str) -> String {
+        let key = tag.to_lowercase();
+        let spelling = self
+            .by_tag
+            .get(&key)
+            .and_then(|notes| notes.iter().next())
+            .and_then(|path| self.notes.get(path))
+            .and_then(|note| note.tags.iter().find(|known| known.to_lowercase() == key));
+        format!("#{}", spelling.map_or(tag, String::as_str))
+    }
+
+    /// `resolve`, seeing the vault as it is after `moves`.
+    fn resolve_with<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
+        let target = normalize(target);
+        if target.is_empty() {
+            return self.files.get(from).map(|path| moves.map_or(path, |moves| moves.apply(path)));
+        }
+        self.resolve_file(&target, from, moves).or_else(|| self.resolve_alias(&target, from, moves))
     }
 
     /// The file whose path matches `target`, or `None`.
-    fn resolve_file(&self, target: &str, from: &VaultPath) -> Option<&VaultPath> {
+    fn resolve_file<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
+        let from = moves.map_or(from, |moves| moves.apply(from));
         let target_md = format!("{target}.md");
-        let last = target.rsplit('/').next().unwrap_or(target);
-        let mut best: Option<_> = None;
-        for path in self.by_segment.get(last)? {
-            let note = path.kind() == FileKind::Note;
-            let lower = path.as_str().to_lowercase();
-            if !(ends_with_path(&lower, target) || (note && ends_with_path(&lower, &target_md))) {
-                continue;
+        let last = last_segment(target).unwrap_or(target);
+        let mut best: Option<Rank<'a>> = None;
+        if let Some(paths) = self.by_segment.get(last) {
+            for path in paths {
+                keep_best(&mut best, moves.map_or(path, |moves| moves.apply(path)), target, &target_md, from);
             }
-            let exact = lower == target || (note && lower == target_md);
-            let same_folder = path.parent() == from.parent();
-            let rank = (Reverse(exact), Reverse(same_folder), segments(path), path.as_str().len(), path);
-            if best.as_ref().is_none_or(|current| rank < *current) {
-                best = Some(rank);
+        }
+        if let Some(moves) = moves
+            && let Some(paths) = moves.by_segment.get(last)
+        {
+            for path in paths {
+                keep_best(&mut best, path, target, &target_md, from);
             }
         }
         best.map(|(_, _, _, _, path)| path)
     }
 
     /// The note with an alias equal to `target`, or `None`.
-    fn resolve_alias(&self, target: &str, from: &VaultPath) -> Option<&VaultPath> {
+    fn resolve_alias<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
+        let from = moves.map_or(from, |moves| moves.apply(from));
         self.by_alias
             .get(target)?
             .iter()
+            .map(|path| moves.map_or(path, |moves| moves.apply(path)))
             .min_by_key(|path| (Reverse(path.parent() == from.parent()), segments(path), path.as_str().len(), *path))
     }
 
-    fn index_alias(&mut self, alias: &str, path: &VaultPath) {
-        let key = alias.to_lowercase();
-        if !key.is_empty() {
-            self.by_alias.entry(key).or_default().insert(path.clone());
+    /// The notes with a link that resolves to `path`, sorted, without `path`.
+    fn notes_linking_to(&self, path: &VaultPath) -> Vec<&VaultPath> {
+        let mut candidates: BTreeSet<&VaultPath> = BTreeSet::new();
+        for key in segment_keys(path) {
+            if let Some(notes) = self.by_target_last.get(&key) {
+                candidates.extend(notes);
+            }
+        }
+        if let Some(note) = self.notes.get(path) {
+            for alias in &note.aliases {
+                if let Some(notes) = self.by_target.get(&alias.to_lowercase()) {
+                    candidates.extend(notes);
+                }
+            }
+        }
+        candidates
+            .into_iter()
+            .filter(|from| {
+                *from != path && {
+                    self.notes.get(from).is_some_and(|note| {
+                        note.links.iter().any(|link| self.resolve(&link.target, from) == Some(path))
+                    })
+                }
+            })
+            .collect()
+    }
+
+    /// The file with node id `id`, if the index knows one.
+    fn file_at(&self, id: &str) -> Option<VaultPath> {
+        let path = VaultPath::new(id)?;
+        self.files.contains(&path).then_some(path)
+    }
+
+    fn index_note(&mut self, path: &VaultPath, note: &ParsedNote) {
+        for alias in &note.aliases {
+            insert_key(&mut self.by_alias, alias.to_lowercase(), path);
+        }
+        for tag in &note.tags {
+            insert_key(&mut self.by_tag, tag.to_lowercase(), path);
+        }
+        for link in &note.links {
+            let target = normalize(&link.target);
+            if let Some(last) = last_segment(&target) {
+                insert_key(&mut self.by_target_last, last.to_string(), path);
+            }
+            insert_key(&mut self.by_target, target, path);
         }
     }
 
-    fn unindex_alias(&mut self, alias: &str, path: &VaultPath) {
-        let key = alias.to_lowercase();
-        if let Some(paths) = self.by_alias.get_mut(&key) {
-            paths.remove(path);
-            if paths.is_empty() {
-                self.by_alias.remove(&key);
+    fn unindex_note(&mut self, path: &VaultPath, note: &ParsedNote) {
+        for alias in &note.aliases {
+            remove_key(&mut self.by_alias, &alias.to_lowercase(), path);
+        }
+        for tag in &note.tags {
+            remove_key(&mut self.by_tag, &tag.to_lowercase(), path);
+        }
+        for link in &note.links {
+            let target = normalize(&link.target);
+            if let Some(last) = last_segment(&target) {
+                remove_key(&mut self.by_target_last, last, path);
             }
+            remove_key(&mut self.by_target, &target, path);
         }
     }
+}
+
+/// A set of files moved somewhere else, as resolution sees it.
+struct Moves {
+    /// Old path to new path.
+    by_path: HashMap<VaultPath, VaultPath>,
+    /// Lower-cased file name and stem of the new paths, so a target naming a
+    /// file by its new name still finds it.
+    by_segment: HashMap<String, BTreeSet<VaultPath>>,
+    /// Lower-cased file name and stem of every path involved, before and after.
+    segments: HashSet<String>,
+    /// Lower-cased aliases of the notes that move: a move can change which
+    /// note an alias points at, in another note.
+    aliases: HashSet<String>,
+}
+
+impl Moves {
+    fn new(index: &LinkIndex, moves: &[(VaultPath, VaultPath)]) -> Self {
+        let mut plan = Self {
+            by_path: HashMap::with_capacity(moves.len()),
+            by_segment: HashMap::new(),
+            segments: HashSet::new(),
+            aliases: HashSet::new(),
+        };
+        for (old, new) in moves {
+            plan.by_path.insert(old.clone(), new.clone());
+            for key in segment_keys(new) {
+                plan.by_segment.entry(key).or_default().insert(new.clone());
+            }
+            for path in [old, new] {
+                for key in segment_keys(path) {
+                    plan.segments.insert(key);
+                }
+            }
+            if let Some(note) = index.notes.get(old) {
+                for alias in &note.aliases {
+                    plan.aliases.insert(alias.to_lowercase());
+                }
+            }
+        }
+        plan
+    }
+
+    /// Where `path` is after the moves.
+    fn apply<'a>(&'a self, path: &'a VaultPath) -> &'a VaultPath {
+        self.by_path.get(path).map_or(path, |new| new)
+    }
+
+    fn contains(&self, path: &VaultPath) -> bool {
+        self.by_path.contains_key(path)
+    }
+
+    /// Whether a link with this target as written could now resolve differently.
+    fn may_change(&self, target: &str) -> bool {
+        if let Some(last) = last_segment(target)
+            && self.segments.contains(&last.to_lowercase())
+        {
+            return true;
+        }
+        !self.aliases.is_empty() && self.aliases.contains(&normalize(target))
+    }
+}
+
+/// How well a file answers a target; lower is better.
+type Rank<'a> = (Reverse<bool>, Reverse<bool>, usize, usize, &'a VaultPath);
+
+/// How well `path` answers `target`, or `None` if it does not match at all.
+fn rank<'a>(path: &'a VaultPath, target: &str, target_md: &str, from: &VaultPath) -> Option<Rank<'a>> {
+    let note = path.kind() == FileKind::Note;
+    let lower = path.as_str().to_lowercase();
+    if !(ends_with_path(&lower, target) || (note && ends_with_path(&lower, target_md))) {
+        return None;
+    }
+    let exact = lower == target || (note && lower == target_md);
+    let same_folder = path.parent() == from.parent();
+    Some((Reverse(exact), Reverse(same_folder), segments(path), path.as_str().len(), path))
+}
+
+fn keep_best<'a>(best: &mut Option<Rank<'a>>, path: &'a VaultPath, target: &str, target_md: &str, from: &VaultPath) {
+    let Some(rank) = rank(path, target, target_md, from) else { return };
+    if best.as_ref().is_none_or(|current| rank < *current) {
+        *best = Some(rank);
+    }
+}
+
+/// A graph node's label and kind, keyed by its id.
+#[derive(Clone)]
+struct NodeEntry {
+    label: String,
+    kind: NodeKind,
+}
+
+/// The node of a file, or `None` for files the graph shows only when linked.
+fn file_node(path: &VaultPath) -> Option<NodeEntry> {
+    let kind = match path.kind() {
+        FileKind::Note => NodeKind::Note,
+        FileKind::Canvas => NodeKind::Canvas,
+        FileKind::Other => return None,
+    };
+    Some(NodeEntry { label: path.stem().to_string(), kind })
+}
+
+/// Nodes and edges to the graph the view draws.
+fn assemble(nodes: BTreeMap<String, NodeEntry>, pairs: BTreeSet<(String, String)>) -> GraphData {
+    let mut index: HashMap<&str, u32> = HashMap::new();
+    let mut graph_nodes: Vec<GraphNode> = Vec::with_capacity(nodes.len());
+    for (id, entry) in &nodes {
+        index.insert(id.as_str(), graph_nodes.len() as u32);
+        graph_nodes.push(GraphNode { id: id.clone(), label: entry.label.clone(), kind: entry.kind, degree: 0 });
+    }
+    let mut edges = Vec::with_capacity(pairs.len());
+    for (a, b) in &pairs {
+        let (Some(&source), Some(&target)) = (index.get(a.as_str()), index.get(b.as_str())) else {
+            continue;
+        };
+        if let Some(node) = graph_nodes.get_mut(source as usize) {
+            node.degree += 1;
+        }
+        if let Some(node) = graph_nodes.get_mut(target as usize) {
+            node.degree += 1;
+        }
+        edges.push(GraphEdge { source, target });
+    }
+    GraphData { nodes: graph_nodes, edges }
 }
 
 /// `target` with `\` as `/`, no empty or `.` segments and lower-cased.
@@ -271,6 +464,11 @@ fn normalize(target: &str) -> String {
     out.to_lowercase()
 }
 
+/// The last segment of a link target, the one resolution looks files up by.
+fn last_segment(target: &str) -> Option<&str> {
+    target.trim().rsplit(['/', '\\']).find(|segment| !segment.is_empty() && *segment != ".")
+}
+
 /// Whether the lower-cased `path` equals `target` or ends with `/{target}`.
 fn ends_with_path(path: &str, target: &str) -> bool {
     match path.strip_suffix(target) {
@@ -286,6 +484,22 @@ fn segments(path: &VaultPath) -> usize {
 /// The keys a file is found by: its lower-cased file name and stem.
 fn segment_keys(path: &VaultPath) -> [String; 2] {
     [path.file_name().to_lowercase(), path.stem().to_lowercase()]
+}
+
+fn insert_key(map: &mut HashMap<String, BTreeSet<VaultPath>>, key: String, path: &VaultPath) {
+    if key.is_empty() {
+        return;
+    }
+    map.entry(key).or_default().insert(path.clone());
+}
+
+fn remove_key(map: &mut HashMap<String, BTreeSet<VaultPath>>, key: &str, path: &VaultPath) {
+    if let Some(paths) = map.get_mut(key) {
+        paths.remove(path);
+        if paths.is_empty() {
+            map.remove(key);
+        }
+    }
 }
 
 /// Records an undirected edge between two node ids, without self-loops.
