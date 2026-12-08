@@ -1591,6 +1591,112 @@ fn tidy(spans: &mut Vec<Span>) {
         return;
     }
     order(spans);
+    let mut candidates: Vec<usize> = Vec::new();
+    for _ in 0..8 {
+        if !spans.iter().any(|span| span.kind == SpanKind::Markup) {
+            break;
+        }
+        // The ranges as they are at the start of the pass: a pass only ever shrinks what it reaches.
+        let ranges: Vec<Range<usize>> = spans.iter().map(|span| span.range.clone()).collect();
+        let mut by_start: Vec<usize> = (0..ranges.len()).collect();
+        by_start.sort_by_key(|index| ranges.get(*index).map_or(0, |range| range.start));
+        // The spans that are open where the sweep has got to: they start before it and end after it.
+        let mut open: Vec<usize> = Vec::new();
+        let mut changed = false;
+        let mut first = 0;
+        while first < by_start.len() {
+            let Some(start) = by_start.get(first).and_then(|index| ranges.get(*index)).map(|range| range.start) else {
+                break;
+            };
+            open.retain(|other| ranges.get(*other).is_some_and(|range| range.end > start));
+            // Spans that start together are not open at each other, so they are one group.
+            let mut after = first;
+            while by_start.get(after).and_then(|index| ranges.get(*index)).is_some_and(|range| range.start == start) {
+                after += 1;
+            }
+            for at in first..after {
+                let Some(index) = by_start.get(at).copied() else { continue };
+                let Some(end) = ranges.get(index).map(|range| range.end) else { continue };
+                if spans.get(index).is_none_or(|span| span.kind != SpanKind::Markup) {
+                    continue;
+                }
+                // Only a span that crosses an end of this one can clip it: the ones open where it
+                // starts, and the ones that start inside it. The rest never meet its two conditions.
+                candidates.clear();
+                candidates.extend(open.iter().copied());
+                let mut scan = first;
+                while let Some(other) = by_start.get(scan).copied() {
+                    let Some(other_range) = ranges.get(other) else { break };
+                    if other_range.start >= end {
+                        break;
+                    }
+                    if other != index && other_range.end > start {
+                        candidates.push(other);
+                    }
+                    scan += 1;
+                }
+                // The order of the list is the order the range is measured against them in.
+                candidates.sort_unstable();
+                let Some(mut range) = ranges.get(index).cloned() else { continue };
+                for other in &candidates {
+                    let Some(other_range) = ranges.get(*other) else { continue };
+                    if other_range.start < range.start && range.start < other_range.end && other_range.end < range.end {
+                        range.start = other_range.end;
+                        changed = true;
+                    } else if range.start < other_range.start
+                        && other_range.start < range.end
+                        && range.end < other_range.end
+                    {
+                        range.end = other_range.start;
+                        changed = true;
+                    }
+                    if range.start >= range.end {
+                        break;
+                    }
+                }
+                if let Some(span) = spans.get_mut(index) {
+                    span.range = range;
+                }
+            }
+            open.extend((first..after).filter_map(|at| by_start.get(at).copied()));
+            first = after;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut kept: Vec<Span> = Vec::with_capacity(spans.len());
+    let mut reach = 0;
+    for mut span in spans.drain(..) {
+        if span.range.start >= span.range.end {
+            continue;
+        }
+        if span.range.start < reach && span.range.end > reach {
+            span.range.start = reach;
+        }
+        if span.range.start >= span.range.end {
+            continue;
+        }
+        // A repeat has the same range and sits right next to it.
+        let repeated = kept.iter().rev().take_while(|kept| kept.range == span.range).any(|kept| kept.kind == span.kind);
+        if repeated {
+            continue;
+        }
+        reach = reach.max(span.range.end);
+        kept.push(span);
+    }
+    *spans = kept;
+    order(spans);
+}
+
+/// `tidy` as it was before the spans of a line were put in order in linear time: every `Markup`
+/// span against every span. The reference the fast one is held to, test only.
+#[cfg(test)]
+fn tidy_reference(spans: &mut Vec<Span>) {
+    if spans.is_empty() {
+        return;
+    }
+    order(spans);
     for _ in 0..8 {
         if !spans.iter().any(|span| span.kind == SpanKind::Markup) {
             break;
@@ -1777,4 +1883,173 @@ fn is_definition(rest: &str) -> bool {
         return false;
     }
     rest.get(close + 2..).is_some_and(|tail| !tail.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// The note `tests/syntax.rs` benchmarks with: no blank line, so a read of it can only be cut at a heading.
+    fn editor_note(blocks: usize) -> String {
+        (0..blocks)
+            .map(|index| match index % 5 {
+                0 => format!("# A heading of some considerable length, number {index}\n"),
+                1 => format!("- a list item with **strong** text and a #tag numbered {index}\n"),
+                2 => format!("> a quote with *emphasis* and ~~struck~~ text, number {index}\n"),
+                3 => format!("A paragraph with `code` and a [[Link]] in it, number {index}\n"),
+                _ => format!("Just some plain prose of the length that an ordinary note has, number {index}\n"),
+            })
+            .collect()
+    }
+
+    /// How one read of `text` splits between the phases of `Builder::build`. `tidy` is timed on the
+    /// spans as `assemble` hands them to it; the last entry is a whole read, which holds the rest of
+    /// `assemble` too. Test only, so no clock runs in a normal build.
+    fn phases(text: &str, rounds: usize) -> Vec<(&'static str, Duration)> {
+        const NAMES: [&str; 9] = [
+            "walk",
+            "prefixes",
+            "definitions",
+            "fill_kinds",
+            "scan",
+            "heading_markup",
+            "split into lines",
+            "tidy",
+            "a whole read",
+        ];
+        let mut best = [Duration::MAX; NAMES.len()];
+        for _ in 0..rounds {
+            let mut builder = Builder::new(text);
+            let mut clock = Instant::now();
+            builder.walk();
+            best[0] = best[0].min(clock.elapsed());
+            clock = Instant::now();
+            builder.prefixes();
+            best[1] = best[1].min(clock.elapsed());
+            clock = Instant::now();
+            builder.definitions();
+            best[2] = best[2].min(clock.elapsed());
+            clock = Instant::now();
+            builder.fill_kinds();
+            best[3] = best[3].min(clock.elapsed());
+            clock = Instant::now();
+            builder.scan();
+            best[4] = best[4].min(clock.elapsed());
+            clock = Instant::now();
+            builder.heading_markup();
+            best[5] = best[5].min(clock.elapsed());
+            // What `assemble` does before `tidy`: one span per line.
+            let mut per: Vec<Vec<Span>> = (0..builder.lines.len()).map(|_| Vec::new()).collect();
+            clock = Instant::now();
+            for span in std::mem::take(&mut builder.spans) {
+                split_span(&builder.lines, &builder.content, span, &mut per);
+            }
+            best[6] = best[6].min(clock.elapsed());
+            clock = Instant::now();
+            for list in &mut per {
+                tidy(list);
+            }
+            best[7] = best[7].min(clock.elapsed());
+            clock = Instant::now();
+            let parsed = syntax(text);
+            best[8] = best[8].min(clock.elapsed());
+            assert_eq!(parsed.spans.len(), per.iter().map(Vec::len).sum::<usize>());
+        }
+        NAMES.iter().copied().zip(best).collect()
+    }
+
+    #[test]
+    #[ignore = "benchmark: one line of 300,000 bytes takes a moment to read"]
+    fn the_phases_of_a_read_of_one_long_line() {
+        let note = editor_note(5000);
+        let line = note.replace('\n', " ");
+        let parsed = syntax(&line);
+        let markup = parsed.spans.iter().filter(|span| span.kind == SpanKind::Markup).count();
+        println!(
+            "one line: {} bytes, {} lines, {} spans, {markup} of them Markup",
+            line.len(),
+            parsed.lines.len(),
+            parsed.spans.len()
+        );
+        for (name, time) in phases(&line, 3) {
+            println!("  {name}: {time:?}");
+        }
+    }
+
+    /// A tiny xorshift, so the generated lists of spans are the same on every run.
+    struct Rng(u64);
+
+    impl Rng {
+        fn below(&mut self, count: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % count as u64) as usize
+        }
+    }
+
+    /// 0 to 40 spans in the range 0 to 60: about half `Markup`, nested, the same range twice, lying
+    /// partly over each other, and some that clipping empties.
+    fn generated_spans(rng: &mut Rng) -> Vec<Span> {
+        const KINDS: [SpanKind; 5] =
+            [SpanKind::Strong, SpanKind::Emphasis, SpanKind::Code, SpanKind::Tag, SpanKind::Link { url: None }];
+        let count = rng.below(41);
+        let mut spans = Vec::with_capacity(count);
+        let mut last: Option<Range<usize>> = None;
+        for _ in 0..count {
+            let range = match (rng.below(4), last.clone()) {
+                (0, Some(last)) => last,
+                (1, Some(last)) if last.end > last.start + 1 => last.start + rng.below(last.end - last.start)..last.end,
+                _ => {
+                    let start = rng.below(60);
+                    start..start + 1 + rng.below(60 - start)
+                }
+            };
+            last = Some(range.clone());
+            let kind = match rng.below(2) {
+                0 => SpanKind::Markup,
+                _ => KINDS.get(rng.below(KINDS.len())).cloned().unwrap_or(SpanKind::Markup),
+            };
+            spans.push(Span { range, kind });
+        }
+        spans
+    }
+
+    /// What `tidy` leaves must be what the reference leaves.
+    fn same_as_the_reference(spans: &[Span]) {
+        let mut expected = spans.to_vec();
+        tidy_reference(&mut expected);
+        let mut got = spans.to_vec();
+        tidy(&mut got);
+        assert_eq!(got, expected, "for {spans:?}");
+    }
+
+    #[test]
+    fn the_fast_tidy_keeps_what_the_slow_one_keeps() {
+        let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+        for _ in 0..10_000 {
+            same_as_the_reference(&generated_spans(&mut rng));
+        }
+    }
+
+    #[test]
+    fn the_fast_tidy_keeps_what_the_slow_one_keeps_on_notes() {
+        // The sample notes of `tests/syntax.rs` are in that file, out of reach here; these hold
+        // every kind of span a line can have.
+        let notes = [
+            "# Title ##\n**b** *i* ~~s~~ ==h== `c` $m$\n",
+            "- [x] done with **strong** and a #tag\n> [!tip]- Folded\n> quoted ==here==\n",
+            "| a | b |\n| - | - |\n| `c` | [[w|text]] |\n",
+            "a %%comment\nover lines%% and &amp; \\* ^id\n",
+            "[[a]] [[b|text]] [[c#h]] ![alt](p.png) [in](note.md) <https://x.y> http://bare\n",
+        ];
+        for text in notes {
+            let parsed = syntax(text);
+            for line in &parsed.lines {
+                same_as_the_reference(parsed.spans.get(line.spans.clone()).unwrap_or_default());
+            }
+        }
+    }
 }
