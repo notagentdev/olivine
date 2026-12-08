@@ -38,8 +38,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 |---|---|---|
 | `olivin-core` | Shared contracts: `VaultPath`, `ParsedNote`, `GraphData`, `Vec2`/`Rect`/`Camera`. Owned by the orchestrator. | no |
 | `olivin-vault` | A vault on disk: scan, read, write, watch; list of known vaults. | no |
-| `olivin-markdown` | Text of a note → `ParsedNote` (links, tags, headings, front matter). | no |
-| `olivin-index` | `ParsedNote`s → link resolution, backlinks, `GraphData`. | no |
+| `olivin-markdown` | Text of a note → `ParsedNote` (links, tags, headings, front matter) and `Syntax` (every line and inline element, for the editor). | no |
+| `olivin-index` | `ParsedNote`s → link resolution, backlinks, `GraphData`; search terms. | no |
 | `olivin-layout` | Force-directed layout: `Simulation`, background `LayoutHandle`. | no |
 | `olivin-canvas` | Whiteboard document, JSON Canvas 1.0. | no |
 | `olivin-ui` | The two themes, icons, shared sizes, gpui ↔ core conversions. Owned by the orchestrator. | yes |
