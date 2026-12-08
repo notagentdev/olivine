@@ -5,12 +5,13 @@
 //! file, tested below them. The view only wires them to gpui.
 
 use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
     App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window, div, prelude::*, px,
 };
-use olivin_canvas::CanvasDoc;
+use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
 use olivin_graph_view::{GraphView, GraphViewEvent};
@@ -21,6 +22,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
+use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
@@ -73,6 +75,8 @@ struct Tab {
     target: Target,
     kind: TabKind,
     save: SaveState,
+    /// The texts read for a whiteboard's file cards, so a file is read once.
+    file_texts: HashMap<String, String>,
 }
 
 impl Borrow<Target> for Tab {
@@ -131,9 +135,21 @@ pub struct Workspace {
     session: Session,
     sidebar: Entity<Sidebar>,
     tab_bar: Entity<TabBar>,
+    graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     /// Whether the links panel is shown.
     links_shown: bool,
+    /// The graph's filters.
+    graph_options: GraphOptions,
+    /// The whole vault, or the note in the centre and its surroundings.
+    graph_mode: GraphMode,
+    /// How far the local graph reaches.
+    graph_depth: u32,
+    /// The note last active in a tab: the centre of the local graph.
+    graph_centre: Option<VaultPath>,
+    /// What the open graph tab was last given, so a refresh with the same
+    /// filters does not rebuild it.
+    graph_key: Option<GraphKey>,
     /// What a click on the chrome (sidebar, tab bar, status bar) focuses, so
     /// the workspace keys also work with no note focused.
     chrome: FocusHandle,
@@ -145,12 +161,33 @@ pub struct Workspace {
     status: Option<String>,
     /// Watching stops when this is dropped, with the workspace.
     _live: Option<LiveVault>,
+    /// What the graph view was given, for the tests only.
+    #[cfg(test)]
+    graph_trace: GraphTrace,
+}
+
+/// Everything a graph depends on, so an unchanged one is not rebuilt.
+#[derive(Clone, PartialEq)]
+struct GraphKey {
+    mode: GraphMode,
+    depth: u32,
+    options: GraphOptions,
+    centre: Option<VaultPath>,
+}
+
+/// The graph view is opaque to the tests, so its last input is kept here.
+#[cfg(test)]
+#[derive(Default)]
+struct GraphTrace {
+    graph: Option<GraphData>,
+    sets: usize,
 }
 
 impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
         let tab_bar = cx.new(TabBar::new);
+        let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
         let chrome = cx.focus_handle();
         window.focus(&chrome);
@@ -161,6 +198,10 @@ impl Workspace {
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
             let LinksPanelEvent::Open(path) = event;
             this.open_path(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&graph_bar, window, |this, _, event: &GraphBarEvent, _, cx| {
+            this.graph_bar_event(event, cx);
         })
         .detach();
         cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
@@ -185,14 +226,22 @@ impl Workspace {
             session,
             sidebar,
             tab_bar,
+            graph_bar,
             links,
             links_shown: true,
+            graph_options: GraphOptions::default(),
+            graph_mode: GraphMode::Vault,
+            graph_depth: 1,
+            graph_centre: None,
+            graph_key: None,
             chrome,
             tabs: Vec::new(),
             active: None,
             active_shown: None,
             status,
             _live: live,
+            #[cfg(test)]
+            graph_trace: GraphTrace::default(),
         }
     }
 
@@ -221,9 +270,10 @@ impl Workspace {
         if let Some(index) = position(&self.tabs, &Target::Graph) {
             return self.activate(index, window, cx);
         }
+        self.graph_centre = self.active_note().or_else(|| self.graph_centre.clone());
         let graph = self.graph_data();
         let view = cx.new(GraphView::new);
-        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        self.set_graph_view(&view, graph, cx);
         self.push_tab(Target::Graph, TabKind::Graph(view), window, cx);
     }
 
@@ -263,8 +313,9 @@ impl Workspace {
                 .detach();
             }
         }
-        self.tabs.push(Tab { target, kind, save: SaveState::default() });
+        self.tabs.push(Tab { target, kind, save: SaveState::default(), file_texts: HashMap::new() });
         let index = self.tabs.len() - 1;
+        self.show_file_texts(index, &[], cx);
         self.refresh(cx);
         self.activate(index, window, cx);
     }
@@ -358,7 +409,7 @@ impl Workspace {
         .detach();
     }
 
-    /// Relabels the tabs, marks the active file in the sidebar and the graph.
+    /// Relabels the tabs, marks the active file in the sidebar, the bar and the graph.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let active = self.active.filter(|index| *index < self.tabs.len());
         let labels: Vec<TabLabel> =
@@ -367,6 +418,13 @@ impl Workspace {
         bar.update(cx, |bar, cx| bar.set_tabs(labels, active, cx));
 
         let file = active.and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned();
+        if let Some(note) = self.active_note() {
+            self.graph_centre = Some(note);
+        }
+        let centre = self.graph_centre.as_ref().map(|path| path.stem().to_string());
+        let bar = self.graph_bar.clone();
+        let (options, mode, depth) = (self.graph_options, self.graph_mode, self.graph_depth);
+        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, cx));
         if let Some(index) = self.index_of(&Target::Graph)
             && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
         {
@@ -379,6 +437,7 @@ impl Workspace {
             let sidebar = self.sidebar.clone();
             sidebar.update(cx, |sidebar, cx| sidebar.set_active(file, cx));
         }
+        self.refresh_graph(cx);
         cx.notify();
     }
 
@@ -393,6 +452,17 @@ impl Workspace {
             self.set_graph(cx);
             self.set_links(cx);
         }
+        // A board shows notes: a save or a change on disk may have touched one.
+        let canvases: Vec<usize> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .filter(|(_, tab)| matches!(tab.kind, TabKind::Canvas(_)))
+            .map(|(index, _)| index)
+            .collect();
+        for index in canvases {
+            self.show_file_texts(index, &change.paths, cx);
+        }
         self.refresh(cx);
     }
 
@@ -402,7 +472,79 @@ impl Workspace {
         let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
         let view = view.clone();
         let graph = self.graph_data();
+        self.set_graph_view(&view, graph, cx);
+    }
+
+    /// Gives the graph view `graph` and remembers what it depends on.
+    fn set_graph_view(&mut self, view: &Entity<GraphView>, graph: GraphData, cx: &mut Context<Self>) {
+        self.graph_key = Some(self.current_graph_key());
+        #[cfg(test)]
+        {
+            self.graph_trace.sets += 1;
+            self.graph_trace.graph = Some(graph.clone());
+        }
         view.update(cx, |view, cx| view.set_graph(graph, cx));
+    }
+
+    /// Rebuilds the open graph only when the bar or the centre changed it.
+    fn refresh_graph(&mut self, cx: &mut Context<Self>) {
+        if self.index_of(&Target::Graph).is_none() || self.graph_key.as_ref() == Some(&self.current_graph_key()) {
+            return;
+        }
+        self.set_graph(cx);
+    }
+
+    /// What the next graph depends on. The centre matters only in note mode.
+    fn current_graph_key(&self) -> GraphKey {
+        GraphKey {
+            mode: self.graph_mode,
+            depth: self.graph_depth,
+            options: self.graph_options,
+            centre: if self.graph_mode == GraphMode::Note { self.graph_centre.clone() } else { None },
+        }
+    }
+
+    /// The note the active tab shows, when it is a note.
+    fn active_note(&self) -> Option<VaultPath> {
+        match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { target: Target::File(path), kind: TabKind::Note(_), .. }) => Some(path.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the graph tab is the one on screen.
+    fn graph_shown(&self) -> bool {
+        matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Graph(_), .. }))
+    }
+
+    /// What the bar asks for: new filters, a new mode or a new depth.
+    fn graph_bar_event(&mut self, event: &GraphBarEvent, cx: &mut Context<Self>) {
+        match *event {
+            GraphBarEvent::Toggle(switch) => {
+                let options = &mut self.graph_options;
+                match switch {
+                    GraphSwitch::Tags => options.tags = !options.tags,
+                    GraphSwitch::Unresolved => options.unresolved = !options.unresolved,
+                    GraphSwitch::Orphans => options.orphans = !options.orphans,
+                    GraphSwitch::Attachments => options.attachments = !options.attachments,
+                }
+            }
+            GraphBarEvent::Mode(mode) => self.graph_mode = mode,
+            GraphBarEvent::Depth(depth) => self.graph_depth = depth.clamp(1, graph_bar::DEPTH_MAX),
+        }
+        self.refresh(cx);
+    }
+
+    /// Flips between the whole vault and the note in the centre.
+    fn toggle_graph_mode(&mut self, cx: &mut Context<Self>) {
+        if !self.graph_shown() {
+            return;
+        }
+        self.graph_mode = match self.graph_mode {
+            GraphMode::Vault => GraphMode::Note,
+            GraphMode::Note => GraphMode::Vault,
+        };
+        self.refresh(cx);
     }
 
     /// Shows the links of the active tab's note, or that there is none.
@@ -453,7 +595,13 @@ impl Workspace {
 
     fn graph_data(&self) -> GraphData {
         let start = Instant::now();
-        let graph = self.session.graph(&GraphOptions::default());
+        let graph = match (self.graph_mode, self.graph_centre.as_ref()) {
+            (GraphMode::Vault, _) => self.session.graph(&self.graph_options),
+            (GraphMode::Note, Some(centre)) => {
+                self.session.index().local_graph(centre, self.graph_depth, &self.graph_options)
+            }
+            (GraphMode::Note, None) => GraphData::default(),
+        };
         if std::env::var_os("OLIVIN_PERF").is_some() {
             eprintln!(
                 "olivin perf: graph in {:?}, {} nodes, {} edges",
@@ -518,11 +666,50 @@ impl Workspace {
                 Ok(doc) => {
                     let view = view.clone();
                     view.update(cx, |view, cx| view.set_doc(doc, cx));
+                    self.show_file_texts(index, &[], cx);
                 }
                 Err(error) => self.report(format!("{path}: {error}"), cx),
             },
             TabKind::Graph(_) => {}
         }
+    }
+
+    /// Gives a whiteboard the texts of its file cards, reading only the files
+    /// it does not have yet or that `again` says changed.
+    fn show_file_texts(&mut self, index: usize, again: &[VaultPath], cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let TabKind::Canvas(view) = &tab.kind else { return };
+        let view = view.clone();
+        let files = card_files(view.read(cx).doc());
+        let session = &self.session;
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        // A card that is gone takes its text with it, so a card added back is read again.
+        let cached = tab.file_texts.len();
+        tab.file_texts.retain(|file, _| files.contains(file));
+        let mut changed = tab.file_texts.len() != cached;
+        for file in &files {
+            if tab.file_texts.contains_key(file) && !again.iter().any(|path| path.as_str() == file) {
+                continue;
+            }
+            let text = VaultPath::new(file)
+                .filter(|path| path.kind() == FileKind::Note)
+                .and_then(|path| session.read_note(&path).ok());
+            match text {
+                Some(text) => {
+                    if tab.file_texts.get(file) != Some(&text) {
+                        tab.file_texts.insert(file.clone(), text);
+                        changed = true;
+                    }
+                }
+                None => changed |= tab.file_texts.remove(file).is_some(),
+            }
+        }
+        if !changed {
+            return;
+        }
+        let texts: HashMap<String, String> =
+            files.iter().filter_map(|file| tab.file_texts.get(file).map(|text| (file.clone(), text.clone()))).collect();
+        view.update(cx, |view, cx| view.set_file_texts(texts, cx));
     }
 
     /// A file that was open is gone: keep it, marked unsaved, and say so.
@@ -615,7 +802,10 @@ impl Workspace {
             return;
         };
         match event {
-            WhiteboardEvent::Changed => self.edited(index, cx),
+            WhiteboardEvent::Changed => {
+                self.show_file_texts(index, &[], cx);
+                self.edited(index, cx);
+            }
             WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
@@ -651,7 +841,9 @@ impl Render for Workspace {
                 TabKind::Canvas(view) => view.clone().into_any_element(),
                 TabKind::Graph(view) => view.clone().into_any_element(),
             });
-        let (sidebar, tab_bar, links) = (self.sidebar.clone(), self.tab_bar.clone(), self.links.clone());
+        let (sidebar, tab_bar, graph_bar, links) =
+            (self.sidebar.clone(), self.tab_bar.clone(), self.graph_bar.clone(), self.links.clone());
+        let graph_shown = self.graph_shown();
         let (links_shown, toggle_color) =
             (self.links_shown, if self.links_shown { theme.accent } else { theme.text_muted });
         let hover = theme.surface_hover;
@@ -684,6 +876,7 @@ impl Render for Workspace {
                 cx.emit(WorkspaceEvent::CloseVault);
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
             .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
@@ -705,6 +898,7 @@ impl Render for Workspace {
                     .h_full()
                     .overflow_hidden()
                     .child(div().track_focus(&self.chrome).child(tab_bar))
+                    .when(graph_shown, |this| this.child(div().track_focus(&self.chrome).child(graph_bar)))
                     .child(named(div().flex_1().overflow_hidden(), "document").children(document))
                     .child(
                         div()
@@ -799,6 +993,46 @@ impl Workspace {
     pub(crate) fn apply_events_for_test(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
         self.apply_events(events, cx);
     }
+
+    /// The ids of the graph the graph view was last given.
+    pub(crate) fn graph_ids_for_test(&self) -> Vec<String> {
+        let mut ids: Vec<String> =
+            self.graph_trace.graph.iter().flat_map(|graph| graph.nodes.iter().map(|node| node.id.clone())).collect();
+        ids.sort();
+        ids
+    }
+
+    /// How many times the graph view was given a graph.
+    pub(crate) fn graph_sets_for_test(&self) -> usize {
+        self.graph_trace.sets
+    }
+
+    pub(crate) fn graph_mode_for_test(&self) -> GraphMode {
+        self.graph_mode
+    }
+
+    pub(crate) fn graph_bar_for_test(&self) -> &Entity<GraphBar> {
+        &self.graph_bar
+    }
+
+    /// The texts given to the whiteboard's file cards, when one is open.
+    pub(crate) fn board_texts_for_test(&self) -> HashMap<String, String> {
+        self.tabs
+            .iter()
+            .find_map(|tab| match &tab.kind {
+                TabKind::Canvas(_) => Some(tab.file_texts.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    /// The whiteboard view, whichever tab it is in.
+    pub(crate) fn whiteboard_for_test(&self) -> Option<&Entity<WhiteboardView>> {
+        self.tabs.iter().find_map(|tab| match &tab.kind {
+            TabKind::Canvas(view) => Some(view),
+            _ => None,
+        })
+    }
 }
 
 /// Where `target` is in `tabs`, if it is there.
@@ -828,6 +1062,22 @@ fn title(target: &Target) -> String {
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
     }
+}
+
+/// The files a whiteboard shows on file cards, without repeats, in document order.
+fn card_files(doc: &CanvasDoc) -> Vec<String> {
+    let mut files: Vec<String> = Vec::new();
+    for node in &doc.nodes {
+        if node.kind != NodeType::File {
+            continue;
+        }
+        if let Some(file) = &node.file
+            && !files.contains(file)
+        {
+            files.push(file.clone());
+        }
+    }
+    files
 }
 
 /// What activating a graph node does.

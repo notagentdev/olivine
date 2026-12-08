@@ -6,6 +6,7 @@
 //! here rather than in the app. The views themselves (editor, whiteboard, graph)
 //! are tested in their own crates.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -16,8 +17,10 @@ use olivin_core::{Link, LinkKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
 use olivin_graph_view::GraphViewEvent;
 use olivin_vault::{VaultEvent, VaultRegistry};
+use olivin_whiteboard::WhiteboardView;
 use tempfile::TempDir;
 
+use crate::graph_bar::GraphMode;
 use crate::links::LinksPanel;
 use crate::root::{Launch, Root};
 use crate::workspace::Workspace;
@@ -861,4 +864,242 @@ fn quitting_saves_every_open_tab(cx: &mut TestAppContext) {
     assert_eq!(disk(&fixture, "a.md"), first);
     assert_eq!(disk(&fixture, "b.md"), second);
     assert_eq!(tabs(cx, &workspace), [("a".to_string(), false), ("b".to_string(), false)]);
+}
+
+/// A vault with a chain of notes, a tag, an unresolved link, an attachment, a
+/// lone note, and a whiteboard whose file cards point at notes (one of them
+/// missing).
+fn graph_vault() -> Fixture {
+    Fixture::new(&[
+        ("a.md", "see [[b]]"),
+        ("b.md", "see [[c]]"),
+        ("c.md", "see [[d]]"),
+        ("d.md", "the end"),
+        ("lonely.md", "no links"),
+        ("tagged.md", "#idea"),
+        ("dangling.md", "see [[gone]]"),
+        ("pic.md", "![[assets/pic.png]]"),
+        ("assets/pic.png", ""),
+        ("board.canvas", BOARD),
+    ])
+}
+
+const BOARD: &str = r#"{"nodes":[
+  {"id":"card-a","x":0,"y":0,"width":300,"height":200,"type":"file","file":"a.md"},
+  {"id":"card-c","x":320,"y":0,"width":300,"height":200,"type":"file","file":"c.md"},
+  {"id":"card-missing","x":640,"y":0,"width":300,"height":200,"type":"file","file":"missing.md"},
+  {"id":"card-text","x":0,"y":220,"width":300,"height":200,"type":"text","text":"a card"}
+],"edges":[]}"#;
+
+/// The ids of the graph the view was last given, sorted.
+fn graph_ids(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+    cx.read(|app| workspace.read(app).graph_ids_for_test())
+}
+
+/// How many times the graph view was given a graph: each one is a redraw.
+fn graph_sets(cx: &TestAppContext, workspace: &Entity<Workspace>) -> usize {
+    cx.read(|app| workspace.read(app).graph_sets_for_test())
+}
+
+fn graph_mode(cx: &TestAppContext, workspace: &Entity<Workspace>) -> GraphMode {
+    cx.read(|app| workspace.read(app).graph_mode_for_test())
+}
+
+/// What the bar says in the centre.
+fn centre(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
+    cx.read(|app| workspace.read(app).graph_bar_for_test().read(app).centre_for_test())
+}
+
+fn board_texts(cx: &TestAppContext, workspace: &Entity<Workspace>) -> HashMap<String, String> {
+    cx.read(|app| workspace.read(app).board_texts_for_test())
+}
+
+fn whiteboard(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Entity<WhiteboardView> {
+    cx.read(|app| workspace.read(app).whiteboard_for_test().cloned()).expect("a whiteboard tab")
+}
+
+#[gpui::test]
+fn the_graph_bar_filters_the_vault_graph(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    click(cx, "Graph");
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Vault);
+    assert_eq!(
+        graph_ids(cx, &workspace),
+        ["?gone", "a.md", "b.md", "board.canvas", "c.md", "d.md", "dangling.md", "lonely.md", "pic.md", "tagged.md"]
+    );
+
+    // The graph view keeps its nodes in place: a filter gives it a new graph
+    // instead of opening another tab.
+    let view = cx.read(|app| workspace.read(app).graph_for_test().cloned()).expect("a graph tab");
+    let sets = graph_sets(cx, &workspace);
+
+    click(cx, "graph-tags");
+    assert_eq!(graph_ids(cx, &workspace).len(), 11);
+    assert!(graph_ids(cx, &workspace).iter().any(|id| id == "#idea"));
+    click(cx, "graph-tags");
+    assert_eq!(graph_ids(cx, &workspace).len(), 10);
+
+    click(cx, "graph-unresolved");
+    assert_eq!(graph_ids(cx, &workspace).len(), 9);
+    assert!(!graph_ids(cx, &workspace).iter().any(|id| id == "?gone"));
+    click(cx, "graph-unresolved");
+
+    // Without orphans, the notes nothing links to and that link to nothing go.
+    click(cx, "graph-orphans");
+    assert_eq!(graph_ids(cx, &workspace), ["?gone", "a.md", "b.md", "c.md", "d.md", "dangling.md"]);
+    click(cx, "graph-orphans");
+
+    click(cx, "graph-attachments");
+    assert!(graph_ids(cx, &workspace).iter().any(|id| id == "assets/pic.png"));
+    assert_eq!(graph_ids(cx, &workspace).len(), 11);
+    click(cx, "graph-attachments");
+    assert_eq!(graph_ids(cx, &workspace).len(), 10);
+
+    assert_eq!(titles(cx, &workspace), ["Graph"]);
+    assert_eq!(cx.read(|app| workspace.read(app).graph_for_test().cloned()), Some(view), "still the same graph view");
+    assert_eq!(graph_sets(cx, &workspace), sets + 8, "one redraw per switch, and no new tab");
+}
+
+#[gpui::test]
+fn the_note_graph_shows_the_centre_and_the_depth(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { open: vec!["a.md".to_string(), "c.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    click(cx, "Graph");
+    assert!(cx.debug_bounds(selector("graph-centre")).is_none(), "the vault graph centres nothing");
+
+    // The note the window shows is the centre.
+    click(cx, "graph-note");
+    bounds(cx, "graph-centre");
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Note);
+    assert_eq!(centre(cx, &workspace), "c");
+    assert_eq!(graph_ids(cx, &workspace), ["b.md", "c.md", "d.md"]);
+
+    click(cx, "graph-depth-2");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
+    click(cx, "graph-depth-3");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "c.md", "d.md"]);
+
+    // Another note in front moves the centre; the graph follows once shown.
+    click(cx, "graph-depth-1");
+    click(cx, "tab-0-label");
+    click(cx, "tab-2-label");
+    assert_eq!(centre(cx, &workspace), "a");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md"]);
+
+    // The depth choices are only there for a note graph.
+    click(cx, "graph-vault");
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Vault);
+    assert_eq!(graph_ids(cx, &workspace).len(), 10);
+}
+
+#[gpui::test]
+fn a_note_graph_without_a_note_is_empty_and_says_so(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    assert_eq!(titles(cx, &workspace), ["Graph"]);
+    assert_eq!(active(cx, &workspace), Some(0));
+    repaint(cx);
+
+    click(cx, "graph-note");
+    assert!(graph_ids(cx, &workspace).is_empty());
+    assert_eq!(centre(cx, &workspace), "No note");
+    bounds(cx, "graph-centre");
+
+    click(cx, "graph-vault");
+    assert_eq!(graph_ids(cx, &workspace).len(), 10);
+}
+
+#[gpui::test]
+fn secondary_shift_g_toggles_the_graph_mode(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { open: vec!["a.md".to_string()], graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    assert_eq!(titles(cx, &workspace), ["a", "Graph"]);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    // The graph view has focus when it opens: the key still arrives.
+    cx.simulate_keystrokes("secondary-shift-g");
+    repaint(cx);
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Note);
+    assert_eq!(centre(cx, &workspace), "a");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md"]);
+
+    cx.simulate_keystrokes("secondary-shift-g");
+    repaint(cx);
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Vault);
+    assert_eq!(graph_ids(cx, &workspace).len(), 10);
+
+    // The key needs a graph on screen: everywhere else it does nothing.
+    click(cx, "tab-0-label");
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Vault);
+    cx.simulate_keystrokes("secondary-shift-g");
+    repaint(cx);
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Vault);
+}
+
+#[gpui::test]
+fn the_note_graph_follows_a_save(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { open: vec!["a.md".to_string()], graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    click(cx, "graph-note");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md"]);
+
+    // A link typed into the note reaches the graph once the note is saved.
+    click(cx, "tab-0-label");
+    repaint(cx);
+    cx.simulate_input(" [[d]]");
+    repaint(cx);
+    click(cx, "tab-1-label");
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md"], "not before the save");
+    advance(cx, 1100);
+    assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "d.md"]);
+    assert_eq!(graph_mode(cx, &workspace), GraphMode::Note);
+    assert_eq!(centre(cx, &workspace), "a");
+}
+
+#[gpui::test]
+fn a_whiteboard_shows_the_text_of_its_file_cards(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { open: vec!["board.canvas".to_string(), "a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+
+    let texts = board_texts(cx, &workspace);
+    assert_eq!(texts.get("a.md").map(String::as_str), Some("see [[b]]"));
+    assert_eq!(texts.get("c.md").map(String::as_str), Some("see [[d]]"));
+    assert!(!texts.contains_key("missing.md"), "a card whose file cannot be read has no text");
+    assert_eq!(status(cx, &workspace), None, "and that is not an error");
+
+    // Saving the note in its tab updates the card.
+    repaint(cx);
+    cx.simulate_input(" more");
+    repaint(cx);
+    let typed = text(cx, &workspace).expect("the note tab");
+    assert_ne!(typed, "see [[b]]");
+    advance(cx, 1100);
+    assert_eq!(board_texts(cx, &workspace).get("a.md"), Some(&typed));
+
+    // A change on disk does too.
+    write(&fixture.root, "c.md", "changed on disk");
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("c.md"))]);
+    assert_eq!(board_texts(cx, &workspace).get("c.md").map(String::as_str), Some("changed on disk"));
+    assert_eq!(status(cx, &workspace), None);
+
+    // A file card added on the board gets its text as well.
+    let board = whiteboard(cx, &workspace);
+    cx.update(|_, app| {
+        board.update(app, |view, cx| view.add_file_card("d.md".to_string(), cx));
+    });
+    repaint(cx);
+    assert_eq!(board_texts(cx, &workspace).get("d.md").map(String::as_str), Some("the end"));
+    assert_eq!(status(cx, &workspace), None);
 }
