@@ -722,6 +722,10 @@ pub fn block_at(blocks: &[Block], offset: usize) -> Option<usize>;          // t
 pub fn block_by_id(blocks: &[Block], id: &str) -> Option<usize>;            // ids are compared without case
 pub fn section(text: &str, blocks: &[Block], heading: &str) -> Option<usize>;   // the heading with that text, as `[[Note#Heading]]` finds it
 pub fn crumbs(text: &str, blocks: &[Block], index: usize) -> Vec<String>;   // the parents of a block, outermost first
+// The same three with a `Syntax` that is already read (the editor and the app have one): no second reading.
+pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block>;
+pub fn section_of(text: &str, syntax: &Syntax, blocks: &[Block], heading: &str) -> Option<usize>;
+pub fn crumbs_of(text: &str, syntax: &Syntax, blocks: &[Block], index: usize) -> Vec<String>;
 pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit;                // gives the block the id
 ```
 
@@ -734,8 +738,12 @@ pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit;                // g
   and `-`, at the end of the block's last line after a space; for a block that cannot carry it on its own line (a
   quote, a callout, a code block, a table, a math block) on a line of its own below the block, with a blank line
   between. `id_edit` writes those two forms. A block that has an id keeps it: `id_edit` is then an empty edit.
+  It is an empty edit too for a block that cannot carry an id: the front matter, a rule, a heading (a heading is
+  linked by its text) and `Other`. An id on a line of its own under a list belongs to the last item of the list.
+  A block that starts on the marker line of a list item (`- ` and then a fence) is part of that item's `own`.
 - `crumbs`: for each parent its first line as plain text: no `#`, no list marker, no task box, no block id, links
   as their shown text.
+- `section` takes `Heading` and `Heading#Subheading` (each part searched inside the section of the part before).
 - `section` compares as link resolution does: without case, and the characters a link cannot hold (`#`, `|`, `^`,
   `:`, `%%`, `[[`, `]]`) left out on both sides.
 

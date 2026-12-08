@@ -33,14 +33,14 @@ use crate::workspace::Workspace;
 ///
 /// The registry lives inside the same temporary folder, and the vault in a
 /// `vault/` subfolder, so the app never reads or writes the user's own list.
-struct Fixture {
+pub(crate) struct Fixture {
     dir: TempDir,
     /// The vault folder, canonicalized: a registry stores the canonical path.
     root: PathBuf,
 }
 
 impl Fixture {
-    fn new(files: &[(&str, &str)]) -> Self {
+    pub(crate) fn new(files: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().expect("a temporary folder");
         let vault = dir.path().join("vault");
         fs::create_dir_all(&vault).expect("the vault folder");
@@ -80,12 +80,12 @@ fn path(rel: &str) -> VaultPath {
     VaultPath::new(rel).expect("a vault path")
 }
 
-fn opening(fixture: &Fixture) -> Launch {
+pub(crate) fn opening(fixture: &Fixture) -> Launch {
     Launch { vault: Some(fixture.root.clone()), ..Launch::default() }
 }
 
 /// Opens a window on the fixture's vault (or on the picker) and waits for it.
-fn start<'a>(
+pub(crate) fn start<'a>(
     cx: &'a mut TestAppContext,
     fixture: &Fixture,
     launch: Launch,
@@ -102,7 +102,7 @@ fn start<'a>(
     (root, cx)
 }
 
-fn workspace(cx: &TestAppContext, root: &Entity<Root>) -> Entity<Workspace> {
+pub(crate) fn workspace(cx: &TestAppContext, root: &Entity<Root>) -> Entity<Workspace> {
     cx.read(|app| root.read(app).workspace_for_test().cloned()).expect("a vault is open")
 }
 
@@ -125,7 +125,7 @@ fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool
     cx.read(|app| workspace.read(app).tabs_for_test())
 }
 
-fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     tabs(cx, workspace).into_iter().map(|(title, _)| title).collect()
 }
 
@@ -133,7 +133,7 @@ fn active(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
     cx.read(|app| workspace.read(app).active_for_test())
 }
 
-fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).active_path_for_test())
 }
 
@@ -141,7 +141,7 @@ fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> 
     cx.read(|app| workspace.read(app).status_for_test().map(str::to_string))
 }
 
-fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).text_for_test(app))
 }
 
@@ -199,7 +199,7 @@ fn folded(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (bool, bool) {
     cx.read(|app| panel.read(app).folded_for_test())
 }
 
-fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).links_shown_for_test())
 }
 
@@ -209,35 +209,35 @@ fn document_width(cx: &mut VisualTestContext) -> gpui::Pixels {
 }
 
 /// A selector gpui can keep for the rest of the test.
-fn selector(key: &str) -> &'static str {
+pub(crate) fn selector(key: &str) -> &'static str {
     Box::leak(key.to_string().into_boxed_str())
 }
 
-fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
+pub(crate) fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
     cx.debug_bounds(selector(key)).unwrap_or_else(|| panic!("no element called {key:?} in the window"))
 }
 
 /// Repaints the window: gpui only hands out bounds and input handlers after a frame.
-fn repaint(cx: &mut VisualTestContext) {
+pub(crate) fn repaint(cx: &mut VisualTestContext) {
     cx.update(|_, _| {});
     cx.run_until_parked();
 }
 
 /// Lets the virtual clock move on, so due timers (autosave) run.
-fn advance(cx: &mut VisualTestContext, millis: u64) {
+pub(crate) fn advance(cx: &mut VisualTestContext, millis: u64) {
     cx.executor().advance_clock(Duration::from_millis(millis));
     cx.run_until_parked();
     repaint(cx);
 }
 
-fn click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn click(cx: &mut VisualTestContext, key: &str) {
     let center = bounds(cx, key).center();
     cx.simulate_click(center, Modifiers::default());
     cx.run_until_parked();
 }
 
 /// Presses the left button at `from`, moves to `to` and lets go: a drag.
-fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+pub(crate) fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
@@ -246,7 +246,7 @@ fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::P
 
 /// The widths of the sidebar (or the search panel in its place) and of the
 /// links panel, as whole pixels.
-fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
+pub(crate) fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
     let (sidebar, links) = cx.read(|app| workspace.read(app).panel_widths_for_test());
     (sidebar.round() as i32, links.round() as i32)
 }
@@ -1046,7 +1046,7 @@ fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> Str
     }
 }
 
-fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).switcher_for_test().is_some())
 }
 
@@ -2042,7 +2042,7 @@ fn appearance(cx: &TestAppContext) -> olivin_ui::Appearance {
     cx.read(|app| olivin_ui::theme(app).appearance)
 }
 
-fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
+pub(crate) fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
     cx.read(olivin_ui::theme_mode)
 }
 

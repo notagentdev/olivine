@@ -63,7 +63,9 @@ pub struct Root {
 impl Root {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file = settings::path();
-        olivin_ui::set_theme_mode(settings::load_from(&file).theme, cx);
+        let settings = settings::load_from(&file);
+        olivin_ui::set_theme_mode(settings.theme, cx);
+        crate::keys::apply_hotkeys(&settings.hotkeys, cx);
         let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
         if let Phase::Workspace(workspace) = &root.phase {
             let workspace = workspace.clone();
