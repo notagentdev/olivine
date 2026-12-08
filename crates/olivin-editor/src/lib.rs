@@ -3,6 +3,9 @@
 pub mod blocks;
 pub mod buffer;
 pub mod display;
+mod find;
+#[cfg(test)]
+mod find_tests;
 pub mod inline;
 pub mod layout;
 #[cfg(test)]
@@ -80,6 +83,7 @@ actions!(
 pub fn init(cx: &mut App) {
     let mut keys = bindings("Editor");
     keys.extend(bindings("Input"));
+    keys.extend(find::bindings());
     keys.extend(suggest::bindings());
     cx.bind_keys(keys);
 }
@@ -188,6 +192,8 @@ pub struct Editor {
     column_x: Column,
     selecting: bool,
     mode: Mode,
+    /// The find bar, once it was opened.
+    find: Option<find::State>,
     suggest: suggest::State,
 }
 
@@ -217,6 +223,7 @@ impl Editor {
             column_x: Column::default(),
             selecting: false,
             mode: Mode::LivePreview,
+            find: None,
             suggest: suggest::State::default(),
         }
     }
@@ -884,7 +891,7 @@ impl EntityInputHandler for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = theme(cx).background;
         let entity = cx.entity();
         let prepaint_entity = entity.clone();
@@ -902,7 +909,8 @@ impl Render for Editor {
         let paint_focus = self.focus_handle.clone();
         let context = if self.is_input() { "Input" } else { "Editor" };
 
-        div()
+        let bar = self.find_bar(window, cx);
+        Self::find_actions(div(), cx)
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -1038,7 +1046,8 @@ impl Render for Editor {
                         window.handle_input(&paint_focus, ElementInputHandler::new(column, paint_entity.clone()), cx);
 
                         let colors = theme(cx);
-                        let (selection_colour, caret_colour) = (colors.selection, colors.text);
+                        let (selection_colour, caret_colour, highlight) =
+                            (colors.selection, colors.text, colors.highlight);
                         let (selection, cursor, placeholder) = {
                             let editor = paint_entity.read(cx);
                             let empty = editor.buffer.text().is_empty();
@@ -1052,6 +1061,11 @@ impl Render for Editor {
                         let layout = paint_layout.borrow();
                         if let Some(placeholder) = placeholder {
                             layout.paint_placeholder(&placeholder, origin, window, cx);
+                        }
+                        let matches =
+                            paint_entity.read(cx).find_rects(&layout, origin, paint_scroll.get(), bounds.size.height);
+                        for rect in matches {
+                            window.paint_quad(fill(rect, highlight));
                         }
                         if let Some(range) = selection {
                             for rect in layout.selection_rects(range, origin) {
@@ -1072,6 +1086,7 @@ impl Render for Editor {
                 .size_full(),
             )
             .children(blocks::element(&mut self.state.borrow_mut(), cx))
+            .children(bar)
     }
 }
 
