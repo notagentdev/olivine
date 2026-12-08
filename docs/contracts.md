@@ -70,6 +70,7 @@ Field meanings are documented on `ParsedNote`, `Link` and `Heading` in `olivin-c
 
 ```rust
 pub fn styles(text: &str) -> Vec<StyleRun>;
+pub fn parse_and_styles(text: &str) -> (ParsedNote, Vec<StyleRun>);   // both from one pass
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleRun { pub range: Range<usize>, pub style: Style }
