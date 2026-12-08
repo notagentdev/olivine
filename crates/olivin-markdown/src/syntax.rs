@@ -183,9 +183,16 @@ impl SyntaxCache {
     }
 
     /// The same as [`syntax`], using the work of the last call for the parts that did not change.
+    /// The same as [`syntax`], using the work of the last call for the parts that did not change.
     pub fn update(&mut self, text: &str) -> &Syntax {
+        self.renew(text);
+        &self.syntax
+    }
+
+    /// Read the part of the note that changed, or all of it when that cannot be done safely.
+    fn renew(&mut self, text: &str) {
         if text == self.text {
-            return &self.syntax;
+            return;
         }
         let spliced = if self.whole { None } else { splice(&self.text, &self.syntax, text) };
         match spliced {
@@ -200,7 +207,6 @@ impl SyntaxCache {
         }
         self.text.clear();
         self.text.push_str(text);
-        &self.syntax
     }
 }
 
@@ -216,205 +222,233 @@ fn definition_like(line: &str) -> bool {
     line.starts_with('[') && line.contains("]:")
 }
 
-fn moved_by(at: usize, by: i64) -> Option<usize> {
-    usize::try_from(i64::try_from(at).ok()?.checked_add(by)?).ok()
+fn moved(range: &Range<usize>, at: &impl Fn(usize) -> usize) -> Range<usize> {
+    at(range.start)..at(range.end)
 }
 
-fn moved(range: &Range<usize>, by: i64) -> Option<Range<usize>> {
-    Some(moved_by(range.start, by)?..moved_by(range.end, by)?)
-}
-
-fn moved_prefix(prefix: &Prefix, by: i64) -> Option<Prefix> {
-    Some(match prefix {
-        Prefix::Quote { marker, callout } => Prefix::Quote { marker: moved(marker, by)?, callout: *callout },
+fn moved_prefix(prefix: &Prefix, at: &impl Fn(usize) -> usize) -> Prefix {
+    match prefix {
+        Prefix::Quote { marker, callout } => Prefix::Quote { marker: moved(marker, at), callout: *callout },
         Prefix::Item { marker, number, task } => {
-            let task = match task {
-                Some(task) => Some(Task { range: moved(&task.range, by)?, done: task.done }),
-                None => None,
-            };
-            Prefix::Item { marker: moved(marker, by)?, number: *number, task }
+            let task = task.as_ref().map(|task| Task { range: moved(&task.range, at), done: task.done });
+            Prefix::Item { marker: moved(marker, at), number: *number, task }
         }
-        Prefix::Footnote { marker } => Prefix::Footnote { marker: moved(marker, by)? },
-    })
+        Prefix::Footnote { marker } => Prefix::Footnote { marker: moved(marker, at) },
+    }
 }
 
-fn moved_kind(kind: LineKind, by: i64) -> Option<LineKind> {
-    Some(match kind {
-        LineKind::TableHead(index) => {
-            LineKind::TableHead(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
-        }
-        LineKind::TableDelimiter(index) => {
-            LineKind::TableDelimiter(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
-        }
-        LineKind::TableRow(index) => {
-            LineKind::TableRow(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
-        }
+/// A table line whose table index is moved by `at`.
+fn table_index(kind: LineKind, at: impl Fn(usize) -> usize) -> LineKind {
+    match kind {
+        LineKind::TableHead(index) => LineKind::TableHead(at(index)),
+        LineKind::TableDelimiter(index) => LineKind::TableDelimiter(at(index)),
+        LineKind::TableRow(index) => LineKind::TableRow(at(index)),
         other => other,
-    })
+    }
+}
+
+/// `at` moved from the old text into the new one, where `from..to` took the place of `from..from`.
+fn after(at: usize, from: usize, to: usize) -> usize {
+    at.saturating_sub(from).saturating_add(to)
+}
+
+/// Where two texts differ: the bytes before `prefix` are the same in both, and so are the bytes from
+/// `old_end` and `new_end` on.
+struct Change {
+    prefix: usize,
+    old_end: usize,
+    new_end: usize,
+}
+
+impl Change {
+    fn find(old: &str, new: &str) -> Change {
+        let (old_len, new_len) = (old.len(), new.len());
+        let (mut prefix, mut suffix) = (0, 0);
+        while prefix < old_len.min(new_len) && old.as_bytes().get(prefix) == new.as_bytes().get(prefix) {
+            prefix += 1;
+        }
+        while prefix > 0 && !new.is_char_boundary(prefix) {
+            prefix -= 1;
+        }
+        let limit = old_len.min(new_len) - prefix;
+        while suffix < limit && old.as_bytes().get(old_len - 1 - suffix) == new.as_bytes().get(new_len - 1 - suffix) {
+            suffix += 1;
+        }
+        while suffix > 0 && (!new.is_char_boundary(new_len - suffix) || !old.is_char_boundary(old_len - suffix)) {
+            suffix -= 1;
+        }
+        Change { prefix, old_end: old_len - suffix, new_end: new_len - suffix }
+    }
+}
+
+/// A window of the note that has to be read again: which lines it covers and where it sits.
+struct Plan {
+    change: Change,
+    /// The first and the last line the window covers.
+    start: usize,
+    end: usize,
+    /// The window in the new text: its start is where the line at `start` begins.
+    window: Range<usize>,
+    /// How many tables the window held.
+    tables: usize,
+}
+
+impl Plan {
+    /// Where a window can be cut around the change, or `None` when no window can be cut safely.
+    fn find(old: &str, cached: &Syntax, new: &str) -> Option<Plan> {
+        if old.is_empty() || cached.lines.is_empty() {
+            return None;
+        }
+        let change = Change::find(old, new);
+        // A window may only be cut at a blank line that is not inside anything, and the line the change
+        // is on must hold nothing that reaches over such a cut.
+        let seam_start = new.get(..change.prefix)?.rfind('\n').map_or(0, |at| at + 1);
+        let seam_end = new.get(change.new_end..)?.find('\n').map_or(new.len(), |at| change.new_end + at);
+        if volatile(new.get(seam_start..seam_end)?) {
+            return None;
+        }
+        let at = change.prefix.min(old.len().saturating_sub(1));
+        let touched = cached.lines.iter().rev().find(|line| line.range.start <= at)?;
+        if matches!(touched.kind, LineKind::Math | LineKind::MathEdge | LineKind::Html) {
+            return None;
+        }
+        if cached
+            .spans
+            .get(touched.spans.clone())
+            .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Comment)))
+        {
+            return None;
+        }
+        let start = cached
+            .lines
+            .iter()
+            .enumerate()
+            .take_while(|(_, line)| line.range.start <= change.prefix)
+            .filter(|(index, _)| cut_at(&cached.lines, *index))
+            .map(|(index, _)| index)
+            .last()?;
+        let end = cached
+            .lines
+            .iter()
+            .enumerate()
+            .skip(start)
+            .find(|(index, line)| line.range.start >= change.old_end && cut_at(&cached.lines, *index))
+            .map(|(index, _)| index)?;
+        let base = cached.lines.get(start)?.range.start;
+        let border = cached.lines.get(end)?.range.end;
+        let window = base..after(border, change.old_end, change.new_end);
+        new.get(window.clone())?;
+        let tables =
+            cached.tables.iter().filter(|table| table.lines.start >= start && table.lines.end <= end + 1).count();
+        Some(Plan { change, start, end, window, tables })
+    }
+
+    /// Read the window again, or `None` when it does not read as the old one did.
+    fn read(&self, cached: &Syntax, new: &str) -> Option<Syntax> {
+        let reparsed = syntax(new.get(self.window.clone())?);
+        if reparsed.lines.len() != self.end + 1 - self.start {
+            return None;
+        }
+        let last = reparsed.lines.len().saturating_sub(1);
+        if !cut_at(&reparsed.lines, 0) || !cut_at(&reparsed.lines, last) {
+            return None;
+        }
+        if reparsed.tables.len() != self.tables {
+            return None;
+        }
+        let at = |byte: usize| byte.saturating_sub(self.window.start);
+        // The lines the window starts with, and the one it ends with, must read as they did.
+        for (index, old_line) in cached.lines.iter().enumerate().skip(self.start) {
+            if index != self.end && old_line.range.end > self.change.prefix {
+                break;
+            }
+            let new_line = reparsed.lines.get(index - self.start)?;
+            let reads = same(
+                new_line,
+                reparsed.spans.get(new_line.spans.clone())?,
+                old_line,
+                cached.spans.get(old_line.spans.clone())?,
+                &at,
+            );
+            if !reads {
+                return None;
+            }
+        }
+        Some(reparsed)
+    }
+
+    /// Put the window, read again, back into the note, or `None` when its lines do not fit.
+    fn build(&self, cached: &Syntax, window: &Syntax) -> Option<Syntax> {
+        let base = |byte: usize| byte.saturating_add(self.window.start);
+        let mut out = Syntax::default();
+        for index in 0..self.start {
+            let line = cached.lines.get(index)?;
+            let spans = out.spans.len();
+            for span in cached.spans.get(line.spans.clone())? {
+                out.spans.push(span.clone());
+            }
+            out.lines.push(Line {
+                range: line.range.clone(),
+                kind: line.kind,
+                prefix: line.prefix.clone(),
+                spans: spans..out.spans.len(),
+            });
+        }
+        let head = out.tables.len();
+        for table in cached.tables.iter().filter(|table| table.lines.end <= self.start) {
+            out.tables.push(table.clone());
+        }
+        for line in &window.lines {
+            let spans = out.spans.len();
+            for span in window.spans.get(line.spans.clone())? {
+                out.spans.push(Span { range: moved(&span.range, &base), kind: span.kind.clone() });
+            }
+            out.lines.push(Line {
+                range: moved(&line.range, &base),
+                kind: table_index(line.kind, |index| index.saturating_add(head)),
+                prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, &base)).collect(),
+                spans: spans..out.spans.len(),
+            });
+        }
+        for table in &window.tables {
+            out.tables.push(Table {
+                lines: moved(&table.lines, &|index| index.saturating_add(self.start)),
+                alignments: table.alignments.clone(),
+                rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &base)).collect()).collect(),
+            });
+        }
+        // The tail only moves.
+        let (old_end, new_end) = (self.change.old_end, self.change.new_end);
+        let tail = |byte: usize| after(byte, old_end, new_end);
+        for index in self.end + 1..cached.lines.len() {
+            let line = cached.lines.get(index)?;
+            let spans = out.spans.len();
+            for span in cached.spans.get(line.spans.clone())? {
+                out.spans.push(Span { range: moved(&span.range, &tail), kind: span.kind.clone() });
+            }
+            out.lines.push(Line {
+                range: moved(&line.range, &tail),
+                kind: table_index(line.kind, |index| index.saturating_sub(self.tables)),
+                prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, &tail)).collect(),
+                spans: spans..out.spans.len(),
+            });
+        }
+        for table in cached.tables.iter().filter(|table| table.lines.start > self.end) {
+            out.tables.push(Table {
+                lines: table.lines.clone(),
+                alignments: table.alignments.clone(),
+                rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &tail)).collect()).collect(),
+            });
+        }
+        Some(out)
+    }
 }
 
 /// Read again only the changed part of a note, or `None` when that cannot be done safely.
 fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
-    let (old_len, new_len) = (old.len(), new.len());
-    if old_len == 0 || cached.lines.is_empty() {
-        return None;
-    }
-    let (mut prefix, mut suffix) = (0, 0);
-    while prefix < old_len.min(new_len) && old.as_bytes().get(prefix) == new.as_bytes().get(prefix) {
-        prefix += 1;
-    }
-    while prefix > 0 && !new.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let limit = old_len.min(new_len) - prefix;
-    while suffix < limit && old.as_bytes().get(old_len - 1 - suffix) == new.as_bytes().get(new_len - 1 - suffix) {
-        suffix += 1;
-    }
-    while suffix > 0 && (!new.is_char_boundary(new_len - suffix) || !old.is_char_boundary(old_len - suffix)) {
-        suffix -= 1;
-    }
-    let old_end = old_len - suffix;
-    let new_end = new_len - suffix;
-    // A window may only be cut at a blank line that is not inside anything, and the line the change
-    // is on must hold nothing that reaches over such a cut.
-    let seam_start = new.get(..prefix)?.rfind('\n').map_or(0, |at| at + 1);
-    let seam_end = new.get(new_end..)?.find('\n').map_or(new_len, |at| new_end + at);
-    if volatile(new.get(seam_start..seam_end)?) {
-        return None;
-    }
-    let at = prefix.min(old_len.saturating_sub(1));
-    let change = cached.lines.iter().rev().find(|line| line.range.start <= at)?;
-    if matches!(change.kind, LineKind::Math | LineKind::MathEdge | LineKind::Html) {
-        return None;
-    }
-    if cached
-        .spans
-        .get(change.spans.clone())
-        .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Comment)))
-    {
-        return None;
-    }
-    let start = cached
-        .lines
-        .iter()
-        .enumerate()
-        .take_while(|(_, line)| line.range.start <= prefix)
-        .filter(|(index, _)| cut_at(&cached.lines, *index))
-        .map(|(index, _)| index)
-        .last()?;
-    let end = cached
-        .lines
-        .iter()
-        .enumerate()
-        .skip(start)
-        .find(|(index, line)| line.range.start >= old_end && cut_at(&cached.lines, *index))
-        .map(|(index, _)| index)?;
-    let base = cached.lines.get(start)?.range.start;
-    let border = cached.lines.get(end)?.range.end;
-    let delta = i64::try_from(new_len).ok()? - i64::try_from(old_len).ok()?;
-    let window = new.get(base..moved_by(border, delta)?)?;
-    let reparsed = syntax(window);
-    if reparsed.lines.len() != end + 1 - start {
-        return None;
-    }
-    let first = 0;
-    let last = reparsed.lines.len().saturating_sub(1);
-    if !cut_at(&reparsed.lines, first) || !cut_at(&reparsed.lines, last) {
-        return None;
-    }
-    let window_tables =
-        cached.tables.iter().filter(|table| table.lines.start >= start && table.lines.end <= end + 1).count();
-    if reparsed.tables.len() != window_tables {
-        return None;
-    }
-    let shift = i64::try_from(base).ok()?;
-    // The lines the window starts with, and the one it ends with, must read as they did.
-    for (index, old_line) in cached.lines.iter().enumerate().skip(start) {
-        if index != end && old_line.range.end > prefix {
-            break;
-        }
-        let new_line = reparsed.lines.get(index - start)?;
-        let reads = same(
-            new_line,
-            reparsed.spans.get(new_line.spans.clone())?,
-            old_line,
-            cached.spans.get(old_line.spans.clone())?,
-            -shift,
-        )?;
-        if !reads {
-            return None;
-        }
-    }
-    // Head, unchanged: the change lies after it.
-    let mut out = Syntax::default();
-    for index in 0..start {
-        let line = cached.lines.get(index)?;
-        let spans = out.spans.len();
-        for span in cached.spans.get(line.spans.clone())? {
-            out.spans.push(span.clone());
-        }
-        out.lines.push(Line {
-            range: line.range.clone(),
-            kind: line.kind,
-            prefix: line.prefix.clone(),
-            spans: spans..out.spans.len(),
-        });
-    }
-    let head_table = i64::try_from(out.tables.len()).ok()?;
-    for table in cached.tables.iter().filter(|table| table.lines.end <= start) {
-        out.tables.push(table.clone());
-    }
-    // Window, read again; the shift makes its ranges absolute again.
-    for line in &reparsed.lines {
-        let spans = out.spans.len();
-        for span in reparsed.spans.get(line.spans.clone())? {
-            out.spans.push(Span { range: moved(&span.range, shift)?, kind: span.kind.clone() });
-        }
-        out.lines.push(Line {
-            range: moved(&line.range, shift)?,
-            kind: moved_kind(line.kind, head_table)?,
-            prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, shift)).collect::<Option<Vec<_>>>()?,
-            spans: spans..out.spans.len(),
-        });
-    }
-    for table in &reparsed.tables {
-        out.tables.push(Table {
-            lines: moved(&table.lines, i64::try_from(start).ok()?)?,
-            alignments: table.alignments.clone(),
-            rows: table
-                .rows
-                .iter()
-                .map(|row| row.iter().map(|cell| moved(cell, shift)).collect::<Option<Vec<_>>>())
-                .collect::<Option<Vec<_>>>()?,
-        });
-    }
-    // Tail, unchanged: only its place moves.
-    let tail_table = -i64::try_from(window_tables).ok()?;
-    for index in end + 1..cached.lines.len() {
-        let line = cached.lines.get(index)?;
-        let spans = out.spans.len();
-        for span in cached.spans.get(line.spans.clone())? {
-            out.spans.push(Span { range: moved(&span.range, delta)?, kind: span.kind.clone() });
-        }
-        out.lines.push(Line {
-            range: moved(&line.range, delta)?,
-            kind: moved_kind(line.kind, tail_table)?,
-            prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, delta)).collect::<Option<Vec<_>>>()?,
-            spans: spans..out.spans.len(),
-        });
-    }
-    for table in cached.tables.iter().filter(|table| table.lines.start > end) {
-        out.tables.push(Table {
-            lines: table.lines.clone(),
-            alignments: table.alignments.clone(),
-            rows: table
-                .rows
-                .iter()
-                .map(|row| row.iter().map(|cell| moved(cell, delta)).collect::<Option<Vec<_>>>())
-                .collect::<Option<Vec<_>>>()?,
-        });
-    }
-    Some(out)
+    let plan = Plan::find(old, cached, new)?;
+    let window = plan.read(cached, new)?;
+    plan.build(cached, &window)
 }
 
 /// Whether a window of the note may start or end at the line at `index`: where the note can be split
@@ -448,25 +482,31 @@ fn cut_at(lines: &[Line], index: usize) -> bool {
     }
 }
 
-/// Whether two lines read the same, the old one moved by `by`.
-fn same(new_line: &Line, new_spans: &[Span], old_line: &Line, old_spans: &[Span], by: i64) -> Option<bool> {
+/// Whether two lines read the same, the old one moved by `at`.
+fn same(
+    new_line: &Line,
+    new_spans: &[Span],
+    old_line: &Line,
+    old_spans: &[Span],
+    at: &impl Fn(usize) -> usize,
+) -> bool {
     if new_line.kind != old_line.kind || new_line.prefix.len() != old_line.prefix.len() {
-        return Some(false);
+        return false;
     }
     for (new, old) in new_line.prefix.iter().zip(old_line.prefix.iter()) {
-        if *new != moved_prefix(old, by)? {
-            return Some(false);
+        if *new != moved_prefix(old, at) {
+            return false;
         }
     }
     if new_spans.len() != old_spans.len() {
-        return Some(false);
+        return false;
     }
     for (new, old) in new_spans.iter().zip(old_spans.iter()) {
-        if new.kind != old.kind || new.range != moved(&old.range, by)? {
-            return Some(false);
+        if new.kind != old.kind || new.range != moved(&old.range, at) {
+            return false;
         }
     }
-    Some(true)
+    true
 }
 
 // ---------------------------------------------------------------- line helpers
@@ -1975,6 +2015,55 @@ mod tests {
         );
         for (name, time) in phases(&line, 3) {
             println!("  {name}: {time:?}");
+        }
+    }
+
+    /// A note of about 300,000 bytes, its blocks on both sides of a blank line, as `tests/syntax.rs`
+    /// benchmarks it.
+    fn big_note(blocks: usize) -> String {
+        let mut text = String::with_capacity(blocks * 180);
+        for index in 0..blocks {
+            text.push_str(&format!("## Block {index}\n\n"));
+            text.push_str("Some **bold**, *emphasis* and `code` with a [[link]] and #tag.\n\n");
+            text.push_str("- [x] done\n- an item with ==highlight==\n\n");
+            text.push_str("> a quote\n> over two lines\n\n");
+            text.push_str("| a | b |\n| - | - |\n| 1 | 2 |\n\n");
+        }
+        text
+    }
+
+    /// How one update of `text`, with a character typed in the middle, splits between the three
+    /// phases of a splice. Test only, so no clock runs in a normal build.
+    fn splice_phases(text: &str, rounds: usize) -> Vec<(&'static str, Duration)> {
+        const NAMES: [&str; 3] = ["find", "read", "build"];
+        let cached = syntax(text);
+        let middle = text.len() / 2;
+        let at = (0..=middle).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
+        let changed = format!("{}x{}", text.get(..at).unwrap_or_default(), text.get(at..).unwrap_or_default());
+        let mut best = [Duration::MAX; NAMES.len()];
+        for _ in 0..rounds {
+            let clock = Instant::now();
+            let plan =
+                Plan::find(text, &cached, &changed).unwrap_or_else(|| panic!("no window in {} bytes", text.len()));
+            best[0] = best[0].min(clock.elapsed());
+            let clock = Instant::now();
+            let window = plan.read(&cached, &changed).expect("the window reads as it did");
+            best[1] = best[1].min(clock.elapsed());
+            let clock = Instant::now();
+            plan.build(&cached, &window).expect("the window fits the note");
+            best[2] = best[2].min(clock.elapsed());
+        }
+        NAMES.iter().copied().zip(best).collect()
+    }
+
+    #[test]
+    #[ignore = "benchmark: 300,000 bytes take a moment to read"]
+    fn the_phases_of_an_update() {
+        for (note, text) in [("with blank lines", big_note(1800)), ("without blank lines", editor_note(5000))] {
+            println!("{note}: {} bytes", text.len());
+            for (phase, time) in splice_phases(&text, 5) {
+                println!("  {phase}: {time:?}");
+            }
         }
     }
 
