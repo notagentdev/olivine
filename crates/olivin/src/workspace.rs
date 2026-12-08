@@ -731,6 +731,7 @@ impl Workspace {
                 self.save_all(cx);
                 cx.emit(WorkspaceEvent::CloseVault);
             }
+            _ => {}
         }
     }
 
