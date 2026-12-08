@@ -259,7 +259,7 @@ fn the_marked_row_is_scrolled_into_view(cx: &mut TestAppContext) {
     let entity = switcher(cx, &host);
     let matches: Vec<FileMatch> = (0..50).map(|number| found(&format!("note{number}.md"), &[])).collect();
     set(cx, &host, matches);
-    assert_eq!(bounds(cx, "switcher").size.width, px(WIDTH), "the panel is 560 wide");
+    assert_eq!(bounds(cx, "switcher").size.width, px(WIDTH), "the panel is 640 wide");
     assert_eq!(maybe_bounds(cx, "switcher-row-49"), None, "the last row is below the list");
 
     cx.simulate_keystrokes("up");

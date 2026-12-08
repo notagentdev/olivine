@@ -12,10 +12,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui::{
-    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px,
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px, size,
 };
 use olivin_canvas::CanvasDoc;
-use olivin_core::{Link, LinkKind, VaultPath};
+use olivin_core::{Camera, Link, LinkKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
 use olivin_graph_view::GraphViewEvent;
 use olivin_vault::{VaultEvent, VaultRegistry};
@@ -184,6 +184,12 @@ fn outgoing(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
 fn headings(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (String, String) {
     let panel = links(cx, workspace);
     cx.read(|app| panel.read(app).headings_for_test())
+}
+
+/// Whether each list of the links panel is folded away, in order.
+fn folded(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (bool, bool) {
+    let panel = links(cx, workspace);
+    cx.read(|app| panel.read(app).folded_for_test())
 }
 
 fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
@@ -620,7 +626,7 @@ fn the_links_panel_lists_the_notes_around_the_open_one(cx: &mut TestAppContext) 
     assert_eq!(links_note(cx, &workspace).as_deref(), Some("a.md"));
     assert_eq!(backlinks(cx, &workspace), ["b"]);
     assert_eq!(outgoing(cx, &workspace), ["b", "c"]);
-    assert_eq!(headings(cx, &workspace), ("Linked from (1)".to_string(), "Links to (2)".to_string()));
+    assert_eq!(headings(cx, &workspace), ("Linked mentions (1)".to_string(), "Outgoing links (2)".to_string()));
     bounds(cx, "backlinks-0");
     bounds(cx, "links-0");
     bounds(cx, "links-1");
@@ -629,8 +635,8 @@ fn the_links_panel_lists_the_notes_around_the_open_one(cx: &mut TestAppContext) 
     click(cx, "row-2");
     assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
     assert_eq!(outgoing(cx, &workspace), ["a"]);
-    assert_eq!(headings(cx, &workspace).0, "Linked from (1)");
-    assert_eq!(headings(cx, &workspace).1, "Links to (1)");
+    assert_eq!(headings(cx, &workspace).0, "Linked mentions (1)");
+    assert_eq!(headings(cx, &workspace).1, "Outgoing links (1)");
 }
 
 #[gpui::test]
@@ -648,7 +654,7 @@ fn the_links_panel_follows_the_active_tab(cx: &mut TestAppContext) {
     assert_eq!(links_note(cx, &workspace).as_deref(), Some("a.md"));
     assert!(backlinks(cx, &workspace).is_empty());
     assert_eq!(outgoing(cx, &workspace), ["b"]);
-    assert_eq!(headings(cx, &workspace), ("Linked from (0)".to_string(), "Links to (1)".to_string()));
+    assert_eq!(headings(cx, &workspace), ("Linked mentions (0)".to_string(), "Outgoing links (1)".to_string()));
 
     click(cx, "row-1");
     assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
@@ -663,6 +669,33 @@ fn the_links_panel_follows_the_active_tab(cx: &mut TestAppContext) {
     click(cx, "tab-1-label");
     assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
     assert_eq!(backlinks(cx, &workspace), ["a"]);
+}
+
+#[gpui::test]
+fn a_links_heading_hides_and_shows_its_rows(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "see [[b]]"), ("b.md", "back to [[a]]")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (_root, cx) = start(cx, &fixture, launch);
+    repaint(cx);
+    bounds(cx, "backlinks-0");
+    bounds(cx, "links-0");
+
+    let workspace = workspace(cx, &_root);
+    assert_eq!(folded(cx, &workspace), (false, false));
+
+    click(cx, "backlinks-heading");
+    assert_eq!(folded(cx, &workspace), (true, false), "the mentions are folded away");
+    bounds(cx, "links-0");
+
+    click(cx, "backlinks-heading");
+    assert_eq!(folded(cx, &workspace), (false, false), "and back");
+    bounds(cx, "backlinks-0");
+
+    click(cx, "links-heading");
+    assert_eq!(folded(cx, &workspace), (false, true), "the links are folded away too");
+    click(cx, "links-heading");
+    assert_eq!(folded(cx, &workspace), (false, false));
+    bounds(cx, "links-0");
 }
 
 #[gpui::test]
@@ -702,7 +735,7 @@ fn the_links_panel_refreshes_when_the_links_change(cx: &mut TestAppContext) {
     write(&fixture.root, "c.md", "points at [[a]]");
     apply(cx, &workspace, vec![VaultEvent::Changed(path("c.md"))]);
     assert_eq!(backlinks(cx, &workspace), ["c"]);
-    assert_eq!(headings(cx, &workspace).0, "Linked from (1)");
+    assert_eq!(headings(cx, &workspace).0, "Linked mentions (1)");
 }
 
 #[gpui::test]
@@ -912,6 +945,33 @@ fn centre(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
     cx.read(|app| workspace.read(app).graph_bar_for_test().read(app).centre_for_test())
 }
 
+/// Where the graph view shows its world.
+fn camera(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Camera {
+    let graph = cx.read(|app| workspace.read(app).graph_for_test().cloned()).expect("a graph tab");
+    cx.read(|app| graph.read(app).camera())
+}
+
+/// Whether the box of graph filters is open.
+fn bar_open(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+    cx.read(|app| workspace.read(app).graph_bar_for_test().read(app).open_for_test())
+}
+
+/// Hands the camera to the test, so the graph view stops gliding towards a fit
+/// and only a press can move it.
+fn take_camera(cx: &mut TestAppContext, workspace: &Entity<Workspace>) {
+    let graph = cx.read(|app| workspace.read(app).graph_for_test().cloned()).expect("a graph tab");
+    cx.update(|app| {
+        let camera = graph.read(app).camera();
+        graph.update(app, |view, cx| view.set_camera(camera, cx));
+    });
+    cx.run_until_parked();
+}
+
+/// The box of graph controls, open, as it is drawn.
+fn graph_box(cx: &mut VisualTestContext) -> gpui::Bounds<gpui::Pixels> {
+    bounds(cx, "graph-controls-box")
+}
+
 fn board_texts(cx: &TestAppContext, workspace: &Entity<Workspace>) -> HashMap<String, String> {
     cx.read(|app| workspace.read(app).board_texts_for_test())
 }
@@ -991,6 +1051,8 @@ fn the_graph_bar_filters_the_vault_graph(cx: &mut TestAppContext) {
     let view = cx.read(|app| workspace.read(app).graph_for_test().cloned()).expect("a graph tab");
     let sets = graph_sets(cx, &workspace);
 
+    // The switches are behind the gear in the corner.
+    click(cx, "graph-controls");
     click(cx, "graph-tags");
     assert_eq!(graph_ids(cx, &workspace).len(), 11);
     assert!(graph_ids(cx, &workspace).iter().any(|id| id == "#idea"));
@@ -1028,6 +1090,7 @@ fn the_note_graph_shows_the_centre_and_the_depth(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds(selector("graph-centre")).is_none(), "the vault graph centres nothing");
 
     // The note the window shows is the centre.
+    click(cx, "graph-controls");
     click(cx, "graph-note");
     bounds(cx, "graph-centre");
     assert_eq!(graph_mode(cx, &workspace), GraphMode::Note);
@@ -1062,6 +1125,7 @@ fn a_note_graph_without_a_note_is_empty_and_says_so(cx: &mut TestAppContext) {
     assert_eq!(active(cx, &workspace), Some(0));
     repaint(cx);
 
+    click(cx, "graph-controls");
     click(cx, "graph-note");
     assert!(graph_ids(cx, &workspace).is_empty());
     assert_eq!(centre(cx, &workspace), "No note");
@@ -1106,6 +1170,7 @@ fn the_note_graph_follows_a_save(cx: &mut TestAppContext) {
     let launch = Launch { open: vec!["a.md".to_string()], graph: true, ..opening(&fixture) };
     let (root, cx) = start(cx, &fixture, launch);
     let workspace = workspace(cx, &root);
+    click(cx, "graph-controls");
     click(cx, "graph-note");
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md"]);
 
@@ -1120,6 +1185,86 @@ fn the_note_graph_follows_a_save(cx: &mut TestAppContext) {
     assert_eq!(graph_ids(cx, &workspace), ["a.md", "b.md", "d.md"]);
     assert_eq!(graph_mode(cx, &workspace), GraphMode::Note);
     assert_eq!(centre(cx, &workspace), "a");
+}
+
+#[gpui::test]
+fn the_graph_controls_sit_in_the_corner_and_open_and_close(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    let document = bounds(cx, "document");
+
+    // Closed, it is one button, 8 from the top and the right of the document.
+    let closed = bounds(cx, "graph-controls");
+    assert_eq!(closed.top(), document.top() + px(8.));
+    assert_eq!(closed.right(), document.right() - px(8.));
+    assert!(cx.debug_bounds(selector("graph-controls-box")).is_none(), "no box behind it");
+
+    // Open, it is a box of 240 in the same corner, with a way to close it.
+    click(cx, "graph-controls");
+    let open = graph_box(cx);
+    assert_eq!(open.size.width, px(240.));
+    assert_eq!(open.top(), document.top() + px(8.));
+    assert_eq!(open.right(), document.right() - px(8.));
+    bounds(cx, "graph-controls-close");
+    assert!(bar_open(cx, &workspace));
+
+    click(cx, "graph-controls-close");
+    assert!(!bar_open(cx, &workspace), "closed again");
+    assert_eq!(bounds(cx, "graph-controls").size, closed.size, "back to one button");
+}
+
+#[gpui::test]
+fn a_press_on_the_graph_controls_does_not_reach_the_graph(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    take_camera(cx, &workspace);
+    click(cx, "graph-controls");
+    let box_ = graph_box(cx);
+    let before = camera(cx, &workspace);
+
+    // A drag on the title row, beside the switch rows: the graph under the box
+    // would pan if the press reached it.
+    let start = box_.origin + point(px(40.), px(14.));
+    let end = start + point(px(60.), px(40.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    assert_eq!(camera(cx, &workspace), before, "the box keeps the press to itself");
+}
+
+#[gpui::test]
+fn a_switch_changes_the_nodes_and_leaves_the_camera_alone(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    take_camera(cx, &workspace);
+    click(cx, "graph-controls");
+    let (ids, before) = (graph_ids(cx, &workspace).len(), camera(cx, &workspace));
+
+    click(cx, "graph-tags");
+    assert_eq!(graph_ids(cx, &workspace).len(), ids + 1, "the tag joins the graph");
+    assert_eq!(camera(cx, &workspace), before, "and the view does not jump");
+}
+
+#[gpui::test]
+fn the_status_box_and_the_graph_controls_do_not_overlap(cx: &mut TestAppContext) {
+    let fixture = graph_vault();
+    let launch = Launch { graph: true, ..opening(&fixture) };
+    let (_root, cx) = start(cx, &fixture, launch);
+    cx.simulate_resize(size(px(800.), px(600.)));
+    repaint(cx);
+    click(cx, "graph-controls");
+
+    let status = bounds(cx, "status");
+    let open = graph_box(cx);
+    assert!(!open.intersects(&status), "the box {open:?} touches the status box {status:?}");
 }
 
 #[gpui::test]
@@ -1254,6 +1399,45 @@ fn a_press_beside_the_switcher_closes_it(cx: &mut TestAppContext) {
     repaint(cx);
     assert!(!switcher_shown(cx, &workspace));
     assert!(tabs(cx, &workspace).is_empty(), "and it opened nothing");
+}
+
+#[gpui::test]
+fn a_press_on_the_switcher_box_keeps_it_open(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+
+    // The field, left of its text: the press lands on the box, not on the layer under it.
+    let field = bounds(cx, "switcher").origin + point(px(20.), px(20.));
+    cx.simulate_click(field, Modifiers::none());
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+    assert!(tabs(cx, &workspace).is_empty(), "and it opened nothing");
+}
+
+#[gpui::test]
+fn the_switcher_is_640_wide_until_the_window_is_narrow(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert_eq!(bounds(cx, "switcher").size.width, px(640.));
+
+    // Narrower than the box plus its margins: it keeps 16 at each side.
+    cx.simulate_resize(size(px(500.), px(800.)));
+    repaint(cx);
+    let narrow = bounds(cx, "switcher").size.width;
+    assert_eq!(narrow, px(500. - 32.));
+    assert!(narrow <= px(500. - 32.), "the box fits in the window");
+    assert!(switcher_shown(cx, &workspace));
 }
 
 #[gpui::test]
