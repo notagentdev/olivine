@@ -41,6 +41,9 @@ const FIT_PADDING: f32 = 40.0;
 const ZOOM_PER_PIXEL: f32 = 0.0025;
 /// Line height that turns wheel notches into pixels.
 const SCROLL_LINE_HEIGHT: f32 = 20.0;
+/// How long the camera has to stay still before the picture counts as at
+/// rest again: the motion is still under way while the user is scrolling.
+const QUIET_TIME: std::time::Duration = std::time::Duration::from_millis(150);
 
 pub enum GraphViewEvent {
     /// The user opened a node; carries [`olivin_core::GraphNode::id`].
@@ -64,6 +67,11 @@ struct Scene {
     radii: Vec<f32>,
     colors: Vec<Hsla>,
     edges: Vec<(u32, u32)>,
+    /// Every edge's slot, for a frame that draws them all.
+    slots: Vec<u32>,
+    /// Edges best first, so a frame over the budget drops the same ones every
+    /// time (see [`plain::edge_rank`]).
+    edge_rank: Vec<u32>,
     /// Compressed neighbour lists: node `i`'s neighbours are
     /// `neighbours[offsets[i]..offsets[i + 1]]`.
     offsets: Vec<u32>,
@@ -79,6 +87,8 @@ impl Scene {
             radii: Vec::new(),
             colors: Vec::new(),
             edges: Vec::new(),
+            slots: Vec::new(),
+            edge_rank: Vec::new(),
             offsets: vec![0],
             neighbours: Vec::new(),
             label_order: Vec::new(),
@@ -141,6 +151,8 @@ impl Scene {
                 .collect(),
             radii,
             colors,
+            slots: (0..edges.len() as u32).collect(),
+            edge_rank: plain::edge_rank(&edges, count),
             edges,
             offsets,
             neighbours,
@@ -184,6 +196,11 @@ pub struct GraphView {
     fitting: bool,
     /// A graph has been shown; following does not start again for a later one.
     following_done: bool,
+    /// The camera was moved recently: the picture still counts as moving
+    /// until it has been quiet for [`QUIET_TIME`].
+    camera_moving: bool,
+    /// Counts camera inputs, so an older quiet timer cannot end a newer motion.
+    camera_epoch: u64,
     meter: Rc<RefCell<Meter>>,
 }
 
@@ -211,6 +228,8 @@ impl GraphView {
             drag: None,
             fitting: false,
             following_done: false,
+            camera_moving: false,
+            camera_epoch: 0,
             meter: Rc::new(RefCell::new(Meter::new())),
         }
     }
@@ -286,6 +305,42 @@ impl GraphView {
             .map(|index| index as u32);
     }
 
+    /// What the view shows: the world point at its centre and view pixels
+    /// per world unit.
+    pub fn camera(&self) -> Camera {
+        self.camera
+    }
+
+    /// Shows a different part of the world. Counts as the user taking the
+    /// camera over: the view stops following the layout.
+    pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>) {
+        self.fitting = false;
+        self.camera = camera;
+        self.camera_is_moving(cx);
+        cx.notify();
+    }
+
+    /// Marks a camera input: the picture counts as moving until the input has
+    /// been quiet for [`QUIET_TIME`], and one last frame then draws every
+    /// edge again.
+    fn camera_is_moving(&mut self, cx: &mut Context<Self>) {
+        self.camera_moving = true;
+        self.camera_epoch += 1;
+        let epoch = self.camera_epoch;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(QUIET_TIME).await;
+            this.update(cx, |view, cx| {
+                if view.camera_epoch != epoch {
+                    return;
+                }
+                view.camera_moving = false;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Cursor position in view pixels; `None` before the first paint.
     fn view_position(&self, position: gpui::Point<Pixels>) -> Option<Vec2> {
         let bounds = self.bounds.get()?;
@@ -312,7 +367,7 @@ impl GraphView {
     /// Whether another frame has to follow this one: the layout is still
     /// moving, the camera follows it, or a drag is in progress.
     fn animating(&self, snapshot: Option<&Snapshot>) -> bool {
-        self.drag.is_some() || self.fitting || snapshot.is_some_and(|snapshot| !snapshot.settled)
+        self.drag.is_some() || self.fitting || self.camera_moving || snapshot.is_some_and(|snapshot| !snapshot.settled)
     }
 
     fn hit(&self, view: Vec2, viewport: Vec2) -> Option<u32> {
@@ -436,6 +491,7 @@ impl GraphView {
         self.fitting = false;
         self.camera.zoom_about(view, viewport, (dy * ZOOM_PER_PIXEL).exp());
         self.set_hover(self.hit(view, viewport), cx);
+        self.camera_is_moving(cx);
         cx.notify();
     }
 }
@@ -455,6 +511,9 @@ struct Paint {
     colors: PaintColors,
     bounds: Rc<Cell<Option<Rect>>>,
     meter: Rc<RefCell<Meter>>,
+    /// Every edge of the graph is drawn, not just the ones that fit the
+    /// budget: the frame at rest.
+    full_detail: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -478,6 +537,13 @@ impl Paint {
         self.near.is_empty() || self.near.get(node as usize).copied().unwrap_or(false)
     }
 
+    /// Whether every edge of `node` is drawn even past the budget: the
+    /// hovered node's neighbourhood and the marked node.
+    fn keeps_edges_of(&self, node: u32) -> bool {
+        (!self.near.is_empty() && self.near.get(node as usize).copied().unwrap_or(false))
+            || self.highlighted == Some(node)
+    }
+
     fn draw_graph(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let start = Instant::now();
         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
@@ -492,23 +558,45 @@ impl Paint {
         let world = plain::visible_world(camera, viewport, plain::CULL_MARGIN);
         let dimmed = !self.near.is_empty();
 
+        // While the picture moves, only the best edges of the graph are drawn
+        // when more are in view than one frame can afford; hovering and the
+        // marked node keep all of theirs. At rest `None`: every edge.
+        let chosen = match &self.snapshot {
+            Some(snapshot) if !self.full_detail => plain::select_edges(
+                &self.scene.edge_rank,
+                &self.scene.edges,
+                &snapshot.positions,
+                world,
+                plain::EDGE_BUDGET,
+                |node| self.keeps_edges_of(node),
+            ),
+            _ => None,
+        };
+        let budgeted = chosen.is_some();
+
         // All edges of one colour go into one path as plain triangles: one
         // draw call, no tessellator, no 65k-vertex limit (see `docs/gpui.md`).
         let solid = (point(0., 1.), point(0., 1.), point(0., 1.));
         let mut normal: Option<Path<Pixels>> = None;
         let mut accent: Option<Path<Pixels>> = None;
         let mut edges_drawn = 0;
-        for &(source, target) in &self.scene.edges {
+        for &slot in chosen.as_deref().unwrap_or(&self.scene.slots) {
+            let Some(&(source, target)) = self.scene.edges.get(slot as usize) else {
+                continue;
+            };
             let (Some(a), Some(b)) = (self.position(source), self.position(target)) else {
                 continue;
             };
-            if !plain::edge_visible(a, b, world) {
+            // A budgeted frame has been clipped already, against the positions
+            // it chose its edges with.
+            if !budgeted && !plain::edge_visible(a, b, world) {
                 continue;
             }
             let (a, b) = (to_view(a), to_view(b));
             let along = b - a;
             let length = along.length();
-            if length <= 0.0 {
+            // Under half a pixel across there is nothing to see.
+            if length < plain::MIN_EDGE_PIXELS {
                 continue;
             }
             edges_drawn += 1;
@@ -748,11 +836,9 @@ impl Meter {
         }
     }
 
-    /// One drawn frame of the graph layer.
+    /// One drawn frame of the graph layer. Counted always: a test measures
+    /// `draw_graph` with it.
     fn frame(&mut self, frame: Frame) {
-        if !self.enabled {
-            return;
-        }
         let now = Instant::now();
         if let Some(previous) = self.previous {
             let interval = millis(now - previous);
@@ -773,14 +859,21 @@ impl Meter {
 
     /// Time spent painting labels of the same frame, in a further layer.
     fn labels(&mut self, millis: f64) {
-        if !self.enabled {
-            return;
-        }
         self.label_total += millis;
         self.paint_total += millis;
     }
 
+    /// Milliseconds spent in `draw_graph` and the frames counted, since the
+    /// last report.
+    #[cfg(test)]
+    fn totals(&self) -> (f64, f64, u32) {
+        (self.edge_total, self.node_total, self.frames)
+    }
+
     fn report(&mut self) {
+        if !self.enabled {
+            return;
+        }
         let elapsed = self.since.elapsed().as_secs_f64();
         if elapsed < 1.0 || self.frames == 0 {
             return;
@@ -833,7 +926,8 @@ impl Render for GraphView {
         }
 
         // Only ask for the next frame while something actually changes.
-        if self.animating(snapshot.as_deref()) {
+        let moving = self.animating(snapshot.as_deref());
+        if moving {
             window.request_animation_frame();
         }
 
@@ -854,6 +948,7 @@ impl Render for GraphView {
             colors: PaintColors { label: label_color, accent, edge: edge_color },
             bounds: self.bounds.clone(),
             meter: self.meter.clone(),
+            full_detail: !moving,
         });
 
         let graph_paint = paint.clone();
@@ -1476,5 +1571,189 @@ mod ui_tests {
         assert!(animating(&view, cx), "a drag keeps the frames coming");
         cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
         assert!(!animating(&view, cx));
+    }
+
+    /// A vault-sized random graph like the one the stress example generates:
+    /// about four links per node, earlier nodes picked more often, so hubs
+    /// appear.
+    fn stress_graph(node_count: u32) -> GraphData {
+        let mut state = 0x2545_f491u32;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        let nodes: Vec<GraphNode> =
+            (0..node_count).map(|index| graph_node(&format!("note-{index}.md"), NodeKind::Note, 4)).collect();
+        let mut edges: Vec<GraphEdge> = Vec::new();
+        for source in 1..node_count {
+            let mut added: [Option<u32>; 4] = [None; 4];
+            for slot in 0..added.len() {
+                let target = (next() % source).min(next() % source);
+                if added.iter().flatten().any(|&seen| seen == target) {
+                    continue;
+                }
+                if let Some(slot) = added.get_mut(slot) {
+                    *slot = Some(target);
+                }
+                edges.push(edge(source, target));
+            }
+        }
+        GraphData { nodes, edges }
+    }
+
+    /// `nodes` nodes, each linked to `per_node` others, so far more edges fit
+    /// in view than one moving frame draws.
+    fn over_budget_graph(nodes: u32, per_node: u32) -> GraphData {
+        let list: Vec<GraphNode> =
+            (0..nodes).map(|index| graph_node(&format!("node-{index}.md"), NodeKind::Note, per_node)).collect();
+        let mut edges: Vec<GraphEdge> = Vec::new();
+        for source in 0..nodes {
+            for step in 1..=per_node {
+                let target = (u64::from(source) * 7 + u64::from(step) * 13) % u64::from(nodes);
+                let target = target as u32;
+                if target != source {
+                    edges.push(edge(source, target));
+                }
+            }
+        }
+        GraphData { nodes: list, edges }
+    }
+
+    /// Fits the whole graph into the window, as the view does on its own.
+    fn fit(view: &Entity<GraphView>, cx: &mut TestAppContext) {
+        let positions = snapshot(view, cx).positions.clone();
+        let Some(world) = Rect::bounding(positions) else {
+            panic!("the graph has no nodes");
+        };
+        let mut camera = Camera::default();
+        camera.fit(world, viewport(), FIT_PADDING);
+        view.update(cx, |view, cx| view.set_camera(camera, cx));
+    }
+
+    /// Edges painted by the last frame.
+    fn edges_drawn(view: &Entity<GraphView>, cx: &mut TestAppContext) -> u32 {
+        view.read_with(cx, |view, _| view.meter.borrow().edges)
+    }
+
+    #[gpui::test]
+    fn set_camera_shows_that_part_of_the_world(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        assert!(!animating(&view, cx));
+
+        let wanted = Camera { center: Vec2::new(40.0, -20.0), zoom: 2.0 };
+        view.update(cx, |view, cx| view.set_camera(wanted, cx));
+        assert_eq!(camera(&view, cx), wanted, "the view shows the camera it was given");
+        assert!(!view.read_with(cx, |view, _| view.fitting), "the user has the camera now");
+        assert!(animating(&view, cx), "the frame after the move still draws");
+
+        paint(&view, cx);
+        assert_eq!(camera(&view, cx), wanted, "a frame does not move the camera back");
+    }
+
+    #[gpui::test]
+    fn a_moving_frame_draws_the_best_edges_within_the_budget(cx: &mut TestAppContext) {
+        let graph = over_budget_graph(600, 40);
+        let total = graph.edges.len();
+        let (view, cx) = open(graph, cx);
+        settle(&view, cx);
+        fit(&view, cx);
+
+        // The camera was just moved: the picture counts as moving.
+        paint(&view, cx);
+        let moving = edges_drawn(&view, cx) as usize;
+        assert!(
+            moving <= plain::EDGE_BUDGET,
+            "{moving} edges is over the {total}-edge budget of {}",
+            plain::EDGE_BUDGET
+        );
+        assert!(moving > plain::EDGE_BUDGET / 2, "the budget is spent, not undercut: {moving}");
+
+        // A node the ranking left out keeps every edge it has.
+        let last = 599u32;
+        let over = node_at(&view, cx, last);
+        cx.simulate_mouse_move(over, None, Modifiers::none());
+        paint(&view, cx);
+        let hovered = edges_drawn(&view, cx) as usize;
+        assert!(hovered > plain::EDGE_BUDGET, "the hovered neighbourhood is drawn past the budget: {hovered}");
+
+        // Quiet for `QUIET_TIME`: one frame at rest draws every edge again.
+        cx.simulate_mouse_move(point(px(4.0), px(4.0)), None, Modifiers::none());
+        cx.executor().advance_clock(QUIET_TIME * 2);
+        cx.run_until_parked();
+        assert!(!animating(&view, cx));
+        paint(&view, cx);
+        let rest = edges_drawn(&view, cx) as usize;
+        assert!(rest > hovered, "at rest every edge is drawn: {rest} of {total}");
+    }
+
+    #[gpui::test]
+    fn the_picture_counts_as_moving_until_the_input_is_quiet(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        let at = point(px(200.0), px(150.0));
+        let wheel = ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(10.0))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        };
+
+        cx.simulate_event(wheel);
+        assert!(animating(&view, cx), "the wheel starts a motion");
+        cx.executor().advance_clock(QUIET_TIME / 2);
+        cx.run_until_parked();
+        assert!(animating(&view, cx), "half the quiet time is too early to stop");
+        cx.executor().advance_clock(QUIET_TIME);
+        cx.run_until_parked();
+        assert!(!animating(&view, cx), "the motion ends once the wheel is quiet");
+    }
+
+    /// What one frame costs on a vault-sized graph. Run with
+    /// `cargo test -p olivin-graph-view -- --ignored --nocapture`.
+    #[gpui::test]
+    #[ignore = "measures frames; run it on purpose"]
+    fn stress_frame_measurement(cx: &mut TestAppContext) {
+        let (view, cx) = open(stress_graph(10_000), cx);
+        settle(&view, cx);
+        fit(&view, cx);
+        let nodes = view.read_with(cx, |view, _| view.scene.len());
+        let edges = view.read_with(cx, |view, _| view.scene.edges.len());
+
+        let frames = 20;
+        let measure = |cx: &mut VisualTestContext, frames: u32, moving: bool| {
+            let (before_edges, before_nodes, before_frames) =
+                view.read_with(&*cx, |view, _| view.meter.borrow().totals());
+            let mut whole = 0.0;
+            for _ in 0..frames {
+                view.update(&mut *cx, |view, _| view.camera_moving = moving);
+                let started = Instant::now();
+                paint(&view, cx);
+                whole += millis(started.elapsed());
+            }
+            let (edges, nodes, counted) = view.read_with(&*cx, |view, _| view.meter.borrow().totals());
+            let drawn = f64::from(counted.saturating_sub(before_frames).max(1));
+            (
+                f64::from(frames) / drawn,
+                (edges - before_edges) / drawn,
+                (nodes - before_nodes) / drawn,
+                whole / f64::from(frames),
+            )
+        };
+
+        let (_, moving_edges, moving_nodes, moving_whole) = measure(cx, frames, true);
+        eprintln!(
+            "olivin stress: {nodes} nodes, {edges} edges, moving: draw_graph edges {moving_edges:.2} ms, nodes {moving_nodes:.2} ms, whole paint {moving_whole:.2} ms"
+        );
+        let (_, rest_edges, rest_nodes, rest_whole) = measure(cx, 5, false);
+        eprintln!(
+            "olivin stress: at rest: draw_graph edges {rest_edges:.2} ms, nodes {rest_nodes:.2} ms, whole paint {rest_whole:.2} ms"
+        );
     }
 }

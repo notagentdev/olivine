@@ -1,13 +1,14 @@
-//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds]`.
+//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds] [pan]`.
 //!
 //! Opens a window with a generated graph, prints what it draws when
 //! `OLIVIN_PERF` is set, and quits by itself. It does not take focus from the
-//! user.
+//! user. With `pan` it keeps the camera moving, so frames are drawn also once
+//! the layout rests.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
-use olivin_core::{GraphData, GraphEdge, GraphNode, NodeKind};
+use olivin_core::{Camera, GraphData, GraphEdge, GraphNode, NodeKind, Vec2};
 use olivin_graph_view::GraphView;
 use olivin_ui::init;
 
@@ -51,6 +52,7 @@ fn main() {
     let mut args = std::env::args().skip(1);
     let nodes: u32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(2000);
     let seconds: u64 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(8);
+    let pan = args.next().is_some_and(|arg| arg == "pan");
 
     Application::new().run(move |cx: &mut App| {
         init(cx);
@@ -70,11 +72,44 @@ fn main() {
             ..Default::default()
         };
         let view = cx.open_window(options, move |_, cx| {
-            cx.new(|cx| {
+            let view = cx.new(|cx| {
                 let mut view = GraphView::new(cx);
                 view.set_graph(graph, cx);
                 view
-            })
+            });
+            if pan {
+                let view = view.clone();
+                cx.spawn(async move |cx| {
+                    // The view glides to its fit when the graph arrives; wait until
+                    // the camera has been still for half a second, then pan from there.
+                    let mut last: Option<Camera> = None;
+                    let mut still = 0;
+                    let base = loop {
+                        let now = view.update(cx, |view, _| view.camera()).ok();
+                        still = if now.is_some() && now == last { still + 1 } else { 0 };
+                        last = now;
+                        if still >= 5
+                            && let Some(camera) = now
+                        {
+                            break camera;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(100)).await;
+                    };
+                    let start = Instant::now();
+                    loop {
+                        let t = start.elapsed().as_secs_f32();
+                        let zoom = base.zoom * (0.86 + 0.14 * (t * 0.9).cos());
+                        let center = Vec2::new(
+                            base.center.x + (t * 0.7).sin() * 60.0 / base.zoom,
+                            base.center.y + (t * 0.5).cos() * 40.0 / base.zoom,
+                        );
+                        let _ = view.update(cx, |view, cx| view.set_camera(Camera { center, zoom }, cx));
+                        cx.background_executor().timer(Duration::from_millis(4)).await;
+                    }
+                })
+                .detach();
+            }
+            view
         });
         if let Err(error) = view {
             eprintln!("stress: cannot open the window: {error}");

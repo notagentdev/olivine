@@ -29,6 +29,11 @@ pub const FIT_SNAP_PIXELS: f32 = 0.5;
 pub const FIT_SNAP_ZOOM: f32 = 0.002;
 /// How far from its anchor a node without a previous position starts.
 pub const NEW_NODE_OFFSET: f32 = 14.0;
+/// Most edges drawn in one frame while the picture moves: a graph with more
+/// edges in view has the rest dropped, best first (see [`select_edges`]).
+pub const EDGE_BUDGET: usize = 20_000;
+/// An edge shorter than this many view pixels covers no pixel and is skipped.
+pub const MIN_EDGE_PIXELS: f32 = 0.5;
 /// Spreads the start positions of new nodes around their anchor.
 const GOLDEN_ANGLE: f32 = 2.399_963;
 
@@ -98,6 +103,70 @@ pub fn hit_test(
         }
     }
     hit.map(|(index, _)| index)
+}
+
+/// Edge slots (indices into `edges`) best first: an edge whose two ends have
+/// the highest degrees comes first, and edges of equal rank keep document
+/// order, so the same graph always gives the same order.
+pub fn edge_rank(edges: &[(u32, u32)], node_count: usize) -> Vec<u32> {
+    let mut degrees = vec![0u32; node_count];
+    for &(source, target) in edges {
+        for end in [source, target] {
+            if let Some(degree) = degrees.get_mut(end as usize) {
+                *degree += 1;
+            }
+        }
+    }
+    let mut rank: Vec<u32> = (0..edges.len() as u32).collect();
+    // Stable, so edges of equal rank keep document order.
+    rank.sort_by_key(|&slot| {
+        let weight = edges.get(slot as usize).map_or(0, |&(source, target)| {
+            degrees.get(source as usize).copied().unwrap_or(0) + degrees.get(target as usize).copied().unwrap_or(0)
+        });
+        std::cmp::Reverse(weight)
+    });
+    rank
+}
+
+/// The edges to draw this frame, as slots into `edges` in slot order, or
+/// `None` when every edge in view fits the budget and all of them are drawn.
+///
+/// `rank` is [`edge_rank`]: edges are taken best first, so the ones dropped
+/// over the budget are the same for the same camera and the picture does not
+/// flicker. A visible edge that touches a node `keep` accepts is drawn past
+/// the budget too: that is the hovered node's neighbourhood and the marked
+/// node.
+pub fn select_edges(
+    rank: &[u32],
+    edges: &[(u32, u32)],
+    positions: &[Vec2],
+    world: Rect,
+    budget: usize,
+    keep: impl Fn(u32) -> bool,
+) -> Option<Vec<u32>> {
+    let mut chosen: Vec<u32> = Vec::with_capacity(budget.min(edges.len()));
+    let mut dropped = false;
+    for &slot in rank {
+        let Some(&(source, target)) = edges.get(slot as usize) else {
+            continue;
+        };
+        let (Some(&a), Some(&b)) = (positions.get(source as usize), positions.get(target as usize)) else {
+            continue;
+        };
+        if !edge_visible(a, b, world) {
+            continue;
+        }
+        if chosen.len() < budget || keep(source) || keep(target) {
+            chosen.push(slot);
+        } else {
+            dropped = true;
+        }
+    }
+    if !dropped {
+        return None;
+    }
+    chosen.sort_unstable();
+    Some(chosen)
 }
 
 /// Node indices by label priority: highest degree first, then document order.
@@ -299,6 +368,59 @@ mod tests {
     fn labels_go_by_degree_then_document_order() {
         assert_eq!(label_order(&[1, 5, 3, 5]), vec![1, 3, 2, 0]);
         assert_eq!(label_order(&[]), Vec::<u32>::new());
+    }
+
+    #[test]
+    fn edges_go_by_the_degree_of_their_ends() {
+        // 0–1 (degrees 1 + 2), 1–2 (2 + 2), 2–3 (2 + 1).
+        let edges = [(0, 1), (1, 2), (2, 3)];
+        assert_eq!(edge_rank(&edges, 4), vec![1, 0, 2]);
+        // Ties keep document order, so the same graph ranks the same way twice.
+        let tied = [(0, 1), (2, 3)];
+        assert_eq!(edge_rank(&tied, 4), vec![0, 1]);
+        assert_eq!(edge_rank(&tied, 4), edge_rank(&tied, 4));
+        assert_eq!(edge_rank(&[], 0), Vec::<u32>::new());
+        // Edges to nodes that are not there keep the rank valid.
+        assert_eq!(edge_rank(&[(0, 9)], 1), vec![0]);
+    }
+
+    #[test]
+    fn a_small_frame_draws_every_edge_in_view() {
+        let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
+        let edges = [(0, 1), (1, 2), (2, 3)];
+        let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(10.0, 20.0)];
+        let rank = edge_rank(&edges, positions.len());
+        assert_eq!(select_edges(&rank, &edges, &positions, world, 3, |_| false), None);
+        assert_eq!(select_edges(&rank, &edges, &positions, world, 99, |_| false), None);
+        // An edge out of view does not spend the budget.
+        let apart = [(0, 1), (2, 3)];
+        let far = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(5000.0, 5000.0), Vec2::new(5010.0, 5010.0)];
+        let apart_rank = edge_rank(&apart, far.len());
+        assert_eq!(select_edges(&apart_rank, &apart, &far, world, 1, |_| false), None);
+    }
+
+    #[test]
+    fn a_big_frame_takes_the_budget_best_first_and_the_same_edges_next_time() {
+        let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
+        // A hub at the origin with three leaves; 1–2 is the edge of two
+        // middling nodes, so it ranks last.
+        let edges = [(0, 1), (0, 2), (0, 3), (1, 2)];
+        let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), Vec2::new(-10.0, 0.0)];
+        let rank = edge_rank(&edges, positions.len());
+        let chosen = select_edges(&rank, &edges, &positions, world, 3, |_| false);
+        assert_eq!(chosen, Some(vec![0, 1, 2]));
+        assert_eq!(select_edges(&rank, &edges, &positions, world, 3, |_| false), chosen);
+    }
+
+    #[test]
+    fn the_hovered_neighbourhood_is_drawn_past_the_budget() {
+        let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
+        let edges = [(0, 1), (0, 2), (0, 3), (1, 2)];
+        let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), Vec2::new(-10.0, 0.0)];
+        let rank = edge_rank(&edges, positions.len());
+        // 1–2 is past the budget, but touches the kept node 2.
+        let chosen = select_edges(&rank, &edges, &positions, world, 2, |node| node == 2);
+        assert_eq!(chosen, Some(vec![0, 1, 3]));
     }
 
     #[test]

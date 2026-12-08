@@ -20,7 +20,7 @@ pub mod tree;
 pub mod workspace;
 
 pub use keys::init;
-pub use session::{Change, Session, SessionError};
+pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
 
 #[cfg(test)]
