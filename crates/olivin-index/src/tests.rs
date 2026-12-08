@@ -343,3 +343,440 @@ fn graph_of_ten_thousand_notes_is_fast() {
     assert!(elapsed.as_millis() < 1000, "graph() took {elapsed:?}");
     assert_degrees(&graph);
 }
+
+// ------------------------------------------------- rename_edits
+
+fn vault_index(notes: &[(&str, &str)], files: &[&str]) -> LinkIndex {
+    let mut index = LinkIndex::new();
+    for file in files {
+        index.add_file(path(file));
+    }
+    for (note_path, text) in notes {
+        index.set_note(path(note_path), olivin_markdown::parse(text));
+    }
+    index
+}
+
+fn path_moves(moves: &[(&str, &str)]) -> Vec<(VaultPath, VaultPath)> {
+    moves.iter().map(|(old, new)| (path(old), path(new))).collect()
+}
+
+/// The texts the edits of one note put in place of its links.
+fn edit_texts(edits: &[(VaultPath, Vec<LinkEdit>)], note: &str) -> Vec<String> {
+    edits
+        .iter()
+        .find(|(edited, _)| *edited == path(note))
+        .map(|(_, list)| list.iter().map(|edit| edit.text.clone()).collect())
+        .unwrap_or_default()
+}
+
+/// The bytes the edits of one note put in place of its links.
+fn edit_ranges(edits: &[(VaultPath, Vec<LinkEdit>)], note: &str) -> Vec<std::ops::Range<usize>> {
+    edits
+        .iter()
+        .find(|(edited, _)| *edited == path(note))
+        .map(|(_, list)| list.iter().map(|edit| edit.range.clone()).collect())
+        .unwrap_or_default()
+}
+
+fn apply_edits(text: &str, edits: &[LinkEdit]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for edit in edits {
+        out.push_str(text.get(at..edit.range.start).unwrap_or_default());
+        out.push_str(&edit.text);
+        at = edit.range.end;
+    }
+    out.push_str(text.get(at..).unwrap_or_default());
+    out
+}
+
+fn move_path(plan: &[(VaultPath, VaultPath)], file: &VaultPath) -> VaultPath {
+    plan.iter().find(|(old, _)| old == file).map_or_else(|| file.clone(), |(_, new)| new.clone())
+}
+
+/// Moves files of a vault of note texts and checks that every link still means
+/// the file it meant before: the edits are applied, the texts parsed again, and
+/// a fresh index built with the moved paths.
+fn check_rename(notes: &[(&str, &str)], files: &[&str], moves: &[(&str, &str)]) {
+    let index = vault_index(notes, files);
+    let plan = path_moves(moves);
+    let edits = index.rename_edits(&plan);
+
+    assert!(edits.windows(2).all(|pair| pair.first().zip(pair.get(1)).is_some_and(|((a, _), (b, _))| a < b)));
+    for (note_path, list) in &edits {
+        assert!(
+            list.windows(2)
+                .all(|pair| pair.first().zip(pair.get(1)).is_some_and(|(a, b)| a.range.end <= b.range.start)),
+            "overlapping edits in {note_path}"
+        );
+        assert!(list.iter().all(|edit| edit.range.start < edit.range.end && !edit.text.is_empty()));
+    }
+
+    let mut after = LinkIndex::new();
+    let mut notes_after = Vec::new();
+    for (note_path, text) in notes {
+        let old_path = path(note_path);
+        let new_path = move_path(&plan, &old_path);
+        let new_text = match edits.iter().find(|(edited, _)| *edited == old_path) {
+            Some((_, list)) => apply_edits(text, list),
+            None => (*text).to_string(),
+        };
+        let before = olivin_markdown::parse(text);
+        let reparsed = olivin_markdown::parse(&new_text);
+        after.set_note(new_path.clone(), reparsed.clone());
+        notes_after.push((old_path, new_path, before, reparsed));
+    }
+    for file in files {
+        after.add_file(move_path(&plan, &path(file)));
+    }
+
+    for (old_path, new_path, before, reparsed) in &notes_after {
+        assert_eq!(before.links.len(), reparsed.links.len(), "link count in {new_path}");
+        for (old, new) in before.links.iter().zip(&reparsed.links) {
+            assert_eq!(
+                (&old.kind, old.embed, &old.heading, &old.alias),
+                (&new.kind, new.embed, &new.heading, &new.alias),
+                "form of the link from {} in {new_path}",
+                old.target
+            );
+            let expected = index.resolve(&old.target, old_path).map(|file| move_path(&plan, file));
+            assert_eq!(
+                after.resolve(&new.target, new_path),
+                expected.as_ref(),
+                "{} became {} in {new_path}",
+                old.target,
+                new.target
+            );
+            if expected.is_none() {
+                assert_eq!(old.target, new.target, "an unresolved link was edited in {new_path}");
+            }
+        }
+    }
+}
+
+const PARTS: &str = "[[Old]] [[Old|alias]] [[Old#Heading]] [[Old#Heading|alias]] ![[Old]] [[Old#Some heading|a]] \
+     [[sub/Old]] [[Old.md]] [text](Old) [](<Old#Some heading>)";
+
+#[test]
+fn rename_edits_keep_what_a_link_keeps() {
+    let notes = [("a.md", PARTS)];
+    let files = ["sub/Old.md"];
+    let moves = [("sub/Old.md", "other/New.md")];
+    check_rename(&notes, &files, &moves);
+
+    let index = vault_index(&notes, &files);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(
+        edit_texts(&edits, "a.md"),
+        [
+            "[[New]]",
+            "[[New|alias]]",
+            "[[New#Heading]]",
+            "[[New#Heading|alias]]",
+            "![[New]]",
+            "[[New#Some heading|a]]",
+            "[[other/New]]",
+            "[[New.md]]",
+            "[text](New)",
+            "[](<New#Some heading>)",
+        ]
+    );
+}
+
+#[test]
+fn rename_edits_escape_a_space_in_a_markdown_destination() {
+    let notes = [("a.md", "[see it](Old) and [[Old]] and [ok](Old)")];
+    let files = ["space/Old.md"];
+    let moves = [("space/Old.md", "space/New Note.md")];
+    check_rename(&notes, &files, &moves);
+
+    let index = vault_index(&notes, &files);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "a.md"), ["[see it](New%20Note)", "[[New Note]]", "[ok](New%20Note)"]);
+}
+
+#[test]
+fn rename_edits_leave_a_bare_name_alone_when_only_the_folder_changes() {
+    let notes = [("notes/b.md", "[[a]] and [[notes/a]]"), ("notes/a.md", "no links")];
+    let moves = [("notes/a.md", "other/a.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "notes/b.md"), ["[[other/a]]"]);
+}
+
+#[test]
+fn rename_edits_write_a_path_when_a_bare_name_becomes_ambiguous() {
+    let notes = [("x/x.md", "[[Note]]"), ("a/Note.md", "a"), ("c/Note.md", "c")];
+    let moves = [("a/Note.md", "z/Note.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "x/x.md"), ["[[z/Note]]"]);
+}
+
+#[test]
+fn rename_edits_leave_links_that_still_mean_the_same_file() {
+    let notes = [("x.md", "[[missing]] and [[Note]]"), ("c/Note.md", "c"), ("deep/Note.md", "deep")];
+    let moves = [("deep/Note.md", "z/Note.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    assert!(index.rename_edits(&path_moves(&moves)).is_empty());
+}
+
+#[test]
+fn rename_edits_leave_a_link_through_an_alias_alone() {
+    let notes = [("x.md", "[[Alpha]]"), ("a/N.md", "---\naliases: [Alpha, Beta]\n---\n")];
+    let moves = [("a/N.md", "b/N.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    assert!(index.rename_edits(&path_moves(&moves)).is_empty());
+}
+
+#[test]
+fn rename_edits_of_a_note_that_links_to_itself() {
+    let notes = [("a.md", "self [[a]] and [[a|me]]")];
+    let moves = [("a.md", "b.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "a.md"), ["[[b]]", "[[b|me]]"]);
+}
+
+#[test]
+fn rename_edits_of_a_note_that_was_resolved_by_its_folder() {
+    let notes = [("notes/Index.md", "[[Note]]"), ("notes/Note.md", "one"), ("deep/Note.md", "two")];
+    let moves = [("notes/Index.md", "other/Index.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "notes/Index.md"), ["[[notes/Note]]"]);
+}
+
+#[test]
+fn rename_edits_of_a_moved_folder() {
+    let notes = [
+        ("folder/a.md", "[[b]] and [[c]]"),
+        ("folder/b.md", "[[a]]"),
+        ("folder/c.md", "[[folder/a]]"),
+        ("out.md", "[[folder/a]] and [[folder/b]]"),
+    ];
+    let moves = [("folder/a.md", "moved/a.md"), ("folder/b.md", "moved/b.md"), ("folder/c.md", "moved/c.md")];
+    check_rename(&notes, &[], &moves);
+
+    let index = vault_index(&notes, &[]);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert!(edit_texts(&edits, "folder/a.md").is_empty());
+    assert!(edit_texts(&edits, "folder/b.md").is_empty());
+    assert_eq!(edit_texts(&edits, "folder/c.md"), ["[[moved/a]]"]);
+    assert_eq!(edit_texts(&edits, "out.md"), ["[[moved/a]]", "[[moved/b]]"]);
+}
+
+#[test]
+fn rename_edits_are_sorted_and_only_for_notes_that_change() {
+    let notes = [("x.md", "first [[One]] then [[Two]]"), ("keep.md", "[[Keep me]]"), ("z.md", "[[One]]")];
+    let files = ["name/One.md", "name/Two.md", "name/Keep me.md"];
+    let moves = [("name/One.md", "name/Renamed.md"), ("name/Two.md", "name/Also.md")];
+    check_rename(&notes, &files, &moves);
+
+    let index = vault_index(&notes, &files);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edits.iter().map(|(note_path, _)| note_path.as_str()).collect::<Vec<_>>(), ["x.md", "z.md"]);
+    assert_eq!(edit_texts(&edits, "x.md"), ["[[Renamed]]", "[[Also]]"]);
+    assert_eq!(edit_ranges(&edits, "x.md"), [6..13, 19..26]);
+}
+
+#[test]
+fn rename_edits_of_nothing_are_empty() {
+    let index = vault_index(&[("a.md", "[[b]]"), ("b.md", "no links")], &[]);
+    assert!(index.rename_edits(&[]).is_empty());
+    assert!(index.rename_edits(&path_moves(&[("ghost.md", "moved/ghost.md")])).is_empty());
+}
+
+// ------------------------------------------------- local_graph
+
+fn chain_index() -> LinkIndex {
+    index_of(&[], &[("a.md", note(&["b"])), ("b.md", note(&["c"])), ("c.md", note(&["d"])), ("d.md", note(&[]))])
+}
+
+fn star_index() -> LinkIndex {
+    index_of(
+        &[],
+        &[
+            ("hub.md", note(&["one", "two", "three"])),
+            ("one.md", note(&[])),
+            ("two.md", note(&[])),
+            ("three.md", note(&[])),
+        ],
+    )
+}
+
+#[test]
+fn local_graph_of_a_chain_grows_with_the_depth() {
+    let index = chain_index();
+    let options = GraphOptions::default();
+    assert_eq!(ids(&index.local_graph(&path("b.md"), 0, &options)), ["b.md"]);
+    assert_eq!(ids(&index.local_graph(&path("b.md"), 1, &options)), ["a.md", "b.md", "c.md"]);
+    assert_eq!(ids(&index.local_graph(&path("b.md"), 2, &options)), ["a.md", "b.md", "c.md", "d.md"]);
+    assert_eq!(ids(&index.local_graph(&path("b.md"), 9, &options)), ["a.md", "b.md", "c.md", "d.md"]);
+}
+
+#[test]
+fn local_graph_of_a_star_takes_edges_in_both_directions() {
+    let index = star_index();
+    let options = GraphOptions::default();
+    let centre = index.local_graph(&path("hub.md"), 1, &options);
+    assert_eq!(ids(&centre), ["hub.md", "one.md", "three.md", "two.md"]);
+    assert_eq!(edge_pairs(&centre), [("hub.md", "one.md"), ("hub.md", "three.md"), ("hub.md", "two.md")]);
+    assert_eq!(kind_of(&centre, "hub.md").map(|node| node.degree), Some(3));
+    assert_degrees(&centre);
+
+    // A leaf only sees the hub one edge away; the other leaves are two away.
+    let leaf = index.local_graph(&path("one.md"), 1, &options);
+    assert_eq!(ids(&leaf), ["hub.md", "one.md"]);
+    assert_eq!(kind_of(&leaf, "hub.md").map(|node| node.degree), Some(1));
+    assert_degrees(&leaf);
+
+    let leaf = index.local_graph(&path("one.md"), 2, &options);
+    assert_eq!(ids(&leaf), ["hub.md", "one.md", "three.md", "two.md"]);
+    assert_eq!(kind_of(&leaf, "hub.md").map(|node| node.degree), Some(3));
+    assert_degrees(&leaf);
+}
+
+#[test]
+fn local_graph_of_an_unknown_centre_is_empty() {
+    let index = chain_index();
+    let local = index.local_graph(&path("missing.md"), 2, &GraphOptions::default());
+    assert!(local.nodes.is_empty());
+    assert!(local.edges.is_empty());
+}
+
+#[test]
+fn local_graph_follows_the_options() {
+    let index = index_of(
+        &["img/photo.png"],
+        &[("a.md", note_with(&["Alpha"], &["rust"], &["b", "missing", "photo.png"])), ("b.md", note(&["a"]))],
+    );
+
+    let defaults = index.local_graph(&path("b.md"), 1, &GraphOptions::default());
+    assert_eq!(ids(&defaults), ["a.md", "b.md"]);
+
+    let unresolved = index.local_graph(&path("a.md"), 1, &GraphOptions::default());
+    assert_eq!(ids(&unresolved), ["?missing", "a.md", "b.md"]);
+
+    let without = index.local_graph(&path("a.md"), 1, &GraphOptions { unresolved: false, ..GraphOptions::default() });
+    assert_eq!(ids(&without), ["a.md", "b.md"]);
+
+    let tagged = index.local_graph(&path("a.md"), 1, &GraphOptions { tags: true, ..GraphOptions::default() });
+    assert_eq!(ids(&tagged), ["#rust", "?missing", "a.md", "b.md"]);
+    assert_eq!(kind_of(&tagged, "#rust").map(|node| node.degree), Some(1));
+
+    let attached = index.local_graph(&path("a.md"), 1, &GraphOptions { attachments: true, ..GraphOptions::default() });
+    assert_eq!(ids(&attached), ["?missing", "a.md", "b.md", "img/photo.png"]);
+    assert_eq!(kind_of(&attached, "img/photo.png").map(|node| node.kind), Some(NodeKind::Attachment));
+
+    // As in `graph`, a node without an edge is dropped when orphans are not wanted.
+    let orphans = index.local_graph(&path("a.md"), 0, &GraphOptions { orphans: false, ..GraphOptions::default() });
+    assert!(orphans.nodes.is_empty());
+}
+
+/// The local graph must be the part of the whole graph around `center`.
+fn local_agrees_with_graph(index: &LinkIndex, center: &str, depth: u32, options: &GraphOptions) {
+    let graph = index.graph(options);
+    let local = index.local_graph(&path(center), depth, options);
+    let nodes = ids(&local);
+    assert_eq!(nodes, ids(&graph).into_iter().filter(|id| nodes.contains(id)).collect::<Vec<_>>(), "{center}");
+    for node in &local.nodes {
+        let whole = graph.nodes.iter().find(|other| other.id == node.id);
+        assert_eq!(whole.map(|other| (&other.label, other.kind)), Some((&node.label, node.kind)), "node {}", node.id);
+    }
+    let edges: Vec<(&str, &str)> =
+        edge_pairs(&graph).into_iter().filter(|(a, b)| nodes.contains(a) && nodes.contains(b)).collect();
+    assert_eq!(edge_pairs(&local), edges, "edges around {center}");
+    assert_degrees(&local);
+}
+
+#[test]
+fn local_graph_agrees_with_the_whole_graph() {
+    let index = index_of(
+        &["img/photo.png", "Board.canvas"],
+        &[
+            ("a.md", note_with(&["Alpha"], &["rust"], &["b", "Board", "missing", "photo.png"])),
+            ("b.md", note(&["a", "c"])),
+            ("c.md", note(&["d", "rust"])),
+            ("d.md", note(&[])),
+            ("e.md", note(&["missing"])),
+        ],
+    );
+    for options in [
+        GraphOptions::default(),
+        GraphOptions { unresolved: true, tags: true, attachments: true, orphans: true },
+        GraphOptions { unresolved: false, tags: false, attachments: false, orphans: false },
+    ] {
+        for center in ["a.md", "b.md", "c.md", "e.md"] {
+            for depth in 0..4 {
+                local_agrees_with_graph(&index, center, depth, &options);
+            }
+        }
+    }
+}
+
+#[test]
+fn local_graph_is_the_same_every_time() {
+    let index = star_index();
+    let options = GraphOptions::default();
+    assert_eq!(index.local_graph(&path("one.md"), 2, &options), index.local_graph(&path("one.md"), 2, &options));
+}
+
+// ------------------------------------------------- benchmarks
+
+/// 10,000 notes with 44,000 links, `n<number>` naming the file it points at.
+fn bench_index() -> LinkIndex {
+    let count = 10_000;
+    let mut index = LinkIndex::new();
+    for i in 0..count {
+        let links: Vec<String> =
+            (1..=if i < 4000 { 5 } else { 4 }).map(|step| format!("n{}", (i + step * 7) % count)).collect();
+        index.set_note(path(&format!("notes/n{i}.md")), note(&links.iter().map(String::as_str).collect::<Vec<_>>()));
+    }
+    index
+}
+
+#[test]
+#[ignore = "benchmark: cargo test -p olivin-index -- --ignored --nocapture"]
+fn bench_rename_edits_one_move() {
+    let index = bench_index();
+    let moves = [(path("notes/n42.md"), path("archive/renamed.md"))];
+    index.rename_edits(&moves);
+
+    let started = Instant::now();
+    let edits = index.rename_edits(&moves);
+    let millis = started.elapsed().as_secs_f64() * 1000.0;
+    println!("bench_rename_edits_one_move: {millis:.3} ms on 10,000 notes and 44,000 links");
+
+    assert!(!edits.is_empty());
+    assert!(millis < 20.0, "rename_edits took {millis:.3} ms");
+}
+
+#[test]
+#[ignore = "benchmark: cargo test -p olivin-index -- --ignored --nocapture"]
+fn bench_local_graph_depth_2() {
+    let index = bench_index();
+    let options = GraphOptions::default();
+    index.local_graph(&path("notes/n0.md"), 2, &options);
+
+    let started = Instant::now();
+    let local = index.local_graph(&path("notes/n0.md"), 2, &options);
+    let millis = started.elapsed().as_secs_f64() * 1000.0;
+    println!("bench_local_graph_depth_2: {millis:.3} ms on 10,000 notes and 44,000 links");
+
+    assert!(!local.nodes.is_empty() && !local.edges.is_empty());
+    assert!(millis < 5.0, "local_graph took {millis:.3} ms");
+}
