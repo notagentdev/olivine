@@ -12,10 +12,12 @@ use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, NodeKind, ParsedNot
 mod edits;
 mod local;
 mod names;
+mod query;
 mod search;
 
 pub use edits::LinkEdit;
 pub use names::{NameMatch, match_names};
+pub use query::{FileFacts, Query};
 pub use search::{LineHit, SearchIndex, SearchResult};
 
 /// What [`LinkIndex::graph`] includes.

@@ -1,0 +1,29 @@
+Paint one square picture, 1024 by 1024 pixels. The picture is the artwork for a desktop app icon. The app name is Olivin. The app is named after the mineral olivine.
+
+Frame:
+- The background fills the full square from edge to edge.
+- Do not paint rounded corners. Do not paint a frame or a border. Do not paint a shadow around the square.
+- Do not paint text, letters, numbers or symbols.
+- Do not paint the logo of an existing product.
+
+Subject:
+- Paint one olivine crystal. Olivine is a yellow-green gem mineral.
+- The crystal stands upright in the centre of the picture.
+- The crystal is a short prism. It has flat side faces. Its top is a wedge: two sloping faces meet in one ridge.
+- The height of the crystal is 60 percent of the picture height. The width of the crystal is 55 to 65 percent of its height.
+- Keep at least 15 percent of the picture width as free space between the crystal and each edge of the picture.
+- Paint one crystal only. Do not paint more crystals, rock, hands, tools or jewellery.
+
+Reference images:
+- Image 1 is a photo of real olivine crystals. Take the yellow-green colours of the stone from Image 1: light #C9E0A8, bright #ACD35C, middle #6B9336, dark #4C6928. Do not take the blue ground, the brown background, the blur or the group of several crystals.
+- Image 2 is a photo of one olivine crystal. Take the form from Image 2: the prism with flat side faces and the wedge-shaped top. Do not take the brown stains, the white background, the broken base or the fine lines on the faces.
+
+Style:
+- Flat vector illustration. Clean, sharp edges. No texture. No photo detail.
+- The crystal has 7 to 9 flat facets. Each facet has one flat colour. Do not paint gradients inside a facet.
+- The facets on the upper left are light: #C9E0A8 and #ACD35C. The facets on the lower right are dark: #6B9336 and #4C6928.
+- A thin light line in #EAF4CC separates the facets.
+
+Background:
+- One dark grey colour, #1E1E1E. Behind the crystal there is a soft round lighter area in #2E2E2E.
+- No other objects.
