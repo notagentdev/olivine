@@ -312,10 +312,10 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
                 quotes += 1;
                 quote::draw(&mut drawn, marker, line, caret, live);
             }
-            Prefix::Item { marker, number, task } => {
+            Prefix::Item { .. } => {
                 let left = px(16. * quotes as f32 + 24. * items as f32);
                 items += 1;
-                list::item(&mut drawn, marker, *number, task.as_ref(), left, caret, live);
+                list::item(&mut drawn, line, prefix, left, caret, live);
             }
             Prefix::Footnote { marker } => list::footnote(&mut drawn, marker, text, line, caret, live),
         }
@@ -421,6 +421,9 @@ pub struct Painted<'a> {
     pub style: &'a Style,
     pub window: &'a mut Window,
     pub cx: &'a mut App,
+    /// The mode the line is drawn in: a block that hides source paints nothing
+    /// in source mode.
+    pub mode: Mode,
 }
 
 /// What a block answers a click with (place 8).
@@ -445,6 +448,9 @@ pub struct Click {
     pub own: Option<Bounds<Pixels>>,
     pub button: MouseButton,
     pub modifiers: Modifiers,
+    /// The mode the line is drawn in: a block that hides source answers no
+    /// click in source mode.
+    pub mode: Mode,
 }
 
 /// What the keys do while the caret is in `offset` (place 3). `text` is the
@@ -829,10 +835,10 @@ mod tests {
     }
 
     #[test]
-    fn a_task_box_is_drawn_as_its_characters() {
+    fn a_task_box_hides_its_characters() {
         let drawn = drawn("- [ ] open", 0, &caret(6));
         assert!(drawn.dots.is_empty());
-        assert!(drawn.pieces.is_empty(), "{:?}", drawn.pieces);
+        assert_eq!(drawn.pieces.len(), 3, "the marker, the box and the space after it are hidden: {:?}", drawn.pieces);
     }
 
     #[test]
@@ -897,6 +903,7 @@ mod tests {
                 own: None,
                 button: MouseButton::Left,
                 modifiers: Modifiers::default(),
+                mode: Mode::LivePreview,
             };
             assert_eq!(click(Owner::Nothing, line, &mut state, &asked), Answer::Pass, "line {index} passes the click");
         }
