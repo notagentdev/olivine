@@ -3,3 +3,5 @@
 /.orchestrator/
 .DS_Store
 /assets/app-icon-candidates/
+# Third-party projects cloned for local study only (Logseq is AGPL-3.0): never committed, never copied from.
+/reference/
