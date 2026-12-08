@@ -27,6 +27,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
+use crate::embeds;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
@@ -232,6 +233,9 @@ pub struct Workspace {
     /// What the graph view was given, for the tests only.
     #[cfg(test)]
     graph_trace: GraphTrace,
+    /// The embeds last handed to an editor: the editor keeps them private.
+    #[cfg(test)]
+    embeds_trace: Vec<(Link, olivin_editor::Embed)>,
 }
 
 /// Everything a graph depends on, so an unchanged one is not rebuilt.
@@ -328,6 +332,8 @@ impl Workspace {
             _theme: recolour,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
+            #[cfg(test)]
+            embeds_trace: Vec::new(),
         }
     }
 
@@ -409,6 +415,7 @@ impl Workspace {
         self.tabs.push(Tab { target, kind, save: SaveState::default(), file_texts: HashMap::new() });
         let index = self.tabs.len() - 1;
         self.show_file_texts(index, &[], cx);
+        self.show_embeds(index, cx);
         self.refresh(cx);
         self.activate(index, window, cx);
     }
@@ -569,6 +576,19 @@ impl Workspace {
             .collect();
         for index in canvases {
             self.show_file_texts(index, &change.paths, cx);
+        }
+        // A file that changed on disk may be embedded by an open note.
+        if !change.paths.is_empty() {
+            let notes: Vec<usize> = self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| matches!(tab.kind, TabKind::Note(_)))
+                .map(|(index, _)| index)
+                .collect();
+            for index in notes {
+                self.show_embeds(index, cx);
+            }
         }
         self.refresh_search(cx);
         self.refresh(cx);
@@ -1498,6 +1518,21 @@ impl Workspace {
         view.update(cx, |view, cx| view.set_file_texts(texts, cx));
     }
 
+    /// Gives the editor of a note whatever its embeds show now: the picture on
+    /// disk, the text of another note, or the name of another file.
+    fn show_embeds(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(path) = tab.path().cloned() else { return };
+        let TabKind::Note(view) = &tab.kind else { return };
+        let view = view.clone();
+        let embeds = embeds::resolve(&self.session, &path, view.read(cx).embeds());
+        #[cfg(test)]
+        {
+            self.embeds_trace = embeds.clone();
+        }
+        view.update(cx, |view, cx| view.set_embeds(embeds, cx));
+    }
+
     /// A file that was open is gone: keep it, marked unsaved, and say so.
     fn gone(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
@@ -1590,6 +1625,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.edited(index, cx),
             EditorEvent::SaveRequested => self.save(index, cx),
+            EditorEvent::EmbedsChanged => self.show_embeds(index, cx),
             EditorEvent::OpenLink(link) => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 match link_action(self.session.index(), &from, link) {
@@ -1880,6 +1916,11 @@ impl Workspace {
     /// Whether the links panel is on screen.
     pub(crate) fn links_shown_for_test(&self) -> bool {
         self.links_shown
+    }
+
+    /// The embeds an editor was last given, as `olivin-editor` keeps the rest private.
+    pub(crate) fn embeds_for_test(&self) -> &[(Link, olivin_editor::Embed)] {
+        &self.embeds_trace
     }
 
     /// What the file watcher calls with a batch of events.
