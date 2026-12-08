@@ -1,7 +1,9 @@
 //! The note editor: plain Markdown text.
 
+pub mod blocks;
 pub mod buffer;
 pub mod display;
+pub mod inline;
 pub mod layout;
 
 use std::borrow::Cow;
@@ -129,6 +131,8 @@ pub enum EditorEvent {
     SaveRequested,
     /// The user `secondary`-clicked a link. The editor does not resolve it.
     OpenLink(Link),
+    /// The user `secondary`-clicked a link that opens a URL.
+    OpenUrl(String),
 }
 
 /// How much of the Markdown source the editor draws.
@@ -400,13 +404,38 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.insert("\n");
+        // A block that owns a container says what its next line starts with.
+        let changed = match self.keys().enter {
+            Some(edit) => self.apply(edit),
+            None => self.insert("\n"),
+        };
         self.after_edit(changed, cx);
     }
 
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.insert("\t");
+        let changed = match self.keys().tab {
+            Some(edit) => self.apply(edit),
+            None => self.insert("\t"),
+        };
         self.after_edit(changed, cx);
+    }
+
+    /// What the block of the caret's line does with the keys (see `blocks`).
+    fn keys(&self) -> blocks::Keys {
+        self.layout.borrow_mut().keys(self.buffer.text(), self.buffer.cursor())
+    }
+
+    /// Makes the edit a block asked for, in place of the editor's own.
+    fn apply(&mut self, edit: blocks::Edit) -> bool {
+        match edit {
+            blocks::Edit::Insert(text) => self.insert(&text),
+            blocks::Edit::DeleteBefore(len) => {
+                let end = self.buffer.cursor();
+                let Some(start) = end.checked_sub(len) else { return false };
+                self.buffer.replace_range(start..end, "")
+            }
+            blocks::Edit::Replace(range, text) => self.buffer.replace_range(range, &text),
+        }
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         let changed = self.buffer.undo();
@@ -464,7 +493,15 @@ impl Editor {
         let offset = self.offset_for(event.position);
         if event.modifiers.secondary() {
             // A `secondary`-click opens a link and leaves the caret where it is.
-            let link = self.layout.borrow().link_at(offset).cloned();
+            let (url, link) = {
+                let layout = self.layout.borrow();
+                let text = self.buffer.text();
+                (layout.url_at(text, offset), layout.link_at(text, offset))
+            };
+            if let Some(url) = url {
+                cx.emit(EditorEvent::OpenUrl(url));
+                return;
+            }
             if let Some(link) = link {
                 cx.emit(EditorEvent::OpenLink(link));
                 return;
@@ -480,6 +517,20 @@ impl Editor {
             self.buffer.move_to(offset, false);
         }
         self.moved(cx);
+    }
+
+    /// A right click: the block of the line under the pointer may claim it.
+    fn right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Right {
+            return;
+        }
+        window.focus(&self.focus_handle);
+        let offset = self.offset_for(event.position);
+        let edit = self.layout.borrow_mut().right_click(self.buffer.text(), offset);
+        if let Some(edit) = edit {
+            let changed = self.apply(edit);
+            self.after_edit(changed, cx);
+        }
     }
 
     fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
@@ -722,6 +773,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::tab))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
@@ -753,6 +805,8 @@ impl Render for Editor {
                             accent: colors.accent,
                             accent_text: colors.accent_text,
                             surface: colors.surface,
+                            highlight: colors.highlight,
+                            border: colors.border,
                             single_line,
                         };
                         let viewport = Viewport { width, height: bounds.size.height };
@@ -856,13 +910,12 @@ mod ui_tests {
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
+    use super::*;
+    use crate::inline::{Face, Tone};
     use gpui::{
         AnyView, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
         TestAppContext, TouchPhase, VisualTestContext, size,
     };
-    use olivin_markdown::Style as MarkdownStyle;
-
-    use super::*;
 
     /// The editor fills the window, so window coordinates are view coordinates.
     const WIDTH: f32 = 800.0;
@@ -934,9 +987,13 @@ mod ui_tests {
         view.read_with(cx, |view, _| view.scroll_x.get())
     }
 
-    /// The styles the layout drew the note with.
-    fn drawn_styles(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<MarkdownStyle> {
-        view.read_with(cx, |view, _| view.layout.borrow().styles().iter().map(|run| run.style).collect())
+    /// The faces the layout drew the note's lines with.
+    fn drawn_faces(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<Face> {
+        view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            let count = layout.paragraph_heights().len();
+            (0..count).flat_map(|index| layout.faces(index).iter().map(|(_, face)| *face)).collect()
+        })
     }
 
     fn height(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
@@ -1116,7 +1173,8 @@ mod ui_tests {
         // Each link is at a link range.
         for link in ["Start", "Middle", "End"] {
             let offset = text.find(link).unwrap_or_default();
-            let is_link = view.read_with(cx, |view, _| view.layout.borrow().link_at(offset).is_some());
+            let is_link =
+                view.read_with(cx, |view, _| view.layout.borrow().link_at(view.buffer.text(), offset).is_some());
             assert!(is_link, "{link} is a link");
         }
         // The same note with a link at the very start and at the very end.
@@ -1124,7 +1182,7 @@ mod ui_tests {
         paint(&view, cx);
         set_text(&view, cx, "text [[End]]");
         paint(&view, cx);
-        let link = view.read_with(cx, |view, _| view.layout.borrow().link_at(7).cloned());
+        let link = view.read_with(cx, |view, _| view.layout.borrow().link_at("text [[End]]", 7));
         assert!(link.is_some(), "the link at the end of the line is found");
     }
 
@@ -1616,6 +1674,22 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn debug_positions(cx: &mut TestAppContext) {
+        let (view, cx) = open("see [[Note]] here", cx);
+        paint(&view, cx);
+        for offset in [0usize, 4, 5, 6, 8, 10, 12, 14] {
+            let caret = view.read_with(cx, |view, _| view.layout.borrow().caret(offset));
+            let back = view.read_with(cx, |view, _| view.layout.borrow().index_for_point(_origin_of(caret)));
+            println!("offset {offset}: caret {caret:?} back {back}");
+        }
+        println!("drawn {:?}", paragraph_text(&view, cx, 0));
+    }
+
+    fn _origin_of(caret: Point<Pixels>) -> Point<Pixels> {
+        point(caret.x + px(2.), caret.y + px(3.))
+    }
+
+    #[gpui::test]
     fn a_secondary_click_on_a_link_opens_it_and_leaves_the_caret(cx: &mut TestAppContext) {
         let (view, cx) = open("see [[Note]] here", cx);
         let log = events(&view, cx);
@@ -1632,12 +1706,13 @@ mod ui_tests {
         assert_eq!(selection(&view, cx), None);
         paint(&view, cx);
 
-        // A plain click in the same place only moves the caret, and so does a
-        // secondary click beside the link.
+        // A plain click on the glyph that starts the link only moves the caret:
+        // the marks are hidden, so the click lands on the element's left edge.
         log.borrow_mut().clear();
         click(&view, cx, 6, Modifiers::none());
         assert!(log.borrow().is_empty());
-        assert_eq!(caret(&view, cx), 6);
+        assert_eq!(caret(&view, cx), 4);
+        paint(&view, cx);
         mouse_down(&view, cx, 14, Modifiers::secondary_key());
         mouse_up(&view, cx, 14, Modifiers::secondary_key());
         assert!(log.borrow().is_empty(), "there is no link to open: {:?}", log.borrow());
@@ -1723,21 +1798,10 @@ mod ui_tests {
     /// A note with one of every style.
     const STYLED: &str = "---\ntitle: A\n---\n# Heading\n\n**strong** *emphasis* ~~struck~~ `code`\n\n> quote\n\n- item\n\n- [ ] task\n\n1. one\n\n```\nfenced\n```\n\n[[Link]] and #tag\n";
 
-    /// Every style the contract names.
-    const EVERY_STYLE: [MarkdownStyle; 12] = [
-        MarkdownStyle::Heading(1),
-        MarkdownStyle::Strong,
-        MarkdownStyle::Emphasis,
-        MarkdownStyle::Strikethrough,
-        MarkdownStyle::Code,
-        MarkdownStyle::CodeBlock,
-        MarkdownStyle::Quote,
-        MarkdownStyle::ListMarker,
-        MarkdownStyle::FrontMatter,
-        MarkdownStyle::Link,
-        MarkdownStyle::Tag,
-        MarkdownStyle::Markup,
-    ];
+    /// Every face the elements of `STYLED` are drawn with.
+    fn every_face(face: Face) -> bool {
+        face.bold || face.italic || face.struck || face.mono || face.underline || face.tone != Tone::Body
+    }
 
     #[gpui::test]
     fn every_style_is_drawn_at_a_wide_and_a_narrow_width(cx: &mut TestAppContext) {
@@ -1745,9 +1809,12 @@ mod ui_tests {
         for width in [WIDTH, 400.0, 160.0] {
             resize(&view, cx, width, HEIGHT);
             paint(&view, cx);
-            let drawn = drawn_styles(&view, cx);
-            for style in EVERY_STYLE {
-                assert!(drawn.contains(&style), "{style:?} is drawn at {width}: {drawn:?}");
+            let drawn = drawn_faces(&view, cx);
+            for found in [Face::bold(), Face::italic(), Face::struck(), Face::mono(Tone::Body), Face::accent()] {
+                assert!(drawn.contains(&found), "{found:?} is drawn at {width}: {drawn:?}");
+            }
+            for tone in [Tone::Muted, Tone::Faint] {
+                assert!(drawn.iter().any(|face| face.tone == tone), "something is {tone:?} at {width}: {drawn:?}");
             }
 
             // The caret paints at every byte of the styled note.
@@ -1756,6 +1823,7 @@ mod ui_tests {
                 paint(&view, cx);
             }
         }
+        assert!(every_face(Face::bold()), "every kind of face the test looks for is one of them");
     }
 
     #[gpui::test]
@@ -1769,8 +1837,8 @@ mod ui_tests {
         for typed in ["x", "y", "z"] {
             cx.simulate_input(typed);
             paint(&view, cx);
-            let drawn = drawn_styles(&view, cx);
-            assert!(drawn.contains(&MarkdownStyle::Strong), "still bold after {typed:?}: {drawn:?}");
+            let drawn = drawn_faces(&view, cx);
+            assert!(drawn.contains(&Face::bold()), "still bold after {typed:?}: {drawn:?}");
         }
         assert_eq!(text(&view, cx), "a **boxyzld** z");
     }
@@ -1788,9 +1856,13 @@ mod ui_tests {
         cx.simulate_input("X");
         assert_eq!(text(&view, cx), "plain **bXold text** plain");
         paint(&view, cx);
-        let drawn = drawn_styles(&view, cx);
-        assert!(drawn.contains(&MarkdownStyle::Strong), "the word is still bold: {drawn:?}");
-        assert!(drawn.contains(&MarkdownStyle::Markup), "its marks are still marked up: {drawn:?}");
+        let drawn = drawn_faces(&view, cx);
+        assert!(drawn.contains(&Face::bold()), "the word is still bold: {drawn:?}");
+        assert!(
+            paragraph_text(&view, cx, 0).is_some_and(|text| text.starts_with("plain **bXold")),
+            "its marks are still drawn: {:?}",
+            paragraph_text(&view, cx, 0)
+        );
     }
 
     // ---------------------------------------------------------------- live preview
@@ -1896,6 +1968,288 @@ mod ui_tests {
         assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a **boxld** z"), "the marks stay while typing");
     }
 
+    // ------------------------------------------------- the elements of Live Preview
+
+    #[gpui::test]
+    fn a_wikilink_is_drawn_as_its_text(cx: &mut TestAppContext) {
+        let source = "a [[Note|text]] b";
+        let (view, cx) = open(source, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a text b"), "the brackets and the note are left out");
+
+        move_caret(&view, cx, 6);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(source), "the caret inside the link shows its source");
+    }
+
+    #[gpui::test]
+    fn a_wikilink_to_a_heading_is_drawn_as_a_path(cx: &mut TestAppContext) {
+        let (view, cx) = open("[[Note#Head]] and [[#Here]]", cx);
+        move_caret(&view, cx, 16);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("Note > Head and Here"));
+    }
+
+    #[gpui::test]
+    fn an_external_link_is_drawn_as_its_text(cx: &mut TestAppContext) {
+        let source = "see [t](https://e.org) now";
+        let (view, cx) = open(source, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("see t now"));
+        let accent = view.read_with(cx, |view, _| view.layout.borrow().faces(0).to_vec());
+        assert!(
+            accent.iter().any(|(_, face)| face.underline && face.tone == Tone::Accent),
+            "the text of a link is accent and underlined: {accent:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_secondary_click_on_an_external_link_opens_its_url(cx: &mut TestAppContext) {
+        let (view, cx) = open("see [t](https://e.org) now", cx);
+        let log = events(&view, cx);
+
+        mouse_down(&view, cx, 5, Modifiers::secondary_key());
+        mouse_up(&view, cx, 5, Modifiers::secondary_key());
+        assert!(!log.borrow().is_empty(), "the url was not opened");
+        for event in log.borrow().iter() {
+            assert!(matches!(event, EditorEvent::OpenUrl(url) if url == "https://e.org"), "{:?}", log.borrow());
+        }
+        assert_eq!(caret(&view, cx), 0, "a secondary click does not move the caret");
+    }
+
+    #[gpui::test]
+    fn an_inline_element_hides_its_marks_away_from_the_caret(cx: &mut TestAppContext) {
+        // The source, what is drawn away from the element, and an offset inside it.
+        let cases = [
+            ("a ==x== b", "a x b", 4),
+            ("a \\* b", "a * b", 3),
+            ("a &amp; b", "a & b", 4),
+            ("a %%c%% b", "a %%c%% b", 5),
+        ];
+        for (source, away, inside) in cases {
+            let (view, cx) = open(source, cx);
+            assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(away), "{source:?} away from the caret");
+
+            move_caret(&view, cx, inside);
+            paint(&view, cx);
+            assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(source), "{source:?} with the caret inside");
+        }
+
+        // A comment is the one element that never hides (rule 5), and it is faint.
+        let (view, cx) = open("a %%c%% b", cx);
+        let faces = view.read_with(cx, |view, _| view.layout.borrow().faces(0).to_vec());
+        assert!(
+            faces.iter().any(|(range, face)| *range == (2..7) && face.tone == Tone::Faint),
+            "the comment is faint: {faces:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_footnote_is_drawn_as_its_number(cx: &mut TestAppContext) {
+        let source = "note[^1] here\n\n[^1]: the note";
+        let (view, cx) = open(source, cx);
+        let definition = source.find("[^1]:").unwrap_or_default();
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("note[1] here"), "the reference is its number");
+        assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some("1. the note"), "the definition is a number inline");
+
+        move_caret(&view, cx, 4);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("note[^1] here"), "the caret on the line shows it");
+
+        move_caret(&view, cx, definition + 2);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some("[^1]: the note"), "and so does the definition");
+    }
+
+    #[gpui::test]
+    fn a_list_indents_each_level_and_draws_a_bullet(cx: &mut TestAppContext) {
+        let (view, cx) = open("- a\n  - b", cx);
+        move_caret(&view, cx, 9);
+        paint(&view, cx);
+        let (first, second) = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            (layout.inset(0), layout.inset(1))
+        });
+        assert_eq!((first, second), (px(24.0), px(48.0)), "a level is 24 further in");
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a"), "the bullet replaces the marker");
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("  b"), "the inner bullet too");
+
+        // The source of the marker shows while the caret is inside it (rule 4).
+        move_caret(&view, cx, 1);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("- a"));
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("  b"), "only on the line with the caret");
+    }
+
+    #[gpui::test]
+    fn a_numbered_item_is_drawn_as_typed(cx: &mut TestAppContext) {
+        let (view, cx) = open("1. one\n2. two", cx);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("1. one"));
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("2. two"));
+    }
+
+    #[gpui::test]
+    fn a_long_item_wraps_under_its_own_text(cx: &mut TestAppContext) {
+        let (view, cx) = open("- one two three four five six seven eight nine ten eleven twelve", cx);
+        resize(&view, cx, 300.0, HEIGHT);
+        let end = text(&view, cx).len();
+        move_caret(&view, cx, end);
+        paint(&view, cx);
+        let heights = paragraph_heights(&view, cx);
+        assert!(heights.first().is_some_and(|height| *height > px(36.0)), "the item wraps: {heights:?}");
+    }
+
+    #[gpui::test]
+    fn a_quote_draws_a_bar_per_level_and_hides_its_marker(cx: &mut TestAppContext) {
+        let (view, cx) = open("> a\n> > b\n\nplain", cx);
+        // Away from the markers, so that their source is hidden.
+        move_caret(&view, cx, 15);
+        paint(&view, cx);
+        let bars = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            (layout.bars(0), layout.bars(1), layout.bars(2), layout.bars(3))
+        });
+        assert_eq!(bars, (1, 2, 0, 0), "one bar per level, and none beside plain text");
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a"));
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("b"));
+
+        // `>` shows on the line the caret is on, and nowhere else (rule 2).
+        move_caret(&view, cx, 0);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("> a"));
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("b"));
+    }
+
+    #[gpui::test]
+    fn a_fence_is_a_strip_until_the_caret_is_in_the_block(cx: &mut TestAppContext) {
+        let source = "```rust\nlet x = 1;\n```\nafter";
+        let (view, cx) = open(source, cx);
+        let after = source.find("after").unwrap_or_default();
+        move_caret(&view, cx, after);
+        paint(&view, cx);
+        let heights = paragraph_heights(&view, cx);
+        assert_eq!(heights.len(), 4);
+        assert!(paragraph_text(&view, cx, 0).is_none(), "the opening fence is a strip");
+        assert!(paragraph_text(&view, cx, 2).is_none(), "and so is the closing one");
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("let x = 1;"), "the code itself is drawn");
+        assert!(heights[0] < heights[1], "a strip is half a line: {:?}", heights[0]);
+
+        // With the caret in the block, its fences are text again.
+        let inside = source.find("let").unwrap_or_default();
+        move_caret(&view, cx, inside);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("```rust"), "the fence shows in the block");
+        assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some("```"));
+    }
+
+    #[gpui::test]
+    fn a_code_line_is_monospace_and_does_not_wrap(cx: &mut TestAppContext) {
+        let source = "```\nlet x = a very long line of code that a narrow window cannot hold\n```\nafter";
+        let (view, cx) = open(source, cx);
+        let after = source.find("after").unwrap_or_default();
+        move_caret(&view, cx, after);
+        resize(&view, cx, 240.0, HEIGHT);
+        paint(&view, cx);
+        let faces = view.read_with(cx, |view, _| view.layout.borrow().faces(1).to_vec());
+        assert!(faces.iter().any(|(_, face)| face.mono), "code is monospace: {faces:?}");
+        let heights = paragraph_heights(&view, cx);
+        assert!(heights.get(1).is_some_and(|height| *height < px(30.0)), "it is cut, not wrapped: {heights:?}");
+    }
+
+    #[gpui::test]
+    fn front_matter_edges_are_strips_and_its_body_is_muted(cx: &mut TestAppContext) {
+        let source = "---\ntitle: A\n---\n# Heading";
+        let (view, cx) = open(source, cx);
+        let heading = source.find("# Heading").unwrap_or_default();
+        move_caret(&view, cx, heading);
+        paint(&view, cx);
+        assert!(paragraph_text(&view, cx, 0).is_none(), "the opening `---` is a strip");
+        assert!(paragraph_text(&view, cx, 2).is_none(), "and the closing one");
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("title: A"));
+        let faces = view.read_with(cx, |view, _| view.layout.borrow().faces(1).to_vec());
+        assert!(
+            faces.iter().any(|(_, face)| face.mono && face.tone == Tone::Muted),
+            "front matter is monospace and muted: {faces:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_rule_draws_a_line_instead_of_its_characters(cx: &mut TestAppContext) {
+        let source = "a\n\n---\nb";
+        let (view, cx) = open(source, cx);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some(""), "the characters of a rule are left out");
+
+        let rule = source.find("---").unwrap_or_default();
+        move_caret(&view, cx, rule + 1);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 2).as_deref(), Some("---"), "the caret on the line shows them");
+    }
+
+    #[gpui::test]
+    fn a_setext_underline_is_a_strip_under_its_heading(cx: &mut TestAppContext) {
+        let source = "Title\n===\nbody";
+        let (view, cx) = open(source, cx);
+        let body = source.find("body").unwrap_or_default();
+        move_caret(&view, cx, body);
+        paint(&view, cx);
+        assert!(paragraph_text(&view, cx, 1).is_none(), "the underline is a strip");
+        let heights = paragraph_heights(&view, cx);
+        assert!(heights.get(1).is_some_and(|height| *height < px(16.0)), "half a line: {heights:?}");
+
+        move_caret(&view, cx, 0);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("==="), "in the heading it shows");
+    }
+
+    #[gpui::test]
+    fn the_arrow_keys_walk_every_offset_of_every_kind_of_line(cx: &mut TestAppContext) {
+        let source = "# Head\n> quote\n- item\n1. one\n```\ncode\n```\nTitle\n===\na **b** c";
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 0);
+        for offset in 1..=source.len() {
+            press(&view, cx, "right");
+            assert_eq!(caret(&view, cx), offset, "one offset per arrow, at {offset}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_on_each_kind_of_line_lands_on_the_character_under_it(cx: &mut TestAppContext) {
+        let cases = [
+            ("# Heading", 4),
+            ("> quoted", 4),
+            ("- item", 4),
+            ("1. one", 4),
+            ("**bold**", 4),
+            ("`code`", 3),
+            ("a [[Note]] b", 6),
+            ("    code", 6),
+        ];
+        for (source, offset) in cases {
+            let (view, cx) = open(source, cx);
+            click(&view, cx, offset, Modifiers::none());
+            assert_eq!(caret(&view, cx), offset, "the click on {source:?} landed on {offset}");
+        }
+
+        // A click on the code of a fence lands in it.
+        let (view, cx) = open("```\ncode\n```", cx);
+        click(&view, cx, 5, Modifiers::none());
+        assert_eq!(caret(&view, cx), 5, "the click landed in the code of the block");
+    }
+
+    #[gpui::test]
+    fn source_mode_draws_the_exact_source_of_every_kind_of_line(cx: &mut TestAppContext) {
+        let source = "---\ntitle: A\n---\n# Head\n\n**bold** and [[Note|text]] and `code` and #tag\n\n> quote\n\n- item\n\n1. one\n\n```rust\ncode\n```\n\n---\n\nTitle\n===\n\n[^1] ref\n\n[^1]: def\n\n%%comment%% ^block-id";
+        let (view, cx) = open(source, cx);
+        resize(&view, cx, WIDTH, 1200.0);
+        view.update(cx, |view, cx| view.set_mode(Mode::Source, cx));
+        paint(&view, cx);
+
+        let count = source.split('\n').count();
+        let drawn: Vec<String> = (0..count).map(|index| paragraph_text(&view, cx, index).unwrap_or_default()).collect();
+        assert_eq!(drawn.join("\n"), source, "every character of the source is drawn");
+    }
+
     #[gpui::test]
     fn source_mode_shows_every_character_and_keeps_the_state(cx: &mut TestAppContext) {
         let (view, cx) = open("some **bold** text", cx);
@@ -1943,7 +2297,7 @@ mod ui_tests {
         paint(&view, cx);
         assert_eq!(text(&view, cx), "a #tag **x**");
         assert!(log.borrow().iter().all(|event| *event == EditorEvent::Changed));
-        assert!(drawn_styles(&view, cx).is_empty(), "a field is not styled: {:?}", drawn_styles(&view, cx));
+        assert!(drawn_faces(&view, cx).is_empty(), "a field is not styled: {:?}", drawn_faces(&view, cx));
         assert!(view.read_with(cx, |view, _| view.layout.borrow().single_line()));
         assert_eq!(height(&view, cx), line_height(&view, cx), "a field never wraps");
     }

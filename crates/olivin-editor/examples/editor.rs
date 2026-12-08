@@ -11,9 +11,11 @@ use gpui::{
 };
 use olivin_editor::{Editor, EditorEvent, init};
 
-/// The first lines show every style the editor draws: front matter, headings,
-/// strong, emphasis, strikethrough, code, a fenced block, a quote, list markers,
-/// links, a tag, and the markup characters themselves.
+/// The first lines show every element the editor draws: front matter, headings
+/// of both forms, strong, emphasis, strikethrough, highlight, escape, entity,
+/// math, comment, footnote and its definition, a block id, a rule, a table,
+/// code, a fenced block, a quote, list markers, links, a tag, and the markup
+/// characters themselves.
 fn head() -> &'static str {
     "---
 title: Every style
@@ -25,12 +27,26 @@ tags: [demo]
 A paragraph with **strong text**, *emphasis*, ~~struck out text~~, `inline code`, an [[Note]] link, a
 [markdown link](docs/note.md) and a #tag. The characters that mark the markup are drawn muted.
 
+A ==highlighted== word, an escape like \\*not emphasis\\*, an entity such as &amp;, inline math like
+$a^2 + b^2$, a comment %%that the note does not show%%, a footnote reference[^1] and a block id. ^a-block-id
+
 > A quote line that is long enough to wrap over the few lines that follow it, so a quote
 > looks like a quote and not like a paragraph.
 
 - a list item with a [[Note]]
 - a second item, this one a `[[code]]` span that is not a link
 - [x] a task that is done
+
+| a | b |
+| - | - |
+| 1 | 2 |
+
+---
+
+A setext heading
+================
+
+[^1]: The footnote itself, with its marker drawn as a number.
 
 ```rust
 // A fenced block: nothing inside it is styled again.
