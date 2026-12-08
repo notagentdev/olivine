@@ -573,6 +573,46 @@ fn search_follows_the_notes() {
 }
 
 #[test]
+fn matching_finds_notes_attachments_and_tags() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/a.md", "Alpha in the text. #idea\n");
+    write(dir.path(), "notes/b.md", "Beta.\n");
+    write(dir.path(), "img/picture.png", "not really a png");
+    write(dir.path(), "board.canvas", "");
+    let session = loaded(dir.path());
+
+    fn found(session: &Session, text: &str) -> Vec<String> {
+        session.matching(&Query::parse(text)).iter().map(VaultPath::as_str).map(str::to_string).collect()
+    }
+    assert_eq!(found(&session, "alpha"), vec!["notes/a.md"], "a note matches its text");
+    assert_eq!(found(&session, "path:notes"), vec!["notes/a.md", "notes/b.md"], "a path");
+    assert_eq!(found(&session, "path:png"), vec!["img/picture.png"], "an attachment matches its path");
+    assert_eq!(found(&session, "path:canvas"), vec!["board.canvas"], "so does a whiteboard");
+    assert_eq!(found(&session, "tag:idea"), vec!["notes/a.md"], "a tag reaches the index");
+    assert!(found(&session, "").is_empty(), "an empty term has no nodes");
+}
+
+/// How long working out a group's nodes takes on a large vault: one search by
+/// path and one by a word. Ignored, for it writes ten thousand notes first.
+#[test]
+#[ignore = "writes ten thousand notes before it measures"]
+fn matching_ten_thousand_notes_is_quick() {
+    use std::time::Instant;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("vault");
+    let summary = olivin_vault::generate_vault(&root, 10_000, 1).expect("a generated vault");
+    assert_eq!(summary.notes, 10_000);
+    let session = loaded(&root);
+
+    for term in ["path:.md", "the"] {
+        let started = Instant::now();
+        let found = session.matching(&Query::parse(term));
+        println!("{term:?}: {} files in {:?}", found.len(), started.elapsed());
+    }
+}
+
+#[test]
 fn find_files_matches_names_and_stays_in_step() {
     let dir = tempdir().unwrap();
     write(dir.path(), "alpha.md", "a\n");

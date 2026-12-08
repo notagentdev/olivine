@@ -12,7 +12,7 @@ use std::io;
 use std::path::PathBuf;
 
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
-use olivin_index::{GraphOptions, LinkEdit, LinkIndex, SearchIndex, SearchResult, match_names};
+use olivin_index::{FileFacts, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, SearchResult, match_names};
 use olivin_markdown::parse;
 use olivin_vault::{Entry, Vault, VaultError, VaultEvent};
 
@@ -107,6 +107,7 @@ impl Session {
                 Ok(text) => {
                     let parsed = parse(&text);
                     notes.insert(entry.path.clone(), NoteState { graph: graph_key(&parsed), text: text_key(&text) });
+                    texts.set_tags(&entry.path, parsed.tags.clone());
                     index.set_note(entry.path.clone(), parsed);
                     texts.set(entry.path.clone(), &text);
                 }
@@ -145,6 +146,27 @@ impl Session {
     /// `limit`: what the search view shows as the user types.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
         self.texts.search(query, limit)
+    }
+
+    /// The files whose path, text or tags match `query`, sorted by path: the
+    /// nodes of a graph group.
+    pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut found = self.texts.matching(query);
+        for file in &self.files {
+            // Notes are searched with their text and tags by the search index.
+            if file.kind() == FileKind::Note {
+                continue;
+            }
+            if query.matches(&FileFacts { path: file, text: None, tags: &[] }) {
+                found.push(file.clone());
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
     }
 
     /// The files whose path matches typing `query`, best first, at most `limit`:
@@ -460,6 +482,7 @@ impl Session {
     fn set_note(&mut self, path: VaultPath, text: &str) -> bool {
         let parsed: ParsedNote = parse(text);
         let state = NoteState { graph: graph_key(&parsed), text: text_key(text) };
+        self.texts.set_tags(&path, parsed.tags.clone());
         self.index.set_note(path.clone(), parsed);
         self.texts.set(path.clone(), text);
         self.notes.insert(path, state) != Some(state)

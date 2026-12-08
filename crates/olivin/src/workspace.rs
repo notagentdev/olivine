@@ -12,15 +12,15 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Window, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent};
-use olivin_graph_view::{GraphView, GraphViewEvent};
-use olivin_index::{GraphOptions, LinkIndex};
+use olivin_editor::{Editor, EditorEvent, Mode};
+use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
+use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, ThemeMode, theme_mode};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, ThemeMode, theme_mode};
 use olivin_vault::VaultEvent;
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
@@ -28,6 +28,7 @@ use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
+use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
 use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
@@ -180,6 +181,8 @@ pub struct Workspace {
     sidebar_width: f32,
     /// The width of the links panel.
     links_width: f32,
+    /// Live Preview or the source, for every note editor.
+    editor_mode: Mode,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// Whether the links panel is shown.
@@ -197,6 +200,8 @@ pub struct Workspace {
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
+    /// The groups of the graph, kept with the vault.
+    graph_groups: Vec<GraphGroup>,
     /// What a click on the chrome (sidebar, tab bar, status bar) focuses, so
     /// the workspace keys also work with no note focused.
     chrome: FocusHandle,
@@ -222,6 +227,8 @@ pub struct Workspace {
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
     _live: Option<LiveVault>,
+    /// Recolours the groups when the theme changes.
+    _theme: Subscription,
     /// What the graph view was given, for the tests only.
     #[cfg(test)]
     graph_trace: GraphTrace,
@@ -246,6 +253,7 @@ struct GraphTrace {
 
 impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let graph_groups = graph_groups::load_from(&graph_groups::path(session.vault().root()));
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
         let tab_bar = cx.new(TabBar::new);
         let graph_bar = cx.new(GraphBar::new);
@@ -274,6 +282,7 @@ impl Workspace {
         .detach();
 
         let mut status = warnings_line(&warnings);
+        let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
         let this = cx.weak_entity();
         let live = match live::watch(session.vault(), cx, move |events, app| {
             this.update(app, |workspace, cx| workspace.apply_events(events, cx)).ok();
@@ -293,6 +302,7 @@ impl Workspace {
             links,
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
+            editor_mode: Mode::default(),
             splitter_drag: None,
             links_shown: true,
             graph_options: GraphOptions::default(),
@@ -300,6 +310,7 @@ impl Workspace {
             graph_depth: 1,
             graph_centre: None,
             graph_key: None,
+            graph_groups,
             graph_counts: (0, 0),
             chrome,
             tabs: Vec::new(),
@@ -314,6 +325,7 @@ impl Workspace {
             search_query: String::new(),
             board_open: false,
             _live: live,
+            _theme: recolour,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
         }
@@ -329,7 +341,14 @@ impl Workspace {
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
         let kind = match path.kind() {
-            FileKind::Note => TabKind::Note(cx.new(|cx| Editor::new(text, cx))),
+            FileKind::Note => {
+                let mode = self.editor_mode;
+                TabKind::Note(cx.new(|cx| {
+                    let mut editor = Editor::new(text, cx);
+                    editor.set_mode(mode, cx);
+                    editor
+                }))
+            }
             FileKind::Canvas => match CanvasDoc::from_json(&text) {
                 Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
@@ -504,8 +523,9 @@ impl Workspace {
         }
         let centre = self.graph_centre.as_ref().map(|path| path.stem().to_string());
         let bar = self.graph_bar.clone();
-        let (options, mode, depth) = (self.graph_options, self.graph_mode, self.graph_depth);
-        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, cx));
+        let (options, mode, depth, groups) =
+            (self.graph_options, self.graph_mode, self.graph_depth, self.graph_groups.clone());
+        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, groups, cx));
         if let Some(index) = self.index_of(&Target::Graph)
             && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
         {
@@ -567,12 +587,16 @@ impl Workspace {
     fn set_graph_view(&mut self, view: &Entity<GraphView>, graph: GraphData, cx: &mut Context<Self>) {
         self.graph_key = Some(self.current_graph_key());
         self.graph_counts = (graph.nodes.len(), graph.edges.len());
+        let groups = self.group_nodes(cx);
         #[cfg(test)]
         {
             self.graph_trace.sets += 1;
             self.graph_trace.graph = Some(graph.clone());
         }
-        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        view.update(cx, |view, cx| {
+            view.set_graph(graph, cx);
+            view.set_groups(groups, cx);
+        });
     }
 
     /// Rebuilds the open graph only when the bar or the centre changed it.
@@ -606,9 +630,9 @@ impl Workspace {
         matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Graph(_), .. }))
     }
 
-    /// What the bar asks for: new filters, a new mode or a new depth.
+    /// What the bar asks for: new filters, a new mode, a new depth or a new group.
     fn graph_bar_event(&mut self, event: &GraphBarEvent, cx: &mut Context<Self>) {
-        match *event {
+        match event {
             GraphBarEvent::Toggle(switch) => {
                 let options = &mut self.graph_options;
                 match switch {
@@ -618,10 +642,72 @@ impl Workspace {
                     GraphSwitch::Attachments => options.attachments = !options.attachments,
                 }
             }
-            GraphBarEvent::Mode(mode) => self.graph_mode = mode,
-            GraphBarEvent::Depth(depth) => self.graph_depth = depth.clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
+            GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::NewGroup => {
+                let hue = Hue::ALL
+                    .into_iter()
+                    .find(|hue| self.graph_groups.iter().all(|group| group.hue != *hue))
+                    .unwrap_or_else(graph_groups::first_hue);
+                self.graph_groups.push(GraphGroup { query: String::new(), hue });
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::GroupTerm(index, term) => {
+                if let Some(group) = self.graph_groups.get_mut(*index) {
+                    group.query = term.clone();
+                }
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::GroupColor(index, hue) => {
+                if let Some(group) = self.graph_groups.get_mut(*index) {
+                    group.hue = *hue;
+                }
+                return self.groups_changed(cx);
+            }
+            GraphBarEvent::RemoveGroup(index) => {
+                if *index < self.graph_groups.len() {
+                    self.graph_groups.remove(*index);
+                }
+                return self.groups_changed(cx);
+            }
         }
         self.refresh(cx);
+    }
+
+    /// Keeps the groups on disk and in the graph, then refreshes the views.
+    fn groups_changed(&mut self, cx: &mut Context<Self>) {
+        let file = graph_groups::path(self.session.vault().root());
+        if let Err(error) = graph_groups::save_to(&file, &self.graph_groups) {
+            self.report(format!("cannot save the graph groups: {error}"), cx);
+        }
+        self.set_groups(cx);
+        self.refresh(cx);
+    }
+
+    /// Works out the nodes of every group again and gives them to the graph view.
+    fn set_groups(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::Graph) else { return };
+        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
+        let groups = self.group_nodes(cx);
+        view.update(cx, |view, cx| view.set_groups(groups, cx));
+    }
+
+    /// The nodes of every group, in the group's colour of the theme in use.
+    fn group_nodes(&self, cx: &App) -> Vec<NodeGroup> {
+        let theme = theme(cx);
+        self.graph_groups
+            .iter()
+            .map(|group| NodeGroup {
+                color: theme.hue(group.hue),
+                ids: self
+                    .session
+                    .matching(&Query::parse(&group.query))
+                    .iter()
+                    .map(|path| path.as_str().to_string())
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Flips between the whole vault and the note in the centre.
@@ -659,13 +745,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the workspace where to keep the settings, and reads the panel
-    /// widths kept there.
-    pub fn set_settings_file(&mut self, file: PathBuf) {
+    /// Tells the workspace where to keep the settings, and reads the editing
+    /// mode and the panel widths kept there.
+    pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_from(&file);
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.settings = Some(file);
+        // Notes opened before the file was read, like the one the app was
+        // started on, take the mode from it too.
+        self.apply_editor_mode(settings.editor_mode, cx);
     }
 
     /// Writes the theme mode and the panel widths, when there is a file to write.
@@ -673,6 +762,7 @@ impl Workspace {
         let Some(file) = self.settings.clone() else { return };
         let settings = settings::Settings {
             theme: theme_mode(cx),
+            editor_mode: self.editor_mode,
             sidebar_width: self.sidebar_width,
             links_width: self.links_width,
         };
@@ -691,6 +781,34 @@ impl Workspace {
         olivin_ui::set_theme_mode(mode, cx);
         self.save_settings(cx);
         cx.notify();
+    }
+
+    /// Switches every note editor between Live Preview and the source, and
+    /// keeps the choice for the editors of the notes opened later.
+    fn toggle_editor_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = match self.editor_mode {
+            Mode::LivePreview => Mode::Source,
+            Mode::Source => Mode::LivePreview,
+        };
+        self.apply_editor_mode(mode, cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Puts every open note editor into `mode`; the ones opened later get it
+    /// from [`Workspace::editor_mode`].
+    fn apply_editor_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.editor_mode = mode;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_mode(mode, cx));
+            }
+        }
+    }
+
+    /// Whether the active tab is a note, whose editing mode the view header switches.
+    fn note_shown(&self) -> bool {
+        matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Note(_), .. }))
     }
 
     /// Puts the file tree back in place of the search panel.
@@ -922,6 +1040,20 @@ impl Workspace {
                 div().flex_none().text_color(colour).child(text).into_any_element()
             })
             .collect();
+        let mode = match self.editor_mode {
+            Mode::LivePreview => (IconName::Book, "Live Preview"),
+            Mode::Source => (IconName::Code, "Source mode"),
+        };
+        let mode_button = self.note_shown().then(|| {
+            chrome_icon_button("editor-mode", mode.0, &theme, theme.text_muted, theme.text)
+                .tooltip(olivin_ui::tooltip(mode.1))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_editor_mode(cx);
+                    // The header took the keys when it was pressed; typing goes on in the note.
+                    this.focus_active(window, cx);
+                }))
+                .into_any_element()
+        });
 
         div()
             .flex()
@@ -942,7 +1074,17 @@ impl Workspace {
                 )
                 .children(crumbs),
             )
-            .child(div().w(px(60.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .w(px(60.))
+                    .flex_shrink_0()
+                    .pr(px(FLOAT_GAP))
+                    .children(mode_button),
+            )
             .into_any_element()
     }
 
@@ -1571,6 +1713,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
             .child(header)
@@ -1708,6 +1851,17 @@ impl Workspace {
             TabKind::Note(view) => Some(view),
             _ => None,
         }
+    }
+
+    /// The mode of every open note editor, in tab order.
+    pub(crate) fn note_modes_for_test(&self, cx: &App) -> Vec<Mode> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).mode()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The graph view, whichever tab it is in.

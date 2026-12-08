@@ -68,7 +68,10 @@ the bottom (m). Top: quick switcher (`GoToFile`), graph (`RepoForked`), new whit
 
 **View header.** Above the document, 36 high (m), `background`. Left: back (`ArrowLeft`) and forward (`ArrowRight`);
 one that cannot go is `text_faint` (m). Centre: the path of the open file as "folder / folder / Name": folders
-`text_muted`, the slashes `text_faint`, the name `text`, without the `.md` (m). The graph shows "Graph".
+`text_muted`, the slashes `text_faint`, the name `text`, without the `.md` (m). The graph shows "Graph". At the right
+end, while a note is shown: an icon button for the editing mode, `Book` in Live Preview and `Code` in Source mode;
+a click switches to the other mode, and the tooltip names the mode in use (c; Obsidian has this switch in its status
+bar). The mode holds for all notes and is kept in the settings file.
 
 **Status box.** In the bottom right corner of the document, over it: `surface`, a border at its top and left, the
 top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 and 10, entries 12 apart (m). A note:
@@ -186,7 +189,7 @@ chosen (c) unless marked; Obsidian has these elements (o) and its own values are
 | Internal link | `[[Note]]`, `[[Note\|text]]`, `[[Note#Heading]]` | `accent_text`, underlined. Shown: `Note`, `text`, `Note > Heading`. |
 | External link | `[text](url)`, `<https://…>`, a bare URL | `accent_text`, underlined; shown: `text`, or the URL. |
 | Tag | `#tag` | `accent_text` on a round patch of `accent` at 15 % alpha. |
-| Footnote | `[^1]`, and `[^1]: text` | The reference as `[1]` in `accent_text`; the marker of the definition as `1.` in `text_faint`. |
+| Footnote | `[^1]`, and `[^1]: text` | The reference as `[1]` in `accent_text`; the marker of the definition as `1.` in `text_faint`. A click on a reference with the `secondary` modifier held puts the caret at the start of the text of its definition. |
 | Comment | `%%a%%` | `text_faint`. |
 | Escape, entity | `\*`, `&amp;` | The character itself: `*`, `&`. |
 | HTML | `<b>`, an HTML block | Not rendered: monospace, `text_faint`. |
@@ -196,14 +199,15 @@ chosen (c) unless marked; Obsidian has these elements (o) and its own values are
 | Numbered list | `1. a`, `1) a` | The number as typed, `text_faint`, in the same place as a bullet. |
 | Task | `- [ ] a`, `- [x] a` | A box of 16 with `RADIUS_S` in place of the marker: a border of 1 in `text_faint`; when done, filled with `accent` and a `Check` icon of 12 in `on_accent`, the text `text_muted` and struck through (o: "Checked text decoration"). A click on the box sets or clears it. |
 | Quote | `> a` | `text_muted`; a bar of 2 in `accent` at the left edge, the text 16 further in; a quote inside a quote has its own bar, 16 further in. |
-| Callout | `> [!tip] Title` and `>` lines | A box over all its lines: the callout's colour at 10 % alpha over `background`, `RADIUS_S`, 12 free inside at the left and the right. Title line: an icon of 16 and the title, both in the callout's colour, semibold; with no title, the type with a capital first letter. Types, aliases and that an unknown type is a note: (o) "Callouts", "Supported types". A `-` or `+` after the type makes the callout foldable: a chevron at the right end of the title line, a click on the title line folds or unfolds the body; `-` starts folded. |
+| Callout | `> [!tip] Title` and `>` lines | A box over all its lines: the callout's colour at 10 % alpha over `background`, `RADIUS_S`, 12 free inside at the left and the right. Title line: an icon of 16 and the title, both in the callout's colour, semibold; with no title, the type with a capital first letter. Types, aliases and that an unknown type is a note: (o) "Callouts", "Supported types". A `-` or `+` after the type makes the callout foldable: a chevron at the right end of the title line, a click on the title line folds or unfolds the body; `-` starts folded. A folded body takes no height. Whether a callout is folded is a state of the view: it is not written into the note. The caret is never in a folded body: the arrow keys step over it, and a callout unfolds when the caret is put into its body. |
 | Rule | `---`, `***`, `___` | A line of 2 in `border` across the column, in the middle of the line's height (o: "Horizontal rule border thickness"; the value is chosen). |
 | Code block | fenced with `` ``` `` or `~~~`, or indented | Monospace at 0.875 of the text size; `surface` behind the whole block, across the column, `RADIUS_S` at its four corners; 12 free inside at the left; the language of the fence at the right end of the first strip, `FONT_UI_SMALLER`, `text_faint`. Lines do not wrap: a long line is cut off at the edge of the block. No colours for the code itself. |
 | Front matter | `---` … `---` at the start | Like a code block, text `text_muted`. |
 | Table | rows of cells between `\|` | See "Tables". |
-| Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. A picture that cannot be loaded: a box with the name in `text_muted`. |
+| Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. With a width only, the height follows the picture's proportions. A picture that cannot be loaded: a box with the name in `text_muted`. A picture from the web is not fetched (c: the app makes no network requests): a box with the URL, and a click on it opens the URL with the system. |
 | Embedded note | `![[Note]]`, `![[Note#Heading]]` | Below its line, a box with a bar of 2 in `accent` at the left: the name of the note in `text_muted`, `FONT_UI_SMALL`, then the text of the note (or of that section), formatted, at most 400 high, cut off below; it cannot be edited there. A click on the name opens the note. |
 | Other embeds | audio, PDF, a whiteboard, a search | A box with the file's name; a click opens the file. |
+| An embed alone on its line | `![[image.png]]` with nothing else on the line | The line's own text is hidden while the caret and the selection are not on the line (rule 2): only the picture or the box is drawn. An embed inside a line of text is drawn as a link, and its picture or box below the line. A picture or box inside an embedded note is not drawn: there the embed is a link. |
 | Diagram | a code block with the language `mermaid` | A code block. |
 
 The colour and icon of a callout, by type (c; the eight colours are `Theme::palette`):
@@ -224,6 +228,17 @@ The colour and icon of a callout, by type (c; the eight colours are `Theme::pale
 | example | purple | `ListOrdered` |
 | quote (cite) | `text_muted` | `Quote` |
 
+### Keys in lists (o: "Use `Tab` or `Shift+Tab` to indent or unindent selected list items"; the rest is chosen)
+
+- `enter` in an item of a list starts the next item on a new line: the same inset, the same marker; a number one
+  higher; a task box that is empty. `enter` in an item with no text takes the marker away and leaves an empty line.
+  `shift-enter` breaks the line without a new item.
+- `tab` moves the item of the caret, or all items the selection touches, one level in (as far as one level below the
+  item above), `shift-tab` one level out. One level is the width of the marker of the item above. Outside a list and
+  a table, `tab` and `shift-tab` do what they did before.
+- `enter` in a quote or a callout starts the next line with the same `>` markers; in a line that has only the
+  markers, it takes them away.
+
 ### Tables
 
 A table is drawn as a grid in both of the caret's states: its cells are edited in place, and the `|` and the
@@ -242,7 +257,15 @@ click: "you can right-click a table to add or delete columns and rows").
 - A right click on a cell opens a menu (as "Menu" under "Window"): Insert row above, Insert row below, Insert
   column left, Insert column right, Delete row, Delete column, Align left, Align centre, Align right.
 - After every change through the keys or the menu, the source of the table is written again with its columns
-  padded to one width.
+  padded to one width: a `|` at both ends of every line, one space on both sides of the text of a cell, at least
+  three `-` in a delimiter cell, the colons of the alignment kept. One change is one step of undo.
+- The caret is only ever in the text of a cell, also of an empty one. The arrow keys go through the text of a cell
+  and on into the next cell; up and down go to the same column of the row above or below, and out of the table at
+  its first and last row. `backspace` at the start and `delete` at the end of a cell do nothing.
+- "Delete row" on the header row makes the first row below it the header; with no row below, it deletes the table.
+  "Delete column" on the only column deletes the table.
+- Only while the caret is in the delimiter row, which happens while a table is being typed, the table is drawn as
+  its source lines. A table inside a quote, a callout or a list item is drawn as its source lines (c: not built).
 
 ## Graph
 

@@ -5,12 +5,14 @@
 //! workspace decides what that means for the graph.
 
 use gpui::{
-    BoxShadow, Context, Div, EventEmitter, IntoElement, Render, SharedString, Stateful, Window, div, point, prelude::*,
-    px,
+    BoxShadow, Context, Div, ElementId, Entity, EventEmitter, IntoElement, Render, SharedString, Stateful,
+    Subscription, Window, div, point, prelude::*, px,
 };
+use olivin_editor::{Editor, EditorEvent};
 use olivin_index::GraphOptions;
-use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, Hue, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme};
 
+use crate::graph_groups::GraphGroup;
 use crate::named;
 
 /// The width of the box, open.
@@ -22,6 +24,10 @@ const PADDING: f32 = 8.0;
 /// The size of a toggle, and of its knob.
 const TOGGLE: (f32, f32) = (34.0, 18.0);
 const KNOB: f32 = 14.0;
+/// The side of a group's colour dot.
+const DOT: f32 = 14.0;
+/// What a group's field says while it has no term.
+const GROUP_PLACEHOLDER: &str = "Search term…";
 /// The deepest local graph the box offers.
 pub(crate) const DEPTH_MAX: u32 = 3;
 
@@ -54,11 +60,18 @@ pub enum GraphMode {
 }
 
 /// What the user picked in the box.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum GraphBarEvent {
     Toggle(GraphSwitch),
     Mode(GraphMode),
     Depth(u32),
+    /// Add a group with an empty term.
+    NewGroup,
+    /// The term of group `n` became this text.
+    GroupTerm(usize, String),
+    /// Group `n` takes this hue.
+    GroupColor(usize, Hue),
+    RemoveGroup(usize),
 }
 
 pub struct GraphBar {
@@ -69,13 +82,33 @@ pub struct GraphBar {
     centre: Option<String>,
     /// Whether the box of filters is unfolded.
     open: bool,
+    /// The groups the workspace keeps, in the order they are drawn.
+    groups: Vec<GraphGroup>,
+    /// One field per group, and the subscription that reports its typing.
+    rows: Vec<GroupRow>,
+    /// The group whose row of colours is unfolded.
+    hues: Option<usize>,
+}
+
+struct GroupRow {
+    field: Entity<Editor>,
+    _changed: Subscription,
 }
 
 impl EventEmitter<GraphBarEvent> for GraphBar {}
 
 impl GraphBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { options: GraphOptions::default(), mode: GraphMode::Vault, depth: 1, centre: None, open: false }
+        Self {
+            options: GraphOptions::default(),
+            mode: GraphMode::Vault,
+            depth: 1,
+            centre: None,
+            open: false,
+            groups: Vec::new(),
+            rows: Vec::new(),
+            hues: None,
+        }
     }
 
     /// Shows what the workspace last decided; nothing is redrawn when it is unchanged.
@@ -85,16 +118,47 @@ impl GraphBar {
         mode: GraphMode,
         depth: u32,
         centre: Option<String>,
+        groups: Vec<GraphGroup>,
         cx: &mut Context<Self>,
     ) {
-        if self.options == options && self.mode == mode && self.depth == depth && self.centre == centre {
+        if self.options == options
+            && self.mode == mode
+            && self.depth == depth
+            && self.centre == centre
+            && self.groups == groups
+        {
             return;
         }
         self.options = options;
         self.mode = mode;
         self.depth = depth;
         self.centre = centre;
+        self.set_groups(groups, cx);
         cx.notify();
+    }
+
+    /// Takes the groups in; their fields are rebuilt only when a group appears or goes.
+    fn set_groups(&mut self, groups: Vec<GraphGroup>, cx: &mut Context<Self>) {
+        let rebuild = self.groups.len() != groups.len();
+        self.groups = groups;
+        if rebuild {
+            self.rows = self
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(index, group)| group_row(index, group.query.clone(), cx))
+                .collect();
+        } else {
+            for (row, group) in self.rows.iter().zip(&self.groups) {
+                if row.field.read(cx).text() != group.query {
+                    let query = group.query.clone();
+                    row.field.clone().update(cx, |field, cx| field.set_text(query, cx));
+                }
+            }
+        }
+        if self.hues.is_some_and(|index| index >= self.groups.len()) {
+            self.hues = None;
+        }
     }
 
     /// What the box says in the centre: the note's name, or that there is none.
@@ -108,6 +172,18 @@ impl GraphBar {
     pub(crate) fn open_for_test(&self) -> bool {
         self.open
     }
+}
+
+/// The field of a group, and the subscription that says what is typed in it.
+fn group_row(index: usize, query: String, cx: &mut Context<GraphBar>) -> GroupRow {
+    let field = cx.new(|cx| Editor::single_line(query, GROUP_PLACEHOLDER, cx));
+    let changed = cx.subscribe(&field, move |_, field, event: &EditorEvent, cx| {
+        if matches!(event, EditorEvent::Changed) {
+            let text = field.read(cx).text().to_owned();
+            cx.emit(GraphBarEvent::GroupTerm(index, text));
+        }
+    });
+    GroupRow { field, _changed: changed }
 }
 
 /// A segment of a choice: the chosen one in the accent colour.
@@ -274,6 +350,93 @@ impl Render for GraphBar {
                 .child(SharedString::from(label)),
             );
         }
+        box_ = box_.child(
+            div()
+                .flex()
+                .items_center()
+                .h(px(ROW_HEIGHT))
+                .pl(px(PADDING))
+                .child(div().flex_1().truncate().child("Groups")),
+        );
+        let groups = self.groups.clone();
+        for (index, group) in groups.iter().enumerate() {
+            let color = theme.hue(group.hue);
+            let dot = named(
+                div().flex_shrink_0().size(px(DOT)).rounded_full().cursor_pointer().bg(color),
+                format!("graph-group-{index}-color"),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.hues = if this.hues == Some(index) { None } else { Some(index) };
+                cx.notify();
+            }));
+            let mut line = row().items_center().child(dot);
+            if let Some(field) = self.rows.get(index).map(|row| row.field.clone()) {
+                line = line.child(
+                    named(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .items_center()
+                            .h(px(ROW_HEIGHT - 4.))
+                            .px(px(6.))
+                            .rounded(RADIUS_S)
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border),
+                        format!("graph-group-{index}-term"),
+                    )
+                    .child(field),
+                );
+            }
+            let key = format!("graph-group-{index}-remove");
+            line = line.child(
+                icon_button(ElementId::named_usize("graph-group-remove", index), IconName::Close, cx)
+                    .debug_selector(move || key.clone())
+                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(GraphBarEvent::RemoveGroup(index)))),
+            );
+            box_ = box_.child(line);
+            if self.hues == Some(index) {
+                let mut hues = div().flex().flex_row().gap_1().h(px(ROW_HEIGHT)).px(px(PADDING));
+                for hue in Hue::ALL {
+                    hues = hues.child(
+                        named(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .child(div().size(px(DOT)).rounded_full().bg(theme.hue(hue))),
+                            format!("graph-group-{index}-hue-{}", hue.as_str()),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.hues = None;
+                            cx.emit(GraphBarEvent::GroupColor(index, hue));
+                        })),
+                    );
+                }
+                box_ = box_.child(hues);
+            }
+        }
+        let hover = theme.control_hover;
+        box_ = box_.child(
+            div().px(px(PADDING)).pb(px(PADDING)).child(
+                named(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(ROW_HEIGHT - 4.))
+                        .rounded(RADIUS_S)
+                        .cursor_pointer()
+                        .bg(theme.control)
+                        .hover(move |this| this.bg(hover)),
+                    "graph-new-group",
+                )
+                .child("New group")
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(GraphBarEvent::NewGroup))),
+            ),
+        );
         named(box_, "graph-controls-box").into_any_element()
     }
 }
@@ -328,7 +491,9 @@ mod tests {
     fn events(bar: &Entity<GraphBar>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<GraphBarEvent>>> {
         let log = Rc::new(RefCell::new(Vec::new()));
         let sink = log.clone();
-        cx.update(|app| app.subscribe(bar, move |_, event: &GraphBarEvent, _| sink.borrow_mut().push(*event)).detach());
+        cx.update(|app| {
+            app.subscribe(bar, move |_, event: &GraphBarEvent, _| sink.borrow_mut().push(event.clone())).detach()
+        });
         log
     }
 
@@ -382,7 +547,7 @@ mod tests {
         assert!(!drawn(cx, "graph-depth-1"), "and no depth");
 
         bar.update(cx, |bar, cx| {
-            bar.set_state(GraphOptions::default(), GraphMode::Note, 2, Some("alpha".to_owned()), cx);
+            bar.set_state(GraphOptions::default(), GraphMode::Note, 2, Some("alpha".to_owned()), Vec::new(), cx);
         });
         draw(&bar, cx);
         assert!(drawn(cx, "graph-centre"), "the note graph names its centre");
