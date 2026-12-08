@@ -5,6 +5,9 @@ pub mod buffer;
 pub mod display;
 pub mod inline;
 pub mod layout;
+mod passage;
+#[cfg(test)]
+mod passage_tests;
 #[cfg(test)]
 mod random;
 #[cfg(test)]
@@ -25,9 +28,10 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, PADDING, Style, Viewport, text_width};
+use crate::layout::{Column, Layout, PADDING, Style, text_width};
 
 pub use blocks::embed::Embed;
+pub use passage::Mention;
 
 actions!(
     editor,
@@ -76,6 +80,7 @@ actions!(
 pub fn init(cx: &mut App) {
     let mut keys = bindings("Editor");
     keys.extend(bindings("Input"));
+    keys.extend(passage::bindings());
     cx.bind_keys(keys);
 }
 
@@ -148,6 +153,12 @@ pub enum EditorEvent {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit only, never
     /// when the text was set.
     EmbedsChanged,
+    /// A passage in an embedded note, section, or block changed.
+    EmbedEdited { link: Link, text: String },
+    /// A passage in the linked mentions changed.
+    MentionEdited { id: String, text: String },
+    /// The user opened the note of a linked-mentions group.
+    OpenMention(String),
 }
 
 /// How much of the Markdown source the editor draws.
@@ -181,6 +192,7 @@ pub struct Editor {
     column_x: Column,
     selecting: bool,
     mode: Mode,
+    passages: passage::State,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -209,6 +221,7 @@ impl Editor {
             column_x: Column::default(),
             selecting: false,
             mode: Mode::LivePreview,
+            passages: passage::State::default(),
         }
     }
 
@@ -238,6 +251,7 @@ impl Editor {
             return;
         }
         self.mode = mode;
+        self.set_passage_modes(mode, cx);
         self.column_x.reset();
         self.reveal.set(true);
         cx.notify();
@@ -252,6 +266,7 @@ impl Editor {
         self.buffer.set_text(text);
         // The blocks keep what they drew of the text that is gone no longer.
         *self.state.borrow_mut() = blocks::State::default();
+        self.state.borrow_mut().embed.set_nested(self.passages.is_child());
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -568,6 +583,9 @@ impl Editor {
     }
 
     fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.passages.is_child() {
+            return;
+        }
         let delta = event.delta.pixel_delta(window.line_height());
         self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
         self.reveal.set(false);
@@ -578,6 +596,7 @@ impl Editor {
         if event.button != MouseButton::Left {
             return;
         }
+        self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
         if self.clicked(event, cx) {
             return;
@@ -617,6 +636,7 @@ impl Editor {
         if event.button != MouseButton::Right {
             return;
         }
+        self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
         self.clicked(event, cx);
     }
@@ -707,7 +727,7 @@ impl Editor {
 
     /// The top left corner of the text, in window pixels.
     fn text_origin(&self, column: Bounds<Pixels>) -> Point<Pixels> {
-        point(column.left() - self.scroll_x.get(), column.top() + px(PADDING) - self.scroll.get())
+        point(column.left() - self.scroll_x.get(), column.top() + self.passages.padding() - self.scroll.get())
     }
 
     /// The text offset under a point in window pixels.
@@ -854,6 +874,7 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = theme(cx).background;
+        let nested = self.passages.is_child();
         let entity = cx.entity();
         let prepaint_entity = entity.clone();
         let paint_entity = entity.clone();
@@ -867,14 +888,21 @@ impl Render for Editor {
         let paint_scroll_x = self.scroll_x.clone();
         let prepaint_reveal = self.reveal.clone();
         let paint_focus = self.focus_handle.clone();
-        let context = if self.is_input() { "Input" } else { "Editor" };
+        let context = if nested {
+            "Passage"
+        } else if self.is_input() {
+            "Input"
+        } else {
+            "Editor"
+        };
 
         div()
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(background)
+            .when(!nested, |view| view.bg(background))
+            .on_action(cx.listener(Self::escape_passage))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -921,8 +949,11 @@ impl Render for Editor {
                         let editor = prepaint_entity.read(cx);
                         let single_line = editor.input.is_some();
                         // A note stands in a centred column; a field fills the room it has.
-                        let width =
-                            if single_line { bounds.size.width } else { px(text_width(f32::from(bounds.size.width))) };
+                        let width = if single_line || nested {
+                            bounds.size.width
+                        } else {
+                            px(text_width(f32::from(bounds.size.width)))
+                        };
                         let left = bounds.left() + (bounds.size.width - width) / 2.;
                         let column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
                         prepaint_column.set(column);
@@ -947,17 +978,25 @@ impl Render for Editor {
                             hues: colors.palette,
                             single_line,
                         };
-                        let viewport = Viewport { width, height: bounds.size.height };
+                        let (viewport, scroll) = editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
+                        layout.set_passage_layout(
+                            editor.passages.height(),
+                            nested && !editor.focus_handle.is_focused(window),
+                        );
+                        editor.state.borrow_mut().embed.update_focus(window);
                         let mut prepared = layout.prepare(
                             &editor.buffer,
                             window.text_system(),
                             &style,
                             &viewport,
-                            prepaint_scroll.get(),
+                            scroll,
                             editor.mode,
                         );
+                        if nested {
+                            return;
+                        }
                         if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
                             let line_height = layout.line_height_at(cursor);
@@ -1011,7 +1050,7 @@ impl Render for Editor {
                         };
                         let origin = point(
                             column.left() - paint_scroll_x.get(),
-                            column.top() + px(PADDING) - paint_scroll.get(),
+                            column.top() + if nested { px(0.) } else { px(PADDING) } - paint_scroll.get(),
                         );
                         let layout = paint_layout.borrow();
                         if let Some(placeholder) = placeholder {
@@ -1022,7 +1061,7 @@ impl Render for Editor {
                                 window.paint_quad(fill(rect, selection_colour));
                             }
                         }
-                        layout.paint_text(origin, bounds.size.height, window, cx);
+                        layout.paint_text(origin, bounds.intersect(&window.content_mask().bounds), window, cx);
                         if paint_focus.is_focused(window) {
                             let caret = layout.caret(cursor);
                             let rect = Bounds::new(
@@ -1035,6 +1074,7 @@ impl Render for Editor {
                 )
                 .size_full(),
             )
+            .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx))
     }
 }
