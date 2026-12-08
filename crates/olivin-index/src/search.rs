@@ -6,6 +6,8 @@ use std::ops::Range;
 
 use olivin_core::VaultPath;
 
+use crate::query::{Query, fold};
+
 /// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
 /// and before it.
 const CUT_AFTER: usize = 200;
@@ -44,6 +46,8 @@ pub struct SearchResult {
 pub struct SearchIndex {
     /// Sorted, so equal matches come out in path order.
     notes: BTreeMap<VaultPath, Note>,
+    /// The tags of the notes that have them.
+    tags: BTreeMap<VaultPath, Vec<String>>,
 }
 
 /// What the index keeps per note.
@@ -71,6 +75,28 @@ impl SearchIndex {
     /// Forgets a note.
     pub fn remove(&mut self, path: &VaultPath) {
         self.notes.remove(path);
+        self.tags.remove(path);
+    }
+
+    /// Sets or replaces the tags of a note, as `parse` found them.
+    pub fn set_tags(&mut self, path: &VaultPath, tags: Vec<String>) {
+        if tags.is_empty() {
+            self.tags.remove(path);
+        } else {
+            self.tags.insert(path.clone(), tags);
+        }
+    }
+
+    /// Every note `query` matches, sorted by path.
+    pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
+        self.notes
+            .iter()
+            .filter(|(path, note)| {
+                let tags = self.tags.get(*path).map_or(&[][..], Vec::as_slice);
+                query.matches_folded(&note.lower_path, Some(&note.lower), tags)
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
     }
 
     /// The notes `query` matches, best first, at most `limit`.
@@ -79,26 +105,23 @@ impl SearchIndex {
     /// whose path contains every term come first, then the higher occurrence
     /// count, then the smaller path. An empty query matches nothing.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        let terms = terms(query);
-        if terms.is_empty() || limit == 0 {
+        let query = Query::parse(query);
+        if query.is_empty() || limit == 0 {
             return Vec::new();
         }
+        // Only the terms that can be shown in a note's text give lines and a
+        // count; a note that matches by `path:`, `file:` or `tag:` only has none.
+        let terms = query.text_terms();
 
         // (name match, count, path) instead of a whole result: the lines are
         // only worth building for the notes that are returned.
         let mut found: Vec<(bool, u32, &VaultPath)> = Vec::new();
         for (path, note) in &self.notes {
-            let name_match = terms.iter().all(|term| note.lower_path.contains(term.as_str()));
-            // A term in the path is enough; a term in the text can stop at its
-            // first occurrence. Counting every occurrence is left for the notes
-            // that matched.
-            let matched = name_match
-                || terms
-                    .iter()
-                    .all(|term| note.lower_path.contains(term.as_str()) || note.lower.contains(term.as_str()));
-            if !matched {
+            let tags = self.tags.get(path).map_or(&[][..], Vec::as_slice);
+            if !query.matches_folded(&note.lower_path, Some(&note.lower), tags) {
                 continue;
             }
+            let name_match = terms.iter().all(|term| note.lower_path.contains(term.as_str()));
             let count = terms.iter().fold(0u32, |count, term| {
                 let occurrences = note.lower.matches(term.as_str()).count();
                 count.saturating_add(u32::try_from(occurrences).unwrap_or(u32::MAX))
@@ -119,49 +142,6 @@ impl SearchIndex {
             })
             .collect()
     }
-}
-
-/// The terms of `query`, lower-cased: split at whitespace outside double quotes.
-fn terms(query: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    let mut current = String::new();
-    let mut quoted = false;
-    for c in query.chars() {
-        if c == '"' {
-            quoted = !quoted;
-            if !quoted {
-                push_term(&mut terms, &mut current);
-            }
-        } else if !quoted && c.is_whitespace() {
-            push_term(&mut terms, &mut current);
-        } else {
-            current.push(c);
-        }
-    }
-    push_term(&mut terms, &mut current);
-    terms
-}
-
-fn push_term(terms: &mut Vec<String>, current: &mut String) {
-    if !current.is_empty() {
-        terms.push(fold(current));
-        current.clear();
-    }
-}
-
-/// `text` lower-cased. A character whose lower-case form takes a different
-/// number of bytes keeps its original form, so both strings have the same
-/// length and offsets carry over.
-///
-/// shortcut: a note that only matches in the other case of such a character
-/// (`İ`, `ẞ`) is missed; fold with a proper case-folding table if that matters.
-fn fold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        let lower = c.to_lowercase().next().unwrap_or(c);
-        out.push(if lower.len_utf8() == c.len_utf8() { lower } else { c });
-    }
-    out
 }
 
 /// The first lines of `note` that contain a term.
@@ -384,6 +364,56 @@ mod tests {
         index.set(path("a.md"), "harbor");
         index.remove(&path("a.md"));
         assert!(index.search("harbor", 10).is_empty());
+    }
+
+    fn matching(index: &SearchIndex, query: &str) -> Vec<String> {
+        index.matching(&Query::parse(query)).iter().map(|path| path.as_str().to_string()).collect()
+    }
+
+    #[test]
+    fn matching_is_sorted_by_path() {
+        let index = index(&[("b.md", "alpha"), ("a.md", "alpha"), ("c.md", "nothing")]);
+        assert_eq!(matching(&index, "alpha"), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn matching_reads_tags_replaces_them_and_forgets_them_with_the_note() {
+        let mut index = index(&[("a.md", "alpha")]);
+        index.set_tags(&path("a.md"), vec!["idea/olive".to_string()]);
+        assert_eq!(matching(&index, "tag:idea"), ["a.md"]);
+        assert_eq!(matching(&index, "tag:#idea/olive"), ["a.md"]);
+        assert_eq!(matching(&index, "tag:olive"), Vec::<String>::new());
+        index.set_tags(&path("a.md"), vec!["later".to_string()]);
+        assert_eq!(matching(&index, "tag:idea"), Vec::<String>::new());
+        assert_eq!(matching(&index, "tag:later"), ["a.md"]);
+        index.remove(&path("a.md"));
+        assert_eq!(matching(&index, "tag:later"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_note_that_matches_by_path_or_tag_has_no_lines() {
+        let mut index = index(&[("solo/harbor.md", "a quiet place")]);
+        index.set_tags(&path("solo/harbor.md"), vec!["place".to_string()]);
+        for query in ["path:solo", "file:harbor", "tag:place"] {
+            let results = index.search(query, 10);
+            assert_eq!(paths(&results), ["solo/harbor.md"], "`{query}`");
+            let result = results.first().unwrap();
+            assert_eq!(result.count, 0, "`{query}`");
+            assert_eq!(result.lines.len(), 0, "`{query}`");
+        }
+        // A text term next to them is counted and shown again.
+        let results = index.search("path:solo quiet", 10);
+        assert_eq!(paths(&results), ["solo/harbor.md"]);
+        assert_eq!(results.first().map(|result| (result.count, result.lines.len())), Some((1, 1)));
+    }
+
+    #[test]
+    fn search_negates_terms_and_reads_or() {
+        let index = index(&[("a.md", "harbor alpha"), ("b.md", "harbor beta"), ("c.md", "alpha beta")]);
+        assert_eq!(paths(&index.search("harbor -beta", 10)), ["a.md"]);
+        assert!(index.search("-beta -harbor", 10).is_empty());
+        assert_eq!(paths(&index.search("alpha OR beta", 10)), ["c.md", "a.md", "b.md"]);
+        assert_eq!(paths(&index.search("harbor alpha OR harbor beta", 10)), ["a.md", "b.md"]);
     }
 
     #[test]
@@ -609,5 +639,24 @@ mod tests {
             results.len()
         );
         assert!(elapsed < Duration::from_millis(30), "everywhere search took {elapsed:?}");
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_matching_over_ten_thousand_notes() {
+        let mut index = SearchIndex::new();
+        // Every note carries a tag, so the `tag:` term has something to find.
+        let tags = vec!["bench".to_string()];
+        for (path, text) in benchmark_notes(10_000) {
+            index.set(path.clone(), &text);
+            index.set_tags(&path, tags.clone());
+        }
+        for query in ["path:東京", "tag:bench", "sketch"] {
+            let (found, elapsed) = timed(|| index.matching(&Query::parse(query)));
+            println!("matching `{query}` over 10,000 notes: {elapsed:?}, {} results", found.len());
+            // No time limit: the other benchmark here show how much the machine's
+            // load moves the number.
+            assert!(!found.is_empty(), "`{query}` matches nothing");
+        }
     }
 }

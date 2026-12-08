@@ -1,0 +1,1727 @@
+//! The structure of a note, block by block and span by span, for a view that formats it.
+//!
+//! One walk over the events of `pulldown-cmark` (CommonMark and the GitHub extensions) gives the
+//! block structure; a scan over the bytes those events leave unclaimed gives Obsidian's own syntax:
+//! `==highlight==`, `%%comment%%`, `#tag`, `^id`, callouts, image sizes, bare URLs. See
+//! `docs/contracts.md` for the contract this implements.
+
+use std::ops::Range;
+
+use pulldown_cmark::{
+    Alignment as CmAlignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
+};
+
+use crate::{fence_closes, fence_open, has_scheme, tag_at};
+
+// ---------------------------------------------------------------- the public types
+
+/// The structure of a note: its lines, the styled spans inside them and its tables.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Syntax {
+    pub lines: Vec<Line>,
+    pub spans: Vec<Span>,
+    pub tables: Vec<Table>,
+}
+
+/// One line of the note, and the spans that lie on it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Line {
+    /// The line without its line break (`\n` or `\r\n`).
+    pub range: Range<usize>,
+    pub kind: LineKind,
+    /// The quotes, list items and footnotes the line is in, outermost first.
+    pub prefix: Vec<Prefix>,
+    /// The spans of this line, as indices into [`Syntax::spans`].
+    pub spans: Range<usize>,
+}
+
+/// What a line is: its block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineKind {
+    Blank,
+    Text,
+    Heading(u8),
+    HeadingUnderline(u8),
+    Rule,
+    Fence,
+    Code,
+    TableHead(usize),
+    TableDelimiter(usize),
+    TableRow(usize),
+    FrontMatterEdge,
+    FrontMatter,
+    MathEdge,
+    Math,
+    Html,
+    Definition,
+}
+
+/// What comes before a line's own text.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Prefix {
+    Quote { marker: Range<usize>, callout: Option<Callout> },
+    Item { marker: Range<usize>, number: Option<u64>, task: Option<Task> },
+    Footnote { marker: Range<usize> },
+}
+
+/// An Obsidian callout: `> [!note]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Callout {
+    pub kind: CalloutKind,
+    /// True on the first line of the callout, where its type is written.
+    pub title: bool,
+    pub fold: Option<bool>,
+}
+
+/// The kinds of callout Obsidian knows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CalloutKind {
+    Note,
+    Abstract,
+    Info,
+    Todo,
+    Tip,
+    Success,
+    Question,
+    Warning,
+    Failure,
+    Danger,
+    Bug,
+    Example,
+    Quote,
+}
+
+/// The `[ ]` or `[x]` of a task item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Task {
+    pub range: Range<usize>,
+    pub done: bool,
+}
+
+/// One styled part of a line.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Span {
+    pub range: Range<usize>,
+    pub kind: SpanKind,
+}
+
+/// How a span is drawn.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpanKind {
+    Strong,
+    Emphasis,
+    Strikethrough,
+    Highlight,
+    Code,
+    Math,
+    Link {
+        url: Option<String>,
+    },
+    Image {
+        target: String,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    FootnoteRef,
+    Tag,
+    Comment,
+    Html,
+    BlockId,
+    Info,
+    /// The syntax characters of an element, inside the span of the element.
+    Markup,
+    /// Syntax that is drawn as the given text while it is hidden.
+    Shown(String),
+}
+
+/// One table of the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Table {
+    /// The indices of the table's lines: the head, the delimiter, the rows.
+    pub lines: Range<usize>,
+    pub alignments: Vec<Alignment>,
+    /// The cells of the head first, then of each body row.
+    pub rows: Vec<Vec<Range<usize>>>,
+}
+
+/// The alignment of a table column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alignment {
+    None,
+    Left,
+    Centre,
+    Right,
+}
+
+/// The structure of a note.
+///
+/// Never panics, on any input.
+pub fn syntax(text: &str) -> Syntax {
+    Builder::new(text).build()
+}
+
+// ---------------------------------------------------------------- the cache
+
+/// A note kept between reads: `update` reads again only the part that changed.
+#[derive(Default)]
+pub struct SyntaxCache {
+    text: String,
+    syntax: Syntax,
+    /// The note holds something a window of it cannot be cut out of safely; parse it whole.
+    whole: bool,
+}
+
+impl SyntaxCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The same as [`syntax`], using the work of the last call for the parts that did not change.
+    pub fn update(&mut self, text: &str) -> &Syntax {
+        if text == self.text {
+            return &self.syntax;
+        }
+        let spliced = if self.whole { None } else { splice(&self.text, &self.syntax, text) };
+        match spliced {
+            Some(syntax) => {
+                self.syntax = syntax;
+                self.whole = false;
+            }
+            None => {
+                self.syntax = syntax(text);
+                self.whole = volatile(text);
+            }
+        }
+        self.text.clear();
+        self.text.push_str(text);
+        &self.syntax
+    }
+}
+
+/// Something whose structure a window cannot be cut out of: it spills over blank lines
+/// (`%%comment%%`), needs the whole text (`[^1]` definitions) or is a definition line that
+/// `pulldown-cmark` does not report.
+fn volatile(text: &str) -> bool {
+    text.contains("%%") || text.contains("[^") || text.contains("$$") || text.lines().any(definition_like)
+}
+
+fn definition_like(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with('[') && line.contains("]:")
+}
+
+fn moved_by(at: usize, by: i64) -> Option<usize> {
+    usize::try_from(i64::try_from(at).ok()?.checked_add(by)?).ok()
+}
+
+fn moved(range: &Range<usize>, by: i64) -> Option<Range<usize>> {
+    Some(moved_by(range.start, by)?..moved_by(range.end, by)?)
+}
+
+fn moved_prefix(prefix: &Prefix, by: i64) -> Option<Prefix> {
+    Some(match prefix {
+        Prefix::Quote { marker, callout } => Prefix::Quote { marker: moved(marker, by)?, callout: *callout },
+        Prefix::Item { marker, number, task } => {
+            let task = match task {
+                Some(task) => Some(Task { range: moved(&task.range, by)?, done: task.done }),
+                None => None,
+            };
+            Prefix::Item { marker: moved(marker, by)?, number: *number, task }
+        }
+        Prefix::Footnote { marker } => Prefix::Footnote { marker: moved(marker, by)? },
+    })
+}
+
+fn moved_kind(kind: LineKind, by: i64) -> Option<LineKind> {
+    Some(match kind {
+        LineKind::TableHead(index) => {
+            LineKind::TableHead(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
+        }
+        LineKind::TableDelimiter(index) => {
+            LineKind::TableDelimiter(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
+        }
+        LineKind::TableRow(index) => {
+            LineKind::TableRow(usize::try_from(i64::try_from(index).ok()?.checked_add(by)?).ok()?)
+        }
+        other => other,
+    })
+}
+
+/// Read again only the changed part of a note, or `None` when that cannot be done safely.
+fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
+    let (old_len, new_len) = (old.len(), new.len());
+    if old_len == 0 || cached.lines.is_empty() {
+        return None;
+    }
+    let (mut prefix, mut suffix) = (0, 0);
+    while prefix < old_len.min(new_len) && old.as_bytes().get(prefix) == new.as_bytes().get(prefix) {
+        prefix += 1;
+    }
+    while prefix > 0 && !new.is_char_boundary(prefix) {
+        prefix -= 1;
+    }
+    let limit = old_len.min(new_len) - prefix;
+    while suffix < limit && old.as_bytes().get(old_len - 1 - suffix) == new.as_bytes().get(new_len - 1 - suffix) {
+        suffix += 1;
+    }
+    while suffix > 0 && (!new.is_char_boundary(new_len - suffix) || !old.is_char_boundary(old_len - suffix)) {
+        suffix -= 1;
+    }
+    let old_end = old_len - suffix;
+    let new_end = new_len - suffix;
+    // A window may only be cut at a blank line that is not inside anything, and the line the change
+    // is on must hold nothing that reaches over such a cut.
+    let seam_start = new.get(..prefix)?.rfind('\n').map_or(0, |at| at + 1);
+    let seam_end = new.get(new_end..)?.find('\n').map_or(new_len, |at| new_end + at);
+    if volatile(new.get(seam_start..seam_end)?) {
+        return None;
+    }
+    let at = prefix.min(old_len.saturating_sub(1));
+    let change = cached.lines.iter().rev().find(|line| line.range.start <= at)?;
+    if matches!(change.kind, LineKind::Math | LineKind::MathEdge | LineKind::Html) {
+        return None;
+    }
+    if cached
+        .spans
+        .get(change.spans.clone())
+        .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Comment)))
+    {
+        return None;
+    }
+    let start = cached
+        .lines
+        .iter()
+        .enumerate()
+        .take_while(|(_, line)| line.range.start <= prefix)
+        .filter(|(_, line)| whole_line(line))
+        .map(|(index, _)| index)
+        .last()?;
+    let end = cached
+        .lines
+        .iter()
+        .enumerate()
+        .skip(start)
+        .find(|(_, line)| line.range.start >= old_end && whole_line(line))
+        .map(|(index, _)| index)?;
+    let base = cached.lines.get(start)?.range.start;
+    let border = cached.lines.get(end)?.range.end;
+    let delta = i64::try_from(new_len).ok()? - i64::try_from(old_len).ok()?;
+    let window = new.get(base..moved_by(border, delta)?)?;
+    let reparsed = syntax(window);
+    if reparsed.lines.len() != end + 1 - start {
+        return None;
+    }
+    let first = reparsed.lines.first()?;
+    let last = reparsed.lines.last()?;
+    if !whole_line(first) || !whole_line(last) {
+        return None;
+    }
+    let window_tables =
+        cached.tables.iter().filter(|table| table.lines.start >= start && table.lines.end <= end + 1).count();
+    if reparsed.tables.len() != window_tables {
+        return None;
+    }
+    let shift = i64::try_from(base).ok()?;
+    // The lines the window starts with, and the one it ends with, must read as they did.
+    for (index, old_line) in cached.lines.iter().enumerate().skip(start) {
+        if index != end && old_line.range.end > prefix {
+            break;
+        }
+        let new_line = reparsed.lines.get(index - start)?;
+        let reads = same(
+            new_line,
+            reparsed.spans.get(new_line.spans.clone())?,
+            old_line,
+            cached.spans.get(old_line.spans.clone())?,
+            shift,
+        )?;
+        if !reads {
+            return None;
+        }
+    }
+    // Head, unchanged: the change lies after it.
+    let mut out = Syntax::default();
+    for index in 0..start {
+        let line = cached.lines.get(index)?;
+        let spans = out.spans.len();
+        for span in cached.spans.get(line.spans.clone())? {
+            out.spans.push(span.clone());
+        }
+        out.lines.push(Line {
+            range: line.range.clone(),
+            kind: line.kind,
+            prefix: line.prefix.clone(),
+            spans: spans..out.spans.len(),
+        });
+    }
+    let head_table = i64::try_from(out.tables.len()).ok()?;
+    for table in cached.tables.iter().filter(|table| table.lines.end <= start) {
+        out.tables.push(table.clone());
+    }
+    // Window, read again; the shift makes its ranges absolute again.
+    for line in &reparsed.lines {
+        let spans = out.spans.len();
+        for span in reparsed.spans.get(line.spans.clone())? {
+            out.spans.push(Span { range: moved(&span.range, shift)?, kind: span.kind.clone() });
+        }
+        out.lines.push(Line {
+            range: moved(&line.range, shift)?,
+            kind: moved_kind(line.kind, head_table)?,
+            prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, shift)).collect::<Option<Vec<_>>>()?,
+            spans: spans..out.spans.len(),
+        });
+    }
+    for table in &reparsed.tables {
+        out.tables.push(Table {
+            lines: moved(&table.lines, i64::try_from(start).ok()?)?,
+            alignments: table.alignments.clone(),
+            rows: table
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|cell| moved(cell, shift)).collect::<Option<Vec<_>>>())
+                .collect::<Option<Vec<_>>>()?,
+        });
+    }
+    // Tail, unchanged: only its place moves.
+    let tail_table = -i64::try_from(window_tables).ok()?;
+    for index in end + 1..cached.lines.len() {
+        let line = cached.lines.get(index)?;
+        let spans = out.spans.len();
+        for span in cached.spans.get(line.spans.clone())? {
+            out.spans.push(Span { range: moved(&span.range, delta)?, kind: span.kind.clone() });
+        }
+        out.lines.push(Line {
+            range: moved(&line.range, delta)?,
+            kind: moved_kind(line.kind, tail_table)?,
+            prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, delta)).collect::<Option<Vec<_>>>()?,
+            spans: spans..out.spans.len(),
+        });
+    }
+    for table in cached.tables.iter().filter(|table| table.lines.start > end) {
+        out.tables.push(Table {
+            lines: table.lines.clone(),
+            alignments: table.alignments.clone(),
+            rows: table
+                .rows
+                .iter()
+                .map(|row| row.iter().map(|cell| moved(cell, delta)).collect::<Option<Vec<_>>>())
+                .collect::<Option<Vec<_>>>()?,
+        });
+    }
+    Some(out)
+}
+
+/// A line a window may be cut at: blank, and nothing of it is drawn.
+fn whole_line(line: &Line) -> bool {
+    line.kind == LineKind::Blank && line.prefix.is_empty()
+}
+
+/// Whether two lines read the same, the old one moved by `by`.
+fn same(new_line: &Line, new_spans: &[Span], old_line: &Line, old_spans: &[Span], by: i64) -> Option<bool> {
+    if new_line.kind != old_line.kind || new_line.prefix.len() != old_line.prefix.len() {
+        return Some(false);
+    }
+    for (new, old) in new_line.prefix.iter().zip(old_line.prefix.iter()) {
+        if *new != moved_prefix(old, by)? {
+            return Some(false);
+        }
+    }
+    if new_spans.len() != old_spans.len() {
+        return Some(false);
+    }
+    for (new, old) in new_spans.iter().zip(old_spans.iter()) {
+        if new.kind != old.kind || new.range != moved(&old.range, by)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+// ---------------------------------------------------------------- line helpers
+
+/// Every line of `text`: where it starts and where it ends, without its line break.
+fn split(text: &str) -> Vec<Range<usize>> {
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        if byte != b'\n' {
+            continue;
+        }
+        let end = if text.get(..at).is_some_and(|before| before.ends_with('\r')) { at - 1 } else { at };
+        lines.push(start..end);
+        start = at + 1;
+    }
+    lines.push(start..text.len());
+    lines
+}
+
+fn byte(text: &str, at: usize) -> Option<u8> {
+    text.as_bytes().get(at).copied()
+}
+
+fn line_at(lines: &[Range<usize>], at: usize) -> Option<usize> {
+    lines.partition_point(|line| line.start <= at).checked_sub(1)
+}
+
+fn last_line_of(lines: &[Range<usize>], range: &Range<usize>) -> Option<usize> {
+    let at = if range.end > range.start { range.end - 1 } else { range.start };
+    line_at(lines, at)
+}
+
+fn find_in(text: &str, from: usize, to: usize, needle: &str) -> Option<usize> {
+    text.get(from..to)?.find(needle).map(|at| from + at)
+}
+
+fn first_non_space(text: &str, mut pos: usize, end: usize) -> usize {
+    while pos < end && matches!(byte(text, pos), Some(b' ' | b'\t')) {
+        pos += 1;
+    }
+    pos
+}
+
+fn trim_spaces(text: &str, range: Range<usize>, end: usize) -> Range<usize> {
+    let mut start = range.start.min(end);
+    let mut stop = range.end.min(end);
+    while start < stop && matches!(byte(text, start), Some(b' ' | b'\t')) {
+        start += 1;
+    }
+    while stop > start && matches!(byte(text, stop - 1), Some(b' ' | b'\t')) {
+        stop -= 1;
+    }
+    start..stop
+}
+
+// ---------------------------------------------------------------- prefix markers
+
+/// The `> ` of a quote at `pos`, or an empty marker where the line's own text starts.
+fn quote_marker(text: &str, pos: usize, end: usize) -> (Range<usize>, usize) {
+    let mut at = pos;
+    let mut spaces = 0;
+    while spaces < 3 && at < end && byte(text, at) == Some(b' ') {
+        at += 1;
+        spaces += 1;
+    }
+    if byte(text, at) == Some(b'>') {
+        at += 1;
+        if byte(text, at) == Some(b' ') {
+            at += 1;
+        }
+        (pos..at, at)
+    } else {
+        let content = first_non_space(text, pos, end);
+        (content..content, content)
+    }
+}
+
+/// The marker of a list item at `pos`, with the number of an ordered item.
+fn item_marker(text: &str, pos: usize, end: usize) -> Option<(usize, Option<u64>)> {
+    let first = text.get(pos..end)?.chars().next()?;
+    let mut at = pos;
+    let number = if matches!(first, '-' | '*' | '+') {
+        at += 1;
+        None
+    } else if first.is_ascii_digit() {
+        let mut digits = String::new();
+        while let Some(ch) = text.get(at..end).and_then(|rest| rest.chars().next()) {
+            if !ch.is_ascii_digit() {
+                break;
+            }
+            digits.push(ch);
+            at += 1;
+        }
+        if !matches!(text.get(at..end)?.chars().next(), Some('.' | ')')) {
+            return None;
+        }
+        at += 1;
+        Some(digits.parse::<u64>().ok()?)
+    } else {
+        return None;
+    };
+    if byte(text, at) == Some(b' ') {
+        at += 1;
+    }
+    Some((at, number))
+}
+
+/// The bytes the marker of the item that starts at `at` takes, with the space after it.
+fn item_len(text: &str, lines: &[Range<usize>], at: usize) -> usize {
+    let Some(line) = line_at(lines, at) else { return 0 };
+    let end = lines.get(line).map_or(at, |range| range.end);
+    item_marker(text, at, end).map_or(0, |(end, _)| end.saturating_sub(at))
+}
+
+/// The `[^id]: ` of a footnote definition at `pos`.
+fn footnote_marker(text: &str, pos: usize, end: usize) -> Option<usize> {
+    let rest = text.get(pos..end)?;
+    if !rest.starts_with("[^") {
+        return None;
+    }
+    let close = rest.find("]:")?;
+    let mut at = pos + close + 2;
+    if byte(text, at) == Some(b' ') {
+        at += 1;
+    }
+    Some(at)
+}
+
+fn callout_kind(name: &str) -> CalloutKind {
+    match name.to_ascii_lowercase().as_str() {
+        "abstract" | "summary" | "tldr" => CalloutKind::Abstract,
+        "info" => CalloutKind::Info,
+        "todo" => CalloutKind::Todo,
+        "tip" | "hint" | "important" => CalloutKind::Tip,
+        "success" | "check" | "done" => CalloutKind::Success,
+        "question" | "help" | "faq" => CalloutKind::Question,
+        "warning" | "caution" | "attention" => CalloutKind::Warning,
+        "failure" | "fail" | "missing" => CalloutKind::Failure,
+        "danger" | "error" => CalloutKind::Danger,
+        "bug" => CalloutKind::Bug,
+        "example" => CalloutKind::Example,
+        "quote" | "cite" => CalloutKind::Quote,
+        _ => CalloutKind::Note,
+    }
+}
+
+fn level_of(level: HeadingLevel) -> u8 {
+    match level {
+        HeadingLevel::H1 => 1,
+        HeadingLevel::H2 => 2,
+        HeadingLevel::H3 => 3,
+        HeadingLevel::H4 => 4,
+        HeadingLevel::H5 => 5,
+        HeadingLevel::H6 => 6,
+    }
+}
+
+fn alignment_of(alignment: CmAlignment) -> Alignment {
+    match alignment {
+        CmAlignment::Left => Alignment::Left,
+        CmAlignment::Center => Alignment::Centre,
+        CmAlignment::Right => Alignment::Right,
+        CmAlignment::None => Alignment::None,
+    }
+}
+
+/// What a quote, list item or footnote definition is, while it is open.
+#[derive(Clone, Debug)]
+enum ContainerKind {
+    Quote { callout: Option<Callout> },
+    Item { task: Option<Task> },
+    Footnote,
+}
+
+#[derive(Clone, Debug)]
+struct Container {
+    kind: ContainerKind,
+    range: Range<usize>,
+}
+
+/// A table while it is being read.
+#[derive(Clone, Debug)]
+struct TableBuild {
+    lines: Range<usize>,
+    alignments: Vec<Alignment>,
+    rows: Vec<(usize, Vec<Range<usize>>)>,
+}
+
+/// A link or image that is open, with the ranges of its first and of its last inner element.
+#[derive(Clone, Debug)]
+struct LinkFrame {
+    range: Range<usize>,
+    image: bool,
+    link_type: LinkType,
+    dest: String,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+impl LinkFrame {
+    fn see(&mut self, range: &Range<usize>) {
+        if range.start >= range.end {
+            return;
+        }
+        self.first = Some(self.first.map_or(range.start, |at| at.min(range.start)));
+        self.last = Some(self.last.map_or(range.end, |at| at.max(range.end)));
+    }
+}
+
+// ---------------------------------------------------------------- the builder
+
+struct Builder<'a> {
+    text: &'a str,
+    lines: Vec<Range<usize>>,
+    kinds: Vec<Option<LineKind>>,
+    /// Where the `#`s of an ATX heading start.
+    atx: Vec<Option<usize>>,
+    /// Where a line's own text starts, after its prefixes.
+    content: Vec<usize>,
+    claimed: Vec<bool>,
+    paragraph_end: Vec<bool>,
+    prefixes: Vec<Vec<Prefix>>,
+    containers: Vec<Container>,
+    open: Vec<usize>,
+    spans: Vec<Span>,
+    tables: Vec<TableBuild>,
+    table: Option<usize>,
+    cells: Vec<Range<usize>>,
+    cell: Option<Range<usize>>,
+    in_head: bool,
+    row: Option<usize>,
+    links: Vec<LinkFrame>,
+    comment: Option<usize>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(text: &'a str) -> Self {
+        let lines = split(text);
+        let count = lines.len();
+        Self {
+            text,
+            lines,
+            kinds: vec![None; count],
+            atx: vec![None; count],
+            content: vec![0; count],
+            claimed: vec![false; count],
+            paragraph_end: vec![false; count],
+            prefixes: Vec::new(),
+            containers: Vec::new(),
+            open: Vec::new(),
+            spans: Vec::new(),
+            tables: Vec::new(),
+            table: None,
+            cells: Vec::new(),
+            cell: None,
+            in_head: false,
+            row: None,
+            links: Vec::new(),
+            comment: None,
+        }
+    }
+
+    fn build(mut self) -> Syntax {
+        self.walk();
+        self.prefixes();
+        self.definitions();
+        self.fill_kinds();
+        self.scan();
+        self.heading_markup();
+        self.assemble()
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    fn set(&mut self, line: usize, kind: LineKind) {
+        if let Some(slot) = self.kinds.get_mut(line) {
+            *slot = Some(kind);
+        }
+    }
+
+    fn kind_lines(&mut self, range: &Range<usize>, kind: LineKind) {
+        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
+            return;
+        };
+        for line in first..=last {
+            self.set(line, kind);
+        }
+    }
+
+    fn span(&mut self, range: Range<usize>, kind: SpanKind) {
+        if range.start < range.end {
+            self.spans.push(Span { range, kind });
+        }
+    }
+
+    fn claim(&mut self, range: &Range<usize>) {
+        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
+            return;
+        };
+        for line in first..=last {
+            if let Some(slot) = self.claimed.get_mut(line) {
+                *slot = true;
+            }
+        }
+    }
+
+    fn line_text(&self, line: usize) -> &'a str {
+        self.lines.get(line).and_then(|range| self.text.get(range.clone())).unwrap_or_default()
+    }
+
+    fn push_container(&mut self, kind: ContainerKind, range: &Range<usize>) {
+        self.containers.push(Container { kind, range: range.clone() });
+        self.open.push(self.containers.len().saturating_sub(1));
+    }
+
+    // ------------------------------------------------------------ the event walk
+
+    fn walk(&mut self) {
+        let options = Options::ENABLE_TABLES
+            | Options::ENABLE_FOOTNOTES
+            | Options::ENABLE_STRIKETHROUGH
+            | Options::ENABLE_TASKLISTS
+            | Options::ENABLE_MATH
+            | Options::ENABLE_WIKILINKS;
+        let front = self.front_matter();
+        // Front matter is not markdown: blank it out for the parser, the offsets stay the same.
+        let blanked = front.and_then(|(first, last)| {
+            let range = self.lines.get(first)?.start..self.lines.get(last)?.end;
+            let mut bytes = self.text.as_bytes().to_vec();
+            for byte in bytes.get_mut(range)? {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+            String::from_utf8(bytes).ok()
+        });
+        if let Some((first, last)) = front {
+            self.set(first, LineKind::FrontMatterEdge);
+            self.set(last, LineKind::FrontMatterEdge);
+            for line in first + 1..last {
+                self.set(line, LineKind::FrontMatter);
+            }
+        }
+        let source = blanked.as_deref().unwrap_or(self.text);
+        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+            if !matches!(event, Event::End(TagEnd::Link) | Event::End(TagEnd::Image))
+                && let Some(frame) = self.links.last_mut()
+            {
+                frame.see(&range);
+            }
+            match event {
+                Event::Start(tag) => match tag {
+                    Tag::Heading { level, .. } => self.heading(level, &range),
+                    Tag::BlockQuote(_) => self.quote(&range),
+                    Tag::CodeBlock(kind) => self.code_block(kind, &range),
+                    Tag::HtmlBlock => self.kind_lines(&range, LineKind::Html),
+                    Tag::Item => self.push_container(ContainerKind::Item { task: None }, &range),
+                    Tag::FootnoteDefinition(_) => self.push_container(ContainerKind::Footnote, &range),
+                    Tag::Table(alignments) => self.open_table(alignments, &range),
+                    Tag::TableHead => self.table_head(&range),
+                    Tag::TableRow => self.table_row(&range),
+                    Tag::TableCell => self.cell = Some(range.clone()),
+                    Tag::MetadataBlock(_) => {}
+                    Tag::Link { link_type, ref dest_url, .. } => {
+                        self.open_link(false, link_type, dest_url.to_string(), &range);
+                    }
+                    Tag::Image { link_type, ref dest_url, .. } => {
+                        self.open_link(true, link_type, dest_url.to_string(), &range);
+                    }
+                    _ => {}
+                },
+                Event::End(tag) => match tag {
+                    TagEnd::BlockQuote(_) | TagEnd::Item | TagEnd::FootnoteDefinition => {
+                        self.open.pop();
+                    }
+                    TagEnd::TableHead => self.table_head_end(),
+                    TagEnd::TableRow => self.table_row_end(),
+                    TagEnd::TableCell => self.cell_end(&range),
+                    TagEnd::Table => self.table_end(&range),
+                    TagEnd::Paragraph => {
+                        if let Some(slot) =
+                            last_line_of(&self.lines, &range).and_then(|line| self.paragraph_end.get_mut(line))
+                        {
+                            *slot = true;
+                        }
+                    }
+                    TagEnd::Emphasis => self.delimited(&range, SpanKind::Emphasis),
+                    TagEnd::Strong => self.delimited(&range, SpanKind::Strong),
+                    TagEnd::Strikethrough => self.delimited(&range, SpanKind::Strikethrough),
+                    TagEnd::Link | TagEnd::Image => self.close_link(),
+                    _ => {}
+                },
+                Event::Text(_) => self.claim(&range),
+                Event::Code(_) => {
+                    self.delimited(&range, SpanKind::Code);
+                    self.claim(&range);
+                }
+                Event::InlineMath(_) => {
+                    self.delimited(&range, SpanKind::Math);
+                    self.claim(&range);
+                }
+                Event::DisplayMath(_) => self.display_math(&range),
+                Event::InlineHtml(_) => {
+                    self.span(range.clone(), SpanKind::Html);
+                    self.claim(&range);
+                }
+                Event::FootnoteReference(label) => self.footnote_ref(&label, &range),
+                Event::SoftBreak => self.claim(&range),
+                Event::HardBreak if byte(self.text, range.start) == Some(b'\\') => {
+                    self.span(range.start..range.start + 1, SpanKind::Markup);
+                }
+                Event::TaskListMarker(done) => self.task_box(done, &range),
+                Event::Rule => {
+                    if let Some(line) = line_at(&self.lines, range.start) {
+                        self.set(line, LineKind::Rule);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn heading(&mut self, level: HeadingLevel, range: &Range<usize>) {
+        let level = level_of(level);
+        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
+            return;
+        };
+        if last > first {
+            for line in first..last {
+                self.set(line, LineKind::Heading(level));
+            }
+            self.set(last, LineKind::HeadingUnderline(level));
+        } else {
+            self.set(first, LineKind::Heading(level));
+            if let Some(slot) = self.atx.get_mut(first) {
+                *slot = Some(range.start);
+            }
+        }
+    }
+
+    fn quote(&mut self, range: &Range<usize>) {
+        let callout = self.callout(range);
+        self.push_container(ContainerKind::Quote { callout }, range);
+    }
+
+    fn callout(&mut self, range: &Range<usize>) -> Option<Callout> {
+        let text = self.text;
+        let line = line_at(&self.lines, range.start)?;
+        let end = self.lines.get(line).map_or(range.start, |line| line.end);
+        let (_, pos) = quote_marker(text, range.start, end);
+        if byte(text, pos) != Some(b'[') || byte(text, pos + 1) != Some(b'!') {
+            return None;
+        }
+        let mut at = pos + 2;
+        let name_start = at;
+        while byte(text, at).is_some_and(|byte| byte.is_ascii_alphabetic()) {
+            at += 1;
+        }
+        let name = text.get(name_start..at)?;
+        if name.is_empty() || byte(text, at) != Some(b']') {
+            return None;
+        }
+        at += 1;
+        let mut fold = None;
+        match byte(text, at) {
+            Some(b'-') => {
+                fold = Some(true);
+                at += 1;
+            }
+            Some(b'+') => {
+                fold = Some(false);
+                at += 1;
+            }
+            _ => {}
+        }
+        if at < end && !matches!(byte(text, at), Some(b' ' | b'\t')) {
+            return None;
+        }
+        if byte(text, at) == Some(b' ') {
+            at += 1;
+        }
+        let kind = callout_kind(name);
+        self.span(pos..at, SpanKind::Markup);
+        Some(Callout { kind, title: true, fold })
+    }
+
+    fn code_block(&mut self, kind: CodeBlockKind<'_>, range: &Range<usize>) {
+        let Some(first) = line_at(&self.lines, range.start) else { return };
+        let last = last_line_of(&self.lines, range).unwrap_or(first);
+        match kind {
+            CodeBlockKind::Indented => {
+                for line in first..=last {
+                    self.set(line, LineKind::Code);
+                }
+            }
+            CodeBlockKind::Fenced(_) => {
+                self.set(first, LineKind::Fence);
+                let closes = last > first && self.fence_closes_line(first, last);
+                if closes {
+                    self.set(last, LineKind::Fence);
+                }
+                let body = if closes { last.saturating_sub(1) } else { last };
+                for line in first + 1..=body {
+                    self.set(line, LineKind::Code);
+                }
+                self.info(first);
+            }
+        }
+    }
+
+    fn fence_closes_line(&self, first: usize, last: usize) -> bool {
+        let (Some((ch, count)), Some(_)) = (fence_open(self.line_text(first)), fence_open(self.line_text(last))) else {
+            return false;
+        };
+        fence_closes(self.line_text(last), ch, count)
+    }
+
+    /// The language word of a fence.
+    fn info(&mut self, line: usize) {
+        let text = self.text;
+        let Some(range) = self.lines.get(line).cloned() else { return };
+        let mut at = first_non_space(text, range.start, range.end);
+        let ch = match byte(text, at) {
+            Some(byte @ (b'`' | b'~')) => byte,
+            _ => return,
+        };
+        while byte(text, at) == Some(ch) {
+            at += 1;
+        }
+        at = first_non_space(text, at, range.end);
+        let start = at;
+        while at < range.end && !matches!(byte(text, at), Some(b' ' | b'\t')) {
+            at += 1;
+        }
+        if start < at {
+            self.span(start..at, SpanKind::Info);
+        }
+    }
+
+    fn display_math(&mut self, range: &Range<usize>) {
+        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
+            return;
+        };
+        if last > first && self.line_text(first).trim() == "$$" && self.line_text(last).trim() == "$$" {
+            self.set(first, LineKind::MathEdge);
+            self.set(last, LineKind::MathEdge);
+            for line in first + 1..last {
+                self.set(line, LineKind::Math);
+            }
+        } else {
+            self.delimited(range, SpanKind::Math);
+        }
+        self.claim(range);
+    }
+
+    /// The lines the front matter covers, its two edges included; only at the very start.
+    fn front_matter(&self) -> Option<(usize, usize)> {
+        let first = self.lines.first()?;
+        if self.text.get(first.clone())?.trim() != "---" {
+            return None;
+        }
+        let last = 1 + self
+            .lines
+            .iter()
+            .skip(1)
+            .position(|range| self.text.get(range.clone()).is_some_and(|text| text.trim() == "---"))?;
+        Some((0, last))
+    }
+
+    fn delimited(&mut self, range: &Range<usize>, kind: SpanKind) {
+        let text = self.text;
+        self.span(range.clone(), kind);
+        if range.end <= range.start {
+            return;
+        }
+        let Some(ch) = text.get(range.start..range.end).and_then(|rest| rest.chars().next()) else {
+            return;
+        };
+        if !ch.is_ascii() {
+            return;
+        }
+        let ch = ch as u8;
+        let mut lead = 0;
+        while range.start + lead < range.end && byte(text, range.start + lead) == Some(ch) {
+            lead += 1;
+        }
+        let mut trail = 0;
+        while range.end - trail > range.start + lead && byte(text, range.end - trail - 1) == Some(ch) {
+            trail += 1;
+        }
+        if lead > 0 {
+            self.span(range.start..range.start + lead, SpanKind::Markup);
+        }
+        if trail > 0 {
+            self.span(range.end - trail..range.end, SpanKind::Markup);
+        }
+    }
+
+    fn footnote_ref(&mut self, label: &str, range: &Range<usize>) {
+        self.span(range.clone(), SpanKind::FootnoteRef);
+        self.span(range.clone(), SpanKind::Shown(format!("[{label}]")));
+        self.claim(range);
+    }
+
+    fn task_box(&mut self, done: bool, range: &Range<usize>) {
+        let index = self.open.iter().rev().copied().find(|index| {
+            self.containers.get(*index).is_some_and(|container| matches!(container.kind, ContainerKind::Item { .. }))
+        });
+        if let Some(container) = index.and_then(|index| self.containers.get_mut(index))
+            && let ContainerKind::Item { task } = &mut container.kind
+        {
+            *task = Some(Task { range: range.clone(), done });
+        }
+    }
+
+    fn open_link(&mut self, image: bool, link_type: LinkType, dest: String, range: &Range<usize>) {
+        self.links.push(LinkFrame { range: range.clone(), image, link_type, dest, first: None, last: None });
+    }
+
+    fn close_link(&mut self) {
+        let Some(frame) = self.links.pop() else { return };
+        let text = self.text;
+        let range = frame.range;
+        let inner = match (frame.first, frame.last) {
+            (Some(first), Some(last)) if first < last => Some(first..last),
+            _ => None,
+        };
+        if frame.image {
+            let (width, height) = match (frame.link_type, inner.as_ref()) {
+                (LinkType::WikiLink { .. }, Some(inner)) => {
+                    text.get(inner.start..inner.end).map(dimensions).unwrap_or_default()
+                }
+                _ => (None, None),
+            };
+            self.span(range.clone(), SpanKind::Image { target: frame.dest, width, height });
+        } else {
+            let url = match frame.link_type {
+                LinkType::WikiLink { .. } => None,
+                LinkType::Autolink | LinkType::Email => Some(frame.dest),
+                _ if has_scheme(&frame.dest) => Some(frame.dest),
+                _ => None,
+            };
+            self.span(range.clone(), SpanKind::Link { url });
+            if let (Some(inner), LinkType::WikiLink { has_pothole: false }) = (inner.as_ref(), frame.link_type)
+                && let Some(label) = text.get(inner.start..inner.end).and_then(wiki_shown)
+            {
+                self.span(inner.clone(), SpanKind::Shown(label));
+            }
+        }
+        if let Some(inner) = inner {
+            if range.start < inner.start {
+                self.span(range.start..inner.start, SpanKind::Markup);
+            }
+            if inner.end < range.end {
+                self.span(inner.end..range.end, SpanKind::Markup);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ tables
+
+    fn open_table(&mut self, alignments: Vec<CmAlignment>, range: &Range<usize>) {
+        let line = line_at(&self.lines, range.start).unwrap_or(0);
+        self.tables.push(TableBuild {
+            lines: line..line,
+            alignments: alignments.into_iter().map(alignment_of).collect(),
+            rows: Vec::new(),
+        });
+        self.table = Some(self.tables.len().saturating_sub(1));
+    }
+
+    fn table_head(&mut self, range: &Range<usize>) {
+        let (Some(index), Some(line)) = (self.table, line_at(&self.lines, range.start)) else { return };
+        self.set(line, LineKind::TableHead(index));
+        if let Some(table) = self.tables.get_mut(index) {
+            table.lines = line..line;
+        }
+        self.cells.clear();
+        self.in_head = true;
+    }
+
+    fn table_head_end(&mut self) {
+        self.in_head = false;
+        let Some(index) = self.table else { return };
+        let Some(head) = self.tables.get(index).map(|table| table.lines.start) else { return };
+        self.set(head + 1, LineKind::TableDelimiter(index));
+        let cells = std::mem::take(&mut self.cells);
+        if let Some(table) = self.tables.get_mut(index) {
+            table.rows.push((head, cells));
+        }
+    }
+
+    fn table_row(&mut self, range: &Range<usize>) {
+        let (Some(index), Some(line)) = (self.table, line_at(&self.lines, range.start)) else { return };
+        self.cells.clear();
+        self.row = Some(line);
+        if !self.in_head {
+            self.set(line, LineKind::TableRow(index));
+        }
+    }
+
+    fn table_row_end(&mut self) {
+        let Some(row) = self.row.take() else { return };
+        if self.in_head {
+            return;
+        }
+        let Some(index) = self.table else { return };
+        let cells = std::mem::take(&mut self.cells);
+        if let Some(table) = self.tables.get_mut(index) {
+            table.rows.push((row, cells));
+        }
+    }
+
+    fn cell_end(&mut self, range: &Range<usize>) {
+        let cell = if range.end > range.start { range.clone() } else { self.cell.clone().unwrap_or(range.clone()) };
+        let Some(line) = line_at(&self.lines, cell.start) else { return };
+        let end = self.lines.get(line).map_or(cell.end, |line| line.end);
+        let trimmed = trim_spaces(self.text, cell, end);
+        self.cells.push(trimmed);
+    }
+
+    fn table_end(&mut self, range: &Range<usize>) {
+        let Some(index) = self.table else { return };
+        let last = last_line_of(&self.lines, range);
+        if let Some(table) = self.tables.get_mut(index)
+            && let Some(last) = last
+        {
+            table.lines.end = last + 1;
+        }
+        self.table = None;
+    }
+
+    // ------------------------------------------------------------ prefixes
+
+    fn prefixes(&mut self) {
+        let count = self.lines.len();
+        let mut out = Vec::with_capacity(count);
+        // Containers come in the order they start, so the walk only moves forwards.
+        let mut first = 0;
+        for index in 0..count {
+            let Some(line) = self.lines.get(index).cloned() else { continue };
+            while self.containers.get(first).is_some_and(|container| container.range.end <= line.start) {
+                first += 1;
+            }
+            let mut pos = line.start;
+            let mut list = Vec::new();
+            for container in
+                self.containers.iter().skip(first).take_while(|container| container.range.start <= line.end)
+            {
+                if container.range.end <= line.start {
+                    continue;
+                }
+                match &container.kind {
+                    ContainerKind::Quote { callout } => {
+                        let (marker, after) = quote_marker(self.text, pos, line.end);
+                        let first = line_at(&self.lines, container.range.start) == Some(index);
+                        list.push(Prefix::Quote {
+                            marker,
+                            callout: callout.map(|callout| Callout { title: first, ..callout }),
+                        });
+                        pos = after;
+                    }
+                    ContainerKind::Item { task } => {
+                        let first = pos == container.range.start;
+                        let (marker, number) = if first {
+                            match item_marker(self.text, pos, line.end) {
+                                Some((end, number)) => (pos..end, number),
+                                None => (pos..pos, None),
+                            }
+                        } else {
+                            let len = item_len(self.text, &self.lines, container.range.start);
+                            let spaces = first_non_space(self.text, pos, line.end) - pos;
+                            let content = pos + len.min(spaces);
+                            (content..content, None)
+                        };
+                        let task =
+                            task.clone().filter(|task| line.start <= task.range.start && task.range.start < line.end);
+                        pos = marker.end;
+                        list.push(Prefix::Item { marker, number, task });
+                    }
+                    ContainerKind::Footnote => {
+                        let (marker, after) = if pos == container.range.start {
+                            match footnote_marker(self.text, pos, line.end) {
+                                Some(end) => (pos..end, end),
+                                None => (pos..pos, pos),
+                            }
+                        } else {
+                            let content = first_non_space(self.text, pos, line.end);
+                            (content..content, content)
+                        };
+                        pos = after;
+                        list.push(Prefix::Footnote { marker });
+                    }
+                }
+            }
+            if let Some(slot) = self.content.get_mut(index) {
+                *slot = pos;
+            }
+            out.push(list);
+        }
+        self.prefixes = out;
+    }
+
+    // ------------------------------------------------------------ definitions, kinds
+
+    fn definitions(&mut self) {
+        for index in 0..self.lines.len() {
+            if self.kinds.get(index).copied().flatten().is_some() || self.claimed.get(index).copied().unwrap_or(true) {
+                continue;
+            }
+            let Some(line) = self.lines.get(index).cloned() else { continue };
+            let start = self.content.get(index).copied().unwrap_or(line.start);
+            if self.text.get(start..line.end).is_some_and(is_definition) {
+                self.set(index, LineKind::Definition);
+            }
+        }
+    }
+
+    fn fill_kinds(&mut self) {
+        for index in 0..self.lines.len() {
+            if self.kinds.get(index).copied().flatten().is_some() {
+                continue;
+            }
+            let Some(line) = self.lines.get(index).cloned() else { continue };
+            let start = self.content.get(index).copied().unwrap_or(line.start);
+            let marked = self.prefixes.get(index).is_some_and(|prefix| {
+                prefix.iter().any(|prefix| {
+                    let marker = match prefix {
+                        Prefix::Quote { marker, .. } | Prefix::Item { marker, .. } | Prefix::Footnote { marker } => {
+                            marker
+                        }
+                    };
+                    !marker.is_empty()
+                })
+            });
+            let blank = !marked && self.text.get(start..line.end).is_none_or(|rest| rest.trim().is_empty());
+            self.set(index, if blank { LineKind::Blank } else { LineKind::Text });
+        }
+    }
+
+    // ------------------------------------------------------------ Obsidian's own syntax
+
+    fn scan(&mut self) {
+        // What no scan may enter, collected once for every line.
+        let mut blocked: Vec<Vec<Range<usize>>> = (0..self.lines.len()).map(|_| Vec::new()).collect();
+        for span in self.spans.iter().filter(|span| blocks(&span.kind)) {
+            let (Some(first), Some(last)) =
+                (line_at(&self.lines, span.range.start), last_line_of(&self.lines, &span.range))
+            else {
+                continue;
+            };
+            for slot in blocked.iter_mut().take(last + 1).skip(first) {
+                slot.push(span.range.clone());
+            }
+        }
+        for list in &mut blocked {
+            list.sort_by_key(|range| range.start);
+        }
+        for (index, list) in blocked.iter().enumerate() {
+            self.scan_line(index, list);
+        }
+        if let Some(open) = self.comment.take()
+            && open < self.text.len()
+        {
+            self.span(open..self.text.len(), SpanKind::Comment);
+        }
+    }
+
+    fn scan_line(&mut self, index: usize, blocked: &[Range<usize>]) {
+        let Some(kind) = self.kinds.get(index).copied().flatten() else { return };
+        if matches!(
+            kind,
+            LineKind::Code
+                | LineKind::Fence
+                | LineKind::FrontMatter
+                | LineKind::FrontMatterEdge
+                | LineKind::Math
+                | LineKind::MathEdge
+                | LineKind::Html
+                | LineKind::Rule
+                | LineKind::HeadingUnderline(_)
+                | LineKind::Definition
+                | LineKind::TableDelimiter(_)
+        ) {
+            if let Some(open) = self.comment.take() {
+                let start = self.lines.get(index).map_or(open, |line| line.start);
+                if open < start {
+                    self.span(open..start, SpanKind::Comment);
+                }
+            }
+            return;
+        }
+        let text = self.text;
+        let Some(line) = self.lines.get(index).cloned() else { return };
+        let end = line.end;
+        let from = self.content.get(index).copied().unwrap_or(line.start).clamp(line.start, end);
+        let mut pos = match self.comment.take() {
+            Some(open) => match find_in(text, from, end, "%%") {
+                Some(at) => {
+                    self.span(open..at + 2, SpanKind::Comment);
+                    at + 2
+                }
+                None => {
+                    self.comment = Some(open);
+                    return;
+                }
+            },
+            None => from,
+        };
+        let paragraph_end = self.paragraph_end.get(index).copied().unwrap_or(false);
+        let heading = matches!(kind, LineKind::Heading(_));
+        while pos < end {
+            let skip = blocked.partition_point(|range| range.end <= pos);
+            if let Some(range) = blocked.get(skip)
+                && range.start <= pos
+            {
+                pos = range.end.max(pos + 1);
+                continue;
+            }
+            let rest = text.get(pos..end).unwrap_or_default();
+            let Some(ch) = rest.chars().next() else { break };
+            match ch {
+                '%' if rest.starts_with("%%") => match find_in(text, pos + 2, end, "%%") {
+                    Some(at) => {
+                        self.span(pos..at + 2, SpanKind::Comment);
+                        pos = at + 2;
+                    }
+                    None => {
+                        self.comment = Some(pos);
+                        return;
+                    }
+                },
+                '=' if rest.starts_with("==") => match find_in(text, pos + 2, end, "==") {
+                    Some(at) => {
+                        self.span(pos..at + 2, SpanKind::Highlight);
+                        self.span(pos..pos + 2, SpanKind::Markup);
+                        self.span(at..at + 2, SpanKind::Markup);
+                        pos = at + 2;
+                    }
+                    None => pos += 2,
+                },
+                '#' => match tag_at(text, pos, end) {
+                    Some((_, tag_end)) => {
+                        self.span(pos..tag_end, SpanKind::Tag);
+                        pos = tag_end;
+                    }
+                    None => pos += 1,
+                },
+                '^' if paragraph_end || heading => match block_id(text, pos, end, from) {
+                    Some(at) => {
+                        self.span(pos..at, SpanKind::BlockId);
+                        pos = at;
+                    }
+                    None => pos += 1,
+                },
+                '\\' => match rest.chars().nth(1) {
+                    Some(next) if next.is_ascii_punctuation() => {
+                        self.span(pos..pos + 1, SpanKind::Markup);
+                        pos += 1 + next.len_utf8();
+                    }
+                    _ => pos += 1,
+                },
+                '&' => match entity(text, pos, end) {
+                    Some((at, shown)) => {
+                        self.span(pos..at, SpanKind::Shown(shown));
+                        pos = at;
+                    }
+                    None => pos += 1,
+                },
+                _ => match url_at(text, pos, end, from) {
+                    Some((at, url)) => {
+                        self.span(pos..at, SpanKind::Link { url: Some(url.to_string()) });
+                        pos = at;
+                    }
+                    None => pos += ch.len_utf8(),
+                },
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ markup directly in the line
+
+    fn heading_markup(&mut self) {
+        let count = self.lines.len();
+        for index in 0..count {
+            let Some(line) = self.lines.get(index).cloned() else { continue };
+            let start = self.content.get(index).copied().unwrap_or(line.start);
+            match self.kinds.get(index).copied().flatten() {
+                Some(LineKind::Heading(_)) => {
+                    let Some(at) = self.atx.get(index).copied().flatten() else { continue };
+                    let mut pos = at;
+                    while byte(self.text, pos) == Some(b'#') {
+                        pos += 1;
+                    }
+                    while matches!(byte(self.text, pos), Some(b' ' | b'\t')) && pos < line.end {
+                        pos += 1;
+                    }
+                    self.span(at..pos, SpanKind::Markup);
+                    let mut stop = line.end;
+                    while stop > at && matches!(byte(self.text, stop - 1), Some(b' ' | b'\t')) {
+                        stop -= 1;
+                    }
+                    let mut hashes = stop;
+                    while hashes > at && byte(self.text, hashes - 1) == Some(b'#') {
+                        hashes -= 1;
+                    }
+                    if hashes < stop && hashes > at && matches!(byte(self.text, hashes - 1), Some(b' ' | b'\t')) {
+                        self.span(hashes..stop, SpanKind::Markup);
+                    }
+                }
+                Some(LineKind::HeadingUnderline(_) | LineKind::Rule) => {
+                    let trimmed = trim_spaces(self.text, start..line.end, line.end);
+                    self.span(trimmed, SpanKind::Markup);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ assembling
+
+    fn assemble(self) -> Syntax {
+        let count = self.lines.len();
+        let mut per: Vec<Vec<Span>> = (0..count).map(|_| Vec::new()).collect();
+        for span in self.spans {
+            split_span(self.text, &self.lines, &self.content, span, &mut per);
+        }
+        for line in &mut per {
+            tidy(line);
+        }
+        let mut syntax = Syntax::default();
+        for (index, range) in self.lines.iter().enumerate() {
+            let start = syntax.spans.len();
+            if let Some(spans) = per.get_mut(index) {
+                syntax.spans.append(spans);
+            }
+            syntax.lines.push(Line {
+                range: range.clone(),
+                kind: self.kinds.get(index).copied().flatten().unwrap_or(LineKind::Text),
+                prefix: self.prefixes.get(index).cloned().unwrap_or_default(),
+                spans: start..syntax.spans.len(),
+            });
+        }
+        let lines = &self.lines;
+        syntax.tables = self
+            .tables
+            .into_iter()
+            .map(|table| {
+                let width = table.rows.first().map_or(0, |(_, cells)| cells.len());
+                let mut rows = Vec::with_capacity(table.rows.len());
+                for (line, mut cells) in table.rows {
+                    let pad = lines.get(line).map_or(0, |range| range.end);
+                    cells.truncate(width);
+                    while cells.len() < width {
+                        cells.push(pad..pad);
+                    }
+                    rows.push(cells);
+                }
+                Table { lines: table.lines, alignments: table.alignments, rows }
+            })
+            .collect();
+        syntax
+    }
+}
+
+// ---------------------------------------------------------------- spans, one line at a time
+
+/// The kinds of span a scan of a line may not enter.
+fn blocks(kind: &SpanKind) -> bool {
+    matches!(
+        kind,
+        SpanKind::Code
+            | SpanKind::Math
+            | SpanKind::Link { .. }
+            | SpanKind::Image { .. }
+            | SpanKind::FootnoteRef
+            | SpanKind::Html
+            | SpanKind::Comment
+    )
+}
+
+/// Add one span as one span per line; an element over several lines has one span on each.
+fn split_span(text: &str, lines: &[Range<usize>], content: &[usize], span: Span, per: &mut [Vec<Span>]) {
+    let _ = text;
+    if span.range.start >= span.range.end {
+        return;
+    }
+    let (Some(first), Some(last)) = (line_at(lines, span.range.start), last_line_of(lines, &span.range)) else {
+        return;
+    };
+    for index in first..=last {
+        let Some(line) = lines.get(index) else { continue };
+        let floor =
+            if index == first { line.start } else { content.get(index).copied().unwrap_or(line.start).max(line.start) };
+        let start = span.range.start.max(floor).min(line.end);
+        let end = if index == last { span.range.end } else { line.end }.min(line.end);
+        if start < end
+            && let Some(slot) = per.get_mut(index)
+        {
+            slot.push(Span { range: start..end, kind: span.kind.clone() });
+        }
+    }
+}
+
+/// Put the spans of one line in order, clip the syntax characters that straddle another span, and
+/// drop what overlaps partly or repeats.
+fn tidy(spans: &mut Vec<Span>) {
+    if spans.is_empty() {
+        return;
+    }
+    order(spans);
+    for _ in 0..8 {
+        let others: Vec<Range<usize>> = spans.iter().map(|span| span.range.clone()).collect();
+        let mut changed = false;
+        for (index, span) in spans.iter_mut().enumerate() {
+            if span.kind != SpanKind::Markup {
+                continue;
+            }
+            let mut range = span.range.clone();
+            for (other, other_range) in others.iter().enumerate() {
+                if other == index {
+                    continue;
+                }
+                if other_range.start < range.start && range.start < other_range.end && other_range.end < range.end {
+                    range.start = other_range.end;
+                    changed = true;
+                } else if range.start < other_range.start
+                    && other_range.start < range.end
+                    && range.end < other_range.end
+                {
+                    range.end = other_range.start;
+                    changed = true;
+                }
+                if range.start >= range.end {
+                    break;
+                }
+            }
+            span.range = range;
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut kept: Vec<Span> = Vec::with_capacity(spans.len());
+    for mut span in spans.drain(..) {
+        if span.range.start >= span.range.end {
+            continue;
+        }
+        let reach = kept.iter().map(|kept| kept.range.end).max().unwrap_or(0);
+        if span.range.start < reach && span.range.end > reach {
+            span.range.start = reach;
+        }
+        if span.range.start >= span.range.end || kept.contains(&span) {
+            continue;
+        }
+        kept.push(span);
+    }
+    *spans = kept;
+    order(spans);
+}
+
+/// Start, then the longer first, so an element of a line comes before what it holds.
+fn order(spans: &mut [Span]) {
+    spans.sort_by(|left, right| {
+        left.range.start.cmp(&right.range.start).then_with(|| right.range.end.cmp(&left.range.end))
+    });
+}
+
+// ---------------------------------------------------------------- Obsidian's syntax at a position
+
+/// A bare URL at `pos`, with the offset just past it.
+fn url_at(text: &str, pos: usize, end: usize, from: usize) -> Option<(usize, &str)> {
+    let rest = text.get(pos..end)?;
+    if !rest.starts_with("http://") && !rest.starts_with("https://") {
+        return None;
+    }
+    if pos > from && text.get(..pos)?.chars().next_back().is_some_and(char::is_alphanumeric) {
+        return None;
+    }
+    let mut stop = rest.len();
+    if let Some(at) = rest.find([' ', '\t', '<', '>', '"', '`', '|', '\n', '\r']) {
+        stop = at;
+    }
+    let url = rest.get(..stop)?;
+    let mut take = url.len();
+    while take > 0 {
+        let Some(last) = url.get(take - 1..take).and_then(|tail| tail.chars().next()) else { break };
+        if !matches!(last, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '}') {
+            break;
+        }
+        if last == ')' && url.get(..take).is_some_and(|head| head.matches('(').count() >= head.matches(')').count()) {
+            break;
+        }
+        take -= 1;
+    }
+    let url = url.get(..take)?;
+    let at = pos + url.len();
+    (at > pos).then_some((at, url))
+}
+
+/// A block identifier `^id` that ends the line, with the offset just past it.
+fn block_id(text: &str, pos: usize, end: usize, from: usize) -> Option<usize> {
+    if pos > from && !text.get(..pos)?.chars().next_back().is_some_and(char::is_whitespace) {
+        return None;
+    }
+    let rest = text.get(pos + 1..end)?;
+    let len = rest.find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '-')).unwrap_or(rest.len());
+    if len == 0 {
+        return None;
+    }
+    let after = rest.get(len..)?;
+    if !after.trim().is_empty() {
+        return None;
+    }
+    Some(pos + 1 + len)
+}
+
+/// An HTML entity at `pos`, with the offset just past it and the text it stands for.
+fn entity(text: &str, pos: usize, end: usize) -> Option<(usize, String)> {
+    let rest = text.get(pos + 1..end)?;
+    let semicolon = rest.find(';')?;
+    let body = rest.get(..semicolon)?;
+    if body.is_empty() || body.len() > 32 {
+        return None;
+    }
+    let shown = match body.strip_prefix('#') {
+        Some(digits) => {
+            let value = match digits.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => digits.parse::<u32>().ok()?,
+            };
+            char::from_u32(value)?.to_string()
+        }
+        None => match body {
+            "amp" => "&".to_string(),
+            "lt" => "<".to_string(),
+            "gt" => ">".to_string(),
+            "quot" => "\"".to_string(),
+            "apos" => "'".to_string(),
+            "nbsp" => "\u{a0}".to_string(),
+            "mdash" => "\u{2014}".to_string(),
+            "ndash" => "\u{2013}".to_string(),
+            "hellip" => "\u{2026}".to_string(),
+            "copy" => "\u{a9}".to_string(),
+            "reg" => "\u{ae}".to_string(),
+            "trade" => "\u{2122}".to_string(),
+            "times" => "\u{d7}".to_string(),
+            "divide" => "\u{f7}".to_string(),
+            "deg" => "\u{b0}".to_string(),
+            "middot" => "\u{b7}".to_string(),
+            "laquo" => "\u{ab}".to_string(),
+            "raquo" => "\u{bb}".to_string(),
+            _ => return None,
+        },
+    };
+    Some((pos + 1 + semicolon + 1, shown))
+}
+
+/// `Note#Heading` as a wikilink shows it when it has no text of its own.
+fn wiki_shown(inner: &str) -> Option<String> {
+    let (target, heading) = inner.split_once('#')?;
+    let (target, heading) = (target.trim(), heading.trim());
+    match (target.is_empty(), heading.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(heading.to_string()),
+        (false, true) => Some(target.to_string()),
+        (false, false) => Some(format!("{target} > {heading}")),
+    }
+}
+
+/// The size of a wikilink image: `300` or `300x200`.
+fn dimensions(inner: &str) -> (Option<u32>, Option<u32>) {
+    let inner = inner.trim();
+    match inner.split_once(['x', 'X']) {
+        Some((width, height)) => (width.trim().parse().ok(), height.trim().parse().ok()),
+        None => (inner.parse().ok(), None),
+    }
+}
+
+/// A link reference definition: `[label]: url`.
+fn is_definition(rest: &str) -> bool {
+    let Some(rest) = rest.strip_prefix('[') else { return false };
+    let Some(close) = rest.find("]:") else { return false };
+    let Some(label) = rest.get(..close) else { return false };
+    if label.is_empty() || label.contains(['[', ']']) {
+        return false;
+    }
+    rest.get(close + 2..).is_some_and(|tail| !tail.trim().is_empty())
+}

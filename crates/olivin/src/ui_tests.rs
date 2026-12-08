@@ -229,6 +229,21 @@ fn click(cx: &mut VisualTestContext, key: &str) {
     cx.run_until_parked();
 }
 
+/// Presses the left button at `from`, moves to `to` and lets go: a drag.
+fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    repaint(cx);
+}
+
+/// The widths of the sidebar (or the search panel in its place) and of the
+/// links panel, as whole pixels.
+fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
+    let (sidebar, links) = cx.read(|app| workspace.read(app).panel_widths_for_test());
+    (sidebar.round() as i32, links.round() as i32)
+}
+
 fn double_click(cx: &mut VisualTestContext, key: &str) {
     let position = bounds(cx, key).center();
     for click_count in 1..=2 {
@@ -2055,4 +2070,168 @@ fn the_files_and_search_buttons_switch_the_left_panel(cx: &mut TestAppContext) {
     click(cx, "search-toggle");
     repaint(cx);
     assert!(search_shown(cx, &workspace));
+}
+
+#[gpui::test]
+fn the_left_splitter_resizes_the_sidebar(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace), (260, 240));
+    let document = document_width(cx);
+    let header = bounds(cx, "header-left").size.width;
+    let splitter = bounds(cx, "splitter-left").center();
+
+    drag(cx, splitter, point(splitter.x + px(100.), splitter.y));
+
+    assert_eq!(panel_widths(cx, &workspace), (360, 240), "the sidebar takes the room");
+    assert_eq!(document_width(cx), document - px(100.), "the document gives it");
+    assert_eq!(bounds(cx, "header-left").size.width, header + px(100.), "the header comes along");
+    assert_eq!(bounds(cx, "splitter-left").center().x, splitter.x + px(100.));
+
+    // The panel keeps its least width, and the document its own.
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    repaint(cx);
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(px(60.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (180, 240));
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(px(900.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (378, 240), "the document keeps 320");
+    assert_eq!(document_width(cx), px(320.));
+
+    // A double click gives the panel its default width back.
+    double_click(cx, "splitter-left");
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace), (260, 240));
+}
+
+#[gpui::test]
+fn the_right_splitter_resizes_the_links_panel(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace), (260, 240));
+    let document = document_width(cx);
+    let splitter = bounds(cx, "splitter-right").center();
+
+    // The panel grows away from the document: it is left of its splitter.
+    drag(cx, splitter, point(splitter.x - px(100.), splitter.y));
+
+    assert_eq!(panel_widths(cx, &workspace), (260, 340), "the links panel takes the room");
+    assert_eq!(document_width(cx), document - px(100.));
+    assert_eq!(bounds(cx, "splitter-right").center().x, splitter.x - px(100.));
+
+    cx.simulate_resize(size(px(1000.), px(800.)));
+    repaint(cx);
+    let splitter = bounds(cx, "splitter-right").center();
+    drag(cx, splitter, point(px(990.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (260, 180), "the panel keeps its least width");
+    let splitter = bounds(cx, "splitter-right").center();
+    drag(cx, splitter, point(px(100.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (260, 358), "the document keeps 320");
+    assert_eq!(document_width(cx), px(320.));
+
+    double_click(cx, "splitter-right");
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace), (260, 240));
+
+    // A hidden links panel has no splitter to drag.
+    // A hidden links panel keeps its width, and gives the room to the document.
+    let document = document_width(cx);
+    click(cx, "links-toggle");
+    repaint(cx);
+    assert!(!links_shown(cx, &workspace));
+    assert_eq!(document_width(cx), document + px(240. + 9.));
+    assert_eq!(panel_widths(cx, &workspace).1, 240);
+}
+
+#[gpui::test]
+fn the_search_panel_and_the_file_tree_share_one_width(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(splitter.x + px(100.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace).0, 360);
+
+    click(cx, "files-toggle");
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace).0, 360, "the tree takes the room the search had");
+    bounds(cx, "row-0");
+}
+
+#[gpui::test]
+fn the_panel_widths_live_in_the_settings_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    let file = fixture.dir.path().join("olivin").join("settings.json");
+    fs::create_dir_all(file.parent().expect("the settings folder")).expect("the settings folder");
+    fs::write(&file, r#"{"theme": "dark", "sidebar_width": 300, "links_width": 200}"#).expect("the settings file");
+    workspace.update(cx, |workspace, _| workspace.set_settings_file(file.clone()));
+    repaint(cx);
+    assert_eq!(panel_widths(cx, &workspace), (300, 200), "the window opens with the saved widths");
+
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(splitter.x + px(50.), splitter.y));
+    assert_eq!(panel_widths(cx, &workspace), (350, 200));
+    let saved = crate::settings::load_from(&file);
+    assert_eq!((saved.sidebar_width, saved.links_width), (350., 200.), "a drag keeps the widths");
+}
+
+#[gpui::test]
+fn dragging_a_tab_moves_it_and_keeps_the_open_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string(), "c.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    click(cx, "tab-1-label");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+
+    // Dragged past the last tab, the tab goes after it; the note stays open.
+    let from = bounds(cx, "tab-0-label").center();
+    let after = point(bounds(cx, "new-note").origin.x - px(20.), from.y);
+    drag(cx, from, after);
+
+    assert_eq!(titles(cx, &workspace), ["b", "c", "a"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"), "a drag does not activate a tab");
+
+    // The numbers follow the new order.
+    cx.simulate_keystrokes("secondary-1");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+    cx.simulate_keystrokes("secondary-2");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"));
+    cx.simulate_keystrokes("secondary-3");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+
+    // A press that stays put is still a click.
+    click(cx, "tab-1-label");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"));
+
+    // A drag to the left moves the tab there too.
+    let from = bounds(cx, "tab-2-label").center();
+    let line = bounds(cx, "tab-0-label");
+    drag(cx, from, point(line.origin.x + px(4.), from.y));
+    assert_eq!(titles(cx, &workspace), ["a", "b", "c"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"), "a drag does not activate a tab");
+
+    // A drop where the tab already is changes nothing, and activates nothing.
+    let from = bounds(cx, "tab-0-label").center();
+    let line = bounds(cx, "tab-0-label");
+    drag(cx, from, point(line.origin.x + px(4.), from.y));
+    assert_eq!(titles(cx, &workspace), ["a", "b", "c"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("c.md"), "a drag does not activate a tab");
 }
