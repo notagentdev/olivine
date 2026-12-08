@@ -23,7 +23,11 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Live Preview.** A note is edited as formatted text: the Markdown syntax is hidden and shows where the caret
   is. The file is always plain Markdown. Headings, strong text, emphasis, strikethrough, highlights, inline code,
   links shown by their text, tags, footnote references, escapes and entities; bullets in place of list markers,
-  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. The button at
+  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. A task is a
+  box that a click ticks. A callout (`> [!tip] Title`) is a box in the colour of its type with an icon; with
+  `-` or `+` after the type it folds from the arrow at the right of its title. A click with Cmd/Ctrl on a
+  footnote reference goes to its definition. Enter starts the next item of a list, the next task or the next
+  line of a quote, and ends a list on an empty item; Tab and Shift-Tab move items one level in and out. The button at
   the right of the path line, or Cmd/Ctrl-E, switches all notes to Source mode, which shows every character.
   What counts as Markdown is what Obsidian's help lists: CommonMark, the tables, task lists, strikethrough,
   footnotes and autolinks of GitHub Flavored Markdown, and wikilinks, embeds, tags, highlights, comments, block
@@ -58,7 +62,7 @@ Shift-2 the selection.
 
 Not there yet: typeset math, Mermaid diagrams, rendered HTML and colours inside code blocks (all four are shown
 as their source); pictures from the web (a box with the address); a reading view; tables and embeds inside
-quotes and list items (shown as source and as links); panes side by side; find and replace inside a note; drag
+quotes, callouts and list items (shown as source and as links); renumbering a numbered list; panes side by side; find and replace inside a note; drag
 and drop in the file tree; a settings view; sync; plugins. Links inside `.canvas` files are not rewritten on a
 rename.
 
@@ -66,7 +70,8 @@ Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with t
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
 system's cache, the graph (10,050 nodes, 44,202 edges, all on screen) is built in 0.1 s and drawn at 114 to
 120 frames per second while the layout moves, also in a window of 2624 × 1696; a full-text search takes 4 ms, finding a file by name 5 ms, and
-renaming a note that 20 others link to 0.15 s. One character typed into a note of 300,000 bytes takes 1.8 ms. Make such a vault with
+renaming a note that 20 others link to 0.15 s. One character typed into a note of 300,000 bytes takes 1.8 ms; one line of that size with thousands of inline
+elements is slow (about 180 ms per key). Make such a vault with
 `cargo run -p olivin-vault --example gen_vault -- <new folder> 10000`.
 
 ## Build and run
