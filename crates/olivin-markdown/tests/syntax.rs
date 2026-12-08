@@ -757,6 +757,18 @@ fn check(cache: &mut SyntaxCache, text: &str) {
 }
 
 #[test]
+fn the_cache_hands_out_its_last_read_without_the_text() {
+    let mut cache = SyntaxCache::new();
+    assert!(cache.syntax().lines.is_empty(), "a cache that read nothing holds no lines");
+    let text = "# Title\ntext with **bold**\n";
+    assert_eq!(&cache.update(text).clone(), cache.syntax(), "the reader disagrees with update's own answer");
+    assert_eq!(cache.syntax(), &syntax(text));
+    let changed = "# Title\ntext with **bold** and more\n";
+    cache.update(changed);
+    assert_eq!(cache.syntax(), &syntax(changed));
+}
+
+#[test]
 fn the_cache_types_a_note_character_by_character() {
     let notes = [
         "# Title\n\nSome **bold** and `code` and [[note|alias]].\n\n- [x] done\n- item\n",
@@ -813,6 +825,57 @@ fn the_cache_keeps_up_with_shifting_offsets() {
     check(&mut cache, "zero\n\none\n\ntwo\n\nthree\n\nfour\n");
 }
 
+#[test]
+fn the_cache_follows_headings_that_appear_and_go() {
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, "prose one\nprose two\nprose three\n");
+    // A `#` typed at the start of a line, then a space: the line is a heading, a place to cut at.
+    check(&mut cache, "# prose one\nprose two\nprose three\n");
+    check(&mut cache, "# prose one\n# prose two\nprose three\n");
+    // The `#` taken away again, and the whole note read anew.
+    check(&mut cache, "prose one\n# prose two\nprose three\n");
+    // A fence above a heading makes it code, where no cut may be taken.
+    check(&mut cache, "```\n# prose two\nprose three\n");
+    check(&mut cache, "```\n# prose two\n```\nprose three\n");
+    // An indent of four spaces does the same.
+    check(&mut cache, "```\n    # prose two\n```\nprose three\n");
+}
+
+#[test]
+fn the_cache_leaves_a_heading_it_cannot_cut_at_alone() {
+    let mut cache = SyntaxCache::new();
+    // A heading in a quote, and in a list item, is behind a prefix and no place to cut at.
+    check(&mut cache, "first\n> # in a quote\n> quoted\nlast\n");
+    check(&mut cache, "first\n- item\n  # in an item\n- item\nlast\n");
+    // The text line of a setext heading needs its underline, so it is no place to cut at either.
+    check(&mut cache, "a setext heading\n===\nafter\n");
+    check(&mut cache, "a setext **heading**\n===\nafter\n");
+    // A table row and a table's delimiter are no place to cut at.
+    check(&mut cache, "| a | b |\n| - | - |\n| c | d |\nafter\n");
+}
+
+#[test]
+fn the_cache_keeps_up_with_every_edit_in_a_note_without_blank_lines() {
+    let notes = [
+        "# One\nfirst\n# Two\nsecond with **bold** and `code`\n# Three\nthird\n",
+        "# One\n- item\n> quote\n# Two\n| a | b |\n| - | - |\n| 1 | 2 |\n# Three\nprose\n",
+        "# One\n```\ncode\n```\n# Two\nprose\n",
+        "# One\na #tag and a [[link]]\n# Two\nan item [^1] here\n# Three\n[^1]: a note\n",
+    ];
+    for note in notes {
+        let mut cache = SyntaxCache::new();
+        check(&mut cache, note);
+        for (at, _) in note.char_indices() {
+            let typed = format!("{}{}{}", note.get(..at).unwrap_or_default(), "x", note.get(at..).unwrap_or_default());
+            check(&mut cache, &typed);
+            check(&mut cache, note);
+            let rest = format!("{}{}", note.get(..at).unwrap_or_default(), note.get(at + 1..).unwrap_or_default());
+            check(&mut cache, &rest);
+            check(&mut cache, note);
+        }
+    }
+}
+
 /// A note of about 300,000 bytes, with blank lines between its blocks.
 fn big_note(blocks: usize) -> String {
     let mut text = String::with_capacity(blocks * 180);
@@ -845,15 +908,91 @@ fn a_big_note_is_read_and_updated_fast() {
     let middle = text.len() / 2;
     let at = (0..middle).next_back().filter(|at| text.is_char_boundary(*at)).unwrap_or(middle);
     let mut times = Vec::new();
-    for _ in 0..15 {
-        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), "x", text.get(at..).unwrap_or_default());
+    for step in 0..15 {
+        let ch = char::from(b'a' + step as u8);
+        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), ch, text.get(at..).unwrap_or_default());
         let start = Instant::now();
-        let parsed = cache.update(&changed).clone();
+        let updated = cache.update(&changed);
         times.push(start.elapsed());
-        assert_eq!(parsed.lines.len(), syntax(&changed).lines.len());
+        // The clone is the test's own: it keeps `updated` from being skipped, and compares all of it.
+        assert_eq!(updated.clone().lines.len(), syntax(&changed).lines.len());
     }
     times.sort();
     let median = times.get(times.len() / 2).copied().unwrap_or_default();
     println!("update: {} bytes updated in {median:?}", text.len());
-    assert!(median < Duration::from_millis(1), "an update of {} bytes took {median:?}", text.len());
+    // An update reads one window; it must stay far cheaper than a read of the whole note.
+    assert!(median * 4 < best, "an update of {} bytes took {median:?}, a read {best:?}", text.len());
+}
+
+/// A note of about 300,000 bytes with no blank line at all: a read can only be cut at its headings.
+fn editor_note(blocks: usize) -> String {
+    (0..blocks)
+        .map(|index| match index % 5 {
+            0 => format!("# A heading of some considerable length, number {index}\n"),
+            1 => format!("- a list item with **strong** text and a #tag numbered {index}\n"),
+            2 => format!("> a quote with *emphasis* and ~~struck~~ text, number {index}\n"),
+            3 => format!("A paragraph with `code` and a [[Link]] in it, number {index}\n"),
+            _ => format!("Just some plain prose of the length that an ordinary note has, number {index}\n"),
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "benchmark: 300,000 bytes take a moment to read"]
+fn a_note_without_blank_lines_is_read_and_updated_fast() {
+    let text = editor_note(5000);
+    assert!(text.len() > 300_000, "the note is {} bytes", text.len());
+    let mut best = Duration::MAX;
+    for _ in 0..5 {
+        let start = Instant::now();
+        let parsed = syntax(&text);
+        best = best.min(start.elapsed());
+        assert_eq!(parsed.lines.len(), 5001, "5000 lines and the empty one after the last newline");
+    }
+    println!("syntax: {} bytes without a blank line read in {best:?}", text.len());
+
+    let mut cache = SyntaxCache::new();
+    cache.update(&text);
+    let middle = text.len() / 2;
+    let at = (0..middle).next_back().filter(|at| text.is_char_boundary(*at)).unwrap_or(middle);
+    let mut times = Vec::new();
+    for step in 0..15 {
+        let ch = char::from(b'a' + step as u8);
+        let changed = format!("{}{}{}", text.get(..at).unwrap_or_default(), ch, text.get(at..).unwrap_or_default());
+        let start = Instant::now();
+        let updated = cache.update(&changed);
+        times.push(start.elapsed());
+        assert_eq!(updated.clone(), syntax(&changed));
+    }
+    times.sort();
+    let median = times.get(times.len() / 2).copied().unwrap_or_default();
+    println!("update: {} bytes without a blank line updated in {median:?}", text.len());
+    // Cutting at headings keeps an update far cheaper than a read even without a blank line.
+    assert!(median * 4 < best, "an update of {} bytes took {median:?}, a read {best:?}", text.len());
+
+    // The worst case: one paragraph, where there is no line at all to cut a read at.
+    let paragraph = text.replace('\n', " ");
+    let mut cache = SyntaxCache::new();
+    cache.update(&paragraph);
+    let middle = paragraph.len() / 2;
+    let at = (0..middle).next_back().filter(|at| paragraph.is_char_boundary(*at)).unwrap_or(middle);
+    let start = Instant::now();
+    let parsed = syntax(&paragraph);
+    println!("syntax: {} bytes in one paragraph read in {:?}", paragraph.len(), start.elapsed());
+    assert_eq!(parsed.lines.len(), 1);
+    let mut times = Vec::new();
+    for step in 0..3 {
+        let ch = char::from(b'a' + step as u8);
+        let changed =
+            format!("{}{}{}", paragraph.get(..at).unwrap_or_default(), ch, paragraph.get(at..).unwrap_or_default());
+        let start = Instant::now();
+        cache.update(&changed);
+        times.push(start.elapsed());
+    }
+    times.sort();
+    println!(
+        "update: {} bytes in one paragraph updated in {:?}",
+        paragraph.len(),
+        times.first().copied().unwrap_or_default()
+    );
 }
