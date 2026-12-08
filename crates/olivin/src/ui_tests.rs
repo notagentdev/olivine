@@ -11,7 +11,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext, point, px,
+};
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Link, LinkKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
@@ -918,6 +920,60 @@ fn whiteboard(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Entity<Whit
     cx.read(|app| workspace.read(app).whiteboard_for_test().cloned()).expect("a whiteboard tab")
 }
 
+/// Whether an element with this key has been drawn. Debug bounds outlive the
+/// frame they were drawn in, so this cannot say that an element is gone: click
+/// where it was instead, a press only lands on what the last frame drew.
+fn shown(cx: &mut VisualTestContext, key: &str) -> bool {
+    cx.debug_bounds(selector(key)).is_some()
+}
+
+/// A right click on the centre of `key`: how the file tree opens its menu.
+fn right_click(cx: &mut VisualTestContext, key: &str) {
+    let position = bounds(cx, key).center();
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    repaint(cx);
+}
+
+/// The row of the file tree called `name`.
+fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> String {
+    let rows = rows(cx, workspace);
+    match rows.iter().position(|row| row == name) {
+        Some(index) => format!("row-{index}"),
+        None => panic!("no row called {name:?} in {rows:?}"),
+    }
+}
+
+fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+    cx.read(|app| workspace.read(app).switcher_for_test().is_some())
+}
+
+fn search_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+    cx.read(|app| workspace.read(app).search_for_test().is_some())
+}
+
+/// How many files the switcher offers, when it is shown.
+fn switcher_count(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
+    let panel = cx.read(|app| workspace.read(app).switcher_for_test().cloned())?;
+    Some(cx.read(|app| panel.read(app).count_for_test()))
+}
+
+/// The labels of the open file tree menu.
+fn menu(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<&'static str> {
+    cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test())
+}
+
+/// The text the search panel last asked about.
+fn search_query(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
+    cx.read(|app| workspace.read(app).search_query_for_test().to_string())
+}
+
+/// What the search panel says above its rows, when it is shown.
+fn search_count(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+    let panel = cx.read(|app| workspace.read(app).search_for_test().cloned())?;
+    cx.read(|app| panel.read(app).count_for_test(app))
+}
+
 #[gpui::test]
 fn the_graph_bar_filters_the_vault_graph(cx: &mut TestAppContext) {
     let fixture = graph_vault();
@@ -1102,4 +1158,476 @@ fn a_whiteboard_shows_the_text_of_its_file_cards(cx: &mut TestAppContext) {
     repaint(cx);
     assert_eq!(board_texts(cx, &workspace).get("d.md").map(String::as_str), Some("the end"));
     assert_eq!(status(cx, &workspace), None);
+}
+
+#[gpui::test]
+fn the_quick_switcher_opens_a_note_by_name(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("notes/b.md", "two")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+    bounds(cx, "switcher");
+
+    cx.simulate_input("b");
+    repaint(cx);
+    assert!(shown(cx, "switcher-row-0"));
+
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+    assert_eq!(titles(cx, &workspace), ["b"]);
+    assert_eq!(text(cx, &workspace).as_deref(), Some("two"));
+
+    // The same key with the switcher open closes it again.
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+}
+
+#[gpui::test]
+fn the_quick_switcher_creates_a_note_that_is_not_there(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    cx.simulate_input("New idea");
+    repaint(cx);
+    assert_eq!(switcher_count(cx, &workspace), Some(0), "nothing matches yet");
+
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+    assert_eq!(titles(cx, &workspace), ["New idea"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("New idea.md"));
+    assert_eq!(disk(&fixture, "New idea.md"), "");
+    assert_eq!(status(cx, &workspace), None);
+}
+
+#[gpui::test]
+fn leaving_the_switcher_gives_the_keys_back_to_the_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+
+    // The next letter is a note edit, not a search.
+    cx.simulate_input("z");
+    repaint(cx);
+    let typed = text(cx, &workspace).expect("a note tab");
+    assert!(typed.contains('z'), "{typed:?}");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+}
+
+#[gpui::test]
+fn a_press_beside_the_switcher_closes_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-o");
+    repaint(cx);
+    assert!(switcher_shown(cx, &workspace));
+
+    // The dimmed area over the file tree: the press lands on the backdrop.
+    cx.simulate_click(point(px(4.0), px(4.0)), Modifiers::none());
+    repaint(cx);
+    assert!(!switcher_shown(cx, &workspace));
+    assert!(tabs(cx, &workspace).is_empty(), "and it opened nothing");
+}
+
+#[gpui::test]
+fn secondary_shift_f_searches_the_vault(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first line\nalpha here\nlast\n"), ("b.md", "alpha too")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert!(!search_shown(cx, &workspace));
+
+    cx.simulate_keystrokes("secondary-shift-f");
+    repaint(cx);
+    assert!(search_shown(cx, &workspace));
+
+    // The panel has the keys, not the note behind it.
+    cx.simulate_input("alpha");
+    repaint(cx);
+    assert_eq!(search_query(cx, &workspace), "alpha");
+    assert_eq!(search_count(cx, &workspace).as_deref(), Some("2 notes"));
+    bounds(cx, "search-row-0");
+    bounds(cx, "search-row-1");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("first line\nalpha here\nlast\n"));
+
+    // The panel goes away and the tree answers a press where it stands.
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(!search_shown(cx, &workspace));
+    click(cx, &row_of(cx, &workspace, "b.md"));
+    assert_eq!(titles(cx, &workspace), ["a", "b"]);
+}
+
+#[gpui::test]
+fn a_search_row_opens_the_note_at_that_line(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first line\nalpha here\nlast\n"), ("b.md", "nothing")]);
+    let task = Launch { open: vec!["b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, task);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("secondary-shift-f");
+    repaint(cx);
+    cx.simulate_input("alpha");
+    repaint(cx);
+    assert_eq!(search_count(cx, &workspace).as_deref(), Some("1 note"));
+
+    // Row 0 is the note, row 1 its matching line: opening it puts the caret there.
+    click(cx, "search-row-1");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+    assert!(search_shown(cx, &workspace), "the panel stays");
+
+    cx.simulate_input("X");
+    repaint(cx);
+    assert_eq!(text(cx, &workspace).as_deref(), Some("first line\nXalpha here\nlast\n"));
+}
+
+#[gpui::test]
+fn the_search_button_toggles_the_panel(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    let row = bounds(cx, "row-0").center();
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    assert!(search_shown(cx, &workspace));
+    bounds(cx, "search-field");
+
+    // A press where the tree was lands on the search panel, not on the note row.
+    cx.simulate_click(row, Modifiers::none());
+    repaint(cx);
+    assert!(tabs(cx, &workspace).is_empty());
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    assert!(!search_shown(cx, &workspace));
+    click(cx, "row-0");
+    assert_eq!(titles(cx, &workspace), ["a"]);
+}
+
+#[gpui::test]
+fn a_save_renews_the_results_of_the_shown_search(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input(" needle");
+    repaint(cx);
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+
+    cx.simulate_keystrokes("secondary-shift-f");
+    repaint(cx);
+    cx.simulate_input("needle");
+    repaint(cx);
+    assert_eq!(search_count(cx, &workspace).as_deref(), Some("No results"), "not on disk yet");
+
+    // The note is written a second after the last edit, and the search follows it.
+    advance(cx, 1500);
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), false)]);
+    assert_eq!(search_count(cx, &workspace).as_deref(), Some("1 note"));
+    bounds(cx, "search-row-1");
+}
+
+#[gpui::test]
+fn f2_renames_the_file_of_the_active_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_keystrokes("f2");
+    repaint(cx);
+
+    // The field holds the stem, selected, so typing replaces it.
+    cx.simulate_input("b");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+
+    assert_eq!(titles(cx, &workspace), ["b"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(disk(&fixture, "b.md"), "one");
+    assert_eq!(rows(cx, &workspace), ["b.md"]);
+}
+
+#[gpui::test]
+fn renaming_a_note_moves_its_tabs_links_and_backlinks(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "see [[a]]")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1));
+    click(cx, "tab-0-label");
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-0");
+    cx.simulate_input("z");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+
+    // On disk, and in the note that linked to it.
+    assert_eq!(disk(&fixture, "z.md"), "one");
+    assert!(!fixture.root.join("a.md").exists());
+    assert_eq!(disk(&fixture, "b.md"), "see [[z]]");
+    assert_eq!(titles(cx, &workspace), ["z", "b"]);
+    assert_eq!(active(cx, &workspace), Some(0));
+    assert_eq!(text(cx, &workspace).as_deref(), Some("one"));
+    assert_eq!(status(cx, &workspace), None);
+
+    // The open tab followed the link to disk.
+    click(cx, "tab-1-label");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("see [[z]]"));
+
+    // And the links panel followed both sides of the rename.
+    click(cx, "tab-0-label");
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("z.md"));
+    assert_eq!(backlinks(cx, &workspace), ["b"]);
+}
+
+#[gpui::test]
+fn a_name_that_cannot_be_a_link_is_refused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-0");
+    cx.simulate_input("a#b");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+
+    let said = status(cx, &workspace).expect("a refusal in the status bar");
+    assert!(said.contains("cannot rename"), "{said}");
+    assert_eq!(disk(&fixture, "a.md"), "one");
+    assert_eq!(titles(cx, &workspace), ["a"]);
+    assert_eq!(rows(cx, &workspace), ["a.md"]);
+}
+
+#[gpui::test]
+fn a_rename_saves_the_open_tabs_first(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("!");
+    repaint(cx);
+    let typed = text(cx, &workspace).expect("a note tab");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+    assert_eq!(disk(&fixture, "a.md"), "one");
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-0");
+    cx.simulate_input("b");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+
+    assert_eq!(disk(&fixture, "b.md"), typed);
+    assert_eq!(tabs(cx, &workspace), [("b".to_string(), false)]);
+}
+
+#[gpui::test]
+fn renaming_a_folder_moves_the_notes_open_inside_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one")]);
+    let launch = Launch { open: vec!["notes/a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    right_click(cx, &row_of(cx, &workspace, "notes"));
+    click(cx, "menu-item-2");
+    cx.simulate_input("drafts");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+
+    assert_eq!(disk(&fixture, "drafts/a.md"), "one");
+    assert!(!fixture.root.join("notes").exists());
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("drafts/a.md"));
+    assert_eq!(titles(cx, &workspace), ["a"]);
+    assert_eq!(rows(cx, &workspace), ["drafts", "drafts/a.md"]);
+    assert_eq!(status(cx, &workspace), None);
+}
+
+#[gpui::test]
+fn deleting_a_note_closes_its_tab_and_trashes_the_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-1");
+    repaint(cx);
+
+    assert!(tabs(cx, &workspace).is_empty());
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Moved a.md to the trash"));
+    assert_eq!(disk(&fixture, ".trash/a.md"), "one");
+    assert_eq!(rows(cx, &workspace), ["b.md"]);
+}
+
+#[gpui::test]
+fn deleting_a_folder_closes_the_notes_open_inside_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one"), ("notes/b.md", "two"), ("c.md", "three")]);
+    let launch = Launch {
+        open: vec!["notes/a.md".to_string(), "notes/b.md".to_string(), "c.md".to_string()],
+        ..opening(&fixture)
+    };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "b", "c"]);
+
+    right_click(cx, &row_of(cx, &workspace, "notes"));
+    click(cx, "menu-item-3");
+    repaint(cx);
+
+    assert_eq!(titles(cx, &workspace), ["c"]);
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Moved notes to the trash"));
+    assert_eq!(disk(&fixture, ".trash/notes/a.md"), "one");
+    assert_eq!(disk(&fixture, ".trash/notes/b.md"), "two");
+    assert_eq!(rows(cx, &workspace), ["c.md"]);
+}
+
+#[gpui::test]
+fn a_new_note_and_a_new_folder_are_named_where_they_are_made(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    // A note under the folder, opened and waiting for its name.
+    click(cx, "row-0");
+    right_click(cx, &row_of(cx, &workspace, "notes"));
+    click(cx, "menu-item-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("notes/Untitled.md"));
+    cx.simulate_input("idea");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "notes/idea.md"), "");
+    assert!(!fixture.root.join("notes/Untitled.md").exists());
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("notes/idea.md"));
+
+    // And a folder beside it, waiting for its name too.
+    right_click(cx, &row_of(cx, &workspace, "notes"));
+    click(cx, "menu-item-1");
+    repaint(cx);
+    assert!(fixture.root.join("notes/New folder").is_dir());
+    cx.simulate_input("drafts");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert!(fixture.root.join("notes/drafts").is_dir());
+    assert!(!fixture.root.join("notes/New folder").exists());
+    assert_eq!(rows(cx, &workspace), ["notes", "notes/drafts", "notes/a.md", "notes/idea.md"]);
+}
+
+#[gpui::test]
+fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("board.canvas", r#"{"nodes":[],"edges":[]}"#)]);
+    let launch = Launch { open: vec!["a.md".to_string(), "board.canvas".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("board.canvas"));
+    assert_eq!(nodes(cx, &workspace), Some(0));
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-2");
+    repaint(cx);
+    assert_eq!(nodes(cx, &workspace), Some(1));
+    assert_eq!(board_texts(cx, &workspace).get("a.md").map(String::as_str), Some("one"));
+
+    // The board is written a second after the card was added.
+    advance(cx, 1500);
+    assert!(disk(&fixture, "board.canvas").contains("a.md"));
+
+    // With a note in front there is nothing to add to.
+    click(cx, "tab-0-label");
+    repaint(cx);
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    assert_eq!(menu(cx, &workspace), ["Rename", "Delete"]);
+    assert_eq!(nodes(cx, &workspace), None);
+}
+
+#[gpui::test]
+fn the_watcher_changes_nothing_right_after_a_rename_or_a_delete(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "see [[a]]")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    right_click(cx, &row_of(cx, &workspace, "a.md"));
+    click(cx, "menu-item-0");
+    cx.simulate_input("z");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["z", "b"]);
+    // The note that linked to the renamed one was rewritten on disk and reloaded.
+    assert_eq!(text(cx, &workspace).as_deref(), Some("see [[z]]"));
+
+    // The news about the files the rename itself wrote changes nothing on screen.
+    let before = active(cx, &workspace).and_then(|index| titles(cx, &workspace).get(index).cloned());
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("z.md")), VaultEvent::Changed(path("b.md"))]);
+    assert_eq!(titles(cx, &workspace), ["z", "b"]);
+    assert_eq!(active(cx, &workspace).and_then(|index| titles(cx, &workspace).get(index).cloned()), before);
+    assert_eq!(text(cx, &workspace).as_deref(), Some("see [[z]]"));
+    assert_eq!(status(cx, &workspace), None);
+
+    // A delete, and the news of it.
+    right_click(cx, &row_of(cx, &workspace, "b.md"));
+    click(cx, "menu-item-1");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["z"]);
+    assert_eq!(active(cx, &workspace), Some(0));
+    apply(cx, &workspace, vec![VaultEvent::Removed(path("b.md"))]);
+    assert_eq!(titles(cx, &workspace), ["z"]);
+    assert_eq!(active(cx, &workspace), Some(0));
+    assert_eq!(text(cx, &workspace).as_deref(), Some("one"));
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Moved b.md to the trash"));
 }
