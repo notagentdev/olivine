@@ -140,6 +140,12 @@ fn nodes(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
     cx.read(|app| workspace.read(app).nodes_for_test(app))
 }
 
+/// The id the graph tab marks, or `None` when no graph tab is open.
+fn highlighted_node(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+    let graph = cx.read(|app| workspace.read(app).graph_for_test().cloned())?;
+    cx.read(|app| graph.read(app).highlighted().map(str::to_owned))
+}
+
 fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).rows_for_test())
 }
@@ -479,10 +485,30 @@ fn the_graph_tab_opens_and_activates_nodes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-#[ignore = "olivin-graph-view keeps the highlighted id private and docs/contracts.md has no getter, so the app cannot be seen highlighting the open note"]
-fn the_open_note_is_the_highlighted_graph_node(_cx: &mut TestAppContext) {
-    // `Workspace::refresh` calls `GraphView::set_highlighted` with the open
-    // file; `GraphView` offers no way to read it back.
+fn the_open_note_is_the_highlighted_graph_node(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+
+    click(cx, "row-0");
+    click(cx, "Graph");
+    assert_eq!(titles(cx, &workspace), ["a", "Graph"]);
+    assert_eq!(highlighted_node(cx, &workspace), None, "the graph tab is no file, so it highlights none");
+
+    click(cx, "tab-0-label");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("a.md"));
+    assert_eq!(highlighted_node(cx, &workspace).as_deref(), Some("a.md"));
+
+    click(cx, "tab-1-label");
+    assert_eq!(active_path(cx, &workspace), None, "the graph tab is shown");
+    assert_eq!(highlighted_node(cx, &workspace), None);
+
+    click(cx, "row-1");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(highlighted_node(cx, &workspace).as_deref(), Some("b.md"), "another note moves the mark");
+
+    click(cx, "tab-0-label");
+    assert_eq!(highlighted_node(cx, &workspace).as_deref(), Some("a.md"));
 }
 
 #[gpui::test]
