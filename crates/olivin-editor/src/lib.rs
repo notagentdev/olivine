@@ -3,6 +3,7 @@
 pub mod buffer;
 pub mod layout;
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::rc::Rc;
@@ -11,7 +12,7 @@ use gpui::prelude::*;
 use gpui::{
     App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler, EventEmitter,
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollWheelEvent, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
+    ScrollWheelEvent, SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_ui::theme;
@@ -57,41 +58,66 @@ actions!(
 );
 
 /// Binds the editor keys. Call once at startup.
+///
+/// The `Editor` keys are the whole set. The `Input` keys are those of a
+/// one-line field: no line breaks, no vertical moves, which the view that hosts
+/// the field binds itself, and `secondary`-left and -right for the line ends.
 pub fn init(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("backspace", Backspace, Some("Editor")),
-        KeyBinding::new("delete", Delete, Some("Editor")),
-        KeyBinding::new("left", Left, Some("Editor")),
-        KeyBinding::new("shift-left", SelectLeft, Some("Editor")),
-        KeyBinding::new("right", Right, Some("Editor")),
-        KeyBinding::new("shift-right", SelectRight, Some("Editor")),
-        KeyBinding::new("alt-left", WordLeft, Some("Editor")),
-        KeyBinding::new("alt-shift-left", SelectWordLeft, Some("Editor")),
-        KeyBinding::new("alt-right", WordRight, Some("Editor")),
-        KeyBinding::new("alt-shift-right", SelectWordRight, Some("Editor")),
-        KeyBinding::new("up", Up, Some("Editor")),
-        KeyBinding::new("shift-up", SelectUp, Some("Editor")),
-        KeyBinding::new("down", Down, Some("Editor")),
-        KeyBinding::new("shift-down", SelectDown, Some("Editor")),
-        KeyBinding::new("home", Home, Some("Editor")),
-        KeyBinding::new("shift-home", SelectHome, Some("Editor")),
-        KeyBinding::new("end", End, Some("Editor")),
-        KeyBinding::new("shift-end", SelectEnd, Some("Editor")),
-        KeyBinding::new("secondary-up", DocStart, Some("Editor")),
-        KeyBinding::new("secondary-shift-up", SelectDocStart, Some("Editor")),
-        KeyBinding::new("secondary-down", DocEnd, Some("Editor")),
-        KeyBinding::new("secondary-shift-down", SelectDocEnd, Some("Editor")),
-        KeyBinding::new("secondary-a", SelectAll, Some("Editor")),
-        KeyBinding::new("secondary-c", Copy, Some("Editor")),
-        KeyBinding::new("secondary-x", Cut, Some("Editor")),
-        KeyBinding::new("secondary-v", Paste, Some("Editor")),
-        KeyBinding::new("secondary-z", Undo, Some("Editor")),
-        KeyBinding::new("secondary-shift-z", Redo, Some("Editor")),
-        KeyBinding::new("secondary-y", Redo, Some("Editor")),
-        KeyBinding::new("secondary-s", Save, Some("Editor")),
-        KeyBinding::new("enter", Enter, Some("Editor")),
-        KeyBinding::new("tab", Tab, Some("Editor")),
-    ]);
+    let mut keys = bindings("Editor");
+    keys.extend(bindings("Input"));
+    cx.bind_keys(keys);
+}
+
+/// The keys bound in context `context`: `Editor` for a note, `Input` for a one-line field.
+fn bindings(context: &str) -> Vec<KeyBinding> {
+    let mut keys = vec![
+        KeyBinding::new("backspace", Backspace, Some(context)),
+        KeyBinding::new("delete", Delete, Some(context)),
+        KeyBinding::new("left", Left, Some(context)),
+        KeyBinding::new("shift-left", SelectLeft, Some(context)),
+        KeyBinding::new("right", Right, Some(context)),
+        KeyBinding::new("shift-right", SelectRight, Some(context)),
+        KeyBinding::new("alt-left", WordLeft, Some(context)),
+        KeyBinding::new("alt-shift-left", SelectWordLeft, Some(context)),
+        KeyBinding::new("alt-right", WordRight, Some(context)),
+        KeyBinding::new("alt-shift-right", SelectWordRight, Some(context)),
+        KeyBinding::new("home", Home, Some(context)),
+        KeyBinding::new("shift-home", SelectHome, Some(context)),
+        KeyBinding::new("end", End, Some(context)),
+        KeyBinding::new("shift-end", SelectEnd, Some(context)),
+        KeyBinding::new("secondary-a", SelectAll, Some(context)),
+        KeyBinding::new("secondary-c", Copy, Some(context)),
+        KeyBinding::new("secondary-x", Cut, Some(context)),
+        KeyBinding::new("secondary-v", Paste, Some(context)),
+        KeyBinding::new("secondary-z", Undo, Some(context)),
+        KeyBinding::new("secondary-shift-z", Redo, Some(context)),
+        KeyBinding::new("secondary-y", Redo, Some(context)),
+        KeyBinding::new("secondary-s", Save, Some(context)),
+    ];
+    if context == "Input" {
+        // A field is one line: `secondary`-left and -right jump to its ends.
+        keys.extend([
+            KeyBinding::new("secondary-left", Home, Some(context)),
+            KeyBinding::new("secondary-shift-left", SelectHome, Some(context)),
+            KeyBinding::new("secondary-right", End, Some(context)),
+            KeyBinding::new("secondary-shift-right", SelectEnd, Some(context)),
+        ]);
+    } else {
+        // A note moves between lines and breaks them.
+        keys.extend([
+            KeyBinding::new("up", Up, Some(context)),
+            KeyBinding::new("shift-up", SelectUp, Some(context)),
+            KeyBinding::new("down", Down, Some(context)),
+            KeyBinding::new("shift-down", SelectDown, Some(context)),
+            KeyBinding::new("secondary-up", DocStart, Some(context)),
+            KeyBinding::new("secondary-shift-up", SelectDocStart, Some(context)),
+            KeyBinding::new("secondary-down", DocEnd, Some(context)),
+            KeyBinding::new("secondary-shift-down", SelectDocEnd, Some(context)),
+            KeyBinding::new("enter", Enter, Some(context)),
+            KeyBinding::new("tab", Tab, Some(context)),
+        ]);
+    }
+    keys
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,8 +137,12 @@ pub struct Editor {
     /// The text column, in window pixels. Written by the paint pass.
     column: Rc<Cell<Bounds<Pixels>>>,
     scroll: Rc<Cell<Pixels>>,
+    /// How far a one-line field is scrolled sideways.
+    scroll_x: Rc<Cell<Pixels>>,
     /// Set after an edit or a move, so the next paint scrolls the caret into view.
     reveal: Rc<Cell<bool>>,
+    /// `Some` for a one-line field, holding the placeholder shown while it is empty.
+    input: Option<SharedString>,
     /// The range the IME is composing, in bytes.
     marked: Option<Range<usize>>,
     /// The column a run of up/down keeps.
@@ -136,11 +166,27 @@ impl Editor {
             layout: Rc::new(RefCell::new(Layout::new())),
             column: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.))))),
             scroll: Rc::new(Cell::new(px(0.))),
+            scroll_x: Rc::new(Cell::new(px(0.))),
             reveal: Rc::new(Cell::new(true)),
+            input: None,
             marked: None,
             column_x: Column::default(),
             selecting: false,
         }
+    }
+
+    /// A one-line input field: no wrapping, no styles, `placeholder` shown muted
+    /// while it is empty. Its key context is `Input`; the host binds `enter`,
+    /// `escape`, `up`, `down` and `tab` for it.
+    pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::new(text, cx);
+        editor.input = Some(placeholder.into());
+        editor
+    }
+
+    /// Whether this is a one-line input field.
+    fn is_input(&self) -> bool {
+        self.input.is_some()
     }
 
     pub fn text(&self) -> &str {
@@ -160,6 +206,20 @@ impl Editor {
     /// event and records no undo step.
     pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
         self.buffer.doc_end(false);
+        self.moved(cx);
+    }
+
+    /// Puts the caret at byte `offset`, clamped to the text and back to a
+    /// character boundary, with no selection. Emits nothing.
+    pub fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let offset = self.buffer.clamp_offset(offset);
+        self.buffer.move_to(offset, false);
+        self.moved(cx);
+    }
+
+    /// Selects the whole text. Emits nothing.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.buffer.select_all();
         self.moved(cx);
     }
 
@@ -287,14 +347,21 @@ impl Editor {
     }
 
     /// Moves the caret one line up (`direction` -1) or down (1), keeping the
-    /// column of the first move of the run on short lines.
+    /// column of the first move of the run on short lines. Off the first line
+    /// it goes to the start of the text, off the last line to its end.
     fn move_vertical(&mut self, direction: f32, extend: bool, cx: &mut Context<Self>) {
         let offset = {
             let layout = self.layout.borrow();
             let caret = layout.caret(self.buffer.cursor());
-            let x = self.column_x.x(caret.x);
-            let y = (caret.y + layout.line_height() * direction).max(px(0.));
-            layout.index_for_point(point(x, y))
+            if direction < 0. && caret.y < layout.line_height() {
+                0
+            } else if direction > 0. && caret.y + layout.line_height() >= layout.height() {
+                self.buffer.text().len()
+            } else {
+                let x = self.column_x.x(caret.x);
+                let y = (caret.y + layout.line_height() * direction).max(px(0.));
+                layout.index_for_point(point(x, y))
+            }
         };
         self.buffer.move_to(offset, extend);
         // The caret may be clamped on a short line; the run keeps aiming for `x`.
@@ -312,7 +379,6 @@ impl Editor {
         let changed = self.insert("\t");
         self.after_edit(changed, cx);
     }
-
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         let changed = self.buffer.undo();
         self.after_edit(changed, cx);
@@ -323,9 +389,8 @@ impl Editor {
         self.after_edit(changed, cx);
     }
 
-    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        self.buffer.select_all();
-        self.moved(cx);
+    fn select_all_key(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        self.select_all(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -403,17 +468,44 @@ impl Editor {
 
     /// Inserts `text` in place of the selection, or at the caret.
     fn insert(&mut self, text: &str) -> bool {
+        let text = self.sanitised(text);
         match self.buffer.selection() {
-            Some(range) => self.buffer.replace_range(range, text),
-            None => self.buffer.insert(text),
+            Some(range) => self.buffer.replace_range(range, &text),
+            None => self.buffer.insert(&text),
         }
+    }
+
+    /// The text a one-line field accepts: a line break becomes a space.
+    fn sanitised<'a>(&self, text: &'a str) -> Cow<'a, str> {
+        if !self.is_input() || !text.contains(['\n', '\r']) {
+            return Cow::Borrowed(text);
+        }
+        let mut one_line = String::with_capacity(text.len());
+        let mut chars = text.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    one_line.push(' ');
+                }
+                '\n' => one_line.push(' '),
+                _ => one_line.push(ch),
+            }
+        }
+        Cow::Owned(one_line)
+    }
+
+    /// The top left corner of the text, in window pixels.
+    fn text_origin(&self, column: Bounds<Pixels>) -> Point<Pixels> {
+        point(column.left() - self.scroll_x.get(), column.top() + px(PADDING) - self.scroll.get())
     }
 
     /// The text offset under a point in window pixels.
     fn offset_for(&self, position: Point<Pixels>) -> usize {
-        let column = self.column.get();
-        let origin = point(position.x - column.left(), position.y - column.top() - px(PADDING) + self.scroll.get());
-        self.layout.borrow().index_for_point(origin)
+        let text = self.text_origin(self.column.get());
+        self.layout.borrow().index_for_point(point(position.x - text.x, position.y - text.y))
     }
 
     /// The byte range of an IME range, in UTF-16 units.
@@ -477,9 +569,10 @@ impl EntityInputHandler for Editor {
             Some(range) => Some(self.byte_range(range)),
             None => self.marked.clone().or_else(|| self.buffer.selection()),
         };
+        let new_text = self.sanitised(new_text);
         let changed = match range {
-            Some(range) if !range.is_empty() => self.buffer.replace_range(range, new_text),
-            _ => self.buffer.insert(new_text),
+            Some(range) if !range.is_empty() => self.buffer.replace_range(range, &new_text),
+            _ => self.buffer.insert(&new_text),
         };
         self.after_edit(changed, cx);
     }
@@ -503,7 +596,8 @@ impl EntityInputHandler for Editor {
             }
         };
         let start = range.start;
-        let changed = self.buffer.compose(range, new_text);
+        let new_text = self.sanitised(new_text);
+        let changed = self.buffer.compose(range, &new_text);
         // shortcut: the preedit caret sits after the marked text; the IME's own
         // selection inside the preedit is ignored.
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
@@ -523,7 +617,7 @@ impl EntityInputHandler for Editor {
     ) -> Option<Bounds<Pixels>> {
         let range = self.byte_range(range_utf16);
         let layout = self.layout.borrow();
-        let origin = point(element_bounds.left(), element_bounds.top() + px(PADDING) - self.scroll.get());
+        let origin = self.text_origin(element_bounds);
         let start = layout.caret(range.start);
         let end = layout.caret(range.end);
         Some(Bounds::from_corners(
@@ -554,11 +648,14 @@ impl Render for Editor {
         let paint_column = self.column.clone();
         let prepaint_scroll = self.scroll.clone();
         let paint_scroll = self.scroll.clone();
+        let prepaint_scroll_x = self.scroll_x.clone();
+        let paint_scroll_x = self.scroll_x.clone();
         let prepaint_reveal = self.reveal.clone();
         let paint_focus = self.focus_handle.clone();
+        let context = if self.is_input() { "Input" } else { "Editor" };
 
         div()
-            .key_context("Editor")
+            .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .size_full()
@@ -585,7 +682,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::select_doc_start))
             .on_action(cx.listener(Self::doc_end))
             .on_action(cx.listener(Self::select_doc_end))
-            .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(Self::select_all_key))
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
@@ -608,14 +705,17 @@ impl Render for Editor {
                         prepaint_column.set(column);
 
                         let text_style = window.text_style();
+                        let viewport = Viewport { width, height: bounds.size.height };
+                        let editor = prepaint_entity.read(cx);
+                        let single_line = editor.input.is_some();
                         let style = Style {
                             font: text_style.font(),
                             size: text_style.font_size.to_pixels(window.rem_size()),
                             color: theme(cx).text,
-                            link: theme(cx).accent,
+                            muted: theme(cx).text_muted,
+                            accent: theme(cx).accent,
+                            single_line,
                         };
-                        let viewport = Viewport { width, height: bounds.size.height };
-                        let editor = prepaint_entity.read(cx);
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
                         let mut prepared = layout.prepare(
@@ -648,6 +748,20 @@ impl Render for Editor {
                                     cursor,
                                 );
                             }
+                            // A one-line field scrolls sideways instead.
+                            if layout.single_line() {
+                                let x = layout.caret(cursor).x;
+                                let scroll_x = prepaint_scroll_x.get();
+                                let edge = (width - margin).max(px(1.));
+                                let wanted = if x < scroll_x {
+                                    x
+                                } else if x > scroll_x + edge {
+                                    x - edge
+                                } else {
+                                    scroll_x
+                                };
+                                prepaint_scroll_x.set(wanted.max(px(0.)));
+                            }
                         }
                         prepaint_scroll.set(prepared);
                     },
@@ -656,12 +770,20 @@ impl Render for Editor {
                         window.handle_input(&paint_focus, ElementInputHandler::new(column, paint_entity.clone()), cx);
 
                         let accent = theme(cx).accent;
-                        let (selection, cursor) = {
+                        let (selection, cursor, placeholder) = {
                             let editor = paint_entity.read(cx);
-                            (editor.buffer.selection(), editor.buffer.cursor())
+                            let empty = editor.buffer.text().is_empty();
+                            let placeholder = editor.input.clone().filter(|_| empty);
+                            (editor.buffer.selection(), editor.buffer.cursor(), placeholder)
                         };
-                        let origin = point(column.left(), column.top() + px(PADDING) - paint_scroll.get());
+                        let origin = point(
+                            column.left() - paint_scroll_x.get(),
+                            column.top() + px(PADDING) - paint_scroll.get(),
+                        );
                         let layout = paint_layout.borrow();
+                        if let Some(placeholder) = placeholder {
+                            layout.paint_placeholder(&placeholder, origin, window, cx);
+                        }
                         if let Some(range) = selection {
                             for rect in layout.selection_rects(range, origin) {
                                 window.paint_quad(fill(rect, accent.opacity(0.25)));
@@ -691,11 +813,13 @@ mod ui_tests {
     use std::cell::RefCell;
     use std::ops::Range;
     use std::rc::Rc;
+    use std::time::{Duration, Instant};
 
     use gpui::{
         AnyView, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
         TestAppContext, TouchPhase, VisualTestContext, size,
     };
+    use olivin_markdown::Style as MarkdownStyle;
 
     use super::*;
 
@@ -715,6 +839,20 @@ mod ui_tests {
     /// Draws one frame.
     fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
         cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(view.clone()));
+    }
+
+    /// A one-line input field in its own window, bound, drawn once.
+    fn open_input<'a>(
+        source: &str,
+        placeholder: &str,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Editor>, &'a mut VisualTestContext) {
+        cx.update(init);
+        let placeholder = placeholder.to_owned();
+        let (view, cx) = cx.add_window_view(|_, cx| Editor::single_line(source.to_owned(), placeholder, cx));
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        paint(&view, cx);
+        (view, cx)
     }
 
     /// Resizes the window and draws a frame at the new size.
@@ -751,8 +889,21 @@ mod ui_tests {
         view.read_with(cx, |view, _| view.scroll.get())
     }
 
+    fn scroll_x(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
+        view.read_with(cx, |view, _| view.scroll_x.get())
+    }
+
+    /// The styles the layout drew the note with.
+    fn drawn_styles(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<MarkdownStyle> {
+        view.read_with(cx, |view, _| view.layout.borrow().styles().iter().map(|run| run.style).collect())
+    }
+
     fn height(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
         view.read_with(cx, |view, _| view.layout.borrow().height())
+    }
+
+    fn line_height(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
+        view.read_with(cx, |view, _| view.layout.borrow().line_height())
     }
 
     fn set_text(view: &Entity<Editor>, cx: &mut TestAppContext, text: &str) {
@@ -777,7 +928,10 @@ mod ui_tests {
         view.read_with(cx, |view, _| {
             let column = view.column.get();
             let caret = view.layout.borrow().caret(offset);
-            point(column.left() + caret.x + px(2.0), column.top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0))
+            point(
+                column.left() - view.scroll_x.get() + caret.x + px(2.0),
+                column.top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0),
+            )
         })
     }
 
@@ -1160,10 +1314,39 @@ mod ui_tests {
         press(&view, cx, "up");
         assert_eq!(caret(&view, cx), 8);
 
-        // Up on the first line stays there instead of running off.
+        // Up on the first line goes to the start of the text, down on the last
+        // line to its end, instead of staying on the line.
         click(&view, cx, 4, Modifiers::none());
         press(&view, cx, "up");
-        assert_eq!(caret(&view, cx), 4);
+        assert_eq!(caret(&view, cx), 0);
+        click(&view, cx, 20, Modifiers::none());
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), 25, "the last line ends the text");
+    }
+
+    #[gpui::test]
+    fn up_off_the_first_line_and_down_off_the_last_extend_the_selection(cx: &mut TestAppContext) {
+        let (view, cx) = open(THREE_LINES, cx);
+        focus(&view, cx);
+
+        // From the middle of the first line to the start of the text.
+        move_caret(&view, cx, 4);
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 0);
+        move_caret(&view, cx, 4);
+        press(&view, cx, "shift-up");
+        assert_eq!(caret(&view, cx), 0);
+        assert_eq!(selection(&view, cx), Some(0..4));
+
+        // From the last line to the end of the text.
+        move_caret(&view, cx, 29);
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), THREE_LINES.len());
+        assert_eq!(selection(&view, cx), None);
+        move_caret(&view, cx, 29);
+        press(&view, cx, "shift-down");
+        assert_eq!(caret(&view, cx), THREE_LINES.len());
+        assert_eq!(selection(&view, cx), Some(29..THREE_LINES.len()));
     }
 
     #[gpui::test]
@@ -1492,6 +1675,311 @@ mod ui_tests {
         });
         assert_eq!(text(&view, cx), "にほんhello\nworld");
         paint(&view, cx);
+    }
+
+    // ------------------------------------------------------------ Markdown styles
+
+    /// A note with one of every style.
+    const STYLED: &str = "---\ntitle: A\n---\n# Heading\n\n**strong** *emphasis* ~~struck~~ `code`\n\n> quote\n\n- item\n\n- [ ] task\n\n1. one\n\n```\nfenced\n```\n\n[[Link]] and #tag\n";
+
+    /// Every style the contract names.
+    const EVERY_STYLE: [MarkdownStyle; 12] = [
+        MarkdownStyle::Heading(1),
+        MarkdownStyle::Strong,
+        MarkdownStyle::Emphasis,
+        MarkdownStyle::Strikethrough,
+        MarkdownStyle::Code,
+        MarkdownStyle::CodeBlock,
+        MarkdownStyle::Quote,
+        MarkdownStyle::ListMarker,
+        MarkdownStyle::FrontMatter,
+        MarkdownStyle::Link,
+        MarkdownStyle::Tag,
+        MarkdownStyle::Markup,
+    ];
+
+    #[gpui::test]
+    fn every_style_is_drawn_at_a_wide_and_a_narrow_width(cx: &mut TestAppContext) {
+        let (view, cx) = open(STYLED, cx);
+        for width in [WIDTH, 400.0, 160.0] {
+            resize(&view, cx, width, HEIGHT);
+            paint(&view, cx);
+            let drawn = drawn_styles(&view, cx);
+            for style in EVERY_STYLE {
+                assert!(drawn.contains(&style), "{style:?} is drawn at {width}: {drawn:?}");
+            }
+
+            // The caret paints at every byte of the styled note.
+            for offset in 0..=STYLED.len() {
+                view.update(cx, |view, _| view.buffer.move_to(offset, false));
+                paint(&view, cx);
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn typing_into_a_styled_word_keeps_it_styled(cx: &mut TestAppContext) {
+        let (view, cx) = open("a **bold** z", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 6);
+
+        // One character per frame, the way a person types: the word and its
+        // marks are styled again from the text that is now drawn.
+        for typed in ["x", "y", "z"] {
+            cx.simulate_input(typed);
+            paint(&view, cx);
+            let drawn = drawn_styles(&view, cx);
+            assert!(drawn.contains(&MarkdownStyle::Strong), "still bold after {typed:?}: {drawn:?}");
+        }
+        assert_eq!(text(&view, cx), "a **boxyzld** z");
+    }
+
+    #[gpui::test]
+    fn clicking_inside_bold_text_edits_the_bold_word(cx: &mut TestAppContext) {
+        let source = "plain **bold text** plain";
+        let (view, cx) = open(source, cx);
+        let inside = source.find("old").unwrap_or_default();
+
+        click(&view, cx, inside, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), inside, "the click landed inside the bold word");
+
+        cx.simulate_input("X");
+        assert_eq!(text(&view, cx), "plain **bXold text** plain");
+        paint(&view, cx);
+        let drawn = drawn_styles(&view, cx);
+        assert!(drawn.contains(&MarkdownStyle::Strong), "the word is still bold: {drawn:?}");
+        assert!(drawn.contains(&MarkdownStyle::Markup), "its marks are still marked up: {drawn:?}");
+    }
+
+    // --------------------------------------------------------------- one-line fields
+
+    #[gpui::test]
+    fn a_one_line_field_types_without_styles_or_wrapping(cx: &mut TestAppContext) {
+        let (view, cx) = open_input("", "Type here", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        cx.simulate_input("a #tag **x**");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "a #tag **x**");
+        assert!(log.borrow().iter().all(|event| *event == EditorEvent::Changed));
+        assert!(drawn_styles(&view, cx).is_empty(), "a field is not styled: {:?}", drawn_styles(&view, cx));
+        assert!(view.read_with(cx, |view, _| view.layout.borrow().single_line()));
+        assert_eq!(height(&view, cx), line_height(&view, cx), "a field never wraps");
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_turns_breaks_into_spaces(cx: &mut TestAppContext) {
+        let (view, cx) = open_input("", "Type here", cx);
+        focus(&view, cx);
+
+        // A paste of several lines keeps its words and loses its breaks.
+        cx.write_to_clipboard(ClipboardItem::new_string("one\r\ntwo\nthree".to_owned()));
+        press(&view, cx, "secondary-v");
+        assert_eq!(text(&view, cx), "one two three");
+        assert_eq!(caret(&view, cx), 13);
+        assert_eq!(height(&view, cx), line_height(&view, cx));
+
+        // The same for text an input method commits.
+        view.update_in(cx, |view, window, cx| view.replace_text_in_range(None, "a\nb", window, cx));
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "one two threea b");
+        assert_eq!(height(&view, cx), line_height(&view, cx));
+    }
+
+    #[gpui::test]
+    fn an_empty_one_line_field_shows_its_placeholder(cx: &mut TestAppContext) {
+        let (view, cx) = open_input("", "Type here", cx);
+        focus(&view, cx);
+
+        assert_eq!(text(&view, cx), "");
+        assert_eq!(view.read_with(cx, |view, _| view.input.clone()), Some(SharedString::new("Type here")));
+        paint(&view, cx);
+        assert_eq!(scroll_x(&view, cx), px(0.0));
+
+        // Typing replaces it, backspacing the last character brings it back.
+        cx.simulate_input("a");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "a");
+        press(&view, cx, "backspace");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "");
+        assert_eq!(caret(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_scrolls_sideways_to_keep_the_caret_in_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_input("", "Type here", cx);
+        focus(&view, cx);
+        assert_eq!(scroll_x(&view, cx), px(0.0));
+
+        // More text than a line holds: the field scrolls instead of wrapping.
+        let long = "x".repeat(400);
+        cx.simulate_input(&long);
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), long);
+        let scrolled = scroll_x(&view, cx);
+        assert!(scrolled > px(0.0), "the field scrolled sideways: {scrolled:?}");
+
+        let (caret_x, width) =
+            view.read_with(cx, |view, _| (view.layout.borrow().caret(long.len()).x, view.column.get().size.width));
+        assert!(caret_x - scrolled >= px(0.), "the caret is not left of the field");
+        assert!(caret_x - scrolled <= width, "the caret is not right of the field");
+        assert_eq!(height(&view, cx), line_height(&view, cx));
+
+        // Back at the start of the text it scrolls back.
+        press(&view, cx, "secondary-left");
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 0, "secondary-left is the start of the line in a field");
+        assert_eq!(scroll_x(&view, cx), px(0.0));
+    }
+
+    actions!(ui_tests, [HostUp, HostDown, HostEnter, HostTab]);
+
+    /// A view that hosts a one-line field and binds the keys a field leaves for
+    /// its host, the way a form does.
+    struct Host {
+        editor: Entity<Editor>,
+        fired: Rc<RefCell<Vec<&'static str>>>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .key_context("Input")
+                .size_full()
+                .on_action(cx.listener(|host: &mut Self, _: &HostUp, _, _| host.fired.borrow_mut().push("up")))
+                .on_action(cx.listener(|host: &mut Self, _: &HostDown, _, _| host.fired.borrow_mut().push("down")))
+                .on_action(cx.listener(|host: &mut Self, _: &HostEnter, _, _| host.fired.borrow_mut().push("enter")))
+                .on_action(cx.listener(|host: &mut Self, _: &HostTab, _, _| host.fired.borrow_mut().push("tab")))
+                .child(self.editor.clone())
+        }
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_leaves_enter_and_up_down_and_tab_to_its_host(cx: &mut TestAppContext) {
+        cx.update(init);
+        cx.update(|app| {
+            app.bind_keys(vec![
+                KeyBinding::new("up", HostUp, Some("Input")),
+                KeyBinding::new("down", HostDown, Some("Input")),
+                KeyBinding::new("enter", HostEnter, Some("Input")),
+                KeyBinding::new("tab", HostTab, Some("Input")),
+            ])
+        });
+        let fired = Rc::new(RefCell::new(Vec::new()));
+        let log = fired.clone();
+        let (host, cx) = cx.add_window_view(|_, cx| Host {
+            editor: cx.new(|cx| Editor::single_line("abc".to_owned(), "Type here", cx)),
+            fired: log,
+        });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        let editor = host.read_with(cx, |host, _| host.editor.clone());
+        let handle = editor.read_with(cx, |editor, _| editor.focus_handle.clone());
+        cx.update(|window, _| window.focus(&handle));
+        cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(host.clone()));
+
+        for keys in ["up", "down", "enter", "tab"] {
+            cx.simulate_keystrokes(keys);
+            cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(host.clone()));
+        }
+        assert_eq!(
+            *fired.borrow(),
+            ["up", "down", "enter", "tab"],
+            "the field leaves the arrows, enter and tab to its host"
+        );
+        assert_eq!(text(&editor, cx), "abc", "and nothing typed a line break");
+        assert_eq!(caret(&editor, cx), 0);
+    }
+
+    // ------------------------------------------------------------ moving and selecting
+
+    #[gpui::test]
+    fn move_to_lands_on_a_character_boundary_and_inside_the_text(cx: &mut TestAppContext) {
+        let source = "日本語 ok";
+        let (view, cx) = open(source, cx);
+        let log = events(&view, cx);
+
+        // Inside a wide glyph it snaps back to the start of that glyph.
+        view.update(cx, |view, cx| view.move_to(2, cx));
+        assert_eq!(caret(&view, cx), 0);
+        view.update(cx, |view, cx| view.move_to(3, cx));
+        assert_eq!(caret(&view, cx), 3, "the next boundary is a whole glyph on");
+
+        // Past the end it stays at the end, and it is scrolled into view there.
+        view.update(cx, |view, cx| view.move_to(source.len() + 100, cx));
+        assert_eq!(caret(&view, cx), source.len());
+        paint(&view, cx);
+        assert!(visible(&view, cx, source.len()));
+
+        // A move drops the selection, and none of it is an edit.
+        view.update(cx, |view, _| view.buffer.select_all());
+        view.update(cx, |view, cx| view.move_to(4, cx));
+        assert_eq!(selection(&view, cx), None);
+        assert_eq!(caret(&view, cx), 3);
+        assert!(log.borrow().is_empty(), "moving is not an edit: {:?}", log.borrow());
+    }
+
+    #[gpui::test]
+    fn select_all_selects_the_whole_text_without_emitting_anything(cx: &mut TestAppContext) {
+        let (view, cx) = open(THREE_LINES, cx);
+        let log = events(&view, cx);
+
+        view.update(cx, |view, cx| view.select_all(cx));
+        assert_eq!(selection(&view, cx), Some(0..THREE_LINES.len()));
+        assert_eq!(caret(&view, cx), THREE_LINES.len());
+        assert!(log.borrow().is_empty(), "selecting is not an edit");
+
+        paint(&view, cx);
+        let rects = view.read_with(cx, |view, _| {
+            view.layout.borrow().selection_rects(0..THREE_LINES.len(), point(px(0.0), px(0.0))).len()
+        });
+        assert!(rects >= 3, "every line is highlighted: {rects}");
+    }
+
+    // ---------------------------------------------------------------- benchmarks
+
+    /// The note the editor benchmark types into: 5000 lines, a style on most of them.
+    fn bench_note() -> String {
+        (0..5000)
+            .map(|index| match index % 5 {
+                0 => format!("# A heading of some considerable length, number {index}\n"),
+                1 => format!("- a list item with **strong** text and a #tag numbered {index}\n"),
+                2 => format!("> a quote with *emphasis* and ~~struck~~ text, number {index}\n"),
+                3 => format!("A paragraph with `code` and a [[Link]] in it, number {index}\n"),
+                _ => format!("Just some plain prose of the length that an ordinary note has, number {index}\n"),
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    #[ignore = "a benchmark, not a test"]
+    fn typing_one_character_in_a_big_note_is_fast(cx: &mut TestAppContext) {
+        let note = bench_note();
+        assert!(note.len() > 300_000, "the note is {} bytes", note.len());
+        let (view, cx) = open(&note, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, note.len() / 2);
+        paint(&view, cx);
+
+        // Warm up the frames that shape paragraphs for the first time.
+        for _ in 0..3 {
+            cx.simulate_input("x");
+            paint(&view, cx);
+        }
+        let mut times: Vec<Duration> = (0..15)
+            .map(|_| {
+                let start = Instant::now();
+                cx.simulate_input("x");
+                paint(&view, cx);
+                start.elapsed()
+            })
+            .collect();
+        times.sort();
+        let typed = times.get(times.len() / 2).copied().unwrap_or_default();
+        println!("editor: one character typed into {} bytes took {typed:?} (median of {})", note.len(), times.len());
+        assert!(typed < Duration::from_millis(3), "one character took {typed:?}");
     }
 
     /// The top left corner of the text column, where the first glyph starts.

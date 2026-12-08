@@ -1,50 +1,209 @@
-//! Markdown analysis: what a note links to. See `docs/contracts.md` for the public API this crate provides.
+//! Markdown analysis: what a note links to and how it is styled. See `docs/contracts.md` for the
+//! public API this crate provides.
 //!
 //! One hand-written pass over the lines of a note, with a little state: in front matter, in a
-//! fenced code block. Every other line is scanned inline, skipping inline code spans.
+//! fenced code block. Every other line is scanned inline, skipping inline code spans. `parse` and
+//! `styles` share that walk and that scanner, so a link has the same range in both.
 
 use std::ops::Range;
 
 use olivin_core::{Heading, Link, LinkKind, ParsedNote};
+
+/// How a part of a note is to be shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Style {
+    Heading(u8),
+    Strong,
+    Emphasis,
+    Strikethrough,
+    Code,
+    CodeBlock,
+    Quote,
+    ListMarker,
+    FrontMatter,
+    Link,
+    Tag,
+    Markup,
+}
+
+/// One styled part of a note: a byte range of the source text and the style to draw it with.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct StyleRun {
+    pub range: Range<usize>,
+    pub style: Style,
+}
 
 /// Parse a note: what it says about itself and what it points to.
 ///
 /// Never panics, on any input.
 pub fn parse(text: &str) -> ParsedNote {
     let mut note = ParsedNote::default();
-    let lines: Vec<(usize, &str)> = split_lines(text).collect();
+    analyse(text, Some(&mut note), &mut ());
+    note
+}
+
+/// Both what a note says and how it is styled, from one pass over it.
+///
+/// A view that draws the text and its styles asks once per change instead of twice.
+pub fn parse_and_styles(text: &str) -> (ParsedNote, Vec<StyleRun>) {
+    let mut note = ParsedNote::default();
+    let mut runs = Vec::new();
+    analyse(text, Some(&mut note), &mut runs);
+    (note, runs)
+}
+
+/// The styles of a note, for a view that draws the source text itself.
+///
+/// Never panics, on any input: the ranges are byte ranges on character boundaries, sorted by
+/// start, the longer run first where two start together. Runs may lie inside one another.
+pub fn styles(text: &str) -> Vec<StyleRun> {
+    let mut runs = Vec::new();
+    analyse(text, None, &mut runs);
+    runs
+}
+
+/// The one pass: front matter, fenced blocks and body lines, styled, and read when `note` is `Some`.
+fn analyse<S: StyleSink>(text: &str, mut note: Option<&mut ParsedNote>, runs: &mut S) {
+    let lines = walk(text);
+    if let Some(note) = note.as_deref_mut() {
+        parse_front_matter(lines.iter().filter(|line| line.kind == LineKind::FrontMatter).map(|line| line.text), note);
+    }
+    let mut i = 0;
+    while let Some(line) = lines.get(i) {
+        match line.kind {
+            LineKind::FrontMatterFence => {
+                let end = front_matter_end(&lines).unwrap_or(i);
+                let last = lines.get(end).unwrap_or(line);
+                runs.style(line.offset..last.end(), Style::FrontMatter);
+                for fence in [Some(line), Some(last)] {
+                    if let Some(range) = fence.and_then(Line::repeated) {
+                        runs.style(range, Style::Markup);
+                    }
+                }
+                i = end + 1;
+            }
+            LineKind::FenceOpen => {
+                let mut end = i;
+                while let Some(next) = lines.get(end + 1) {
+                    end += 1;
+                    if next.kind == LineKind::FenceClose {
+                        break;
+                    }
+                }
+                let last = lines.get(end).unwrap_or(line);
+                runs.style(line.offset..last.end(), Style::CodeBlock);
+                // A fence that is never closed has no closing fence to mark.
+                let closing = (last.kind == LineKind::FenceClose).then_some(last);
+                for fence in [Some(line), closing] {
+                    if let Some(range) = fence.and_then(Line::repeated) {
+                        runs.style(range, Style::Markup);
+                    }
+                }
+                i = end + 1;
+            }
+            LineKind::FrontMatter | LineKind::FenceBody | LineKind::FenceClose => i += 1,
+            LineKind::Body => {
+                if let (Some(heading), Some(note)) = (heading_at(line.text, line.offset), note.as_deref_mut()) {
+                    if heading.level == 1 && note.title.is_none() {
+                        note.title = Some(heading.text.clone());
+                    }
+                    note.headings.push(heading);
+                }
+                body_line(runs, line, reborrowed(&mut note));
+                i += 1;
+            }
+        }
+    }
+    runs.finished();
+}
+
+/// Something that can receive a style: `parse` drops them, `styles` collects them.
+trait StyleSink {
+    fn style(&mut self, range: Range<usize>, style: Style);
+
+    /// Called once the whole note has been walked.
+    fn finished(&mut self) {}
+}
+
+impl StyleSink for () {
+    fn style(&mut self, _: Range<usize>, _: Style) {}
+}
+
+impl StyleSink for Vec<StyleRun> {
+    fn style(&mut self, range: Range<usize>, style: Style) {
+        self.push(StyleRun { range, style });
+    }
+
+    fn finished(&mut self) {
+        self.sort_by(|one, other| one.range.start.cmp(&other.range.start).then(other.range.end.cmp(&one.range.end)));
+    }
+}
+
+// ---------------------------------------------------------------- lines
+
+struct Line<'a> {
+    offset: usize,
+    text: &'a str,
+    kind: LineKind,
+}
+
+impl Line<'_> {
+    /// Byte offset just past the line, without its line ending.
+    fn end(&self) -> usize {
+        self.offset + self.text.len()
+    }
+
+    /// The leading run of one repeated character, whatever it is: a fence, a rule.
+    fn repeated(&self) -> Option<Range<usize>> {
+        let indent = self.text.len() - self.text.trim_start().len();
+        let rest = self.text.get(indent..)?;
+        let first = rest.chars().next()?;
+        let len = rest.len() - rest.trim_start_matches(first).len();
+        Some(self.offset + indent..self.offset + indent + len)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineKind {
+    FrontMatterFence,
+    FrontMatter,
+    FenceOpen,
+    FenceClose,
+    FenceBody,
+    Body,
+}
+
+/// Every line of a note, with what it is: front matter, a fence, code, or body text.
+fn walk(text: &str) -> Vec<Line<'_>> {
+    let mut lines: Vec<Line<'_>> =
+        split_lines(text).map(|(offset, text)| Line { offset, text, kind: LineKind::Body }).collect();
 
     let mut body = 0;
     if let Some(end) = front_matter_end(&lines) {
-        parse_front_matter(lines.get(1..end).unwrap_or_default(), &mut note);
+        for (index, line) in lines.iter_mut().enumerate().take(end + 1) {
+            line.kind = if index == 0 || index == end { LineKind::FrontMatterFence } else { LineKind::FrontMatter };
+        }
         body = end + 1;
     }
 
     let mut fence: Option<(char, usize)> = None;
-    for &(offset, line) in lines.iter().skip(body) {
-        if let Some((ch, count)) = fence {
-            if fence_closes(line, ch, count) {
+    for line in lines.iter_mut().skip(body) {
+        match fence {
+            Some((ch, count)) if fence_closes(line.text, ch, count) => {
+                line.kind = LineKind::FenceClose;
                 fence = None;
             }
-            continue;
-        }
-        if let Some(opened) = fence_open(line) {
-            fence = Some(opened);
-            continue;
-        }
-        if let Some(heading) = heading_at(line, offset) {
-            if heading.level == 1 && note.title.is_none() {
-                note.title = Some(heading.text.clone());
+            Some(_) => line.kind = LineKind::FenceBody,
+            None => {
+                if let Some(opened) = fence_open(line.text) {
+                    line.kind = LineKind::FenceOpen;
+                    fence = Some(opened);
+                }
             }
-            note.headings.push(heading);
         }
-        scan_inline(line, offset, &mut note);
     }
-
-    note
+    lines
 }
-
-// ---------------------------------------------------------------- lines
 
 /// Every line of `text` as its byte offset and its text without the line ending.
 fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -71,16 +230,16 @@ fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 // ---------------------------------------------------------------- front matter
 
 /// Index of the line that closes the front matter, if the note opens with one.
-fn front_matter_end(lines: &[(usize, &str)]) -> Option<usize> {
-    if lines.first()?.1.trim() != "---" {
+fn front_matter_end(lines: &[Line]) -> Option<usize> {
+    if lines.first()?.text.trim() != "---" {
         return None;
     }
-    lines.iter().enumerate().skip(1).find(|(_, line)| line.1.trim() == "---").map(|(i, _)| i)
+    lines.iter().enumerate().skip(1).find(|(_, line)| line.text.trim() == "---").map(|(i, _)| i)
 }
 
-fn parse_front_matter(lines: &[(usize, &str)], note: &mut ParsedNote) {
+fn parse_front_matter<'a>(lines: impl Iterator<Item = &'a str>, note: &mut ParsedNote) {
     let mut list_key: Option<String> = None;
-    for &(_, line) in lines {
+    for line in lines {
         let text = line.trim();
         if text.is_empty() || text.starts_with('#') {
             continue;
@@ -175,14 +334,21 @@ fn fence_closes(line: &str, ch: char, count: usize) -> bool {
 
 // ---------------------------------------------------------------- headings
 
-fn heading_at(line: &str, offset: usize) -> Option<Heading> {
-    let rest = line.trim_start();
-    // `#` is ASCII, so the count of them is the byte offset after them.
+/// Where the `#`s of an ATX heading line start, and its level.
+fn heading_marks(line: &str) -> Option<(u8, usize)> {
+    let indent = line.len() - line.trim_start().len();
+    let rest = line.get(indent..)?;
     let level = rest.bytes().take_while(|b| *b == b'#').count();
     if level == 0 || level > 6 {
         return None;
     }
-    let content = rest.get(level..)?.strip_prefix([' ', '\t'])?;
+    rest.get(level..)?.strip_prefix([' ', '\t'])?;
+    Some((level as u8, indent))
+}
+
+fn heading_at(line: &str, offset: usize) -> Option<Heading> {
+    let (level, indent) = heading_marks(line)?;
+    let content = line.get(indent + usize::from(level)..)?.strip_prefix([' ', '\t'])?;
     let content = content.trim_end().trim_start();
     let without_closing = content.trim_end_matches('#');
     let text = if without_closing.is_empty() || without_closing.ends_with([' ', '\t']) {
@@ -190,23 +356,89 @@ fn heading_at(line: &str, offset: usize) -> Option<Heading> {
     } else {
         content
     };
-    Some(Heading { level: level as u8, text: text.to_string(), offset })
+    Some(Heading { level, text: text.to_string(), offset })
+}
+
+// ---------------------------------------------------------------- block lines
+
+/// The styles of one line of body text: its quote, heading or list marker, then its inline ones.
+fn body_line<S: StyleSink>(runs: &mut S, line: &Line, mut note: Option<&mut ParsedNote>) {
+    let text = line.text;
+    let offset = line.offset;
+
+    let mut start = text.len() - text.trim_start().len();
+    if text.get(start..).is_some_and(|rest| rest.starts_with('>')) {
+        let quote = start;
+        while let Some(ch) = text.get(start..).and_then(|rest| rest.chars().next()) {
+            match ch {
+                '>' => {
+                    runs.style(offset + start..offset + start + 1, Style::Markup);
+                    start += 1;
+                }
+                ' ' | '\t' => start += 1,
+                _ => break,
+            }
+        }
+        runs.style(offset + quote..offset + text.len(), Style::Quote);
+    }
+
+    let content = text.get(start..).unwrap_or_default();
+    match heading_marks(content) {
+        Some((level, indent)) => {
+            let begin = offset + start + indent;
+            runs.style(begin..offset + text.len(), Style::Heading(level));
+            let hashes = content.get(indent..).unwrap_or_default().bytes().take_while(|b| *b == b'#').count();
+            runs.style(begin..begin + hashes, Style::Markup);
+        }
+        None => {
+            let indent = content.len() - content.trim_start().len();
+            if let Some(len) = list_marker(content, indent) {
+                let begin = offset + start + indent;
+                runs.style(begin..begin + len, Style::ListMarker);
+                if let Some(boxed) = task_box(content, indent + len) {
+                    runs.style(offset + start + boxed.start..offset + start + boxed.end, Style::ListMarker);
+                }
+            }
+        }
+    }
+
+    scan_line(text, offset, reborrowed(&mut note), runs);
+}
+
+/// The length of a list marker at `from` (`-`, `*`, `+` or `1.`), if it is one.
+fn list_marker(text: &str, from: usize) -> Option<usize> {
+    let rest = text.get(from..)?;
+    let len = match rest.chars().next()? {
+        '-' | '*' | '+' => 1,
+        '1'..='9' => {
+            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+            if rest.as_bytes().get(digits) != Some(&b'.') {
+                return None;
+            }
+            digits + 1
+        }
+        _ => return None,
+    };
+    rest.get(len..).filter(|after| after.is_empty() || after.starts_with([' ', '\t'])).map(|_| len)
+}
+
+/// The byte range of a task box (`[ ]`, `[x]`) at `from`, if it is one.
+fn task_box(text: &str, from: usize) -> Option<Range<usize>> {
+    let rest = text.get(from..)?;
+    let start = from + (rest.len() - rest.trim_start_matches([' ', '\t']).len());
+    let rest = text.get(start..)?;
+    let mut chars = rest.get(..3)?.chars();
+    let open = chars.next()?;
+    let state = chars.next()?;
+    let close = chars.next()?;
+    (open == '[' && close == ']' && matches!(state, ' ' | 'x' | 'X')).then(|| start..start + 3)
 }
 
 // ---------------------------------------------------------------- inline
 
-fn scan_inline(line: &str, offset: usize, note: &mut ParsedNote) {
-    for segment in plain_segments(line) {
-        if let Some(part) = line.get(segment.clone()) {
-            scan_segment(part, offset + segment.start, note);
-        }
-    }
-}
-
-/// The parts of a line that are not inside backtick code spans.
-fn plain_segments(line: &str) -> Vec<Range<usize>> {
+/// The inline styles of a line: its code spans, then everything between them scanned.
+fn scan_line<S: StyleSink>(line: &str, offset: usize, mut note: Option<&mut ParsedNote>, sink: &mut S) {
     let bytes = line.as_bytes();
-    let mut segments = Vec::new();
     let mut start = 0;
     let mut i = 0;
     while let Some(byte) = bytes.get(i) {
@@ -214,101 +446,245 @@ fn plain_segments(line: &str) -> Vec<Range<usize>> {
             i += 1;
             continue;
         }
-        // Scanning byte by byte is safe: a continuation byte is never `b'`'`, so every
-        // offset used below is the offset of an ASCII byte, which is a char boundary.
+        // Scanning byte by byte is safe: a continuation byte is never `b'`'`, so every offset
+        // used here is the offset of an ASCII byte, which is a char boundary.
         let opened = backtick_run(bytes, i);
-        let mut j = i + opened;
-        let mut closed = None;
-        while let Some(byte) = bytes.get(j) {
-            if *byte == b'`' {
-                let run = backtick_run(bytes, j);
-                if run == opened {
-                    closed = Some(j + run);
-                    break;
-                }
-                j += run;
-            } else {
-                j += 1;
-            }
+        let Some(end) = closing_backticks(bytes, i + opened, opened) else {
+            i += opened;
+            continue;
+        };
+        if start < i {
+            scan_span(line, start, i, offset, reborrowed(&mut note), sink, 0);
         }
-        match closed {
-            Some(end) => {
-                if start < i {
-                    segments.push(start..i);
-                }
-                start = end;
-                i = end;
-            }
-            None => i += opened,
-        }
+        sink.style(offset + i..offset + end, Style::Code);
+        sink.style(offset + i..offset + i + opened, Style::Markup);
+        sink.style(offset + end - opened..offset + end, Style::Markup);
+        start = end;
+        i = end;
     }
     if start < bytes.len() {
-        segments.push(start..bytes.len());
+        scan_span(line, start, bytes.len(), offset, reborrowed(&mut note), sink, 0);
     }
-    segments
 }
+
+/// How deep emphasis may nest before the rest of a line is left alone.
+const MAX_DEPTH: u8 = 8;
 
 fn backtick_run(bytes: &[u8], from: usize) -> usize {
     bytes.get(from..).unwrap_or_default().iter().take_while(|b| **b == b'`').count()
 }
 
-fn scan_segment(text: &str, base: usize, note: &mut ParsedNote) {
-    let mut i = 0;
-    while i < text.len() {
-        let Some(ch) = text.get(i..).and_then(|rest| rest.chars().next()) else { break };
-        let found = match ch {
-            '#' => {
-                if let Some((tag, end)) = tag_at(text, i) {
-                    if !note.tags.contains(&tag) {
-                        note.tags.push(tag);
+/// End of the run of `count` backticks that closes the code span opened before `from`.
+fn closing_backticks(bytes: &[u8], from: usize, count: usize) -> Option<usize> {
+    let mut i = from;
+    while let Some(byte) = bytes.get(i) {
+        if *byte == b'`' {
+            let run = backtick_run(bytes, i);
+            if run == count {
+                return Some(i + run);
+            }
+            i += run;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn scan_span<S: StyleSink>(
+    text: &str,
+    from: usize,
+    to: usize,
+    base: usize,
+    mut note: Option<&mut ParsedNote>,
+    sink: &mut S,
+    depth: u8,
+) {
+    // A marker that found no closer has none further on either: one search per line and marker.
+    let mut failed = [false; 5];
+    let bytes = text.as_bytes();
+    let mut i = from;
+    while i < to {
+        let Some(byte) = bytes.get(i) else { break };
+        let ch = match *byte {
+            b'#' | b'[' | b'!' | b'*' | b'_' | b'~' => char::from(*byte),
+            // Plain ASCII is most of any note; only a wider character needs decoding.
+            byte if byte < 0x80 => {
+                i += 1;
+                continue;
+            }
+            _ => match text.get(i..to).and_then(|rest| rest.chars().next()) {
+                Some(ch) => ch,
+                None => break,
+            },
+        };
+        match ch {
+            '#' => match tag_at(text, i, to) {
+                Some((tag, end)) => {
+                    sink.style(base + i..base + end, Style::Tag);
+                    if let Some(note) = note.as_mut()
+                        && !note.tags.iter().any(|known| known == tag)
+                    {
+                        note.tags.push(tag.to_string());
                     }
                     i = end;
-                } else {
-                    i += 1;
                 }
-                continue;
+                None => i += 1,
+            },
+            '[' | '!' => match link_at(text, i, to, base, note.is_some()) {
+                Some((link, end)) => {
+                    sink.style(link.range.clone(), Style::Link);
+                    if let Some(note) = note.as_mut() {
+                        note.links.push(link);
+                    }
+                    i = end;
+                }
+                None => i += 1,
+            },
+            '*' | '_' | '~' => {
+                let run = marker_run(text, i, to, ch);
+                let len = match ch {
+                    '~' if run >= 2 => 2,
+                    '~' => {
+                        i += run;
+                        continue;
+                    }
+                    '*' | '_' if run >= 2 => 2,
+                    _ => 1,
+                };
+                if ch == '_' && after_word(text, i) {
+                    i += run;
+                    continue;
+                }
+                let style = match (ch, len) {
+                    ('~', _) => Style::Strikethrough,
+                    (_, 2) => Style::Strong,
+                    _ => Style::Emphasis,
+                };
+                let slot = slot(ch, len);
+                let close =
+                    if failed.get(slot).copied().unwrap_or(false) { None } else { closer(text, i + len, to, ch, len) };
+                match close {
+                    Some(close) => {
+                        sink.style(base + i..base + close + len, style);
+                        sink.style(base + i..base + i + len, Style::Markup);
+                        sink.style(base + close..base + close + len, Style::Markup);
+                        if depth < MAX_DEPTH {
+                            let inner = reborrowed(&mut note);
+                            scan_span(text, i + len, close, base, inner, sink, depth + 1);
+                        }
+                        i = close + len;
+                    }
+                    None => {
+                        if let Some(flag) = failed.get_mut(slot) {
+                            *flag = true;
+                        }
+                        i += len;
+                    }
+                }
             }
-            '[' => wiki_at(text, i).or_else(|| markdown_at(text, i)),
-            '!' => {
-                let start = i + 1;
-                let opens_wiki = text.get(start..).is_some_and(|rest| rest.starts_with("[["));
-                let link = if opens_wiki { wiki_at(text, start) } else { markdown_at(text, start) };
-                link.map(|(mut link, end)| {
-                    link.embed = true;
-                    link.range.start = i;
-                    (link, end)
-                })
-            }
-            _ => {
-                i += ch.len_utf8();
-                continue;
-            }
-        };
-        let Some((mut link, end)) = found else {
-            i += 1;
-            continue;
-        };
-        link.range = base + link.range.start..base + link.range.end;
-        note.links.push(link);
-        i = end;
+            _ => i += ch.len_utf8(),
+        }
     }
 }
 
-/// `#tag` at `start`: a `#` at the start or after whitespace, then tag characters.
-fn tag_at(text: &str, start: usize) -> Option<(String, usize)> {
+/// Which of the markers `dead` tracks: `*`, `**`, `_`, `__` and `~~`.
+fn slot(ch: char, len: usize) -> usize {
+    match (ch, len) {
+        ('*', 1) => 0,
+        ('*', _) => 1,
+        ('_', 1) => 2,
+        ('_', _) => 3,
+        _ => 4,
+    }
+}
+
+fn marker_run(text: &str, from: usize, to: usize, ch: char) -> usize {
+    text.get(from..to).unwrap_or_default().chars().take_while(|current| *current == ch).count()
+}
+
+/// Offset of the marker that closes the one opened before `from`, if there is one.
+fn closer(text: &str, from: usize, to: usize, ch: char, len: usize) -> Option<usize> {
+    let mut i = from;
+    while i < to {
+        let Some(current) = text.get(i..to).and_then(|rest| rest.chars().next()) else { break };
+        if current == ch {
+            let run = marker_run(text, i, to, ch);
+            // A single marker closes a lone `*`, never half of a `**`; `_` does not close inside a word.
+            let closes = if len == 1 { run == 1 } else { run >= 2 };
+            if closes && !(ch == '_' && word_at(text, i + run)) {
+                return Some(i);
+            }
+            i += run;
+            continue;
+        }
+        // A link is one run: its own brackets never open or close emphasis.
+        if matches!(current, '[' | '!')
+            && let Some((_, end)) = link_at(text, i, to, 0, false)
+        {
+            i = end;
+            continue;
+        }
+        i += current.len_utf8();
+    }
+    None
+}
+
+/// The note for a nested scan, borrowed again so the caller keeps it.
+fn reborrowed<'a>(note: &'a mut Option<&mut ParsedNote>) -> Option<&'a mut ParsedNote> {
+    match note {
+        Some(note) => Some(&mut **note),
+        None => None,
+    }
+}
+
+fn word_at(text: &str, at: usize) -> bool {
+    text.get(at..).and_then(|rest| rest.chars().next()).is_some_and(char::is_alphanumeric)
+}
+
+fn after_word(text: &str, at: usize) -> bool {
+    text.get(..at).and_then(|before| before.chars().next_back()).is_some_and(char::is_alphanumeric)
+}
+
+/// `#tag` at `start`: a `#` at the start of the line or after whitespace, then tag characters.
+fn tag_at(text: &str, start: usize, to: usize) -> Option<(&str, usize)> {
     if !text.get(..start)?.chars().next_back().is_none_or(char::is_whitespace) {
         return None;
     }
-    let body = text.get(start + 1..)?;
-    let tag = match body.find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/'))) {
-        Some(end) => body.get(..end)?,
-        None => body,
+    let body = text.get(start + 1..to)?;
+    let len = match body.find(|ch: char| !(ch.is_alphanumeric() || matches!(ch, '_' | '-' | '/'))) {
+        Some(len) => len,
+        None => body.len(),
     };
-    (!tag.is_empty() && tag.chars().any(|ch| !ch.is_numeric())).then(|| (tag.to_string(), start + 1 + tag.len()))
+    let tag = body.get(..len)?;
+    (!tag.is_empty() && tag.chars().any(|ch| !ch.is_numeric())).then_some((tag, start + 1 + len))
+}
+
+/// A link or embed at `start`, with the offset just past it. Without `detail` its parts are left
+/// empty, which saves an allocation per link for a view that only wants the range.
+fn link_at(text: &str, start: usize, to: usize, base: usize, detail: bool) -> Option<(Link, usize)> {
+    let bounded = text.get(..to)?;
+    let (marker, embed) = match bounded.get(start..)?.chars().next()? {
+        '!' => (start + 1, true),
+        '[' => (start, false),
+        _ => return None,
+    };
+    let found = if bounded.get(marker..).is_some_and(|rest| rest.starts_with("[[")) {
+        wiki_at(bounded, marker, detail)
+    } else {
+        markdown_at(bounded, marker, detail)
+    };
+    let (mut link, end) = found?;
+    if embed {
+        link.embed = true;
+        link.range.start = start;
+    }
+    link.range = base + link.range.start..base + link.range.end;
+    Some((link, end))
 }
 
 /// `[[target#heading|alias]]` at `start`.
-fn wiki_at(text: &str, start: usize) -> Option<(Link, usize)> {
+fn wiki_at(text: &str, start: usize, detail: bool) -> Option<(Link, usize)> {
     let rest = text.get(start..)?;
     if !rest.starts_with("[[") {
         return None;
@@ -333,13 +709,17 @@ fn wiki_at(text: &str, start: usize) -> Option<(Link, usize)> {
         return None;
     }
     let end = inner_end + 2;
-    let link =
-        Link { kind: LinkKind::Wiki, target: target.to_string(), heading, alias, embed: false, range: start..end };
+    let (target, heading, alias) = if detail {
+        (target.to_string(), heading.map(str::to_string), alias.map(str::to_string))
+    } else {
+        (String::new(), None, None)
+    };
+    let link = Link { kind: LinkKind::Wiki, target, heading, alias, embed: false, range: start..end };
     Some((link, end))
 }
 
 /// `[text](dest)` at `start`.
-fn markdown_at(text: &str, start: usize) -> Option<(Link, usize)> {
+fn markdown_at(text: &str, start: usize, detail: bool) -> Option<(Link, usize)> {
     let bytes = text.as_bytes();
     if *bytes.get(start)? != b'[' {
         return None;
@@ -361,14 +741,13 @@ fn markdown_at(text: &str, start: usize) -> Option<(Link, usize)> {
         return None;
     }
     let end = dest_end + 1;
-    let link = Link {
-        kind: LinkKind::Markdown,
-        target: percent_decode(target),
-        heading,
-        alias: value(text.get(start + 1..close)?),
-        embed: false,
-        range: start..end,
+    let alias = value(text.get(start + 1..close)?);
+    let (target, heading, alias) = if detail {
+        (percent_decode(target), heading.map(str::to_string), alias.map(str::to_string))
+    } else {
+        (String::new(), None, None)
     };
+    let link = Link { kind: LinkKind::Markdown, target, heading, alias, embed: false, range: start..end };
     Some((link, end))
 }
 
@@ -441,7 +820,7 @@ fn hex(byte: u8) -> Option<u8> {
     }
 }
 
-fn value(part: &str) -> Option<String> {
+fn value(part: &str) -> Option<&str> {
     let trimmed = part.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_string())
+    (!trimmed.is_empty()).then_some(trimmed)
 }
