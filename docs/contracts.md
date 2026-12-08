@@ -1104,3 +1104,50 @@ Right panel tabs Tags (`LinkIndex::tags` as a tree with counts; a click searches
 (the properties of the open note as a form, written back with `set_property` through `Editor::edit`; add, remove
 and rename a property). The links tab gets a third section "Unlinked mentions" (`unlinked_mentions` for the name
 and the aliases of the note), each with a button that makes the mention a link.
+
+### olivin-vault: file times and snapshots
+
+```rust
+// vault.rs
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times { pub modified: Option<SystemTime>, pub created: Option<SystemTime> }
+impl Vault {
+    pub fn times(&self, path: &VaultPath) -> Times;      // what the file system says; `None` where it says nothing
+}
+
+// config.rs: one more part of `VaultConfig`, `"recovery"` in `<vault>/.olivin/config.json`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovery { pub on: bool, pub every_minutes: u32, pub keep_days: u32 }   // default: true, 5, 7
+pub struct VaultConfig { /* … */ pub recovery: Recovery }
+
+// snapshots.rs: whole copies of notes taken while the user works, for "file recovery".
+pub struct Snapshots { /* the folder */ }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot { pub path: VaultPath, pub taken: u64, pub bytes: u64 }       // `taken`: seconds since the Unix epoch
+impl Snapshots {
+    pub fn open(dir: impl Into<PathBuf>) -> Self;                                  // touches nothing on disk
+    pub fn take(&self, path: &VaultPath, text: &str, now: u64, every: u64) -> Result<bool, VaultError>;
+    pub fn of(&self, path: &VaultPath) -> Result<Vec<Snapshot>, VaultError>;       // newest first
+    pub fn notes(&self) -> Result<Vec<VaultPath>, VaultError>;                     // every path that has a snapshot, sorted
+    pub fn text(&self, snapshot: &Snapshot) -> Result<String, VaultError>;
+    pub fn moved(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError>;
+    pub fn prune(&self, now: u64, keep: u64) -> Result<usize, VaultError>;         // how many it deleted
+    pub fn clear(&self) -> Result<(), VaultError>;
+}
+```
+
+- `times` is for sorting the file tree by time, which costs one question to the file system per file: the scan
+  does not ask it, and `Entry` stays as it is. The app asks off the main thread, and only when the tree is sorted
+  by a time.
+- Snapshots follow Obsidian's "File recovery": whole copies, at least `every` seconds apart per note, kept for
+  `keep` seconds. `take` writes a copy when the newest one of that path is older than `every` seconds (or there is
+  none) and has another text, and says whether it wrote one. Only notes and whiteboards (`.md`, `.canvas`).
+- They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
+  vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
+  vault.
+- `moved` lets the snapshots of a note follow a rename or a move, for a folder too. `prune` deletes what is older
+  than `keep` and the folders that are empty then. A snapshot is written atomically; a file in the folder that is
+  not a whole snapshot is ignored by `of` and removed by `prune`.
+- Any `VaultPath` works: 400 bytes long, with characters that a file name of Windows cannot hold in its parts, two
+  paths that differ only in case. How a path becomes file names is not part of the contract, but `notes` gives
+  the paths back exactly.
