@@ -15,10 +15,10 @@ use gpui::{
     ScrollWheelEvent, SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
 };
 use olivin_core::Link;
-use olivin_ui::theme;
+use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, MAX_TEXT_WIDTH, PADDING, Style, Viewport};
+use crate::layout::{Column, Layout, PADDING, Style, Viewport, text_width};
 
 actions!(
     editor,
@@ -352,15 +352,14 @@ impl Editor {
     fn move_vertical(&mut self, direction: f32, extend: bool, cx: &mut Context<Self>) {
         let offset = {
             let layout = self.layout.borrow();
-            let caret = layout.caret(self.buffer.cursor());
-            if direction < 0. && caret.y < layout.line_height() {
-                0
-            } else if direction > 0. && caret.y + layout.line_height() >= layout.height() {
-                self.buffer.text().len()
-            } else {
-                let x = self.column_x.x(caret.x);
-                let y = (caret.y + layout.line_height() * direction).max(px(0.));
-                layout.index_for_point(point(x, y))
+            let cursor = self.buffer.cursor();
+            match layout.line_target(cursor, direction) {
+                Some(y) => {
+                    let x = self.column_x.x(layout.caret(cursor).x);
+                    layout.index_for_point(point(x, y))
+                }
+                None if direction < 0. => 0,
+                None => self.buffer.text().len(),
             }
         };
         self.buffer.move_to(offset, extend);
@@ -622,7 +621,7 @@ impl EntityInputHandler for Editor {
         let end = layout.caret(range.end);
         Some(Bounds::from_corners(
             point(origin.x + start.x, origin.y + start.y),
-            point(origin.x + end.x, origin.y + end.y + layout.line_height()),
+            point(origin.x + end.x, origin.y + end.y + layout.line_height_at(range.end)),
         ))
     }
 
@@ -699,23 +698,34 @@ impl Render for Editor {
             .child(
                 canvas(
                     move |bounds, window, cx| {
-                        let width = (bounds.size.width - px(2. * PADDING)).clamp(px(0.), px(MAX_TEXT_WIDTH));
+                        let text_style = window.text_style();
+                        let editor = prepaint_entity.read(cx);
+                        let single_line = editor.input.is_some();
+                        // A note stands in a centred column; a field fills the room it has.
+                        let width =
+                            if single_line { bounds.size.width } else { px(text_width(f32::from(bounds.size.width))) };
                         let left = bounds.left() + (bounds.size.width - width) / 2.;
                         let column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
                         prepaint_column.set(column);
 
-                        let text_style = window.text_style();
-                        let viewport = Viewport { width, height: bounds.size.height };
-                        let editor = prepaint_entity.read(cx);
-                        let single_line = editor.input.is_some();
+                        let colors = theme(cx);
                         let style = Style {
                             font: text_style.font(),
-                            size: text_style.font_size.to_pixels(window.rem_size()),
-                            color: theme(cx).text,
-                            muted: theme(cx).text_muted,
-                            accent: theme(cx).accent,
+                            // A note is body text; a field keeps the size of the text around it.
+                            size: if single_line {
+                                text_style.font_size.to_pixels(window.rem_size())
+                            } else {
+                                FONT_TEXT
+                            },
+                            color: colors.text,
+                            muted: colors.text_muted,
+                            faint: colors.text_faint,
+                            accent: colors.accent,
+                            accent_text: colors.accent_text,
+                            surface: colors.surface,
                             single_line,
                         };
+                        let viewport = Viewport { width, height: bounds.size.height };
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
                         let mut prepared = layout.prepare(
@@ -728,7 +738,7 @@ impl Render for Editor {
                         );
                         if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
-                            let line_height = layout.line_height();
+                            let line_height = layout.line_height_at(cursor);
                             let margin = px(PADDING);
                             let caret = layout.caret(cursor).y;
                             let wanted = if caret - prepared < margin {
@@ -769,7 +779,8 @@ impl Render for Editor {
                         let column = paint_column.get();
                         window.handle_input(&paint_focus, ElementInputHandler::new(column, paint_entity.clone()), cx);
 
-                        let accent = theme(cx).accent;
+                        let colors = theme(cx);
+                        let (selection_colour, caret_colour) = (colors.selection, colors.text);
                         let (selection, cursor, placeholder) = {
                             let editor = paint_entity.read(cx);
                             let empty = editor.buffer.text().is_empty();
@@ -786,7 +797,7 @@ impl Render for Editor {
                         }
                         if let Some(range) = selection {
                             for rect in layout.selection_rects(range, origin) {
-                                window.paint_quad(fill(rect, accent.opacity(0.25)));
+                                window.paint_quad(fill(rect, selection_colour));
                             }
                         }
                         layout.paint_text(origin, bounds.size.height, window, cx);
@@ -794,9 +805,9 @@ impl Render for Editor {
                             let caret = layout.caret(cursor);
                             let rect = Bounds::new(
                                 point(origin.x + caret.x, origin.y + caret.y),
-                                size(px(2.), layout.line_height()),
+                                size(px(1.5), layout.line_height_at(cursor)),
                             );
-                            window.paint_quad(fill(rect, accent));
+                            window.paint_quad(fill(rect, caret_colour));
                         }
                     },
                 )
@@ -1938,6 +1949,104 @@ mod ui_tests {
         assert!(rects >= 3, "every line is highlighted: {rects}");
     }
 
+    // ---------------------------------------------------------------- the look
+
+    /// A heading line and a body line.
+    const HEADING_NOTE: &str = "# Title\ntext";
+
+    /// The heights of the paragraphs of the drawn note, in order.
+    fn paragraph_heights(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<Pixels> {
+        view.read_with(cx, |view, _| view.layout.borrow().paragraph_heights())
+    }
+
+    #[gpui::test]
+    fn a_heading_line_is_taller_than_a_body_line(cx: &mut TestAppContext) {
+        let (view, cx) = open(HEADING_NOTE, cx);
+        let heights = paragraph_heights(&view, cx);
+        let (heading, body) = match heights.as_slice() {
+            [heading, body] => (*heading, *body),
+            other => panic!("two paragraphs, not {other:?}"),
+        };
+        assert_eq!(body, px(24.0), "body text is 16 at 1.5");
+        assert!(heading > body, "the heading is taller: {heading:?} against {body:?}");
+
+        // The caret of the heading is a heading line high.
+        let caret_height = view.read_with(cx, |view, _| view.layout.borrow().line_height_at(0));
+        assert!(caret_height > px(24.0), "a heading caret is taller: {caret_height:?}");
+    }
+
+    #[gpui::test]
+    fn a_click_on_the_body_line_under_a_heading_lands_in_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(HEADING_NOTE, cx);
+
+        click(&view, cx, 9, Modifiers::none());
+        assert_eq!(caret(&view, cx), 9, "the click landed in `text`");
+
+        // A click left of the column is the start of the line it is on.
+        let at = view.read_with(cx, |view, _| {
+            let caret = view.layout.borrow().caret(9);
+            point(px(2.0), view.column.get().top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0))
+        });
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(caret(&view, cx), 8, "the start of the body line");
+    }
+
+    #[gpui::test]
+    fn up_and_down_cross_between_a_heading_and_the_body_line(cx: &mut TestAppContext) {
+        let (view, cx) = open(HEADING_NOTE, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 0);
+
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), 8, "down from the heading reaches the body line");
+
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 0, "up comes back to the heading");
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_is_one_line_of_the_surrounding_text(cx: &mut TestAppContext) {
+        let (field, cx) = open_input("", "placeholder", cx);
+        let size = field.read_with(cx, |field, _| field.layout.borrow().font_size());
+        assert_eq!(height(&field, cx), size * 1.5, "one line of the parent's text size");
+        // A field is no column: it fills the room it has.
+        assert_eq!(field.read_with(cx, |field, _| field.column.get().size.width), px(WIDTH));
+    }
+
+    #[gpui::test]
+    fn a_note_is_drawn_at_the_body_text_size(cx: &mut TestAppContext) {
+        let (view, cx) = open("one line", cx);
+        let size = view.read_with(cx, |view, _| view.layout.borrow().font_size());
+        assert_eq!(size, FONT_TEXT);
+        assert_eq!(line_height(&view, cx), px(24.0));
+
+        // Centred, at most 700 wide, 32 free on both sides here.
+        let (width, left) = view.read_with(cx, |view, _| (view.column.get().size.width, view.column.get().left()));
+        assert_eq!(width, px(700.0));
+        assert_eq!(left, px(50.0));
+    }
+
+    #[gpui::test]
+    fn a_theme_change_reaches_the_next_frame(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            olivin_ui::init(app);
+            olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app);
+        });
+        let (view, cx) = open("# Title\ntext", cx);
+
+        let (drawn, light) =
+            view.read_with(cx, |view, cx| (view.layout.borrow().text_colour(), olivin_ui::theme(cx).text));
+        assert_eq!(drawn, Some(light), "the light theme's text colour");
+
+        // The theme can change while the editor is open: the next frame follows it.
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
+        paint(&view, cx);
+        let (drawn, dark) =
+            view.read_with(cx, |view, cx| (view.layout.borrow().text_colour(), olivin_ui::theme(cx).text));
+        assert_eq!(drawn, Some(dark), "the dark theme's text colour");
+        assert_ne!(dark, light, "the two themes differ");
+    }
+
     // ---------------------------------------------------------------- benchmarks
 
     /// The note the editor benchmark types into: 5000 lines, a style on most of them.
@@ -1984,7 +2093,7 @@ mod ui_tests {
 
     /// The top left corner of the text column, where the first glyph starts.
     fn point_at_origin() -> Point<Pixels> {
-        point(px(40.0 + 2.0), px(24.0 + 3.0))
+        point(px(50.0 + 2.0), px(PADDING + 3.0))
     }
 
     fn clipboard(cx: &mut TestAppContext) -> String {
