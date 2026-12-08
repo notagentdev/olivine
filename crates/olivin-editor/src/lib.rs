@@ -682,3 +682,824 @@ impl Render for Editor {
             )
     }
 }
+
+/// Headless tests on gpui's test platform: a real window, so the view lays
+/// out, hit-tests, paints and handles mouse and keyboard input for real. No
+/// frames run on their own, so every frame here is one the test asked for.
+#[cfg(test)]
+mod ui_tests {
+    use std::cell::RefCell;
+    use std::ops::Range;
+    use std::rc::Rc;
+
+    use gpui::{
+        AnyView, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
+        TestAppContext, TouchPhase, VisualTestContext, size,
+    };
+
+    use super::*;
+
+    /// The editor fills the window, so window coordinates are view coordinates.
+    const WIDTH: f32 = 800.0;
+    const HEIGHT: f32 = 600.0;
+
+    /// A view of `text` in its own window, bound, drawn once.
+    fn open<'a>(source: &str, cx: &'a mut TestAppContext) -> (Entity<Editor>, &'a mut VisualTestContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|_, cx| Editor::new(source.to_owned(), cx));
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        paint(&view, cx);
+        (view, cx)
+    }
+
+    /// Draws one frame.
+    fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+        cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(view.clone()));
+    }
+
+    /// Resizes the window and draws a frame at the new size.
+    fn resize(view: &Entity<Editor>, cx: &mut VisualTestContext, width: f32, height: f32) {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.draw(point(px(0.0), px(0.0)), size(px(width), px(height)), |_, _| AnyView::from(view.clone()));
+    }
+
+    /// Focuses the editor and draws, which registers its input handler: typing
+    /// before that frame goes nowhere.
+    fn focus(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+        let handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+        cx.update(|window, _| window.focus(&handle));
+        paint(view, cx);
+    }
+
+    fn text(view: &Entity<Editor>, cx: &mut TestAppContext) -> String {
+        view.read_with(cx, |view, _| view.text().to_owned())
+    }
+
+    fn caret(view: &Entity<Editor>, cx: &mut TestAppContext) -> usize {
+        view.read_with(cx, |view, _| view.buffer.cursor())
+    }
+
+    fn anchor(view: &Entity<Editor>, cx: &mut TestAppContext) -> usize {
+        view.read_with(cx, |view, _| view.buffer.anchor())
+    }
+
+    fn selection(view: &Entity<Editor>, cx: &mut TestAppContext) -> Option<Range<usize>> {
+        view.read_with(cx, |view, _| view.buffer.selection())
+    }
+
+    fn scroll(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
+        view.read_with(cx, |view, _| view.scroll.get())
+    }
+
+    fn height(view: &Entity<Editor>, cx: &mut TestAppContext) -> Pixels {
+        view.read_with(cx, |view, _| view.layout.borrow().height())
+    }
+
+    fn set_text(view: &Entity<Editor>, cx: &mut TestAppContext, text: &str) {
+        view.update(cx, |view, cx| view.set_text(text.to_owned(), cx));
+    }
+
+    fn select(view: &Entity<Editor>, cx: &mut TestAppContext, range: Range<usize>) {
+        view.update(cx, |view, _| view.buffer.select(range));
+    }
+
+    /// Whether the caret of `offset` is inside the visible part of the text.
+    fn visible(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> bool {
+        view.read_with(cx, |view, _| {
+            let caret = view.layout.borrow().caret(offset).y;
+            let top = view.scroll.get();
+            caret >= top && caret <= top + px(HEIGHT)
+        })
+    }
+
+    /// A point inside the glyph at `offset`, for clicking there.
+    fn point_at(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> Point<Pixels> {
+        view.read_with(cx, |view, _| {
+            let column = view.column.get();
+            let caret = view.layout.borrow().caret(offset);
+            point(column.left() + caret.x + px(2.0), column.top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0))
+        })
+    }
+
+    /// Clicks on the glyph at `offset`.
+    fn click(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
+        let at = point_at(view, cx, offset);
+        cx.simulate_click(at, modifiers);
+    }
+
+    /// Presses and releases the left button twice on the glyph at `offset`.
+    fn double_click(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize) {
+        let position = point_at(view, cx, offset);
+        cx.simulate_event(MouseDownEvent {
+            position,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+            first_mouse: false,
+        });
+    }
+
+    fn mouse_down(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
+        let at = point_at(view, cx, offset);
+        cx.simulate_mouse_down(at, MouseButton::Left, modifiers);
+    }
+
+    fn mouse_up(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
+        let at = point_at(view, cx, offset);
+        cx.simulate_mouse_up(at, MouseButton::Left, modifiers);
+    }
+
+    /// Moves the pointer to `offset` with the left button still held.
+    fn drag_to(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize) {
+        let at = point_at(view, cx, offset);
+        cx.simulate_mouse_move(at, Some(MouseButton::Left), Modifiers::none());
+    }
+
+    /// Moves the pointer to `offset` with no button held.
+    fn hover_at(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize) {
+        let at = point_at(view, cx, offset);
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+    }
+
+    fn wheel(dy: f32, at: Point<Pixels>) -> ScrollWheelEvent {
+        ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        }
+    }
+
+    /// Collects the events the editor emits.
+    fn events(view: &Entity<Editor>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<EditorEvent>>> {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = log.clone();
+        cx.update(|app| {
+            app.subscribe(view, move |_, event: &EditorEvent, _| sink.borrow_mut().push(event.clone())).detach()
+        });
+        log
+    }
+
+    /// `count` paragraphs of a document longer than any window.
+    fn paragraphs(count: usize) -> String {
+        (0..count).map(|index| format!("paragraph {index}\n")).collect()
+    }
+
+    #[gpui::test]
+    fn drawing_an_empty_document_does_not_panic(cx: &mut TestAppContext) {
+        let (view, cx) = open("", cx);
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "");
+        assert_eq!(caret(&view, cx), 0);
+
+        // A caret, a selection and a click on nothing still paint.
+        focus(&view, cx);
+        paint(&view, cx);
+        view.update(cx, |view, _| view.buffer.select_all());
+        paint(&view, cx);
+        cx.simulate_click(point(px(10.0), px(10.0)), Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn drawing_a_long_document_at_its_start_middle_and_end_does_not_panic(cx: &mut TestAppContext) {
+        let document = paragraphs(500);
+        let (view, cx) = open(&document, cx);
+
+        // The start.
+        paint(&view, cx);
+        assert_eq!(scroll(&view, cx), px(0.0));
+
+        // The middle, scrolled with the wheel.
+        cx.simulate_event(wheel(1500.0, point(px(400.0), px(300.0))));
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > px(0.0), "the wheel scrolls down");
+        assert!(scroll(&view, cx) < height(&view, cx));
+
+        // The end: moving the caret there scrolls it into view.
+        view.update(cx, |view, cx| view.move_to_end(cx));
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > px(1500.0));
+        assert!(visible(&view, cx, document.len()), "the caret is scrolled into view");
+
+        // And far past the end, which the paint pass clamps.
+        view.update(cx, |view, _| view.scroll.set(px(1_000_000.0)));
+        paint(&view, cx);
+        let end = height(&view, cx) - px(HEIGHT);
+        assert!(scroll(&view, cx) == end, "the scroll is clamped to the document: {:?} != {end:?}", scroll(&view, cx));
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn drawing_wrapped_and_unwrapped_paragraphs_does_not_panic(cx: &mut TestAppContext) {
+        let long = "a long paragraph that wraps several times over, ".repeat(20);
+        let (view, cx) = open(&format!("{long}\n\nshort\n{long}"), cx);
+        paint(&view, cx);
+
+        // Scroll the caret at the end of the long paragraph past the view.
+        view.update(cx, |view, cx| view.move_to_end(cx));
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > px(0.0));
+
+        // A selection across the wrapped lines paints one rect per line.
+        view.update(cx, |view, _| view.buffer.select(0..long.len()));
+        paint(&view, cx);
+        let rects = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            layout.selection_rects(0..long.len(), point(px(0.0), px(0.0)))
+        });
+        assert!(rects.len() > 1, "a wrapped selection is painted line by line: {}", rects.len());
+    }
+
+    #[gpui::test]
+    fn drawing_links_at_the_start_middle_and_end_does_not_panic(cx: &mut TestAppContext) {
+        let text = "[[Start]] then [[Middle]] then [[End]]";
+        let (view, cx) = open(text, cx);
+        paint(&view, cx);
+
+        // Each link is at a link range.
+        for link in ["Start", "Middle", "End"] {
+            let offset = text.find(link).unwrap_or_default();
+            let is_link = view.read_with(cx, |view, _| view.layout.borrow().link_at(offset).is_some());
+            assert!(is_link, "{link} is a link");
+        }
+        // The same note with a link at the very start and at the very end.
+        set_text(&view, cx, "[[Only]]");
+        paint(&view, cx);
+        set_text(&view, cx, "text [[End]]");
+        paint(&view, cx);
+        let link = view.read_with(cx, |view, _| view.layout.borrow().link_at(7).cloned());
+        assert!(link.is_some(), "the link at the end of the line is found");
+    }
+
+    #[gpui::test]
+    fn drawing_wide_glyphs_combining_marks_and_tabs_does_not_panic(cx: &mut TestAppContext) {
+        let text = "日本語のテキスト\ne\u{301} combining\n😀👨‍👩‍👧‍👦 family\na\tb\tc\nمرحبا";
+        let (view, cx) = open(text, cx);
+        paint(&view, cx);
+
+        // The caret sits on every grapheme boundary without panicking.
+        let mut offset = 0;
+        while offset < text.len() {
+            view.update(cx, |view, _| view.buffer.move_to(offset, false));
+            paint(&view, cx);
+            offset += 1;
+        }
+        paint(&view, cx);
+
+        // A selection over all of it paints.
+        view.update(cx, |view, _| view.buffer.select_all());
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn drawing_line_break_styles_does_not_panic(cx: &mut TestAppContext) {
+        for text in ["", "\n", "\n\n", "text", "text\n", "one\r\ntwo\r\n", "one\r\n", "a\r\n\r\nb"] {
+            let (view, cx) = open(text, cx);
+            paint(&view, cx);
+            view.update(cx, |view, _| view.buffer.doc_end(false));
+            paint(&view, cx);
+            view.update(cx, |view, _| view.buffer.select_all());
+            paint(&view, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn drawing_in_a_tiny_and_a_wide_window_does_not_panic(cx: &mut TestAppContext) {
+        let (view, cx) = open("hello world\nsecond line\n\nthird", cx);
+
+        resize(&view, cx, 40.0, 40.0);
+        paint(&view, cx);
+        view.update(cx, |view, _| view.buffer.doc_end(false));
+        paint(&view, cx);
+
+        resize(&view, cx, 1600.0, 240.0);
+        paint(&view, cx);
+
+        resize(&view, cx, WIDTH, HEIGHT);
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn drawing_a_selection_across_paragraphs_and_past_the_view_does_not_panic(cx: &mut TestAppContext) {
+        let document = paragraphs(80);
+        let (view, cx) = open(&document, cx);
+        paint(&view, cx);
+
+        // Selected from the top to far below the last visible line.
+        view.update(cx, |view, cx| {
+            view.buffer.select(4..document.len());
+            view.moved(cx);
+        });
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > px(0.0));
+
+        // A selection whose anchor is below its caret paints just the same.
+        view.update(cx, |view, _| {
+            view.buffer.select(4..document.len());
+            view.buffer.move_to(4, false);
+        });
+        paint(&view, cx);
+        assert_eq!(selection(&view, cx), None);
+
+        // Every paragraph on screen is painted as the selection reaches it.
+        view.update(cx, |view, _| view.scroll.set(px(0.0)));
+        paint(&view, cx);
+        let lines = view.read_with(cx, |view, _| {
+            view.layout.borrow().selection_rects(0..document.len(), point(px(0.0), px(0.0))).len()
+        });
+        assert!(lines > 1, "the selection paints one rect per visible paragraph: {lines}");
+    }
+
+    #[gpui::test]
+    fn a_shorter_document_while_scrolled_keeps_the_view_valid(cx: &mut TestAppContext) {
+        let (view, cx) = open(&paragraphs(200), cx);
+        view.update(cx, |view, _| view.scroll.set(px(2000.0)));
+        paint(&view, cx);
+        assert_eq!(scroll(&view, cx), px(2000.0));
+
+        set_text(&view, cx, "short");
+        paint(&view, cx);
+        assert_eq!(scroll(&view, cx), px(0.0), "there is nothing left to scroll");
+        assert_eq!(caret(&view, cx), 0, "the text was replaced under the caret");
+
+        // A selection beyond the new text does not reach the layout.
+        set_text(&view, cx, &paragraphs(200));
+        select(&view, cx, 0..4000);
+        paint(&view, cx);
+        set_text(&view, cx, "short");
+        paint(&view, cx);
+        paint(&view, cx);
+    }
+
+    /// Types `keys` after drawing a frame, so the keymap and the input handler
+    /// are the ones the last frame installed.
+    fn press(view: &Entity<Editor>, cx: &mut VisualTestContext, keys: &str) {
+        paint(view, cx);
+        cx.simulate_keystrokes(keys);
+        paint(view, cx);
+    }
+
+    /// Puts the caret at `offset`, keeping the anchor.
+    fn move_caret(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) {
+        view.update(cx, |view, _| view.buffer.move_to(offset, false));
+    }
+
+    const THREE_LINES: &str = "one two three\nfour five six\nseven";
+
+    #[gpui::test]
+    fn typing_inserts_text_and_emits_changed_for_each_edit(cx: &mut TestAppContext) {
+        let (view, cx) = open("", cx);
+        let log = events(&view, cx);
+
+        // Nothing holds the focus yet, so there is no input handler and what is
+        // typed goes nowhere.
+        cx.simulate_input("lost");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "");
+        assert!(log.borrow().is_empty());
+
+        focus(&view, cx);
+        cx.simulate_input("abc");
+        assert_eq!(text(&view, cx), "abc");
+        assert_eq!(caret(&view, cx), 3);
+        assert_eq!(log.borrow().len(), 3, "one Changed per keystroke");
+        assert!(log.borrow().iter().all(|event| *event == EditorEvent::Changed));
+
+        // Typing over a selection replaces it.
+        log.borrow_mut().clear();
+        view.update(cx, |view, _| view.buffer.select_all());
+        cx.simulate_input("xy");
+        assert_eq!(text(&view, cx), "xy");
+        assert_eq!(log.borrow().len(), 2);
+
+        // Wide glyphs go in whole.
+        log.borrow_mut().clear();
+        cx.simulate_input("日本語");
+        assert_eq!(text(&view, cx), "xy日本語");
+        assert_eq!(caret(&view, cx), "xy日本語".len());
+        assert_eq!(log.borrow().len(), 3);
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn set_text_replaces_the_text_without_emitting_changed(cx: &mut TestAppContext) {
+        let (view, cx) = open("first", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        // A file changed on disk: the editor follows it and says nothing.
+        set_text(&view, cx, "second draft");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "second draft");
+        assert_eq!(caret(&view, cx), 0);
+        assert!(log.borrow().is_empty(), "set_text is not a user edit");
+
+        // The input handler still edits the new text.
+        cx.simulate_input("!");
+        assert_eq!(text(&view, cx), "!second draft");
+        assert_eq!(log.borrow().len(), 1);
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn every_bound_key_moves_the_caret_and_extends_the_selection(cx: &mut TestAppContext) {
+        let (view, cx) = open(THREE_LINES, cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        // Every case starts at offset 20, inside `five`. The expected caret and
+        // selection are what the buffer's own rules make of it.
+        let cases: &[(&str, usize, Option<Range<usize>>)] = &[
+            ("left", 19, None),
+            ("right", 21, None),
+            ("shift-left", 19, Some(19..20)),
+            ("shift-right", 21, Some(20..21)),
+            ("alt-left", 19, None),
+            ("alt-right", 24, None),
+            ("alt-shift-left", 19, Some(19..20)),
+            ("alt-shift-right", 24, Some(20..24)),
+            ("home", 14, None),
+            ("end", 27, None),
+            ("shift-home", 14, Some(14..20)),
+            ("shift-end", 27, Some(20..27)),
+            ("up", 6, None),
+            ("down", 33, None),
+            ("shift-up", 6, Some(6..20)),
+            ("shift-down", 33, Some(20..33)),
+            ("secondary-up", 0, None),
+            ("secondary-down", 33, None),
+            ("secondary-shift-up", 0, Some(0..20)),
+            ("secondary-shift-down", 33, Some(20..33)),
+            ("secondary-a", 33, Some(0..33)),
+        ];
+        for (keys, expected_caret, expected_selection) in cases {
+            move_caret(&view, cx, 20);
+            press(&view, cx, keys);
+            assert_eq!(caret(&view, cx), *expected_caret, "caret after {keys}");
+            assert_eq!(selection(&view, cx), *expected_selection, "selection after {keys}");
+        }
+        assert!(log.borrow().is_empty(), "moving the caret is not an edit");
+    }
+
+    #[gpui::test]
+    fn a_run_of_up_and_down_keeps_the_column(cx: &mut TestAppContext) {
+        let (view, cx) = open("abcdefghij\nabc\nabcdefghij", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 8);
+
+        // Down onto the short line clamps the caret, and the run keeps aiming
+        // for the column it started on.
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), 14);
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), 23);
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 14);
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 8);
+
+        // Up on the first line stays there instead of running off.
+        click(&view, cx, 4, Modifiers::none());
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 4);
+    }
+
+    #[gpui::test]
+    fn enter_and_tab_insert_whitespace(cx: &mut TestAppContext) {
+        let (view, cx) = open("", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        // Both are bound actions, so the character input does not fire twice.
+        press(&view, cx, "enter");
+        assert_eq!(text(&view, cx), "\n");
+        press(&view, cx, "tab");
+        assert_eq!(text(&view, cx), "\n\t");
+        assert_eq!(caret(&view, cx), 2);
+        assert_eq!(log.borrow().len(), 2, "one Changed per key: {:?}", log.borrow());
+    }
+
+    #[gpui::test]
+    fn backspace_and_delete_take_one_grapheme_or_the_selection(cx: &mut TestAppContext) {
+        // A wide glyph, a combining mark and a `\r\n` break are one step each.
+        let (view, cx) = open("a😀e\u{301}\r\nb", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 11);
+
+        let steps = [("backspace", "a😀e\u{301}\r\n", 10), ("backspace", "a😀e\u{301}", 8)];
+        for (keys, expected, expected_caret) in steps {
+            press(&view, cx, keys);
+            assert_eq!(text(&view, cx), expected, "after {keys}");
+            assert_eq!(caret(&view, cx), expected_caret);
+        }
+        press(&view, cx, "backspace");
+        assert_eq!(text(&view, cx), "a😀");
+        press(&view, cx, "backspace");
+        assert_eq!(text(&view, cx), "a");
+        press(&view, cx, "backspace");
+        assert_eq!(text(&view, cx), "");
+        assert_eq!(log.borrow().len(), 5);
+
+        // At the start there is nothing left to delete, and nothing is claimed.
+        log.borrow_mut().clear();
+        press(&view, cx, "backspace");
+        press(&view, cx, "delete");
+        assert_eq!(text(&view, cx), "");
+        assert!(log.borrow().is_empty());
+
+        // Forward delete takes the grapheme after the caret.
+        set_text(&view, cx, "😀e\u{301}x");
+        press(&view, cx, "delete");
+        assert_eq!(text(&view, cx), "e\u{301}x", "one whole wide glyph");
+        press(&view, cx, "delete");
+        assert_eq!(text(&view, cx), "x", "one whole combining pair");
+
+        // A selection goes in one step, whichever key deletes it.
+        set_text(&view, cx, "keep this");
+        select(&view, cx, 0..5);
+        press(&view, cx, "backspace");
+        assert_eq!(text(&view, cx), "this");
+        select(&view, cx, 0..4);
+        press(&view, cx, "delete");
+        assert_eq!(text(&view, cx), "");
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_walk_the_edit_history(cx: &mut TestAppContext) {
+        let (view, cx) = open("", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        // A typed word is one undo step.
+        cx.simulate_input("word");
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.undo_depth()), 1);
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), "");
+        press(&view, cx, "secondary-shift-z");
+        assert_eq!(text(&view, cx), "word");
+        press(&view, cx, "secondary-y");
+        assert_eq!(text(&view, cx), "word", "redo with nothing to redo");
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), "");
+        press(&view, cx, "secondary-y");
+        assert_eq!(text(&view, cx), "word");
+
+        // Undoing an edit restores the text and says so; a no-op says nothing.
+        assert!(log.borrow().len() >= 4);
+        log.borrow_mut().clear();
+        press(&view, cx, "secondary-shift-z");
+        assert!(log.borrow().is_empty(), "a redo of nothing is not a change: {:?}", log.borrow());
+        assert_eq!(text(&view, cx), "word");
+
+        // set_text clears the history: the user did not type the old text.
+        set_text(&view, cx, "fresh");
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), "fresh");
+        press(&view, cx, "secondary-z");
+        paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn copy_cut_and_paste_go_through_the_clipboard(cx: &mut TestAppContext) {
+        let (view, cx) = open("one\ntwo", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        // Copy leaves the text alone and reports no change.
+        select(&view, cx, 0..3);
+        press(&view, cx, "secondary-c");
+        assert_eq!(text(&view, cx), "one\ntwo");
+        assert_eq!(clipboard(cx), "one");
+        assert!(log.borrow().is_empty());
+
+        // Copying with no selection keeps whatever was there.
+        cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
+        move_caret(&view, cx, 3);
+        press(&view, cx, "secondary-c");
+        assert_eq!(clipboard(cx), "untouched");
+
+        // Cut takes the selection out, newline included, in one step.
+        log.borrow_mut().clear();
+        select(&view, cx, 0..4);
+        press(&view, cx, "secondary-x");
+        assert_eq!(text(&view, cx), "two");
+        assert_eq!(clipboard(cx), "one\n");
+        assert_eq!(log.borrow().len(), 1);
+
+        // Paste puts multi-line text in at the caret.
+        cx.write_to_clipboard(ClipboardItem::new_string("a\nb".to_owned()));
+        press(&view, cx, "secondary-v");
+        assert_eq!(text(&view, cx), "a\nbtwo");
+        assert_eq!(caret(&view, cx), 3);
+
+        // Paste over a selection replaces it.
+        select(&view, cx, 0..3);
+        cx.write_to_clipboard(ClipboardItem::new_string("x".to_owned()));
+        press(&view, cx, "secondary-v");
+        assert_eq!(text(&view, cx), "xtwo");
+
+        // An empty clipboard pastes nothing and claims no change.
+        log.borrow_mut().clear();
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        press(&view, cx, "secondary-v");
+        assert_eq!(text(&view, cx), "xtwo");
+        assert!(log.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn secondary_s_asks_to_save_and_changes_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open("note", cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+
+        press(&view, cx, "secondary-s");
+        assert_eq!(log.borrow().len(), 1);
+        assert_eq!(log.borrow()[0], EditorEvent::SaveRequested);
+        assert_eq!(text(&view, cx), "note");
+        assert_eq!(caret(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn clicking_moves_the_caret_and_focuses_the_editor(cx: &mut TestAppContext) {
+        let (view, cx) = open("alpha beta gamma\nsecond line", cx);
+
+        // A click inside a glyph puts the caret at its start. The test platform
+        // shapes every glyph at the same width, so this is exact.
+        click(&view, cx, 6, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 6);
+        assert_eq!(selection(&view, cx), None);
+
+        // The click focused the editor: typing now lands where it was clicked.
+        cx.simulate_input("X");
+        assert_eq!(text(&view, cx), "alpha Xbeta gamma\nsecond line");
+
+        // On the second line.
+        click(&view, cx, 20, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 20);
+
+        // Beyond the last line and past the right edge, the caret goes to the
+        // end; above and left of the text it goes to the start.
+        cx.simulate_click(point(px(700.0), px(500.0)), Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), text(&view, cx).len());
+        cx.simulate_click(point(px(0.0), px(0.0)), Modifiers::none());
+        assert_eq!(caret(&view, cx), 0);
+    }
+
+    #[gpui::test]
+    fn a_double_click_selects_a_word_and_a_shift_click_extends(cx: &mut TestAppContext) {
+        let (view, cx) = open("alpha beta gamma\ndelta", cx);
+
+        double_click(&view, cx, 8);
+        paint(&view, cx);
+        assert_eq!(selection(&view, cx), Some(6..10), "the word under the pointer");
+        assert_eq!(caret(&view, cx), 10);
+
+        // A shift-click extends from the anchor the double click left.
+        mouse_down(&view, cx, 19, Modifiers::shift());
+        assert_eq!(anchor(&view, cx), 6);
+        assert_eq!(caret(&view, cx), 19);
+        assert_eq!(selection(&view, cx), Some(6..19));
+        paint(&view, cx);
+
+        // A double click on a run of spaces selects that run.
+        double_click(&view, cx, 10);
+        assert_eq!(selection(&view, cx), Some(10..11));
+    }
+
+    #[gpui::test]
+    fn dragging_selects_from_the_click_to_the_pointer(cx: &mut TestAppContext) {
+        let (view, cx) = open("alpha beta gamma\ndelta", cx);
+
+        mouse_down(&view, cx, 0, Modifiers::none());
+        assert_eq!(caret(&view, cx), 0);
+
+        // The drag runs across the line break into the next paragraph.
+        drag_to(&view, cx, 19);
+        assert_eq!(selection(&view, cx), Some(0..19));
+        paint(&view, cx);
+
+        // Releasing ends the drag: moving on does not select any more.
+        mouse_up(&view, cx, 19, Modifiers::none());
+        hover_at(&view, cx, 3);
+        assert_eq!(selection(&view, cx), Some(0..19));
+        assert_eq!(caret(&view, cx), 19);
+    }
+
+    #[gpui::test]
+    fn a_secondary_click_on_a_link_opens_it_and_leaves_the_caret(cx: &mut TestAppContext) {
+        let (view, cx) = open("see [[Note]] here", cx);
+        let log = events(&view, cx);
+        move_caret(&view, cx, 0);
+
+        mouse_down(&view, cx, 6, Modifiers::secondary_key());
+        mouse_up(&view, cx, 6, Modifiers::secondary_key());
+        // The listeners run once per simulated event, so both are checked.
+        assert!(!log.borrow().is_empty(), "the link was not opened");
+        for event in log.borrow().iter() {
+            assert!(matches!(event, EditorEvent::OpenLink(link) if link.target == "Note"), "{:?}", log.borrow());
+        }
+        assert_eq!(caret(&view, cx), 0, "a secondary click does not move the caret");
+        assert_eq!(selection(&view, cx), None);
+        paint(&view, cx);
+
+        // A plain click in the same place only moves the caret, and so does a
+        // secondary click beside the link.
+        log.borrow_mut().clear();
+        click(&view, cx, 6, Modifiers::none());
+        assert!(log.borrow().is_empty());
+        assert_eq!(caret(&view, cx), 6);
+        mouse_down(&view, cx, 14, Modifiers::secondary_key());
+        mouse_up(&view, cx, 14, Modifiers::secondary_key());
+        assert!(log.borrow().is_empty(), "there is no link to open: {:?}", log.borrow());
+        assert_eq!(caret(&view, cx), 14);
+    }
+
+    #[gpui::test]
+    fn the_wheel_scrolls_and_stops_at_both_ends(cx: &mut TestAppContext) {
+        let (view, cx) = open(&paragraphs(100), cx);
+        let log = events(&view, cx);
+        let at = point(px(WIDTH / 2.0), px(HEIGHT / 2.0));
+
+        assert_eq!(scroll(&view, cx), px(0.0));
+        cx.simulate_event(wheel(120.0, at));
+        paint(&view, cx);
+        let down = scroll(&view, cx);
+        assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
+
+        cx.simulate_event(wheel(-60.0, at));
+        paint(&view, cx);
+        assert!(scroll(&view, cx) < down, "the wheel up scrolls up");
+
+        // Both ends are clamped, and scrolling is not an edit.
+        cx.simulate_event(wheel(-100_000.0, at));
+        paint(&view, cx);
+        assert_eq!(scroll(&view, cx), px(0.0));
+        cx.simulate_event(wheel(100_000.0, at));
+        paint(&view, cx);
+        assert_eq!(scroll(&view, cx), height(&view, cx) - px(HEIGHT));
+        assert_eq!(caret(&view, cx), 0);
+        assert!(log.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn move_to_end_reveals_the_caret_without_a_change(cx: &mut TestAppContext) {
+        let document = paragraphs(100);
+        let (view, cx) = open(&document, cx);
+        let log = events(&view, cx);
+
+        view.update(cx, |view, cx| view.move_to_end(cx));
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), document.len());
+        assert_eq!(selection(&view, cx), None);
+        assert!(visible(&view, cx, document.len()), "the caret is scrolled into view");
+        assert!(log.borrow().is_empty());
+    }
+
+    #[gpui::test]
+    fn the_platform_input_handler_reads_and_replaces_ranges(cx: &mut TestAppContext) {
+        let (view, cx) = open("hello\nworld", cx);
+        focus(&view, cx);
+
+        // The test platform has no input method, so the calls it makes for one
+        // are made here: the same surface, called the same way.
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.text_for_range(0..5, &mut None, window, cx).as_deref(), Some("hello"));
+
+            let selection = view.selected_text_range(true, window, cx);
+            assert_eq!(selection.map(|selection| selection.range), Some(0..0));
+
+            // A composition replaces its own preedit, not the text before it.
+            view.replace_and_mark_text_in_range(None, "に", None, window, cx);
+            view.replace_and_mark_text_in_range(None, "にほ", None, window, cx);
+            assert_eq!(view.marked_text_range(window, cx), Some(0..2), "in UTF-16 units");
+            assert_eq!(view.text_for_range(0..2, &mut None, window, cx).as_deref(), Some("にほ"));
+
+            // Committing the composition replaces the marked range.
+            view.replace_text_in_range(None, "にほん", window, cx);
+            assert_eq!(view.marked_text_range(window, cx), None);
+
+            // The geometry calls the platform makes for the caret and the IME.
+            let bounds = Bounds::new(point(px(0.), px(0.)), size(px(WIDTH), px(HEIGHT)));
+            assert!(view.bounds_for_range(0..3, bounds, window, cx).is_some());
+            assert_eq!(view.character_index_for_point(point_at_origin(), window, cx), Some(0));
+            view.unmark_text(window, cx);
+        });
+        assert_eq!(text(&view, cx), "にほんhello\nworld");
+        paint(&view, cx);
+    }
+
+    /// The top left corner of the text column, where the first glyph starts.
+    fn point_at_origin() -> Point<Pixels> {
+        point(px(40.0 + 2.0), px(24.0 + 3.0))
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> String {
+        cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+    }
+}
