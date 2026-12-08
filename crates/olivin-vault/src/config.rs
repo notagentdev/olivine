@@ -1,0 +1,183 @@
+//! What a vault keeps about itself, in `<vault>/.olivin/config.json`.
+
+use olivin_core::VaultPath;
+use serde_json::{Value, json};
+
+use crate::error::VaultError;
+use crate::vault::{Vault, atomic_write};
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum AttachmentPlace {
+    #[default]
+    VaultRoot,
+    Folder(VaultPath),
+    SameFolder,
+    Subfolder(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum NewNotePlace {
+    #[default]
+    VaultRoot,
+    SameFolder,
+    Folder(VaultPath),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DailyNotes {
+    pub format: String,
+    pub folder: Option<VaultPath>,
+    pub template: Option<VaultPath>,
+    pub open_at_start: bool,
+}
+
+impl Default for DailyNotes {
+    fn default() -> Self {
+        Self { format: "YYYY-MM-DD".into(), folder: None, template: None, open_at_start: false }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Templates {
+    pub folder: Option<VaultPath>,
+    pub date_format: String,
+    pub time_format: String,
+}
+
+impl Default for Templates {
+    fn default() -> Self {
+        Self { folder: None, date_format: "YYYY-MM-DD".into(), time_format: "HH:mm".into() }
+    }
+}
+
+/// The settings of one vault. Keys this version does not know are kept in `rest`
+/// and written back by `save`, so a newer version's settings survive.
+#[derive(Clone, Debug, Default)]
+pub struct VaultConfig {
+    pub attachments: AttachmentPlace,
+    pub new_notes: NewNotePlace,
+    pub daily: DailyNotes,
+    pub templates: Templates,
+    rest: Value,
+}
+
+impl PartialEq for VaultConfig {
+    fn eq(&self, other: &Self) -> bool {
+        self.attachments == other.attachments
+            && self.new_notes == other.new_notes
+            && self.daily == other.daily
+            && self.templates == other.templates
+    }
+}
+
+impl VaultConfig {
+    /// Reads the file. A missing or broken file, or a broken value in it, is the
+    /// default for what is missing or broken.
+    pub fn load(vault: &Vault) -> Self {
+        let json = std::fs::read(file(vault)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+        let Some(json) = json.filter(Value::is_object) else {
+            return Self::default();
+        };
+        let section = |name: &str| json.get(name).cloned().unwrap_or_default();
+        let (attachments, new_notes, daily, templates) =
+            (section("attachments"), section("new_notes"), section("daily"), section("templates"));
+        let default = Self::default();
+        Self {
+            attachments: place(&attachments, "vault", &["folder", "same-folder", "subfolder"])
+                .and_then(|place| match place {
+                    "folder" => path(&attachments, "folder").map(AttachmentPlace::Folder),
+                    "same-folder" => Some(AttachmentPlace::SameFolder),
+                    "subfolder" => text(&attachments, "folder").map(AttachmentPlace::Subfolder),
+                    _ => Some(AttachmentPlace::VaultRoot),
+                })
+                .unwrap_or(default.attachments),
+            new_notes: place(&new_notes, "vault", &["same-folder", "folder"])
+                .and_then(|place| match place {
+                    "folder" => path(&new_notes, "folder").map(NewNotePlace::Folder),
+                    "same-folder" => Some(NewNotePlace::SameFolder),
+                    _ => Some(NewNotePlace::VaultRoot),
+                })
+                .unwrap_or(default.new_notes),
+            daily: DailyNotes {
+                format: text(&daily, "format").unwrap_or(default.daily.format),
+                folder: path(&daily, "folder"),
+                template: path(&daily, "template"),
+                open_at_start: daily.get("open_at_start").and_then(Value::as_bool).unwrap_or_default(),
+            },
+            templates: Templates {
+                folder: path(&templates, "folder"),
+                date_format: text(&templates, "date_format").unwrap_or(default.templates.date_format),
+                time_format: text(&templates, "time_format").unwrap_or(default.templates.time_format),
+            },
+            rest: json,
+        }
+    }
+
+    /// Writes the file whole (creating `.olivin/`), with the unknown keys it was read with.
+    pub fn save(&self, vault: &Vault) -> Result<(), VaultError> {
+        let mut json = self.rest.as_object().cloned().unwrap_or_default();
+        let mut set = |section: &str, values: Vec<(&str, Option<Value>)>| {
+            let mut object = json.get(section).and_then(Value::as_object).cloned().unwrap_or_default();
+            for (key, value) in values {
+                match value {
+                    Some(value) => object.insert(key.into(), value),
+                    None => object.remove(key),
+                };
+            }
+            json.insert(section.into(), Value::Object(object));
+        };
+        let (place, folder) = match &self.attachments {
+            AttachmentPlace::VaultRoot => ("vault", None),
+            AttachmentPlace::Folder(folder) => ("folder", Some(json!(folder.as_str()))),
+            AttachmentPlace::SameFolder => ("same-folder", None),
+            AttachmentPlace::Subfolder(name) => ("subfolder", Some(json!(name))),
+        };
+        set("attachments", vec![("place", Some(json!(place))), ("folder", folder)]);
+        let (place, folder) = match &self.new_notes {
+            NewNotePlace::VaultRoot => ("vault", None),
+            NewNotePlace::SameFolder => ("same-folder", None),
+            NewNotePlace::Folder(folder) => ("folder", Some(json!(folder.as_str()))),
+        };
+        set("new_notes", vec![("place", Some(json!(place))), ("folder", folder)]);
+        let optional = |path: &Option<VaultPath>| path.as_ref().map(|path| json!(path.as_str()));
+        set(
+            "daily",
+            vec![
+                ("format", Some(json!(self.daily.format))),
+                ("folder", optional(&self.daily.folder)),
+                ("template", optional(&self.daily.template)),
+                ("open_at_start", Some(json!(self.daily.open_at_start))),
+            ],
+        );
+        set(
+            "templates",
+            vec![
+                ("folder", optional(&self.templates.folder)),
+                ("date_format", Some(json!(self.templates.date_format))),
+                ("time_format", Some(json!(self.templates.time_format))),
+            ],
+        );
+        let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
+        Ok(atomic_write(&file(vault), &bytes)?)
+    }
+}
+
+fn file(vault: &Vault) -> std::path::PathBuf {
+    vault.root().join(".olivin").join("config.json")
+}
+
+fn text(section: &Value, key: &str) -> Option<String> {
+    section.get(key).and_then(Value::as_str).filter(|text| !text.is_empty()).map(str::to_string)
+}
+
+fn path(section: &Value, key: &str) -> Option<VaultPath> {
+    text(section, key).and_then(|text| VaultPath::new(&text))
+}
+
+/// The `place` of a section if it is `default` (also when missing) or one of `others`.
+fn place<'a>(section: &'a Value, default: &'a str, others: &[&str]) -> Option<&'a str> {
+    match section.get("place") {
+        None => Some(default),
+        Some(value) => value.as_str().filter(|place| *place == default || others.contains(place)),
+    }
+}

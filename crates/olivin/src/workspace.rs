@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeybindingKeystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
@@ -27,6 +28,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
+use crate::commands;
 use crate::embeds;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
@@ -36,6 +38,7 @@ use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
 use crate::outline::{Outline, OutlineEvent};
+use crate::palette::{Palette, PaletteEvent, PaletteRow};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -69,8 +72,10 @@ const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 2] = [
     (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
     (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
 ];
-/// How far from the top of the window the quick switcher sits.
-const SWITCHER_TOP: f32 = 96.;
+/// How far from the top of the window a modal sits.
+const MODAL_TOP: f32 = 96.;
+/// How many commands are promoted after being run from the palette.
+const RECENT_COMMANDS: usize = 5;
 /// How much a search finds at most.
 const SEARCH_LIMIT: usize = 200;
 /// How many files the quick switcher is offered at most.
@@ -230,12 +235,14 @@ pub struct Workspace {
     history: History<Target>,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
-    /// The settings file to save the theme in. `None` in tests, which keep no file.
-    settings: Option<PathBuf>,
+    /// The settings file and the values the workspace loaded from it, when it may save.
+    settings: Option<(PathBuf, settings::Settings)>,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
     /// The quick switcher, while it is on screen.
     switcher: Option<Entity<Switcher>>,
+    palette: Option<Entity<Palette>>,
+    palette_recent: Vec<&'static str>,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -351,6 +358,8 @@ impl Workspace {
             settings: None,
             status,
             switcher: None,
+            palette: None,
+            palette_recent: Vec::new(),
             search: None,
             search_query: String::new(),
             board_open: false,
@@ -842,24 +851,22 @@ impl Workspace {
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.right_tab = settings.right_tab;
-        self.settings = Some(file);
         self.set_outline(cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.settings = Some((file, settings));
     }
 
-    /// Writes the theme mode and the panel widths, when there is a file to write.
+    /// Writes the workspace's current settings, keeping the hotkeys it read.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.settings.clone() else { return };
-        let settings = settings::Settings {
-            theme: theme_mode(cx),
-            editor_mode: self.editor_mode,
-            sidebar_width: self.sidebar_width,
-            links_width: self.links_width,
-            right_tab: self.right_tab,
-        };
-        if let Err(error) = settings::save_to(&file, settings) {
+        let Some((file, settings)) = &mut self.settings else { return };
+        settings.theme = theme_mode(cx);
+        settings.editor_mode = self.editor_mode;
+        settings.sidebar_width = self.sidebar_width;
+        settings.links_width = self.links_width;
+        settings.right_tab = self.right_tab;
+        if let Err(error) = settings::save_to(file, settings) {
             self.report(format!("cannot save the settings: {error}"), cx);
         }
     }
@@ -1232,8 +1239,9 @@ impl Workspace {
     /// Opens the quick switcher, or closes it when it is already open.
     fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.switcher.is_some() {
-            return self.dismiss_switcher(window, cx);
+            return self.dismiss_modal(window, cx);
         }
+        self.palette = None;
         let switcher = cx.new(Switcher::new);
         cx.subscribe_in(&switcher, window, |this, _, event: &SwitcherEvent, window, cx| {
             this.switcher_event(event, window, cx);
@@ -1245,9 +1253,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes the switcher off the screen and gives the keys back to the active tab.
-    fn dismiss_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switcher.take().is_none() {
+    /// Takes the modal off the screen and gives the keys back to the active tab.
+    fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let switcher = self.switcher.take();
+        if self.palette.take().is_none() && switcher.is_none() {
             return;
         }
         self.focus_active(window, cx);
@@ -1264,19 +1273,83 @@ impl Workspace {
             }
             SwitcherEvent::Open(path) => {
                 let path = path.clone();
-                self.dismiss_switcher(window, cx);
+                self.dismiss_modal(window, cx);
                 self.open_path(&path, window, cx);
             }
             SwitcherEvent::Create(name) => {
                 let name = name.clone();
-                self.dismiss_switcher(window, cx);
+                self.dismiss_modal(window, cx);
                 match self.session.create_note(None, &name) {
                     Ok(path) => self.opened(path, cx, window),
                     Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
                 }
             }
-            SwitcherEvent::Dismiss => self.dismiss_switcher(window, cx),
+            SwitcherEvent::Dismiss => self.dismiss_modal(window, cx),
         }
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return self.dismiss_modal(window, cx);
+        }
+        self.switcher = None;
+        let palette = cx.new(Palette::new);
+        cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
+            this.palette_event(event, window, cx);
+        })
+        .detach();
+        let handle = palette.focus_handle(cx);
+        self.palette = Some(palette);
+        window.focus(&handle);
+        cx.notify();
+    }
+
+    fn palette_event(&mut self, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PaletteEvent::Query(text) => {
+                if let Some(palette) = self.palette.clone() {
+                    let rows = self.palette_rows(text, cx);
+                    palette.update(cx, |palette, cx| palette.set_rows(rows, cx));
+                }
+            }
+            PaletteEvent::Run(id) => {
+                self.dismiss_modal(window, cx);
+                if let Some(command) = commands::find(id) {
+                    self.palette_recent.retain(|recent| *recent != command.id);
+                    self.palette_recent.insert(0, command.id);
+                    self.palette_recent.truncate(RECENT_COMMANDS);
+                    window.dispatch_action((command.action)(), cx);
+                }
+            }
+            PaletteEvent::Dismiss => self.dismiss_modal(window, cx),
+        }
+    }
+
+    fn palette_rows(&self, query: &str, cx: &App) -> Vec<PaletteRow> {
+        let commands = commands::all();
+        let keymap = cx.key_bindings();
+        let keymap = keymap.as_ref().borrow();
+        let row = |command: &commands::Command, positions| {
+            let action = (command.action)();
+            let key = keymap.bindings_for_action(action.as_ref()).next_back().map(|binding| {
+                binding.keystrokes().iter().map(KeybindingKeystroke::unparse).collect::<Vec<_>>().join(" ")
+            });
+            PaletteRow { id: command.id, title: command.title, key, positions }
+        };
+        if query.trim().is_empty() {
+            return self
+                .palette_recent
+                .iter()
+                .filter_map(|id| commands::find(id))
+                .chain(commands.iter().filter(|command| !self.palette_recent.contains(&command.id)))
+                .map(|command| row(command, Vec::new()))
+                .collect();
+        }
+        let titles: Vec<_> = commands.iter().map(|command| command.title).collect();
+        olivin_index::match_names(query, &titles, crate::modal::MAX_ROWS)
+            .into_iter()
+            .filter_map(|found| commands.get(found.index).map(|command| row(command, found.positions)))
+            .collect()
     }
 
     /// Shows the search panel in place of the file tree, or hides it.
@@ -1710,6 +1783,8 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            // The editor's events grow with its features; what the workspace does not serve yet is not for it.
+            _ => {}
         }
     }
 
@@ -1805,7 +1880,11 @@ impl Render for Workspace {
             Some(panel) => panel.into_any_element(),
             None => self.sidebar.clone().into_any_element(),
         };
-        let switcher = self.switcher.clone();
+        let modal = self
+            .switcher
+            .clone()
+            .map(IntoElement::into_any_element)
+            .or_else(|| self.palette.clone().map(IntoElement::into_any_element));
         let (graph_bar, right_panel) = (self.graph_bar.clone(), self.right_panel(cx));
         let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
         let chrome = self.chrome.clone();
@@ -1841,6 +1920,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
                 if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
@@ -1921,14 +2001,14 @@ impl Render for Workspace {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .when_some(switcher, |this, switcher| {
+            .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
                     div()
                         .absolute()
                         .inset_0()
                         .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.dismiss_switcher(window, cx)),
+                            cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
                         ))
                         .child(
                             div()
@@ -1937,8 +2017,8 @@ impl Render for Workspace {
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .pt(px(SWITCHER_TOP))
-                                .child(div().occlude().child(switcher)),
+                                .pt(px(MODAL_TOP))
+                                .child(div().occlude().child(modal)),
                         ),
                 ))
             })
@@ -2088,6 +2168,10 @@ impl Workspace {
     /// The quick switcher, while it is on screen.
     pub(crate) fn switcher_for_test(&self) -> Option<&Entity<Switcher>> {
         self.switcher.as_ref()
+    }
+
+    pub(crate) fn palette_for_test(&self) -> Option<&Entity<Palette>> {
+        self.palette.as_ref()
     }
 
     /// The search panel, while it is on screen.

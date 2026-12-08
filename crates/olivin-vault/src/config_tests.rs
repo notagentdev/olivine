@@ -1,0 +1,124 @@
+use std::fs;
+
+use olivin_core::VaultPath;
+use tempfile::{TempDir, tempdir};
+
+use super::*;
+
+fn new_vault() -> (TempDir, Vault) {
+    let dir = tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    (dir, vault)
+}
+
+fn path(text: &str) -> VaultPath {
+    VaultPath::new(text).unwrap()
+}
+
+fn config_file(vault: &Vault) -> std::path::PathBuf {
+    vault.root().join(".olivin").join("config.json")
+}
+
+#[test]
+fn no_file_gives_the_defaults() {
+    let (_dir, vault) = new_vault();
+    let config = VaultConfig::load(&vault);
+    assert_eq!(config.attachments, AttachmentPlace::VaultRoot);
+    assert_eq!(config.new_notes, NewNotePlace::VaultRoot);
+    assert_eq!(
+        config.daily,
+        DailyNotes { format: "YYYY-MM-DD".into(), folder: None, template: None, open_at_start: false }
+    );
+    assert_eq!(
+        config.templates,
+        Templates { folder: None, date_format: "YYYY-MM-DD".into(), time_format: "HH:mm".into() }
+    );
+    assert_eq!(config, VaultConfig::default());
+}
+
+#[test]
+fn every_field_round_trips() {
+    let (_dir, vault) = new_vault();
+    for (attachments, new_notes) in [
+        (AttachmentPlace::Folder(path("Assets/img")), NewNotePlace::Folder(path("Inbox"))),
+        (AttachmentPlace::SameFolder, NewNotePlace::SameFolder),
+        (AttachmentPlace::Subfolder("files".into()), NewNotePlace::VaultRoot),
+        (AttachmentPlace::VaultRoot, NewNotePlace::VaultRoot),
+    ] {
+        let mut config = VaultConfig::default();
+        config.attachments = attachments;
+        config.new_notes = new_notes;
+        config.daily = DailyNotes {
+            format: "YYYY/MM/DD".into(),
+            folder: Some(path("Daily")),
+            template: Some(path("Templates/Daily.md")),
+            open_at_start: true,
+        };
+        config.templates = Templates {
+            folder: Some(path("Templates")),
+            date_format: "DD.MM.YYYY".into(),
+            time_format: "h:mm a".into(),
+        };
+        config.save(&vault).unwrap();
+        assert_eq!(VaultConfig::load(&vault), config);
+    }
+}
+
+#[test]
+fn one_broken_value_keeps_the_others() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(
+        config_file(&vault),
+        r#"{"attachments": {"place": "nowhere"}, "new_notes": {"place": "folder", "folder": "Inbox"},
+            "daily": {"format": 7, "folder": "Daily", "open_at_start": "yes"}, "templates": {"folder": "../x", "time_format": "H:mm"}}"#,
+    )
+    .unwrap();
+    let config = VaultConfig::load(&vault);
+    assert_eq!(config.attachments, AttachmentPlace::VaultRoot);
+    assert_eq!(config.new_notes, NewNotePlace::Folder(path("Inbox")));
+    assert_eq!(config.daily.format, "YYYY-MM-DD");
+    assert_eq!(config.daily.folder, Some(path("Daily")));
+    assert!(!config.daily.open_at_start);
+    assert_eq!(config.templates.folder, None);
+    assert_eq!(config.templates.time_format, "H:mm");
+    assert_eq!(config.templates.date_format, "YYYY-MM-DD");
+}
+
+#[test]
+fn a_file_that_is_not_json_gives_the_defaults() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    for text in ["not json", "[1, 2]", ""] {
+        fs::write(config_file(&vault), text).unwrap();
+        assert_eq!(VaultConfig::load(&vault), VaultConfig::default());
+    }
+}
+
+#[test]
+fn unknown_keys_survive_a_save() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(config_file(&vault), r#"{"future": {"a": 1}, "daily": {"format": "DD-MM-YYYY", "colour": "red"}}"#)
+        .unwrap();
+    let mut config = VaultConfig::load(&vault);
+    assert_eq!(config.daily.format, "DD-MM-YYYY");
+    config.daily.open_at_start = true;
+    config.save(&vault).unwrap();
+
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["future"]["a"], 1);
+    assert_eq!(json["daily"]["colour"], "red");
+    assert_eq!(json["daily"]["format"], "DD-MM-YYYY");
+    assert_eq!(json["daily"]["open_at_start"], true);
+    assert_eq!(VaultConfig::load(&vault), config);
+}
+
+#[test]
+fn save_creates_the_folder_and_leaves_no_temporary_file() {
+    let (_dir, vault) = new_vault();
+    VaultConfig::default().save(&vault).unwrap();
+    let names: Vec<_> = fs::read_dir(vault.root().join(".olivin")).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(names, vec!["config.json"]);
+    assert!(vault.scan().unwrap().is_empty());
+}

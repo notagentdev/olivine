@@ -125,7 +125,7 @@ fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool
     cx.read(|app| workspace.read(app).tabs_for_test())
 }
 
-fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn titles(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     tabs(cx, workspace).into_iter().map(|(title, _)| title).collect()
 }
 
@@ -1046,7 +1046,7 @@ fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> Str
     }
 }
 
-fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).switcher_for_test().is_some())
 }
 
@@ -2042,7 +2042,7 @@ fn appearance(cx: &TestAppContext) -> olivin_ui::Appearance {
     cx.read(|app| olivin_ui::theme(app).appearance)
 }
 
-fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
+pub(crate) fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
     cx.read(olivin_ui::theme_mode)
 }
 
