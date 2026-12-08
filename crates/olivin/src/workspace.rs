@@ -1,60 +1,551 @@
-//! An open vault on screen: sidebar, tabs, status bar. Contract: `docs/contracts.md`.
+//! An open vault on screen: sidebar, tabs and a status bar. Contract: `docs/contracts.md`.
 //!
-//! A stand-in for now: the vault's name and shape above, its graph below. The
-//! inside changes in the next task; the public API stays.
+//! The decisions that need no window (what the tab list does, what a node id or
+//! a link means, when a save is due) are plain functions at the bottom of this
+//! file, tested below them. The view only wires them to gpui.
 
-use std::time::Instant;
+use std::borrow::Borrow;
+use std::time::{Duration, Instant};
 
-use gpui::{Context, Entity, EventEmitter, IntoElement, Render, Window, div, prelude::*};
-use olivin_core::{FileKind, VaultPath};
-use olivin_graph_view::GraphView;
-use olivin_index::GraphOptions;
+use gpui::{App, Context, Entity, EventEmitter, Focusable, IntoElement, Render, Window, div, prelude::*, px};
+use olivin_canvas::CanvasDoc;
+use olivin_core::{FileKind, GraphData, Link, VaultPath};
+use olivin_editor::{Editor, EditorEvent};
+use olivin_graph_view::{GraphView, GraphViewEvent};
+use olivin_index::{GraphOptions, LinkIndex};
 use olivin_ui::theme;
+use olivin_vault::VaultEvent;
+use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
+use crate::Change;
 use crate::Session;
+use crate::live::{self, DiskChange, LiveVault};
+use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 
+/// The width of the sidebar, in pixels.
+const SIDEBAR_WIDTH: f32 = 260.;
+/// How long after the last change a tab is written to disk.
+const AUTOSAVE: Duration = Duration::from_secs(1);
+
+/// What the workspace tells the rest of the app.
 pub enum WorkspaceEvent {
     /// The user wants to leave this vault.
     CloseVault,
 }
 
+impl EventEmitter<WorkspaceEvent> for Workspace {}
+
+/// What a tab shows, without the view behind it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    /// A file in the vault, as a note or a whiteboard tab.
+    File(VaultPath),
+    /// The vault's graph.
+    Graph,
+}
+
+impl Target {
+    /// The file this target is, unless it is the graph.
+    fn path(&self) -> Option<&VaultPath> {
+        match self {
+            Self::File(path) => Some(path),
+            Self::Graph => None,
+        }
+    }
+}
+
+/// The view a tab keeps alive while other tabs are shown.
+enum TabKind {
+    Note(Entity<Editor>),
+    Canvas(Entity<WhiteboardView>),
+    Graph(Entity<GraphView>),
+}
+
+struct Tab {
+    target: Target,
+    kind: TabKind,
+    save: SaveState,
+}
+
+impl Borrow<Target> for Tab {
+    fn borrow(&self) -> &Target {
+        &self.target
+    }
+}
+
+impl Tab {
+    fn path(&self) -> Option<&VaultPath> {
+        self.target.path()
+    }
+
+    /// The text this tab holds, unless it is the graph or cannot be written.
+    fn document(&self, cx: &App) -> Option<Result<String, String>> {
+        match &self.kind {
+            TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
+            TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
+            TabKind::Graph(_) => None,
+        }
+    }
+}
+
+/// Unsaved edits, and the token a pending save is matched against.
+#[derive(Debug, Default)]
+struct SaveState {
+    dirty: bool,
+    /// Bumped by every change and every save, so a timer can tell it was overtaken.
+    generation: u64,
+}
+
+impl SaveState {
+    /// An edit: the tab is dirty, and returns the token a save must carry.
+    fn changed(&mut self) -> u64 {
+        self.dirty = true;
+        self.generation += 1;
+        self.generation
+    }
+
+    /// The result of a save: a success clears the mark, a failure keeps it.
+    fn saved(&mut self, ok: bool) {
+        if ok {
+            self.dirty = false;
+        }
+        self.generation += 1;
+    }
+
+    /// Whether a save that started with `generation` is still the one to do.
+    fn due(&self, generation: u64) -> bool {
+        self.dirty && self.generation == generation
+    }
+}
+
 /// An open vault on screen.
 pub struct Workspace {
     session: Session,
-    warnings: Vec<String>,
-    graph: Entity<GraphView>,
+    sidebar: Entity<Sidebar>,
+    tab_bar: Entity<TabBar>,
+    tabs: Vec<Tab>,
+    active: Option<usize>,
+    /// The file last marked active in the sidebar, so it is not rebuilt every frame.
+    active_shown: Option<VaultPath>,
+    /// The last error or warning. While there is none the note count is shown.
+    status: Option<String>,
+    /// Watching stops when this is dropped, with the workspace.
+    _live: Option<LiveVault>,
 }
 
-impl EventEmitter<WorkspaceEvent> for Workspace {}
-
 impl Workspace {
-    pub fn new(session: Session, warnings: Vec<String>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let graph = cx.new(|cx| {
-            let started = Instant::now();
-            let graph = session.graph(&GraphOptions::default());
-            if std::env::var_os("OLIVIN_PERF").is_some() {
-                eprintln!(
-                    "olivin perf: graph in {:?}, {} nodes, {} edges",
-                    started.elapsed(),
-                    graph.nodes.len(),
-                    graph.edges.len()
-                );
+    pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
+        let tab_bar = cx.new(TabBar::new);
+        cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
+            this.sidebar_event(event, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
+            TabBarEvent::Activate(index) => this.activate(index, window, cx),
+            TabBarEvent::Close(index) => this.close(index, window, cx),
+        })
+        .detach();
+
+        let mut status = warnings_line(&warnings);
+        let this = cx.weak_entity();
+        let live = match live::watch(session.vault(), cx, move |events, app| {
+            this.update(app, |workspace, cx| workspace.apply_events(events, cx)).ok();
+        }) {
+            Ok(live) => Some(live),
+            Err(error) => {
+                status = Some(format!("cannot watch the vault: {error}"));
+                None
             }
-            let mut view = GraphView::new(cx);
-            view.set_graph(graph, cx);
-            view
-        });
-        Self { session, warnings, graph }
+        };
+
+        Self { session, sidebar, tab_bar, tabs: Vec::new(), active: None, active_shown: None, status, _live: live }
     }
 
-    /// Opens a note or canvas in a tab. Not this task: the workspace is a stand-in.
-    pub fn open_path(&mut self, _path: &VaultPath, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Opens a note or a whiteboard in a tab, or activates the tab it is in.
+    pub fn open_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = position(&self.tabs, &Target::File(path.clone())) {
+            return self.activate(index, window, cx);
+        }
+        let text = match self.session.vault().read(path) {
+            Ok(text) => text,
+            Err(error) => return self.report(format!("{path}: {error}"), cx),
+        };
+        let kind = match path.kind() {
+            FileKind::Note => TabKind::Note(cx.new(|cx| Editor::new(text, cx))),
+            FileKind::Canvas => match CanvasDoc::from_json(&text) {
+                Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
+                Err(error) => return self.report(format!("{path}: {error}"), cx),
+            },
+            FileKind::Other => return self.report(format!("{path} is not a note or a whiteboard"), cx),
+        };
+        self.push_tab(Target::File(path.clone()), kind, window, cx);
+    }
 
-    /// Shows the graph. It is already on screen in the stand-in.
-    pub fn open_graph(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Shows the graph, or activates it when it is already open.
+    pub fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = position(&self.tabs, &Target::Graph) {
+            return self.activate(index, window, cx);
+        }
+        let graph = self.graph_data();
+        let view = cx.new(GraphView::new);
+        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        self.push_tab(Target::Graph, TabKind::Graph(view), window, cx);
+    }
 
-    /// Writes every unsaved tab now. Nothing can be unsaved yet.
-    pub fn save_all(&mut self, _cx: &mut Context<Self>) {}
+    /// Writes every unsaved tab now.
+    pub fn save_all(&mut self, cx: &mut Context<Self>) {
+        for index in 0..self.tabs.len() {
+            if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+                self.save(index, cx);
+            }
+        }
+    }
+
+    /// The tab holding `target`, when it is still open.
+    fn index_of(&self, target: &Target) -> Option<usize> {
+        position(&self.tabs, target)
+    }
+
+    fn push_tab(&mut self, target: Target, kind: TabKind, window: &mut Window, cx: &mut Context<Self>) {
+        match &kind {
+            TabKind::Note(view) => {
+                cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
+                    this.editor_event(view, event, window, cx)
+                })
+                .detach();
+            }
+            TabKind::Canvas(view) => {
+                cx.subscribe_in(view, window, |this, view, event: &WhiteboardEvent, window, cx| {
+                    this.whiteboard_event(view, event, window, cx)
+                })
+                .detach();
+            }
+            TabKind::Graph(view) => {
+                cx.subscribe_in(view, window, |this, _, event: &GraphViewEvent, window, cx| {
+                    let GraphViewEvent::NodeActivated(id) = event;
+                    this.node_activated(id, window, cx);
+                })
+                .detach();
+            }
+        }
+        self.tabs.push(Tab { target, kind, save: SaveState::default() });
+        let index = self.tabs.len() - 1;
+        self.refresh(cx);
+        self.activate(index, window, cx);
+    }
+
+    fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let handle = match &tab.kind {
+            TabKind::Note(view) => view.focus_handle(cx),
+            TabKind::Canvas(view) => view.focus_handle(cx),
+            TabKind::Graph(view) => view.focus_handle(cx),
+        };
+        self.active = Some(index);
+        window.focus(&handle);
+        self.refresh(cx);
+    }
+
+    fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.get(index).is_none() {
+            return;
+        }
+        if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+            self.save(index, cx);
+        }
+        // A save that failed keeps its tab: closing it would drop the edits.
+        if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+            return;
+        }
+        let len = self.tabs.len();
+        let was_active = self.active == Some(index);
+        self.tabs.remove(index);
+        self.active = active_after_close(len, self.active, index);
+        match self.active {
+            Some(next) if was_active => self.activate(next, window, cx),
+            _ => self.refresh(cx),
+        }
+    }
+
+    /// Writes one tab, and says so in the status bar when it cannot.
+    fn save(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(path) = tab.path().cloned() else { return };
+        let is_note = matches!(tab.kind, TabKind::Note(_));
+        let text = match tab.document(cx) {
+            Some(Ok(text)) => text,
+            Some(Err(error)) => return self.report(format!("{path}: {error}"), cx),
+            None => return,
+        };
+        let result = if is_note { self.session.save_note(&path, &text) } else { self.session.save_file(&path, &text) };
+        match result {
+            Ok(change) => {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.save.saved(true);
+                }
+                self.changed(change, cx);
+            }
+            Err(error) => {
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.save.saved(false);
+                }
+                self.report(format!("cannot save {path}: {error}"), cx);
+            }
+        }
+    }
+
+    /// An edit: the tab is dirty, and is written a second after the last change.
+    fn edited(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let generation = tab.save.changed();
+        let target = tab.target.clone();
+        self.refresh(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE).await;
+            this.update(cx, |this, cx| {
+                if let Some(index) = this.index_of(&target)
+                    && this.tabs.get(index).is_some_and(|tab| tab.save.due(generation))
+                {
+                    this.save(index, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Relabels the tabs, marks the active file in the sidebar and the graph.
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let active = self.active.filter(|index| *index < self.tabs.len());
+        let labels: Vec<TabLabel> =
+            self.tabs.iter().map(|tab| TabLabel { title: title(&tab.target), dirty: tab.save.dirty }).collect();
+        let bar = self.tab_bar.clone();
+        bar.update(cx, |bar, cx| bar.set_tabs(labels, active, cx));
+
+        let file = active.and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned();
+        if let Some(index) = self.index_of(&Target::Graph)
+            && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
+        {
+            let view = view.clone();
+            let id = file.as_ref().map(|path| path.as_str().to_string());
+            view.update(cx, |view, cx| view.set_highlighted(id, cx));
+        }
+        if self.active_shown != file {
+            self.active_shown = file.clone();
+            let sidebar = self.sidebar.clone();
+            sidebar.update(cx, |sidebar, cx| sidebar.set_active(file, cx));
+        }
+        cx.notify();
+    }
+
+    /// Applies what a session change means for the views.
+    fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        if change.entries {
+            let entries = self.session.entries().to_vec();
+            let sidebar = self.sidebar.clone();
+            sidebar.update(cx, |sidebar, cx| sidebar.set_entries(entries, cx));
+        }
+        if change.graph {
+            self.set_graph(cx);
+        }
+        self.refresh(cx);
+    }
+
+    /// Rebuilds the graph of the open graph tab, timing it under `OLIVIN_PERF`.
+    fn set_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::Graph) else { return };
+        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
+        let graph = self.graph_data();
+        view.update(cx, |view, cx| view.set_graph(graph, cx));
+    }
+
+    fn graph_data(&self) -> GraphData {
+        let start = Instant::now();
+        let graph = self.session.graph(&GraphOptions::default());
+        if std::env::var_os("OLIVIN_PERF").is_some() {
+            eprintln!(
+                "olivin perf: graph in {:?}, {} nodes, {} edges",
+                start.elapsed(),
+                graph.nodes.len(),
+                graph.edges.len()
+            );
+        }
+        graph
+    }
+
+    /// Folds a batch from the watcher into one session change and one refresh.
+    fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
+        let mut combined = Change::default();
+        for event in events {
+            let paths: Vec<VaultPath> = match &event {
+                VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
+                VaultEvent::Rescan => self.tabs.iter().filter_map(|tab| tab.path().cloned()).collect(),
+            };
+            match self.session.apply(&event) {
+                Ok(change) => {
+                    combined.entries |= change.entries;
+                    combined.graph |= change.graph;
+                    combined.paths.extend(change.paths);
+                }
+                Err(error) => self.report(format!("cannot read the vault: {error}"), cx),
+            }
+            for path in paths {
+                self.disk_event(&path, cx);
+            }
+        }
+        self.changed(combined, cx);
+    }
+
+    /// Compares an open file with its copy on disk.
+    fn disk_event(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
+        let Some(tab) = self.tabs.get(index) else { return };
+        let dirty = tab.save.dirty;
+        let Some(Ok(open)) = tab.document(cx) else { return };
+        let disk = match self.session.vault().read(path) {
+            Ok(text) => text,
+            Err(_) => return self.gone(path, cx),
+        };
+        match live::disk_change(&open, dirty, &disk) {
+            DiskChange::Ignore => {}
+            DiskChange::Reload => self.reload(index, path, &disk, cx),
+            DiskChange::Conflict => self.report(format!("{} changed on disk", path.file_name()), cx),
+        }
+    }
+
+    /// Takes the text from disk into an open tab that had no unsaved edits.
+    fn reload(&mut self, index: usize, path: &VaultPath, text: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        match &tab.kind {
+            TabKind::Note(view) => {
+                let view = view.clone();
+                let text = text.to_string();
+                view.update(cx, |view, cx| view.set_text(text, cx));
+            }
+            TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
+                Ok(doc) => {
+                    let view = view.clone();
+                    view.update(cx, |view, cx| view.set_doc(doc, cx));
+                }
+                Err(error) => self.report(format!("{path}: {error}"), cx),
+            },
+            TabKind::Graph(_) => {}
+        }
+    }
+
+    /// A file that was open is gone: keep it, marked unsaved, and say so.
+    fn gone(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.save.changed();
+        }
+        self.report(format!("{} was removed on disk", path.file_name()), cx);
+    }
+
+    fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SidebarEvent::Open(path) => self.open_path(path, window, cx),
+            SidebarEvent::NewNote => self.create_note(None, "Untitled", window, cx),
+            SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
+            SidebarEvent::OpenGraph => self.open_graph(window, cx),
+            SidebarEvent::CloseVault => {
+                self.save_all(cx);
+                cx.emit(WorkspaceEvent::CloseVault);
+            }
+        }
+    }
+
+    fn create_note(&mut self, folder: Option<&VaultPath>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session.create_note(folder, name) {
+            Ok(path) => self.opened(path, cx, window),
+            Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
+        }
+    }
+
+    fn create_canvas(&mut self, folder: Option<&VaultPath>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session.create_canvas(folder, name) {
+            Ok(path) => self.opened(path, cx, window),
+            Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
+        }
+    }
+
+    /// A file the app just made: refresh what lists files, then show it.
+    fn opened(&mut self, path: VaultPath, cx: &mut Context<Self>, window: &mut Window) {
+        let change = Change { entries: true, graph: true, paths: vec![path.clone()] };
+        self.changed(change, cx);
+        self.open_path(&path, window, cx);
+    }
+
+    /// Creates a note called `target`, as a link or a graph node named it.
+    fn create_named(&mut self, folder: Option<&VaultPath>, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match note_place(folder, target) {
+            Some((folder, name)) => self.create_note(folder.as_ref(), &name, window, cx),
+            None => self.report(format!("cannot create a note called {target}"), cx),
+        }
+    }
+
+    fn editor_event(
+        &mut self,
+        view: &Entity<Editor>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) =
+            self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Note(emitter) if emitter == view))
+        else {
+            return;
+        };
+        match event {
+            EditorEvent::Changed => self.edited(index, cx),
+            EditorEvent::SaveRequested => self.save(index, cx),
+            EditorEvent::OpenLink(link) => {
+                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                match link_action(self.session.index(), &from, link) {
+                    LinkAction::Open(path) => self.open_path(&path, window, cx),
+                    LinkAction::Create(target) => self.create_named(from.parent().as_ref(), &target, window, cx),
+                    LinkAction::Nothing => {}
+                }
+            }
+        }
+    }
+
+    fn whiteboard_event(
+        &mut self,
+        view: &Entity<WhiteboardView>,
+        event: &WhiteboardEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) =
+            self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Canvas(emitter) if emitter == view))
+        else {
+            return;
+        };
+        match event {
+            WhiteboardEvent::Changed => self.edited(index, cx),
+            WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
+                Some(path) => self.open_path(&path, window, cx),
+                None => self.report(format!("cannot open {file}"), cx),
+            },
+        }
+    }
+
+    fn node_activated(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match node_action(id) {
+            NodeAction::Open(path) => self.open_path(&path, window, cx),
+            NodeAction::Create(target) => self.create_named(None, &target, window, cx),
+            NodeAction::Ignore => {}
+        }
+    }
+
+    fn report(&mut self, message: impl Into<String>, cx: &mut Context<Self>) {
+        self.status = Some(message.into());
+        cx.notify();
+    }
 
     fn note_count(&self) -> usize {
         self.session.entries().iter().filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Note).count()
@@ -64,48 +555,246 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
-        let hover = theme.surface_hover;
-        let name = self.session.vault().name();
-        let notes = self.note_count();
+        let status = self.status.clone().unwrap_or_else(|| format!("{} notes", self.note_count()));
+        let document: Option<gpui::AnyElement> =
+            self.active.and_then(|index| self.tabs.get(index)).map(|tab| match &tab.kind {
+                TabKind::Note(view) => view.clone().into_any_element(),
+                TabKind::Canvas(view) => view.clone().into_any_element(),
+                TabKind::Graph(view) => view.clone().into_any_element(),
+            });
 
         div()
             .flex()
-            .flex_col()
+            .flex_row()
             .size_full()
             .bg(theme.background)
             .text_color(theme.text)
             .text_sm()
+            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().child(self.sidebar.clone()))
             .child(
                 div()
                     .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_3()
-                    .px_3()
-                    .py_2()
-                    .bg(theme.surface)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(div().child(name))
-                    .child(div().text_color(theme.text_muted).child(format!("{notes} notes")))
-                    .children(
-                        self.warnings
-                            .first()
-                            .map(|warning| div().flex_1().text_color(theme.text_muted).child(warning.clone())),
-                    )
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .overflow_hidden()
+                    .child(self.tab_bar.clone())
+                    .child(div().flex_1().overflow_hidden().children(document))
                     .child(
                         div()
-                            .id("close vault")
-                            .ml_auto()
+                            .flex_shrink_0()
                             .px_3()
                             .py_1()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(move |style| style.bg(hover))
-                            .child("Close vault")
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(WorkspaceEvent::CloseVault))),
+                            .bg(theme.surface)
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .text_color(theme.text_muted)
+                            .text_xs()
+                            .truncate()
+                            .child(status),
                     ),
             )
-            .child(div().flex_1().overflow_hidden().child(self.graph.clone()))
+    }
+}
+
+/// Where `target` is in `tabs`, if it is there.
+fn position<T: Borrow<Target>>(tabs: &[T], target: &Target) -> Option<usize> {
+    tabs.iter().position(|tab| tab.borrow() == target)
+}
+
+/// The index to keep active after closing tab `closing` of `len` tabs: the
+/// neighbour on the right, or the last tab when the closed one was the last.
+fn active_after_close(len: usize, active: Option<usize>, closing: usize) -> Option<usize> {
+    let active = active?;
+    if active < closing {
+        Some(active)
+    } else if active > closing {
+        Some(active - 1)
+    } else if closing + 1 < len {
+        Some(closing)
+    } else {
+        len.checked_sub(2)
+    }
+}
+
+/// What the tab bar calls a tab.
+fn title(target: &Target) -> String {
+    match target {
+        Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
+        Target::File(path) => path.file_name().to_string(),
+        Target::Graph => "Graph".to_string(),
+    }
+}
+
+/// What activating a graph node does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NodeAction {
+    /// The node is a file in the vault.
+    Open(VaultPath),
+    /// The node is a link to a note that does not exist yet: create it.
+    Create(String),
+    /// A tag, or something that is not a path: nothing to open.
+    Ignore,
+}
+
+/// Reads a [`olivin_core::GraphNode::id`].
+fn node_action(id: &str) -> NodeAction {
+    if let Some(target) = id.strip_prefix('?') {
+        return NodeAction::Create(target.to_string());
+    }
+    if id.starts_with('#') {
+        return NodeAction::Ignore;
+    }
+    match VaultPath::new(id) {
+        Some(path) => NodeAction::Open(path),
+        None => NodeAction::Ignore,
+    }
+}
+
+/// What a click on a link in a note does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LinkAction {
+    /// The link points at a file that exists.
+    Open(VaultPath),
+    /// The link names a note that does not exist yet: create it.
+    Create(String),
+    /// There is no target: nothing to do.
+    Nothing,
+}
+
+/// Resolves `link`, which was written in `from`.
+fn link_action(index: &LinkIndex, from: &VaultPath, link: &Link) -> LinkAction {
+    let target = link.target.trim();
+    if target.is_empty() {
+        return LinkAction::Nothing;
+    }
+    match index.resolve(target, from) {
+        Some(path) => LinkAction::Open(path.clone()),
+        None => LinkAction::Create(target.to_string()),
+    }
+}
+
+/// Where a note called `target` goes: the folder `target` names, or else
+/// `folder`, or else the root of the vault.
+///
+/// `None` when the target names no file at all.
+fn note_place(folder: Option<&VaultPath>, target: &str) -> Option<(Option<VaultPath>, String)> {
+    let target = target.trim();
+    if target.is_empty() {
+        return None;
+    }
+    match target.rsplit_once('/') {
+        Some((parent, name)) if !name.is_empty() => {
+            let parent = parent.trim().trim_start_matches('/');
+            let parent = if parent.is_empty() { None } else { Some(VaultPath::new(parent)?) };
+            Some((parent, name.to_string()))
+        }
+        _ => Some((folder.cloned(), target.to_string())),
+    }
+}
+
+/// The warnings from loading the vault as one line, when there are any.
+fn warnings_line(warnings: &[String]) -> Option<String> {
+    if warnings.is_empty() {
+        return None;
+    }
+    Some(warnings.join("; "))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olivin_core::LinkKind;
+
+    fn path(name: &str) -> VaultPath {
+        VaultPath::new(name).expect(name)
+    }
+
+    fn file(name: &str) -> Target {
+        Target::File(path(name))
+    }
+
+    fn link(target: &str) -> Link {
+        Link { kind: LinkKind::Wiki, target: target.to_string(), heading: None, alias: None, embed: false, range: 0..0 }
+    }
+
+    #[test]
+    fn position_finds_the_tab_of_a_target() {
+        let tabs = [file("a.md"), Target::Graph, file("b.canvas")];
+        assert_eq!(position(&tabs, &file("b.canvas")), Some(2));
+        assert_eq!(position(&tabs, &Target::Graph), Some(1));
+        assert_eq!(position(&tabs, &file("c.md")), None);
+    }
+
+    #[test]
+    fn closing_a_tab_keeps_a_neighbour_active() {
+        assert_eq!(active_after_close(3, Some(0), 0), Some(0));
+        assert_eq!(active_after_close(3, Some(2), 2), Some(1));
+        assert_eq!(active_after_close(3, Some(0), 2), Some(0));
+        assert_eq!(active_after_close(3, Some(2), 0), Some(1));
+        assert_eq!(active_after_close(1, Some(0), 0), None);
+        assert_eq!(active_after_close(2, Some(0), 0), Some(0));
+        assert_eq!(active_after_close(3, None, 1), None);
+    }
+
+    #[test]
+    fn titles_name_what_a_tab_shows() {
+        assert_eq!(title(&file("notes/idea.md")), "idea");
+        assert_eq!(title(&file("boards/plan.canvas")), "plan.canvas");
+        assert_eq!(title(&Target::Graph), "Graph");
+    }
+
+    #[test]
+    fn node_action_reads_graph_ids() {
+        assert_eq!(node_action("notes/a.md"), NodeAction::Open(path("notes/a.md")));
+        assert_eq!(node_action("?missing note"), NodeAction::Create("missing note".to_string()));
+        assert_eq!(node_action("#tag"), NodeAction::Ignore);
+        assert_eq!(node_action(""), NodeAction::Ignore);
+    }
+
+    #[test]
+    fn link_action_resolves_or_creates_a_note() {
+        let mut index = LinkIndex::new();
+        index.add_file(path("notes/a.md"));
+        let from = path("notes/b.md");
+        assert_eq!(link_action(&index, &from, &link("a")), LinkAction::Open(path("notes/a.md")));
+        assert_eq!(link_action(&index, &from, &link("missing")), LinkAction::Create("missing".to_string()));
+        assert_eq!(link_action(&index, &from, &link("")), LinkAction::Nothing);
+        assert_eq!(link_action(&index, &from, &link("  ")), LinkAction::Nothing);
+    }
+
+    #[test]
+    fn note_place_keeps_the_folder_a_target_names() {
+        let from = path("notes/deep/a.md");
+        let folder = from.parent();
+        assert_eq!(note_place(folder.as_ref(), "new"), Some((Some(path("notes/deep")), "new".to_string())));
+        assert_eq!(note_place(folder.as_ref(), "ideas/new"), Some((Some(path("ideas")), "new".to_string())));
+        assert_eq!(note_place(None, "new"), Some((None, "new".to_string())));
+        assert_eq!(note_place(None, " /new "), Some((None, "new".to_string())));
+        assert_eq!(note_place(None, "  "), None);
+    }
+
+    #[test]
+    fn warnings_line_joins_the_warnings() {
+        assert_eq!(warnings_line(&[]), None);
+        assert_eq!(warnings_line(&["a: bad".to_string()]), Some("a: bad".to_string()));
+        assert_eq!(warnings_line(&["a".to_string(), "b".to_string()]), Some("a; b".to_string()));
+    }
+
+    #[test]
+    fn save_state_tracks_the_last_change() {
+        let mut save = SaveState::default();
+        assert!(!save.dirty);
+        let first = save.changed();
+        assert!(save.dirty);
+        let second = save.changed();
+        assert!(!save.due(first));
+        assert!(save.due(second));
+        save.saved(true);
+        assert!(!save.dirty);
+        assert!(!save.due(second));
+        save.changed();
+        save.saved(false);
+        assert!(save.dirty);
     }
 }
