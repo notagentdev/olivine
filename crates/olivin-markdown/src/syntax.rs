@@ -176,6 +176,12 @@ impl SyntaxCache {
         Self::default()
     }
 
+    /// What the last [`update`](Self::update) returned, for a reader that has no text at hand.
+    /// Empty before the first update.
+    pub fn syntax(&self) -> &Syntax {
+        &self.syntax
+    }
+
     /// The same as [`syntax`], using the work of the last call for the parts that did not change.
     pub fn update(&mut self, text: &str) -> &Syntax {
         if text == self.text {

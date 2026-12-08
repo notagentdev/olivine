@@ -757,6 +757,18 @@ fn check(cache: &mut SyntaxCache, text: &str) {
 }
 
 #[test]
+fn the_cache_hands_out_its_last_read_without_the_text() {
+    let mut cache = SyntaxCache::new();
+    assert!(cache.syntax().lines.is_empty(), "a cache that read nothing holds no lines");
+    let text = "# Title\ntext with **bold**\n";
+    assert_eq!(&cache.update(text).clone(), cache.syntax(), "the reader disagrees with update's own answer");
+    assert_eq!(cache.syntax(), &syntax(text));
+    let changed = "# Title\ntext with **bold** and more\n";
+    cache.update(changed);
+    assert_eq!(cache.syntax(), &syntax(changed));
+}
+
+#[test]
 fn the_cache_types_a_note_character_by_character() {
     let notes = [
         "# Title\n\nSome **bold** and `code` and [[note|alias]].\n\n- [x] done\n- item\n",
