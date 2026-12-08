@@ -1,1 +1,252 @@
 //! The window's root view: picker, then loading, then workspace. Contract: `docs/contracts.md`.
+
+use std::path::PathBuf;
+use std::time::Instant;
+
+use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*};
+use olivin_core::VaultPath;
+use olivin_ui::theme;
+use olivin_vault::VaultRegistry;
+
+use crate::Session;
+use crate::picker::{PickerEvent, VaultPicker, folder_name};
+use crate::workspace::{Workspace, WorkspaceEvent};
+
+/// What the command line asked the app to do.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Launch {
+    /// The vault folder: the first argument that is not `--graph`.
+    pub vault: Option<PathBuf>,
+    /// Vault paths to open in that vault.
+    pub open: Vec<String>,
+    /// Show the graph.
+    pub graph: bool,
+}
+
+impl Launch {
+    /// Reads the arguments without the program name.
+    pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
+        let mut launch = Self::default();
+        for arg in args {
+            if arg == "--graph" {
+                launch.graph = true;
+            } else if launch.vault.is_some() {
+                launch.open.push(arg);
+            } else {
+                launch.vault = Some(PathBuf::from(arg));
+            }
+        }
+        launch
+    }
+}
+
+/// What the window shows.
+enum Phase {
+    /// No vault: the list of known ones.
+    Picker(Entity<VaultPicker>),
+    /// A vault is loading; its folder name.
+    Loading(String),
+    /// A vault is open.
+    Workspace(Entity<Workspace>),
+}
+
+/// The window's root view.
+pub struct Root {
+    phase: Phase,
+    registry: VaultRegistry,
+}
+
+impl Root {
+    pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let registry = VaultRegistry::load();
+        // The phase below is replaced at once, by `open` or by `show_picker`.
+        let mut root = Self { phase: Phase::Loading(String::new()), registry };
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |_, cx| {
+            this.update(cx, |root, cx| root.save_all(cx)).ok();
+            true
+        });
+        match launch.vault.clone() {
+            Some(path) => root.open(path, Some(launch), window, cx),
+            None => root.show_picker(None, window, cx),
+        }
+        root
+    }
+
+    /// Shows the picker over a freshly read vault list.
+    fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.registry = VaultRegistry::load();
+        let vaults = self.registry.vaults().to_vec();
+        let picker = cx.new(|cx| {
+            let mut picker = VaultPicker::new(vaults, cx);
+            picker.set_error(error, cx);
+            picker
+        });
+        cx.subscribe_in(&picker, window, |this, _, event: &PickerEvent, window, cx| match event {
+            PickerEvent::Open(path) => this.open(path.clone(), None, window, cx),
+        })
+        .detach();
+        window.set_window_title("Olivin");
+        self.phase = Phase::Picker(picker);
+        cx.notify();
+    }
+
+    /// Loads the vault at `path` off the UI thread. `launch` is the command line,
+    /// applied once the vault it named is on screen.
+    fn open(&mut self, path: PathBuf, launch: Option<Launch>, window: &mut Window, cx: &mut Context<Self>) {
+        if !path.is_dir() {
+            self.show_picker(Some(format!("{} is not a folder", path.display())), window, cx);
+            return;
+        }
+        self.phase = Phase::Loading(folder_name(&path));
+        cx.notify();
+
+        let load_path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = Instant::now();
+                    let result = Session::load(&load_path);
+                    if let Ok((session, _)) = &result
+                        && std::env::var_os("OLIVIN_PERF").is_some()
+                    {
+                        eprintln!("olivin perf: load {:?}, {} entries", started.elapsed(), session.entries().len());
+                    }
+                    result
+                })
+                .await;
+            match result {
+                Ok((session, warnings)) => {
+                    this.update_in(cx, |this, window, cx| this.opened(path, session, warnings, launch, window, cx))
+                        .ok();
+                }
+                Err(error) => {
+                    let message = format!("{}: {error}", path.display());
+                    this.update_in(cx, |this, window, cx| this.show_picker(Some(message), window, cx)).ok();
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Shows what `Session::load` read: the workspace, remembering the vault.
+    fn opened(
+        &mut self,
+        path: PathBuf,
+        session: Session,
+        mut warnings: Vec<String>,
+        launch: Option<Launch>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(error) = self.registry.touch(&path) {
+            warnings.push(format!("olivin: cannot remember the vault: {error}"));
+        }
+        let workspace = cx.new(|cx| Workspace::new(session, warnings, window, cx));
+        cx.subscribe_in(&workspace, window, |this, _, event: &WorkspaceEvent, window, cx| match event {
+            WorkspaceEvent::CloseVault => this.close_vault(window, cx),
+        })
+        .detach();
+        window.set_window_title(&format!("Olivin — {}", folder_name(&path)));
+        self.phase = Phase::Workspace(workspace.clone());
+        cx.notify();
+
+        let Some(launch) = launch else { return };
+        let app: &mut App = cx;
+        for target in launch.open {
+            match VaultPath::new(&target) {
+                Some(path) => workspace.update(app, |workspace, cx| workspace.open_path(&path, window, cx)),
+                None => eprintln!("olivin: not a path in the vault: {target}"),
+            }
+        }
+        if launch.graph {
+            workspace.update(app, |workspace, cx| workspace.open_graph(window, cx));
+        }
+    }
+
+    /// Leaves the vault: the picker, with the vault list as it is on disk now.
+    fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_all(cx);
+        self.show_picker(None, window, cx);
+    }
+
+    /// Writes every unsaved tab before the vault or the window closes.
+    fn save_all(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Workspace(workspace) = &self.phase {
+            let workspace = workspace.clone();
+            workspace.update(cx, |workspace, cx| workspace.save_all(cx));
+        }
+    }
+}
+
+impl Render for Root {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx).clone();
+        match &self.phase {
+            Phase::Picker(picker) => picker.clone().into_any_element(),
+            Phase::Loading(name) => div()
+                .size_full()
+                .bg(theme.background)
+                .text_color(theme.text)
+                .text_sm()
+                .child(format!("Opening {name}…"))
+                .into_any_element(),
+            Phase::Workspace(workspace) => workspace.clone().into_any_element(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(args: &[&str]) -> Launch {
+        Launch::from_args(args.iter().map(|arg| (*arg).to_string()))
+    }
+
+    #[test]
+    fn nothing() {
+        let launch = args(&[]);
+        assert_eq!(launch.vault, None);
+        assert!(launch.open.is_empty());
+        assert!(!launch.graph);
+    }
+
+    #[test]
+    fn a_vault() {
+        let launch = args(&["/vaults/notes"]);
+        assert_eq!(launch.vault.as_deref(), Some(std::path::Path::new("/vaults/notes")));
+        assert!(launch.open.is_empty());
+        assert!(!launch.graph);
+    }
+
+    #[test]
+    fn a_vault_with_files() {
+        let launch = args(&["/vaults/notes", "a.md", "folder/b.canvas"]);
+        assert_eq!(launch.vault.as_deref(), Some(std::path::Path::new("/vaults/notes")));
+        assert_eq!(launch.open, ["a.md", "folder/b.canvas"]);
+        assert!(!launch.graph);
+    }
+
+    #[test]
+    fn graph_in_every_position() {
+        for argv in [
+            vec!["--graph", "/vaults/notes", "a.md"],
+            vec!["/vaults/notes", "--graph", "a.md"],
+            vec!["/vaults/notes", "a.md", "--graph"],
+            vec!["--graph"],
+            vec!["--graph", "--graph"],
+        ] {
+            let launch = args(&argv);
+            assert!(launch.graph, "{argv:?}");
+        }
+        assert_eq!(
+            args(&["--graph", "/vaults/notes", "a.md"]).vault.as_deref(),
+            Some(std::path::Path::new("/vaults/notes"))
+        );
+        assert_eq!(args(&["/vaults/notes", "--graph", "a.md"]).open, ["a.md"]);
+        assert_eq!(args(&["/vaults/notes", "a.md", "--graph"]).open, ["a.md"]);
+        assert_eq!(args(&["--graph"]).vault, None);
+    }
+}
