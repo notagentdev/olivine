@@ -16,7 +16,7 @@ These are checked before anything is merged. Work that breaks one is rejected.
 5. **Save disk space.** Never build with `--release`. Never change `[profile.*]` in the root `Cargo.toml` (no debug info, no incremental caches, on purpose). Do not set `CARGO_TARGET_DIR`. Do not create extra target directories.
 6. **Cross-platform.** No code that only works on one OS. Paths go through `std::path` and `olivin_core::VaultPath`; never build paths with string concatenation or assume `/`. Key bindings use gpui's `secondary` modifier (Cmd on macOS, Ctrl elsewhere), never `cmd` or `ctrl` directly.
 7. **Stay in your crate.** A task names the crate you own. Do not edit other crates, the root `Cargo.toml`, `AGENTS.md` or `docs/`. If a contract in another crate is wrong or missing something, do not work around it and do not change it: tell the orchestrator.
-8. **Tests come with the code.** New logic has tests in the same crate. `cargo test -p <your crate>` passes.
+8. **Tests come with the code.** New logic has tests in the same crate. `cargo test -p <your crate>` passes. In a view, every interaction you add (a click, a key, a drag) gets a headless UI test with simulated input: `docs/gpui.md`, "Headless UI tests".
 
 ## Commands
 

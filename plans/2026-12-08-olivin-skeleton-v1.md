@@ -37,6 +37,15 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 16. Measure the graph view on a generated vault of several thousand notes and tune simulation and drawing until frame times stay within one display refresh during pan, zoom and drag.
 - [ ] 17. (Workflow added in `.github/workflows/ci.yml`; it has not run, the repository has no remote yet, so platform differences are still unknown.) Add the continuous-integration workflow that builds and tests on macOS, Windows and Linux, and resolve platform differences it reveals in paths, key bindings and system libraries.
 
+### Second stage: the first features on the skeleton
+
+- [ ] 18. Show notes as styled Markdown source in the editor, and give the editor a single-line input mode for search fields.
+- [ ] 19. Add name matching, full-text search, link rewriting for renames and the local graph to the index.
+- [ ] 20. Keep the graph view within one display refresh at 10,000 nodes by lowering detail while the picture moves, with the full picture at rest.
+- [ ] 21. Let whiteboard file cards show their note, add fit-to-view keys and a way to add a note as a card.
+- [ ] 22. Add the links panel, the workspace keys and quitting with a save to the app.
+- [ ] 23. Build the quick switcher, the search panel, renaming and deleting from the sidebar, graph filters and the local graph into the app on top of steps 18 to 22.
+
 ## Verification Criteria
 
 - The workspace builds without warnings and all tests pass on the pinned toolchain with one build command and one test command from the repository root.

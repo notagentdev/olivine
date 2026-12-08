@@ -68,6 +68,21 @@ pub fn parse(text: &str) -> ParsedNote;
 
 Field meanings are documented on `ParsedNote`, `Link` and `Heading` in `olivin-core`.
 
+```rust
+pub fn styles(text: &str) -> Vec<StyleRun>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StyleRun { pub range: Range<usize>, pub style: Style }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style { Heading(u8), Strong, Emphasis, Strikethrough, Code, CodeBlock, Quote, ListMarker, FrontMatter, Link, Tag, Markup }
+```
+
+- `styles`: how each part of a note is to be shown, for a view that draws the source text itself. Ranges are bytes of `text` on character boundaries, sorted by start, the longer run first where two start together. Runs may lie inside one another (emphasis inside a heading); two runs never overlap partly.
+- What is recognised: ATX headings (the whole line, with its level); `**strong**` and `__strong__`; `*emphasis*` and `_emphasis_`; `~~strikethrough~~`; inline code; fenced code blocks (the fences included); block quotes (`>` lines); list markers (`-`, `*`, `+`, `1.`, and a task box `[ ]` / `[x]` after one); the front matter block; links and tags.
+- `Link` runs have exactly the ranges `parse` reports for the same text. What is code or front matter for `parse` is code or front matter here, and nothing inside it gets another style.
+- `Markup` marks the syntax characters themselves (`#`, `**`, `` ` ``, `~~`, `>`), inside the run they belong to, so a view can dim them.
+
 - Front matter: a block at the very start of the text between two `---` lines. Keys read: `title`; `aliases` or `alias`; `tags` or `tag`. Forms to support: `key: value`, `key: [a, b]`, and a block list (`key:` followed by `- a` lines). Values may be quoted with `"` or `'`. A tag value may start with `#`; a `tags` string may list several tags separated by commas or spaces. Anything else in the front matter is ignored. Nothing inside front matter is a link, tag or heading of the body.
 - Wikilinks: `[[target]]`, `[[target|alias]]`, `[[target#heading]]`, `[[target#heading|alias]]`, `[[#heading]]`, and each with a leading `!` as an embed. Parts are trimmed. A link does not span lines. `[[]]` is not a link.
 - Markdown links: `[text](dest)` and `![alt](dest)`. Recorded only if `dest` has no URL scheme (`https:`, `mailto:`, …). `dest` may be wrapped in `<…>`, may be followed by a `"title"`, and is percent-decoded (`%20`). `#heading` is split off into `heading`; a `dest` that is only `#heading` gives an empty `target`.
@@ -115,6 +130,47 @@ impl LinkIndex {
   - `GraphNode::id` as documented in `olivin-core`. `label`: the file stem for notes and canvases, the file name for attachments, the target as first written for unresolved nodes, `#tag` for tags.
   - Edges: one per linked pair regardless of direction and count, no self-loops. `degree` is filled in.
   - Nodes are sorted by `id`, so the same vault always gives the same graph.
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkEdit { pub range: Range<usize>, pub text: String }
+
+impl LinkIndex {
+    pub fn rename_edits(&self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)>;
+    pub fn local_graph(&self, center: &VaultPath, depth: u32, options: &GraphOptions) -> GraphData;
+}
+```
+
+- `rename_edits`: the changes to make in note texts so that links survive files being moved. `moves` lists files as (old path, new path); a folder is given as its files. The result names each note that needs changes by the path it has **before** the moves, with its edits sorted by `range.start`, not overlapping. `range` is in bytes of the note's text as it was last given to `set_note`; `text` replaces it and is a complete link.
+  - After the moves and the edits, every link that resolved to a moved file resolves to that file at its new path, and every link inside a moved note still resolves to the file it resolved to before.
+  - A link is only edited if it would otherwise resolve differently. The new link keeps the form of the old one: wikilink or Markdown link, embed, heading, alias, whether the target was written as a bare name or a path and with or without `.md`. A bare name stays a bare name where that still resolves to the right file, else it becomes the full path. A Markdown link's destination is percent-encoded where needed.
+  - Unresolved links are never edited. The index itself is not changed.
+- `local_graph`: the part of `graph(options)` within `depth` edges of `center`, in either direction; `depth` 0 is the centre alone. Same node and edge rules, `degree` counted within the returned graph. A `center` the index does not know gives an empty graph.
+
+```rust
+// names.rs: finding a file by typing part of its name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NameMatch { pub index: usize, pub score: i32, pub positions: Vec<usize> }
+pub fn match_names(query: &str, names: &[&str], limit: usize) -> Vec<NameMatch>;
+
+// search.rs: full-text search over the notes of a vault.
+pub struct SearchIndex { /* private */ }
+impl SearchIndex {
+    pub fn new() -> Self;
+    pub fn set(&mut self, path: VaultPath, text: &str);
+    pub fn remove(&mut self, path: &VaultPath);
+    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult>;
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchResult { pub path: VaultPath, pub name_match: bool, pub count: u32, pub lines: Vec<LineHit> }
+#[derive(Clone, Debug, PartialEq)]
+pub struct LineHit { pub line: u32, pub offset: usize, pub text: String, pub matches: Vec<Range<usize>> }
+// SearchIndex implements Default.
+```
+
+- `match_names`: the characters of `query` must appear in a name in order, ignoring case; whitespace in the query is ignored. `index` is the position in `names`, `positions` the byte offsets of the matched characters in that name (for highlighting). Best first, at most `limit`. Better: a match in the last path segment (the file name) than in a folder name; at the start of a word; consecutive characters; a shorter name. Ties keep the order of `names`. An empty query returns the first `limit` names in order, with no positions.
+- `SearchIndex::search`: the query is split at whitespace into terms; a part in double quotes is one term. Case is ignored. A note matches if every term occurs in its text or its path. `count` is the number of occurrences of the terms in the text; `name_match` says that every term occurs in the path. `lines` holds the first lines that contain a term, at most 5 per note: `line` counts from 0, `offset` is the byte offset of the line's start in the note, `text` is the line without its line break, cut to about 200 bytes around the first match on a character boundary, and `matches` are the term occurrences as byte ranges in `text`. Results: notes with `name_match` first, then by `count` descending, then by path; at most `limit` notes. An empty query (no terms) gives no results.
+- Both are made for a keystroke: 10,000 names, or 10,000 notes of 2 KB, are answered in a few milliseconds.
 
 ## olivin-layout
 
@@ -166,9 +222,17 @@ impl WhiteboardView {
     pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>);
 }
 pub enum WhiteboardEvent { Changed, OpenFile(String) }
+
+impl WhiteboardView {
+    pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>);
+    pub fn add_file_card(&mut self, file: String, cx: &mut Context<Self>);
+}
 ```
 
-- `init` binds the whiteboard's keys (undo, redo, delete). The app calls it once at startup.
+- `set_file_texts`: what file cards show. The key is a card's `file` path as written in the document; the value is the text of that file. A file card with a text shows the file name as its title and the beginning of the text below it; without one it shows the name only. The app sets this after opening a board and whenever those files change. It emits nothing.
+- `add_file_card`: a new file card for `file` in the middle of what the view shows, selected, as one undo step; emits `Changed`.
+- Keys, besides undo, redo and delete: `shift-1` fits the whole board into the view, `shift-2` the selection, `secondary-a` selects everything.
+- `init` binds the whiteboard's keys. The app calls it once at startup.
 - `Changed` is emitted once after every user action that changed the document, including undo and redo. `OpenFile(path)` when a file card is double-clicked.
 - `set_doc` shows another state of the same board (the file changed on disk): the camera stays, selection and undo history are cleared, `Changed` is not emitted.
 - A double-click on a text card edits its text in place; a double-click on the empty background creates a card and edits it. The edit ends with Escape or a click outside the card and is one undo step.
@@ -182,9 +246,16 @@ impl Editor {
     pub fn text(&self) -> &str;
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>);
     pub fn move_to_end(&mut self, cx: &mut Context<Self>);
+    pub fn move_to(&mut self, offset: usize, cx: &mut Context<Self>);
+    pub fn select_all(&mut self, cx: &mut Context<Self>);
+    pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
 ```
+
+- An editor made with `new` shows its text as Markdown source with the styles of `olivin_markdown::styles`: headings and strong text bold, emphasis italic, strikethrough struck, code, quotes and front matter muted, links, tags and list markers in the accent colour, markup characters muted. Every character stays visible and editable, and all text has one size.
+- `move_to`: the caret goes to the byte `offset` (clamped to the text, moved back to a character boundary), with no selection, and is scrolled into view. `select_all` selects the whole text. Neither emits anything.
+- `single_line`: an input field. One line, no wrapping, no styles; the text scrolls sideways to keep the caret in view; `placeholder` is shown muted while the text is empty. A line break cannot be typed, and pasted line breaks become spaces. Its key context is `Input`, not `Editor`, and `enter`, `escape`, `up`, `down` and `tab` are not bound in it: the view that hosts the field binds those itself. `Changed` is emitted as for any editor.
 
 - `init` binds the editor's keys. The app calls it once at startup.
 - `Changed` after every edit by the user, not after `set_text`. `SaveRequested` on `secondary-s`.
@@ -242,6 +313,13 @@ impl TabBar {
 }
 pub enum TabBarEvent { Activate(usize), Close(usize) }
 
+// links.rs: the links of the open note, at the right edge of the workspace.
+impl LinksPanel {
+    pub fn new(cx: &mut Context<Self>) -> Self;
+    pub fn set_links(&mut self, note: Option<VaultPath>, backlinks: Vec<VaultPath>, outgoing: Vec<VaultPath>, cx: &mut Context<Self>);
+}
+pub enum LinksPanelEvent { Open(VaultPath) }
+
 // live.rs: changes made on disk by other programs, delivered on the UI thread.
 pub fn watch(vault: &Vault, cx: &mut App, on_events: impl FnMut(Vec<VaultEvent>, &mut App) + 'static) -> Result<LiveVault, VaultError>;
 pub fn coalesce(events: Vec<VaultEvent>) -> Vec<VaultEvent>;
@@ -254,6 +332,8 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - `Workspace::save_all` writes every unsaved tab now. `Root` calls it before the vault or the window closes.
 - `Sidebar` owns which folders are expanded. `set_entries` keeps that state and the scroll position. `set_active` marks one row, expands its parent folders and scrolls it into view.
 - `TabBar` events carry the index into the list last given to `set_tabs`.
+- `LinksPanel` shows two lists for `note`: the notes that link to it and the files it links to, each with a count; a click on a row emits `Open`. With no note it says so.
+- Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel. `secondary-q` quits the app after saving everything.
 - `watch`: dropping the `LiveVault` stops watching. Events that arrive close together are delivered as one batch, already passed through `coalesce`.
 - `coalesce`: for each path only its last event survives, in the order of those last events; a batch that contains `Rescan` becomes `[Rescan]`.
 - `disk_change`: equal texts: `Ignore` (the app's own save came back). Different and not dirty: `Reload`. Different and dirty: `Conflict` (keep the user's text and tell them).
