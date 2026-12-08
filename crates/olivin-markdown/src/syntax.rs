@@ -197,6 +197,31 @@ impl SyntaxCache {
         self.renew(text, limit).then_some(&self.syntax)
     }
 
+    /// The last syntax moved to fit `text`, without reading anything. The cache then holds `text` and
+    /// this stand-in. With the text the cache already holds, nothing changes.
+    pub fn stand_in(&mut self, text: &str) -> &Syntax {
+        if text != self.text {
+            stand_in_place(&mut self.syntax, &self.text, text);
+            self.remember(text);
+            self.guessed = true;
+        }
+        &self.syntax
+    }
+
+    /// True while a stand-in is what `syntax()` returns: after [`stand_in`](Self::stand_in), and not
+    /// after an exact read or [`set`](Self::set).
+    pub fn is_stand_in(&self) -> bool {
+        self.guessed
+    }
+
+    /// Take a syntax that was read elsewhere for exactly `text`, as after `update(text)`.
+    pub fn set(&mut self, text: &str, syntax: Syntax) {
+        self.syntax = syntax;
+        self.whole = volatile(text);
+        self.guessed = false;
+        self.remember(text);
+    }
+
     /// Read the part of the note that changed, or all of it when that cannot be done safely, handing
     /// the reader at most `limit` bytes in all. `false` when that bound was too small.
     fn renew(&mut self, text: &str, limit: usize) -> bool {
@@ -241,6 +266,244 @@ impl SyntaxCache {
         self.text.clear();
         self.text.push_str(text);
     }
+}
+
+// ---------------------------------------------------------------- the stand-in
+
+/// Move the old syntax to fit `text`, in place, without reading anything: a guess for a few frames.
+fn stand_in_place(cached: &mut Syntax, old: &str, new: &str) {
+    if cached.lines.is_empty() {
+        *cached = guessed_syntax(new);
+        return;
+    }
+    let change = Change::find(old, new);
+    let (Some(a), Some(b)) = (line_holding(cached, change.prefix), line_holding(cached, change.old_end)) else {
+        return;
+    };
+    let breaks = |part: Option<&str>| part.is_some_and(|part| part.contains('\n'));
+    let one_line =
+        a == b && !breaks(old.get(change.prefix..change.old_end)) && !breaks(new.get(change.prefix..change.new_end));
+    if one_line {
+        within_a_line(cached, &change, a, new);
+    } else {
+        across_lines(cached, &change, a, b, new);
+    }
+}
+
+/// The index of the line that holds the byte at `at`: the last line that starts at or before it.
+fn line_holding(cached: &Syntax, at: usize) -> Option<usize> {
+    cached.lines.iter().rposition(|line| line.range.start <= at)
+}
+
+/// Only spaces and tabs.
+fn blank(text: &str) -> bool {
+    text.bytes().all(|byte| byte == b' ' || byte == b'\t')
+}
+
+/// Every line of the text as a `Blank` or `Text` line: the guess for a note nobody has read.
+fn guessed_syntax(text: &str) -> Syntax {
+    let lines = split(text)
+        .into_iter()
+        .map(|range| Line {
+            kind: if text.get(range.clone()).is_some_and(blank) { LineKind::Blank } else { LineKind::Text },
+            range,
+            prefix: Vec::new(),
+            spans: 0..0,
+        })
+        .collect();
+    Syntax { lines, spans: Vec::new(), tables: Vec::new() }
+}
+
+/// Where the markers of the line end: its last quote, item or footnote marker, or its task box.
+fn marker_end(line: &Line) -> usize {
+    let end = |marker: &Range<usize>| marker.end;
+    line.prefix
+        .iter()
+        .map(|prefix| match prefix {
+            Prefix::Quote { marker, .. } => end(marker),
+            Prefix::Item { marker, task, .. } => {
+                task.as_ref().map_or(end(marker), |task| end(marker).max(task.range.end))
+            }
+            Prefix::Footnote { marker } => end(marker),
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Where a byte of the old line is in the new one: before the change it stays, after it moves, and
+/// inside the change it lands on the typed text.
+fn inside(at: usize, change: &Change) -> usize {
+    if at >= change.old_end {
+        after(at, change.old_end, change.new_end)
+    } else if at > change.prefix {
+        change.new_end
+    } else {
+        at
+    }
+}
+
+/// Where the end of a range of the old line is: as [`inside`], but an end inside the change is cut
+/// back to where the change starts.
+fn inside_end(at: usize, change: &Change) -> usize {
+    if at >= change.old_end {
+        after(at, change.old_end, change.new_end)
+    } else if at > change.prefix {
+        change.prefix
+    } else {
+        at
+    }
+}
+
+/// A span of the old line in the new one, or `None` when the change cut its end away.
+fn inside_span(range: &Range<usize>, change: &Change) -> Option<Range<usize>> {
+    if range.end > change.prefix && range.end < change.old_end {
+        return None;
+    }
+    let moved = inside(range.start, change)..inside_end(range.end, change);
+    (moved.start < moved.end).then_some(moved)
+}
+
+/// The change stays inside one line and adds or removes no line break: the line keeps its kind.
+fn within_a_line(cached: &mut Syntax, change: &Change, at: usize, new: &str) {
+    let Some(line) = cached.lines.get(at) else { return };
+    let kind = line.kind;
+    let in_table = matches!(kind, LineKind::TableHead(_) | LineKind::TableDelimiter(_) | LineKind::TableRow(_));
+    // A change inside the marker leaves nothing of the line to keep, unless the line is a table row,
+    // whose table would no longer hold it.
+    // shortcut: a marker typed over loses its prefix until the read that follows, upgrade if the
+    // editor ever shows a stand-in without a read after it.
+    let demote = !in_table && !line.prefix.is_empty() && change.prefix < marker_end(line);
+    let range = line.range.start..after(line.range.end, change.old_end, change.new_end);
+    let prefix = if demote {
+        Vec::new()
+    } else {
+        line.prefix.iter().map(|prefix| moved_prefix(prefix, &|byte| inside(byte, change))).collect()
+    };
+    let own = line.spans.clone();
+    let mut spans = Vec::with_capacity(own.end.saturating_sub(own.start));
+    if !demote && let Some(found) = cached.spans.get(own.clone()) {
+        spans.extend(
+            found.iter().filter_map(|span| {
+                inside_span(&span.range, change).map(|range| Span { range, kind: span.kind.clone() })
+            }),
+        );
+    }
+    // A blank line that gets text, or a text line that is emptied, says what it now holds.
+    let kind = if matches!(kind, LineKind::Blank | LineKind::Text) {
+        if new.get(range.clone()).is_some_and(blank) { LineKind::Blank } else { LineKind::Text }
+    } else if demote {
+        LineKind::Text
+    } else {
+        kind
+    };
+    let added = spans.len();
+    let ended = own.start.saturating_add(added);
+    let byte_moved = |byte: usize| after(byte, change.old_end, change.new_end);
+    cached.spans.splice(own.clone(), spans);
+    // The spans after the line only move, in place and in the list.
+    if let Some(tail) = cached.spans.get_mut(ended..) {
+        for span in tail {
+            span.range = moved(&span.range, &byte_moved);
+        }
+    }
+    let index_moved = |index: usize| after(index, own.end, ended);
+    if let Some(tail) = cached.lines.get_mut(at.saturating_add(1)..) {
+        for line in tail {
+            line.range = moved(&line.range, &byte_moved);
+            line.prefix = line.prefix.iter().map(|prefix| moved_prefix(prefix, &byte_moved)).collect();
+            line.spans = moved(&line.spans, &index_moved);
+        }
+    }
+    if let Some(line) = cached.lines.get_mut(at) {
+        line.range = range;
+        line.kind = kind;
+        line.prefix = prefix;
+        line.spans = own.start..ended;
+    }
+    // The cells of the row on this line go through the same map; the others only move.
+    for table in &mut cached.tables {
+        let head = table.lines.start;
+        for (row, cells) in table.rows.iter_mut().enumerate() {
+            let on = if row == 0 { head } else { head.saturating_add(row).saturating_add(1) };
+            for cell in cells {
+                if on == at {
+                    let start = inside(cell.start, change);
+                    let end = inside_end(cell.end, change).max(start);
+                    *cell = start..end;
+                } else if on > at {
+                    *cell = moved(cell, &byte_moved);
+                }
+            }
+        }
+    }
+}
+
+/// The change touches several lines or a line break: the old lines are replaced by new guesses.
+fn across_lines(cached: &mut Syntax, change: &Change, a: usize, b: usize, new: &str) {
+    let (Some(first), Some(last)) = (cached.lines.get(a), cached.lines.get(b)) else { return };
+    let text_start = first.range.start;
+    let text_end = after(last.range.end.max(change.old_end), change.old_end, change.new_end);
+    let Some(part) = new.get(text_start..text_end) else {
+        *cached = guessed_syntax(new);
+        return;
+    };
+    let (block, own) = (first.spans.clone(), last.spans.clone());
+    // Guessed lines hold no span; they sit where the spans of the replaced lines were.
+    let lines: Vec<Line> = split(part)
+        .into_iter()
+        .map(|range| {
+            let range = range.start.saturating_add(text_start)..range.end.saturating_add(text_start);
+            let kind = if new.get(range.clone()).is_some_and(blank) { LineKind::Blank } else { LineKind::Text };
+            Line { range, kind, prefix: Vec::new(), spans: block.start..block.start }
+        })
+        .collect();
+    let (added, removed) = (lines.len(), b.saturating_sub(a).saturating_add(1));
+    // A table with one of the replaced lines goes; the rest of it becomes text.
+    let in_window = |table: &Table| table.lines.start <= b && table.lines.end > a;
+    let mut dropped = 0;
+    for table in &cached.tables {
+        if in_window(table) {
+            dropped += 1;
+            for index in table.lines.clone() {
+                if (index < a || index > b)
+                    && let Some(line) = cached.lines.get_mut(index)
+                {
+                    line.kind = LineKind::Text;
+                }
+            }
+        }
+    }
+    cached.tables.retain(|table| !in_window(table));
+    let byte_moved = |byte: usize| after(byte, change.old_end, change.new_end);
+    // The spans of the replaced lines go; the ones after them move with the text.
+    cached.spans.drain(block.start..own.end);
+    let index_moved = |index: usize| after(index, own.end, block.start);
+    if let Some(tail) = cached.spans.get_mut(block.start..) {
+        for span in tail {
+            span.range = moved(&span.range, &byte_moved);
+        }
+    }
+    let line_shift = |index: usize| index.saturating_sub(removed).saturating_add(added);
+    if let Some(tail) = cached.lines.get_mut(b.saturating_add(1)..) {
+        for line in tail {
+            line.range = moved(&line.range, &byte_moved);
+            line.prefix = line.prefix.iter().map(|prefix| moved_prefix(prefix, &byte_moved)).collect();
+            line.spans = moved(&line.spans, &index_moved);
+            line.kind = table_index(line.kind, |index| index.saturating_sub(dropped));
+        }
+    }
+    // The tables after the replaced lines only move.
+    for table in &mut cached.tables {
+        if table.lines.start > b {
+            table.lines = line_shift(table.lines.start)..line_shift(table.lines.end);
+            for row in &mut table.rows {
+                for cell in row {
+                    *cell = moved(cell, &byte_moved);
+                }
+            }
+        }
+    }
+    cached.lines.splice(a..=b, lines);
 }
 
 /// Something whose structure a window cannot be cut out of: it spills over blank lines
