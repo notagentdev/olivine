@@ -293,7 +293,7 @@ fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
         .iter()
         .enumerate()
         .take_while(|(_, line)| line.range.start <= prefix)
-        .filter(|(_, line)| whole_line(line))
+        .filter(|(index, _)| cut_at(&cached.lines, *index))
         .map(|(index, _)| index)
         .last()?;
     let end = cached
@@ -301,7 +301,7 @@ fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
         .iter()
         .enumerate()
         .skip(start)
-        .find(|(_, line)| line.range.start >= old_end && whole_line(line))
+        .find(|(index, line)| line.range.start >= old_end && cut_at(&cached.lines, *index))
         .map(|(index, _)| index)?;
     let base = cached.lines.get(start)?.range.start;
     let border = cached.lines.get(end)?.range.end;
@@ -311,9 +311,9 @@ fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
     if reparsed.lines.len() != end + 1 - start {
         return None;
     }
-    let first = reparsed.lines.first()?;
-    let last = reparsed.lines.last()?;
-    if !whole_line(first) || !whole_line(last) {
+    let first = 0;
+    let last = reparsed.lines.len().saturating_sub(1);
+    if !cut_at(&reparsed.lines, first) || !cut_at(&reparsed.lines, last) {
         return None;
     }
     let window_tables =
@@ -333,7 +333,7 @@ fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
             reparsed.spans.get(new_line.spans.clone())?,
             old_line,
             cached.spans.get(old_line.spans.clone())?,
-            shift,
+            -shift,
         )?;
         if !reads {
             return None;
@@ -411,9 +411,35 @@ fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
     Some(out)
 }
 
-/// A line a window may be cut at: blank, and nothing of it is drawn.
-fn whole_line(line: &Line) -> bool {
-    line.kind == LineKind::Blank && line.prefix.is_empty()
+/// Whether a window of the note may start or end at the line at `index`: where the note can be split
+/// without the part before it telling the part after it anything.
+///
+/// The line must be at the left edge and in no container (`prefix` is empty), and then:
+///
+/// - a blank line ends every open paragraph, quote and list item;
+/// - an ATX heading ends them too and starts again at the top level. CommonMark 0.31.2, "ATX
+///   headings": "ATX headings can interrupt a paragraph", so no paragraph above it goes on in it;
+///   "Block quotes" and "List items": a line without the marker only continues the container as
+///   "lazy continuation text", which must be paragraph text, so a heading there ends the container
+///   instead of being read as part of it. It is also the same heading read on its own.
+///   This holds only when the line really is an ATX heading: an indent of four spaces makes it code,
+///   and then its kind is `Code`, not `Heading`; inside a fenced block, an HTML block, a math block,
+///   the front matter or a table it is `Code`, `Html`, `Math`, `FrontMatter*` or a table row, never
+///   `Heading`; a `%%comment%%` over several lines is caught by `volatile` before any window is cut,
+///   and so is a link reference definition. The one `Heading` that is not self-contained is the
+///   text line of a setext heading, which needs its underline: it is refused below.
+fn cut_at(lines: &[Line], index: usize) -> bool {
+    let Some(line) = lines.get(index) else { return false };
+    if !line.prefix.is_empty() {
+        return false;
+    }
+    match line.kind {
+        LineKind::Blank => true,
+        LineKind::Heading(_) => {
+            !matches!(lines.get(index + 1).map(|next| next.kind), Some(LineKind::HeadingUnderline(_)))
+        }
+        _ => false,
+    }
 }
 
 /// Whether two lines read the same, the old one moved by `by`.
@@ -443,15 +469,11 @@ fn same(new_line: &Line, new_spans: &[Span], old_line: &Line, old_spans: &[Span]
 fn split(text: &str) -> Vec<Range<usize>> {
     let mut lines = Vec::new();
     let mut start = 0;
-    for (at, byte) in text.bytes().enumerate() {
-        if byte != b'\n' {
-            continue;
-        }
-        let end = if text.get(..at).is_some_and(|before| before.ends_with('\r')) { at - 1 } else { at };
+    for line in text.split('\n') {
+        let end = start + line.strip_suffix('\r').map_or(line.len(), str::len);
         lines.push(start..end);
-        start = at + 1;
+        start += line.len() + 1;
     }
-    lines.push(start..text.len());
     lines
 }
 
@@ -466,6 +488,30 @@ fn line_at(lines: &[Range<usize>], at: usize) -> Option<usize> {
 fn last_line_of(lines: &[Range<usize>], range: &Range<usize>) -> Option<usize> {
     let at = if range.end > range.start { range.end - 1 } else { range.start };
     line_at(lines, at)
+}
+
+/// The first and the last line a range covers; most ranges sit on one line, so search once for those.
+fn lines_of(lines: &[Range<usize>], range: &Range<usize>) -> Option<(usize, usize)> {
+    let first = line_at(lines, range.start)?;
+    if lines.get(first).is_some_and(|line| range.end <= line.end) {
+        return Some((first, first));
+    }
+    Some((first, last_line_of(lines, range)?))
+}
+
+/// The next byte of a line Obsidian's own syntax could start at, so a scan skips the words in between.
+fn next_mark(text: &str, from: usize, end: usize) -> Option<usize> {
+    let bytes = text.get(from..end)?.as_bytes();
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        match *byte {
+            b'%' | b'=' | b'#' | b'^' | b'\\' | b'&' => return Some(from + at),
+            // A bare URL is the only thing an `h` starts.
+            b'h' if bytes.get(at..).is_some_and(|tail| tail.starts_with(b"http")) => return Some(from + at),
+            _ => at += 1,
+        }
+    }
+    None
 }
 
 fn find_in(text: &str, from: usize, to: usize, needle: &str) -> Option<usize> {
@@ -717,9 +763,7 @@ impl<'a> Builder<'a> {
     }
 
     fn kind_lines(&mut self, range: &Range<usize>, kind: LineKind) {
-        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
-            return;
-        };
+        let Some((first, last)) = lines_of(&self.lines, range) else { return };
         for line in first..=last {
             self.set(line, kind);
         }
@@ -732,9 +776,7 @@ impl<'a> Builder<'a> {
     }
 
     fn claim(&mut self, range: &Range<usize>) {
-        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
-            return;
-        };
+        let Some((first, last)) = lines_of(&self.lines, range) else { return };
         for line in first..=last {
             if let Some(slot) = self.claimed.get_mut(line) {
                 *slot = true;
@@ -860,9 +902,7 @@ impl<'a> Builder<'a> {
 
     fn heading(&mut self, level: HeadingLevel, range: &Range<usize>) {
         let level = level_of(level);
-        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
-            return;
-        };
+        let Some((first, last)) = lines_of(&self.lines, range) else { return };
         if last > first {
             for line in first..last {
                 self.set(line, LineKind::Heading(level));
@@ -923,8 +963,7 @@ impl<'a> Builder<'a> {
     }
 
     fn code_block(&mut self, kind: CodeBlockKind<'_>, range: &Range<usize>) {
-        let Some(first) = line_at(&self.lines, range.start) else { return };
-        let last = last_line_of(&self.lines, range).unwrap_or(first);
+        let Some((first, last)) = lines_of(&self.lines, range) else { return };
         match kind {
             CodeBlockKind::Indented => {
                 for line in first..=last {
@@ -976,9 +1015,7 @@ impl<'a> Builder<'a> {
     }
 
     fn display_math(&mut self, range: &Range<usize>) {
-        let (Some(first), Some(last)) = (line_at(&self.lines, range.start), last_line_of(&self.lines, range)) else {
-            return;
-        };
+        let Some((first, last)) = lines_of(&self.lines, range) else { return };
         if last > first && self.line_text(first).trim() == "$$" && self.line_text(last).trim() == "$$" {
             self.set(first, LineKind::MathEdge);
             self.set(last, LineKind::MathEdge);
@@ -1282,11 +1319,7 @@ impl<'a> Builder<'a> {
         // What no scan may enter, collected once for every line.
         let mut blocked: Vec<Vec<Range<usize>>> = (0..self.lines.len()).map(|_| Vec::new()).collect();
         for span in self.spans.iter().filter(|span| blocks(&span.kind)) {
-            let (Some(first), Some(last)) =
-                (line_at(&self.lines, span.range.start), last_line_of(&self.lines, &span.range))
-            else {
-                continue;
-            };
+            let Some((first, last)) = lines_of(&self.lines, &span.range) else { continue };
             for slot in blocked.iter_mut().take(last + 1).skip(first) {
                 slot.push(span.range.clone());
             }
@@ -1348,15 +1381,17 @@ impl<'a> Builder<'a> {
         let paragraph_end = self.paragraph_end.get(index).copied().unwrap_or(false);
         let heading = matches!(kind, LineKind::Heading(_));
         while pos < end {
-            let skip = blocked.partition_point(|range| range.end <= pos);
+            let Some(next) = next_mark(text, pos, end) else { break };
+            let skip = blocked.partition_point(|range| range.end <= next);
             if let Some(range) = blocked.get(skip)
-                && range.start <= pos
+                && range.start <= next
             {
-                pos = range.end.max(pos + 1);
+                pos = range.end.max(next + 1);
                 continue;
             }
-            let rest = text.get(pos..end).unwrap_or_default();
+            let rest = text.get(next..end).unwrap_or_default();
             let Some(ch) = rest.chars().next() else { break };
+            pos = next;
             match ch {
                 '%' if rest.starts_with("%%") => match find_in(text, pos + 2, end, "%%") {
                     Some(at) => {
@@ -1458,36 +1493,33 @@ impl<'a> Builder<'a> {
     // ------------------------------------------------------------ assembling
 
     fn assemble(self) -> Syntax {
-        let count = self.lines.len();
-        let mut per: Vec<Vec<Span>> = (0..count).map(|_| Vec::new()).collect();
-        for span in self.spans {
-            split_span(self.text, &self.lines, &self.content, span, &mut per);
+        let Builder { lines, content, kinds, prefixes, spans, tables, .. } = self;
+        let mut per: Vec<Vec<Span>> = (0..lines.len()).map(|_| Vec::new()).collect();
+        for span in spans {
+            split_span(&lines, &content, span, &mut per);
         }
-        for line in &mut per {
-            tidy(line);
+        for list in &mut per {
+            tidy(list);
         }
         let mut syntax = Syntax::default();
-        for (index, range) in self.lines.iter().enumerate() {
+        syntax.lines.reserve(lines.len());
+        for ((range, kind), (prefix, list)) in lines.into_iter().zip(kinds).zip(prefixes.into_iter().zip(per)) {
             let start = syntax.spans.len();
-            if let Some(spans) = per.get_mut(index) {
-                syntax.spans.append(spans);
-            }
+            syntax.spans.extend(list);
             syntax.lines.push(Line {
-                range: range.clone(),
-                kind: self.kinds.get(index).copied().flatten().unwrap_or(LineKind::Text),
-                prefix: self.prefixes.get(index).cloned().unwrap_or_default(),
+                range,
+                kind: kind.unwrap_or(LineKind::Text),
+                prefix,
                 spans: start..syntax.spans.len(),
             });
         }
-        let lines = &self.lines;
-        syntax.tables = self
-            .tables
+        syntax.tables = tables
             .into_iter()
             .map(|table| {
                 let width = table.rows.first().map_or(0, |(_, cells)| cells.len());
                 let mut rows = Vec::with_capacity(table.rows.len());
                 for (line, mut cells) in table.rows {
-                    let pad = lines.get(line).map_or(0, |range| range.end);
+                    let pad = syntax.lines.get(line).map_or(0, |line| line.range.end);
                     cells.truncate(width);
                     while cells.len() < width {
                         cells.push(pad..pad);
@@ -1518,14 +1550,20 @@ fn blocks(kind: &SpanKind) -> bool {
 }
 
 /// Add one span as one span per line; an element over several lines has one span on each.
-fn split_span(text: &str, lines: &[Range<usize>], content: &[usize], span: Span, per: &mut [Vec<Span>]) {
-    let _ = text;
+fn split_span(lines: &[Range<usize>], content: &[usize], span: Span, per: &mut [Vec<Span>]) {
     if span.range.start >= span.range.end {
         return;
     }
-    let (Some(first), Some(last)) = (line_at(lines, span.range.start), last_line_of(lines, &span.range)) else {
+    let Some(first) = line_at(lines, span.range.start) else { return };
+    let Some(line) = lines.get(first) else { return };
+    if span.range.end <= line.end {
+        // The span sits inside one line: it is already in that line's place.
+        if let Some(slot) = per.get_mut(first) {
+            slot.push(span);
+        }
         return;
-    };
+    }
+    let Some(last) = last_line_of(lines, &span.range) else { return };
     for index in first..=last {
         let Some(line) = lines.get(index) else { continue };
         let floor =
@@ -1548,6 +1586,9 @@ fn tidy(spans: &mut Vec<Span>) {
     }
     order(spans);
     for _ in 0..8 {
+        if !spans.iter().any(|span| span.kind == SpanKind::Markup) {
+            break;
+        }
         let others: Vec<Range<usize>> = spans.iter().map(|span| span.range.clone()).collect();
         let mut changed = false;
         for (index, span) in spans.iter_mut().enumerate() {
@@ -1580,17 +1621,23 @@ fn tidy(spans: &mut Vec<Span>) {
         }
     }
     let mut kept: Vec<Span> = Vec::with_capacity(spans.len());
+    let mut reach = 0;
     for mut span in spans.drain(..) {
         if span.range.start >= span.range.end {
             continue;
         }
-        let reach = kept.iter().map(|kept| kept.range.end).max().unwrap_or(0);
         if span.range.start < reach && span.range.end > reach {
             span.range.start = reach;
         }
-        if span.range.start >= span.range.end || kept.contains(&span) {
+        if span.range.start >= span.range.end {
             continue;
         }
+        // A repeat has the same range and sits right next to it.
+        let repeated = kept.iter().rev().take_while(|kept| kept.range == span.range).any(|kept| kept.kind == span.kind);
+        if repeated {
+            continue;
+        }
+        reach = reach.max(span.range.end);
         kept.push(span);
     }
     *spans = kept;
