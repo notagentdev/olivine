@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{Context, EventEmitter, IntoElement, PathPromptOptions, Render, Window, div, prelude::*, px};
-use olivin_ui::theme;
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, theme};
 use olivin_vault::KnownVault;
 
 use crate::named;
@@ -55,10 +55,12 @@ impl Render for VaultPicker {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         let hover = theme.surface_hover;
+        let button_hover = theme.control_hover;
+        let muted = theme.text_muted;
 
         let mut list = div().flex().flex_col().gap_1();
         if self.vaults.is_empty() {
-            list = list.child(div().py_1().text_color(theme.text_muted).child("No known vaults yet."));
+            list = list.child(div().py_1().text_color(muted).child("No known vaults yet."));
         }
         for vault in &self.vaults {
             let name = folder_name(&vault.path);
@@ -70,45 +72,74 @@ impl Render for VaultPicker {
                     .flex_col()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .rounded(RADIUS_S)
                     .cursor_pointer()
                     .hover(move |style| style.bg(hover))
-                    .child(name)
-                    .child(div().text_xs().text_color(theme.text_muted).child(path))
+                    .child(div().text_color(theme.text).child(name))
+                    .child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_faint).child(path))
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(PickerEvent::Open(open.clone())))),
             );
         }
 
-        let button_hover = theme.surface_hover;
         div()
             .flex()
-            .flex_col()
             .size_full()
-            .items_center()
-            .justify_center()
             .bg(theme.background)
             .text_color(theme.text)
-            .text_sm()
+            .text_size(FONT_UI_SMALL)
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_none()
+                    .w(px(280.0))
+                    .h_full()
+                    .p(px(8.0))
+                    .bg(theme.surface)
+                    .border_r_1()
+                    .border_color(theme.border)
+                    .child(list),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .h_full()
+                    .items_center()
+                    .justify_center()
                     .gap_3()
-                    .w(px(420.))
-                    .child(div().text_xl().child("Olivin"))
-                    .child(list)
-                    .children(self.error.as_ref().map(|error| div().text_color(theme.accent).child(error.clone())))
+                    .p(px(16.0))
+                    .child(div().text_size(px(20.0)).child("Olivin"))
                     .child(
-                        named(div(), "open folder")
-                            .px_3()
-                            .py_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(theme.border)
-                            .hover(move |style| style.bg(button_hover))
-                            .child("Open folder as vault…")
-                            .on_click(cx.listener(|_, _, window, cx| choose_folder(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div().flex().flex_col().gap_1().child("Open folder as vault").child(
+                                    div()
+                                        .text_size(FONT_UI_SMALLER)
+                                        .text_color(muted)
+                                        .child("Olivin keeps the notes of a vault in the folder you pick."),
+                                ),
+                            )
+                            .child(
+                                named(div(), "open folder")
+                                    .px(px(12.0))
+                                    .py(px(4.0))
+                                    .rounded(RADIUS_S)
+                                    .bg(theme.control)
+                                    .cursor_pointer()
+                                    .hover(move |style| style.bg(button_hover))
+                                    .child("Open")
+                                    .on_click(cx.listener(|_, _, window, cx| choose_folder(window, cx))),
+                            ),
+                    )
+                    .children(
+                        self.error
+                            .as_ref()
+                            .map(|error| div().text_size(FONT_UI_SMALLER).text_color(theme.error).child(error.clone())),
                     ),
             )
     }
