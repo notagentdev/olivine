@@ -13,6 +13,7 @@ pub mod graph_bar;
 pub mod keys;
 pub mod links;
 pub mod live;
+pub mod outline;
 pub mod picker;
 pub mod root;
 pub mod search_panel;
@@ -39,6 +40,8 @@ pub fn init(cx: &mut App) {
     search_panel::init(cx);
 }
 
+#[cfg(test)]
+mod outline_tests;
 #[cfg(test)]
 mod ui_tests;
 
