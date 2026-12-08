@@ -1,33 +1,39 @@
 //! The whiteboard view: an infinite canvas showing a [`CanvasDoc`].
 //!
-//! Everything is drawn by hand into a gpui `canvas`: the camera, the cards,
-//! their text and the edges between them. The view only redraws when
-//! something changed, never every frame.
+//! Everything is drawn by hand into a gpui `canvas`: the cards, their text,
+//! the edges and the selection. The view only redraws when something changed,
+//! never every frame.
 
-mod color;
-mod drag;
 mod edge;
-mod hit;
+mod interact;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent,
-    SharedString, TextAlign, TextRun, Window, WrappedLine, canvas, div, point, prelude::*, px, quad, size,
-    transparent_black,
+    App, BorderStyle, Bounds, ContentMask, Context, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba,
+    ScrollWheelEvent, SharedString, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*,
+    px, quad, rgb, size, transparent_black,
 };
-use olivin_canvas::{CanvasDoc, End, Node, NodeType};
+use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 use olivin_ui::{Theme, theme, to_point, to_vec2};
+
+use interact::Preview;
+
+actions!(whiteboard, [Undo, Redo, DeleteSelection]);
+
+/// The key context the bindings of this view listen in.
+const CONTEXT: &str = "Whiteboard";
 
 /// Space between a card's border and its text, in world units.
 const CARD_PADDING: f32 = 8.0;
 /// Text size at zoom 1, in view pixels.
 const FONT_SIZE: f32 = 14.0;
+/// Edge label size at zoom 1, in view pixels.
+const LABEL_SIZE: f32 = 11.0;
 /// Text is not drawn smaller than this, however far out the camera is.
 const MIN_FONT_SIZE: f32 = 6.0;
 /// Line height as a multiple of the font size.
@@ -44,6 +50,8 @@ const FIT_PADDING: f32 = 40.0;
 const ZOOM_PER_PIXEL: f32 = 0.0025;
 /// Scroll deltas in lines are converted with this line height.
 const SCROLL_LINE_HEIGHT: f32 = 20.0;
+/// How much of a card colour shows through.
+const TINT: f32 = 0.16;
 /// Shaped texts kept for reuse; a small board fits many times over.
 const MAX_SHAPES: usize = 512;
 
@@ -55,36 +63,8 @@ pub enum WhiteboardEvent {
     OpenFile(String),
 }
 
-/// Where a node was when a drag began.
-#[derive(Clone, Copy, Debug)]
-struct Start {
-    index: usize,
-    x: i64,
-    y: i64,
-    width: i64,
-    height: i64,
-}
-
-impl Start {
-    fn of(nodes: &[Node], index: usize) -> Option<Self> {
-        let node = nodes.get(index)?;
-        Some(Self { index, x: node.x, y: node.y, width: node.width, height: node.height })
-    }
-}
-
-/// What the pointer is doing while the button is held.
-enum Drag {
-    /// Dragging the background moves the camera.
-    Pan { last: Vec2 },
-    /// Dragging a card, or a group together with everything inside it, moves
-    /// the nodes.
-    Move { grab: Vec2, start: Vec<Start> },
-    /// Dragging the handle resizes the selected node.
-    Resize { grab: Vec2, start: Start },
-}
-
 pub struct WhiteboardView {
-    doc: Arc<CanvasDoc>,
+    doc: CanvasDoc,
     /// `None` until the first paint of a board that has something to show,
     /// which is when the board is fitted into the viewport.
     camera: Rc<Cell<Option<Camera>>>,
@@ -92,25 +72,26 @@ pub struct WhiteboardView {
     bounds: Rc<RefCell<Bounds<Pixels>>>,
     /// Shaped text, by text: shaping is the expensive part of a frame.
     text: Rc<RefCell<HashMap<String, Shaped>>>,
-    selected: Option<usize>,
-    drag: Option<Drag>,
+    selected: Vec<String>,
+    drag: Option<interact::Drag>,
+    history: History,
     focus_handle: FocusHandle,
 }
 
 /// Text that has been shaped, and what it was shaped for.
 struct Shaped {
     font_size: Pixels,
-    wrap: Pixels,
+    wrap: Option<Pixels>,
     color: Rgba,
     lines: Vec<WrappedLine>,
 }
 
 impl Shaped {
-    fn new(body: &str, font_size: Pixels, wrap: Pixels, color: Hsla, window: &mut Window) -> Self {
+    fn new(body: &str, font_size: Pixels, wrap: Option<Pixels>, color: Hsla, window: &mut Window) -> Self {
         let run = TextRun { color, ..window.text_style().to_run(body.len()) };
         let lines = window
             .text_system()
-            .shape_text(SharedString::from(body.to_owned()), font_size, &[run], Some(wrap), None)
+            .shape_text(SharedString::from(body.to_owned()), font_size, &[run], wrap, None)
             .map(|lines| lines.to_vec())
             .unwrap_or_default();
         Self { font_size, wrap, color: Rgba::from(color), lines }
@@ -125,22 +106,44 @@ impl Focusable for WhiteboardView {
     }
 }
 
+/// Binds the keys the board answers to. Called once by the app.
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-z", Undo, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-z", Redo, Some(CONTEXT)),
+        KeyBinding::new("delete", DeleteSelection, Some(CONTEXT)),
+        KeyBinding::new("backspace", DeleteSelection, Some(CONTEXT)),
+    ]);
+}
+
 impl WhiteboardView {
     pub fn new(doc: CanvasDoc, cx: &mut Context<Self>) -> Self {
         Self {
-            doc: Arc::new(doc),
+            doc,
             camera: Rc::new(Cell::new(None)),
             bounds: Rc::new(RefCell::new(Bounds::default())),
             text: Rc::new(RefCell::new(HashMap::new())),
-            selected: None,
+            selected: Vec::new(),
             drag: None,
+            history: History::new(),
             focus_handle: cx.focus_handle(),
         }
     }
 
     /// The document as it is now, including edits.
     pub fn doc(&self) -> &CanvasDoc {
-        self.doc.as_ref()
+        &self.doc
+    }
+
+    /// Shows another document, as one opened from disk. The camera and the
+    /// edits history belong to the other document and are dropped; nothing is
+    /// reported as changed.
+    pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>) {
+        self.doc = doc;
+        self.selected.clear();
+        self.drag = None;
+        self.history = History::new();
+        cx.notify();
     }
 
     fn camera(&self) -> Camera {
@@ -158,95 +161,72 @@ impl WhiteboardView {
         to_vec2(position - bounds.origin)
     }
 
-    fn world_at(&self, position: Point<Pixels>) -> Vec2 {
-        let camera = self.camera();
-        camera.view_to_world(self.view_at(position), self.viewport())
-    }
-
-    fn on_mouse_down(&mut self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
         }
+        // Keys only reach the board while it has the focus.
+        window.focus(&self.focus_handle);
+
         let camera = self.camera();
-        let grab = camera.view_to_world(self.view_at(event.position), self.viewport());
-        // The handle keeps its size on screen, so it is larger in the world
-        // the further out the camera is.
-        let target = hit::hit(&self.doc.nodes, self.selected, grab, hit::HANDLE_SIZE / camera.zoom);
-        if event.click_count >= 2
-            && let hit::Hit::Node(index) = target
-            && let Some(node) = self.doc.nodes.get(index)
-            && node.kind == NodeType::File
-            && let Some(file) = node.file.clone()
-        {
-            cx.emit(WhiteboardEvent::OpenFile(file));
+        let viewport = self.viewport();
+        let view = self.view_at(event.position);
+        let world = camera.view_to_world(view, viewport);
+
+        if event.click_count >= 2 {
+            match self.doc.node_at(world) {
+                Some(node) if node.kind == NodeType::File => {
+                    if let Some(file) = node.file.clone() {
+                        cx.emit(WhiteboardEvent::OpenFile(file));
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    let history = &mut self.history;
+                    if interact::new_card(&mut self.doc, &mut self.selected, history, world) {
+                        cx.emit(WhiteboardEvent::Changed);
+                        cx.notify();
+                    }
+                    return;
+                }
+            }
         }
 
-        let drag = match target {
-            hit::Hit::Resize(index) => Start::of(&self.doc.nodes, index).map(|start| Drag::Resize { grab, start }),
-            hit::Hit::Node(index) => Some(Drag::Move { grab, start: taken(&self.doc.nodes, index) }),
-            hit::Hit::Background => Some(Drag::Pan { last: self.view_at(event.position) }),
-        };
-        let Some(drag) = drag else {
-            return;
-        };
-        self.drag = Some(drag);
-
-        let selected = match target {
-            hit::Hit::Node(index) => Some(index),
-            hit::Hit::Resize(_) => self.selected,
-            hit::Hit::Background => None,
-        };
-        if selected != self.selected {
-            self.selected = selected;
+        let was = self.selected.clone();
+        self.drag = interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, event.modifiers.shift);
+        if self.drag.is_some() || self.selected != was {
             cx.notify();
         }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.is_none() {
+        let Some(mut drag) = self.drag.take() else {
             return;
-        }
-        let world = self.world_at(event.position);
+        };
+        let viewport = self.viewport();
         let view = self.view_at(event.position);
-        match self.drag.as_mut() {
-            Some(Drag::Pan { last }) => {
-                let mut camera = self.camera.get().unwrap_or_default();
-                camera.pan_by_view(view - *last);
-                *last = view;
-                self.camera.set(Some(camera));
-                cx.notify();
-            }
-            Some(Drag::Move { grab, start }) => {
-                let Some(first) = start.first() else {
-                    return;
-                };
-                let to = drag::moved((first.x, first.y), *grab, world);
-                shift(&mut Arc::make_mut(&mut self.doc).nodes, start, (to.0 - first.x, to.1 - first.y));
-                cx.notify();
-            }
-            Some(Drag::Resize { grab, start }) => {
-                let (width, height) = drag::resized((start.width, start.height), *grab, world);
-                if let Some(node) = Arc::make_mut(&mut self.doc).nodes.get_mut(start.index) {
-                    node.width = width;
-                    node.height = height;
-                }
-                cx.notify();
-            }
-            None => {}
-        }
+        let mut camera = self.camera();
+        interact::pointer(&mut self.doc, &mut camera, viewport, &mut drag, view);
+        self.camera.set(Some(camera));
+        self.drag = Some(drag);
+        cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let edited = match &drag {
-            Drag::Pan { .. } => false,
-            Drag::Move { start, .. } => edited(&self.doc.nodes, start),
-            Drag::Resize { start, .. } => edited(&self.doc.nodes, std::slice::from_ref(start)),
-        };
-        if edited {
+        let preview = drag.preview().is_some();
+        let viewport = self.viewport();
+        let view = self.view_at(event.position);
+        let mut camera = self.camera();
+        let changed = interact::release(&mut self.doc, &mut self.history, &mut camera, viewport, drag, view);
+        self.camera.set(Some(camera));
+        if changed {
             cx.emit(WhiteboardEvent::Changed);
+        }
+        if changed || preview {
+            cx.notify();
         }
     }
 
@@ -266,21 +246,48 @@ impl WhiteboardView {
         self.camera.set(Some(camera));
         cx.notify();
     }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if interact::delete(&mut self.doc, &mut self.selected, &mut self.history) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
 }
 
 impl Render for WhiteboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let background = theme(cx).background;
+        let palette = theme(cx).clone();
+        let background = palette.background;
         let store = self.bounds.clone();
         let camera = self.camera.clone();
         let text = self.text.clone();
+        let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let doc = self.doc.clone();
-        let selected = self.selected;
+        let selected = self.selected.clone();
 
         div()
+            .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .size_full()
             .bg(background)
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
+            .on_action(cx.listener(Self::delete_selection))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -292,21 +299,19 @@ impl Render for WhiteboardView {
                     move |bounds, _, _| *store.borrow_mut() = bounds,
                     move |bounds, _, window, cx: &mut App| {
                         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
-                        let camera = match camera.get() {
-                            Some(camera) => camera,
-                            None => {
-                                let fitted = fit(&doc.nodes, viewport);
-                                camera.set(Some(fitted));
-                                fitted
-                            }
-                        };
+                        let fitted = camera.get().unwrap_or_else(|| {
+                            let fitted = fit(&doc, viewport);
+                            camera.set(Some(fitted));
+                            fitted
+                        });
                         let mut cache = text.borrow_mut();
                         Board {
-                            camera,
+                            camera: fitted,
                             viewport,
                             origin: to_vec2(bounds.origin),
-                            palette: theme(cx).clone(),
+                            palette,
                             selected,
+                            preview,
                             text: &mut cache,
                         }
                         .paint(&doc, window, cx);
@@ -318,42 +323,13 @@ impl Render for WhiteboardView {
 }
 
 /// The camera that shows the whole board, in the given viewport.
-fn fit(nodes: &[Node], viewport: Vec2) -> Camera {
+fn fit(doc: &CanvasDoc, viewport: Vec2) -> Camera {
     let mut camera = Camera::default();
-    let Some(world) = nodes.iter().map(Node::rect).reduce(Rect::union) else {
+    let Some(world) = doc.bounds() else {
         return camera;
     };
     camera.fit(world, viewport, FIT_PADDING);
     camera
-}
-
-/// The nodes a drag of `index` takes along: the node itself and, for a group,
-/// everything that lies inside it.
-fn taken(nodes: &[Node], index: usize) -> Vec<Start> {
-    let mut indices = vec![index];
-    if nodes.get(index).is_some_and(|node| node.kind == NodeType::Group) {
-        indices.extend(hit::contained(nodes, index));
-    }
-    indices.iter().filter_map(|index| Start::of(nodes, *index)).collect()
-}
-
-/// Moves every node of `start` `delta` world units from where the drag began.
-fn shift(nodes: &mut [Node], start: &[Start], delta: (i64, i64)) {
-    for begin in start {
-        if let Some(node) = nodes.get_mut(begin.index) {
-            node.x = begin.x + delta.0;
-            node.y = begin.y + delta.1;
-        }
-    }
-}
-
-/// Whether any node of `start` is no longer where the drag began.
-fn edited(nodes: &[Node], start: &[Start]) -> bool {
-    start.iter().any(|begin| {
-        nodes.get(begin.index).is_some_and(|node| {
-            (node.x, node.y, node.width, node.height) != (begin.x, begin.y, begin.width, begin.height)
-        })
-    })
 }
 
 /// The text a node shows: its Markdown for a card, its path or URL for a file
@@ -373,7 +349,7 @@ fn shape<'a>(
     cache: &'a mut HashMap<String, Shaped>,
     body: &str,
     font_size: Pixels,
-    wrap: Pixels,
+    wrap: Option<Pixels>,
     color: Hsla,
     window: &mut Window,
 ) -> &'a Shaped {
@@ -397,26 +373,24 @@ struct Board<'a> {
     /// The canvas origin in window pixels.
     origin: Vec2,
     palette: Theme,
-    selected: Option<usize>,
+    selected: Vec<String>,
+    preview: Option<Preview>,
     text: &'a mut HashMap<String, Shaped>,
 }
 
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
-        self.edges(doc, window);
+        self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
-        for (index, node) in doc.nodes.iter().enumerate() {
+        for node in &doc.nodes {
             if !visible.intersects(node.rect()) {
                 continue;
             }
-            let selected = self.selected == Some(index);
+            let selected = self.selected.contains(&node.id);
             self.node(node, selected, window, cx);
         }
-        if let Some(index) = self.selected
-            && let Some(node) = doc.nodes.get(index)
-        {
-            self.handle(node, window);
-        }
+        self.selection(doc, window);
+        self.dragging(window);
     }
 
     /// A world point in window pixels.
@@ -431,17 +405,14 @@ impl Board<'_> {
         Bounds { origin: to_point(min), size: size(px(max.x - min.x), px(max.y - min.y)) }
     }
 
-    fn edges(&mut self, doc: &CanvasDoc, window: &mut Window) {
+    fn edges(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
+        let size = ARROW_SIZE / self.camera.zoom;
         for edge in &doc.edges {
-            let (Some(from), Some(to)) = (doc.node(&edge.from_node), doc.node(&edge.to_node)) else {
+            let Some((start, from_side, end, to_side)) = doc.edge_route(edge) else {
                 continue;
             };
-            let curve = edge::curve(from.rect(), to.rect(), edge.from_side, edge.to_side);
-            let color = edge
-                .color
-                .as_deref()
-                .and_then(color::parse)
-                .map_or(self.palette.graph_edge, |hex| gpui::rgb(hex).into());
+            let curve = edge::curve(start, from_side, end, to_side);
+            let color = edge.color_rgb().map_or(self.palette.graph_edge, |hex| rgb(hex).into());
 
             // shortcut: one tessellated path per edge; batch by colour when a
             // board has hundreds.
@@ -452,12 +423,14 @@ impl Board<'_> {
                 window.paint_path(path, color);
             }
 
-            let size = ARROW_SIZE / self.camera.zoom;
-            if edge.from_end == Some(End::Arrow) {
+            if edge.start_end() == End::Arrow {
                 self.arrow(curve.start, curve.start_direction(), size, color, window);
             }
-            if edge.to_end != Some(End::None) {
+            if edge.finish_end() == End::Arrow {
                 self.arrow(curve.end, curve.end_direction(), size, color, window);
+            }
+            if let Some(label) = edge.label.clone() {
+                self.label(&label, curve.middle(), window, cx);
             }
         }
     }
@@ -470,23 +443,42 @@ impl Board<'_> {
         window.paint_path(path, color);
     }
 
+    fn label(&mut self, body: &str, world: Vec2, window: &mut Window, cx: &mut App) {
+        let zoom = self.camera.zoom;
+        let font_size = px((LABEL_SIZE * zoom).max(MIN_FONT_SIZE));
+        let line_height = font_size * LINE_HEIGHT;
+        let color = self.palette.text_muted;
+        let at = self.at(world);
+        let lines = &shape(self.text, body, font_size, None, color, window).lines;
+        // A label is one line: it is short and never wrapped.
+        let Some(line) = lines.first() else {
+            return;
+        };
+        let origin = point(at.x - line.width() / 2.0, at.y - line_height / 2.0);
+        let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
+    }
+
     fn node(&mut self, node: &Node, selected: bool, window: &mut Window, cx: &mut App) {
         let area = self.area(node.rect());
-        let (width, border) = if selected { (px(2.0), self.palette.accent) } else { (px(1.0), self.palette.border) };
+        let (width, border) = match (selected, node.color_rgb()) {
+            (true, _) => (px(2.0), self.palette.accent),
+            (false, Some(hex)) => (px(1.0), rgb(hex).into()),
+            (false, None) => (px(1.0), self.palette.border),
+        };
         let radius = px(CORNER_RADIUS * self.camera.zoom);
         window.paint_quad(quad(area, radius, self.fill(node), width, border, BorderStyle::default()));
-        self.text(node, window, cx);
+        self.card_text(node, window, cx);
     }
 
     fn fill(&self, node: &Node) -> Hsla {
-        match node.color.as_deref().and_then(color::parse) {
-            Some(hex) => gpui::rgb(hex).into(),
+        match node.color_rgb() {
+            Some(hex) => self.palette.surface.blend(Hsla::from(rgb(hex)).opacity(TINT)),
             None if node.kind == NodeType::Group => self.palette.surface.opacity(0.4),
             None => self.palette.surface,
         }
     }
 
-    fn text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {
+    fn card_text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {
         let body = body(node);
         let zoom = self.camera.zoom;
         let padding = CARD_PADDING * zoom;
@@ -503,7 +495,7 @@ impl Board<'_> {
             origin: point(area.origin.x + px(padding), area.origin.y + px(padding)),
             size: size(px(width), px(height)),
         };
-        let lines = &shape(self.text, body, font_size, px(width), color, window).lines;
+        let lines = &shape(self.text, body, font_size, Some(px(width)), color, window).lines;
         window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
             let mut y = inner.origin.y;
             for line in lines {
@@ -514,18 +506,42 @@ impl Board<'_> {
         });
     }
 
-    fn handle(&self, node: &Node, window: &mut Window) {
-        let corner = self.at(node.rect().max);
-        let side = px(hit::HANDLE_SIZE);
-        let area = Bounds { origin: point(corner.x - side * 0.5, corner.y - side * 0.5), size: size(side, side) };
-        window.paint_quad(quad(
-            area,
-            px(2.0),
-            self.palette.accent,
-            px(0.),
-            transparent_black(),
-            BorderStyle::default(),
-        ));
+    /// The handle and the ports of the one selected node.
+    fn selection(&self, doc: &CanvasDoc, window: &mut Window) {
+        let [id] = self.selected.as_slice() else {
+            return;
+        };
+        let Some(node) = doc.node(id) else {
+            return;
+        };
+        let rect = node.rect();
+        let radius = px(interact::PORT_RADIUS);
+        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+            let center = self.at(edge::port(rect, side));
+            let area =
+                Bounds { origin: point(center.x - radius, center.y - radius), size: size(radius * 2.0, radius * 2.0) };
+            let quad = quad(area, radius, self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
+            window.paint_quad(quad);
+        }
+        let area = self.area(interact::handle(rect, interact::HANDLE_SIZE / self.camera.zoom));
+        let quad = quad(area, px(2.0), self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
+        window.paint_quad(quad);
+    }
+
+    /// The edge that a connection drag is drawing.
+    fn dragging(&mut self, window: &mut Window) {
+        let Some((start, side, cursor)) = self.preview else {
+            return;
+        };
+        let color = self.palette.accent;
+        let curve = edge::curve(start, side, cursor, edge::opposite(side));
+        let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
+        path.move_to(self.at(curve.start));
+        path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
+        if let Ok(path) = path.build() {
+            window.paint_path(path, color);
+        }
+        self.arrow(curve.end, curve.end_direction(), ARROW_SIZE / self.camera.zoom, color, window);
     }
 }
 
@@ -533,31 +549,13 @@ impl Board<'_> {
 mod tests {
     use super::*;
 
-    fn node(id: &str, kind: NodeType, x: i64, y: i64, width: i64, height: i64) -> Node {
-        Node {
-            id: id.to_owned(),
-            x,
-            y,
-            width,
-            height,
-            color: None,
-            kind,
-            text: None,
-            file: None,
-            subpath: None,
-            url: None,
-            label: None,
-            background: None,
-            background_style: None,
-            extra: Default::default(),
-        }
-    }
-
     #[test]
     fn the_first_board_is_fitted_into_the_viewport() {
+        let mut doc = CanvasDoc::default();
+        doc.add_text_node(Rect::from_origin_size(Vec2::new(-1000.0, -100.0), Vec2::new(2000.0, 200.0)), "wide");
         let viewport = Vec2::new(800.0, 600.0);
-        let nodes = vec![node("a", NodeType::Text, -1000, -100, 2000, 200)];
-        let camera = fit(&nodes, viewport);
+
+        let camera = fit(&doc, viewport);
         let visible = camera.visible_world(viewport);
         assert!(visible.contains(Vec2::new(-1000.0, -100.0)));
         assert!(visible.contains(Vec2::new(1000.0, 100.0)));
@@ -567,70 +565,42 @@ mod tests {
 
     #[test]
     fn an_empty_board_has_nothing_to_fit() {
-        assert_eq!(fit(&[], Vec2::new(800.0, 600.0)).zoom, Camera::default().zoom);
-        assert_eq!(fit(&[], Vec2::new(0.0, 0.0)).center, Vec2::ZERO);
-    }
-
-    #[test]
-    fn dragging_a_group_takes_what_is_inside_it() {
-        let nodes = vec![
-            node("group", NodeType::Group, 0, 0, 600, 400),
-            node("inside", NodeType::Text, 20, 20, 200, 100),
-            node("outside", NodeType::Text, 700, 20, 200, 100),
-        ];
-        let start = taken(&nodes, 0);
-        let indices: Vec<usize> = start.iter().map(|begin| begin.index).collect();
-        assert_eq!(indices, vec![0, 1]);
-        assert_eq!((start[1].x, start[1].y), (20, 20));
-
-        // A plain card takes only itself.
-        assert_eq!(taken(&nodes, 1).len(), 1);
-        assert!(taken(&nodes, 9).is_empty());
-    }
-
-    #[test]
-    fn a_move_shifts_every_taken_node() {
-        let nodes = vec![
-            node("group", NodeType::Group, 0, 0, 600, 400),
-            node("inside", NodeType::Text, 20, 20, 200, 100),
-            node("outside", NodeType::Text, 700, 20, 200, 100),
-        ];
-        let start = taken(&nodes, 0);
-        let mut moved = nodes.clone();
-        shift(&mut moved, &start, (30, -10));
-        assert_eq!((moved[0].x, moved[0].y), (30, -10));
-        assert_eq!((moved[1].x, moved[1].y), (50, 10));
-        assert_eq!((moved[2].x, moved[2].y), (700, 20));
-        assert!(edited(&moved, &start));
-    }
-
-    #[test]
-    fn a_drag_that_changes_nothing_is_no_edit() {
-        let nodes = vec![node("a", NodeType::Text, 0, 0, 200, 100)];
-        let start = taken(&nodes, 0);
-        assert!(!edited(&nodes, &start));
-        let mut resized = nodes.clone();
-        resized[0].width = 300;
-        assert!(edited(&resized, &start));
-        // A node that vanished under the drag is not a change either.
-        assert!(!edited(&[], &start));
+        assert_eq!(fit(&CanvasDoc::default(), Vec2::new(800.0, 600.0)).zoom, Camera::default().zoom);
+        assert_eq!(fit(&CanvasDoc::default(), Vec2::ZERO).center, Vec2::ZERO);
     }
 
     #[test]
     fn a_node_shows_the_field_of_its_type() {
-        let mut card = node("a", NodeType::Text, 0, 0, 100, 100);
-        card.text = Some("hello".to_owned());
-        let mut file = node("b", NodeType::File, 0, 0, 100, 100);
-        file.file = Some("Notes/a.md".to_owned());
-        let mut link = node("c", NodeType::Link, 0, 0, 100, 100);
-        link.url = Some("https://example.com".to_owned());
-        let mut group = node("d", NodeType::Group, 0, 0, 100, 100);
-        group.label = Some("Reading".to_owned());
-        let empty = node("e", NodeType::Text, 0, 0, 100, 100);
+        let mut card = Node {
+            id: "a".to_owned(),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            color: None,
+            kind: NodeType::Text,
+            text: Some("hello".to_owned()),
+            file: None,
+            subpath: None,
+            url: None,
+            label: None,
+            background: None,
+            background_style: None,
+            extra: Default::default(),
+        };
         assert_eq!(body(&card), "hello");
-        assert_eq!(body(&file), "Notes/a.md");
-        assert_eq!(body(&link), "https://example.com");
-        assert_eq!(body(&group), "Reading");
-        assert_eq!(body(&empty), "");
+        card.kind = NodeType::File;
+        card.file = Some("Notes/a.md".to_owned());
+        assert_eq!(body(&card), "Notes/a.md");
+        card.kind = NodeType::Link;
+        card.url = Some("https://example.com".to_owned());
+        assert_eq!(body(&card), "https://example.com");
+        card.kind = NodeType::Group;
+        card.label = Some("Reading".to_owned());
+        assert_eq!(body(&card), "Reading");
+        card.kind = NodeType::Text;
+        card.text = None;
+        card.label = None;
+        assert_eq!(body(&card), "");
     }
 }

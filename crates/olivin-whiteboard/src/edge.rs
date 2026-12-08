@@ -1,11 +1,11 @@
-//! Edges: which sides face each other, the curve between them and its
-//! arrowheads.
+//! The shape of an edge: where it meets a side, the curve between two points
+//! and the arrowhead at its end.
 
 use olivin_canvas::Side;
 use olivin_core::{Rect, Vec2};
 
-/// The middle of one side of `rect`.
-pub fn side_center(rect: Rect, side: Side) -> Vec2 {
+/// The middle of one side of `rect`, where an edge meets a node.
+pub fn port(rect: Rect, side: Side) -> Vec2 {
     let center = rect.center();
     match side {
         Side::Top => Vec2::new(center.x, rect.min.y),
@@ -15,8 +15,17 @@ pub fn side_center(rect: Rect, side: Side) -> Vec2 {
     }
 }
 
-/// The outward unit normal of a side.
-pub fn side_normal(side: Side) -> Vec2 {
+/// The side across the node.
+pub fn opposite(side: Side) -> Side {
+    match side {
+        Side::Top => Side::Bottom,
+        Side::Right => Side::Left,
+        Side::Bottom => Side::Top,
+        Side::Left => Side::Right,
+    }
+}
+
+fn normal(side: Side) -> Vec2 {
     match side {
         Side::Top => Vec2::new(0.0, -1.0),
         Side::Right => Vec2::new(1.0, 0.0),
@@ -25,19 +34,7 @@ pub fn side_normal(side: Side) -> Vec2 {
     }
 }
 
-/// The pair of sides that face each other, from one node to the other.
-pub fn facing_sides(from: Rect, to: Rect) -> (Side, Side) {
-    let delta = to.center() - from.center();
-    if delta.x.abs() >= delta.y.abs() {
-        if delta.x >= 0.0 { (Side::Right, Side::Left) } else { (Side::Left, Side::Right) }
-    } else if delta.y >= 0.0 {
-        (Side::Bottom, Side::Top)
-    } else {
-        (Side::Top, Side::Bottom)
-    }
-}
-
-/// A cubic bezier from one node's side to another's.
+/// A cubic bezier, in world units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Curve {
     pub start: Vec2,
@@ -46,21 +43,11 @@ pub struct Curve {
     pub end: Vec2,
 }
 
-/// The curve of an edge, in world units, leaving each node perpendicular to
-/// the side it starts from.
-pub fn curve(from: Rect, to: Rect, from_side: Option<Side>, to_side: Option<Side>) -> Curve {
-    let (auto_from, auto_to) = facing_sides(from, to);
-    let from_side = from_side.unwrap_or(auto_from);
-    let to_side = to_side.unwrap_or(auto_to);
-    let start = side_center(from, from_side);
-    let end = side_center(to, to_side);
+/// The curve from `start` to `end`, leaving each end perpendicular to its
+/// side.
+pub fn curve(start: Vec2, from_side: Side, end: Vec2, to_side: Side) -> Curve {
     let reach = (end - start).length() * 0.5;
-    Curve {
-        start,
-        control_a: start + side_normal(from_side) * reach,
-        control_b: end + side_normal(to_side) * reach,
-        end,
-    }
+    Curve { start, control_a: start + normal(from_side) * reach, control_b: end + normal(to_side) * reach, end }
 }
 
 impl Curve {
@@ -75,6 +62,11 @@ impl Curve {
     pub fn start_direction(self) -> Vec2 {
         let direction = self.start - self.control_a;
         if direction.length_squared() > 1e-6 { direction } else { self.start - self.end }
+    }
+
+    /// The point halfway along the curve, where its label goes.
+    pub fn middle(self) -> Vec2 {
+        (self.start + self.control_a * 3.0 + self.control_b * 3.0 + self.end) / 8.0
     }
 }
 
@@ -102,35 +94,32 @@ mod tests {
     /// How far `to - from` is off the direction of `side`.
     fn off_perpendicular(from: Vec2, to: Vec2, side: Side) -> f32 {
         let along = to - from;
-        let normal = side_normal(side);
+        let normal = normal(side);
         along.x * normal.y - along.y * normal.x
     }
 
     #[test]
-    fn sides_face_each_other() {
-        let middle = rect(0.0, 0.0, 100.0, 100.0);
-        let right = rect(300.0, 0.0, 100.0, 100.0);
-        let left = rect(-300.0, 0.0, 100.0, 100.0);
-        let above = rect(0.0, -300.0, 100.0, 100.0);
-        let below = rect(0.0, 300.0, 100.0, 100.0);
-        assert_eq!(facing_sides(middle, right), (Side::Right, Side::Left));
-        assert_eq!(facing_sides(middle, left), (Side::Left, Side::Right));
-        assert_eq!(facing_sides(middle, above), (Side::Top, Side::Bottom));
-        assert_eq!(facing_sides(middle, below), (Side::Bottom, Side::Top));
-        // And the other way round.
-        assert_eq!(facing_sides(right, middle), (Side::Left, Side::Right));
+    fn a_port_is_the_middle_of_its_side() {
+        let rect = rect(0.0, 0.0, 100.0, 60.0);
+        assert_eq!(port(rect, Side::Top), Vec2::new(50.0, 0.0));
+        assert_eq!(port(rect, Side::Right), Vec2::new(100.0, 30.0));
+        assert_eq!(port(rect, Side::Bottom), Vec2::new(50.0, 60.0));
+        assert_eq!(port(rect, Side::Left), Vec2::new(0.0, 30.0));
+        assert_eq!(opposite(Side::Top), Side::Bottom);
+        assert_eq!(opposite(Side::Left), Side::Right);
+        assert_eq!(opposite(opposite(Side::Right)), Side::Right);
     }
 
     #[test]
     fn the_curve_leaves_each_side_perpendicular() {
-        let from = rect(0.0, 0.0, 100.0, 100.0);
-        let to = rect(300.0, 200.0, 100.0, 100.0);
         for (from_side, to_side) in
             [(Side::Right, Side::Left), (Side::Top, Side::Bottom), (Side::Left, Side::Top), (Side::Bottom, Side::Right)]
         {
-            let curve = curve(from, to, Some(from_side), Some(to_side));
-            assert_eq!(curve.start, side_center(from, from_side));
-            assert_eq!(curve.end, side_center(to, to_side));
+            let start = Vec2::new(100.0, 50.0);
+            let end = Vec2::new(400.0, 250.0);
+            let curve = curve(start, from_side, end, to_side);
+            assert_eq!(curve.start, start);
+            assert_eq!(curve.end, end);
             assert!(off_perpendicular(curve.start, curve.control_a, from_side).abs() < 1e-3);
             assert!(off_perpendicular(curve.end, curve.control_b, to_side).abs() < 1e-3);
             // Out of the node at the start, into it at the end.
@@ -140,27 +129,23 @@ mod tests {
     }
 
     #[test]
-    fn an_unnamed_side_is_the_facing_one() {
-        let from = rect(0.0, 0.0, 100.0, 100.0);
-        let to = rect(400.0, 0.0, 100.0, 100.0);
-        let curve = curve(from, to, None, None);
-        assert_eq!(curve.start, side_center(from, Side::Right));
-        assert_eq!(curve.end, side_center(to, Side::Left));
-    }
-
-    #[test]
     fn the_curve_runs_between_its_ends() {
-        let from = rect(0.0, 0.0, 100.0, 100.0);
-        let to = rect(400.0, 0.0, 100.0, 100.0);
-        let curve = curve(from, to, None, None);
-        // Straight from the right side of one card to the left side of the other.
-        assert!(close(curve.start, Vec2::new(100.0, 50.0)));
-        assert!(close(curve.end, Vec2::new(400.0, 50.0)));
+        let curve = curve(Vec2::new(100.0, 50.0), Side::Right, Vec2::new(400.0, 50.0), Side::Left);
         assert_eq!(curve.control_a.y, curve.start.y);
         assert_eq!(curve.control_b.y, curve.end.y);
         assert!(curve.control_a.x > curve.start.x && curve.control_b.x < curve.end.x);
         assert!(curve.end_direction().x > 0.0);
         assert!(curve.start_direction().x < 0.0, "an arrow at the start points back out of the card");
+    }
+
+    #[test]
+    fn the_middle_is_halfway_along_the_curve() {
+        let straight = curve(Vec2::new(0.0, 0.0), Side::Right, Vec2::new(100.0, 0.0), Side::Left);
+        assert!(close(straight.middle(), Vec2::new(50.0, 0.0)));
+        // An S curve still passes halfway between its ends at its middle.
+        let s_curve = curve(Vec2::new(0.0, 0.0), Side::Right, Vec2::new(100.0, 200.0), Side::Left);
+        assert_eq!(s_curve.middle().x, 50.0);
+        assert_eq!(s_curve.middle().y, 100.0);
     }
 
     #[test]
