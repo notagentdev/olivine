@@ -62,6 +62,11 @@ fn rows(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Rc<Vec<Row>> {
     panel.read_with(cx, |panel, _| panel.rows.clone())
 }
 
+/// How many rows the list draws: the notes and the lines not folded away.
+fn shown(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> usize {
+    panel.read_with(cx, |panel, _| panel.visible.len())
+}
+
 fn marked(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Option<usize> {
     panel.read_with(cx, |panel, _| panel.marked)
 }
@@ -99,6 +104,12 @@ fn click(cx: &mut VisualTestContext, key: &str) {
     repaint(cx);
 }
 
+/// Whether the list draws the row `key`.
+fn drawn(cx: &mut VisualTestContext, key: &str) -> bool {
+    let selector: &'static str = Box::leak(key.to_string().into_boxed_str());
+    cx.debug_bounds(selector).is_some()
+}
+
 /// The text of `parts`, joined back to what the row shows.
 fn joined(parts: &[(SharedString, bool)]) -> String {
     parts.iter().map(|(text, _)| text.to_string()).collect()
@@ -119,7 +130,7 @@ fn rows_are_a_note_row_then_its_matching_lines(cx: &mut TestAppContext) {
     let rows = rows(&panel, cx);
     assert_eq!(rows.len(), 4, "one row per note and one per line hit");
     match &rows.first().expect("a row").kind {
-        RowKind::Note { name, folder, count } => {
+        RowKind::Note { name, folder, count, .. } => {
             assert_eq!(name, "alpha", "the file name without its extension");
             assert_eq!(folder, "notes");
             assert_eq!(*count, 2);
@@ -241,6 +252,33 @@ fn clicking_a_row_opens_it_where_it_says(cx: &mut TestAppContext) {
         Some(&SearchPanelEvent::Open { path: path("notes/alpha.md"), offset: 0 }),
         "a note row opens at the start of the note"
     );
+}
+
+#[gpui::test]
+fn a_note_row_folds_its_lines_and_a_new_query_shows_them_again(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let alpha = || note("notes/alpha.md", 2, vec![hit("alpha one", 0, one(0..5)), hit("two alpha", 40, one(4..9))]);
+    set(&panel, cx, vec![alpha()]);
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 3, "a note row and one row per matching line");
+    assert!(drawn(cx, "search-row-2"), "the matching lines are drawn");
+
+    click(cx, "search-row-0");
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 1, "clicking a note row folds its lines away");
+    assert!(drawn(cx, "search-row-0"), "the note row stays");
+
+    click(cx, "search-row-0");
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 3, "clicking it again unfolds them");
+    assert!(drawn(cx, "search-row-2"));
+
+    click(cx, "search-row-0");
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 1, "a folded note stays folded");
+    set(&panel, cx, vec![alpha()]);
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 3, "a new query shows every line again");
 }
 
 #[gpui::test]
