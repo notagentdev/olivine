@@ -133,7 +133,7 @@ fn active(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
     cx.read(|app| workspace.read(app).active_for_test())
 }
 
-fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).active_path_for_test())
 }
 
@@ -199,7 +199,7 @@ fn folded(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (bool, bool) {
     cx.read(|app| panel.read(app).folded_for_test())
 }
 
-fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).links_shown_for_test())
 }
 
@@ -209,11 +209,11 @@ fn document_width(cx: &mut VisualTestContext) -> gpui::Pixels {
 }
 
 /// A selector gpui can keep for the rest of the test.
-fn selector(key: &str) -> &'static str {
+pub(crate) fn selector(key: &str) -> &'static str {
     Box::leak(key.to_string().into_boxed_str())
 }
 
-fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
+pub(crate) fn bounds(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
     cx.debug_bounds(selector(key)).unwrap_or_else(|| panic!("no element called {key:?} in the window"))
 }
 
@@ -224,7 +224,7 @@ pub(crate) fn repaint(cx: &mut VisualTestContext) {
 }
 
 /// Lets the virtual clock move on, so due timers (autosave) run.
-fn advance(cx: &mut VisualTestContext, millis: u64) {
+pub(crate) fn advance(cx: &mut VisualTestContext, millis: u64) {
     cx.executor().advance_clock(Duration::from_millis(millis));
     cx.run_until_parked();
     repaint(cx);
@@ -237,7 +237,7 @@ pub(crate) fn click(cx: &mut VisualTestContext, key: &str) {
 }
 
 /// Presses the left button at `from`, moves to `to` and lets go: a drag.
-fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+pub(crate) fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
@@ -246,7 +246,7 @@ fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::P
 
 /// The widths of the sidebar (or the search panel in its place) and of the
 /// links panel, as whole pixels.
-fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
+pub(crate) fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
     let (sidebar, links) = cx.read(|app| workspace.read(app).panel_widths_for_test());
     (sidebar.round() as i32, links.round() as i32)
 }

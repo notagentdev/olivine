@@ -14,6 +14,7 @@ pub mod graph_bar;
 pub mod keys;
 pub mod links;
 pub mod live;
+pub mod outline;
 pub mod palette;
 pub mod picker;
 pub mod root;
@@ -44,6 +45,8 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod outline_tests;
 #[cfg(test)]
 mod ui_tests;
 

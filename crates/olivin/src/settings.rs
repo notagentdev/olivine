@@ -14,6 +14,33 @@ pub(crate) const LINKS_WIDTH: f32 = 240.;
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
 pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 
+/// The tab the right panel shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RightTab {
+    #[default]
+    Links,
+    Outline,
+}
+
+impl RightTab {
+    /// The name of the tab, as the settings file spells it.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Links => "links",
+            Self::Outline => "outline",
+        }
+    }
+
+    /// The tab a name stands for, unless no version of the app knows it.
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "links" => Some(Self::Links),
+            "outline" => Some(Self::Outline),
+            _ => None,
+        }
+    }
+}
+
 /// What the app keeps between windows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -21,6 +48,7 @@ pub(crate) struct Settings {
     pub editor_mode: Mode,
     pub sidebar_width: f32,
     pub links_width: f32,
+    pub right_tab: RightTab,
     pub hotkeys: BTreeMap<String, Option<String>>,
 }
 
@@ -31,6 +59,7 @@ impl Default for Settings {
             editor_mode: Mode::default(),
             sidebar_width: SIDEBAR_WIDTH,
             links_width: LINKS_WIDTH,
+            right_tab: RightTab::default(),
             hotkeys: BTreeMap::new(),
         }
     }
@@ -54,6 +83,11 @@ pub(crate) fn load_from(file: &Path) -> Settings {
         },
         sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
         links_width: width(&json, "links_width", LINKS_WIDTH),
+        right_tab: json
+            .get("right_tab")
+            .and_then(serde_json::Value::as_str)
+            .and_then(RightTab::from_name)
+            .unwrap_or_default(),
         hotkeys: json
             .get("hotkeys")
             .and_then(serde_json::Value::as_object)
@@ -94,6 +128,7 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "editor_mode": editor_mode_name(settings.editor_mode),
         "sidebar_width": settings.sidebar_width.round(),
         "links_width": settings.links_width.round(),
+        "right_tab": settings.right_tab.as_str(),
         "hotkeys": settings.hotkeys,
     });
     std::fs::write(file, format!("{json:#}\n"))
@@ -123,6 +158,7 @@ mod tests {
             editor_mode: Mode::Source,
             sidebar_width: 360.,
             links_width: 200.,
+            right_tab: RightTab::Outline,
             ..Settings::default()
         };
         save_to(&file, &settings).expect("the settings are written");

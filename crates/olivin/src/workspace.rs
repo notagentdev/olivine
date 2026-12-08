@@ -21,7 +21,7 @@ use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, ThemeMode, theme_mode};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
 use olivin_vault::VaultEvent;
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
@@ -37,6 +37,7 @@ use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
+use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteRow};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
@@ -59,6 +60,18 @@ const SPLITTER_WIDTH: f32 = 9.;
 const DOCUMENT_MIN_WIDTH: f32 = 320.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
+/// How long after the last change the outline of the note is worked out again.
+const OUTLINE_DELAY: Duration = Duration::from_millis(300);
+/// The height of the strip of tabs at the top of the right panel.
+const RIGHT_TAB_HEIGHT: f32 = 36.;
+/// The side of one tab in that strip.
+const RIGHT_TAB: f32 = 28.;
+/// The tabs of the right panel, in the order they are shown: the tab its icon
+/// stands for, the selector the tests click and the tooltip.
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 2] = [
+    (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
+    (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
+];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
@@ -183,6 +196,9 @@ pub struct Workspace {
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
+    outline: Entity<Outline>,
+    /// The tab of the right panel on screen.
+    right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
     sidebar_width: f32,
     /// The width of the links panel.
@@ -269,6 +285,7 @@ impl Workspace {
         let tab_bar = cx.new(TabBar::new);
         let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
+        let outline = cx.new(Outline::new);
         let chrome = cx.focus_handle();
         window.focus(&chrome);
         cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
@@ -278,6 +295,13 @@ impl Workspace {
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
             let LinksPanelEvent::Open(path) = event;
             this.open_path(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
+            let OutlineEvent::Jump(offset) = *event;
+            if let Some(path) = this.active_note() {
+                this.move_caret(&path, offset, window, cx);
+            }
         })
         .detach();
         cx.subscribe_in(&graph_bar, window, |this, _, event: &GraphBarEvent, _, cx| {
@@ -311,6 +335,8 @@ impl Workspace {
             tab_bar,
             graph_bar,
             links,
+            outline,
+            right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
@@ -444,6 +470,7 @@ impl Workspace {
         window.focus(&handle);
         self.refresh(cx);
         self.set_links(cx);
+        self.set_outline(cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,6 +498,7 @@ impl Workspace {
                 }
                 self.refresh(cx);
                 self.set_links(cx);
+                self.set_outline(cx);
             }
         }
     }
@@ -507,7 +535,21 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let generation = tab.save.changed();
         let target = tab.target.clone();
+        let outlined = target.clone();
         self.refresh(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OUTLINE_DELAY).await;
+            this.update(cx, |this, cx| {
+                // The last key of a burst wins: an overtaken timer does nothing.
+                if let Some(index) = this.index_of(&outlined)
+                    && this.tabs.get(index).is_some_and(|tab| tab.save.due(generation))
+                {
+                    this.set_outline(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOSAVE).await;
             this.update(cx, |this, cx| {
@@ -575,6 +617,7 @@ impl Workspace {
             self.set_graph(cx);
             self.set_links(cx);
         }
+        self.set_outline(cx);
         // A board shows notes: a save or a change on disk may have touched one.
         let canvases: Vec<usize> = self
             .tabs
@@ -768,6 +811,33 @@ impl Workspace {
         links.update(cx, |links, cx| links.set_links(note, backlinks, outgoing, cx));
     }
 
+    /// Shows the headings of the active tab's note, or that there is none.
+    fn set_outline(&mut self, cx: &mut Context<Self>) {
+        // Only the outline tab shows them, and nothing else can change them.
+        if self.right_tab != settings::RightTab::Outline {
+            return;
+        }
+        let (note, headings) = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
+                (Some(path.clone()), olivin_markdown::parse(view.read(cx).text()).headings)
+            }
+            _ => (None, Vec::new()),
+        };
+        let outline = self.outline.clone();
+        outline.update(cx, |outline, cx| outline.set_headings(note, headings, cx));
+    }
+
+    /// Shows another tab of the right panel, and keeps the choice.
+    fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
+        if self.right_tab == tab {
+            return;
+        }
+        self.right_tab = tab;
+        self.set_outline(cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Shows or hides the links panel.
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
@@ -780,6 +850,8 @@ impl Workspace {
         let settings = settings::load_from(&file);
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
+        self.right_tab = settings.right_tab;
+        self.set_outline(cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
@@ -793,6 +865,7 @@ impl Workspace {
         settings.editor_mode = self.editor_mode;
         settings.sidebar_width = self.sidebar_width;
         settings.links_width = self.links_width;
+        settings.right_tab = self.right_tab;
         if let Err(error) = settings::save_to(file, settings) {
             self.report(format!("cannot save the settings: {error}"), cx);
         }
@@ -1367,6 +1440,8 @@ impl Workspace {
         let failed = renamed.failed.len();
         let first = renamed.failed.first().map(|(path, _)| path.stem().to_string());
         self.changed(renamed.change, cx);
+        // A renamed note is the same note: its outline and its folds stay.
+        self.set_outline(cx);
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
         }
@@ -1749,6 +1824,46 @@ impl Workspace {
         self.status = Some(message.into());
         cx.notify();
     }
+
+    /// The right panel: the strip of tabs on top, the tab it shows under it.
+    fn right_panel(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx).clone();
+        let strip = RIGHT_TABS.iter().fold(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(RIGHT_TAB_HEIGHT))
+                .px(px(8.))
+                .border_b_1()
+                .border_color(theme.border),
+            |strip, (tab, name, selector, tooltip)| {
+                let tab = *tab;
+                let open = self.right_tab == tab;
+                strip.child(
+                    named(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(RIGHT_TAB))
+                            .rounded(RADIUS_S)
+                            .cursor_pointer(),
+                        *selector,
+                    )
+                    .when(open, |button| button.bg(theme.control))
+                    .child(olivin_ui::icon(*name).text_color(if open { theme.accent_text } else { theme.text_muted }))
+                    .tooltip(olivin_ui::tooltip(*tooltip))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_right_tab(tab, cx))),
+                )
+            },
+        );
+        let body = match self.right_tab {
+            settings::RightTab::Links => self.links.clone().into_any_element(),
+            settings::RightTab::Outline => self.outline.clone().into_any_element(),
+        };
+        div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
+    }
 }
 
 impl Render for Workspace {
@@ -1770,7 +1885,7 @@ impl Render for Workspace {
             .clone()
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element));
-        let (graph_bar, links) = (self.graph_bar.clone(), self.links.clone());
+        let (graph_bar, right_panel) = (self.graph_bar.clone(), self.right_panel(cx));
         let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
         let chrome = self.chrome.clone();
         let (header, ribbon, view_header, status_box) =
@@ -1876,7 +1991,7 @@ impl Render for Workspace {
                     )
                     .when(links_shown, |this| {
                         this.child(right_splitter)
-                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(links))
+                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
                     }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -1991,6 +2106,16 @@ impl Workspace {
     /// The links panel.
     pub(crate) fn links_for_test(&self) -> &Entity<LinksPanel> {
         &self.links
+    }
+
+    /// The outline panel.
+    pub(crate) fn outline_for_test(&self) -> &Entity<Outline> {
+        &self.outline
+    }
+
+    /// The tab of the right panel on screen.
+    pub(crate) fn right_tab_for_test(&self) -> settings::RightTab {
+        self.right_tab
     }
 
     /// Whether the links panel is on screen.
