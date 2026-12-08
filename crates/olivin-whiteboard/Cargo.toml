@@ -12,4 +12,5 @@ workspace = true
 olivin-core.workspace = true
 olivin-canvas.workspace = true
 olivin-ui.workspace = true
+olivin-editor.workspace = true
 gpui.workspace = true

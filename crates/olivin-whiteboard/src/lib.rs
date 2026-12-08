@@ -12,18 +12,19 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
+    App, BorderStyle, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba,
     ScrollWheelEvent, SharedString, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*,
     px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
+use olivin_editor::Editor;
 use olivin_ui::{Theme, theme, to_point, to_vec2};
 
 use interact::Preview;
 
-actions!(whiteboard, [Undo, Redo, DeleteSelection]);
+actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit]);
 
 /// The key context the bindings of this view listen in.
 const CONTEXT: &str = "Whiteboard";
@@ -52,6 +53,8 @@ const ZOOM_PER_PIXEL: f32 = 0.0025;
 const SCROLL_LINE_HEIGHT: f32 = 20.0;
 /// How much of a card colour shows through.
 const TINT: f32 = 0.16;
+/// Card colour left visible around the editor, in view pixels.
+const EDIT_FRAME: f32 = 4.0;
 /// Shaped texts kept for reuse; a small board fits many times over.
 const MAX_SHAPES: usize = 512;
 
@@ -76,6 +79,14 @@ pub struct WhiteboardView {
     drag: Option<interact::Drag>,
     history: History,
     focus_handle: FocusHandle,
+    /// The card whose text is being written, if any.
+    edit: Option<Editing>,
+}
+
+/// An open edit: which text is being written where.
+struct Editing {
+    edit: interact::Edit,
+    editor: Entity<Editor>,
 }
 
 /// Text that has been shaped, and what it was shaped for.
@@ -113,6 +124,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-z", Redo, Some(CONTEXT)),
         KeyBinding::new("delete", DeleteSelection, Some(CONTEXT)),
         KeyBinding::new("backspace", DeleteSelection, Some(CONTEXT)),
+        KeyBinding::new("escape", EndEdit, Some(CONTEXT)),
     ]);
 }
 
@@ -127,6 +139,7 @@ impl WhiteboardView {
             drag: None,
             history: History::new(),
             focus_handle: cx.focus_handle(),
+            edit: None,
         }
     }
 
@@ -142,6 +155,7 @@ impl WhiteboardView {
         self.doc = doc;
         self.selected.clear();
         self.drag = None;
+        self.edit = None;
         self.history = History::new();
         cx.notify();
     }
@@ -161,10 +175,54 @@ impl WhiteboardView {
         to_vec2(position - bounds.origin)
     }
 
+    /// Where the open edit is drawn, relative to the view.
+    fn edit_area(&self) -> Option<Bounds<Pixels>> {
+        let editing = self.edit.as_ref()?;
+        let node = self.doc.node(&editing.edit.id)?;
+        let bounds = *self.bounds.borrow();
+        let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
+        let box_ = interact::edit_box(self.camera(), viewport, node.rect());
+        Some(Bounds { origin: to_point(box_.min), size: size(px(box_.width()), px(box_.height())) })
+    }
+
+    /// Opens the editor over the card `edit` names and gives it the keys.
+    fn begin_edit(&mut self, edit: interact::Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = cx.new(|cx| Editor::new(edit.before.clone(), cx));
+        window.focus(&editor.read(cx).focus_handle(cx));
+        self.edit = Some(Editing { edit, editor });
+        cx.notify();
+    }
+
+    /// Ends the open edit, writing its text into the document. Does nothing
+    /// when no edit is open.
+    fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editing) = self.edit.take() else {
+            return;
+        };
+        let text = editing.editor.read(cx).text().to_owned();
+        let changed = interact::end_edit(&mut self.doc, &mut self.history, &editing.edit, &text);
+        window.focus(&self.focus_handle);
+        if changed {
+            cx.emit(WhiteboardEvent::Changed);
+        }
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
             return;
         }
+        // A press in the box belongs to the editor; a press anywhere else
+        // only ends the edit, and does nothing besides.
+        if self.edit.is_some() {
+            let origin = self.bounds.borrow().origin;
+            let there = point(event.position.x - origin.x, event.position.y - origin.y);
+            if !self.edit_area().is_some_and(|area| area.contains(&there)) {
+                self.end_edit(window, cx);
+            }
+            return;
+        }
+
         // Keys only reach the board while it has the focus.
         window.focus(&self.focus_handle);
 
@@ -180,13 +238,17 @@ impl WhiteboardView {
                         cx.emit(WhiteboardEvent::OpenFile(file));
                     }
                 }
+                Some(node) if node.kind == NodeType::Text => {
+                    if let Some(edit) = interact::start_edit(&self.doc, world) {
+                        self.begin_edit(edit, window, cx);
+                    }
+                    return;
+                }
                 Some(_) => {}
                 None => {
-                    let history = &mut self.history;
-                    if interact::new_card(&mut self.doc, &mut self.selected, history, world) {
-                        cx.emit(WhiteboardEvent::Changed);
-                        cx.notify();
-                    }
+                    let edit = interact::new_card(&mut self.doc, &mut self.selected, &mut self.history, world);
+                    cx.emit(WhiteboardEvent::Changed);
+                    self.begin_edit(edit, window, cx);
                     return;
                 }
             }
@@ -230,11 +292,13 @@ impl WhiteboardView {
         }
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = to_vec2(event.delta.pixel_delta(px(SCROLL_LINE_HEIGHT)));
         if delta == Vec2::ZERO {
             return;
         }
+        // The board moves under the card, so the edit ends first.
+        self.end_edit(window, cx);
         let viewport = self.viewport();
         let mut camera = self.camera();
         if event.modifiers.secondary() {
@@ -261,6 +325,10 @@ impl WhiteboardView {
         }
     }
 
+    fn escape(&mut self, _: &EndEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_edit(window, cx);
+    }
+
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
         if interact::delete(&mut self.doc, &mut self.selected, &mut self.history) {
             cx.emit(WhiteboardEvent::Changed);
@@ -273,12 +341,18 @@ impl Render for WhiteboardView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = theme(cx).clone();
         let background = palette.background;
+        let accent = palette.accent;
         let store = self.bounds.clone();
         let camera = self.camera.clone();
         let text = self.text.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let doc = self.doc.clone();
         let selected = self.selected.clone();
+        let editing = self.edit_area().and_then(|area| {
+            let editing = self.edit.as_ref()?;
+            let node = self.doc.node(&editing.edit.id)?;
+            Some((area, editing.editor.clone(), fill(&palette, node)))
+        });
 
         div()
             .key_context(CONTEXT)
@@ -288,6 +362,7 @@ impl Render for WhiteboardView {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::delete_selection))
+            .on_action(cx.listener(Self::escape))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -319,6 +394,23 @@ impl Render for WhiteboardView {
                 )
                 .size_full(),
             )
+            .children(editing.map(|(area, editor, color)| {
+                // The editor paints its own background, so the card colour and
+                // the accent frame are what is left around it.
+                div()
+                    .absolute()
+                    .left(area.origin.x)
+                    .top(area.origin.y)
+                    .w(area.size.width)
+                    .h(area.size.height)
+                    .p(px(EDIT_FRAME))
+                    .bg(color)
+                    .border_2()
+                    .border_color(accent)
+                    .rounded(px(CORNER_RADIUS))
+                    .overflow_hidden()
+                    .child(editor)
+            }))
     }
 }
 
@@ -364,6 +456,15 @@ fn shape<'a>(
         *shaped = Shaped::new(body, font_size, wrap, color, window);
     }
     shaped
+}
+
+/// The background a node is painted with.
+fn fill(palette: &Theme, node: &Node) -> Hsla {
+    match node.color_rgb() {
+        Some(hex) => palette.surface.blend(Hsla::from(rgb(hex)).opacity(TINT)),
+        None if node.kind == NodeType::Group => palette.surface.opacity(0.4),
+        None => palette.surface,
+    }
 }
 
 /// One frame of the board.
@@ -466,16 +567,8 @@ impl Board<'_> {
             (false, None) => (px(1.0), self.palette.border),
         };
         let radius = px(CORNER_RADIUS * self.camera.zoom);
-        window.paint_quad(quad(area, radius, self.fill(node), width, border, BorderStyle::default()));
+        window.paint_quad(quad(area, radius, fill(&self.palette, node), width, border, BorderStyle::default()));
         self.card_text(node, window, cx);
-    }
-
-    fn fill(&self, node: &Node) -> Hsla {
-        match node.color_rgb() {
-            Some(hex) => self.palette.surface.blend(Hsla::from(rgb(hex)).opacity(TINT)),
-            None if node.kind == NodeType::Group => self.palette.surface.opacity(0.4),
-            None => self.palette.surface,
-        }
     }
 
     fn card_text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {

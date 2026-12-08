@@ -3775,6 +3775,7 @@ dependencies = [
  "gpui",
  "olivin-canvas",
  "olivin-core",
+ "olivin-editor",
  "olivin-ui",
 ]
 
