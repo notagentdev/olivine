@@ -20,8 +20,9 @@ struct TabsExample {
 
 impl TabsExample {
     fn new(cx: &mut Context<Self>) -> Self {
-        let tabs: Vec<TabLabel> =
-            (1..=30).map(|number| TabLabel { title: format!("Note {number}"), dirty: number % 3 == 0 }).collect();
+        let tabs: Vec<TabLabel> = (1..=30)
+            .map(|number| TabLabel { title: format!("Note {number}"), dirty: number % 3 == 0, icon: None })
+            .collect();
         let active = tabs.get(19).map(|_| 19);
         let bar = cx.new(|cx| {
             let mut bar = TabBar::new(cx);
@@ -32,6 +33,10 @@ impl TabsExample {
             eprintln!("tabs example: {event:?}");
             match *event {
                 TabBarEvent::Activate(index) => this.active = Some(index),
+                TabBarEvent::NewNote => {
+                    this.tabs.push(TabLabel { title: "Untitled".to_string(), dirty: true, icon: None });
+                    this.active = this.tabs.len().checked_sub(1);
+                }
                 TabBarEvent::Close(index) => {
                     if index < this.tabs.len() {
                         this.tabs.remove(index);
@@ -57,7 +62,7 @@ impl Render for TabsExample {
 
 fn main() {
     let seconds: u64 = std::env::args().nth(1).and_then(|arg| arg.parse().ok()).unwrap_or(5);
-    Application::new().run(move |cx: &mut App| {
+    Application::new().with_assets(olivin_ui::Assets).run(move |cx: &mut App| {
         olivin_ui::init(cx);
         let bounds = Bounds::centered(None, size(px(700.), px(200.)), cx);
         if let Err(error) = cx.open_window(

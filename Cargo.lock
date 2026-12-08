@@ -3757,6 +3757,7 @@ name = "olivin"
 version = "0.1.0"
 dependencies = [
  "async-channel 2.5.0",
+ "dirs 6.0.0",
  "gpui",
  "olivin-canvas",
  "olivin-core",
@@ -3768,6 +3769,7 @@ dependencies = [
  "olivin-ui",
  "olivin-vault",
  "olivin-whiteboard",
+ "serde_json",
  "tempfile",
 ]
 

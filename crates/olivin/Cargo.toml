@@ -21,6 +21,8 @@ olivin-whiteboard.workspace = true
 olivin-editor.workspace = true
 gpui.workspace = true
 async-channel = "2"
+dirs = "6"
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile = "3"
