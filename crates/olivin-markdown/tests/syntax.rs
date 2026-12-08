@@ -516,6 +516,20 @@ fn a_block_id_ends_its_block() {
 }
 
 #[test]
+fn ids_on_items_before_nested_items() {
+    for text in [
+        "- parent ^id\n  - child\n",
+        "- parent\n  continuation ^id\n  - child\n",
+        "- parent\n  - child ^id\n    - grandchild\n",
+    ] {
+        assert!(
+            spans(text, "^id").iter().any(|(kind, value)| *kind == SpanKind::BlockId && value == "^id"),
+            "{text:?}"
+        );
+    }
+}
+
+#[test]
 fn comments_run_over_lines() {
     let text = "a %%one\ntwo\nthree%% b\n";
     assert_eq!(
