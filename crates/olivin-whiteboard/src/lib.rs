@@ -12,15 +12,17 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba,
-    ScrollWheelEvent, SharedString, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*,
-    px, quad, rgb, size, transparent_black,
+    App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, Div, Entity, EventEmitter, FocusHandle,
+    Focusable, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
+    PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, Stateful, TextAlign, TextRun, Window,
+    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 use olivin_editor::Editor;
-use olivin_ui::{Theme, theme, to_point, to_vec2};
+use olivin_ui::{
+    FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme, to_point, to_vec2, tooltip,
+};
 
 use interact::Preview;
 
@@ -42,10 +44,10 @@ const LABEL_SIZE: f32 = 11.0;
 const MIN_FONT_SIZE: f32 = 6.0;
 /// Line height as a multiple of the font size.
 const LINE_HEIGHT: f32 = 1.35;
-/// Card corner radius, in view pixels at zoom 1.
-const CORNER_RADIUS: f32 = 6.0;
+/// Card border width, in view pixels.
+const CARD_BORDER: f32 = 2.0;
 /// Edge line width, in view pixels.
-const EDGE_WIDTH: f32 = 1.5;
+const EDGE_WIDTH: f32 = 2.0;
 /// Arrowhead length, in view pixels.
 const ARROW_SIZE: f32 = 11.0;
 /// Free space left around the board when it is fitted into a new viewport.
@@ -54,8 +56,31 @@ const FIT_PADDING: f32 = 40.0;
 const ZOOM_PER_PIXEL: f32 = 0.0025;
 /// Scroll deltas in lines are converted with this line height.
 const SCROLL_LINE_HEIGHT: f32 = 20.0;
-/// How much of a card colour shows through.
-const TINT: f32 = 0.16;
+/// How much of a card colour its border shows.
+const BORDER_ALPHA: f32 = 0.7;
+/// How much of a card colour its fill shows, over the background.
+const FILL_ALPHA: f32 = 0.07;
+/// Space between a card's top edge and the label written above it, in board
+/// units.
+const ABOVE_GAP: f32 = 4.0;
+/// Padding around the text of an edge label's patch, in view pixels.
+const LABEL_PATCH: f32 = 3.0;
+/// Distance between grid dots at zoom 1, in board units.
+const DOT_SPACING: f32 = 20.0;
+/// Diameter of a grid dot, in view pixels.
+const DOT_SIZE: f32 = 1.5;
+/// Dots are never closer together than this on screen, in view pixels.
+const DOT_GAP: f32 = 24.0;
+/// Most dots drawn in one frame.
+const MAX_DOTS: f32 = 8000.0;
+/// What one press on a zoom button multiplies the zoom by.
+const ZOOM_STEP: f32 = 1.25;
+/// How far the floating controls stand from the view's edges, in view pixels.
+const CONTROLS_MARGIN: f32 = 8.0;
+/// Side of the icon button that adds a card, in view pixels.
+const ADD_BUTTON: f32 = 40.0;
+/// Side of the icon buttons of a floating group, in view pixels.
+const GROUP_BUTTON: f32 = 32.0;
 /// Card colour left visible around the editor, in view pixels.
 const EDIT_FRAME: f32 = 4.0;
 /// Shaped texts kept for reuse; a small board fits many times over.
@@ -377,17 +402,11 @@ impl WhiteboardView {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
-            cx.emit(WhiteboardEvent::Changed);
-            cx.notify();
-        }
+        self.undo_now(cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
-            cx.emit(WhiteboardEvent::Changed);
-            cx.notify();
-        }
+        self.redo_now(cx);
     }
 
     fn escape(&mut self, _: &EndEdit, window: &mut Window, cx: &mut Context<Self>) {
@@ -402,8 +421,7 @@ impl WhiteboardView {
     }
 
     fn fit_board(&mut self, _: &FitBoard, _: &mut Window, cx: &mut Context<Self>) {
-        self.camera.set(Some(fit(&self.doc, self.viewport())));
-        cx.notify();
+        self.fit_all(cx);
     }
 
     fn fit_selection(&mut self, _: &FitSelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -421,6 +439,129 @@ impl WhiteboardView {
             cx.notify();
         }
     }
+
+    /// Takes one step back, as the undo key does.
+    fn undo_now(&mut self, cx: &mut Context<Self>) {
+        if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Puts back one step, as the redo key does.
+    fn redo_now(&mut self, cx: &mut Context<Self>) {
+        if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Shows the whole board, as the fit key does.
+    fn fit_all(&mut self, cx: &mut Context<Self>) {
+        self.camera.set(Some(fit(&self.doc, self.viewport())));
+        cx.notify();
+    }
+
+    /// Zooms about the middle of the view, which stays where it is.
+    fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+        let viewport = self.viewport();
+        let mut camera = self.camera();
+        camera.zoom_about(viewport / 2.0, viewport, factor);
+        self.camera.set(Some(camera));
+        cx.notify();
+    }
+
+    fn zoom_in(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(ZOOM_STEP, cx);
+    }
+
+    fn zoom_out(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_by(1.0 / ZOOM_STEP, cx);
+    }
+
+    fn fit_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.fit_all(cx);
+    }
+
+    fn undo_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.undo_now(cx);
+    }
+
+    fn redo_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.redo_now(cx);
+    }
+
+    /// Adds a card in the middle of what the view shows, and opens it to be
+    /// written.
+    fn add_card(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_edit(window, cx);
+        let viewport = self.viewport();
+        let world = self.camera().view_to_world(viewport / 2.0, viewport);
+        let edit = interact::new_card(&mut self.doc, &mut self.selected, &mut self.history, world);
+        cx.emit(WhiteboardEvent::Changed);
+        cx.notify();
+        self.begin_edit(edit, window, cx);
+    }
+
+    /// The two groups of buttons in the top right corner: zoom and fit, then
+    /// undo and redo.
+    fn control_groups(&self, palette: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let panel = || {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p(px(4.0))
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .rounded(RADIUS_M)
+                .shadow(vec![BoxShadow {
+                    color: palette.shadow,
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(8.0),
+                    spread_radius: px(0.0),
+                }])
+        };
+        let side = GROUP_BUTTON;
+        div()
+            .absolute()
+            .top(px(CONTROLS_MARGIN))
+            .right(px(CONTROLS_MARGIN))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                panel()
+                    .child(control("board-zoom-in", IconName::ZoomIn, "Zoom in", side, cx, Self::zoom_in))
+                    .child(control("board-fit", IconName::ScreenFull, "Fit the board", side, cx, Self::fit_click))
+                    .child(control("board-zoom-out", IconName::ZoomOut, "Zoom out", side, cx, Self::zoom_out)),
+            )
+            .child(
+                panel()
+                    .child(control("board-undo", IconName::Discard, "Undo", side, cx, Self::undo_click))
+                    .child(control("board-redo", IconName::Redo, "Redo", side, cx, Self::redo_click)),
+            )
+    }
+
+    /// The one button at the bottom, which adds a card to the middle.
+    fn add_button(&self, palette: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div().absolute().bottom(px(12.0)).left_0().right_0().flex().justify_center().child(
+            div()
+                .p(px(4.0))
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .rounded(RADIUS_M)
+                .shadow(vec![BoxShadow {
+                    color: palette.shadow,
+                    offset: point(px(0.0), px(2.0)),
+                    blur_radius: px(8.0),
+                    spread_radius: px(0.0),
+                }])
+                .child(control("board-add-card", IconName::Note, "Add a card", ADD_BUTTON, cx, Self::add_card)),
+        )
+    }
 }
 
 impl Render for WhiteboardView {
@@ -435,6 +576,8 @@ impl Render for WhiteboardView {
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let doc = self.doc.clone();
         let selected = self.selected.clone();
+        let groups = self.control_groups(&palette, cx);
+        let add = self.add_button(&palette, cx);
         let editing = self.edit_area().and_then(|area| {
             let editing = self.edit.as_ref()?;
             let node = self.doc.node(&editing.edit.id)?;
@@ -486,6 +629,8 @@ impl Render for WhiteboardView {
                 )
                 .size_full(),
             )
+            .child(groups)
+            .child(add)
             .children(editing.map(|(area, editor, color)| {
                 // The editor paints its own background, so the card colour and
                 // the accent frame are what is left around it.
@@ -499,11 +644,30 @@ impl Render for WhiteboardView {
                     .bg(color)
                     .border_2()
                     .border_color(accent)
-                    .rounded(px(CORNER_RADIUS))
+                    .rounded(RADIUS_M)
                     .overflow_hidden()
                     .child(editor)
             }))
     }
+}
+
+/// One icon button of a floating group: `side` square, debug-named, with a
+/// tooltip, and a press that stops at the button instead of reaching the
+/// board behind it.
+fn control(
+    id: &'static str,
+    name: IconName,
+    tip: &'static str,
+    side: f32,
+    cx: &mut Context<WhiteboardView>,
+    on_click: fn(&mut WhiteboardView, &ClickEvent, &mut Window, &mut Context<WhiteboardView>),
+) -> Stateful<Div> {
+    icon_button(id, name, cx)
+        .size(px(side))
+        .debug_selector(move || id.to_owned())
+        .tooltip(tooltip(tip))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(cx.listener(on_click))
 }
 
 /// The camera that shows the whole board, in the given viewport.
@@ -593,13 +757,51 @@ fn shape<'a>(
     shaped
 }
 
+/// The colour a node carries, as the theme shows it: one of the six presets
+/// from the palette, or the hex written in the document.
+fn colour(palette: &Theme, color: Option<&str>, hex: Option<u32>) -> Option<Hsla> {
+    const PRESETS: [&str; 6] = ["1", "2", "3", "4", "5", "6"];
+    let color = color?;
+    if let Some(index) = PRESETS.iter().position(|preset| *preset == color.trim()) {
+        let preset = u8::try_from(index + 1).ok()?;
+        return palette.canvas_color(preset);
+    }
+    hex.map(|hex| rgb(hex).into())
+}
+
+/// The theme colour a node is drawn in, if it has one.
+fn node_colour(palette: &Theme, node: &Node) -> Option<Hsla> {
+    colour(palette, node.color.as_deref(), node.color_rgb())
+}
+
 /// The background a node is painted with.
 fn fill(palette: &Theme, node: &Node) -> Hsla {
-    match node.color_rgb() {
-        Some(hex) => palette.surface.blend(Hsla::from(rgb(hex)).opacity(TINT)),
-        None if node.kind == NodeType::Group => palette.surface.opacity(0.4),
-        None => palette.surface,
+    node_colour(palette, node).map_or(palette.background, |color| palette.background.blend(color.opacity(FILL_ALPHA)))
+}
+
+/// The border a node is painted with.
+fn border(palette: &Theme, node: &Node, selected: bool) -> Hsla {
+    if selected {
+        return palette.accent;
     }
+    node_colour(palette, node).map_or(palette.canvas_card_border, |color| color.opacity(BORDER_ALPHA))
+}
+
+/// The spacing of the dot grid, in board units: a multiple of [`DOT_SPACING`],
+/// which doubles as often as it must so that dots are never closer than
+/// [`DOT_GAP`] on screen, and so that one frame draws at most [`MAX_DOTS`].
+fn dot_step(zoom: f32, viewport: Vec2) -> f32 {
+    let mut step = DOT_SPACING;
+    // Bounded: the step passes the viewport long before 32 doublings.
+    for _ in 0..32 {
+        let apart = step * zoom;
+        let dots = (viewport.x / apart).ceil() * (viewport.y / apart).ceil();
+        if !(zoom < 1.0 && apart < DOT_GAP) && dots <= MAX_DOTS {
+            return step;
+        }
+        step *= 2.0;
+    }
+    step
 }
 
 /// One frame of the board.
@@ -625,8 +827,25 @@ struct Paragraph<'a> {
     inner: Bounds<Pixels>,
 }
 
+/// The name of a file card, or the label of a group, as one line standing
+/// just above the top left corner of `area`, and where that line starts.
+fn above<'a>(
+    area: Bounds<Pixels>,
+    text: &'a str,
+    font_size: Pixels,
+    color: Hsla,
+    bold: bool,
+    zoom: f32,
+) -> (Paragraph<'a>, Pixels) {
+    let line_height = font_size * LINE_HEIGHT;
+    let top = area.origin.y - line_height - px(ABOVE_GAP * zoom);
+    let inner = Bounds { origin: point(area.origin.x, top), size: size(area.size.width, line_height) };
+    (Paragraph { text, font_size, wrap: None, color, bold, inner }, top)
+}
+
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
+        self.dots(window);
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
         for node in &doc.nodes {
@@ -659,7 +878,7 @@ impl Board<'_> {
                 continue;
             };
             let curve = edge::curve(start, from_side, end, to_side);
-            let color = edge.color_rgb().map_or(self.palette.graph_edge, |hex| rgb(hex).into());
+            let color = edge.color_rgb().map_or(self.palette.text_faint, |hex| rgb(hex).into());
 
             // shortcut: one tessellated path per edge; batch by colour when a
             // board has hundreds.
@@ -690,11 +909,42 @@ impl Board<'_> {
         window.paint_path(path, color);
     }
 
+    /// The dot grid under everything else. A dot is one quad, which is the
+    /// cheapest thing to draw thousands of.
+    fn dots(&self, window: &mut Window) {
+        let step = dot_step(self.camera.zoom, self.viewport);
+        let visible = self.camera.visible_world(self.viewport);
+        let radius = px(DOT_SIZE / 2.0);
+        let first = |from: f32| (from / step).floor() * step;
+        let mut y = first(visible.min.y);
+        while y <= visible.max.y {
+            let mut x = first(visible.min.x);
+            while x <= visible.max.x {
+                let center = self.at(Vec2::new(x, y));
+                let area = Bounds {
+                    origin: point(center.x - radius, center.y - radius),
+                    size: size(radius * 2.0, radius * 2.0),
+                };
+                window.paint_quad(quad(
+                    area,
+                    radius,
+                    self.palette.canvas_dot,
+                    px(0.),
+                    transparent_black(),
+                    BorderStyle::default(),
+                ));
+                x += step;
+            }
+            y += step;
+        }
+    }
+
     fn label(&mut self, body: &str, world: Vec2, window: &mut Window, cx: &mut App) {
         let zoom = self.camera.zoom;
         let font_size = px((LABEL_SIZE * zoom).max(MIN_FONT_SIZE));
         let line_height = font_size * LINE_HEIGHT;
-        let color = self.palette.text_muted;
+        let color = self.palette.text;
+        let patch = self.palette.background;
         let at = self.at(world);
         let lines = &shape(self.text, body, font_size, None, color, false, window).lines;
         // A label is one line: it is short and never wrapped.
@@ -702,18 +952,20 @@ impl Board<'_> {
             return;
         };
         let origin = point(at.x - line.width() / 2.0, at.y - line_height / 2.0);
+        let area = Bounds {
+            origin: point(origin.x - px(LABEL_PATCH), origin.y),
+            size: size(line.width() + px(LABEL_PATCH * 2.0), line_height),
+        };
+        window.paint_quad(quad(area, RADIUS_S, patch, px(0.), transparent_black(), BorderStyle::default()));
         let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
     }
 
     fn node(&mut self, node: &Node, selected: bool, window: &mut Window, cx: &mut App) {
         let area = self.area(node.rect());
-        let (width, border) = match (selected, node.color_rgb()) {
-            (true, _) => (px(2.0), self.palette.accent),
-            (false, Some(hex)) => (px(1.0), rgb(hex).into()),
-            (false, None) => (px(1.0), self.palette.border),
-        };
-        let radius = px(CORNER_RADIUS * self.camera.zoom);
-        window.paint_quad(quad(area, radius, fill(&self.palette, node), width, border, BorderStyle::default()));
+        let background = fill(&self.palette, node);
+        let outline = border(&self.palette, node, selected);
+        let radius = RADIUS_M * self.camera.zoom;
+        window.paint_quad(quad(area, radius, background, px(CARD_BORDER), outline, BorderStyle::default()));
         self.card_text(node, window, cx);
     }
 
@@ -723,6 +975,23 @@ impl Board<'_> {
         let area = self.area(node.rect());
         let width = f32::from(area.size.width) - 2.0 * padding;
         let height = f32::from(area.size.height) - 2.0 * padding;
+        let small = px((f32::from(FONT_UI_SMALL) * zoom).max(MIN_FONT_SIZE));
+        let medium = px((f32::from(FONT_UI_MEDIUM) * zoom).max(MIN_FONT_SIZE));
+        let (text, muted, faint) = (self.palette.text, self.palette.text_muted, self.palette.text_faint);
+        let body = body(node);
+        // The name of a file card and the label of a group stand above the
+        // card, where even a card too small for a line still has room.
+        match node.kind {
+            NodeType::File => {
+                let (paragraph, top) = above(area, file_name(body), small, faint, true, zoom);
+                self.block(paragraph, top, window, cx);
+            }
+            NodeType::Group => {
+                let (paragraph, top) = above(area, body, medium, muted, false, zoom);
+                self.block(paragraph, top, window, cx);
+            }
+            NodeType::Text | NodeType::Link => {}
+        }
         if width < 1.0 || height < 1.0 {
             return;
         }
@@ -732,31 +1001,15 @@ impl Board<'_> {
             origin: point(area.origin.x + px(padding), area.origin.y + px(padding)),
             size: size(px(width), px(height)),
         };
-        let (text, muted) = (self.palette.text, self.palette.text_muted);
-        let body = body(node);
-        let mut top = inner.origin.y;
+        let top = inner.origin.y;
         match node.kind {
             NodeType::File => {
                 // The texts live as long as the board, so the note outlives the
                 // mutable use of the shape cache below.
                 let texts = self.texts;
                 let note = texts.get(body).map_or("", |text| card_body(text));
-                top += self.block(
-                    Paragraph { text: file_name(body), font_size, wrap: None, color: text, bold: true, inner },
-                    top,
-                    window,
-                    cx,
-                );
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
-                    top,
-                    window,
-                    cx,
-                );
-            }
-            NodeType::Group => {
-                self.block(
-                    Paragraph { text: body, font_size, wrap, color: muted, bold: false, inner },
                     top,
                     window,
                     cx,
@@ -765,6 +1018,7 @@ impl Board<'_> {
             NodeType::Text | NodeType::Link => {
                 self.block(Paragraph { text: body, font_size, wrap, color: text, bold: false, inner }, top, window, cx);
             }
+            NodeType::Group => {}
         }
     }
 
@@ -886,6 +1140,79 @@ mod tests {
 
         let short = "short text ".repeat(10);
         assert_eq!(card_body(&short), short);
+    }
+
+    /// A card of the given colour, for the tests of the theme colours.
+    fn card_with(color: Option<&str>) -> Node {
+        Node {
+            id: "a".to_owned(),
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+            color: color.map(str::to_owned),
+            kind: NodeType::Text,
+            text: Some("hello".to_owned()),
+            file: None,
+            subpath: None,
+            url: None,
+            label: None,
+            background: None,
+            background_style: None,
+            extra: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_card_takes_its_border_and_fill_from_the_theme() {
+        for palette in [Theme::dark(), Theme::light()] {
+            let plain = card_with(None);
+            assert_eq!(
+                border(&palette, &plain, false),
+                palette.canvas_card_border,
+                "a card without a colour has the plain border of the palette"
+            );
+            assert_eq!(fill(&palette, &plain), palette.background, "and the background as its fill");
+
+            // A preset colour is the palette's, so it follows the theme.
+            let preset = card_with(Some("1"));
+            let color = palette.canvas_color(1).unwrap_or(palette.accent);
+            assert_eq!(node_colour(&palette, &preset), Some(color), "preset 1 is the first colour of the palette");
+            assert_eq!(border(&palette, &preset, false), color.opacity(BORDER_ALPHA));
+            assert_eq!(fill(&palette, &preset), palette.background.blend(color.opacity(FILL_ALPHA)));
+
+            // A hex colour is the one the document wrote.
+            let red: Hsla = rgb(0xff_00_00).into();
+            let hex = card_with(Some("#ff0000"));
+            assert_eq!(node_colour(&palette, &hex), Some(red), "a hex colour is used as it is");
+            assert_eq!(border(&palette, &hex, false), red.opacity(BORDER_ALPHA));
+            assert_eq!(fill(&palette, &hex), palette.background.blend(red.opacity(FILL_ALPHA)));
+
+            // The colour of the selection wins over the colour of the card.
+            assert_eq!(border(&palette, &preset, true), palette.accent);
+            assert_eq!(border(&palette, &plain, true), palette.accent);
+        }
+    }
+
+    #[test]
+    fn the_dot_grid_coarsens_as_the_camera_zooms_out() {
+        let viewport = Vec2::new(800.0, 600.0);
+        assert_eq!(dot_step(1.0, viewport), DOT_SPACING, "at zoom 1 dots are a plain {DOT_SPACING} board units apart");
+        assert_eq!(dot_step(2.0, viewport), DOT_SPACING, "zooming in keeps that step");
+
+        for zoom in [0.9, 0.5, 0.2, 0.1, Camera::MIN_ZOOM] {
+            let step = dot_step(zoom, viewport);
+            assert!(step * zoom >= DOT_GAP - 1e-3, "at zoom {zoom} dots are {} pixels apart", step * zoom);
+            let doublings = step / DOT_SPACING;
+            assert_eq!(doublings, doublings.floor(), "the step stays a multiple of {DOT_SPACING}");
+            assert_eq!(doublings.log2().fract(), 0.0, "doubled as often as needed, so a power of two of it");
+        }
+
+        // A viewport that would hold more dots than one frame draws.
+        let huge = Vec2::new(8000.0, 6000.0);
+        let step = dot_step(1.0, huge);
+        let dots = (huge.x / step).ceil() * (huge.y / step).ceil();
+        assert!(dots <= MAX_DOTS, "{dots} dots is more than the {MAX_DOTS} a frame may draw");
     }
 
     #[test]
