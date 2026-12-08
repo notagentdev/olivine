@@ -140,18 +140,22 @@ impl Layout {
         let from = scroll - self.line_height;
         let to = scroll + viewport.height + self.line_height;
         for index in 0..self.paragraphs.len() {
-            let paragraph = &self.paragraphs[index];
+            let Some(paragraph) = self.paragraphs.get(index) else {
+                continue;
+            };
             let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             if (!on_screen && !at_cursor) || paragraph.shaped.is_some() {
                 continue;
             }
             let text = buffer.text().get(paragraph.start..paragraph.text_end).unwrap_or_default();
-            let Some(shaped) = self.shape(text, &self.paragraphs[index].links, text_system) else {
+            let Some(shaped) = self.shape(text, &paragraph.links, text_system) else {
                 continue;
             };
             let height = shaped.line.size(self.line_height).height;
-            let paragraph = &mut self.paragraphs[index];
+            let Some(paragraph) = self.paragraphs.get_mut(index) else {
+                continue;
+            };
             paragraph.height = height;
             paragraph.shaped = Some(shaped);
         }
@@ -240,8 +244,11 @@ impl Layout {
             }
             let newline_selected = range.end > paragraph.end;
             let last = boundaries.len() - 1;
-            for index in 0..last {
-                let (begin, finish) = (boundaries[index], boundaries[index + 1]);
+            for (index, pair) in boundaries.windows(2).enumerate() {
+                // `windows(2)` never yields a shorter pair.
+                let &[begin, finish] = pair else {
+                    continue;
+                };
                 if end <= begin || start >= finish {
                     continue;
                 }

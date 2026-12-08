@@ -48,6 +48,8 @@ gpui changes between versions. What is written here was checked against the 0.2.
 
 **Panics hide in gpui calls too.** `cx.global::<T>()` panics if the global is missing; use `cx.try_global::<T>()`. `Entity::read`/`update` on the entity that is currently being updated panics; do not re-enter the view you are in.
 
+**A window that is not visible draws no frames.** gpui stops its display link while the window is fully covered or on another desktop, and starts it again when it shows. A run that prints no `olivin perf:` line had a hidden window; it is not a measurement and not a bug. The first frame is still painted, so a panic in a paint path shows either way.
+
 ## Running a window while you work
 
 The user is working on this machine. A window that pops up and takes focus interrupts them. If you must run something with a window to check it, make it close itself after a few seconds, do not call `cx.activate(true)` in examples, and do it rarely. Prefer tests and printed measurements.

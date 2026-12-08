@@ -63,7 +63,9 @@ pub fn generate_vault(target: &Path, note_count: usize, seed: u64) -> Result<Gen
     let notes = build_notes(&mut rng, note_count, &folders, &mut used);
     let mut by_folder: Vec<Vec<usize>> = vec![Vec::new(); folders.len() + 1];
     for (index, note) in notes.iter().enumerate() {
-        by_folder[note.folder.map_or(0, |folder| folder + 1)].push(index);
+        if let Some(slot) = by_folder.get_mut(note.folder.map_or(0, |folder| folder + 1)) {
+            slot.push(index);
+        }
     }
 
     let mut summary = GenSummary { notes: notes.len(), folders: folders.len(), ..GenSummary::default() };
@@ -427,16 +429,16 @@ fn plan_links(rng: &mut Rng, notes: &[Note], by_folder: &[Vec<usize>]) -> Vec<Ve
     // Every note starts with one ticket and earns another for each link it
     // receives, so hubs keep attracting links: preferential attachment.
     let mut tickets: Vec<usize> = (0..notes.len()).collect();
-    for (index, note) in notes.iter().enumerate() {
+    for (index, (slot, note)) in planned.iter_mut().zip(notes).enumerate() {
         for _ in 0..link_count(rng) {
             if rng.chance(0.03) {
                 // A link into a note that was never written.
-                planned[index].push(Planned { target: None, name: word_name(rng), form: choose_form(rng) });
+                slot.push(Planned { target: None, name: word_name(rng), form: choose_form(rng) });
             } else {
                 let target = pick_target(rng, index, note.folder, by_folder, &tickets);
                 tickets.push(target);
                 let name = notes.get(target).map_or_else(String::new, |note| note.stem.clone());
-                planned[index].push(Planned { target: Some(target), name, form: choose_form(rng) });
+                slot.push(Planned { target: Some(target), name, form: choose_form(rng) });
             }
         }
     }
@@ -526,9 +528,11 @@ fn paragraph(rng: &mut Rng, items: &[String]) -> String {
 /// How to hand `total` items to `parts` buckets as evenly as possible.
 fn spread(total: usize, parts: usize) -> Vec<usize> {
     let mut out = vec![0; parts.max(1)];
-    let parts = out.len();
     for index in 0..total {
-        out[index % parts] += 1;
+        let bucket = index % out.len();
+        if let Some(slot) = out.get_mut(bucket) {
+            *slot += 1;
+        }
     }
     out
 }

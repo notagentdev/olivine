@@ -187,7 +187,12 @@ impl WhiteboardView {
 
     /// Opens the editor over the card `edit` names and gives it the keys.
     fn begin_edit(&mut self, edit: interact::Edit, window: &mut Window, cx: &mut Context<Self>) {
-        let editor = cx.new(|cx| Editor::new(edit.before.clone(), cx));
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::new(edit.before.clone(), cx);
+            // A card is opened to go on writing at its end.
+            editor.move_to_end(cx);
+            editor
+        });
         window.focus(&editor.read(cx).focus_handle(cx));
         self.edit = Some(Editing { edit, editor });
         cx.notify();

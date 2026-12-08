@@ -156,6 +156,13 @@ impl Editor {
         cx.notify();
     }
 
+    /// Puts the caret after the last character, without a selection. Emits no
+    /// event and records no undo step.
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        self.buffer.doc_end(false);
+        self.moved(cx);
+    }
+
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         self.marked = None;
         self.column_x.reset();
