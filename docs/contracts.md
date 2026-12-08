@@ -203,12 +203,16 @@ impl GraphView {
     pub fn set_graph(&mut self, graph: GraphData, cx: &mut Context<Self>);
     pub fn set_highlighted(&mut self, id: Option<String>, cx: &mut Context<Self>);
     pub fn highlighted(&self) -> Option<&str>;
+    pub fn camera(&self) -> Camera;
+    pub fn set_camera(&mut self, camera: Camera, cx: &mut Context<Self>);
 }
 pub enum GraphViewEvent { NodeActivated(String) }
 ```
 
 - `set_graph`: nodes whose `id` was already shown keep their position; a new node starts next to a neighbour. The camera stays, except for the first non-empty graph: the camera follows that one while its layout unfolds, until the layout rests or the user moves the camera. A double-click on the background fits the whole graph again.
 - `set_highlighted`: marks one node, e.g. the note open in the editor. `highlighted` returns the id last set, also when the graph has no node of that id (it becomes visible as soon as the node exists).
+- `camera` / `set_camera`: what the view shows. `set_camera` counts as the user taking the camera over: the view stops following the layout.
+- At rest the view draws every node and edge that is in view. While the picture moves (the layout runs, the user drags, pans or zooms) it may draw fewer edges to stay within one display refresh; which edges are left out does not change from frame to frame.
 - `NodeActivated(id)` is emitted when the user clicks a node without dragging it.
 - Scrolling zooms about the pointer; a positive pixel delta zooms in. The whiteboard uses the same direction: change both together or neither.
 
