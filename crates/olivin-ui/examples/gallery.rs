@@ -11,7 +11,7 @@ use gpui::{
     WindowOptions, div, px, size,
 };
 use olivin_ui::{
-    Appearance, Assets, FONT_TEXT, FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, ICON_SIZE, IconName,
+    Appearance, Assets, FONT_TEXT, FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, ICON_SIZE, IconName,
     LINE_HEIGHT_TEXT, RADIUS_L, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon, icon_button, init, set_theme_mode, theme,
     theme_mode, tooltip,
 };
@@ -86,6 +86,7 @@ fn half(theme: &Theme) -> impl IntoElement {
         .child(buttons(theme))
         .child(selected_row(theme))
         .child(canvas_cards(theme))
+        .child(hues(theme))
         .child(icon_grid(theme))
 }
 
@@ -242,6 +243,20 @@ fn canvas_cards(theme: &Theme) -> impl IntoElement {
             .border_color(color.opacity(0.7))
             .text_color(color)
             .child((index + 1).to_string())
+    }))
+}
+
+/// The eight hues of the palette, each with its name.
+fn hues(theme: &Theme) -> impl IntoElement {
+    div().flex().flex_wrap().gap_2().children(Hue::ALL.into_iter().map(move |hue| {
+        let color = theme.hue(hue);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .w(px(170.0))
+            .child(div().flex_none().size(px(16.0)).rounded(RADIUS_S).bg(color))
+            .child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_muted).child(hue.as_str()))
     }))
 }
 

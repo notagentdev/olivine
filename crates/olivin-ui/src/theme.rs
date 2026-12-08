@@ -50,6 +50,43 @@ impl ThemeMode {
     }
 }
 
+/// One of the eight colours of [`Theme::palette`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Hue {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Cyan,
+    Blue,
+    Purple,
+    Pink,
+}
+
+impl Hue {
+    /// Every hue, the order of [`Theme::palette`].
+    pub const ALL: [Hue; 8] =
+        [Hue::Red, Hue::Orange, Hue::Yellow, Hue::Green, Hue::Cyan, Hue::Blue, Hue::Purple, Hue::Pink];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Red => "red",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::Green => "green",
+            Self::Cyan => "cyan",
+            Self::Blue => "blue",
+            Self::Purple => "purple",
+            Self::Pink => "pink",
+        }
+    }
+
+    /// The named hue, ignoring case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|hue| hue.as_str().eq_ignore_ascii_case(name))
+    }
+}
+
 /// The colours of the app. Read it with [`theme`]; never hard-code colours in
 /// a view.
 #[derive(Clone, Debug, PartialEq)]
@@ -118,6 +155,8 @@ pub struct Theme {
     pub canvas_card_border: Hsla,
     /// Presets 1 to 6: red, orange, yellow, green, cyan, purple.
     pub canvas_colors: [Hsla; 6],
+    /// The eight hues, in the order of [`Hue::ALL`].
+    pub palette: [Hsla; 8],
 }
 
 impl Global for Theme {}
@@ -166,6 +205,16 @@ impl Theme {
                 rgb(0x53dfdd).into(),
                 rgb(0xa882ff).into(),
             ],
+            palette: [
+                rgb(0xfb464c).into(),
+                rgb(0xe9973f).into(),
+                rgb(0xe0de71).into(),
+                rgb(0x44cf6e).into(),
+                rgb(0x53dfdd).into(),
+                rgb(0x027aff).into(),
+                rgb(0xa882ff).into(),
+                rgb(0xfa99cd).into(),
+            ],
         }
     }
 
@@ -212,6 +261,16 @@ impl Theme {
                 rgb(0x00bfbc).into(),
                 rgb(0x7852ee).into(),
             ],
+            palette: [
+                rgb(0xe93147).into(),
+                rgb(0xec7500).into(),
+                rgb(0xe0ac00).into(),
+                rgb(0x08b94e).into(),
+                rgb(0x00bfbc).into(),
+                rgb(0x086ddd).into(),
+                rgb(0x7852ee).into(),
+                rgb(0xd53984).into(),
+            ],
         }
     }
 
@@ -225,6 +284,21 @@ impl Theme {
     /// Preset `1` to `6`, the colours of JSON Canvas; `None` outside that.
     pub fn canvas_color(&self, preset: u8) -> Option<Hsla> {
         self.canvas_colors.get(usize::from(preset).checked_sub(1)?).copied()
+    }
+
+    /// The colour of `hue`.
+    pub fn hue(&self, hue: Hue) -> Hsla {
+        let [red, orange, yellow, green, cyan, blue, purple, pink] = self.palette;
+        match hue {
+            Hue::Red => red,
+            Hue::Orange => orange,
+            Hue::Yellow => yellow,
+            Hue::Green => green,
+            Hue::Cyan => cyan,
+            Hue::Blue => blue,
+            Hue::Purple => purple,
+            Hue::Pink => pink,
+        }
     }
 }
 
@@ -474,6 +548,74 @@ mod tests {
         }
         assert_eq!(Appearance::from(WindowAppearance::VibrantLight), Appearance::Light);
         assert_eq!(Appearance::from(WindowAppearance::VibrantDark), Appearance::Dark);
+    }
+
+    #[test]
+    fn the_palette_is_the_eight_documented_colours() {
+        assert_eq!(
+            Theme::dark().palette,
+            [
+                hex(0xfb464c),
+                hex(0xe9973f),
+                hex(0xe0de71),
+                hex(0x44cf6e),
+                hex(0x53dfdd),
+                hex(0x027aff),
+                hex(0xa882ff),
+                hex(0xfa99cd),
+            ]
+        );
+        assert_eq!(
+            Theme::light().palette,
+            [
+                hex(0xe93147),
+                hex(0xec7500),
+                hex(0xe0ac00),
+                hex(0x08b94e),
+                hex(0x00bfbc),
+                hex(0x086ddd),
+                hex(0x7852ee),
+                hex(0xd53984),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_theme_answers_each_hue_with_its_palette_entry() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for (index, hue) in Hue::ALL.into_iter().enumerate() {
+                assert_eq!(Some(theme.hue(hue)), theme.palette.get(index).copied(), "{hue:?}");
+            }
+        }
+        assert_eq!(Theme::dark().hue(Hue::Blue), hex(0x027aff));
+        assert_eq!(Theme::light().hue(Hue::Pink), hex(0xd53984));
+    }
+
+    #[test]
+    fn the_hues_are_eight_different_ones() {
+        let hues: std::collections::HashSet<Hue> = Hue::ALL.into_iter().collect();
+        assert_eq!(hues.len(), 8);
+
+        for (index, one) in Hue::ALL.into_iter().enumerate() {
+            for other in &Hue::ALL[index + 1..] {
+                assert_ne!(one, *other);
+                assert_ne!(one.as_str(), other.as_str());
+                assert_ne!(Theme::dark().hue(one), Theme::dark().hue(*other));
+                assert_ne!(Theme::light().hue(one), Theme::light().hue(*other));
+            }
+        }
+    }
+
+    #[test]
+    fn the_hue_names_round_trip_and_ignore_case() {
+        for hue in Hue::ALL {
+            assert_eq!(Hue::from_name(hue.as_str()), Some(hue));
+        }
+        assert_eq!(Hue::from_name("blue"), Some(Hue::Blue));
+        assert_eq!(Hue::from_name("BLUE"), Some(Hue::Blue));
+        assert_eq!(Hue::from_name("Pink"), Some(Hue::Pink));
+        assert_eq!(Hue::from_name("teal"), None);
+        assert_eq!(Hue::from_name(""), None);
     }
 
     #[test]
