@@ -26,6 +26,9 @@ pub const PAD: Pixels = px(12.);
 pub const GAP: Pixels = px(8.);
 /// The alpha of the background of the box.
 const BOX_ALPHA: f32 = 0.1;
+/// The width of the area at the right end of a title line that a click folds
+/// with, around the chevron.
+const CHEVRON: Pixels = px(24.);
 
 /// Whether `span` is the `[!type]- ` of the callout a line starts.
 pub fn marker(line: &Line, span: &Span) -> bool {
@@ -387,9 +390,10 @@ pub fn rects(
     None
 }
 
-/// What a click on a line of this kind does: on the line of the title of a
-/// callout that folds, it folds or unfolds the body; everywhere else the editor
-/// handles it.
+/// What a click on a line of this kind does: on the chevron at the right end of
+/// the line of the title of a callout that folds, it folds or unfolds the body;
+/// everywhere else the editor handles it, so that a click on the title puts the
+/// caret there.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     if click.mode != Mode::LivePreview || click.button != MouseButton::Left || click.modifiers.secondary() {
         return Answer::Pass;
@@ -402,6 +406,10 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
         return Answer::Pass;
     };
     if !kind.title || kind.fold.is_none() || !click.bounds.contains(&click.point) {
+        return Answer::Pass;
+    }
+    if click.point.x < click.bounds.right() - CHEVRON {
+        // Off the chevron: the caret goes where the click landed.
         return Answer::Pass;
     }
     let Some(key) = state.boxes.get(&line.range.start).map(|boxed| boxed.key) else {

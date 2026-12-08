@@ -285,6 +285,22 @@ fn a_fold_survives_a_line_deleted_above_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_click_on_the_title_puts_the_caret_there_and_folds_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    focus(&view, cx);
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "folded to begin with");
+
+    // A click on the words of the title, not on the chevron at the right end.
+    click_at(&view, cx, 0, px(60.), px(8.));
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "the body stays folded");
+    let pressed = caret(&view, cx);
+    assert!(pressed > 5 && pressed <= 18, "the caret stands in the title, at {pressed}");
+}
+
+#[gpui::test]
 fn a_fold_of_a_callout_that_reads_like_another_is_its_own(cx: &mut TestAppContext) {
     let (view, cx) = open("> [!note]- A title\n> one\n\n> [!note]- A title\n> two\n", cx);
     caret_away(&view, cx);
