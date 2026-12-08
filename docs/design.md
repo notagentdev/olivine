@@ -295,3 +295,50 @@ click: "you can right-click a table to add or delete columns and rows").
   (`ZoomIn`), fit all (`ScreenFull`), zoom out (`ZoomOut`); below, apart by 8: undo (`Discard`), redo (`Redo`) (m).
 - A floating group at the bottom, in the middle, 12 from the edge: one icon button of 40 that adds a card in the
   middle of the view (`Note`) (m).
+
+## Stage 5 views
+
+**Command palette.** The modal of the quick switcher, with the same sizes: 640 wide, 96 below the top of the
+window, over `scrim` (m, o: "Command palette"). A row: the title of the command, the letters that match in `text`
+and semibold, the rest `text_muted`; at the right end its key as one chip per key (`control` behind, `RADIUS_S`,
+padding 1 and 6, `FONT_UI_SMALLER`, `text_muted`), written as the system writes keys: "⌘ P" on macOS, "Ctrl P"
+elsewhere (c). The foot line: "↑↓ to move", "↵ to run", "esc to close".
+
+**Find bar.** At the top right of the note, over its text, 8 from the top and 16 from the right edge of the view:
+`surface`, a border in `border`, `RADIUS_M`, the shadow of a menu, padding 6 (c; Obsidian shows its bar at the top
+of the note). One row of 30, or two with the replace row, 6 apart.
+- Find row: the field (220 wide, the look of the field of the search panel), then the count in `FONT_UI_SMALLER`,
+  `text_muted` ("3 of 17", "No results" in `text_faint`), then icon buttons of 26: match case (`CaseSensitive`),
+  whole word (`WholeWord`), previous (`ArrowUp`), next (`ArrowDown`), close (`Close`). A button that is on is
+  `accent_text` on `control`.
+- Replace row: the field (220 wide), then two plain buttons "Replace" and "Replace all" (`control`,
+  `control_hover` under the pointer, `RADIUS_S`, padding 4 and 10, `FONT_UI_SMALL`).
+- Every match in the text has `highlight` behind it (o: "Find matches"); the current match is the selection.
+
+**Suggestions.** A list below the caret, its left edge at the start of what is being typed: `surface`, a border,
+`RADIUS_M`, the shadow of a menu, at least 240 and at most 420 wide, at most 8 rows of 28 and then it scrolls;
+above the caret when there is no room below (c). A row: the label in `text`, `FONT_UI_SMALL`; the detail (the
+folder of a file, the level of a heading) after it in `text_faint`; the chosen row `surface_hover`, `RADIUS_S`,
+4 from the edges of the list. Nothing to suggest: one row "No match" in `text_faint`.
+
+**Right panel.** The links panel is one tab of the right panel. A strip of 36 at the top of the panel, a border
+below it, icon buttons of 28 in a row, 4 apart, 8 from the left: Links (`Link`), Outline (`ListTree`); the open
+tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a sidebar).
+- Outline: a row is 26 high as a file row, `text_muted`, 16 further in for each level below the highest level in
+  the note; a heading that has headings below it has a chevron before it and folds them (m). Under the pointer
+  `surface_hover`. A note without headings: "No headings" in `text_faint`, 12 from the edges.
+
+**File tree: drag and drop.** A row that is dragged follows the pointer as a chip: `surface_hover`, `RADIUS_S`,
+padding 2 and 8, its name in `text`, 12 right of and below the pointer (c). The folder it would go into has an
+outline of 1 in `accent` around its row and its rows below (c); the empty part of the tree stands for the vault
+root and gets the outline around the whole tree. A closed folder under a dragged row for 600 ms opens (c).
+
+**Passages.** A part of another note inside a note.
+- An embedded note keeps its box (see "Elements": embedded note). The text in it is edited where it is: the caret
+  and the selection are drawn there, and the box of the passage that has the focus has its border in `accent` (c).
+- Linked mentions, at the foot of a note: 48 below the last line, a divider of 1 in `border` over the width of the
+  column, then the title "Linked mentions" in `FONT_UI_SMALL`, semibold, `text_muted`, with the count as a badge
+  behind it (m: "Backlinks in document"). Per note a row of 28: a chevron, the name of the note in `text`, semibold;
+  it folds the mentions of that note, and its name opens the note. Per mention, 16 further in: its crumbs in one
+  line (`FONT_UI_SMALLER`, `text_faint`, the parts joined by " › "), then the passage, with a bar of 2 in `border`
+  at its left, `accent` while it has the focus (c). 12 between mentions, 20 between notes.
