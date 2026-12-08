@@ -8,6 +8,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [dependencies]
 olivin-core.workspace = true
 olivin-canvas.workspace = true
