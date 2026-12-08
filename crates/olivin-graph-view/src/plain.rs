@@ -31,7 +31,7 @@ pub const FIT_SNAP_ZOOM: f32 = 0.002;
 pub const NEW_NODE_OFFSET: f32 = 14.0;
 /// Most edges drawn in one frame while the picture moves: a graph with more
 /// edges in view has the rest dropped, best first (see [`select_edges`]).
-pub const EDGE_BUDGET: usize = 10_000;
+pub const EDGE_BUDGET: usize = 20_000;
 /// An edge shorter than this many view pixels covers no pixel and is skipped.
 pub const MIN_EDGE_PIXELS: f32 = 0.5;
 /// Spreads the start positions of new nodes around their anchor.
