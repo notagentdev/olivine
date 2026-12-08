@@ -9,8 +9,10 @@ use std::ops::Range;
 
 use olivin_core::{Heading, Link, LinkKind, ParsedNote};
 
+pub mod blocks;
 pub mod syntax;
 
+pub use blocks::{Block, BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs, id_edit, section};
 pub use syntax::{
     Alignment, Callout, CalloutKind, Line, LineKind, Prefix, Span, SpanKind, Syntax, SyntaxCache, Table, Task, syntax,
 };
