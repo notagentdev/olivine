@@ -19,20 +19,20 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 
 ## Implementation Plan
 
-- [ ] 1. Create the git repository, the Cargo workspace pinned to Rust 1.95.0 and gpui 0.2.2, the worktrees folder, and the conventions file every worker reads, so parallel work starts from one agreed base.
-- [ ] 2. Write the shared core crate by hand: relative vault paths, the parsed-note and graph data types, and the two-dimensional camera math, because these are the contracts that let eight crates be built independently.
-- [ ] 3. Put a compiling app shell on main that opens a gpui window with a sidebar and a tab area with placeholder panes, proving the toolchain and giving workers verified gpui patterns to copy.
-- [ ] 4. Give the layout crate and the canvas crate their final public interfaces with naive but working internals, so the two view crates can build against them while the real engines are written.
-- [ ] 5. Build the workspace once and clone the build output into each worktree, so no worker spends its first twenty minutes compiling gpui from zero.
-- [ ] 6. Worker vault: opening a folder as a vault, scanning it, reading, writing, creating, renaming and deleting notes, a persisted list of known vaults, and file watching for external changes.
-- [ ] 7. Worker markdown: extract wikilinks, embeds, Markdown links, tags, headings and front matter from a note while ignoring code, as the single source of truth for what a note links to.
-- [ ] 8. Worker index: resolve link targets to notes with Obsidian-style rules, keep backlinks and unresolved targets, update incrementally, and produce the graph data the view shows.
-- [ ] 9. Worker layout engine: a force simulation with Barnes-Hut repulsion, link springs, cooling and pinned nodes, running on a background thread and publishing position snapshots, with a benchmark for large graphs.
-- [ ] 10. Worker graph view: a gpui view that draws the snapshot with batched edges, instanced node quads, culling and zoom-dependent labels, with smooth pan, zoom about the cursor, hover highlight and node dragging.
-- [ ] 11. Worker canvas model: the JSON Canvas document with loading and saving that preserves unknown fields, editing operations, hit testing and undo, tested against documents written by Obsidian.
-- [ ] 12. Worker whiteboard view: a gpui infinite canvas that draws cards, groups and connecting edges and supports selecting, moving, resizing, creating and deleting cards.
-- [ ] 13. Worker editor: a minimal multi-line plain-text editor view in gpui with cursor, selection, clipboard, input-method support and saving, since gpui ships only a single-line example.
-- [ ] 14. Verify every worker result by reading the diff and running its build and tests, then merge the branches into main one at a time, fixing interface drift at the seams.
+- [x] 1. Create the git repository, the Cargo workspace pinned to Rust 1.95.0 and gpui 0.2.2, the worktrees folder, and the conventions file every worker reads, so parallel work starts from one agreed base.
+- [x] 2. Write the shared core crate by hand: relative vault paths, the parsed-note and graph data types, and the two-dimensional camera math, because these are the contracts that let eight crates be built independently.
+- [x] 3. Put a compiling app shell on main that opens a gpui window with a sidebar and a tab area with placeholder panes, proving the toolchain and giving workers verified gpui patterns to copy.
+- [x] 4. Give the layout crate and the canvas crate their final public interfaces with naive but working internals, so the two view crates can build against them while the real engines are written.
+- [x] 5. Build the workspace once and clone the build output into each worktree, so no worker spends its first twenty minutes compiling gpui from zero.
+- [x] 6. Worker vault: opening a folder as a vault, scanning it, reading, writing, creating, renaming and deleting notes, a persisted list of known vaults, and file watching for external changes.
+- [x] 7. Worker markdown: extract wikilinks, embeds, Markdown links, tags, headings and front matter from a note while ignoring code, as the single source of truth for what a note links to.
+- [x] 8. Worker index: resolve link targets to notes with Obsidian-style rules, keep backlinks and unresolved targets, update incrementally, and produce the graph data the view shows.
+- [x] 9. Worker layout engine: a force simulation with Barnes-Hut repulsion, link springs, cooling and pinned nodes, running on a background thread and publishing position snapshots, with a benchmark for large graphs.
+- [x] 10. Worker graph view: a gpui view that draws the snapshot with batched edges, instanced node quads, culling and zoom-dependent labels, with smooth pan, zoom about the cursor, hover highlight and node dragging.
+- [x] 11. Worker canvas model: the JSON Canvas document with loading and saving that preserves unknown fields, editing operations, hit testing and undo, tested against documents written by Obsidian.
+- [x] 12. Worker whiteboard view: a gpui infinite canvas that draws cards, groups and connecting edges and supports selecting, moving, resizing, creating and deleting cards.
+- [x] 13. Worker editor: a minimal multi-line plain-text editor view in gpui with cursor, selection, clipboard, input-method support and saving, since gpui ships only a single-line example.
+- [x] 14. Verify every worker result by reading the diff and running its build and tests, then merge the branches into main one at a time, fixing interface drift at the seams.
 - [ ] 15. Wire the real crates into the app shell: vault picker and recent vaults, file tree, opening notes in the editor, the graph tab fed by the index, whiteboard tabs, and live refresh from the file watcher.
 - [ ] 16. Measure the graph view on a generated vault of several thousand notes and tune simulation and drawing until frame times stay within one display refresh during pan, zoom and drag.
 - [ ] 17. Add the continuous-integration workflow that builds and tests on macOS, Windows and Linux, and resolve platform differences it reveals in paths, key bindings and system libraries.
