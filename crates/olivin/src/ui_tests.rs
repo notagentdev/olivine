@@ -199,7 +199,7 @@ fn folded(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (bool, bool) {
     cx.read(|app| panel.read(app).folded_for_test())
 }
 
-fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).links_shown_for_test())
 }
 
@@ -209,7 +209,7 @@ fn document_width(cx: &mut VisualTestContext) -> gpui::Pixels {
 }
 
 /// A selector gpui can keep for the rest of the test.
-fn selector(key: &str) -> &'static str {
+pub(crate) fn selector(key: &str) -> &'static str {
     Box::leak(key.to_string().into_boxed_str())
 }
 
@@ -237,7 +237,7 @@ pub(crate) fn click(cx: &mut VisualTestContext, key: &str) {
 }
 
 /// Presses the left button at `from`, moves to `to` and lets go: a drag.
-fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+pub(crate) fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::default());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
@@ -246,7 +246,7 @@ fn drag(cx: &mut VisualTestContext, from: gpui::Point<gpui::Pixels>, to: gpui::P
 
 /// The widths of the sidebar (or the search panel in its place) and of the
 /// links panel, as whole pixels.
-fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
+pub(crate) fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (i32, i32) {
     let (sidebar, links) = cx.read(|app| workspace.read(app).panel_widths_for_test());
     (sidebar.round() as i32, links.round() as i32)
 }
@@ -1046,7 +1046,7 @@ pub(crate) fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &
     }
 }
 
-fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+pub(crate) fn switcher_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
     cx.read(|app| workspace.read(app).switcher_for_test().is_some())
 }
 
@@ -2042,7 +2042,7 @@ fn appearance(cx: &TestAppContext) -> olivin_ui::Appearance {
     cx.read(|app| olivin_ui::theme(app).appearance)
 }
 
-fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
+pub(crate) fn theme_mode(cx: &TestAppContext) -> olivin_ui::ThemeMode {
     cx.read(olivin_ui::theme_mode)
 }
 

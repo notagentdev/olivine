@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
+    KeybindingKeystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription,
+    Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
@@ -20,13 +21,14 @@ use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, ThemeMode, theme_mode};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
 use olivin_vault::VaultEvent;
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
+use crate::commands;
 use crate::embeds;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
@@ -35,6 +37,8 @@ use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
+use crate::outline::{Outline, OutlineEvent};
+use crate::palette::{Palette, PaletteEvent, PaletteRow};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -56,8 +60,22 @@ const SPLITTER_WIDTH: f32 = 9.;
 const DOCUMENT_MIN_WIDTH: f32 = 320.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
-/// How far from the top of the window the quick switcher sits.
-const SWITCHER_TOP: f32 = 96.;
+/// How long after the last change the outline of the note is worked out again.
+const OUTLINE_DELAY: Duration = Duration::from_millis(300);
+/// The height of the strip of tabs at the top of the right panel.
+const RIGHT_TAB_HEIGHT: f32 = 36.;
+/// The side of one tab in that strip.
+const RIGHT_TAB: f32 = 28.;
+/// The tabs of the right panel, in the order they are shown: the tab its icon
+/// stands for, the selector the tests click and the tooltip.
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 2] = [
+    (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
+    (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
+];
+/// How far from the top of the window a modal sits.
+const MODAL_TOP: f32 = 96.;
+/// How many commands are promoted after being run from the palette.
+const RECENT_COMMANDS: usize = 5;
 /// How much a search finds at most.
 const SEARCH_LIMIT: usize = 200;
 /// How many files the quick switcher is offered at most.
@@ -178,6 +196,9 @@ pub struct Workspace {
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
+    outline: Entity<Outline>,
+    /// The tab of the right panel on screen.
+    right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
     sidebar_width: f32,
     /// The width of the links panel.
@@ -214,12 +235,14 @@ pub struct Workspace {
     history: History<Target>,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
-    /// The settings file to save the theme in. `None` in tests, which keep no file.
-    settings: Option<PathBuf>,
+    /// The settings file and the values the workspace loaded from it, when it may save.
+    settings: Option<(PathBuf, settings::Settings)>,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
     /// The quick switcher, while it is on screen.
     switcher: Option<Entity<Switcher>>,
+    palette: Option<Entity<Palette>>,
+    palette_recent: Vec<&'static str>,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -262,6 +285,7 @@ impl Workspace {
         let tab_bar = cx.new(TabBar::new);
         let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
+        let outline = cx.new(Outline::new);
         let chrome = cx.focus_handle();
         window.focus(&chrome);
         cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
@@ -271,6 +295,13 @@ impl Workspace {
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
             let LinksPanelEvent::Open(path) = event;
             this.open_path(path, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
+            let OutlineEvent::Jump(offset) = *event;
+            if let Some(path) = this.active_note() {
+                this.move_caret(&path, offset, window, cx);
+            }
         })
         .detach();
         cx.subscribe_in(&graph_bar, window, |this, _, event: &GraphBarEvent, _, cx| {
@@ -304,6 +335,8 @@ impl Workspace {
             tab_bar,
             graph_bar,
             links,
+            outline,
+            right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
@@ -325,6 +358,8 @@ impl Workspace {
             settings: None,
             status,
             switcher: None,
+            palette: None,
+            palette_recent: Vec::new(),
             search: None,
             search_query: String::new(),
             board_open: false,
@@ -435,6 +470,7 @@ impl Workspace {
         window.focus(&handle);
         self.refresh(cx);
         self.set_links(cx);
+        self.set_outline(cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -462,6 +498,7 @@ impl Workspace {
                 }
                 self.refresh(cx);
                 self.set_links(cx);
+                self.set_outline(cx);
             }
         }
     }
@@ -498,7 +535,21 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let generation = tab.save.changed();
         let target = tab.target.clone();
+        let outlined = target.clone();
         self.refresh(cx);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(OUTLINE_DELAY).await;
+            this.update(cx, |this, cx| {
+                // The last key of a burst wins: an overtaken timer does nothing.
+                if let Some(index) = this.index_of(&outlined)
+                    && this.tabs.get(index).is_some_and(|tab| tab.save.due(generation))
+                {
+                    this.set_outline(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOSAVE).await;
             this.update(cx, |this, cx| {
@@ -566,6 +617,7 @@ impl Workspace {
             self.set_graph(cx);
             self.set_links(cx);
         }
+        self.set_outline(cx);
         // A board shows notes: a save or a change on disk may have touched one.
         let canvases: Vec<usize> = self
             .tabs
@@ -759,6 +811,33 @@ impl Workspace {
         links.update(cx, |links, cx| links.set_links(note, backlinks, outgoing, cx));
     }
 
+    /// Shows the headings of the active tab's note, or that there is none.
+    fn set_outline(&mut self, cx: &mut Context<Self>) {
+        // Only the outline tab shows them, and nothing else can change them.
+        if self.right_tab != settings::RightTab::Outline {
+            return;
+        }
+        let (note, headings) = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
+                (Some(path.clone()), olivin_markdown::parse(view.read(cx).text()).headings)
+            }
+            _ => (None, Vec::new()),
+        };
+        let outline = self.outline.clone();
+        outline.update(cx, |outline, cx| outline.set_headings(note, headings, cx));
+    }
+
+    /// Shows another tab of the right panel, and keeps the choice.
+    fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
+        if self.right_tab == tab {
+            return;
+        }
+        self.right_tab = tab;
+        self.set_outline(cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Shows or hides the links panel.
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
@@ -771,22 +850,23 @@ impl Workspace {
         let settings = settings::load_from(&file);
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
-        self.settings = Some(file);
+        self.right_tab = settings.right_tab;
+        self.set_outline(cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.settings = Some((file, settings));
     }
 
-    /// Writes the theme mode and the panel widths, when there is a file to write.
+    /// Writes the workspace's current settings, keeping the hotkeys it read.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.settings.clone() else { return };
-        let settings = settings::Settings {
-            theme: theme_mode(cx),
-            editor_mode: self.editor_mode,
-            sidebar_width: self.sidebar_width,
-            links_width: self.links_width,
-        };
-        if let Err(error) = settings::save_to(&file, settings) {
+        let Some((file, settings)) = &mut self.settings else { return };
+        settings.theme = theme_mode(cx);
+        settings.editor_mode = self.editor_mode;
+        settings.sidebar_width = self.sidebar_width;
+        settings.links_width = self.links_width;
+        settings.right_tab = self.right_tab;
+        if let Err(error) = settings::save_to(file, settings) {
             self.report(format!("cannot save the settings: {error}"), cx);
         }
     }
@@ -1159,8 +1239,9 @@ impl Workspace {
     /// Opens the quick switcher, or closes it when it is already open.
     fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.switcher.is_some() {
-            return self.dismiss_switcher(window, cx);
+            return self.dismiss_modal(window, cx);
         }
+        self.palette = None;
         let switcher = cx.new(Switcher::new);
         cx.subscribe_in(&switcher, window, |this, _, event: &SwitcherEvent, window, cx| {
             this.switcher_event(event, window, cx);
@@ -1172,9 +1253,10 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Takes the switcher off the screen and gives the keys back to the active tab.
-    fn dismiss_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.switcher.take().is_none() {
+    /// Takes the modal off the screen and gives the keys back to the active tab.
+    fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let switcher = self.switcher.take();
+        if self.palette.take().is_none() && switcher.is_none() {
             return;
         }
         self.focus_active(window, cx);
@@ -1191,19 +1273,83 @@ impl Workspace {
             }
             SwitcherEvent::Open(path) => {
                 let path = path.clone();
-                self.dismiss_switcher(window, cx);
+                self.dismiss_modal(window, cx);
                 self.open_path(&path, window, cx);
             }
             SwitcherEvent::Create(name) => {
                 let name = name.clone();
-                self.dismiss_switcher(window, cx);
+                self.dismiss_modal(window, cx);
                 match self.session.create_note(None, &name) {
                     Ok(path) => self.opened(path, cx, window),
                     Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
                 }
             }
-            SwitcherEvent::Dismiss => self.dismiss_switcher(window, cx),
+            SwitcherEvent::Dismiss => self.dismiss_modal(window, cx),
         }
+    }
+
+    fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            return self.dismiss_modal(window, cx);
+        }
+        self.switcher = None;
+        let palette = cx.new(Palette::new);
+        cx.subscribe_in(&palette, window, |this, _, event: &PaletteEvent, window, cx| {
+            this.palette_event(event, window, cx);
+        })
+        .detach();
+        let handle = palette.focus_handle(cx);
+        self.palette = Some(palette);
+        window.focus(&handle);
+        cx.notify();
+    }
+
+    fn palette_event(&mut self, event: &PaletteEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PaletteEvent::Query(text) => {
+                if let Some(palette) = self.palette.clone() {
+                    let rows = self.palette_rows(text, cx);
+                    palette.update(cx, |palette, cx| palette.set_rows(rows, cx));
+                }
+            }
+            PaletteEvent::Run(id) => {
+                self.dismiss_modal(window, cx);
+                if let Some(command) = commands::find(id) {
+                    self.palette_recent.retain(|recent| *recent != command.id);
+                    self.palette_recent.insert(0, command.id);
+                    self.palette_recent.truncate(RECENT_COMMANDS);
+                    window.dispatch_action((command.action)(), cx);
+                }
+            }
+            PaletteEvent::Dismiss => self.dismiss_modal(window, cx),
+        }
+    }
+
+    fn palette_rows(&self, query: &str, cx: &App) -> Vec<PaletteRow> {
+        let commands = commands::all();
+        let keymap = cx.key_bindings();
+        let keymap = keymap.as_ref().borrow();
+        let row = |command: &commands::Command, positions| {
+            let action = (command.action)();
+            let key = keymap.bindings_for_action(action.as_ref()).next_back().map(|binding| {
+                binding.keystrokes().iter().map(KeybindingKeystroke::unparse).collect::<Vec<_>>().join(" ")
+            });
+            PaletteRow { id: command.id, title: command.title, key, positions }
+        };
+        if query.trim().is_empty() {
+            return self
+                .palette_recent
+                .iter()
+                .filter_map(|id| commands::find(id))
+                .chain(commands.iter().filter(|command| !self.palette_recent.contains(&command.id)))
+                .map(|command| row(command, Vec::new()))
+                .collect();
+        }
+        let titles: Vec<_> = commands.iter().map(|command| command.title).collect();
+        olivin_index::match_names(query, &titles, crate::modal::MAX_ROWS)
+            .into_iter()
+            .filter_map(|found| commands.get(found.index).map(|command| row(command, found.positions)))
+            .collect()
     }
 
     /// Shows the search panel in place of the file tree, or hides it.
@@ -1316,6 +1462,8 @@ impl Workspace {
         let failed = renamed.failed.len();
         let first = renamed.failed.first().map(|(path, _)| path.stem().to_string());
         self.changed(renamed.change, cx);
+        // A renamed note is the same note: its outline and its folds stay.
+        self.set_outline(cx);
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
         }
@@ -1658,6 +1806,8 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            // The editor's events grow with its features; what the workspace does not serve yet is not for it.
+            _ => {}
         }
     }
 
@@ -1697,6 +1847,46 @@ impl Workspace {
         self.status = Some(message.into());
         cx.notify();
     }
+
+    /// The right panel: the strip of tabs on top, the tab it shows under it.
+    fn right_panel(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme(cx).clone();
+        let strip = RIGHT_TABS.iter().fold(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .h(px(RIGHT_TAB_HEIGHT))
+                .px(px(8.))
+                .border_b_1()
+                .border_color(theme.border),
+            |strip, (tab, name, selector, tooltip)| {
+                let tab = *tab;
+                let open = self.right_tab == tab;
+                strip.child(
+                    named(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(px(RIGHT_TAB))
+                            .rounded(RADIUS_S)
+                            .cursor_pointer(),
+                        *selector,
+                    )
+                    .when(open, |button| button.bg(theme.control))
+                    .child(olivin_ui::icon(*name).text_color(if open { theme.accent_text } else { theme.text_muted }))
+                    .tooltip(olivin_ui::tooltip(*tooltip))
+                    .on_click(cx.listener(move |this, _, _, cx| this.show_right_tab(tab, cx))),
+                )
+            },
+        );
+        let body = match self.right_tab {
+            settings::RightTab::Links => self.links.clone().into_any_element(),
+            settings::RightTab::Outline => self.outline.clone().into_any_element(),
+        };
+        div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
+    }
 }
 
 impl Render for Workspace {
@@ -1713,8 +1903,12 @@ impl Render for Workspace {
             Some(panel) => panel.into_any_element(),
             None => self.sidebar.clone().into_any_element(),
         };
-        let switcher = self.switcher.clone();
-        let (graph_bar, links) = (self.graph_bar.clone(), self.links.clone());
+        let modal = self
+            .switcher
+            .clone()
+            .map(IntoElement::into_any_element)
+            .or_else(|| self.palette.clone().map(IntoElement::into_any_element));
+        let (graph_bar, right_panel) = (self.graph_bar.clone(), self.right_panel(cx));
         let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
         let chrome = self.chrome.clone();
         let (header, ribbon, view_header, status_box) =
@@ -1749,6 +1943,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
             .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
                 if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
@@ -1819,7 +2014,7 @@ impl Render for Workspace {
                     )
                     .when(links_shown, |this| {
                         this.child(right_splitter)
-                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(links))
+                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
                     }),
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
@@ -1829,14 +2024,14 @@ impl Render for Workspace {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .when_some(switcher, |this, switcher| {
+            .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
                     div()
                         .absolute()
                         .inset_0()
                         .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
                             gpui::MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.dismiss_switcher(window, cx)),
+                            cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
                         ))
                         .child(
                             div()
@@ -1845,8 +2040,8 @@ impl Render for Workspace {
                                 .flex()
                                 .flex_col()
                                 .items_center()
-                                .pt(px(SWITCHER_TOP))
-                                .child(div().occlude().child(switcher)),
+                                .pt(px(MODAL_TOP))
+                                .child(div().occlude().child(modal)),
                         ),
                 ))
             })
@@ -1936,6 +2131,16 @@ impl Workspace {
         &self.links
     }
 
+    /// The outline panel.
+    pub(crate) fn outline_for_test(&self) -> &Entity<Outline> {
+        &self.outline
+    }
+
+    /// The tab of the right panel on screen.
+    pub(crate) fn right_tab_for_test(&self) -> settings::RightTab {
+        self.right_tab
+    }
+
     /// Whether the links panel is on screen.
     pub(crate) fn links_shown_for_test(&self) -> bool {
         self.links_shown
@@ -1986,6 +2191,10 @@ impl Workspace {
     /// The quick switcher, while it is on screen.
     pub(crate) fn switcher_for_test(&self) -> Option<&Entity<Switcher>> {
         self.switcher.as_ref()
+    }
+
+    pub(crate) fn palette_for_test(&self) -> Option<&Entity<Palette>> {
+        self.palette.as_ref()
     }
 
     /// The search panel, while it is on screen.

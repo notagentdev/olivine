@@ -9,10 +9,13 @@ use gpui::{App, Div, Hsla, SharedString, Stateful, div, px};
 use olivin_ui::Theme;
 use olivin_ui::{IconName, RADIUS_S, icon};
 
+pub mod commands;
 pub mod graph_bar;
 pub mod keys;
 pub mod links;
 pub mod live;
+pub mod outline;
+pub mod palette;
 pub mod picker;
 pub mod root;
 pub mod search_panel;
@@ -26,6 +29,7 @@ pub mod workspace;
 pub(crate) mod embeds;
 pub(crate) mod graph_groups;
 pub(crate) mod history;
+mod modal;
 pub(crate) mod settings;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
@@ -40,8 +44,11 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod commands_tests;
+#[cfg(test)]
 mod move_tests;
-
+#[cfg(test)]
+mod outline_tests;
 #[cfg(test)]
 mod ui_tests;
 
