@@ -16,6 +16,7 @@ pub mod root;
 pub mod search_panel;
 pub mod session;
 pub mod sidebar;
+pub mod switcher;
 pub mod tabs;
 pub mod tree;
 pub mod workspace;
