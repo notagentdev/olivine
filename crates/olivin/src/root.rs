@@ -58,7 +58,12 @@ pub struct Root {
 
 impl Root {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let registry = VaultRegistry::load();
+        Self::with(launch, VaultRegistry::load(), window, cx)
+    }
+
+    /// [`Root::new`] with the list of known vaults read from somewhere else:
+    /// a test points it at a temporary file instead of the user's own list.
+    pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self {
         // The phase below is replaced at once, by `open` or by `show_picker`.
         let mut root = Self { phase: Phase::Loading(String::new()), registry };
         let this = cx.weak_entity();
@@ -75,7 +80,6 @@ impl Root {
 
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.registry = VaultRegistry::load();
         let vaults = self.registry.vaults().to_vec();
         let picker = cx.new(|cx| {
             let mut picker = VaultPicker::new(vaults, cx);
@@ -176,6 +180,23 @@ impl Root {
         if let Phase::Workspace(workspace) = &self.phase {
             let workspace = workspace.clone();
             workspace.update(cx, |workspace, cx| workspace.save_all(cx));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Root {
+    pub(crate) fn workspace_for_test(&self) -> Option<&Entity<Workspace>> {
+        match &self.phase {
+            Phase::Workspace(workspace) => Some(workspace),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn picker_for_test(&self) -> Option<&Entity<VaultPicker>> {
+        match &self.phase {
+            Phase::Picker(picker) => Some(picker),
+            _ => None,
         }
     }
 }

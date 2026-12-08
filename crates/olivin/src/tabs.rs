@@ -6,6 +6,8 @@ use gpui::{
 };
 use olivin_ui::theme;
 
+use crate::named;
+
 /// The height of the bar, with or without tabs.
 const HEIGHT: f32 = 32.;
 /// A title longer than this is cut with an ellipsis.
@@ -68,55 +70,38 @@ impl TabBar {
         let (muted, accent) = (theme.text_muted, theme.accent);
         let dot = if label.dirty { accent } else { transparent_black() };
 
-        div()
-            .id(SharedString::from(format!("tab-{index}")))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap_1()
-            .flex_shrink_0()
-            .h_full()
-            .bg(background)
-            .border_r_1()
-            .border_color(theme.border)
-            .hover(move |style| style.bg(hover))
-            .child(
-                // Everything but the close button: one click target per tab.
-                div()
-                    .id(SharedString::from(format!("tab-{index}-label")))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap_1()
-                    .flex_1()
-                    .h_full()
-                    .pl_2()
-                    .pr_1()
-                    .cursor_pointer()
-                    .text_color(text)
-                    .child(div().max_w(px(TITLE_MAX_WIDTH)).truncate().child(SharedString::from(label.title.clone())))
-                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(dot))
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TabBarEvent::Activate(index));
-                    })),
+        named(
+            div().flex().flex_row().items_center().gap_1().flex_shrink_0().h_full().bg(background).border_r_1(),
+            format!("tab-{index}"),
+        )
+        .border_color(theme.border)
+        .hover(move |style| style.bg(hover))
+        .child(
+            // Everything but the close button: one click target per tab.
+            named(
+                div().flex().flex_row().items_center().gap_1().flex_1().h_full().pl_2().pr_1().cursor_pointer(),
+                format!("tab-{index}-label"),
             )
-            .child(
-                div()
-                    .id(SharedString::from(format!("tab-{index}-close")))
-                    .flex()
-                    .items_center()
-                    .h_full()
-                    .px_1()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(muted)
-                    .hover(move |style| style.text_color(text))
-                    .child("×")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(TabBarEvent::Close(index));
-                    })),
+            .text_color(text)
+            .child(div().max_w(px(TITLE_MAX_WIDTH)).truncate().child(SharedString::from(label.title.clone())))
+            .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(dot))
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(TabBarEvent::Activate(index));
+            })),
+        )
+        .child(
+            named(
+                div().flex().items_center().h_full().px_1().rounded_sm().cursor_pointer(),
+                format!("tab-{index}-close"),
             )
-            .into_any_element()
+            .text_color(muted)
+            .hover(move |style| style.text_color(text))
+            .child("×")
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(TabBarEvent::Close(index));
+            })),
+        )
+        .into_any_element()
     }
 }
 
