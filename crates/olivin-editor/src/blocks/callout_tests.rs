@@ -77,6 +77,10 @@ fn inset(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Pixels
     view.read_with(cx, |view, _| view.layout.borrow().inset(index))
 }
 
+fn right(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Pixels {
+    view.read_with(cx, |view, _| view.layout.borrow().right(index))
+}
+
 fn bars(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> usize {
     view.read_with(cx, |view, _| view.layout.borrow().bars(index))
 }
@@ -386,4 +390,21 @@ fn enter_in_a_line_of_nothing_but_markers_takes_them_away(cx: &mut TestAppContex
     view.update(cx, |view, _| view.buffer.move_to(13, false));
     press(&view, cx, "enter");
     assert_eq!(view.read_with(cx, |view, _| view.text().to_owned()), "> [!note]\n");
+}
+
+#[gpui::test]
+fn the_text_of_a_callout_keeps_twelve_free_at_the_right_of_its_box(cx: &mut TestAppContext) {
+    // The same words, once in a callout and once as a plain line of the note.
+    let words = "a word ".repeat(40);
+    let source = format!("> [!note]\n> {words}\n\n{words}\n");
+    let (view, cx) = open(&source, cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+
+    assert_eq!(right(&view, cx, 1), PAD, "the body of a callout keeps 12 free at the right");
+    assert_eq!(right(&view, cx, 3), px(0.), "a line outside a callout keeps the full width");
+    // The callout's words have less room, so they never take fewer lines.
+    let heights = heights(&view, cx);
+    let (callout, plain) = (heights.get(1).copied(), heights.get(3).copied());
+    assert!(callout >= plain, "the callout wraps no later than the plain line: {callout:?} {plain:?}");
 }

@@ -117,6 +117,7 @@ pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Li
         return;
     }
     drawn.inset = drawn.inset - quote::INDENT + PAD;
+    drawn.right = PAD;
     if callout.title {
         drawn.inset += ICON_SIZE + GAP;
     }
@@ -459,5 +460,19 @@ mod tests {
     fn a_plain_quote_and_a_later_line_of_a_callout_have_no_marker() {
         assert!(!marked("> quoted"));
         assert!(!marked_at("> [!tip] A title\n> more text", 1), "only the first line carries the type");
+    }
+
+    #[test]
+    fn the_text_of_a_callout_wraps_twelve_before_the_right_edge_of_its_box() {
+        let note = syntax("> [!tip] A title\n> body\n");
+        let line = note.lines.get(1).cloned().expect("a body line");
+        let marker = callout(&line).map(|(marker, _)| marker.clone()).expect("the marker of a callout");
+        let away = Caret { cursor: usize::MAX, selection: None };
+        let mut drawn = Drawn::default();
+        draw(&note, &mut drawn, &marker, &line, &away, true);
+        assert_eq!(drawn.right, PAD, "the free inside of the box is kept at the right too");
+        let mut source = Drawn::default();
+        draw(&note, &mut source, &marker, &line, &away, false);
+        assert_eq!(source.right, px(0.), "source mode draws every character, to the edge");
     }
 }
