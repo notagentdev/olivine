@@ -106,10 +106,10 @@ fn scalar(s: &str) -> (String, bool) {
     (if s.starts_with('#') { "" } else { s.split_once(" #").map_or(s, |(v, _)| v).trim_end() }.to_owned(), false)
 }
 
-fn flow(s: &str) -> Option<Vec<String>> {
+fn flow(s: &str) -> Option<Result<Vec<String>, ()>> {
     let inner = s.strip_prefix('[')?.strip_suffix(']')?;
     if inner.trim().is_empty() {
-        return Some(Vec::new());
+        return Some(Ok(Vec::new()));
     }
     let mut result = Vec::new();
     let mut start = 0;
@@ -131,15 +131,23 @@ fn flow(s: &str) -> Option<Vec<String>> {
                 quote = Some(c);
             }
         } else if c == ',' && quote.is_none() {
-            result.push(scalar(inner.get(start..i)?).0);
+            let item = inner.get(start..i)?.trim();
+            if item.starts_with(['{', '[']) {
+                return Some(Err(()));
+            }
+            result.push(scalar(item).0);
             start = i + 1;
         }
     }
     if quote.is_some() {
         return None;
     }
-    result.push(scalar(inner.get(start..)?).0);
-    Some(result)
+    let item = inner.get(start..)?.trim();
+    if item.starts_with(['{', '[']) {
+        return Some(Err(()));
+    }
+    result.push(scalar(item).0);
+    Some(Ok(result))
 }
 
 fn date(s: &str) -> Option<bool> {
@@ -206,7 +214,10 @@ fn value(key: &str, first: &str, rest: &str) -> PropertyValue {
         return PropertyValue::Other(format!("{raw}{rest}"));
     }
     if let Some(items) = flow(first) {
-        return PropertyValue::List(items);
+        return match items {
+            Ok(items) => PropertyValue::List(items),
+            Err(()) => PropertyValue::Other(format!("{raw}{rest}")),
+        };
     }
     let (s, quoted) = scalar(first);
     if matches!(key, "tags" | "aliases" | "cssclasses") {

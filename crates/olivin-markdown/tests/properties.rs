@@ -160,3 +160,22 @@ fn quoted_values_stay_text_and_complex_values_keep_their_source() {
         ]
     );
 }
+
+#[test]
+fn nested_flow_items_remain_other_and_quoted_items_remain_lists() {
+    for value in ["[{a: 1}, {b: 2}]", "[[a, b], c]", "[[Link]]"] {
+        let source = format!("---\nkey: {value}\n---\n");
+        assert_eq!(get(&source), vec![V::Other(format!(" {value}"))]);
+    }
+    for item in ["[[Link]]", "{x}"] {
+        let source = format!("---\nkey: [\"{item}\"]\n---\n");
+        assert_eq!(get(&source), vec![V::List(vec![item.to_owned()])]);
+    }
+}
+
+#[test]
+fn editing_another_property_leaves_nested_flow_source_untouched() {
+    let source = "---\nkey: [{a: 1}, {b: 2}] # keep\nother: old\n---\nbody";
+    let changed = set_property(source, "other", &V::Text("new".into())).apply(source).unwrap();
+    assert_eq!(changed, source.replace("other: old", "other: new"));
+}
