@@ -28,6 +28,9 @@ struct Placed {
     source: Range<usize>,
     shown: Option<String>,
     shaped: Range<usize>,
+    /// How much shorter the drawn text is than the source up to the end of this
+    /// piece: the number every offset after it moves by.
+    moved: isize,
 }
 
 /// The text drawn for one source line, and where each piece of it went.
@@ -48,6 +51,7 @@ impl Display {
         let mut text = String::with_capacity(line.len());
         let mut placed = Vec::with_capacity(pieces.len());
         let mut copied = 0;
+        let mut moved: isize = 0;
         for piece in pieces {
             let start = boundary(line, piece.range.start, true).max(copied);
             let end = boundary(line, piece.range.end, false);
@@ -63,7 +67,8 @@ impl Display {
                 text.push_str(shown);
             }
             let shaped_end = text.len();
-            placed.push(Placed { source: start..end, shown: piece.shown, shaped: shaped_start..shaped_end });
+            moved += shaped_end as isize - shaped_start as isize - (end as isize - start as isize);
+            placed.push(Placed { source: start..end, shown: piece.shown, shaped: shaped_start..shaped_end, moved });
             copied = end;
         }
         if let Some(rest) = line.get(copied..) {
@@ -85,17 +90,51 @@ impl Display {
     /// Whether this is `line` drawn with exactly `pieces`, as given to `new`:
     /// what a shaped line is kept for between frames.
     pub fn drawn_from(&self, line: &str, pieces: &[Piece]) -> bool {
+        // An empty piece draws nothing, so it is not built: both sides count the
+        // pieces that are drawn.
+        let drawn: Vec<&Piece> = pieces.iter().filter(|piece| !piece.range.is_empty()).collect();
         self.source == line
-            && self.placed.len() == pieces.len()
+            && self.placed.len() == drawn.len()
             && self
                 .placed
                 .iter()
-                .zip(pieces)
+                .zip(drawn)
                 .all(|(placed, piece)| placed.source == piece.range && placed.shown == piece.shown)
     }
 
     /// Where the source offset `offset` is drawn.
     pub fn to_display(&self, offset: usize) -> usize {
+        let offset = offset.min(self.source.len());
+        // The pieces are sorted, so the one before an offset is found by bisecting
+        // its start, and the pieces before it all moved the rest by the same amount.
+        let after = self.placed.partition_point(|placed| placed.source.start < offset);
+        let moved = match after.checked_sub(1).and_then(|index| self.placed.get(index)) {
+            Some(placed) if offset < placed.source.end => return placed.shaped.start,
+            Some(placed) => placed.moved,
+            None => 0,
+        };
+        offset.saturating_add_signed(moved).min(self.text.len())
+    }
+
+    /// The source offset drawn at `offset`.
+    pub fn to_source(&self, offset: usize) -> usize {
+        let offset = offset.min(self.text.len());
+        let after = self.placed.partition_point(|placed| placed.shaped.start < offset);
+        let moved = match after.checked_sub(1).and_then(|index| self.placed.get(index)) {
+            Some(placed) if offset < placed.shaped.end => {
+                let head = offset - placed.shaped.start;
+                let tail = placed.shaped.end - offset;
+                return if head <= tail { placed.source.start } else { placed.source.end };
+            }
+            Some(placed) => -placed.moved,
+            None => 0,
+        };
+        offset.saturating_add_signed(moved).min(self.source.len())
+    }
+
+    /// [`to_display`], one piece at a time; kept to check the bisection against.
+    #[cfg(test)]
+    fn to_display_steps(&self, offset: usize) -> usize {
         let offset = offset.min(self.source.len());
         let mut moved: isize = 0;
         for placed in &self.placed {
@@ -110,8 +149,9 @@ impl Display {
         offset.saturating_add_signed(moved).min(self.text.len())
     }
 
-    /// The source offset drawn at `offset`.
-    pub fn to_source(&self, offset: usize) -> usize {
+    /// [`to_source`], one piece at a time; kept to check the bisection against.
+    #[cfg(test)]
+    fn to_source_steps(&self, offset: usize) -> usize {
         let offset = offset.min(self.text.len());
         let mut moved: isize = 0;
         for placed in &self.placed {
@@ -152,6 +192,80 @@ mod tests {
     use super::*;
 
     use std::ops::RangeInclusive;
+
+    use crate::random::Lcg;
+
+    /// One of the lines the editor draws, with the pieces Live Preview would
+    /// leave out of it.
+    fn sample_lines() -> Vec<(&'static str, Vec<Piece>)> {
+        vec![
+            ("", Vec::new()),
+            ("a", vec![hide(0..1)]),
+            ("some **bold** and `code` text", vec![hide(5..7), hide(11..13), hide(18..19), hide(23..24)]),
+            ("a[^1] b &amp; ![alt](p.png)", vec![replace(1..5, "[1]"), replace(7..12, "&"), hide(13..14)]),
+            ("日本 **語** 語", vec![hide(0..3), replace(4..13, "word")]),
+            ("abcdef", vec![hide(2..4), hide(0..2), replace(2..3, ""), hide(10..20), hide(1..1)]),
+            ("**a****b**", vec![hide(0..2), hide(3..9), hide(4..6)]),
+            ("a **bold** z", vec![hide(0..2), replace(3..9, "**bold**"), hide(9..11)]),
+        ]
+    }
+
+    /// Every offset of both texts, drawn and read back; kept to check the
+    /// bisection against the one-piece-at-a-time walk it replaced.
+    fn every_offset_matches_the_steps(display: &Display) {
+        for offset in 0..=display.line().len() + 2 {
+            assert_eq!(display.to_display(offset), display.to_display_steps(offset), "{offset} source");
+        }
+        for offset in 0..=display.text().len() + 2 {
+            assert_eq!(display.to_source(offset), display.to_source_steps(offset), "{offset} drawn");
+        }
+    }
+
+    fn piece_of(rng: &mut Lcg, len: usize) -> Piece {
+        let start = rng.below(len + 3);
+        let end = start + rng.below(len + 3 - start);
+        let shown = match rng.below(3) {
+            0 => Some(String::new()),
+            1 => Some("xy".to_string()),
+            _ => None,
+        };
+        Piece { range: start..end, shown }
+    }
+
+    #[test]
+    fn every_offset_of_a_sample_line_is_mapped_as_the_steps_mapped_it() {
+        for (line, pieces) in sample_lines() {
+            let display = Display::new(line, pieces);
+            every_offset_matches_the_steps(&display);
+        }
+    }
+
+    #[test]
+    fn every_offset_of_generated_lines_is_mapped_as_the_steps_mapped_it() {
+        let mut rng = Lcg::new(0x5A17_2C3D);
+        let alphabet = ['a', 'b', 'c', '*', '`', ' ', '日', '本'];
+        for _ in 0..5000 {
+            let mut line = String::new();
+            for _ in 0..rng.below(60) {
+                if let Some(character) = alphabet.get(rng.below(alphabet.len())) {
+                    line.push(*character);
+                }
+            }
+            let mut pieces = Vec::new();
+            for _ in 0..rng.below(6) {
+                pieces.push(piece_of(&mut rng, line.len()));
+            }
+            let display = Display::new(&line, pieces.clone());
+            every_offset_matches_the_steps(&display);
+            assert_eq!(display.text(), display.clone().text(), "the drawn text is stable");
+            for offset in 0..=line.len() {
+                assert!(display.to_display(offset) <= display.text().len(), "{offset} of {line:?}");
+            }
+            for offset in 0..=display.text().len() {
+                assert!(display.to_source(offset) <= line.len(), "{offset} of {line:?}");
+            }
+        }
+    }
 
     fn hide(range: Range<usize>) -> Piece {
         Piece { range, shown: None }

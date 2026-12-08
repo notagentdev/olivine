@@ -5,6 +5,10 @@ pub mod buffer;
 pub mod display;
 pub mod inline;
 pub mod layout;
+#[cfg(test)]
+mod random;
+#[cfg(test)]
+mod timing;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -1047,7 +1051,7 @@ mod ui_tests {
     use super::*;
     use crate::inline::{Face, Tone};
     use gpui::{
-        AnyView, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
+        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
         TestAppContext, TouchPhase, VisualTestContext, size,
     };
 
@@ -2714,6 +2718,103 @@ mod ui_tests {
         assert_ne!(dark, light, "the two themes differ");
     }
 
+    /// The colours of the runs the first line was shaped with.
+    fn run_colours(view: &Entity<Editor>, cx: &mut TestAppContext) -> Option<Vec<Hsla>> {
+        view.read_with(cx, |view, _| view.layout.borrow().run_colours(0).map(<[Hsla]>::to_vec))
+    }
+
+    /// A theme change bakes new colours into the runs of a line, so every kept
+    /// shape is taken again.
+    #[gpui::test]
+    fn a_theme_change_shapes_the_lines_again(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            olivin_ui::init(app);
+            olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app);
+        });
+        let (view, cx) = open("# Title\ntext", cx);
+        let light = view.read_with(cx, |_, cx| olivin_ui::theme(cx).text);
+        assert!(run_colours(&view, cx).is_some_and(|runs| runs.contains(&light)), "the light text colour");
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
+        paint(&view, cx);
+        let dark = view.read_with(cx, |_, cx| olivin_ui::theme(cx).text);
+        assert_ne!(dark, light, "the two themes differ");
+        let runs = run_colours(&view, cx);
+        assert!(
+            runs.as_ref().is_some_and(|runs| runs.contains(&dark)),
+            "the runs were taken again in the new theme: {runs:?}"
+        );
+        assert!(runs.is_some_and(|runs| !runs.contains(&light)), "no run keeps the old colour");
+    }
+
+    /// A shape belongs to the faces and the size it was taken with: a line drawn
+    /// as code is shaped again, in the code face and at the code size.
+    #[gpui::test]
+    fn typing_a_fence_above_a_line_shapes_it_as_code(cx: &mut TestAppContext) {
+        // The first line is empty, so filling it with a fence adds no paragraph and
+        // the line below keeps its index: only its faces and its size change.
+        let (view, cx) = open("\nplain", cx);
+        focus(&view, cx);
+        let body = view.read_with(cx, |view, _| view.layout.borrow().paragraph_font_size(1));
+        assert!(body.is_some(), "the line below was laid out");
+        assert!(!drawn_faces(&view, cx).iter().any(|face| face.mono), "body text, not code yet");
+
+        cx.simulate_input("```");
+        paint(&view, cx);
+        let (size, shaped, mono) = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            (
+                layout.paragraph_font_size(1),
+                layout.shaped_font_size(1),
+                layout.faces(1).iter().any(|(_, face)| face.mono),
+            )
+        });
+        assert!(mono, "the line below is drawn in the code face");
+        assert!(size.is_some() && size != body, "the line below is drawn at the code size");
+        assert_eq!(shaped, size, "and it was shaped again at that size");
+    }
+
+    /// A shape is kept for the lines on screen and the one the caret is in only:
+    /// scrolling a long note to its end leaves the lines above without one.
+    #[gpui::test]
+    fn only_the_lines_on_screen_keep_their_shape(cx: &mut TestAppContext) {
+        let note: String = (0..500).map(|index| format!("line {index} of the note\n")).collect();
+        let (view, cx) = open(&note, cx);
+        let step = line_height(&view, cx) * 10.0;
+        let mut scroll = px(0.);
+        let mut frames = 0;
+        while scroll < height(&view, cx) && frames < 200 {
+            view.update(cx, |view, _| view.scroll.set(scroll));
+            paint(&view, cx);
+            scroll += step;
+            frames += 1;
+        }
+        let shaped = view.read_with(cx, |view, _| view.layout.borrow().shaped_paragraphs());
+        assert!(frames > 10, "the note took {frames} frames to scroll through");
+        assert!(shaped < 100, "{shaped} paragraphs keep a shape after scrolling the whole note");
+    }
+
+    /// A keystroke shapes the line it was typed on and nothing else, though the
+    /// lines off screen keep no shape to be found by their place.
+    #[gpui::test]
+    fn a_keystroke_shapes_only_the_line_it_is_typed_on(cx: &mut TestAppContext) {
+        // Lines of one height: typing on one of them moves no other onto the screen.
+        let note: String = (0..5000).map(|index| format!("line {index} of the note\n")).collect();
+        let (view, cx) = open(&note, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, note.len() / 2);
+        // A keystroke scrolls the caret into view: the frame that follows shapes
+        // the lines the scroll brought on screen, so type once and settle.
+        press(&view, cx, "a");
+        paint(&view, cx);
+        paint(&view, cx);
+
+        timing::take();
+        cx.simulate_input("x");
+        paint(&view, cx);
+        assert_eq!(timing::count("shape"), 1, "only the line typed on was shaped");
+    }
+
     // ------------------------------------------------- the places a block plugs in
 
     /// A note whose first line the test-only block owns: an HTML line, then a
@@ -2976,6 +3077,198 @@ mod ui_tests {
         let typed = times.get(times.len() / 2).copied().unwrap_or_default();
         println!("editor: one character typed into {} bytes took {typed:?} (median of {})", note.len(), times.len());
         assert!(typed < Duration::from_millis(3), "one character took {typed:?}");
+    }
+
+    /// One frame of a benchmark, and the part of it the syntax cache took.
+    #[derive(Clone, Copy, Default)]
+    struct FrameTime {
+        frame: Duration,
+        syntax: Duration,
+    }
+
+    impl FrameTime {
+        /// The frame without reading the Markdown again: the work of this crate.
+        fn effective(self) -> Duration {
+            self.frame.saturating_sub(self.syntax)
+        }
+    }
+
+    /// Runs one frame and times it, with the stages `timed!` measured in it.
+    fn measure(frame: impl FnOnce()) -> (FrameTime, Vec<(&'static str, Duration)>) {
+        timing::take();
+        let start = Instant::now();
+        frame();
+        let frame = start.elapsed();
+        let taken = timing::take();
+        (FrameTime { frame, syntax: timing::of(&taken, "syntax") }, taken)
+    }
+
+    /// Times `count` frames and keeps the middle one.
+    fn median_of(count: usize, mut frame: impl FnMut()) -> FrameTime {
+        let mut times: Vec<FrameTime> = (0..count).map(|_| measure(&mut frame).0).collect();
+        times.sort_by_key(|time| time.effective());
+        times.get(times.len() / 2).copied().unwrap_or_default()
+    }
+
+    /// A note of plain prose of at least `bytes` bytes: lines of words, no Markdown.
+    fn prose_note(bytes: usize) -> String {
+        const WORDS: [&str; 8] = ["the", "quick", "brown", "fox", "jumps", "over", "a", "lazy"];
+        let mut note = String::with_capacity(bytes + 64);
+        let mut column = 0;
+        let mut index = 0;
+        while note.len() < bytes {
+            let word = WORDS.get(index % WORDS.len()).copied().unwrap_or("word");
+            if column > 0 && column + 1 + word.len() > 60 {
+                note.push('\n');
+                column = 0;
+            }
+            if column > 0 {
+                note.push(' ');
+                column += 1;
+            }
+            note.push_str(word);
+            column += word.len();
+            index += 1;
+        }
+        note
+    }
+
+    /// The four frames of one note: the first, one that changes nothing, one
+    /// character typed, and the caret one place right.
+    struct Frames {
+        first: Duration,
+        unchanged: FrameTime,
+        typed: FrameTime,
+        caret: FrameTime,
+    }
+
+    impl Frames {
+        fn print(&self, label: &str, bytes: usize) {
+            println!(
+                "editor: {label} ({bytes} bytes): first {:?}, unchanged {:?} ({:?} without the syntax), \
+                 typed {:?} ({:?}), caret right {:?} ({:?})",
+                self.first,
+                self.unchanged.frame,
+                self.unchanged.effective(),
+                self.typed.frame,
+                self.typed.effective(),
+                self.caret.frame,
+                self.caret.effective(),
+            );
+        }
+    }
+
+    /// Times the four frames of `note`; `split` prints the stages of one frame
+    /// of each kind, through the counters `timed!` keeps in `timing`.
+    fn frames_of(note: &str, cx: &mut TestAppContext, split: bool) -> Frames {
+        timing::take();
+        let start = Instant::now();
+        let (view, cx) = open(note, cx);
+        let first = start.elapsed();
+        if split {
+            timing::report(&format!("the first frame of a {} byte line", note.len()), &timing::take());
+        }
+        focus(&view, cx);
+
+        let unchanged = median_of(5, || paint(&view, cx));
+        if split {
+            let (_, taken) = measure(|| paint(&view, cx));
+            timing::report("a frame with nothing changed", &taken);
+        }
+
+        let mut typed: Vec<FrameTime> = Vec::new();
+        for index in 0..5 {
+            let (time, taken) = measure(|| {
+                cx.simulate_input("x");
+                paint(&view, cx);
+            });
+            if split && index == 0 {
+                timing::report("a character typed and a frame", &taken);
+            }
+            typed.push(time);
+        }
+        typed.sort_by_key(|time| time.effective());
+        let typed = typed.get(typed.len() / 2).copied().unwrap_or_default();
+
+        let mut carets: Vec<FrameTime> = Vec::new();
+        for _ in 0..5 {
+            let offset = caret(&view, cx) + 1;
+            let (time, _) = measure(|| {
+                move_caret(&view, cx, offset);
+                paint(&view, cx);
+            });
+            carets.push(time);
+        }
+        carets.sort_by_key(|time| time.effective());
+        let caret = carets.get(carets.len() / 2).copied().unwrap_or_default();
+
+        Frames { first, unchanged, typed, caret }
+    }
+
+    /// A frame paints the patches of the rows on screen only: those rects must
+    /// be the ones every row of the wrapped line gave before.
+    #[gpui::test]
+    fn the_patches_of_a_wrapped_paragraph_are_where_they_were(cx: &mut TestAppContext) {
+        // One paragraph of many rows, each with a code span, a tag and a
+        // highlight, so a patch is cut into one rect per row it covers.
+        let note = "`code` #tag ==highlight== and a few more words ".repeat(20);
+        let (view, cx) = open(&note, cx);
+        let line_height = line_height(&view, cx);
+        let rows = height(&view, cx) / line_height;
+        assert!(rows >= 3., "the paragraph wraps into {rows} rows");
+
+        let compare = |cx: &mut TestAppContext| {
+            let (on_screen, every_row) = view.read_with(cx, |view, _| {
+                let layout = view.layout.borrow();
+                let origin = point(px(0.0), px(0.0));
+                (layout.patch_rects(origin, px(HEIGHT)), layout.patch_rects_reference(origin, px(HEIGHT)))
+            });
+            assert!(on_screen.len() > 3, "the patches of the rows on screen: {}", on_screen.len());
+            assert_eq!(on_screen, every_row, "the patches are where every row of the line put them");
+        };
+        compare(cx);
+
+        // Scrolled past the first rows, the patches on screen are still the
+        // ones those rows alone got.
+        view.update(cx, |view, _| view.scroll.set(line_height * 3.0));
+        paint(&view, cx);
+        compare(cx);
+    }
+
+    #[gpui::test]
+    #[ignore = "a benchmark, not a test"]
+    fn a_frame_costs_what_the_text_on_screen_costs(cx: &mut TestAppContext) {
+        // One line of 300 000 bytes with an element every few words, the same
+        // line cut short, and a note of plain prose.
+        let a = format!("Text {}", bench_note().replace('\n', " "));
+        let b = a.get(..20_000).unwrap_or_default().to_owned();
+        let c = prose_note(304_000);
+        println!(
+            "editor: A is one line of {} bytes, B its first {} bytes, C {} bytes of plain prose",
+            a.len(),
+            b.len(),
+            c.len()
+        );
+
+        let frames_a = frames_of(&a, cx, true);
+        frames_a.print("A", a.len());
+        let frames_b = frames_of(&b, cx, false);
+        frames_b.print("B", b.len());
+        let frames_c = frames_of(&c, cx, false);
+        frames_c.print("C", c.len());
+
+        // A is 15 times as many bytes as B: a frame that costs much more than 15
+        // times as much is not linear in the length of the line.
+        let ratio = |long: Duration, short: Duration| long.as_secs_f64() / short.as_secs_f64().max(1e-9);
+        let unchanged = ratio(frames_a.unchanged.effective(), frames_b.unchanged.effective());
+        let caret = ratio(frames_a.caret.effective(), frames_b.caret.effective());
+        let bytes = a.len() as f64 / b.len().max(1) as f64;
+        println!(
+            "editor: A is {bytes:.1} times as long as B and its frames cost {unchanged:.1} times \
+             as much (unchanged) and {caret:.1} times as much (caret right)"
+        );
+        assert!(unchanged < 40., "a frame that changes nothing costs {unchanged:.1} times what B costs");
+        assert!(caret < 40., "a frame after moving the caret costs {caret:.1} times what B costs");
     }
 
     /// The top left corner of the text column, where the first glyph starts.
