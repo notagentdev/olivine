@@ -1051,7 +1051,7 @@ mod ui_tests {
     use super::*;
     use crate::inline::{Face, Tone};
     use gpui::{
-        AnyView, ClipboardItem, Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
+        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
         TestAppContext, TouchPhase, VisualTestContext, size,
     };
 
@@ -2716,6 +2716,103 @@ mod ui_tests {
             view.read_with(cx, |view, cx| (view.layout.borrow().text_colour(), olivin_ui::theme(cx).text));
         assert_eq!(drawn, Some(dark), "the dark theme's text colour");
         assert_ne!(dark, light, "the two themes differ");
+    }
+
+    /// The colours of the runs the first line was shaped with.
+    fn run_colours(view: &Entity<Editor>, cx: &mut TestAppContext) -> Option<Vec<Hsla>> {
+        view.read_with(cx, |view, _| view.layout.borrow().run_colours(0).map(<[Hsla]>::to_vec))
+    }
+
+    /// A theme change bakes new colours into the runs of a line, so every kept
+    /// shape is taken again.
+    #[gpui::test]
+    fn a_theme_change_shapes_the_lines_again(cx: &mut TestAppContext) {
+        cx.update(|app| {
+            olivin_ui::init(app);
+            olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app);
+        });
+        let (view, cx) = open("# Title\ntext", cx);
+        let light = view.read_with(cx, |_, cx| olivin_ui::theme(cx).text);
+        assert!(run_colours(&view, cx).is_some_and(|runs| runs.contains(&light)), "the light text colour");
+
+        cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
+        paint(&view, cx);
+        let dark = view.read_with(cx, |_, cx| olivin_ui::theme(cx).text);
+        assert_ne!(dark, light, "the two themes differ");
+        let runs = run_colours(&view, cx);
+        assert!(
+            runs.as_ref().is_some_and(|runs| runs.contains(&dark)),
+            "the runs were taken again in the new theme: {runs:?}"
+        );
+        assert!(runs.is_some_and(|runs| !runs.contains(&light)), "no run keeps the old colour");
+    }
+
+    /// A shape belongs to the faces and the size it was taken with: a line drawn
+    /// as code is shaped again, in the code face and at the code size.
+    #[gpui::test]
+    fn typing_a_fence_above_a_line_shapes_it_as_code(cx: &mut TestAppContext) {
+        // The first line is empty, so filling it with a fence adds no paragraph and
+        // the line below keeps its index: only its faces and its size change.
+        let (view, cx) = open("\nplain", cx);
+        focus(&view, cx);
+        let body = view.read_with(cx, |view, _| view.layout.borrow().paragraph_font_size(1));
+        assert!(body.is_some(), "the line below was laid out");
+        assert!(!drawn_faces(&view, cx).iter().any(|face| face.mono), "body text, not code yet");
+
+        cx.simulate_input("```");
+        paint(&view, cx);
+        let (size, shaped, mono) = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            (
+                layout.paragraph_font_size(1),
+                layout.shaped_font_size(1),
+                layout.faces(1).iter().any(|(_, face)| face.mono),
+            )
+        });
+        assert!(mono, "the line below is drawn in the code face");
+        assert!(size.is_some() && size != body, "the line below is drawn at the code size");
+        assert_eq!(shaped, size, "and it was shaped again at that size");
+    }
+
+    /// A shape is kept for the lines on screen and the one the caret is in only:
+    /// scrolling a long note to its end leaves the lines above without one.
+    #[gpui::test]
+    fn only_the_lines_on_screen_keep_their_shape(cx: &mut TestAppContext) {
+        let note: String = (0..500).map(|index| format!("line {index} of the note\n")).collect();
+        let (view, cx) = open(&note, cx);
+        let step = line_height(&view, cx) * 10.0;
+        let mut scroll = px(0.);
+        let mut frames = 0;
+        while scroll < height(&view, cx) && frames < 200 {
+            view.update(cx, |view, _| view.scroll.set(scroll));
+            paint(&view, cx);
+            scroll += step;
+            frames += 1;
+        }
+        let shaped = view.read_with(cx, |view, _| view.layout.borrow().shaped_paragraphs());
+        assert!(frames > 10, "the note took {frames} frames to scroll through");
+        assert!(shaped < 100, "{shaped} paragraphs keep a shape after scrolling the whole note");
+    }
+
+    /// A keystroke shapes the line it was typed on and nothing else, though the
+    /// lines off screen keep no shape to be found by their place.
+    #[gpui::test]
+    fn a_keystroke_shapes_only_the_line_it_is_typed_on(cx: &mut TestAppContext) {
+        // Lines of one height: typing on one of them moves no other onto the screen.
+        let note: String = (0..5000).map(|index| format!("line {index} of the note\n")).collect();
+        let (view, cx) = open(&note, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, note.len() / 2);
+        // A keystroke scrolls the caret into view: the frame that follows shapes
+        // the lines the scroll brought on screen, so type once and settle.
+        press(&view, cx, "a");
+        paint(&view, cx);
+        paint(&view, cx);
+
+        timing::take();
+        cx.simulate_input("x");
+        paint(&view, cx);
+        assert_eq!(timing::count("shape"), 1, "only the line typed on was shaped");
     }
 
     // ------------------------------------------------- the places a block plugs in

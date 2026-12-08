@@ -90,12 +90,15 @@ impl Display {
     /// Whether this is `line` drawn with exactly `pieces`, as given to `new`:
     /// what a shaped line is kept for between frames.
     pub fn drawn_from(&self, line: &str, pieces: &[Piece]) -> bool {
+        // An empty piece draws nothing, so it is not built: both sides count the
+        // pieces that are drawn.
+        let drawn: Vec<&Piece> = pieces.iter().filter(|piece| !piece.range.is_empty()).collect();
         self.source == line
-            && self.placed.len() == pieces.len()
+            && self.placed.len() == drawn.len()
             && self
                 .placed
                 .iter()
-                .zip(pieces)
+                .zip(drawn)
                 .all(|(placed, piece)| placed.source == piece.range && placed.shown == piece.shown)
     }
 

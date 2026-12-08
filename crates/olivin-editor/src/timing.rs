@@ -4,7 +4,7 @@
 //! is the bare expression. The counters live here, and the benchmarks read them
 //! with [`take`] and print them with [`report`].
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::cell::RefCell;
 use std::time::Duration;
 
 /// The stages of a frame, by the names `timed!` adds to.
@@ -24,14 +24,27 @@ pub const SLOTS: &[&str] = &[
     "blocks",
 ];
 
-static COUNTERS: [AtomicU64; SLOTS.len()] = [const { AtomicU64::new(0) }; SLOTS.len()];
+// The tests run side by side, so each thread counts its own frame.
+thread_local! {
+    static COUNTERS: RefCell<[Duration; SLOTS.len()]> = const { RefCell::new([Duration::ZERO; SLOTS.len()]) };
+    static CALLS: RefCell<[u64; SLOTS.len()]> = const { RefCell::new([0; SLOTS.len()]) };
+}
 
-/// Adds the time `slot` took to its counter.
+/// Adds the time `slot` took to its counter, and counts the call.
 pub fn add(slot: &str, elapsed: Duration) {
-    let Some(counter) = SLOTS.iter().position(|name| *name == slot).and_then(|index| COUNTERS.get(index)) else {
+    let Some(index) = SLOTS.iter().position(|name| *name == slot) else {
         return;
     };
-    counter.fetch_add(u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX), Ordering::Relaxed);
+    COUNTERS.with_borrow_mut(|counters| {
+        if let Some(counter) = counters.get_mut(index) {
+            *counter += elapsed;
+        }
+    });
+    CALLS.with_borrow_mut(|calls| {
+        if let Some(calls) = calls.get_mut(index) {
+            *calls += 1;
+        }
+    });
 }
 
 /// Adds the time since `start` to `slot`.
@@ -41,11 +54,17 @@ pub fn span(slot: &str, start: &std::time::Instant) {
 
 /// The time of every stage since the last call, and starts the counts again.
 pub fn take() -> Vec<(&'static str, Duration)> {
-    SLOTS
-        .iter()
-        .zip(COUNTERS.iter())
-        .map(|(name, counter)| (*name, Duration::from_nanos(counter.swap(0, Ordering::Relaxed))))
-        .collect()
+    let counters = COUNTERS.with_borrow_mut(std::mem::take);
+    CALLS.with_borrow_mut(|calls| *calls = [0; SLOTS.len()]);
+    SLOTS.iter().copied().zip(counters).collect()
+}
+
+/// How often stage `slot` ran since the last [`take`].
+pub fn count(slot: &str) -> u64 {
+    let Some(index) = SLOTS.iter().position(|name| *name == slot) else {
+        return 0;
+    };
+    CALLS.with_borrow(|calls| calls.get(index).copied().unwrap_or(0))
 }
 
 /// The time of stage `slot` in what [`take`] returned.

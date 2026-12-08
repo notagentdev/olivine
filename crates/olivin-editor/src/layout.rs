@@ -88,7 +88,7 @@ pub fn paragraph_metrics(level: Option<u8>, body: Pixels) -> (Pixels, Pixels) {
 }
 
 /// The text style the document is shaped with.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Style {
     pub font: Font,
     pub size: Pixels,
@@ -139,6 +139,14 @@ struct Shaped {
     /// The width it wrapped at, `None` when it is drawn unwrapped: the wrap of a
     /// line is kept only while the width it wrapped at did not change.
     wrap_width: Option<Pixels>,
+    /// The faces and the font size it was shaped with: a face bakes a font and a
+    /// colour into the runs, so a line whose faces changed is shaped again.
+    faces: Vec<(Range<usize>, Face)>,
+    font_size: Pixels,
+    /// The colours of the runs it was shaped with, so a test can see that a shape
+    /// taken in another style was not kept.
+    #[cfg(test)]
+    colours: Vec<Hsla>,
 }
 
 /// One source paragraph: the text between two `\n`s.
@@ -262,9 +270,12 @@ impl Layout {
         let selection = buffer.selection();
         let selection = selection.as_ref();
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
-        // A switch of mode draws every line differently: none of the shaped ones is kept.
-        let switched = self.style.is_none() || style.single_line != self.single_line || mode != self.mode;
-        let rewrap = switched || width != self.width || style.size != self.font_size;
+        // A switch of mode or of style draws every line differently: none of the
+        // shaped ones is kept. A face bakes a font and a colour into the runs of a
+        // line, so every field of the style counts, not just its size.
+        let restyled = self.style.as_ref() != Some(style);
+        let switched = restyled || mode != self.mode;
+        let rewrap = switched || width != self.width;
 
         self.width = width;
         self.font_size = style.size;
@@ -296,11 +307,11 @@ impl Layout {
         if rewrap || stale {
             // The paragraphs keep their shaped lines when the text around them did
             // not change, so a keystroke reshapes only the line it was typed on.
-            let mut survivors: Vec<(usize, usize, Rc<Shaped>)> = Vec::new();
+            let mut survivors: Vec<(usize, Rc<Shaped>)> = Vec::new();
             if !rewrap {
                 for (index, paragraph) in paragraphs.iter_mut().enumerate() {
                     if let Some(shaped) = paragraph.shaped.take() {
-                        survivors.push((index, paragraph.start, shaped));
+                        survivors.push((index, shaped));
                     }
                 }
             }
@@ -318,6 +329,9 @@ impl Layout {
             let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             if !on_screen && !at_cursor {
+                // A shaped line pays for itself only while it is shown: the text
+                // system holds the whole shape of it. The height stays.
+                paragraph.shaped = None;
                 continue;
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
@@ -359,10 +373,12 @@ impl Layout {
             // A line drawn as it was keeps its shape: a caret move reshapes only
             // the lines it reveals or hides syntax on.
             let keeps = !paragraph.strip
-                && paragraph
-                    .shaped
-                    .as_ref()
-                    .is_some_and(|shaped| shaped.wrap_width == wrap && shaped.display.drawn_from(line, &pieces));
+                && paragraph.shaped.as_ref().is_some_and(|shaped| {
+                    shaped.wrap_width == wrap
+                        && shaped.font_size == paragraph.font_size
+                        && shaped.faces == paragraph.faces
+                        && shaped.display.drawn_from(line, &pieces)
+                });
             if let Some(own) = own
                 && own.instead
             {
@@ -1015,6 +1031,31 @@ impl Layout {
         Some(paragraph.shaped.as_ref()?.display.text())
     }
 
+    /// How many paragraphs keep a shape between frames.
+    #[cfg(test)]
+    pub fn shaped_paragraphs(&self) -> usize {
+        self.paragraphs.iter().filter(|paragraph| paragraph.shaped.is_some()).count()
+    }
+
+    /// The colours of the runs the paragraph at `index` was shaped with, if it
+    /// still has a shape.
+    #[cfg(test)]
+    pub fn run_colours(&self, index: usize) -> Option<&[Hsla]> {
+        self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.colours.as_slice())
+    }
+
+    /// The font size the paragraph at `index` was shaped with.
+    #[cfg(test)]
+    pub fn shaped_font_size(&self, index: usize) -> Option<Pixels> {
+        self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.font_size)
+    }
+
+    /// The font size the paragraph at `index` is drawn at now.
+    #[cfg(test)]
+    pub fn paragraph_font_size(&self, index: usize) -> Option<Pixels> {
+        self.paragraphs.get(index).map(|paragraph| paragraph.font_size)
+    }
+
     /// The faces of the paragraph at `index`, relative to its start.
     #[cfg(test)]
     pub fn faces(&self, index: usize) -> &[(Range<usize>, Face)] {
@@ -1051,27 +1092,34 @@ impl Layout {
 }
 
 /// Rebuilds the paragraphs of `text`, keeping the shaped lines of the
-/// paragraphs that did not change. `survivors` is indexed by paragraph.
-fn rebuild(paragraphs: &mut Vec<Paragraph>, pass: &Pass<'_>, text: &str, survivors: &[(usize, usize, Rc<Shaped>)]) {
+/// paragraphs that did not change. `survivors` is sorted by paragraph index, and
+/// paragraphs left out of it (the ones off screen, which keep no shape) are
+/// skipped, so a survivor is found by its index and not by its place.
+fn rebuild(paragraphs: &mut Vec<Paragraph>, pass: &Pass<'_>, text: &str, survivors: &[(usize, Rc<Shaped>)]) {
     let lines = paragraphs.len();
+    let kept =
+        |index: usize| survivors.binary_search_by_key(&index, |(at, _)| *at).ok().and_then(|at| survivors.get(at));
     // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
     paragraphs.clear();
     let mut start = 0;
     let mut index = 0;
     for (offset, byte) in text.bytes().enumerate() {
         if byte == b'\n' {
-            paragraphs.push(paragraph(pass, text, index, start..offset, survivors.get(index)));
+            paragraphs.push(paragraph(pass, text, index, start..offset, kept(index)));
             start = offset + 1;
             index += 1;
         }
     }
-    paragraphs.push(paragraph(pass, text, index, start..text.len(), survivors.get(index)));
+    paragraphs.push(paragraph(pass, text, index, start..text.len(), kept(index)));
     // Matching shaped lines by position only holds while no line was added or removed.
     if paragraphs.len() != lines {
         for paragraph in paragraphs.iter_mut() {
             paragraph.shaped = None;
         }
     }
+    // The tops of a fresh paragraph are unknown, and the frame after a rebuild
+    // asks which lines are on screen: without them every line looks shown.
+    top_up(paragraphs);
 }
 
 /// One paragraph of `text`, with the look of the line at `index` of the syntax.
@@ -1080,7 +1128,7 @@ fn paragraph(
     text: &str,
     index: usize,
     range: Range<usize>,
-    survivor: Option<&(usize, usize, Rc<Shaped>)>,
+    survivor: Option<&(usize, Rc<Shaped>)>,
 ) -> Paragraph {
     let start = range.start;
     let end = range.end;
@@ -1101,7 +1149,7 @@ fn paragraph(
         LineKind::Heading(_) => pass.line_height * 0.5,
         _ => px(0.),
     };
-    let known = survivor.and_then(|(_, _, shaped)| (shaped.display.line() == line).then(|| shaped.clone()));
+    let known = survivor.and_then(|(_, shaped)| (shaped.display.line() == line).then(|| shaped.clone()));
     let height = match &known {
         Some(shaped) => shaped.line.size(line_height).height,
         None => estimated_height(line, font_size, line_height, pass),
@@ -1174,7 +1222,18 @@ fn shape(
     };
     let line = lines.into_iter().next()?;
     let boundaries = wrap_boundaries(&line, len);
-    Some(Shaped { line, display, boundaries, wrap_width })
+    #[cfg(test)]
+    let colours = runs.iter().map(|run| run.color).collect();
+    Some(Shaped {
+        line,
+        display,
+        boundaries,
+        wrap_width,
+        faces: faces.to_vec(),
+        font_size,
+        #[cfg(test)]
+        colours,
+    })
 }
 
 /// The width a paragraph wraps at, `None` when it is drawn unwrapped.
