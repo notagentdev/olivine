@@ -11,6 +11,11 @@
 //! widths and the same shaped cells. What the grid is made of, and how it is
 //! written back to the note, is [`super::table_source`].
 //!
+//! A cell is a line of the note as any other: what Live Preview leaves out of
+//! it and the text it draws in place of an element come from [`inline::pieces`],
+//! and a [`Display`] of its own maps the caret, a click and a selection between
+//! the source of the cell and the text drawn in it.
+//!
 //! A table shows its source lines instead while the caret is in its delimiter
 //! row, and where a table is written inside a quote, a callout or a list item:
 //! there, the `>` or the `-` is part of every line and a grid would hide it.
@@ -26,9 +31,10 @@ use olivin_markdown::syntax::{Alignment, Line, LineKind, Syntax};
 use olivin_ui::{FONT_UI_SMALL, RADIUS_S, theme};
 
 use super::table_source::{self, Rendered, Source};
-use super::{Answer, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
+use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
 use crate::Mode;
+use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
 use crate::layout::Style;
 
@@ -82,11 +88,12 @@ impl State {
         &mut self,
         syntax: &Syntax,
         text: &str,
+        caret: &Caret<'_>,
         index: usize,
         space: &Space<'_>,
         text_system: &WindowTextSystem,
     ) -> Option<&Grid> {
-        let key = Key::of(syntax, text, index, space)?;
+        let key = Key::of(syntax, text, caret, index, space)?;
         let known = self.grids.iter().any(|grid| grid.index == index && grid.key == key);
         if !known {
             let grid = Grid::build(syntax, text, index, key, space, text_system)?;
@@ -112,6 +119,12 @@ impl State {
 #[derive(Clone, Debug, PartialEq)]
 struct Key {
     written: String,
+    /// How long the note is: the last offset of the last line, so that a move
+    /// off the bottom of a table knows whether there is a line to go to.
+    note: usize,
+    /// What Live Preview leaves out or draws as other text, row by row, as the
+    /// caret asks for it: a cell is drawn differently under the caret.
+    pieces: Vec<Vec<Piece>>,
     width: Pixels,
     font_size: Pixels,
     line_height: Pixels,
@@ -120,11 +133,18 @@ struct Key {
 }
 
 impl Key {
-    fn of(syntax: &Syntax, text: &str, index: usize, space: &Space<'_>) -> Option<Key> {
+    fn of(syntax: &Syntax, text: &str, caret: &Caret<'_>, index: usize, space: &Space<'_>) -> Option<Key> {
         let source = table_source::read(syntax, index)?;
         let style = space.style;
+        let pieces = source
+            .rows
+            .iter()
+            .map(|row| syntax.lines.get(row.index).map(|line| inline::pieces(syntax, line, caret)))
+            .collect::<Option<Vec<_>>>()?;
         Some(Key {
             written: text.get(source.range)?.to_owned(),
+            note: text.len(),
+            pieces,
             width: space.width,
             font_size: space.font_size,
             line_height: space.line_height,
@@ -134,11 +154,19 @@ impl Key {
     }
 }
 
-/// One row of a table: the height of the row, and the text of each of its cells
-/// shaped to the width of its column.
+/// The text of a cell: what Live Preview draws of it, and that text shaped to
+/// the width of the column.
+struct Cell {
+    /// The source of the cell, with the syntax of the elements the caret is not
+    /// in left out or drawn as other text.
+    display: Display,
+    shaped: Option<WrappedLine>,
+}
+
+/// One row of a table: the height of the row, and the text of each of its cells.
 struct Row {
     height: Pixels,
-    cells: Vec<Option<WrappedLine>>,
+    cells: Vec<Option<Cell>>,
 }
 
 /// A table on screen: where it is in the note, how wide its columns are, and the
@@ -168,26 +196,30 @@ impl Grid {
         }
         let style = space.style;
 
-        // A column is as wide as its widest cell, and no narrower than the least
-        // a cell may be.
+        // The text drawn in every cell first: what Live Preview leaves out of it
+        // depends on the caret, and a column is as wide as what is seen, not as
+        // wide as the source behind it.
+        let mut contents: Vec<Vec<Option<Display>>> = Vec::with_capacity(source.rows.len());
         let mut widths = vec![MIN_COLUMN; columns];
-        for (row, cells) in cells.rows.iter().enumerate() {
-            let Some(line) = syntax.lines.get(source.rows.get(row)?.index) else {
-                continue;
-            };
-            for (column, content) in cells.iter().enumerate() {
-                let Some(width) = widths.get_mut(column) else {
+        for row in 0..source.rows.len() {
+            let line = syntax.lines.get(source.rows.get(row)?.index)?;
+            let pieces = key.pieces.get(row)?;
+            let mut row_drawn = Vec::with_capacity(columns);
+            for column in 0..columns {
+                let cell = source.rows.get(row).and_then(|row| row.cells.get(column));
+                let Some((content, cell)) = cell.and_then(|cell| Some((drawn(text, cell, pieces)?, cell))) else {
+                    row_drawn.push(None);
                     continue;
                 };
-                let Some(cell) = source.rows.get(row).and_then(|row| row.cells.get(column)) else {
-                    continue;
-                };
-                let runs = runs(style, syntax, line, cell, row == 0);
-                let Some(shaped) = shape(content, space.font_size, &runs, None, text_system) else {
-                    continue;
-                };
-                *width = (*width).max(shaped.width() + CELL_INSET * 2.);
+                let runs = runs(style, syntax, line, cell, &content, row == 0);
+                if let Some(width) = widths.get_mut(column)
+                    && let Some(shaped) = shape(content.text(), space.font_size, &runs, None, text_system)
+                {
+                    *width = (*width).max(shaped.width() + CELL_INSET * 2.);
+                }
+                row_drawn.push(Some(content));
             }
+            contents.push(row_drawn);
         }
 
         // A table wider than the column shrinks every column in proportion.
@@ -203,12 +235,11 @@ impl Grid {
         }
 
         let mut rows = Vec::with_capacity(source.rows.len());
-        for (row, cells) in cells.rows.iter().enumerate() {
+        for (row, drawn) in contents.into_iter().enumerate() {
             let line = syntax.lines.get(source.rows.get(row)?.index)?;
             let mut shaped = Vec::with_capacity(columns);
             let mut height: Pixels = px(0.);
-            for column in 0..columns {
-                let content = cells.get(column);
+            for (column, content) in drawn.into_iter().enumerate() {
                 let cell = source.rows.get(row).and_then(|row| row.cells.get(column));
                 let (Some(content), Some(cell)) = (content, cell) else {
                     shaped.push(None);
@@ -216,12 +247,12 @@ impl Grid {
                 };
                 let width = widths.get(column).copied().unwrap_or(MIN_COLUMN);
                 let wraps = (width - CELL_INSET * 2.).max(px(1.));
-                let runs = runs(style, syntax, line, cell, row == 0);
-                let line_text = shape(content, space.font_size, &runs, Some(wraps), text_system);
+                let runs = runs(style, syntax, line, cell, &content, row == 0);
+                let line_text = shape(content.text(), space.font_size, &runs, Some(wraps), text_system);
                 if let Some(line_text) = &line_text {
                     height = height.max(line_text.size(space.line_height).height);
                 }
-                shaped.push(line_text);
+                shaped.push(Some(Cell { display: content, shaped: line_text }));
             }
             let top = if row == 0 { BORDER } else { px(0.) };
             rows.push(Row { height: height + CELL_PADDING * 2. + BORDER + top, cells: shaped });
@@ -248,7 +279,7 @@ impl Grid {
         self.rows.get(row).map(|row| row.height)
     }
 
-    fn cell(&self, row: usize, column: usize) -> Option<&WrappedLine> {
+    fn cell(&self, row: usize, column: usize) -> Option<&Cell> {
         self.rows.get(row)?.cells.get(column)?.as_ref()
     }
 
@@ -299,9 +330,10 @@ impl Grid {
 /// Where the caret of `offset` is in a cell, from the left of the column and the
 /// top of the line.
 fn caret_in(grid: &Grid, row: usize, column: usize, cell: &Range<usize>, offset: usize) -> Option<Point<Pixels>> {
-    let shaped = grid.cell(row, column)?;
+    let text = grid.cell(row, column)?;
+    let shaped = text.shaped.as_ref()?;
     let local = offset.clamp(cell.start, cell.end) - cell.start;
-    let position = shaped.position_for_index(local, grid.key.line_height)?;
+    let position = shaped.position_for_index(text.display.to_display(local), grid.key.line_height)?;
     let wrapped = wrapped_line(position.y, grid.key.line_height);
     let align = grid.align(column);
     let shift = shift(shaped, wrapped, align, grid.text_width(column));
@@ -311,7 +343,8 @@ fn caret_in(grid: &Grid, row: usize, column: usize, cell: &Range<usize>, offset:
 /// The offset of a point in a cell, from the left of the column and the top of
 /// the line.
 fn offset_in(grid: &Grid, row: usize, column: usize, cell: &Range<usize>, at: Point<Pixels>) -> Option<usize> {
-    let shaped = grid.cell(row, column)?;
+    let text = grid.cell(row, column)?;
+    let shaped = text.shaped.as_ref()?;
     let line_height = grid.key.line_height;
     let align = grid.align(column);
     let width = grid.text_width(column);
@@ -321,7 +354,7 @@ fn offset_in(grid: &Grid, row: usize, column: usize, cell: &Range<usize>, at: Po
     let index = match shaped.closest_index_for_position(point(x, line_height * wrapped as f32), line_height) {
         Ok(index) | Err(index) => index,
     };
-    Some((cell.start + index.min(cell.len())).min(cell.end))
+    Some((cell.start + text.display.to_source(index)).min(cell.end))
 }
 
 /// The line of the wrapped text `y` is on.
@@ -374,19 +407,43 @@ fn shape(
     lines.into_iter().next()
 }
 
-/// The runs drawing the text of a cell: the faces of its part of the line, and
-/// the weight of the head row.
-fn runs(style: &Style, syntax: &Syntax, line: &Line, cell: &Range<usize>, head: bool) -> Vec<TextRun> {
-    let length = cell.len();
+/// The text of a cell as it is drawn: its source, with the pieces of the line
+/// that fall in it clipped to it and moved to the start of the cell.
+fn drawn(text: &str, cell: &Range<usize>, pieces: &[Piece]) -> Option<Display> {
+    let content = text.get(cell.clone())?;
+    let pieces = pieces
+        .iter()
+        .filter_map(|piece| {
+            let start = piece.range.start.max(cell.start).min(cell.end) - cell.start;
+            let end = piece.range.end.min(cell.end).max(cell.start) - cell.start;
+            (start < end).then(|| Piece { range: start..end, shown: piece.shown.clone() })
+        })
+        .collect();
+    Some(Display::new(content, pieces))
+}
+
+/// The runs drawing the text of a cell: the faces of its part of the line, moved
+/// to where the text they draw is, and the weight of the head row.
+fn runs(
+    style: &Style,
+    syntax: &Syntax,
+    line: &Line,
+    cell: &Range<usize>,
+    display: &Display,
+    head: bool,
+) -> Vec<TextRun> {
     let faces: Vec<(Range<usize>, Face)> = inline::faces(syntax, line)
         .into_iter()
         .filter_map(|(range, face)| {
             let start = range.start.max(cell.start).min(cell.end) - cell.start;
             let end = range.end.min(cell.end).max(cell.start) - cell.start;
-            (start < end).then_some((start..end, face))
+            if start >= end {
+                return None;
+            }
+            Some((display.range(start..end)?, face))
         })
         .collect();
-    inline::runs(&faces, length)
+    inline::runs(&faces, display.text().len())
         .into_iter()
         .map(|(range, face)| {
             let mut run = inline::text_run(style, range.len(), face);
@@ -511,8 +568,9 @@ pub fn typed(
     Some(replace(&source, rendered, caret))
 }
 
-/// Where the caret may go, from `from` to `to`: inside a cell as it is, and
-/// snapped to the nearest cell from anywhere else in the table.
+/// Where the caret may go, from `from` to `to`: inside a cell as it is, snapped
+/// to the nearest cell from anywhere else in the table, and off the table at
+/// its first and last cell, which is a line of the note like any other.
 pub fn allowed(line: &Line, state: &mut State, from: usize, to: usize) -> Option<usize> {
     // A table drawn as its source lines takes the caret anywhere on them.
     if !line.prefix.is_empty() || matches!(line.kind, LineKind::TableDelimiter(_)) {
@@ -524,8 +582,18 @@ pub fn allowed(line: &Line, state: &mut State, from: usize, to: usize) -> Option
     if source.in_delimiter(from) || source.cell_at(to).is_some() {
         return None;
     }
-    if to < source.range.start || to > source.range.end {
-        return None;
+    let first = source.rows.first()?.cells.first()?.clone();
+    let last = source.rows.last()?.cells.last()?.clone();
+    // Before the first cell of the table is the line above it, and after the
+    // last cell the line below: the table holds the caret no more than a line.
+    if to < first.start && to < from {
+        // The end of the line above, which the table starts after; on the first
+        // line of the note there is none and the caret stays.
+        return Some(source.range.start.checked_sub(1).filter(|above| *above > 0).unwrap_or(first.start));
+    }
+    if to > last.end && to > from {
+        let below = source.range.end.saturating_add(1);
+        return Some(if below <= grid.key.note { below } else { last.end });
     }
     Some(source.snap(to, to >= from))
 }
@@ -545,7 +613,7 @@ pub fn own(
         return None;
     }
     let index = table_index(line.kind)?;
-    let grid = state.grid(syntax, text, index, space, text_system)?;
+    let grid = state.grid(syntax, text, caret, index, space, text_system)?;
     if grid.source.in_delimiter(caret.cursor) {
         return None;
     }
@@ -593,10 +661,13 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
         let Some(cell) = grid.cell(row, column) else {
             continue;
         };
+        let Some(shaped) = cell.shaped.as_ref() else {
+            continue;
+        };
         let origin = point(bounds.left() + grid.text_x(column), bounds.top() + grid.text_y(row));
-        let area = Bounds::new(origin, size(grid.text_width(column), cell.size(grid.key.line_height).height));
+        let area = Bounds::new(origin, size(grid.text_width(column), shaped.size(grid.key.line_height).height));
         if let Err(error) =
-            cell.paint(origin, grid.key.line_height, grid.align(column), Some(area), painted.window, painted.cx)
+            shaped.paint(origin, grid.key.line_height, grid.align(column), Some(area), painted.window, painted.cx)
         {
             eprintln!("olivin-editor: cannot paint a table cell: {error}");
         }
@@ -645,15 +716,24 @@ pub fn rects(line: &Line, state: &mut State, _space: &Space<'_>, range: &Range<u
         return Some(rects);
     }
     for column in 0..grid.widths.len() {
-        let Some(cell) = grid.source.cell(row, column) else {
+        let Some(cell) = grid.source.cell(row, column).cloned() else {
             continue;
         };
-        let Some(shaped) = grid.cell(row, column) else {
+        let Some(text) = grid.cell(row, column) else {
+            continue;
+        };
+        let Some(shaped) = text.shaped.as_ref() else {
             continue;
         };
         if end <= cell.start || start > cell.end {
             continue;
         }
+        // The part of the selection the cell holds, where it is drawn.
+        let from = start.max(cell.start) - cell.start;
+        let to = end.min(cell.end) - cell.start;
+        let Some(drawn) = text.display.range(from..to) else {
+            continue;
+        };
         let align = grid.align(column);
         let width = grid.text_width(column);
         let x = grid.text_x(column);
@@ -661,15 +741,15 @@ pub fn rects(line: &Line, state: &mut State, _space: &Space<'_>, range: &Range<u
             let line_start = if line_index == 0 { 0 } else { boundary_index(shaped, line_index - 1)? };
             let line_end = boundary_index(shaped, line_index).unwrap_or(shaped.len());
             // The part of the selection this line of the wrapped cell covers.
-            let covers = start.max(cell.start + line_start)..end.min(cell.start + line_end);
+            let covers = drawn.start.max(line_start)..drawn.end.min(line_end);
             if covers.start >= covers.end {
                 continue;
             }
             let shift = shift(shaped, line_index, align, width);
-            let Some(left) = shaped.position_for_index(covers.start - cell.start, grid.key.line_height) else {
+            let Some(left) = shaped.position_for_index(covers.start, grid.key.line_height) else {
                 continue;
             };
-            let Some(right) = shaped.position_for_index(covers.end - cell.start, grid.key.line_height) else {
+            let Some(right) = shaped.position_for_index(covers.end, grid.key.line_height) else {
                 continue;
             };
             let top = grid.text_y(row) + grid.key.line_height * line_index as f32;
@@ -1016,6 +1096,11 @@ mod tests {
         view.update(cx, |view, _| view.buffer.move_to(offset, false));
     }
 
+    fn resize(view: &Entity<Editor>, cx: &mut VisualTestContext, width: f32, height: f32) {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.draw(point(px(0.), px(0.)), size(px(width), px(height)), |_, _| AnyView::from(view.clone()));
+    }
+
     fn heights(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<Pixels> {
         view.read_with(cx, |view, _| view.layout.borrow().paragraph_heights())
     }
@@ -1145,5 +1230,227 @@ mod tests {
         // A prefix on every line keeps the source lines: a grid would hide it.
         assert_eq!(shaped(&view, cx, 0).as_deref(), Some("> | a | b |"));
         assert!(heights(&view, cx).iter().all(|height| *height > px(0.)));
+    }
+
+    /// The text drawn in the cell of a drawn table.
+    fn drawn(view: &Entity<Editor>, cx: &mut TestAppContext, row: usize, column: usize) -> Option<String> {
+        view.read_with(cx, |view, _| {
+            let state = view.state.borrow();
+            let grid = state.table.grids.first()?;
+            Some(grid.cell(row, column)?.display.text().to_owned())
+        })
+    }
+
+    /// How many lines the text of a cell wrapped to.
+    fn wraps(view: &Entity<Editor>, cx: &mut TestAppContext, row: usize, column: usize) -> usize {
+        view.read_with(cx, |view, _| {
+            let state = view.state.borrow();
+            let grid = state.table.grids.first()?;
+            let cell = grid.cell(row, column)?;
+            let shaped = cell.shaped.as_ref()?;
+            Some(shaped.wrap_boundaries().len() + 1)
+        })
+        .unwrap_or(0)
+    }
+
+    /// The top left corner of the text of a cell, in the layout.
+    fn cell_start(view: &Entity<Editor>, cx: &mut TestAppContext, row: usize, column: usize) -> Point<Pixels> {
+        view.read_with(cx, |view, _| {
+            let state = view.state.borrow();
+            let grid = state.table.grids.first().expect("a grid");
+            point(grid.text_x(column), grid.text_y(row))
+        })
+    }
+
+    /// The caret at `offset` is inside a cell of the table `source`.
+    fn in_a_cell(source: &Source, offset: usize) -> bool {
+        source.cell_at(offset).is_some()
+    }
+
+    #[gpui::test]
+    fn the_arrows_from_the_line_above_never_stop_inside_the_source_of_the_table(cx: &mut TestAppContext) {
+        let note = "above\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nbelow";
+        let source = table_source::read(&syntax(note), 0).expect("a table");
+        for key in ["down", "right"] {
+            let (view, cx) = open(note, cx);
+            focus(&view, cx);
+            move_caret(&view, cx, 5);
+            for _ in 0..12 {
+                press(&view, cx, key);
+                let offset = caret(&view, cx);
+                // A `|`, a padding space and the delimiter row are no place for
+                // the caret: every stop inside the table is in a cell.
+                if source.range.contains(&offset) {
+                    assert!(in_a_cell(&source, offset), "{key} stopped at {offset} of the source");
+                    assert!(!source.in_delimiter(offset), "{key} stopped in the delimiter row");
+                }
+                if offset > source.range.end {
+                    break;
+                }
+            }
+            // And it left the table for the line below it.
+            assert!(caret(&view, cx) > source.range.end, "{key} never left the table");
+        }
+    }
+
+    #[gpui::test]
+    fn up_and_down_walk_the_wrapped_lines_of_a_cell_before_leaving_it(cx: &mut TestAppContext) {
+        let long = "one two three four five six seven eight nine ten";
+        let note = format!("| h | {long} |\n| --- | --- |\n| 1 | 2 |");
+        let source = table_source::read(&syntax(&note), 0).expect("a table");
+        let cell = source.cell(0, 1).expect("a cell").clone();
+        let (view, cx) = open(&note, cx);
+        focus(&view, cx);
+        resize(&view, cx, 320.0, HEIGHT);
+        let lines = wraps(&view, cx, 0, 1);
+        assert!(lines > 1, "the cell did not wrap");
+        // At the end of the cell the caret is on its last wrapped line.
+        move_caret(&view, cx, cell.end);
+        paint(&view, cx);
+        let mut y = view.read_with(cx, |view, _| view.layout.borrow().caret(cell.end).y);
+        // Every line of the cell above the last one takes one `up`, and none of
+        // them leaves the cell.
+        for above in 1..lines {
+            press(&view, cx, "up");
+            let offset = caret(&view, cx);
+            assert!(cell.contains(&offset), "{above} leaves the cell at {offset}");
+            let higher = view.read_with(cx, |view, _| view.layout.borrow().caret(offset).y);
+            assert!(higher < y, "{above} did not move up a line");
+            y = higher;
+        }
+        // And from the first line it goes up out of the cell.
+        press(&view, cx, "up");
+        let offset = caret(&view, cx);
+        assert!(!cell.contains(&offset), "{offset} is still in the cell");
+        // `down` comes back into the first line of the cell.
+        press(&view, cx, "down");
+        assert!(cell.contains(&caret(&view, cx)), "down did not come back");
+    }
+
+    #[gpui::test]
+    fn a_cell_at_the_top_or_the_bottom_of_a_table_reaches_the_line_around_it(cx: &mut TestAppContext) {
+        let note = "above\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\nbelow";
+        let source = table_source::read(&syntax(note), 0).expect("a table");
+        let first = source.cell(0, 0).expect("a cell").clone();
+        let last = source.cell(1, 1).expect("a cell").clone();
+        let (view, cx) = open(note, cx);
+        focus(&view, cx);
+        // Left at the start of the first cell is the end of the line above.
+        move_caret(&view, cx, first.start);
+        press(&view, cx, "left");
+        assert_eq!(caret(&view, cx), source.range.start - 1);
+        // Right at the end of the last cell is the start of the line below.
+        move_caret(&view, cx, last.end);
+        press(&view, cx, "right");
+        assert_eq!(caret(&view, cx), source.range.end + 1);
+        // On the first and the last line of the note the caret stays put.
+        let (view, cx) = open("| a | b |\n| --- | --- |\n| 1 | 2 |", cx);
+        focus(&view, cx);
+        let source = table_source::read(&syntax("| a | b |\n| --- | --- |\n| 1 | 2 |"), 0).expect("a table");
+        let first = source.cell(0, 0).expect("a cell").clone();
+        let last = source.cell(1, 1).expect("a cell").clone();
+        move_caret(&view, cx, first.start);
+        press(&view, cx, "left");
+        assert_eq!(caret(&view, cx), first.start);
+        move_caret(&view, cx, last.end);
+        press(&view, cx, "right");
+        assert_eq!(caret(&view, cx), last.end);
+    }
+
+    #[gpui::test]
+    fn a_right_aligned_column_ends_its_cells_at_the_same_x(cx: &mut TestAppContext) {
+        let note = "| a | b |\n| --- | ---: |\n| 1 | 22 |\n| 333 | 4 |";
+        let source = table_source::read(&syntax(note), 0).expect("a table");
+        let (view, cx) = open(note, cx);
+        focus(&view, cx);
+        let ends = (0..source.rows.len())
+            .map(|row| {
+                let cell = source.cell(row, 1).expect("a cell").clone();
+                view.read_with(cx, |view, _| view.layout.borrow().caret(cell.end).x)
+            })
+            .collect::<Vec<_>>();
+        let right = view.read_with(cx, |view, _| {
+            let state = view.state.borrow();
+            let grid = state.table.grids.first().expect("a grid");
+            grid.text_x(1) + grid.text_width(1)
+        });
+        // Every cell of the column ends on its right edge, whatever its text.
+        for (row, end) in ends.iter().enumerate() {
+            assert!((*end - right).abs() < px(1.), "row {row} ends at {end:?}, not {right:?}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_table_wider_than_the_column_wraps_and_its_rows_grow(cx: &mut TestAppContext) {
+        let wide = "word ".repeat(8);
+        let note = format!("| {wide} | {wide} |\n| --- | --- |\n| 1 | 2 |");
+        let (view, cx) = open(&note, cx);
+        focus(&view, cx);
+        resize(&view, cx, 360.0, HEIGHT);
+        let height = view.read_with(cx, |view, _| view.layout.borrow().line_height());
+        let heights = heights(&view, cx);
+        // The head wraps to more than one line of text, so its row is taller
+        // than one line of the editor.
+        let head = heights.first().copied().unwrap_or_default();
+        assert!(head > height * 2.0 + CELL_PADDING * 2.0, "{head:?} is a row of one line");
+        // And every column kept its share of the width of the text column.
+        let total = view.read_with(cx, |view, _| {
+            let state = view.state.borrow();
+            let grid = state.table.grids.first().expect("a grid");
+            grid.widths.iter().copied().fold(px(0.), |sum, width| sum + width) + BORDER * 3.
+        });
+        let column = px(crate::layout::text_width(360.0));
+        assert!(total <= column + px(1.), "{total:?} does not fit {column:?}");
+    }
+
+    #[gpui::test]
+    fn source_mode_draws_the_exact_source_of_a_table(cx: &mut TestAppContext) {
+        let (view, cx) = open(TABLE, cx);
+        focus(&view, cx);
+        view.update(cx, |view, cx| view.set_mode(Mode::Source, cx));
+        paint(&view, cx);
+        let lines = TABLE.lines().map(str::to_owned).collect::<Vec<_>>();
+        for (index, line) in lines.iter().enumerate() {
+            assert_eq!(shaped(&view, cx, index).as_deref(), Some(line.as_str()), "line {index}");
+        }
+    }
+
+    #[gpui::test]
+    fn one_undo_brings_back_the_source_of_a_change_made_from_the_menu(cx: &mut TestAppContext) {
+        let (view, cx) = open(TABLE, cx);
+        focus(&view, cx);
+        let at = point_at(&view, cx, 26);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        let item = cx.debug_bounds("Insert row above").expect("an item");
+        cx.simulate_click(item.center(), Modifiers::none());
+        paint(&view, cx);
+        assert_ne!(text(&view, cx), TABLE);
+        // The whole table was one change, so one undo step brings it back.
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), TABLE);
+    }
+
+    #[gpui::test]
+    fn a_cell_draws_an_inline_element_as_the_caret_asks(cx: &mut TestAppContext) {
+        let note = "| **b** | c |\n| --- | --- |";
+        let source = table_source::read(&syntax(note), 0).expect("a table");
+        let bold = source.cell(0, 0).expect("a cell").clone();
+        let other = source.cell(0, 1).expect("a cell").clone();
+        let (view, cx) = open(note, cx);
+        focus(&view, cx);
+        // Away from the element its marks are left out: only `b` is drawn, and
+        // the cell is as wide as that.
+        move_caret(&view, cx, other.start);
+        paint(&view, cx);
+        assert_eq!(drawn(&view, cx, 0, 0).as_deref(), Some("b"));
+        // A click on the `b` is a click on the element, at its left edge, which
+        // is where its marks are revealed.
+        let start = cell_start(&view, cx, 0, 0);
+        cx.simulate_click(point(start.x + px(2.), start.y + px(3.)), Modifiers::none());
+        assert_eq!(caret(&view, cx), bold.start);
+        // With the caret in the element the marks it is made of show.
+        paint(&view, cx);
+        assert_eq!(drawn(&view, cx, 0, 0).as_deref(), Some("**b**"));
     }
 }
