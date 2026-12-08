@@ -34,9 +34,9 @@ use crate::workspace::Workspace;
 /// The registry lives inside the same temporary folder, and the vault in a
 /// `vault/` subfolder, so the app never reads or writes the user's own list.
 pub(crate) struct Fixture {
-    dir: TempDir,
+    pub(crate) dir: TempDir,
     /// The vault folder, canonicalized: a registry stores the canonical path.
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl Fixture {
@@ -72,11 +72,11 @@ fn write(root: &Path, rel: &str, text: &str) {
     fs::write(&path, text).expect("write a test file");
 }
 
-fn disk(fixture: &Fixture, rel: &str) -> String {
+pub(crate) fn disk(fixture: &Fixture, rel: &str) -> String {
     fs::read_to_string(fixture.root.join(rel)).expect("read a test file")
 }
 
-fn path(rel: &str) -> VaultPath {
+pub(crate) fn path(rel: &str) -> VaultPath {
     VaultPath::new(rel).expect("a vault path")
 }
 
@@ -121,7 +121,7 @@ fn picker_error(cx: &TestAppContext, root: &Entity<Root>) -> Option<String> {
     })
 }
 
-fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool)> {
+pub(crate) fn tabs(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<(String, bool)> {
     cx.read(|app| workspace.read(app).tabs_for_test())
 }
 
@@ -137,7 +137,7 @@ pub(crate) fn active_path(cx: &TestAppContext, workspace: &Entity<Workspace>) ->
     cx.read(|app| workspace.read(app).active_path_for_test())
 }
 
-fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+pub(crate) fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).status_for_test().map(str::to_string))
 }
 
@@ -160,7 +160,7 @@ fn highlighted_node(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Optio
     cx.read(|app| graph.read(app).highlighted().map(str::to_owned))
 }
 
-fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).rows_for_test())
 }
 
@@ -178,7 +178,7 @@ fn links_note(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<Stri
     cx.read(|app| panel.read(app).note_for_test())
 }
 
-fn backlinks(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+pub(crate) fn backlinks(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
     let panel = links(cx, workspace);
     cx.read(|app| panel.read(app).backlinks_for_test())
 }
@@ -1030,7 +1030,7 @@ fn shown(cx: &mut VisualTestContext, key: &str) -> bool {
 }
 
 /// A right click on the centre of `key`: how the file tree opens its menu.
-fn right_click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn right_click(cx: &mut VisualTestContext, key: &str) {
     let position = bounds(cx, key).center();
     cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
@@ -1038,7 +1038,7 @@ fn right_click(cx: &mut VisualTestContext, key: &str) {
 }
 
 /// The row of the file tree called `name`.
-fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> String {
+pub(crate) fn row_of(cx: &TestAppContext, workspace: &Entity<Workspace>, name: &str) -> String {
     let rows = rows(cx, workspace);
     match rows.iter().position(|row| row == name) {
         Some(index) => format!("row-{index}"),

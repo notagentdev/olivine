@@ -1418,14 +1418,36 @@ impl Workspace {
 
     /// Renames the file or folder `from` to `name`, and keeps the links to it.
     fn rename_path(&mut self, from: &VaultPath, name: &str, cx: &mut Context<Self>) {
-        self.save_all(cx);
         let is_dir = self.session.entries().iter().any(|entry| entry.is_dir && entry.path == *from);
         let Some(to) = rename_target(from, name, is_dir) else {
             return self.report(format!("cannot rename {from} to {name}"), cx);
         };
-        let renamed = match self.session.rename(from, &to) {
+        self.relocate(from, &to, "rename", cx);
+    }
+
+    /// Moves the file or folder `from` into the folder `into`, the vault root for
+    /// `None`.
+    fn move_path(&mut self, from: &VaultPath, into: Option<&VaultPath>, cx: &mut Context<Self>) {
+        let to = match (into, from.file_name()) {
+            (Some(folder), name) => folder.join(name),
+            (None, name) => VaultPath::new(name),
+        };
+        let Some(to) = to else { return self.report(format!("cannot move {from}"), cx) };
+        if self.session.entries().iter().any(|entry| entry.path == to) {
+            let where_to = into.map_or_else(|| "the vault root".to_owned(), |folder| folder.as_str().to_owned());
+            return self.report(format!("{} already exists in {where_to}", from.file_name()), cx);
+        }
+        self.relocate(from, &to, "move", cx);
+    }
+
+    /// Puts the file or folder `from` at `to`, keeping open tabs, their text and
+    /// their history, and the links that point at it. `action` names the change in
+    /// what the app says when it cannot be made.
+    fn relocate(&mut self, from: &VaultPath, to: &VaultPath, action: &str, cx: &mut Context<Self>) {
+        self.save_all(cx);
+        let renamed = match self.session.rename(from, to) {
             Ok(renamed) => renamed,
-            Err(error) => return self.report(format!("cannot rename {from}: {error}"), cx),
+            Err(error) => return self.report(format!("cannot {action} {from}: {error}"), cx),
         };
         // A tab that was on a moved file stays on it, caret and undo history included.
         for tab in &mut self.tabs {
@@ -1701,6 +1723,7 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::CloseVault);
             }
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
+            SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {

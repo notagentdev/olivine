@@ -1,11 +1,11 @@
 //! Vault name, buttons and the file tree. Contract: `docs/contracts.md`.
 
-use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
     App, Bounds, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollStrategy, SharedString,
+    Stateful, UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::Editor;
@@ -13,7 +13,7 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_b
 use olivin_vault::Entry;
 
 use crate::named;
-use crate::tree::{Row as TreeRow, Tree};
+use crate::tree::{Row as TreeRow, Tree, inside};
 
 const ROW_HEIGHT: f32 = 26.0;
 /// The width one level of depth takes, and one guide line is drawn at.
@@ -32,6 +32,17 @@ const BADGE_TEXT: f32 = 10.0;
 const MENU_WIDTH: f32 = 170.0;
 const MENU_ITEM_HEIGHT: f32 = 28.0;
 const MENU_PADDING: f32 = 6.0;
+/// How far the pointer moves with the button down before a press is a drag.
+const DRAG_THRESHOLD: f64 = 4.0;
+/// How far right of and below the pointer the dragged name sits.
+const CHIP_GAP: f32 = 12.0;
+const CHIP_PADDING_X: f32 = 8.0;
+const CHIP_PADDING_Y: f32 = 2.0;
+/// How long the pointer rests on a closed folder before it opens.
+const OPEN_DELAY: u64 = 600;
+/// How near an edge of the tree the pointer scrolls it, and how far per move.
+const EDGE_SCROLL: f32 = 24.0;
+const EDGE_STEP: f32 = 8.0;
 
 /// What the sidebar tells the rest of the app.
 #[derive(Clone, Debug)]
@@ -53,6 +64,11 @@ pub enum SidebarEvent {
     /// A folder was asked for in this folder, `None` for the vault root.
     NewFolderIn(Option<VaultPath>),
     AddToBoard(VaultPath),
+    /// A row was dragged into a folder, `None` for the vault root.
+    Move {
+        from: VaultPath,
+        into: Option<VaultPath>,
+    },
 }
 
 /// One row on screen, owned so it can outlive the entries it was made from.
@@ -119,6 +135,35 @@ struct Rename {
     editor: Entity<Editor>,
 }
 
+/// What the pointer is over during a drag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Over {
+    Row(usize),
+    /// The space below the rows: the vault root.
+    Empty,
+}
+
+/// A press on a row that may become a drag.
+struct Drag {
+    path: VaultPath,
+    name: SharedString,
+    is_dir: bool,
+    start: Point<Pixels>,
+    pointer: Point<Pixels>,
+    moved: bool,
+    over: Option<Over>,
+    /// The closed folder the pointer is waiting on, so the timer is set once.
+    opening: Option<VaultPath>,
+}
+
+/// Where a dragged row may go.
+struct Drop {
+    /// The folder it goes into, `None` for the vault root.
+    into: Option<VaultPath>,
+    /// The rows the outline covers; `None` outlines the whole tree.
+    cover: Option<Range<usize>>,
+}
+
 pub struct Sidebar {
     vault_name: SharedString,
     entries: Vec<Entry>,
@@ -136,6 +181,10 @@ pub struct Sidebar {
     area: Rc<RefCell<Bounds<Pixels>>>,
     menu: Option<Menu>,
     rename: Option<Rename>,
+    /// The press that may be a drag of a row, while it lasts.
+    drag: Option<Drag>,
+    /// Where the rows were last drawn, in window coordinates.
+    list_area: Rc<RefCell<Bounds<Pixels>>>,
     /// Whether a whiteboard is open, which adds a file's "Add to whiteboard".
     board_open: bool,
 }
@@ -156,6 +205,8 @@ impl Sidebar {
             area: Rc::new(RefCell::new(Bounds::default())),
             menu: None,
             rename: None,
+            drag: None,
+            list_area: Rc::new(RefCell::new(Bounds::default())),
             board_open: false,
         };
         sidebar.refresh();
@@ -240,6 +291,10 @@ impl Sidebar {
     }
 
     fn clicked(&mut self, path: &VaultPath, is_dir: bool, cx: &mut Context<Self>) {
+        // The release that ends a drag would otherwise also click the row.
+        if self.drag.as_ref().is_some_and(|drag| drag.moved) {
+            return;
+        }
         if is_dir {
             toggle(&mut self.expanded, path);
             self.refresh();
@@ -247,6 +302,150 @@ impl Sidebar {
         } else {
             cx.emit(SidebarEvent::Open(path.clone()));
         }
+    }
+
+    /// A left press on a row: a click while the pointer stays put, a drag of that
+    /// row once it moves.
+    fn pressed_row(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else { return };
+        let drag = Drag {
+            path: row.path.clone(),
+            name: row.name.clone(),
+            is_dir: row.is_dir,
+            start: event.position,
+            pointer: event.position,
+            moved: false,
+            over: None,
+            opening: None,
+        };
+        self.drag = Some(drag);
+        cx.notify();
+    }
+
+    /// A move of the pointer with the button down, over `over`.
+    fn dragged(&mut self, over: Over, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        drag.pointer = event.position;
+        if !drag.moved && (event.position - drag.start).magnitude() > DRAG_THRESHOLD {
+            drag.moved = true;
+        }
+        if !drag.moved {
+            return;
+        }
+        drag.over = Some(over);
+        let pointer = drag.pointer;
+        // A closed folder under the pointer opens once the pointer has rested on it.
+        let closed = match over {
+            Over::Row(index) => {
+                self.rows.get(index).filter(|row| row.is_dir && !row.expanded).map(|row| row.path.clone())
+            }
+            Over::Empty => None,
+        };
+        let opening = self.drag.as_ref().and_then(|drag| drag.opening.clone());
+        if opening != closed {
+            if let Some(drag) = &mut self.drag {
+                drag.opening = closed.clone();
+            }
+            if let Some(folder) = closed {
+                self.open_after_delay(folder, cx);
+            }
+        }
+        self.scroll_near_edges(pointer, cx);
+        cx.notify();
+        // The tree would take every move for its empty space.
+        cx.stop_propagation();
+    }
+
+    /// The release inside the sidebar: a dragged row lands where the pointer is.
+    fn released(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else { return };
+        cx.notify();
+        if !drag.moved || !self.list_area.borrow().contains(&drag.pointer) {
+            return;
+        }
+        let Some(drop) = self.drop_target(&drag) else { return };
+        if let Some(into) = &drop.into {
+            self.expanded.insert(into.clone());
+        }
+        if self.active.as_ref() == Some(&drag.path) {
+            self.active = moved_path(&drag.path, &drop.into);
+        }
+        self.refresh();
+        cx.emit(SidebarEvent::Move { from: drag.path, into: drop.into });
+    }
+
+    /// The release outside the sidebar: nothing moves.
+    fn released_outside(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Where the row of `drag` goes, if it may go anywhere from where the pointer
+    /// is.
+    fn drop_target(&self, drag: &Drag) -> Option<Drop> {
+        let (into, index) = match drag.over? {
+            Over::Empty => (None, None),
+            Over::Row(index) => {
+                let row = self.rows.get(index)?;
+                let folder = if row.is_dir { Some(row.path.clone()) } else { row.path.parent() };
+                (folder, Some(index))
+            }
+        };
+        if let Some(folder) = &into {
+            // A folder goes neither into what holds it nor where it already is.
+            let holds = drag.is_dir && inside(folder, &drag.path);
+            if holds || drag.path.parent().as_ref() == Some(folder) {
+                return None;
+            }
+        }
+        // Dropping a row where it already is does nothing.
+        if moved_path(&drag.path, &into).as_ref() == Some(&drag.path) {
+            return None;
+        }
+        Some(Drop { into, cover: index.map(|index| index..cover_end(&self.rows, index)) })
+    }
+
+    /// Opens `folder` if the pointer is still waiting on it: the drag may be over.
+    fn opened_under_pointer(&mut self, folder: &VaultPath, cx: &mut Context<Self>) {
+        let waiting = self.drag.as_ref().is_some_and(|drag| drag.opening.as_ref() == Some(folder));
+        if !waiting || self.expanded.contains(folder) {
+            return;
+        }
+        self.expanded.insert(folder.clone());
+        self.refresh();
+        cx.notify();
+    }
+
+    /// Opens `folder` once the pointer has rested on it for `OPEN_DELAY`.
+    fn open_after_delay(&mut self, folder: VaultPath, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(OPEN_DELAY)).await;
+            this.update(cx, |this, cx| this.opened_under_pointer(&folder, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Scrolls the tree while the dragged row is held near one of its edges.
+    fn scroll_near_edges(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let area = *self.list_area.borrow();
+        if !area.contains(&pointer) {
+            return;
+        }
+        let y = f32::from(pointer.y - area.origin.y);
+        let height = f32::from(area.size.height);
+        let step = if y < EDGE_SCROLL {
+            EDGE_STEP
+        } else if y > height - EDGE_SCROLL {
+            -EDGE_STEP
+        } else {
+            return;
+        };
+        let handle = self.scroll.0.borrow().base_handle.clone();
+        let offset = handle.offset();
+        let bottom = -f32::from(handle.max_offset().height);
+        handle.set_offset(point(offset.x, px((f32::from(offset.y) + step).clamp(bottom, 0.0))));
+        cx.notify();
     }
 
     /// Opens the menu of `target` at `position`, a window point. The sidebar
@@ -303,9 +502,10 @@ impl Sidebar {
                 self.commit_rename(window, cx);
                 cx.stop_propagation();
             }
-            "escape" if self.rename.is_some() || self.menu.is_some() => {
+            "escape" if self.rename.is_some() || self.menu.is_some() || self.drag.is_some() => {
                 let renaming = self.rename.take().is_some();
                 self.menu = None;
+                self.drag = None;
                 if renaming {
                     window.focus(&self.focus_handle);
                 }
@@ -395,6 +595,22 @@ impl Sidebar {
             .children(items),
         )
     }
+}
+
+/// The path `from` has once it is inside `into`, `None` for the vault root.
+fn moved_path(from: &VaultPath, into: &Option<VaultPath>) -> Option<VaultPath> {
+    let name = from.file_name();
+    match into {
+        Some(folder) => folder.join(name),
+        None => VaultPath::new(name),
+    }
+}
+
+/// The end of the rows one outline covers: the row at `index` and everything
+/// shown below it because it is open.
+fn cover_end(rows: &[RowInfo], index: usize) -> usize {
+    let Some(depth) = rows.get(index).map(|row| row.depth) else { return rows.len() };
+    rows.iter().enumerate().skip(index + 1).find(|(_, row)| row.depth <= depth).map_or(rows.len(), |(at, _)| at)
 }
 
 /// The folders above `path`, root first: opening them shows `path`.
@@ -510,7 +726,15 @@ impl Render for Sidebar {
         });
         let menu = self.menu_element(cx);
         let area = self.area.clone();
+        let list_area = self.list_area.clone();
         let list_theme = theme.clone();
+        // A dragged row and where it would land, if anywhere.
+        let drag = self.drag.as_ref().filter(|drag| drag.moved);
+        let drop = drag.and_then(|drag| self.drop_target(drag));
+        let outline = drop.as_ref().and_then(|drop| drop.cover.clone());
+        let over_root = drop.as_ref().is_some_and(|drop| drop.cover.is_none());
+        let chip = drag.map(|drag| (drag.pointer.relative_to(&self.area.borrow().origin), drag.name.clone()));
+        let (chip_bg, chip_text) = (theme.surface_hover, theme.text);
 
         div()
             .flex()
@@ -524,6 +748,8 @@ impl Render for Sidebar {
             .on_key_down(cx.listener(Self::key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::pressed))
             .on_mouse_down_out(cx.listener(Self::pressed_outside))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::released))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::released_outside))
             .child(
                 // The menu is placed against the sidebar's own rectangle, which
                 // only a frame knows: this canvas writes it down.
@@ -568,11 +794,21 @@ impl Render for Sidebar {
                     .overflow_hidden()
                     .px(px(PADDING))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::empty_space))
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        this.dragged(Over::Empty, event, cx);
+                    }))
+                    .when(over_root, |tree| tree.border_1().border_color(theme.accent))
+                    .child(
+                        // The rows' own rectangle, which only a frame knows.
+                        canvas(move |bounds, _, _| *list_area.borrow_mut() = bounds, |_, _, _, _: &mut App| {})
+                            .absolute()
+                            .size_full(),
+                    )
                     .child(
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
                         uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, _| {
-                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, &list_theme)
+                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, &list_theme, outline.clone())
                         })
                         .track_scroll(scroll)
                         .h_full(),
@@ -596,6 +832,22 @@ impl Render for Sidebar {
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseVault))),
                     ),
             )
+            .when_some(chip, |sidebar, (at, name)| {
+                sidebar.child(
+                    // The name of the dragged row follows the pointer.
+                    div()
+                        .absolute()
+                        .left(at.x + px(CHIP_GAP))
+                        .top(at.y + px(CHIP_GAP))
+                        .px(px(CHIP_PADDING_X))
+                        .py(px(CHIP_PADDING_Y))
+                        .rounded(RADIUS_S)
+                        .occlude()
+                        .bg(chip_bg)
+                        .text_color(chip_text)
+                        .child(name),
+                )
+            })
             .children(menu)
     }
 }
@@ -608,6 +860,7 @@ fn rows_in_range(
     rename: Option<(usize, Entity<Editor>)>,
     sidebar: &WeakEntity<Sidebar>,
     theme: &Theme,
+    outline: Option<Range<usize>>,
 ) -> Vec<Stateful<Div>> {
     let (text, muted, faint, hover, border, accent, background, badge_bg) = (
         theme.text,
@@ -646,6 +899,7 @@ fn rows_in_range(
                     .child(extension)
             });
             let click_sidebar = sidebar.clone();
+            let press_sidebar = sidebar.clone();
             let field = rename.as_ref().filter(|(renaming, _)| *renaming == index).map(|(_, editor)| editor.clone());
             let editing = field.is_some();
             let name = match field {
@@ -672,6 +926,14 @@ fn rows_in_range(
             .text_color(muted)
             .hover(move |style| style.bg(hover))
             .when(active == Some(index), |row| row.bg(hover).text_color(text))
+            .when_some(outline.as_ref().filter(|cover| cover.contains(&index)), |row, cover| {
+                // The outline runs around a folder's row and the rows it shows.
+                row.border_color(accent)
+                    .border_l_1()
+                    .border_r_1()
+                    .when(cover.start == index, |row| row.border_t_1())
+                    .when(cover.end == index + 1, |row| row.border_b_1())
+            })
             .children(guides)
             .children(marker)
             .child(name)
@@ -681,6 +943,14 @@ fn rows_in_range(
                 row.on_click(move |_, _, cx| {
                     click_sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
                 })
+                // A row with an open rename field takes no press.
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    press_sidebar.update(cx, |this, cx| this.pressed_row(index, event, cx)).ok();
+                })
+            });
+            let move_sidebar = sidebar.clone();
+            let element = element.on_mouse_move(move |event: &MouseMoveEvent, _, cx| {
+                move_sidebar.update(cx, |this, cx| this.dragged(Over::Row(index), event, cx)).ok();
             });
             let menu_sidebar = sidebar.clone();
             Some(element.on_mouse_down(MouseButton::Right, move |event, window, cx| {
@@ -710,6 +980,14 @@ impl Sidebar {
         let Some(menu) = self.menu.as_ref() else { return Vec::new() };
         let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
         menu_actions(target, self.board_open).iter().map(MenuAction::label).collect()
+    }
+
+    /// Where a dragged row would land: `None` for no target at all, then `None`
+    /// for the vault root.
+    pub(crate) fn drop_for_test(&self) -> Option<Option<String>> {
+        let drag = self.drag.as_ref().filter(|drag| drag.moved)?;
+        let drop = self.drop_target(drag)?;
+        Some(drop.into.map(|folder| folder.as_str().to_string()))
     }
 }
 
@@ -956,6 +1234,7 @@ mod ui_tests {
             SidebarEvent::NewNoteIn(path) => format!("new note in {}", place(path)),
             SidebarEvent::NewFolderIn(path) => format!("new folder in {}", place(path)),
             SidebarEvent::AddToBoard(path) => format!("add {} to the board", path.as_str()),
+            SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
         }
     }
 

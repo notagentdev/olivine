@@ -46,6 +46,8 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod move_tests;
+#[cfg(test)]
 mod outline_tests;
 #[cfg(test)]
 mod ui_tests;
