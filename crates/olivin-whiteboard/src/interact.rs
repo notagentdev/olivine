@@ -4,7 +4,7 @@
 //! No window and no gpui here, so every rule below is tested directly. The
 //! view only turns mouse events into these calls.
 
-use olivin_canvas::{CanvasDoc, History, Side};
+use olivin_canvas::{CanvasDoc, History, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
@@ -15,11 +15,14 @@ pub const HANDLE_SIZE: f32 = 10.0;
 pub const PORT_RADIUS: f32 = 5.0;
 /// Size of the card a double click on the background makes, in world units.
 pub const NEW_CARD: Vec2 = Vec2::new(200.0, 100.0);
-/// Its text.
-///
-/// shortcut: a new card is always "New card" — there is no text editing in the
-/// board yet; once the editor lives inside a card this text goes.
-pub const NEW_CARD_TEXT: &str = "New card";
+/// Smallest size of the box a card is edited in, in view pixels.
+pub const EDIT_MIN: Vec2 = Vec2::new(240.0, 120.0);
+
+/// A card being edited: which one, and the text it had before.
+pub struct Edit {
+    pub id: String,
+    pub before: String,
+}
 
 /// What lies under the pointer.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -170,14 +173,45 @@ pub fn delete(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut His
     true
 }
 
-/// Adds a card centred on `world`, on top and selected. Always changes the
-/// document.
-pub fn new_card(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut History, world: Vec2) -> bool {
+/// Adds an empty card centred on `world`, on top and selected, ready to be
+/// edited. Always changes the document.
+pub fn new_card(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut History, world: Vec2) -> Edit {
     history.record(doc);
-    let id = doc.add_text_node(Rect::from_center_size(world, NEW_CARD), NEW_CARD_TEXT);
+    let id = doc.add_text_node(Rect::from_center_size(world, NEW_CARD), "");
     doc.bring_to_front(&id);
-    *selected = vec![id];
-    true
+    *selected = vec![id.clone()];
+    Edit { id, before: String::new() }
+}
+
+/// Starts editing the text card under `world`, if there is one.
+pub fn start_edit(doc: &CanvasDoc, world: Vec2) -> Option<Edit> {
+    let node = doc.node_at(world)?;
+    if node.kind != NodeType::Text {
+        return None;
+    }
+    Some(Edit { id: node.id.clone(), before: node.text.clone().unwrap_or_default() })
+}
+
+/// The box a card is edited in, in view pixels: the card on screen, but never
+/// smaller than `EDIT_MIN`, so the text stays readable at any zoom.
+pub fn edit_box(camera: Camera, viewport: Vec2, rect: Rect) -> Rect {
+    let min = camera.world_to_view(rect.min, viewport);
+    let max = camera.world_to_view(rect.max, viewport);
+    let size = Vec2::new((max.x - min.x).max(EDIT_MIN.x), (max.y - min.y).max(EDIT_MIN.y));
+    Rect::from_origin_size(min, size)
+}
+
+/// Writes the text of `edit` into the document, as one undo step. False when
+/// the text did not change or the card is gone, and then nothing is recorded.
+pub fn end_edit(doc: &mut CanvasDoc, history: &mut History, edit: &Edit, text: &str) -> bool {
+    let Some(node) = doc.node(&edit.id) else {
+        return false;
+    };
+    if node.kind != NodeType::Text || text == edit.before {
+        return false;
+    }
+    history.record(doc);
+    doc.set_text(&edit.id, text)
 }
 
 /// Steps back one action. True when the document changed.
@@ -581,23 +615,125 @@ mod tests {
     }
 
     #[test]
-    fn a_double_click_on_the_background_adds_a_card_there() {
+    fn a_double_click_on_the_background_adds_an_empty_card_there() {
         let (mut doc, _, _) = board();
         let mut selected = Vec::new();
         let mut history = History::new();
 
-        assert!(new_card(&mut doc, &mut selected, &mut history, Vec2::new(400.0, 300.0)));
+        let edit = new_card(&mut doc, &mut selected, &mut history, Vec2::new(400.0, 300.0));
         let Some(card) = doc.nodes.last().cloned() else {
             return;
         };
         assert_eq!(card.rect().center(), Vec2::new(400.0, 300.0));
         assert_eq!(card.rect().size(), NEW_CARD);
-        assert_eq!(card.text.as_deref(), Some(NEW_CARD_TEXT));
+        assert_eq!(card.text.as_deref(), Some(""));
         assert_eq!(card.kind, NodeType::Text);
-        assert_eq!(selected, vec![card.id]);
+        assert_eq!(selected, vec![card.id.clone()]);
+        assert_eq!((edit.id.as_str(), edit.before.as_str()), (card.id.as_str(), ""));
 
         assert!(undo(&mut doc, &mut history, &mut selected));
         assert_eq!(doc.nodes.len(), 2);
+    }
+
+    #[test]
+    fn a_double_click_on_a_text_card_starts_editing_it() {
+        let (doc, one, _) = board();
+        let Some(edit) = start_edit(&doc, Vec2::new(50.0, 50.0)) else {
+            return;
+        };
+        assert_eq!((edit.id.as_str(), edit.before.as_str()), (one.as_str(), "one"));
+    }
+
+    #[test]
+    fn only_a_text_card_can_be_edited() {
+        let mut doc = CanvasDoc::default();
+        let file = doc.add_file_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "a.md");
+        assert!(!file.is_empty());
+        doc.nodes.push(group("group", 200, 0, 100, 100));
+
+        assert!(start_edit(&doc, Vec2::new(50.0, 50.0)).is_none(), "a file card has no text to edit");
+        assert!(start_edit(&doc, Vec2::new(250.0, 50.0)).is_none(), "a group has no text to edit");
+        assert!(start_edit(&doc, Vec2::new(700.0, 500.0)).is_none(), "the background is not a card");
+    }
+
+    #[test]
+    fn the_edit_box_is_the_card_but_never_smaller_than_the_minimum() {
+        let card = Rect::from_origin_size(Vec2::new(10.0, 20.0), Vec2::new(400.0, 200.0));
+        // At zoom 1 the box is the card.
+        assert_eq!(edit_box(camera(), VIEWPORT, card), card);
+
+        // Far out, the card shrinks below the minimum and the box stops there.
+        let out = Camera { center: camera().center, zoom: 0.1 };
+        let box_ = edit_box(out, VIEWPORT, card);
+        assert_eq!(box_.size(), EDIT_MIN);
+        assert_eq!(box_.min, out.world_to_view(card.min, VIEWPORT));
+
+        // Far in, the box grows with the card.
+        let near = Camera { center: camera().center, zoom: 4.0 };
+        assert_eq!(edit_box(near, VIEWPORT, card).size(), Vec2::new(1600.0, 800.0));
+    }
+
+    #[test]
+    fn ending_an_edit_with_new_text_is_one_undo_step() {
+        let (mut doc, one, _) = board();
+        let mut history = History::new();
+        let before = doc.clone();
+        let Some(edit) = start_edit(&doc, Vec2::new(50.0, 50.0)) else {
+            return;
+        };
+
+        assert!(end_edit(&mut doc, &mut history, &edit, "one and more"));
+        let Some(node) = doc.node(&one) else {
+            return;
+        };
+        assert_eq!(node.text.as_deref(), Some("one and more"));
+        assert!(undo(&mut doc, &mut history, &mut Vec::new()));
+        assert_eq!(doc, before, "one edit is one step, and it comes back whole");
+    }
+
+    #[test]
+    fn ending_an_edit_with_the_same_text_changes_and_records_nothing() {
+        let (mut doc, _, _) = board();
+        let mut history = History::new();
+        let before = doc.clone();
+        let Some(edit) = start_edit(&doc, Vec2::new(50.0, 50.0)) else {
+            return;
+        };
+
+        assert!(!end_edit(&mut doc, &mut history, &edit, "one"));
+        assert_eq!(doc, before);
+        assert!(!history.can_undo());
+
+        // A card that is gone ends the edit without writing anything either.
+        doc.remove_nodes(&[edit.id.as_str()]);
+        let mut history = History::new();
+        assert!(!end_edit(&mut doc, &mut history, &edit, "late"));
+        assert!(!history.can_undo());
+    }
+
+    #[test]
+    fn a_press_outside_the_box_only_ends_the_edit() {
+        let (mut doc, one, _) = board();
+        let selected = vec![one.clone()];
+        let mut history = History::new();
+        let before = doc.clone();
+        let card = rect(&doc, &one);
+        let box_ = edit_box(camera(), VIEWPORT, card);
+        let Some(edit) = start_edit(&doc, Vec2::new(50.0, 50.0)) else {
+            return;
+        };
+
+        // A press on the board, outside the box, ends the edit and reaches
+        // nothing else: no `press`, so no drag, no selection, no card under it.
+        let outside = Vec2::new(600.0, 400.0);
+        assert!(!box_.contains(outside));
+        assert!(!end_edit(&mut doc, &mut history, &edit, "one"), "the text did not change");
+        assert_eq!(selected, vec![one.clone()], "the selection is left alone");
+        assert!(!history.can_undo());
+        assert_eq!(doc, before);
+
+        // A press inside the box belongs to the editor.
+        assert!(box_.contains(Vec2::new(50.0, 50.0)));
     }
 
     #[test]
