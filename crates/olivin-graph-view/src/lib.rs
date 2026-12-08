@@ -16,9 +16,9 @@ use std::{
 };
 
 use gpui::{
-    App, BorderStyle, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Path, Pixels, ScrollWheelEvent, ShapedLine, SharedString, TextRun, Window, canvas,
-    div, point, prelude::*, px, quad, size, transparent_black,
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Path, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, TextRun, Window, canvas, div, point,
+    prelude::*, px,
 };
 use olivin_core::{Camera, GraphData, NodeKind, Rect, Vec2};
 use olivin_layout::{LayoutHandle, LayoutParams, Simulation, Snapshot};
@@ -30,6 +30,8 @@ const DIM: f32 = 0.25;
 /// Nodes stay grabbable-looking even when zoomed far out.
 const MIN_SCREEN_RADIUS: f32 = 0.75;
 const LABEL_FONT_SIZE: f32 = 11.0;
+/// Vertices of the unit circle node marks are cut from.
+const CIRCLE_POINTS: usize = 24;
 const LABEL_LINE_HEIGHT: f32 = 13.0;
 /// Distance from the node's edge to the top of its label.
 const LABEL_GAP: f32 = 4.0;
@@ -172,8 +174,11 @@ pub struct GraphView {
     highlighted_id: Option<String>,
     highlighted: Option<u32>,
     drag: Option<Drag>,
-    /// The first non-empty graph is fitted once it can be measured.
+    /// The camera follows the unfolding layout until the layout has settled
+    /// once or the user takes the camera over.
     fitting: bool,
+    /// A graph has been shown; following does not start again for a later one.
+    following_done: bool,
     meter: Rc<RefCell<Meter>>,
 }
 
@@ -200,22 +205,23 @@ impl GraphView {
             highlighted: None,
             drag: None,
             fitting: false,
+            following_done: false,
             meter: Rc::new(RefCell::new(Meter::new())),
         }
     }
 
     /// Shows `graph`. Nodes that were already drawn keep their position and
-    /// the camera stays where it is; the first non-empty graph is fitted.
+    /// the camera stays where it is; the first non-empty graph is followed
+    /// until the layout has settled.
     pub fn set_graph(&mut self, graph: GraphData, cx: &mut Context<Self>) {
         let scene = {
             let theme = theme(cx);
             Scene::build(&graph, theme)
         };
         let edges: Vec<(u32, u32)> = scene.edges.clone();
-        let fitted = !self.scene.is_empty() || scene.is_empty();
 
         // Nodes that were already on screen keep where they were.
-        let positions: Vec<Option<Vec2>> = {
+        let mut positions: Vec<Option<Vec2>> = {
             let mut known: HashMap<&str, Vec2> = HashMap::new();
             if let (Some(handle), false) = (&self.layout, self.scene.is_empty()) {
                 let snapshot = handle.snapshot();
@@ -225,6 +231,9 @@ impl GraphView {
             }
             graph.nodes.iter().map(|node| known.get(node.id.as_str()).copied()).collect()
         };
+        // New nodes start near the notes they link to instead of on a spiral.
+        plain::seed_positions(&mut positions, &edges);
+
         let simulation = Simulation::with_positions(positions, &edges, LayoutParams::default());
         match &self.layout {
             Some(handle) => handle.replace(simulation),
@@ -235,7 +244,10 @@ impl GraphView {
             }
         }
 
-        self.fitting = fitted;
+        if !self.following_done && !scene.is_empty() {
+            self.following_done = true;
+            self.fitting = true;
+        }
         self.scene = Rc::new(scene);
         self.labels.borrow_mut().clear();
         self.hovered = None;
@@ -272,6 +284,18 @@ impl GraphView {
 
     fn viewport(&self) -> Vec2 {
         self.bounds.get().map_or(Vec2::ZERO, Rect::size)
+    }
+
+    /// Fits the whole graph into the window; the user has the camera now.
+    fn fit_all(&mut self) {
+        self.fitting = false;
+        let (Some(bounds), Some(snapshot)) = (self.bounds.get(), self.layout.as_ref().map(LayoutHandle::snapshot))
+        else {
+            return;
+        };
+        if let Some(world) = Rect::bounding(snapshot.positions.iter().copied()) {
+            self.camera.fit(world, bounds.size(), FIT_PADDING);
+        }
     }
 
     fn hit(&self, view: Vec2, viewport: Vec2) -> Option<u32> {
@@ -329,11 +353,13 @@ impl GraphView {
         };
         match self.drag {
             Some(Drag::Pan { last }) => {
+                self.fitting = false;
                 self.camera.pan_by_view(view - last);
                 self.drag = Some(Drag::Pan { last: view });
                 cx.notify();
             }
             Some(Drag::Node { node, down, .. }) => {
+                self.fitting = false;
                 let grab = self.camera.view_to_world(view, viewport);
                 if let Some(handle) = &self.layout {
                     handle.pin(node, grab);
@@ -349,27 +375,32 @@ impl GraphView {
         if event.button != MouseButton::Left {
             return;
         }
-        self.end_drag(self.view_position(event.position), cx);
+        self.end_drag(self.view_position(event.position), event.click_count, cx);
     }
 
     fn on_mouse_up_out(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.end_drag(None, cx);
+        self.end_drag(None, 0, cx);
     }
 
     /// Ends a drag; a release inside the view decides between click and drag.
-    fn end_drag(&mut self, release: Option<Vec2>, cx: &mut Context<Self>) {
+    fn end_drag(&mut self, release: Option<Vec2>, clicks: usize, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        if let Drag::Node { node, down, .. } = drag {
-            if let Some(handle) = &self.layout {
-                handle.unpin(node);
+        match drag {
+            Drag::Node { node, down, .. } => {
+                if let Some(handle) = &self.layout {
+                    handle.unpin(node);
+                }
+                if release.is_some_and(|up| plain::is_click(down, up))
+                    && let Some(id) = self.scene.ids.get(node as usize)
+                {
+                    cx.emit(GraphViewEvent::NodeActivated(id.clone()));
+                }
             }
-            if release.is_some_and(|up| plain::is_click(down, up))
-                && let Some(id) = self.scene.ids.get(node as usize)
-            {
-                cx.emit(GraphViewEvent::NodeActivated(id.clone()));
-            }
+            // A double-click on the empty background shows the whole graph.
+            Drag::Pan { .. } if clicks >= 2 => self.fit_all(),
+            Drag::Pan { .. } => {}
         }
         let viewport = self.viewport();
         let hovered = release.and_then(|view| self.hit(view, viewport));
@@ -385,6 +416,7 @@ impl GraphView {
         if dy == 0.0 {
             return;
         }
+        self.fitting = false;
         self.camera.zoom_about(view, viewport, (dy * ZOOM_PER_PIXEL).exp());
         self.set_hover(self.hit(view, viewport), cx);
         cx.notify();
@@ -481,8 +513,12 @@ impl Paint {
         if let Some(path) = accent {
             window.paint_path(path, self.colors.accent);
         }
+        let edges_ms = millis(start.elapsed());
+        let nodes_start = Instant::now();
 
-        // Quads are instanced by gpui, and a fully rounded quad is a circle.
+        // Circles go into one path per colour, like the edges: `paint_quad`
+        // per node copies the primitive several times and dominates the frame.
+        let mut batches: Vec<(Hsla, Path<Pixels>)> = Vec::new();
         let mut nodes_drawn = 0;
         for node in 0..self.scene.len() {
             let index = node as u32;
@@ -495,26 +531,29 @@ impl Paint {
             }
             let screen_radius = (radius * camera.zoom).max(MIN_SCREEN_RADIUS);
             let center = to_view(position);
-            let circle = Bounds {
-                origin: point(px(center.x - screen_radius), px(center.y - screen_radius)),
-                size: size(px(screen_radius * 2.0), px(screen_radius * 2.0)),
-            };
             let color = if self.highlighted == Some(index) {
                 self.colors.accent
             } else {
                 let alpha = if self.is_near(index) { 1.0 } else { DIM };
                 self.scene.colors.get(node).copied().unwrap_or(self.colors.accent).opacity(alpha)
             };
-            window.paint_quad(quad(
-                circle,
-                px(screen_radius),
-                color,
-                px(0.),
-                transparent_black(),
-                BorderStyle::default(),
-            ));
+            let batch = match batches.iter().position(|(batch, _)| *batch == color) {
+                Some(batch) => batch,
+                None => {
+                    batches.push((color, Path::new(point(px(center.x), px(center.y)))));
+                    batches.len() - 1
+                }
+            };
+            if let Some((_, path)) = batches.get_mut(batch) {
+                push_circle(path, center, screen_radius);
+            }
             nodes_drawn += 1;
         }
+        for (color, path) in batches {
+            window.paint_path(path, color);
+        }
+        let nodes_ms = millis(nodes_start.elapsed());
+        let labels_start = Instant::now();
 
         // The hovered node's label stays at full opacity while the rest fade.
         if let Some(node) = self.hovered
@@ -523,7 +562,13 @@ impl Paint {
             self.paint_label(node, position, bounds, window, cx);
         }
 
-        self.meter.borrow_mut().frame(start.elapsed().as_secs_f64() * 1000.0, nodes_drawn, edges_drawn);
+        self.meter.borrow_mut().frame(Frame {
+            edges: edges_ms,
+            nodes: nodes_ms,
+            labels: millis(labels_start.elapsed()),
+            nodes_drawn,
+            edges_drawn,
+        });
     }
 
     fn draw_labels(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -546,7 +591,7 @@ impl Paint {
             };
             self.paint_label(node, position, bounds, window, cx);
         }
-        self.meter.borrow_mut().other_pass(start.elapsed().as_secs_f64() * 1000.0);
+        self.meter.borrow_mut().labels(millis(start.elapsed()));
     }
 
     fn paint_label(&self, node: u32, position: Vec2, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
@@ -578,6 +623,15 @@ impl Paint {
     }
 }
 
+/// How long one frame's paint passes took, in milliseconds.
+struct Frame {
+    edges: f64,
+    nodes: f64,
+    labels: f64,
+    nodes_drawn: u32,
+    edges_drawn: u32,
+}
+
 /// Frame statistics, printed once per second while `OLIVIN_PERF` is set.
 struct Meter {
     enabled: bool,
@@ -585,37 +639,101 @@ struct Meter {
     frames: u32,
     paint_total: f64,
     paint_max: f64,
+    edge_total: f64,
+    node_total: f64,
+    label_total: f64,
     nodes: u32,
     edges: u32,
 }
 
 static PERF: LazyLock<bool> = LazyLock::new(|| std::env::var_os("OLIVIN_PERF").is_some());
 
+fn millis(duration: std::time::Duration) -> f64 {
+    duration.as_secs_f64() * 1000.0
+}
+
+fn unit_circle() -> &'static [(f32, f32); CIRCLE_POINTS] {
+    static POINTS: LazyLock<[(f32, f32); CIRCLE_POINTS]> = LazyLock::new(|| {
+        let mut points = [(1.0, 0.0); CIRCLE_POINTS];
+        for (index, slot) in points.iter_mut().enumerate() {
+            let angle = std::f32::consts::TAU * index as f32 / CIRCLE_POINTS as f32;
+            *slot = (angle.cos(), angle.sin());
+        }
+        points
+    });
+    &POINTS
+}
+
+/// A node mark as a triangle fan: many nodes are tiny, so the vertex count
+/// follows the screen radius.
+fn push_circle(path: &mut Path<Pixels>, center: Vec2, radius: f32) {
+    let (segments, step) = circle_ring(radius);
+    let middle = point(px(center.x), px(center.y));
+    let solid = (point(0., 1.), point(0., 1.), point(0., 1.));
+    let vertex = |(x, y): (f32, f32)| -> Point<Pixels> { point(px(center.x + x * radius), px(center.y + y * radius)) };
+    let points = unit_circle();
+    let mut previous = vertex(points[0]);
+    for index in 1..=segments {
+        let next = vertex(points[index * step]);
+        path.push_triangle((middle, previous, next), solid);
+        previous = next;
+    }
+}
+
+/// Corners and stride of a circle mark; a whole number of strides closes the
+/// ring on its first point.
+fn circle_ring(radius: f32) -> (usize, usize) {
+    let segments = if radius < 4.0 {
+        6
+    } else if radius < 10.0 {
+        8
+    } else if radius < 20.0 {
+        12
+    } else {
+        CIRCLE_POINTS
+    };
+    (segments, CIRCLE_POINTS / segments)
+}
+
 impl Meter {
     fn new() -> Self {
-        Self { enabled: *PERF, since: Instant::now(), frames: 0, paint_total: 0.0, paint_max: 0.0, nodes: 0, edges: 0 }
+        Self {
+            enabled: *PERF,
+            since: Instant::now(),
+            frames: 0,
+            paint_total: 0.0,
+            paint_max: 0.0,
+            edge_total: 0.0,
+            node_total: 0.0,
+            label_total: 0.0,
+            nodes: 0,
+            edges: 0,
+        }
     }
 
     /// One drawn frame of the graph layer.
-    fn frame(&mut self, millis: f64, nodes: u32, edges: u32) {
+    fn frame(&mut self, frame: Frame) {
         if !self.enabled {
             return;
         }
         self.frames += 1;
-        self.paint_total += millis;
-        self.paint_max = self.paint_max.max(millis);
-        self.nodes = nodes;
-        self.edges = edges;
+        self.edge_total += frame.edges;
+        self.node_total += frame.nodes;
+        self.label_total += frame.labels;
+        self.paint_total += frame.edges + frame.nodes + frame.labels;
+        self.paint_max = self.paint_max.max(frame.edges + frame.nodes + frame.labels);
+        self.nodes = frame.nodes_drawn;
+        self.edges = frame.edges_drawn;
         self.report();
     }
 
-    /// Time spent painting a further layer of the same frame.
-    fn other_pass(&mut self, millis: f64) {
+    /// Time spent painting labels of the same frame, in a further layer.
+    fn labels(&mut self, millis: f64) {
         if !self.enabled {
             return;
         }
+        self.label_total += millis;
         self.paint_total += millis;
-        self.paint_max = self.paint_max.max(millis);
     }
 
     fn report(&mut self) {
@@ -625,10 +743,13 @@ impl Meter {
         }
         let frames = f64::from(self.frames);
         eprintln!(
-            "olivin perf: {:.0} frames/s, paint mean {:.2} ms, max {:.2} ms, {} nodes, {} edges",
+            "olivin perf: {:.0} frames/s, paint mean {:.2} ms, max {:.2} ms, edges {:.2} ms, nodes {:.2} ms, labels {:.2} ms, {} nodes, {} edges",
             frames / elapsed,
             self.paint_total / frames,
             self.paint_max,
+            self.edge_total / frames,
+            self.node_total / frames,
+            self.label_total / frames,
             self.nodes,
             self.edges
         );
@@ -644,11 +765,18 @@ impl Render for GraphView {
         };
         let snapshot = self.layout.as_ref().map(LayoutHandle::snapshot);
 
+        // Glide towards the fit of the growing layout; ends for good when the
+        // layout settles, and the user ends it by taking the camera over.
         if self.fitting
             && let (Some(snapshot), Some(bounds)) = (snapshot.as_ref(), self.bounds.get())
         {
             if let Some(world) = Rect::bounding(snapshot.positions.iter().copied()) {
-                self.camera.fit(world, bounds.size(), FIT_PADDING);
+                if snapshot.settled {
+                    // The last step fits exactly, so nothing is left outside.
+                    self.camera.fit(world, bounds.size(), FIT_PADDING);
+                } else {
+                    plain::approach_fit(&mut self.camera, world, bounds.size(), FIT_PADDING, plain::FIT_FOLLOW);
+                }
             }
             if snapshot.settled {
                 self.fitting = false;
@@ -704,5 +832,22 @@ impl Render for GraphView {
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
             .child(graph_layer)
             .children(label_layer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn circle_marks_close_their_ring_and_refine_with_radius() {
+        let (mut previous, mut previous_step) = (0, usize::MAX);
+        for radius in [1.0, 5.0, 15.0, 100.0] {
+            let (segments, step) = circle_ring(radius);
+            assert_eq!(segments * step, CIRCLE_POINTS, "the ring closes on its first point");
+            assert!(segments >= previous && step <= previous_step, "more segments as it grows");
+            (previous, previous_step) = (segments, step);
+        }
+        assert_eq!(circle_ring(100.0), (CIRCLE_POINTS, 1));
     }
 }
