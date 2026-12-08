@@ -5,7 +5,7 @@
 //! graph, and no window. The views read from it and tell it what happened.
 
 use gpui::prelude::*;
-use gpui::{Div, SharedString, Stateful};
+use gpui::{App, Div, SharedString, Stateful};
 
 pub mod graph_bar;
 pub mod keys;
@@ -21,9 +21,16 @@ pub mod tabs;
 pub mod tree;
 pub mod workspace;
 
-pub use keys::init;
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
+
+/// Binds every key of the app: the workspace's, the quick switcher's and the
+/// search panel's. Called once, by `main.rs` and by the tests.
+pub fn init(cx: &mut App) {
+    keys::init(cx);
+    switcher::init(cx);
+    search_panel::init(cx);
+}
 
 #[cfg(test)]
 mod ui_tests;

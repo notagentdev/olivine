@@ -27,7 +27,9 @@ use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
+use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::sidebar::{Sidebar, SidebarEvent};
+use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 
 /// The width of the sidebar, in pixels.
@@ -36,6 +38,12 @@ const SIDEBAR_WIDTH: f32 = 260.;
 const LINKS_WIDTH: f32 = 240.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
+/// How far from the top of the window the quick switcher sits.
+const SWITCHER_TOP: f32 = 96.;
+/// How much a search finds at most.
+const SEARCH_LIMIT: usize = 200;
+/// How many files the quick switcher is offered at most.
+const SWITCHER_LIMIT: usize = 50;
 
 /// What the workspace tells the rest of the app.
 pub enum WorkspaceEvent {
@@ -159,6 +167,14 @@ pub struct Workspace {
     active_shown: Option<VaultPath>,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
+    /// The quick switcher, while it is on screen.
+    switcher: Option<Entity<Switcher>>,
+    /// The search panel, while it stands in for the file tree.
+    search: Option<Entity<SearchPanel>>,
+    /// The last search, so a save or a change on disk renews its results.
+    search_query: String,
+    /// Whether the sidebar was last told a whiteboard is open.
+    board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
     _live: Option<LiveVault>,
     /// What the graph view was given, for the tests only.
@@ -239,6 +255,10 @@ impl Workspace {
             active: None,
             active_shown: None,
             status,
+            switcher: None,
+            search: None,
+            search_query: String::new(),
+            board_open: false,
             _live: live,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
@@ -437,6 +457,12 @@ impl Workspace {
             let sidebar = self.sidebar.clone();
             sidebar.update(cx, |sidebar, cx| sidebar.set_active(file, cx));
         }
+        let board = matches!(active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Canvas(_), .. }));
+        if self.board_open != board {
+            self.board_open = board;
+            let sidebar = self.sidebar.clone();
+            sidebar.update(cx, |sidebar, cx| sidebar.set_board_open(board, cx));
+        }
         self.refresh_graph(cx);
         cx.notify();
     }
@@ -463,6 +489,7 @@ impl Workspace {
         for index in canvases {
             self.show_file_texts(index, &change.paths, cx);
         }
+        self.refresh_search(cx);
         self.refresh(cx);
     }
 
@@ -568,6 +595,179 @@ impl Workspace {
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
         cx.notify();
+    }
+
+    /// Gives the keys back to the active tab, or to the chrome when there is none.
+    fn focus_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
+            None => self.chrome.clone(),
+        };
+        window.focus(&handle);
+    }
+
+    /// Opens the quick switcher, or closes it when it is already open.
+    fn toggle_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.is_some() {
+            return self.dismiss_switcher(window, cx);
+        }
+        let switcher = cx.new(Switcher::new);
+        cx.subscribe_in(&switcher, window, |this, _, event: &SwitcherEvent, window, cx| {
+            this.switcher_event(event, window, cx);
+        })
+        .detach();
+        let handle = switcher.read(cx).focus_handle(cx);
+        self.switcher = Some(switcher);
+        window.focus(&handle);
+        cx.notify();
+    }
+
+    /// Takes the switcher off the screen and gives the keys back to the active tab.
+    fn dismiss_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switcher.take().is_none() {
+            return;
+        }
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn switcher_event(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SwitcherEvent::Query(text) => {
+                let matches = self.session.find_files(text, SWITCHER_LIMIT);
+                if let Some(switcher) = self.switcher.clone() {
+                    switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
+                }
+            }
+            SwitcherEvent::Open(path) => {
+                let path = path.clone();
+                self.dismiss_switcher(window, cx);
+                self.open_path(&path, window, cx);
+            }
+            SwitcherEvent::Create(name) => {
+                let name = name.clone();
+                self.dismiss_switcher(window, cx);
+                match self.session.create_note(None, &name) {
+                    Ok(path) => self.opened(path, cx, window),
+                    Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
+                }
+            }
+            SwitcherEvent::Dismiss => self.dismiss_switcher(window, cx),
+        }
+    }
+
+    /// Shows the search panel in place of the file tree, or hides it.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_some() {
+            return self.dismiss_search(window, cx);
+        }
+        let panel = cx.new(SearchPanel::new);
+        cx.subscribe_in(&panel, window, |this, _, event: &SearchPanelEvent, window, cx| {
+            this.search_event(event, window, cx);
+        })
+        .detach();
+        let handle = panel.read(cx).focus_handle(cx);
+        self.search = Some(panel);
+        window.focus(&handle);
+        cx.notify();
+    }
+
+    /// Puts the file tree back and gives the keys back to the active tab.
+    fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.take().is_none() {
+            return;
+        }
+        self.search_query.clear();
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    fn search_event(&mut self, event: &SearchPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SearchPanelEvent::Query(text) => {
+                self.search_query = text.clone();
+                let results = self.session.search(text, SEARCH_LIMIT);
+                if let Some(panel) = self.search.clone() {
+                    panel.update(cx, |panel, cx| panel.set_results(results, cx));
+                }
+            }
+            SearchPanelEvent::Open { path, offset } => {
+                let (path, offset) = (path.clone(), *offset);
+                self.open_path(&path, window, cx);
+                self.move_caret(&path, offset, window, cx);
+            }
+            SearchPanelEvent::Dismiss => self.dismiss_search(window, cx),
+        }
+    }
+
+    /// Puts the caret of the open note at `offset`, and gives the note the keys.
+    fn move_caret(&mut self, path: &VaultPath, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
+        let Some(Tab { kind: TabKind::Note(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
+        view.update(cx, |view, cx| view.move_to(offset, cx));
+        let handle = view.read(cx).focus_handle(cx);
+        window.focus(&handle);
+    }
+
+    /// Renews the results of a search that is on screen after its text changed on disk.
+    fn refresh_search(&mut self, cx: &mut Context<Self>) {
+        let Some(panel) = self.search.clone() else { return };
+        if self.search_query.trim().is_empty() {
+            return;
+        }
+        let results = self.session.search(&self.search_query, SEARCH_LIMIT);
+        panel.update(cx, |panel, cx| panel.set_results(results, cx));
+    }
+
+    /// Renames the file or folder `from` to `name`, and keeps the links to it.
+    fn rename_path(&mut self, from: &VaultPath, name: &str, cx: &mut Context<Self>) {
+        self.save_all(cx);
+        let is_dir = self.session.entries().iter().any(|entry| entry.is_dir && entry.path == *from);
+        let Some(to) = rename_target(from, name, is_dir) else {
+            return self.report(format!("cannot rename {from} to {name}"), cx);
+        };
+        let renamed = match self.session.rename(from, &to) {
+            Ok(renamed) => renamed,
+            Err(error) => return self.report(format!("cannot rename {from}: {error}"), cx),
+        };
+        // A tab that was on a moved file stays on it, caret and undo history included.
+        for tab in &mut self.tabs {
+            let Some(path) = tab.path().cloned() else { continue };
+            if let Some((_, to)) = renamed.moves.iter().find(|(old, _)| *old == path) {
+                tab.target = Target::File(to.clone());
+            }
+        }
+        for path in &renamed.change.paths {
+            self.disk_event(path, cx);
+        }
+        let failed = renamed.failed.len();
+        let first = renamed.failed.first().map(|(path, _)| path.stem().to_string());
+        self.changed(renamed.change, cx);
+        if let Some(first) = first {
+            self.report(format!("{failed} notes could not be updated: {first}"), cx);
+        }
+    }
+
+    /// Moves the file or folder `path` to the trash, closing the tabs it holds.
+    fn delete_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_all(cx);
+        for index in (0..self.tabs.len()).rev() {
+            let gone = self.tabs.get(index).and_then(Tab::path).is_some_and(|tab| below(tab, path));
+            if gone {
+                self.close(index, window, cx);
+            }
+        }
+        match self.session.delete(path) {
+            Ok(change) => {
+                let name = path.file_name().to_string();
+                self.changed(change, cx);
+                self.report(format!("Moved {name} to the trash"), cx);
+            }
+            Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
+        }
     }
 
     /// Shows the tab numbered `number`, counting from one. Nine is the last tab.
@@ -731,7 +931,32 @@ impl Workspace {
                 self.save_all(cx);
                 cx.emit(WorkspaceEvent::CloseVault);
             }
-            _ => {}
+            SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
+            SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
+            SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
+                Ok(path) => {
+                    self.opened(path.clone(), cx, window);
+                    let sidebar = self.sidebar.clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
+                }
+                Err(error) => self.report(format!("cannot create Untitled: {error}"), cx),
+            },
+            SidebarEvent::NewFolderIn(parent) => match self.session.create_folder(parent.as_ref(), "New folder") {
+                Ok(path) => {
+                    self.changed(Change { entries: true, ..Change::default() }, cx);
+                    let sidebar = self.sidebar.clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
+                }
+                Err(error) => self.report(format!("cannot create New folder: {error}"), cx),
+            },
+            SidebarEvent::AddToBoard(path) => {
+                let board = self.active.and_then(|index| self.tabs.get(index));
+                if let Some(Tab { kind: TabKind::Canvas(view), .. }) = board {
+                    let view = view.clone();
+                    let file = path.as_str().to_string();
+                    view.update(cx, |view, cx| view.add_file_card(file, cx));
+                }
+            }
         }
     }
 
@@ -844,6 +1069,12 @@ impl Render for Workspace {
             });
         let (sidebar, tab_bar, graph_bar, links) =
             (self.sidebar.clone(), self.tab_bar.clone(), self.graph_bar.clone(), self.links.clone());
+        // The search panel stands in place of the file tree while it is shown.
+        let left: gpui::AnyElement = match self.search.clone() {
+            Some(panel) => panel.into_any_element(),
+            None => sidebar.into_any_element(),
+        };
+        let switcher = self.switcher.clone();
         let graph_shown = self.graph_shown();
         let (links_shown, toggle_color) =
             (self.links_shown, if self.links_shown { theme.accent } else { theme.text_muted });
@@ -852,6 +1083,13 @@ impl Render for Workspace {
             .hover(move |style| style.bg(hover))
             .child("Links")
             .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
+        let search_color = if self.search.is_some() { theme.accent } else { theme.text_muted };
+        let hover = theme.surface_hover;
+        let search = named(div().px_2().rounded_md().cursor_pointer().text_color(search_color), "search-toggle")
+            .hover(move |style| style.bg(hover))
+            .child("Search")
+            .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
+        let dim = theme.background.opacity(0.7);
 
         div()
             .flex()
@@ -877,6 +1115,16 @@ impl Render for Workspace {
                 cx.emit(WorkspaceEvent::CloseVault);
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
+                if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
+                {
+                    let path = path.clone();
+                    let sidebar = this.sidebar.clone();
+                    sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
             .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
@@ -890,7 +1138,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
-            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(sidebar))
+            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left))
             .child(
                 div()
                     .flex()
@@ -916,10 +1164,32 @@ impl Render for Workspace {
                             .text_xs()
                             .track_focus(&self.chrome)
                             .child(div().flex_1().truncate().child(status))
+                            .child(search)
                             .child(toggle),
                     ),
             )
             .when(links_shown, |this| this.child(div().w(px(LINKS_WIDTH)).h_full().flex_shrink_0().child(links)))
+            .when_some(switcher, |this, switcher| {
+                this.child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .child(div().absolute().inset_0().bg(dim).occlude().on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(|this, _, window, cx| this.dismiss_switcher(window, cx)),
+                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .pt(px(SWITCHER_TOP))
+                                .child(div().occlude().child(switcher)),
+                        ),
+                ))
+            })
     }
 }
 
@@ -1027,6 +1297,21 @@ impl Workspace {
             .unwrap_or_default()
     }
 
+    /// The quick switcher, while it is on screen.
+    pub(crate) fn switcher_for_test(&self) -> Option<&Entity<Switcher>> {
+        self.switcher.as_ref()
+    }
+
+    /// The search panel, while it is on screen.
+    pub(crate) fn search_for_test(&self) -> Option<&Entity<SearchPanel>> {
+        self.search.as_ref()
+    }
+
+    /// The text the search panel last asked about.
+    pub(crate) fn search_query_for_test(&self) -> &str {
+        &self.search_query
+    }
+
     /// The whiteboard view, whichever tab it is in.
     pub(crate) fn whiteboard_for_test(&self) -> Option<&Entity<WhiteboardView>> {
         self.tabs.iter().find_map(|tab| match &tab.kind {
@@ -1034,6 +1319,25 @@ impl Workspace {
             _ => None,
         })
     }
+}
+
+/// The path `from` becomes when it is renamed to `name`: a file keeps its
+/// extension, a folder takes the name as it is.
+fn rename_target(from: &VaultPath, name: &str, is_dir: bool) -> Option<VaultPath> {
+    let name = name.trim();
+    let new_name = match (is_dir, from.extension()) {
+        (false, Some(extension)) => format!("{name}.{extension}"),
+        _ => name.to_string(),
+    };
+    match from.parent() {
+        Some(parent) => parent.join(&new_name),
+        None => VaultPath::new(&new_name),
+    }
+}
+
+/// Whether `path` is `root` or lies inside it.
+fn below(path: &VaultPath, root: &VaultPath) -> bool {
+    path == root || path.as_str().starts_with(&format!("{}/", root.as_str()))
 }
 
 /// Where `target` is in `tabs`, if it is there.
@@ -1190,6 +1494,21 @@ mod tests {
         assert_eq!(active_after_close(1, Some(0), 0), None);
         assert_eq!(active_after_close(2, Some(0), 0), Some(0));
         assert_eq!(active_after_close(3, None, 1), None);
+    }
+
+    #[test]
+    fn renaming_a_file_keeps_its_extension() {
+        assert_eq!(rename_target(&path("notes/idea.md"), "plan", false), Some(path("notes/plan.md")));
+        assert_eq!(rename_target(&path("idea.canvas"), "board", false), Some(path("board.canvas")));
+        assert_eq!(rename_target(&path("notes"), "drafts", true), Some(path("drafts")));
+        assert_eq!(rename_target(&path("notes"), "..", true), None);
+    }
+
+    #[test]
+    fn below_covers_a_path_and_its_children() {
+        assert!(below(&path("notes"), &path("notes")));
+        assert!(below(&path("notes/a.md"), &path("notes")));
+        assert!(!below(&path("notes2/a.md"), &path("notes")));
     }
 
     #[test]
