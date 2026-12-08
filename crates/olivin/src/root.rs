@@ -67,7 +67,7 @@ impl Root {
         let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
         if let Phase::Workspace(workspace) = &root.phase {
             let workspace = workspace.clone();
-            workspace.update(cx, |workspace, _| workspace.set_settings_file(file.clone()));
+            workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
         }
         root.settings = Some(file);
         root
@@ -169,7 +169,7 @@ impl Root {
         })
         .detach();
         if let Some(file) = self.settings.clone() {
-            workspace.update(cx, |workspace, _| workspace.set_settings_file(file));
+            workspace.update(cx, |workspace, cx| workspace.set_settings_file(file, cx));
         }
         window.set_window_title(&format!("Olivin — {}", folder_name(&path)));
         self.phase = Phase::Workspace(workspace.clone());

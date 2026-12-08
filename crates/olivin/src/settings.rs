@@ -3,6 +3,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use olivin_editor::Mode;
 use olivin_ui::ThemeMode;
 
 /// The default width of the sidebar (or the search panel in its place).
@@ -17,13 +18,19 @@ pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Settings {
     pub theme: ThemeMode,
+    pub editor_mode: Mode,
     pub sidebar_width: f32,
     pub links_width: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: ThemeMode::default(), sidebar_width: SIDEBAR_WIDTH, links_width: LINKS_WIDTH }
+        Self {
+            theme: ThemeMode::default(),
+            editor_mode: Mode::default(),
+            sidebar_width: SIDEBAR_WIDTH,
+            links_width: LINKS_WIDTH,
+        }
     }
 }
 
@@ -39,8 +46,20 @@ pub(crate) fn load_from(file: &Path) -> Settings {
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     Settings {
         theme: json.get("theme").and_then(|theme| theme.as_str()).and_then(ThemeMode::from_name).unwrap_or_default(),
+        editor_mode: match json.get("editor_mode").and_then(serde_json::Value::as_str) {
+            Some("source") => Mode::Source,
+            _ => Mode::default(),
+        },
         sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
         links_width: width(&json, "links_width", LINKS_WIDTH),
+    }
+}
+
+/// The name of an editing mode, as the settings file spells it.
+fn editor_mode_name(mode: Mode) -> &'static str {
+    match mode {
+        Mode::LivePreview => "live",
+        Mode::Source => "source",
     }
 }
 
@@ -57,12 +76,13 @@ pub(crate) fn save_to(file: &Path, settings: Settings) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let Settings { theme, sidebar_width, links_width } = settings;
+    let Settings { theme, editor_mode, sidebar_width, links_width } = settings;
     std::fs::write(
         file,
         format!(
-            "{{\n  \"theme\": \"{}\",\n  \"sidebar_width\": {},\n  \"links_width\": {}\n}}\n",
+            "{{\n  \"theme\": \"{}\",\n  \"editor_mode\": \"{}\",\n  \"sidebar_width\": {},\n  \"links_width\": {}\n}}\n",
             theme.as_str(),
+            editor_mode_name(editor_mode),
             sidebar_width.round(),
             links_width.round()
         ),
@@ -86,11 +106,26 @@ mod tests {
     }
 
     #[test]
-    fn the_widths_round_trip_with_the_theme() {
+    fn the_widths_the_editor_mode_and_the_theme_round_trip() {
         let (_dir, file) = temporary();
-        save_to(&file, Settings { theme: ThemeMode::Light, sidebar_width: 360., links_width: 200. })
-            .expect("the settings are written");
-        assert_eq!(load_from(&file), Settings { theme: ThemeMode::Light, sidebar_width: 360., links_width: 200. });
+        let settings =
+            Settings { theme: ThemeMode::Light, editor_mode: Mode::Source, sidebar_width: 360., links_width: 200. };
+        save_to(&file, settings).expect("the settings are written");
+        assert_eq!(load_from(&file), settings);
+    }
+
+    #[test]
+    fn a_file_without_the_editor_mode_is_live_preview() {
+        let (_dir, file) = temporary();
+        written(&file, "{\"theme\": \"dark\"}");
+        assert_eq!(load_from(&file).editor_mode, Mode::LivePreview);
+    }
+
+    #[test]
+    fn an_unknown_editor_mode_is_live_preview() {
+        let (_dir, file) = temporary();
+        written(&file, "{\"editor_mode\": \"reading\"}");
+        assert_eq!(load_from(&file).editor_mode, Mode::LivePreview);
     }
 
     #[test]
@@ -124,10 +159,7 @@ mod tests {
     fn a_file_with_only_the_theme_has_the_default_widths() {
         let (_dir, file) = temporary();
         written(&file, "{\"theme\": \"dark\"}");
-        assert_eq!(
-            load_from(&file),
-            Settings { theme: ThemeMode::Dark, sidebar_width: SIDEBAR_WIDTH, links_width: LINKS_WIDTH }
-        );
+        assert_eq!(load_from(&file), Settings { theme: ThemeMode::Dark, ..Settings::default() });
     }
 
     #[test]

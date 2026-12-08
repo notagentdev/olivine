@@ -16,7 +16,7 @@ use gpui::{
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent};
+use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
@@ -181,6 +181,8 @@ pub struct Workspace {
     sidebar_width: f32,
     /// The width of the links panel.
     links_width: f32,
+    /// Live Preview or the source, for every note editor.
+    editor_mode: Mode,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// Whether the links panel is shown.
@@ -300,6 +302,7 @@ impl Workspace {
             links,
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
+            editor_mode: Mode::default(),
             splitter_drag: None,
             links_shown: true,
             graph_options: GraphOptions::default(),
@@ -338,7 +341,14 @@ impl Workspace {
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
         let kind = match path.kind() {
-            FileKind::Note => TabKind::Note(cx.new(|cx| Editor::new(text, cx))),
+            FileKind::Note => {
+                let mode = self.editor_mode;
+                TabKind::Note(cx.new(|cx| {
+                    let mut editor = Editor::new(text, cx);
+                    editor.set_mode(mode, cx);
+                    editor
+                }))
+            }
             FileKind::Canvas => match CanvasDoc::from_json(&text) {
                 Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
@@ -735,13 +745,16 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Tells the workspace where to keep the settings, and reads the panel
-    /// widths kept there.
-    pub fn set_settings_file(&mut self, file: PathBuf) {
+    /// Tells the workspace where to keep the settings, and reads the editing
+    /// mode and the panel widths kept there.
+    pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_from(&file);
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.settings = Some(file);
+        // Notes opened before the file was read, like the one the app was
+        // started on, take the mode from it too.
+        self.apply_editor_mode(settings.editor_mode, cx);
     }
 
     /// Writes the theme mode and the panel widths, when there is a file to write.
@@ -749,6 +762,7 @@ impl Workspace {
         let Some(file) = self.settings.clone() else { return };
         let settings = settings::Settings {
             theme: theme_mode(cx),
+            editor_mode: self.editor_mode,
             sidebar_width: self.sidebar_width,
             links_width: self.links_width,
         };
@@ -767,6 +781,34 @@ impl Workspace {
         olivin_ui::set_theme_mode(mode, cx);
         self.save_settings(cx);
         cx.notify();
+    }
+
+    /// Switches every note editor between Live Preview and the source, and
+    /// keeps the choice for the editors of the notes opened later.
+    fn toggle_editor_mode(&mut self, cx: &mut Context<Self>) {
+        let mode = match self.editor_mode {
+            Mode::LivePreview => Mode::Source,
+            Mode::Source => Mode::LivePreview,
+        };
+        self.apply_editor_mode(mode, cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// Puts every open note editor into `mode`; the ones opened later get it
+    /// from [`Workspace::editor_mode`].
+    fn apply_editor_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        self.editor_mode = mode;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_mode(mode, cx));
+            }
+        }
+    }
+
+    /// Whether the active tab is a note, whose editing mode the view header switches.
+    fn note_shown(&self) -> bool {
+        matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Note(_), .. }))
     }
 
     /// Puts the file tree back in place of the search panel.
@@ -998,6 +1040,20 @@ impl Workspace {
                 div().flex_none().text_color(colour).child(text).into_any_element()
             })
             .collect();
+        let mode = match self.editor_mode {
+            Mode::LivePreview => (IconName::Book, "Live Preview"),
+            Mode::Source => (IconName::Code, "Source mode"),
+        };
+        let mode_button = self.note_shown().then(|| {
+            chrome_icon_button("editor-mode", mode.0, &theme, theme.text_muted, theme.text)
+                .tooltip(olivin_ui::tooltip(mode.1))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.toggle_editor_mode(cx);
+                    // The header took the keys when it was pressed; typing goes on in the note.
+                    this.focus_active(window, cx);
+                }))
+                .into_any_element()
+        });
 
         div()
             .flex()
@@ -1018,7 +1074,17 @@ impl Workspace {
                 )
                 .children(crumbs),
             )
-            .child(div().w(px(60.)))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_end()
+                    .w(px(60.))
+                    .flex_shrink_0()
+                    .pr(px(FLOAT_GAP))
+                    .children(mode_button),
+            )
             .into_any_element()
     }
 
@@ -1646,6 +1712,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
             .child(header)
@@ -1783,6 +1850,17 @@ impl Workspace {
             TabKind::Note(view) => Some(view),
             _ => None,
         }
+    }
+
+    /// The mode of every open note editor, in tab order.
+    pub(crate) fn note_modes_for_test(&self, cx: &App) -> Vec<Mode> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).mode()),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The graph view, whichever tab it is in.

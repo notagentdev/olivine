@@ -17,7 +17,7 @@ use gpui::{
 };
 use olivin_canvas::CanvasDoc;
 use olivin_core::{Camera, Link, LinkKind, VaultPath};
-use olivin_editor::{Editor, EditorEvent};
+use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_graph_view::{GraphViewEvent, NodeGroup};
 use olivin_ui::Hue;
 use olivin_vault::{VaultEvent, VaultRegistry};
@@ -143,6 +143,11 @@ fn status(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> 
 
 fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).text_for_test(app))
+}
+
+/// The editing mode of every open note editor, in tab order.
+fn editor_modes(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<Mode> {
+    cx.read(|app| workspace.read(app).note_modes_for_test(app))
 }
 
 fn nodes(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<usize> {
@@ -2096,6 +2101,124 @@ fn the_theme_button_and_its_key_step_the_theme(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_editor_mode_button_and_its_key_switch_the_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    let file = fixture.dir.path().join("olivin").join("settings.json");
+    fs::create_dir_all(file.parent().expect("the settings folder")).expect("the settings folder");
+    fs::write(&file, r#"{"theme": "dark", "editor_mode": "source"}"#).expect("the settings file");
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
+    repaint(cx);
+
+    // The note the app opened before it read the file takes the mode from it.
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
+
+    click(cx, "editor-mode");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview]);
+    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::LivePreview, "the button saves the mode");
+
+    click(cx, "editor-mode");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
+    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::Source);
+
+    cx.simulate_keystrokes("secondary-e");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview]);
+
+    cx.simulate_keystrokes("secondary-e");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
+}
+
+#[gpui::test]
+fn a_switch_reaches_every_note_and_the_ones_opened_later(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview, Mode::LivePreview]);
+
+    click(cx, "editor-mode");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source, Mode::Source], "every open note switches");
+
+    click(cx, "row-2");
+    repaint(cx);
+    assert_eq!(
+        editor_modes(cx, &workspace),
+        [Mode::Source, Mode::Source, Mode::Source],
+        "a note opened later opens in the mode in use"
+    );
+}
+
+#[gpui::test]
+fn a_switch_keeps_the_text_the_caret_and_the_unsaved_state(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    cx.simulate_input("!");
+    repaint(cx);
+    let typed = text(cx, &workspace).expect("a note tab");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+    assert_eq!(disk(&fixture, "a.md"), "first");
+
+    let note = cx.read(|app| workspace.read(app).note_for_test().cloned()).expect("a note tab");
+    note.update(cx, |note, cx| note.move_to(0, cx));
+    click(cx, "editor-mode");
+    repaint(cx);
+
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
+    assert_eq!(text(cx, &workspace), Some(typed.clone()), "the text stays");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)], "the edit stays unsaved");
+    assert_eq!(disk(&fixture, "a.md"), "first", "nothing is written");
+
+    // The press leaves the keys in the note, at the caret.
+    cx.simulate_input("A");
+    repaint(cx);
+    assert_eq!(text(cx, &workspace), Some(format!("A{typed}")), "typing goes on at the caret");
+}
+
+#[gpui::test]
+fn the_editor_mode_button_is_only_there_for_a_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("board.canvas", r#"{"nodes":[],"edges":[]}"#)]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert!(!shown(cx, "editor-mode"), "no tab is open, so there is no note");
+
+    click(cx, "row-0");
+    repaint(cx);
+    assert!(shown(cx, "editor-mode"), "a note has an editing mode");
+    let button = bounds(cx, "editor-mode").center();
+
+    // A press where the button was only lands on what the last frame drew.
+    click(cx, "row-1");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "board.canvas"]);
+    cx.simulate_click(button, Modifiers::none());
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview], "a whiteboard has no editing mode");
+
+    click(cx, "Graph");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["a", "board.canvas", "Graph"]);
+    cx.simulate_click(button, Modifiers::none());
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview], "neither has the graph");
+
+    click(cx, "tab-0-label");
+    repaint(cx);
+    assert!(shown(cx, "editor-mode"), "the note brings it back");
+}
+
+#[gpui::test]
 fn the_button_after_the_tabs_makes_a_new_note(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
@@ -2369,7 +2492,7 @@ fn the_panel_widths_live_in_the_settings_file(cx: &mut TestAppContext) {
     let file = fixture.dir.path().join("olivin").join("settings.json");
     fs::create_dir_all(file.parent().expect("the settings folder")).expect("the settings folder");
     fs::write(&file, r#"{"theme": "dark", "sidebar_width": 300, "links_width": 200}"#).expect("the settings file");
-    workspace.update(cx, |workspace, _| workspace.set_settings_file(file.clone()));
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
     repaint(cx);
     assert_eq!(panel_widths(cx, &workspace), (300, 200), "the window opens with the saved widths");
 
