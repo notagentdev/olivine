@@ -1,6 +1,7 @@
 //! The note editor: plain Markdown text.
 
 pub mod buffer;
+pub mod display;
 pub mod layout;
 
 use std::borrow::Cow;
@@ -130,6 +131,16 @@ pub enum EditorEvent {
     OpenLink(Link),
 }
 
+/// How much of the Markdown source the editor draws.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    /// Markdown drawn with its syntax left out, as a note opens.
+    #[default]
+    LivePreview,
+    /// Every character of the Markdown source.
+    Source,
+}
+
 pub struct Editor {
     buffer: Buffer,
     focus_handle: FocusHandle,
@@ -148,6 +159,7 @@ pub struct Editor {
     /// The column a run of up/down keeps.
     column_x: Column,
     selecting: bool,
+    mode: Mode,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -172,6 +184,7 @@ impl Editor {
             marked: None,
             column_x: Column::default(),
             selecting: false,
+            mode: Mode::LivePreview,
         }
     }
 
@@ -187,6 +200,23 @@ impl Editor {
     /// Whether this is a one-line input field.
     fn is_input(&self) -> bool {
         self.input.is_some()
+    }
+
+    /// How much of the Markdown source is drawn.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    /// Switches between Live Preview and the Markdown source. A one-line field
+    /// has no modes. The text, the caret, the selection and the undo history stay.
+    pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if self.is_input() || self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        self.column_x.reset();
+        self.reveal.set(true);
+        cx.notify();
     }
 
     pub fn text(&self) -> &str {
@@ -734,7 +764,7 @@ impl Render for Editor {
                             &style,
                             &viewport,
                             prepaint_scroll.get(),
-                            cursor,
+                            editor.mode,
                         );
                         if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
@@ -755,7 +785,7 @@ impl Render for Editor {
                                     &style,
                                     &viewport,
                                     wanted,
-                                    cursor,
+                                    editor.mode,
                                 );
                             }
                             // A one-line field scrolls sideways instead.
@@ -1763,6 +1793,144 @@ mod ui_tests {
         assert!(drawn.contains(&MarkdownStyle::Markup), "its marks are still marked up: {drawn:?}");
     }
 
+    // ---------------------------------------------------------------- live preview
+
+    #[gpui::test]
+    fn live_preview_hides_the_marks_of_an_element_the_caret_is_not_in(cx: &mut TestAppContext) {
+        let source = "some **bold** text";
+        let (view, cx) = open(source, cx);
+        assert_eq!(caret(&view, cx), 0, "the caret starts outside the bold word");
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("some bold text"), "the ** are left out");
+
+        // A click on the `o` of `bold` lands on it in the source, and its marks reappear.
+        click(&view, cx, 8, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 8, "the click found the hidden-offset source position");
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(source), "the marks show while the caret is inside");
+    }
+
+    #[gpui::test]
+    fn walking_the_caret_through_an_element_moves_it_right(cx: &mut TestAppContext) {
+        let source = "some **bold** text";
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 5);
+        paint(&view, cx);
+
+        // Right from the opening `**` to the end of the line, one offset at a time.
+        let mut previous: Option<(usize, Pixels)> = None;
+        for offset in 6..=source.len() {
+            press(&view, cx, "right");
+            assert_eq!(caret(&view, cx), offset, "one offset per arrow");
+            let drawn = paragraph_text(&view, cx, 0).unwrap_or_default().len();
+            let x = caret_x(&view, cx, offset);
+            // The marks hide at the end of the element, which reflows the line: only
+            // compare positions drawn from the same text.
+            if let Some((length, before)) = previous
+                && length == drawn
+            {
+                assert!(x >= before, "x went backwards at {offset}: {x:?} after {before:?}");
+            }
+            previous = Some((drawn, x));
+        }
+    }
+
+    #[gpui::test]
+    fn a_heading_hash_leaves_the_line_only_while_the_caret_is_away(cx: &mut TestAppContext) {
+        let (view, cx) = open(HEADING_NOTE, cx);
+        move_caret(&view, cx, 8);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("Title"), "`# ` is left out off the line");
+        let away = paragraph_heights(&view, cx);
+
+        move_caret(&view, cx, 0);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("# Title"), "the caret on the line shows it");
+        assert_eq!(paragraph_heights(&view, cx), away, "the heading stays as tall without its `# `");
+    }
+
+    #[gpui::test]
+    fn a_selection_reaching_into_an_element_shows_its_marks(cx: &mut TestAppContext) {
+        let source = "above\nsome **bold** text";
+        let (view, cx) = open(source, cx);
+        select(&view, cx, 0..14);
+        paint(&view, cx);
+        assert_eq!(selection(&view, cx), Some(0..14));
+        assert_eq!(paragraph_text(&view, cx, 1).as_deref(), Some("some **bold** text"), "the selected line is source");
+
+        // The highlight of the selection covers the characters it is drawn over.
+        let (right, x) = view.read_with(cx, |view, _| {
+            let layout = view.layout.borrow();
+            let rects = layout.selection_rects(0..14, point(px(0.0), px(0.0)));
+            (rects.last().map(|rect| rect.right()), layout.caret(14).x)
+        });
+        let right = right.unwrap_or_default();
+        assert!((right - x).abs() <= px(1.0), "the last rect ends at the caret: {right:?} against {x:?}");
+    }
+
+    #[gpui::test]
+    fn up_and_down_keep_the_column_across_a_line_whose_marks_are_hidden(cx: &mut TestAppContext) {
+        // Both lines draw the same text; the second one draws it with `**` hidden.
+        let document = "0123456789012345678901234\n**0123456789**012345678901234";
+        let (view, cx) = open(document, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 20);
+        press(&view, cx, "down");
+        assert_eq!(caret(&view, cx), 50, "down lands on the same drawn column of the line below");
+        press(&view, cx, "up");
+        assert_eq!(caret(&view, cx), 20, "up comes back where it started");
+    }
+
+    #[gpui::test]
+    fn typing_inside_an_element_keeps_its_marks_shown(cx: &mut TestAppContext) {
+        let (view, cx) = open("a **bold** z", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 6);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a **bold** z"));
+
+        cx.simulate_input("x");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "a **boxld** z");
+        assert_eq!(caret(&view, cx), 7);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("a **boxld** z"), "the marks stay while typing");
+    }
+
+    #[gpui::test]
+    fn source_mode_shows_every_character_and_keeps_the_state(cx: &mut TestAppContext) {
+        let (view, cx) = open("some **bold** text", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 4);
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("some bold text"));
+        cx.simulate_input("x");
+        paint(&view, cx);
+        let source = text(&view, cx);
+        let position = caret(&view, cx);
+        let undo = view.read_with(cx, |view, _| view.buffer.undo_depth());
+
+        view.update(cx, |view, cx| view.set_mode(Mode::Source, cx));
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.mode()), Mode::Source);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some(source.as_str()), "the source is drawn whole");
+        assert_eq!(text(&view, cx), source);
+        assert_eq!(caret(&view, cx), position);
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.undo_depth()), undo);
+
+        view.update(cx, |view, cx| view.set_mode(Mode::LivePreview, cx));
+        paint(&view, cx);
+        assert_eq!(paragraph_text(&view, cx, 0).as_deref(), Some("somex bold text"), "back to Live Preview");
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_has_no_modes(cx: &mut TestAppContext) {
+        let (field, cx) = open_input("some **bold** text", "", cx);
+        field.update(cx, |field, cx| field.set_mode(Mode::Source, cx));
+        paint(&field, cx);
+        assert_eq!(field.read_with(cx, |field, _| field.mode()), Mode::LivePreview, "a field draws its text as it is");
+        assert_eq!(paragraph_text(&field, cx, 0).as_deref(), Some("some **bold** text"));
+    }
+
     // --------------------------------------------------------------- one-line fields
 
     #[gpui::test]
@@ -1957,6 +2125,16 @@ mod ui_tests {
     /// The heights of the paragraphs of the drawn note, in order.
     fn paragraph_heights(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<Pixels> {
         view.read_with(cx, |view, _| view.layout.borrow().paragraph_heights())
+    }
+
+    /// The text the layout drew for the paragraph at `index`.
+    fn paragraph_text(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Option<String> {
+        view.read_with(cx, |view, _| view.layout.borrow().paragraph_text(index).map(str::to_owned))
+    }
+
+    /// The x of the caret for `offset`, as the layout drew it.
+    fn caret_x(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> Pixels {
+        view.read_with(cx, |view, _| view.layout.borrow().caret(offset).x)
     }
 
     #[gpui::test]

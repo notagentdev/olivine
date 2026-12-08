@@ -27,3 +27,7 @@ serde_json.workspace = true
 [dev-dependencies]
 tempfile = "3"
 gpui = { workspace = true, features = ["test-support"] }
+
+# The icon of the Windows program file: see `build.rs`.
+[build-dependencies]
+winresource = { version = "0.1", default-features = false }

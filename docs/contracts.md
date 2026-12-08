@@ -101,7 +101,7 @@ pub fn to_point(vec: Vec2) -> Point<Pixels>;
 
 An app must start with `Application::new().with_assets(olivin_ui::Assets)`, or no icon is drawn.
 
-### The palette (planned, step 36)
+### The palette
 
 ```rust
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -207,7 +207,7 @@ pub enum Style { Heading(u8), Strong, Emphasis, Strikethrough, Code, CodeBlock, 
 - `title`: front matter `title`, else the first level-1 heading.
 - `Link::range` covers the whole link syntax including a leading `!`, in bytes of `text`.
 
-### `syntax`: the structure of a note for a view that formats it (planned, step 37)
+### `syntax`: the structure of a note for a view that formats it
 
 A second reader beside `parse` and `styles`, in its own file `src/syntax.rs`, built on the crate `pulldown-cmark` (CommonMark and the GitHub extensions) plus Obsidian's own syntax. `parse` and `styles` stay as they are.
 
@@ -281,7 +281,7 @@ pub enum Alignment { None, Left, Centre, Right }
 - **Links.** `Link` covers the whole syntax of the link. `url` is `Some` for a link that leaves the vault: a destination with a scheme (`https:`, `mailto:`, …), an autolink, a bare URL. For a link into the vault it is `None`, and `parse` reports the link with the same range. `Image`: `![alt](dest)` and `![[file]]`; `target` is the destination or the file as written, `width` and `height` come from `|300` and `|300x200`.
 - **Obsidian's syntax**, which pulldown-cmark does not know: `==highlight==`, `%%comment%%` (also over several lines), `#tag` (the rules of `parse`), `^id` at the end of a block, callouts, the size of an image.
 - **Tables.** `lines` are the indices of the table's lines: the head, the delimiter, the rows. `rows` has the cells of the head first, then of each body row; a cell is the range of its text without the spaces around it and without the `|`; an empty cell is an empty range at its place. Every row has as many cells as the head. `alignments` come from the delimiter row.
-- **Cache.** `update` gives exactly what `syntax` gives for the same text. After a change of one character in a note of 300,000 bytes it takes at most 1 ms on the development machine in the dev profile; a note read for the first time takes as long as `syntax`.
+- **Cache.** A note that has `%%`, `[^`, `$$` or a link reference definition anywhere is read whole on every `update` (about 10 ms for 300,000 bytes): those can reach over blank lines. `update` gives exactly what `syntax` gives for the same text. After a change of one character in a note of 300,000 bytes it takes at most 1 ms on the development machine in the dev profile; a note read for the first time takes as long as `syntax`.
 
 ## olivin-index
 
@@ -364,7 +364,7 @@ pub struct LineHit { pub line: u32, pub offset: usize, pub text: String, pub mat
 - `SearchIndex::search`: the query is split at whitespace into terms; a part in double quotes is one term. Case is ignored. A note matches if every term occurs in its text or its path. `count` is the number of occurrences of the terms in the text; `name_match` says that every term occurs in the path. `lines` holds the first lines that contain a term, at most 5 per note: `line` counts from 0, `offset` is the byte offset of the line's start in the note, `text` is the line without its line break, cut to about 200 bytes around the first match on a character boundary, and `matches` are the term occurrences as byte ranges in `text`. Results: notes with `name_match` first, then by `count` descending, then by path; at most `limit` notes. An empty query (no terms) gives no results.
 - Both are made for a keystroke: 10,000 names, or 10,000 notes of 2 KB, are answered in a few milliseconds.
 
-### Search terms with operators (planned, step 38)
+### Search terms with operators
 
 ```rust
 // query.rs
@@ -424,7 +424,6 @@ impl GraphView {
 }
 pub enum GraphViewEvent { NodeActivated(String) }
 
-// planned, step 39
 #[derive(Clone, Debug, PartialEq)]
 pub struct NodeGroup { pub color: Hsla, pub ids: Vec<String> }
 impl GraphView {
@@ -479,9 +478,8 @@ impl Editor {
     pub fn select_all(&mut self, cx: &mut Context<Self>);
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
-pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
+pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link), OpenUrl(String) }
 
-// planned, step 40
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { LivePreview, Source }
 impl Editor {
@@ -500,6 +498,7 @@ impl Editor {
 - `Changed` after every edit by the user, not after `set_text`. `SaveRequested` on `secondary-s`.
 - `move_to_end` puts the caret after the last character, with no selection. It emits nothing.
 - `OpenLink(link)` when the user clicks a link with the `secondary` modifier held; `link` is the `olivin_core::Link` under the pointer. The editor does not resolve it: the app does, with `LinkIndex::resolve`.
+- `OpenUrl(url)` (planned, step 43) when the user clicks, with the `secondary` modifier held, a link that leaves the vault: a `Link` span of `olivin_markdown::syntax` with a `url`. The app opens it with the system (`App::open_url`).
 - The enum will grow: match the variants you need and ignore the rest.
 
 ## olivin (the app)
@@ -558,7 +557,7 @@ impl TabBar {
     pub fn new(cx: &mut Context<Self>) -> Self;
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>);
 }
-pub enum TabBarEvent { Activate(usize), Close(usize), NewNote }
+pub enum TabBarEvent { Activate(usize), Close(usize), Move { from: usize, to: usize }, NewNote }
 
 // links.rs: the links of the open note, at the right edge of the workspace.
 impl LinksPanel {
@@ -598,9 +597,11 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
 - `Switcher`: an input field and below it the matches it was last given, at most 50 rows: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
 - `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }` and folds or unfolds the line rows of that note (all are unfolded after a new query), on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
-- `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab.
-- The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `files-toggle`, `search-toggle`, `links-toggle`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, and `graph-controls-box` for the open box.
-- Theme mode: `<config dir>/olivin/settings.json` holds `{"theme": "system" | "dark" | "light"}`; a missing or broken file means `system`. `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
+- `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab. `Move`: the user dragged the tab `from` to another place; `to` is the index it has afterwards.
+- The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `header-left`, `files-toggle`, `search-toggle`, `links-toggle`, `splitter-left`, `splitter-right`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `app-icon`, `app-title`, `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, and `graph-controls-box` for the open box.
+- Settings: `<config dir>/olivin/settings.json` holds `{"theme": "system" | "dark" | "light", "sidebar_width": 260, "links_width": 240}`; a missing or broken file means `system` and the default widths, and a width outside 180 to 600 is clamped. The widths are written when a splitter is released or double-clicked.
+- Theme mode: `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
+- The app icon: `crates/olivin/assets/app-icon-256.png` is built into the program and shown in the picker. The program file gets its icon on Windows from `build.rs` (resource 1, `assets/app-icon/olivin.ico`); macOS and Linux get theirs from `packaging/` (an app bundle, a desktop entry). The window's application id is `olivin`.
 - History: every time another tab becomes active its target goes onto a history of at most 100 entries; going back and then opening something else drops the forward part. `GoBack` and `GoForward` activate the tab of the target, or open the file again if its tab was closed, and skip a target whose file is gone.
 - Status box: for a note the number of backlinks, words (runs of non-whitespace) and characters; for a whiteboard its cards; for the graph its nodes and links. A message (a warning, a file moved to the trash) stands before them.
 - Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth 1 to 3 for the note. The workspace draws them over the top right corner of the graph.

@@ -9,6 +9,12 @@ use std::ops::Range;
 
 use olivin_core::{Heading, Link, LinkKind, ParsedNote};
 
+pub mod syntax;
+
+pub use syntax::{
+    Alignment, Callout, CalloutKind, Line, LineKind, Prefix, Span, SpanKind, Syntax, SyntaxCache, Table, Task, syntax,
+};
+
 /// How a part of a note is to be shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Style {
@@ -66,43 +72,46 @@ pub fn styles(text: &str) -> Vec<StyleRun> {
 fn analyse<S: StyleSink>(text: &str, mut note: Option<&mut ParsedNote>, runs: &mut S) {
     let lines = walk(text);
     if let Some(note) = note.as_deref_mut() {
-        parse_front_matter(lines.iter().filter(|line| line.kind == LineKind::FrontMatter).map(|line| line.text), note);
+        parse_front_matter(
+            lines.iter().filter(|line| line.kind == NoteLineKind::FrontMatter).map(|line| line.text),
+            note,
+        );
     }
     let mut i = 0;
     while let Some(line) = lines.get(i) {
         match line.kind {
-            LineKind::FrontMatterFence => {
+            NoteLineKind::FrontMatterFence => {
                 let end = front_matter_end(&lines).unwrap_or(i);
                 let last = lines.get(end).unwrap_or(line);
                 runs.style(line.offset..last.end(), Style::FrontMatter);
                 for fence in [Some(line), Some(last)] {
-                    if let Some(range) = fence.and_then(Line::repeated) {
+                    if let Some(range) = fence.and_then(NoteLine::repeated) {
                         runs.style(range, Style::Markup);
                     }
                 }
                 i = end + 1;
             }
-            LineKind::FenceOpen => {
+            NoteLineKind::FenceOpen => {
                 let mut end = i;
                 while let Some(next) = lines.get(end + 1) {
                     end += 1;
-                    if next.kind == LineKind::FenceClose {
+                    if next.kind == NoteLineKind::FenceClose {
                         break;
                     }
                 }
                 let last = lines.get(end).unwrap_or(line);
                 runs.style(line.offset..last.end(), Style::CodeBlock);
                 // A fence that is never closed has no closing fence to mark.
-                let closing = (last.kind == LineKind::FenceClose).then_some(last);
+                let closing = (last.kind == NoteLineKind::FenceClose).then_some(last);
                 for fence in [Some(line), closing] {
-                    if let Some(range) = fence.and_then(Line::repeated) {
+                    if let Some(range) = fence.and_then(NoteLine::repeated) {
                         runs.style(range, Style::Markup);
                     }
                 }
                 i = end + 1;
             }
-            LineKind::FrontMatter | LineKind::FenceBody | LineKind::FenceClose => i += 1,
-            LineKind::Body => {
+            NoteLineKind::FrontMatter | NoteLineKind::FenceBody | NoteLineKind::FenceClose => i += 1,
+            NoteLineKind::Body => {
                 if let (Some(heading), Some(note)) = (heading_at(line.text, line.offset), note.as_deref_mut()) {
                     if heading.level == 1 && note.title.is_none() {
                         note.title = Some(heading.text.clone());
@@ -141,13 +150,13 @@ impl StyleSink for Vec<StyleRun> {
 
 // ---------------------------------------------------------------- lines
 
-struct Line<'a> {
+struct NoteLine<'a> {
     offset: usize,
     text: &'a str,
-    kind: LineKind,
+    kind: NoteLineKind,
 }
 
-impl Line<'_> {
+impl NoteLine<'_> {
     /// Byte offset just past the line, without its line ending.
     fn end(&self) -> usize {
         self.offset + self.text.len()
@@ -164,7 +173,7 @@ impl Line<'_> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum LineKind {
+enum NoteLineKind {
     FrontMatterFence,
     FrontMatter,
     FenceOpen,
@@ -174,14 +183,15 @@ enum LineKind {
 }
 
 /// Every line of a note, with what it is: front matter, a fence, code, or body text.
-fn walk(text: &str) -> Vec<Line<'_>> {
-    let mut lines: Vec<Line<'_>> =
-        split_lines(text).map(|(offset, text)| Line { offset, text, kind: LineKind::Body }).collect();
+fn walk(text: &str) -> Vec<NoteLine<'_>> {
+    let mut lines: Vec<NoteLine<'_>> =
+        split_lines(text).map(|(offset, text)| NoteLine { offset, text, kind: NoteLineKind::Body }).collect();
 
     let mut body = 0;
     if let Some(end) = front_matter_end(&lines) {
         for (index, line) in lines.iter_mut().enumerate().take(end + 1) {
-            line.kind = if index == 0 || index == end { LineKind::FrontMatterFence } else { LineKind::FrontMatter };
+            line.kind =
+                if index == 0 || index == end { NoteLineKind::FrontMatterFence } else { NoteLineKind::FrontMatter };
         }
         body = end + 1;
     }
@@ -190,13 +200,13 @@ fn walk(text: &str) -> Vec<Line<'_>> {
     for line in lines.iter_mut().skip(body) {
         match fence {
             Some((ch, count)) if fence_closes(line.text, ch, count) => {
-                line.kind = LineKind::FenceClose;
+                line.kind = NoteLineKind::FenceClose;
                 fence = None;
             }
-            Some(_) => line.kind = LineKind::FenceBody,
+            Some(_) => line.kind = NoteLineKind::FenceBody,
             None => {
                 if let Some(opened) = fence_open(line.text) {
-                    line.kind = LineKind::FenceOpen;
+                    line.kind = NoteLineKind::FenceOpen;
                     fence = Some(opened);
                 }
             }
@@ -230,7 +240,7 @@ fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
 // ---------------------------------------------------------------- front matter
 
 /// Index of the line that closes the front matter, if the note opens with one.
-fn front_matter_end(lines: &[Line]) -> Option<usize> {
+fn front_matter_end(lines: &[NoteLine]) -> Option<usize> {
     if lines.first()?.text.trim() != "---" {
         return None;
     }
@@ -362,7 +372,7 @@ fn heading_at(line: &str, offset: usize) -> Option<Heading> {
 // ---------------------------------------------------------------- block lines
 
 /// The styles of one line of body text: its quote, heading or list marker, then its inline ones.
-fn body_line<S: StyleSink>(runs: &mut S, line: &Line, mut note: Option<&mut ParsedNote>) {
+fn body_line<S: StyleSink>(runs: &mut S, line: &NoteLine, mut note: Option<&mut ParsedNote>) {
     let text = line.text;
     let offset = line.offset;
 
