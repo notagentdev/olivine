@@ -58,6 +58,28 @@ fn set_embeds(view: &Entity<Editor>, cx: &mut TestAppContext, embeds: Vec<(Link,
     view.update(cx, |view, cx| view.set_embeds(embeds, cx));
 }
 
+/// Waits for the picture of the paragraph at `index` to be decoded.
+///
+/// The decode runs off the main thread, so parking the executor can return
+/// before the size is known: draw again, with a short real wait, for a bounded
+/// time.
+fn wait_for_height(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, want: Pixels) -> Pixels {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        paint(view, cx);
+        let got = height(view, cx, index);
+        if got == want {
+            return got;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the picture of paragraph {index} is still {got} tall after 5 s, not {want}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Moves the caret off the first line, so the line draws its embed.
 fn caret_away(view: &Entity<Editor>, cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.move_to_end(cx));
@@ -177,10 +199,8 @@ fn a_picture_takes_the_size_it_has_on_disk(cx: &mut TestAppContext) {
     set_embeds(&view, cx, vec![(link("pic.png"), Embed::Image(path.clone()))]);
     paint(&view, cx);
     // The picture is loaded off the main thread: the first frame falls back to
-    // the box, the next one knows its size.
-    cx.run_until_parked();
-    paint(&view, cx);
-    assert_eq!(height(&view, cx, 0), px(16.0), "the picture on disk is 16 by 16");
+    // the box, a later one knows its size.
+    assert_eq!(wait_for_height(&view, cx, 0, px(16.0)), px(16.0), "the picture on disk is 16 by 16");
 }
 
 #[gpui::test]
