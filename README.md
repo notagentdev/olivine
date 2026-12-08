@@ -70,7 +70,7 @@ Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with t
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
 system's cache, the graph (10,050 nodes, 44,202 edges, all on screen) is built in 0.1 s and drawn at 114 to
 120 frames per second while the layout moves, also in a window of 2624 × 1696; a full-text search takes 4 ms, finding a file by name 5 ms, and
-renaming a note that 20 others link to 0.15 s. One character typed into a note of 300,000 bytes takes 1.2 ms; in one line of that size with 16,000 inline
+renaming a note that 20 others link to 0.15 s. One character typed into a note of 300,000 bytes takes 1.0 ms; in one line of that size with 16,000 inline
 elements, the worst case, it takes 13 ms. Make such a vault with
 `cargo run -p olivin-vault --example gen_vault -- <new folder> 10000`.
 

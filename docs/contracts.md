@@ -665,11 +665,8 @@ pub enum PropertyValue {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Property { pub key: String, pub value: PropertyValue, pub range: Range<usize> }
-/// Replace `range` of the note's text by `text`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Edit { pub range: Range<usize>, pub text: String }
-
 pub fn properties(text: &str) -> Vec<Property>;
+// `Edit` is `olivin_core::Edit { range, text }`: replace `range` of the note's text by `text`.
 pub fn set_property(text: &str, key: &str, value: &PropertyValue) -> Edit;
 pub fn remove_property(text: &str, key: &str) -> Option<Edit>;
 pub fn rename_property(text: &str, from: &str, to: &str) -> Option<Edit>;
@@ -965,7 +962,7 @@ pub enum PaletteEvent { Query(String), Run(&'static str), Dismiss }
   field, the commands that match (fuzzy, `olivin_index::match_names`), the commands used last first while the field
   is empty, the key of a command at the right end of its row. `enter` or a click emits `Run`; the workspace
   closes the palette, gives the focus back to what had it and then runs the command.
-- Commands of the editor (find, replace) are in the table too and go to the editor that has the focus.
+- **(wave 2)** The commands of the editor (find, replace, the suggestions' slash commands) join the table and go to the editor that has the focus.
 
 ## olivin (the app): right panel
 
