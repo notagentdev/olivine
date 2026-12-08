@@ -71,7 +71,7 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 41. Add splitters for the sidebar and the links panel and moving of tabs by dragging to the app.
 - [x] 42. Add the groups to the graph controls of the app: terms, colours, saving per vault, and the search index fed with tags.
 - [x] 43. Move the editor onto `syntax`: every inline element, list markers, quotes, rules, code blocks and front matter drawn as designed, with one file per kind of block.
-- [ ] 44. Build tables in the editor: the grid, editing in cells, keys and the menu.
+- [x] 44. Build tables in the editor: the grid, editing in cells, keys and the menu.
 - [ ] 45. Build task boxes, callouts, footnotes and the list keys (continue a list on enter, indent with tab) in the editor.
 - [ ] 46. Build images and embedded notes in the editor, with the app giving it the files of the vault; add the switch between the two modes and opening of external links to the app.
 - [ ] 47. Bring `README.md` and the contracts in step, run the full gates and the app on the 10,000-note vault.
