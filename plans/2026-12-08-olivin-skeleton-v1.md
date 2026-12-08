@@ -46,6 +46,20 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 - [x] 22. Add the links panel, the workspace keys and quitting with a save to the app.
 - [x] 23. Build the quick switcher, the search panel, renaming and deleting from the sidebar, graph filters and the local graph into the app on top of steps 18 to 22.
 
+### Third stage: the look
+
+- [x] 24. Collect 20 reference screenshots of Obsidian, measure its colours and sizes, and write the design reference `docs/design.md` with the source of every value. Rationale: the look is built from facts, and six workers need one reference.
+- [x] 25. Add the Codicons subset (CC BY 4.0) with its licence note to `crates/olivin-ui/assets/icons/`. Rationale: the icons inside the app.
+- [x] 26. Have five app icon variants painted, each an olivine crystal, and build an icon set from each (`assets/app-icon-candidates/`, not under version control until one is chosen).
+- [ ] 27. Give `olivin-ui` a dark and a light theme with the olivine accent, switching at run time, the icons as elements and the shared metrics (`docs/contracts.md`, "olivin-ui").
+- [ ] 28. Restyle the window frame in the app: header with tabs, ribbon, view header with history, status box, theme switch with a settings file.
+- [ ] 29. Restyle the sidebar, the file tree, the menu and the vault picker.
+- [ ] 30. Restyle the quick switcher, the search panel, the links panel and the graph controls.
+- [ ] 31. Restyle the editor: readable column, heading sizes, faint markup, links, tags, code, quotes.
+- [ ] 32. Restyle the graph view with the new colours, dimming on hover and a live theme change, at the same frame rate.
+- [ ] 33. Restyle the whiteboard: dot grid, cards and groups by colour, floating controls.
+- [ ] 34. Put the chosen app icon into the app and the bundles, and bring `README.md` in step with the look.
+
 ## Verification Criteria
 
 - The workspace builds without warnings and all tests pass on the pinned toolchain with one build command and one test command from the repository root.
