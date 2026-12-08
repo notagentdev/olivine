@@ -3,26 +3,35 @@
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc};
 
 use gpui::{
-    App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, WeakEntity,
-    Window, canvas, div, point, prelude::*, px, uniform_list,
+    App, Bounds, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    MouseButton, MouseDownEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
-use olivin_core::VaultPath;
+use olivin_core::{FileKind, VaultPath};
 use olivin_editor::Editor;
-use olivin_ui::theme;
+use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button, theme, tooltip};
 use olivin_vault::Entry;
 
 use crate::named;
-use crate::tree::Tree;
+use crate::tree::{Row as TreeRow, Tree};
 
-const ROW_HEIGHT: f32 = 22.0;
-/// Left padding per level of depth.
-const INDENT: f32 = 12.0;
+const ROW_HEIGHT: f32 = 26.0;
+/// The width one level of depth takes, and one guide line is drawn at.
+const INDENT: f32 = 16.0;
+/// What the rows and the two groups of the sidebar keep free at both edges.
 const PADDING: f32 = 8.0;
+const TOOLBAR_HEIGHT: f32 = 40.0;
+const FOOT_HEIGHT: f32 = 40.0;
+/// The gap between two icon buttons of the toolbar.
+const BUTTON_GAP: f32 = 4.0;
+/// A folder's chevron.
+const CHEVRON: f32 = 14.0;
+/// The text of a file's extension badge.
+const BADGE_TEXT: f32 = 10.0;
 /// Width of the context menu, the height of one of its items and its padding.
 const MENU_WIDTH: f32 = 170.0;
-const MENU_ITEM_HEIGHT: f32 = 22.0;
-const MENU_PADDING: f32 = 4.0;
+const MENU_ITEM_HEIGHT: f32 = 28.0;
+const MENU_PADDING: f32 = 6.0;
 
 /// What the sidebar tells the rest of the app.
 #[derive(Clone, Debug)]
@@ -54,6 +63,21 @@ struct RowInfo {
     depth: usize,
     is_dir: bool,
     expanded: bool,
+    /// The extension of a file that is not a note, in capitals.
+    badge: Option<SharedString>,
+}
+
+impl RowInfo {
+    fn new(row: &TreeRow<'_>) -> Self {
+        Self {
+            path: row.path.clone(),
+            name: row.name.to_string().into(),
+            depth: row.depth,
+            is_dir: row.is_dir,
+            expanded: row.expanded,
+            badge: extension_badge(row.path, row.is_dir),
+        }
+    }
 }
 
 /// One entry of an open context menu, with what choosing it does.
@@ -145,12 +169,25 @@ impl Sidebar {
         self.entries = entries;
         self.refresh();
         // A row that went away takes its menu and its rename with it.
+        self.drop_hidden();
+        cx.notify();
+    }
+
+    /// Closes every folder, leaving only the entries of the vault's root level.
+    fn collapse_all(&mut self, cx: &mut Context<Self>) {
+        self.expanded.clear();
+        self.refresh();
+        self.drop_hidden();
+        cx.notify();
+    }
+
+    /// Lets go of the menu and the rename field of rows that have no row now.
+    fn drop_hidden(&mut self) {
         self.rename = self.rename.take().filter(|rename| row_index(&self.rows, &rename.path).is_some());
         self.menu = self.menu.take().filter(|menu| match &menu.target {
             Some((path, _)) => row_index(&self.rows, path).is_some(),
             None => true,
         });
-        cx.notify();
     }
 
     /// Marks one row, opening its parent folders, and scrolls it into view.
@@ -198,18 +235,7 @@ impl Sidebar {
     /// Rebuilds the visible rows. The only place that walks the tree.
     fn refresh(&mut self) {
         let tree = Tree::new(&self.entries);
-        self.rows = Rc::new(
-            tree.rows(&self.expanded)
-                .into_iter()
-                .map(|row| RowInfo {
-                    path: row.path.clone(),
-                    name: row.name.to_string().into(),
-                    depth: row.depth,
-                    is_dir: row.is_dir,
-                    expanded: row.expanded,
-                })
-                .collect(),
-        );
+        self.rows = Rc::new(tree.rows(&self.expanded).iter().map(RowInfo::new).collect());
         self.active_index = self.active.as_ref().and_then(|path| row_index(&self.rows, path));
     }
 
@@ -319,12 +345,20 @@ impl Sidebar {
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let menu = self.menu.as_ref()?;
         let theme = theme(cx).clone();
-        let (surface, border, text, hover) = (theme.surface, theme.border, theme.text, theme.surface_hover);
+        let hover = theme.surface_hover;
         let actions = menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open);
         let items = actions.into_iter().enumerate().map(|(index, action)| {
             let label = action.label();
+            // A destructive item says so before it is under the pointer.
+            let text = if matches!(action, MenuAction::Delete(_)) { theme.error } else { theme.text };
             named(
-                div().h(px(MENU_ITEM_HEIGHT)).px_2().flex().items_center().cursor_pointer(),
+                div()
+                    .h(px(MENU_ITEM_HEIGHT))
+                    .px(px(MENU_PADDING))
+                    .flex()
+                    .items_center()
+                    .rounded(RADIUS_S)
+                    .cursor_pointer(),
                 format!("menu-item-{index}"),
             )
             .text_color(text)
@@ -332,6 +366,12 @@ impl Sidebar {
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| this.choose(&action, window, cx)))
         });
+        let shadow = BoxShadow {
+            color: theme.shadow,
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(12.0),
+            spread_radius: px(0.0),
+        };
 
         Some(
             named(
@@ -344,10 +384,11 @@ impl Sidebar {
                     .flex()
                     .flex_col()
                     .occlude()
-                    .bg(surface)
+                    .bg(theme.surface)
                     .border_1()
-                    .border_color(border)
-                    .rounded_md(),
+                    .border_color(theme.border)
+                    .rounded(RADIUS_M)
+                    .shadow(vec![shadow]),
                 "sidebar-menu",
             )
             .on_mouse_down_out(cx.listener(Self::close_menu))
@@ -390,6 +431,22 @@ fn row_index(rows: &[RowInfo], path: &VaultPath) -> Option<usize> {
     rows.iter().position(|row| row.path == *path)
 }
 
+/// What sits at the right end of a row: the extension of a file that is not a
+/// note, in capitals. A folder, a note and a file without an extension have
+/// none.
+fn extension_badge(path: &VaultPath, is_dir: bool) -> Option<SharedString> {
+    if is_dir || path.kind() == FileKind::Note {
+        return None;
+    }
+    path.extension().map(|extension| extension.to_uppercase().into())
+}
+
+/// The levels a row at `depth` sits inside, one guide line each: every one of
+/// its ancestors is an open folder, or the row would not be shown.
+fn guide_levels(depth: usize) -> Range<usize> {
+    0..depth
+}
+
 /// What a right click on `target` offers: `None` for the empty space below the
 /// rows, otherwise the row and whether it is a folder.
 fn menu_actions(target: Option<(&VaultPath, bool)>, board_open: bool) -> Vec<MenuAction> {
@@ -426,21 +483,23 @@ fn menu_at(position: Point<Pixels>, area: Bounds<Pixels>, items: usize) -> Point
     point(px(x), px(y))
 }
 
-fn button(label: &'static str, event: SidebarEvent, cx: &mut Context<Sidebar>) -> Stateful<Div> {
-    let theme = theme(cx);
-    let (text, hover) = (theme.text, theme.surface_hover);
-    named(div().px_2().py_1().rounded_md().cursor_pointer(), label)
-        .text_color(text)
-        .hover(move |style| style.bg(hover))
-        .child(label)
+fn toolbar_button(
+    id: &'static str,
+    name: IconName,
+    label: &'static str,
+    event: SidebarEvent,
+    cx: &mut Context<Sidebar>,
+) -> Stateful<Div> {
+    let selector = id.to_owned();
+    icon_button(id, name, cx)
+        .debug_selector(move || selector.clone())
+        .tooltip(tooltip(label))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(event.clone())))
 }
 
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
-        let (surface, border, text, muted, hover, accent) =
-            (theme.surface, theme.border, theme.text, theme.text_muted, theme.surface_hover, theme.accent);
         let rows = self.rows.clone();
         let active = self.active_index;
         let scroll = self.scroll.clone();
@@ -451,16 +510,17 @@ impl Render for Sidebar {
         });
         let menu = self.menu_element(cx);
         let area = self.area.clone();
+        let list_theme = theme.clone();
 
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(surface)
-            .text_color(text)
-            .text_sm()
+            .bg(theme.surface)
+            .text_color(theme.text)
+            .text_size(FONT_UI_SMALL)
             .border_r_1()
-            .border_color(border)
+            .border_color(theme.border)
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::key_down))
@@ -476,36 +536,66 @@ impl Render for Sidebar {
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_2()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(div().truncate().child(self.vault_name.clone()))
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(BUTTON_GAP))
+                    .h(px(TOOLBAR_HEIGHT))
+                    .child(toolbar_button("New note", IconName::Edit, "New note", SidebarEvent::NewNote, cx))
+                    .child(toolbar_button(
+                        "New folder",
+                        IconName::NewFolder,
+                        "New folder",
+                        SidebarEvent::NewFolderIn(None),
+                        cx,
+                    ))
+                    .child(toolbar_button(
+                        "New whiteboard",
+                        IconName::Layout,
+                        "New whiteboard",
+                        SidebarEvent::NewCanvas,
+                        cx,
+                    ))
+                    .child(toolbar_button("Graph", IconName::RepoForked, "Graph", SidebarEvent::OpenGraph, cx))
                     .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_1()
-                            .child(button("New note", SidebarEvent::NewNote, cx))
-                            .child(button("New whiteboard", SidebarEvent::NewCanvas, cx))
-                            .child(button("Graph", SidebarEvent::OpenGraph, cx)),
-                    )
-                    .child(button("Close vault", SidebarEvent::CloseVault, cx).text_xs().text_color(muted)),
+                        icon_button("Collapse all", IconName::CollapseAll, cx)
+                            .debug_selector(|| "Collapse all".to_owned())
+                            .tooltip(tooltip("Collapse all"))
+                            .on_click(cx.listener(|this, _, _, cx| this.collapse_all(cx))),
+                    ),
             )
             .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
+                    .px(px(PADDING))
                     .on_mouse_down(MouseButton::Right, cx.listener(Self::empty_space))
                     .child(
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
                         uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, _| {
-                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, hover, accent)
+                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, &list_theme)
                         })
                         .track_scroll(scroll)
                         .h_full(),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_between()
+                    .h(px(FOOT_HEIGHT))
+                    .px(px(PADDING))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.vault_name.clone()))
+                    .child(
+                        icon_button("Close vault", IconName::ArrowSwap, cx)
+                            .debug_selector(|| "Close vault".to_owned())
+                            .tooltip(tooltip("Close vault"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseVault))),
                     ),
             )
             .children(menu)
@@ -519,39 +609,81 @@ fn rows_in_range(
     active: Option<usize>,
     rename: Option<(usize, Entity<Editor>)>,
     sidebar: &WeakEntity<Sidebar>,
-    hover: Hsla,
-    accent: Hsla,
+    theme: &Theme,
 ) -> Vec<Stateful<Div>> {
+    let (text, muted, faint, hover, border, accent, background, badge_bg) = (
+        theme.text,
+        theme.text_muted,
+        theme.text_faint,
+        theme.surface_hover,
+        theme.border,
+        theme.accent,
+        theme.background,
+        theme.badge,
+    );
+
     range
         .filter_map(|index| {
             let row = rows.get(index)?;
             let path = row.path.clone();
             let right_path = row.path.clone();
             let is_dir = row.is_dir;
-            let marker = row.is_dir.then(|| div().w(px(INDENT * 0.8)).child(if row.expanded { "▾" } else { "▸" }));
+            let guides = guide_levels(row.depth)
+                .map(|_| div().flex_none().w(px(INDENT)).h_full().border_l_1().border_color(border));
+            let marker = row.is_dir.then(|| {
+                icon(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .size(px(CHEVRON))
+                    .text_color(faint)
+            });
+            let badge = row.badge.clone().map(|extension| {
+                div()
+                    .flex_none()
+                    .px(px(4.0))
+                    .py(px(1.0))
+                    .rounded(RADIUS_S)
+                    .bg(badge_bg)
+                    .text_size(px(BADGE_TEXT))
+                    .text_color(muted)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(extension)
+            });
             let click_sidebar = sidebar.clone();
             let field = rename.as_ref().filter(|(renaming, _)| *renaming == index).map(|(_, editor)| editor.clone());
-            let element = named(
-                div().flex().items_center().w_full().h(px(ROW_HEIGHT)).gap_1().pr(px(PADDING)),
-                format!("row-{index}"),
-            )
-            .pl(px(PADDING + row.depth as f32 * INDENT))
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .when(active == Some(index), |row| row.text_color(accent))
-            .when_some(marker, |row, marker| row.child(marker));
-            let element = match field {
-                Some(editor) => element.child(
+            let editing = field.is_some();
+            let name = match field {
+                Some(editor) => div()
+                    .flex_1()
+                    .h_full()
+                    .rounded(RADIUS_S)
+                    .border_1()
+                    .border_color(accent)
+                    .bg(background)
+                    .child(editor)
                     // The field keeps the press: no row click, no focus transfer
                     // to the sidebar, which would take the field's focus away.
-                    div().flex_1().h_full().child(editor).on_mouse_down(MouseButton::Left, |_, _, cx| {
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
-                    }),
-                ),
-                None => element.child(div().flex_1().truncate().child(row.name.clone())).on_click(move |_, _, cx| {
-                    click_sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
-                }),
+                    })
+                    .into_any_element(),
+                None => div().flex_1().truncate().pl(px(4.0)).child(row.name.clone()).into_any_element(),
             };
+            let element = named(
+                div().flex().items_center().w_full().h(px(ROW_HEIGHT)).rounded(RADIUS_S).cursor_pointer(),
+                format!("row-{index}"),
+            )
+            .text_color(muted)
+            .hover(move |style| style.bg(hover))
+            .when(active == Some(index), |row| row.bg(hover).text_color(text))
+            .children(guides)
+            .children(marker)
+            .child(name)
+            .when_some(badge, |row, badge| row.child(badge))
+            // A row with an open rename field takes no press: the field has it.
+            .when(!editing, |row| {
+                row.on_click(move |_, _, cx| {
+                    click_sidebar.update(cx, |this, cx| this.clicked(&path, is_dir, cx)).ok();
+                })
+            });
             let menu_sidebar = sidebar.clone();
             Some(element.on_mouse_down(MouseButton::Right, move |event, window, cx| {
                 // The list would take this press for its empty space.
@@ -600,17 +732,7 @@ mod tests {
 
     fn rows(entries: &[Entry], expanded: &[&str]) -> Vec<RowInfo> {
         let expanded: HashSet<VaultPath> = expanded.iter().map(|text| path(text)).collect();
-        Tree::new(entries)
-            .rows(&expanded)
-            .into_iter()
-            .map(|row| RowInfo {
-                path: row.path.clone(),
-                name: row.name.to_string().into(),
-                depth: row.depth,
-                is_dir: row.is_dir,
-                expanded: row.expanded,
-            })
-            .collect()
+        Tree::new(entries).rows(&expanded).iter().map(RowInfo::new).collect()
     }
 
     #[test]
@@ -681,9 +803,29 @@ mod tests {
 
         assert_eq!(menu_at(point(px(120.0), px(100.0)), area, 3), point(px(20.0), px(50.0)));
         assert_eq!(menu_at(point(px(0.0), px(0.0)), area, 3), point(px(0.0), px(0.0)));
-        // 4 items are 4 * 22 + 2 * 4 = 96 high, the menu 170 wide: the pointer in
+        // 4 items are 4 * 28 + 2 * 6 = 124 high, the menu 170 wide: the pointer in
         // the far corner of the window still opens it inside the sidebar.
-        assert_eq!(menu_at(point(px(1000.0), px(1000.0)), area, 4), point(px(30.0), px(304.0)));
+        assert_eq!(menu_at(point(px(1000.0), px(1000.0)), area, 4), point(px(30.0), px(276.0)));
+    }
+
+    #[test]
+    fn only_files_that_are_not_notes_get_a_badge() {
+        let badge = |text: &str, is_dir: bool| extension_badge(&path(text), is_dir).map(|badge| badge.to_string());
+
+        assert_eq!(badge("a.canvas", false).as_deref(), Some("CANVAS"));
+        assert_eq!(badge("b.PNG", false).as_deref(), Some("PNG"));
+        assert_eq!(badge("c.md", false), None);
+        assert_eq!(badge("folder.canvas", true), None);
+        assert_eq!(badge("README", false), None);
+    }
+
+    #[test]
+    fn a_row_guides_one_line_per_level_above_it() {
+        // A top-level row sits inside nothing, a nested one inside one guide per
+        // open ancestor.
+        assert_eq!(guide_levels(0), 0..0);
+        assert_eq!(guide_levels(2), 0..2);
+        assert_eq!(guide_levels(3).count(), 3);
     }
 
     #[test]
@@ -734,11 +876,15 @@ mod ui_tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (Entity<Sidebar>, &mut VisualTestContext) {
+        open_with(entries(), cx)
+    }
+
+    fn open_with(entries: Vec<Entry>, cx: &mut TestAppContext) -> (Entity<Sidebar>, &mut VisualTestContext) {
         cx.update(|app| {
             olivin_ui::init(app);
             olivin_editor::init(app);
         });
-        let (view, cx) = cx.add_window_view(|_, cx| Sidebar::new("Vault".to_owned(), entries(), cx));
+        let (view, cx) = cx.add_window_view(|_, cx| Sidebar::new("Vault".to_owned(), entries, cx));
         cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
         paint(&view, cx);
         (view, cx)
@@ -877,12 +1023,55 @@ mod ui_tests {
         let (view, cx) = open(cx);
         let log = events(&view, cx);
 
-        right_click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 40.0)));
+        right_click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 80.0)));
         assert_eq!(labels(&view, cx), ["New note", "New folder"]);
 
         click(&view, cx, "menu-item-1");
         assert!(!menu_open(&view, cx));
         assert_eq!(emitted(&log), ["new folder in -"]);
+    }
+
+    #[gpui::test]
+    fn the_toolbar_starts_a_folder_at_the_root(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let log = events(&view, cx);
+
+        click(&view, cx, "New folder");
+        assert_eq!(emitted(&log), ["new folder in -"]);
+    }
+
+    #[gpui::test]
+    fn collapse_all_closes_every_folder(cx: &mut TestAppContext) {
+        let entries = vec![
+            Entry { path: path("daily"), is_dir: true },
+            Entry { path: path("daily/a.md"), is_dir: false },
+            Entry { path: path("notes"), is_dir: true },
+            Entry { path: path("notes/b.md"), is_dir: false },
+        ];
+        let (view, cx) = open_with(entries, cx);
+        let log = events(&view, cx);
+
+        click(&view, cx, "row-0");
+        // Opening `daily` pushes `notes` down one row.
+        click(&view, cx, "row-2");
+        assert_eq!(view.read_with(cx, |view, _| view.rows_for_test()).len(), 4);
+
+        click(&view, cx, "Collapse all");
+        assert_eq!(view.read_with(cx, |view, _| view.rows_for_test()), ["daily", "notes"]);
+        assert!(emitted(&log).is_empty());
+    }
+
+    #[gpui::test]
+    fn a_long_tree_draws_only_the_rows_in_view(cx: &mut TestAppContext) {
+        let entries: Vec<Entry> =
+            (0..10_000).map(|index| Entry { path: path(&format!("note-{index}.md")), is_dir: false }).collect();
+        let (view, cx) = open_with(entries, cx);
+
+        assert_eq!(view.read_with(cx, |view, _| view.rows_for_test().len()), 10_000);
+        assert!(cx.debug_bounds("row-0").is_some());
+        // Far below the last pixel of a 600 high window: not built at all.
+        assert!(cx.debug_bounds("row-5000").is_none());
+        assert!(cx.debug_bounds("row-9999").is_none());
     }
 
     #[gpui::test]
@@ -906,8 +1095,8 @@ mod ui_tests {
         right_click(&view, cx, "row-0");
         assert!(menu_open(&view, cx));
 
-        // The header: inside the sidebar, outside the menu.
-        click_at(&view, cx, point(px(WIDTH / 2.0), px(20.0)));
+        // The space below the rows: inside the sidebar, outside the menu.
+        click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 80.0)));
         assert!(!menu_open(&view, cx));
         assert!(emitted(&log).is_empty());
     }
@@ -974,7 +1163,7 @@ mod ui_tests {
 
         open_the_field(&view, cx, "row-0", "menu-item-2");
         type_text(&view, cx, "renamed");
-        click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 40.0)));
+        click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 80.0)));
         assert_eq!(renaming(&view, cx), None);
 
         assert!(emitted(&log).is_empty());

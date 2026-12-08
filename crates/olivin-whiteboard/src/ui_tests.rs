@@ -389,13 +389,13 @@ fn draws_the_example_board_at_any_zoom(cx: &mut TestAppContext) {
         place(&view, cx, Camera { center, zoom });
         assert_eq!(
             text_size(&view, cx, "Reading"),
-            Some((FONT_SIZE * zoom).max(MIN_FONT_SIZE)),
-            "a group label is card sized, at zoom {zoom}"
+            Some((f32::from(FONT_UI_MEDIUM) * zoom).max(MIN_FONT_SIZE)),
+            "a group label is medium sized, at zoom {zoom}"
         );
         assert_eq!(
             text_size(&view, cx, "Ideas"),
-            Some((FONT_SIZE * zoom).max(MIN_FONT_SIZE)),
-            "a file card is titled with its file name, at zoom {zoom}"
+            Some((f32::from(FONT_UI_SMALL) * zoom).max(MIN_FONT_SIZE)),
+            "a file card is titled with its file name in the small size, at zoom {zoom}"
         );
         assert_eq!(
             text_size(&view, cx, "talks about"),
@@ -1103,7 +1103,11 @@ fn a_file_card_shows_its_name_and_the_start_of_its_note(cx: &mut TestAppContext)
     set_texts(&view, cx, &[("Notes/Ideas.md", "A note\nwith two lines")]);
 
     place(&view, cx, camera());
-    assert_eq!(text_size(&view, cx, "Ideas"), Some(FONT_SIZE), "a file card is titled with its file name");
+    assert_eq!(
+        text_size(&view, cx, "Ideas"),
+        Some(f32::from(FONT_UI_SMALL)),
+        "a file card is titled with its file name, in the small size"
+    );
     assert_eq!(text_size(&view, cx, "A note\nwith two lines"), Some(FONT_SIZE), "and shows the start of its note");
     assert!(text_size(&view, cx, "Notes/Ideas.md").is_none(), "the path is not what a file card shows");
 }
@@ -1117,7 +1121,7 @@ fn a_file_card_without_text_shows_its_name_alone(cx: &mut TestAppContext) {
     place(&view, cx, camera());
     assert_eq!(
         shaped(&view, cx),
-        vec![("Ideas".to_owned(), FONT_SIZE)],
+        vec![("Ideas".to_owned(), f32::from(FONT_UI_SMALL))],
         "the name is all a file card without a note shows"
     );
 }
@@ -1151,14 +1155,18 @@ fn a_long_note_is_cut_to_its_head(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_file_card_too_small_for_a_line_shows_nothing(cx: &mut TestAppContext) {
+fn a_file_card_too_small_for_a_line_still_shows_its_name(cx: &mut TestAppContext) {
     let mut doc = CanvasDoc::default();
     doc.nodes.push(file_card("note", Rect::from_origin_size(Vec2::ZERO, Vec2::new(10.0, 10.0)), "Notes/Ideas.md"));
     let (view, cx) = open(doc, cx);
     set_texts(&view, cx, &[("Notes/Ideas.md", "a note")]);
 
     place(&view, cx, camera());
-    assert!(shaped(&view, cx).is_empty(), "ten pixels leave no room for a name inside the padding");
+    assert_eq!(
+        shaped(&view, cx),
+        vec![("Ideas".to_owned(), f32::from(FONT_UI_SMALL))],
+        "the name stands above the card, where ten pixels still leave room for it"
+    );
 }
 
 #[gpui::test]
@@ -1339,4 +1347,119 @@ fn the_board_keys_belong_to_the_editor_while_a_card_is_edited(cx: &mut TestAppCo
     cx.simulate_input("X");
     paint(&view, cx);
     assert_eq!(editing(&view, cx), Some((one, "X".to_owned())), "the whole text was selected and replaced");
+}
+
+/// The bounds of the floating control with the given debug name.
+fn control_bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+    cx.debug_bounds(name).unwrap_or_else(|| panic!("no control named {name}"))
+}
+
+/// Clicks the floating control with the given debug name, then repaints.
+fn press_control(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, name: &'static str) {
+    let center = control_bounds(cx, name).center();
+    cx.simulate_click(center, Modifiers::none());
+    paint(view, cx);
+}
+
+#[gpui::test]
+fn the_zoom_in_button_zooms_about_the_middle_of_the_view(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let middle = camera().view_to_world(viewport() / 2.0, viewport());
+
+    press_control(&view, cx, "board-zoom-in");
+    let camera = camera_of(&view, cx);
+    assert!((camera.zoom - ZOOM_STEP).abs() < 1e-3, "one press zooms by {ZOOM_STEP}, not to {}", camera.zoom);
+    assert!(
+        close(camera.view_to_world(viewport() / 2.0, viewport()), middle),
+        "the middle of the view stays where it is"
+    );
+}
+
+#[gpui::test]
+fn the_zoom_out_button_zooms_out_about_the_middle_of_the_view(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let middle = camera().view_to_world(viewport() / 2.0, viewport());
+
+    press_control(&view, cx, "board-zoom-out");
+    let camera = camera_of(&view, cx);
+    assert!((camera.zoom - 1.0 / ZOOM_STEP).abs() < 1e-3, "one press zooms out by {ZOOM_STEP}, not to {}", camera.zoom);
+    assert!(
+        close(camera.view_to_world(viewport() / 2.0, viewport()), middle),
+        "the middle of the view stays where it is"
+    );
+}
+
+#[gpui::test]
+fn the_fit_button_shows_the_whole_board(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, Camera { center: Vec2::new(900.0, 900.0), zoom: 3.0 });
+    let events = events(&view, cx);
+
+    press_control(&view, cx, "board-fit");
+    assert!(
+        same_camera(camera_of(&view, cx), fit(&board_of(&view, cx), viewport())),
+        "the whole board is fitted into the viewport, from {:?}",
+        camera_of(&view, cx)
+    );
+    assert!(events.borrow().is_empty(), "fitting the board changes no document");
+}
+
+#[gpui::test]
+fn the_undo_and_redo_buttons_step_through_the_history(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let before = rect_of(&view, cx, &one);
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(150.0, 150.0)));
+    let moved = rect_of(&view, cx, &one);
+    assert_ne!(moved, before, "the card was dragged");
+
+    press_control(&view, cx, "board-undo");
+    assert_eq!(rect_of(&view, cx, &one), before, "undo takes the drag back");
+
+    press_control(&view, cx, "board-redo");
+    assert_eq!(rect_of(&view, cx, &one), moved, "redo puts the drag back");
+}
+
+#[gpui::test]
+fn the_add_button_adds_a_card_in_the_middle_of_the_view(cx: &mut TestAppContext) {
+    let (view, cx) = open(CanvasDoc::default(), cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+
+    press_control(&view, cx, "board-add-card");
+    let doc = board_of(&view, cx);
+    let [node] = doc.nodes.as_slice() else {
+        panic!("one card is added, not {}", doc.nodes.len());
+    };
+    let middle = camera().view_to_world(viewport() / 2.0, viewport());
+    assert!(
+        close(node.rect().center(), middle),
+        "the card is in the middle of the view, at {:?}",
+        node.rect().center()
+    );
+    assert_eq!(selected(&view, cx), vec![node.id.clone()], "the new card is selected");
+    assert_eq!(editing(&view, cx).map(|(id, _)| id), Some(node.id.clone()), "and opened to be written");
+    assert_eq!(*events.borrow(), vec!["changed".to_owned()], "adding a card is one change to save");
+}
+
+#[gpui::test]
+fn a_press_on_a_control_does_not_reach_the_board(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![one.clone()], "the card under the pointer is selected");
+    let before = board_of(&view, cx);
+
+    // The buttons stand over empty board, where a press of the board's own
+    // would clear the selection and start a drag.
+    press_control(&view, cx, "board-fit");
+    assert_eq!(selected(&view, cx), vec![one], "a press on a control leaves the selection alone");
+    assert_eq!(board_of(&view, cx), before, "and changes nothing on the board");
 }
