@@ -3714,6 +3714,7 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "olivin-core",
+ "olivin-markdown",
  "olivin-ui",
  "unicode-segmentation",
 ]

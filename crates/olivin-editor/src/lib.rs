@@ -13,10 +13,11 @@ use gpui::{
     FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     ScrollWheelEvent, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
 };
+use olivin_core::Link;
 use olivin_ui::theme;
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Layout, MAX_TEXT_WIDTH, PADDING, Style, Viewport};
+use crate::layout::{Column, Layout, MAX_TEXT_WIDTH, PADDING, Style, Viewport};
 
 actions!(
     editor,
@@ -93,11 +94,14 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+#[derive(Clone, Debug, PartialEq)]
 pub enum EditorEvent {
     /// The text was edited.
     Changed,
     /// The user asked to save (`secondary-s`).
     SaveRequested,
+    /// The user `secondary`-clicked a link. The editor does not resolve it.
+    OpenLink(Link),
 }
 
 pub struct Editor {
@@ -111,6 +115,8 @@ pub struct Editor {
     reveal: Rc<Cell<bool>>,
     /// The range the IME is composing, in bytes.
     marked: Option<Range<usize>>,
+    /// The column a run of up/down keeps.
+    column_x: Column,
     selecting: bool,
 }
 
@@ -132,6 +138,7 @@ impl Editor {
             scroll: Rc::new(Cell::new(px(0.))),
             reveal: Rc::new(Cell::new(true)),
             marked: None,
+            column_x: Column::default(),
             selecting: false,
         }
     }
@@ -144,12 +151,14 @@ impl Editor {
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
         self.marked = None;
+        self.column_x.reset();
         self.reveal.set(true);
         cx.notify();
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         self.marked = None;
+        self.column_x.reset();
         self.reveal.set(true);
         if changed {
             cx.emit(EditorEvent::Changed);
@@ -159,6 +168,7 @@ impl Editor {
 
     fn moved(&mut self, cx: &mut Context<Self>) {
         self.marked = None;
+        self.column_x.reset();
         self.reveal.set(true);
         cx.notify();
     }
@@ -269,17 +279,21 @@ impl Editor {
         self.move_vertical(1., true, cx);
     }
 
-    /// Moves the caret one line up (`direction` -1) or down (1).
+    /// Moves the caret one line up (`direction` -1) or down (1), keeping the
+    /// column of the first move of the run on short lines.
     fn move_vertical(&mut self, direction: f32, extend: bool, cx: &mut Context<Self>) {
-        // shortcut: no goal column, so a run of up/down drifts on short lines.
         let offset = {
             let layout = self.layout.borrow();
             let caret = layout.caret(self.buffer.cursor());
+            let x = self.column_x.x(caret.x);
             let y = (caret.y + layout.line_height() * direction).max(px(0.));
-            layout.index_for_point(point(caret.x, y))
+            layout.index_for_point(point(x, y))
         };
         self.buffer.move_to(offset, extend);
-        self.moved(cx);
+        // The caret may be clamped on a short line; the run keeps aiming for `x`.
+        self.marked = None;
+        self.reveal.set(true);
+        cx.notify();
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
@@ -347,6 +361,14 @@ impl Editor {
         }
         window.focus(&self.focus_handle);
         let offset = self.offset_for(event.position);
+        if event.modifiers.secondary() {
+            // A `secondary`-click opens a link and leaves the caret where it is.
+            let link = self.layout.borrow().link_at(offset).cloned();
+            if let Some(link) = link {
+                cx.emit(EditorEvent::OpenLink(link));
+                return;
+            }
+        }
         if event.modifiers.shift {
             self.buffer.move_to(offset, true);
         } else if event.click_count >= 2 {
@@ -583,6 +605,7 @@ impl Render for Editor {
                             font: text_style.font(),
                             size: text_style.font_size.to_pixels(window.rem_size()),
                             color: theme(cx).text,
+                            link: theme(cx).accent,
                         };
                         let viewport = Viewport { width, height: bounds.size.height };
                         let editor = prepaint_entity.read(cx);
