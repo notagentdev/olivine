@@ -12,8 +12,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba,
+    App, BorderStyle, Bounds, ContentMask, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba,
     ScrollWheelEvent, SharedString, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*,
     px, quad, rgb, size, transparent_black,
 };
@@ -24,10 +24,13 @@ use olivin_ui::{Theme, theme, to_point, to_vec2};
 
 use interact::Preview;
 
-actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit]);
+actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit, FitBoard, FitSelection, SelectAll]);
 
 /// The key context the bindings of this view listen in.
 const CONTEXT: &str = "Whiteboard";
+/// Where the board's own keys are bound: not while the editor over a card has
+/// them, where `shift-1` types `!` and `secondary-a` selects its text.
+const KEYS: &str = "Whiteboard && !Editor";
 
 /// Space between a card's border and its text, in world units.
 const CARD_PADDING: f32 = 8.0;
@@ -57,6 +60,8 @@ const TINT: f32 = 0.16;
 const EDIT_FRAME: f32 = 4.0;
 /// Shaped texts kept for reuse; a small board fits many times over.
 const MAX_SHAPES: usize = 512;
+/// How much of a note a file card shows below its name, in bytes.
+const TEXT_HEAD: usize = 2000;
 
 pub enum WhiteboardEvent {
     /// The document was edited and should be saved.
@@ -75,6 +80,8 @@ pub struct WhiteboardView {
     bounds: Rc<RefCell<Bounds<Pixels>>>,
     /// Shaped text, by text: shaping is the expensive part of a frame.
     text: Rc<RefCell<HashMap<String, Shaped>>>,
+    /// The opening text of file cards, by the path written in the document.
+    file_texts: Rc<RefCell<HashMap<String, String>>>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
     history: History,
@@ -94,18 +101,47 @@ struct Shaped {
     font_size: Pixels,
     wrap: Option<Pixels>,
     color: Rgba,
+    bold: bool,
+    /// How many times this text was shaped, so a test can tell a repaint from
+    /// a reshape.
+    shapes: usize,
     lines: Vec<WrappedLine>,
 }
 
 impl Shaped {
-    fn new(body: &str, font_size: Pixels, wrap: Option<Pixels>, color: Hsla, window: &mut Window) -> Self {
-        let run = TextRun { color, ..window.text_style().to_run(body.len()) };
+    fn new(
+        body: &str,
+        font_size: Pixels,
+        wrap: Option<Pixels>,
+        color: Hsla,
+        bold: bool,
+        shapes: usize,
+        window: &mut Window,
+    ) -> Self {
+        let mut run = TextRun { color, ..window.text_style().to_run(body.len()) };
+        if bold {
+            run.font.weight = FontWeight::BOLD;
+        }
         let lines = window
             .text_system()
             .shape_text(SharedString::from(body.to_owned()), font_size, &[run], wrap, None)
             .map(|lines| lines.to_vec())
             .unwrap_or_default();
-        Self { font_size, wrap, color: Rgba::from(color), lines }
+        Self { font_size, wrap, color: Rgba::from(color), bold, shapes, lines }
+    }
+
+    /// The same text shaped for another look, still counting the shapes.
+    fn reshaped(
+        &mut self,
+        body: &str,
+        font_size: Pixels,
+        wrap: Option<Pixels>,
+        color: Hsla,
+        bold: bool,
+        window: &mut Window,
+    ) {
+        let shapes = self.shapes + 1;
+        *self = Self::new(body, font_size, wrap, color, bold, shapes, window);
     }
 }
 
@@ -125,6 +161,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("delete", DeleteSelection, Some(CONTEXT)),
         KeyBinding::new("backspace", DeleteSelection, Some(CONTEXT)),
         KeyBinding::new("escape", EndEdit, Some(CONTEXT)),
+        KeyBinding::new("shift-1", FitBoard, Some(KEYS)),
+        KeyBinding::new("shift-2", FitSelection, Some(KEYS)),
+        KeyBinding::new("secondary-a", SelectAll, Some(KEYS)),
     ]);
 }
 
@@ -135,6 +174,7 @@ impl WhiteboardView {
             camera: Rc::new(Cell::new(None)),
             bounds: Rc::new(RefCell::new(Bounds::default())),
             text: Rc::new(RefCell::new(HashMap::new())),
+            file_texts: Rc::new(RefCell::new(HashMap::new())),
             selected: Vec::new(),
             drag: None,
             history: History::new(),
@@ -157,6 +197,23 @@ impl WhiteboardView {
         self.drag = None;
         self.edit = None;
         self.history = History::new();
+        cx.notify();
+    }
+
+    /// Gives the file cards their text, by the path written in the document.
+    /// A card whose path is not in `texts` shows its name alone.
+    pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>) {
+        *self.file_texts.borrow_mut() = texts;
+        cx.notify();
+    }
+
+    /// Adds a file card in the middle of what the view shows, on top and
+    /// selected, as one undo step.
+    pub fn add_file_card(&mut self, file: String, cx: &mut Context<Self>) {
+        let camera = self.camera();
+        let viewport = self.viewport();
+        interact::add_file_card(&mut self.doc, &mut self.selected, &mut self.history, camera, viewport, &file);
+        cx.emit(WhiteboardEvent::Changed);
         cx.notify();
     }
 
@@ -343,6 +400,27 @@ impl WhiteboardView {
             cx.notify();
         }
     }
+
+    fn fit_board(&mut self, _: &FitBoard, _: &mut Window, cx: &mut Context<Self>) {
+        self.camera.set(Some(fit(&self.doc, self.viewport())));
+        cx.notify();
+    }
+
+    fn fit_selection(&mut self, _: &FitSelection, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(world) = interact::selection_bounds(&self.doc, &self.selected) else {
+            return;
+        };
+        let mut camera = self.camera();
+        camera.fit(world, self.viewport(), FIT_PADDING);
+        self.camera.set(Some(camera));
+        cx.notify();
+    }
+
+    fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
+        if interact::select_all(&self.doc, &mut self.selected) {
+            cx.notify();
+        }
+    }
 }
 
 impl Render for WhiteboardView {
@@ -353,6 +431,7 @@ impl Render for WhiteboardView {
         let store = self.bounds.clone();
         let camera = self.camera.clone();
         let text = self.text.clone();
+        let file_texts = self.file_texts.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let doc = self.doc.clone();
         let selected = self.selected.clone();
@@ -371,6 +450,9 @@ impl Render for WhiteboardView {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::delete_selection))
             .on_action(cx.listener(Self::escape))
+            .on_action(cx.listener(Self::fit_board))
+            .on_action(cx.listener(Self::fit_selection))
+            .on_action(cx.listener(Self::select_all))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -388,6 +470,7 @@ impl Render for WhiteboardView {
                             fitted
                         });
                         let mut cache = text.borrow_mut();
+                        let file_texts = file_texts.borrow();
                         Board {
                             camera: fitted,
                             viewport,
@@ -396,6 +479,7 @@ impl Render for WhiteboardView {
                             selected,
                             preview,
                             text: &mut cache,
+                            texts: &file_texts,
                         }
                         .paint(&doc, window, cx);
                     },
@@ -432,6 +516,47 @@ fn fit(doc: &CanvasDoc, viewport: Vec2) -> Camera {
     camera
 }
 
+/// The name a file card shows: the last part of its path, without the `.md`.
+fn file_name(path: &str) -> &str {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    name.strip_suffix(".md").unwrap_or(name)
+}
+
+/// What a file card shows below its name: the start of the note, without its
+/// front matter, cut to `TEXT_HEAD` bytes.
+fn card_body(text: &str) -> &str {
+    head(without_front_matter(text).trim_start())
+}
+
+/// The text without the front matter block it opens with. A block that never
+/// closes is text of its own, and stays.
+fn without_front_matter(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("---\r\n").or_else(|| text.strip_prefix("---\n")) else {
+        return text;
+    };
+    let mut offset = 0;
+    for line in rest.split_inclusive('\n') {
+        offset += line.len();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if line == "---" || line == "..." {
+            return rest.get(offset..).unwrap_or("");
+        }
+    }
+    text
+}
+
+/// The first `TEXT_HEAD` bytes of `text`, cut on a character boundary.
+fn head(text: &str) -> &str {
+    if text.len() <= TEXT_HEAD {
+        return text;
+    }
+    let mut end = TEXT_HEAD;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.get(..end).unwrap_or("")
+}
+
 /// The text a node shows: its Markdown for a card, its path or URL for a file
 /// or link, its label for a group.
 fn body(node: &Node) -> &str {
@@ -451,6 +576,7 @@ fn shape<'a>(
     font_size: Pixels,
     wrap: Option<Pixels>,
     color: Hsla,
+    bold: bool,
     window: &mut Window,
 ) -> &'a Shaped {
     // shortcut: drop the whole cache instead of tracking which entries are
@@ -459,9 +585,10 @@ fn shape<'a>(
         cache.clear();
     }
     let rgba = Rgba::from(color);
-    let shaped = cache.entry(body.to_owned()).or_insert_with(|| Shaped::new(body, font_size, wrap, color, window));
-    if shaped.font_size != font_size || shaped.wrap != wrap || shaped.color != rgba {
-        *shaped = Shaped::new(body, font_size, wrap, color, window);
+    let shaped =
+        cache.entry(body.to_owned()).or_insert_with(|| Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    if shaped.font_size != font_size || shaped.wrap != wrap || shaped.color != rgba || shaped.bold != bold {
+        shaped.reshaped(body, font_size, wrap, color, bold, window);
     }
     shaped
 }
@@ -485,6 +612,17 @@ struct Board<'a> {
     selected: Vec<String>,
     preview: Option<Preview>,
     text: &'a mut HashMap<String, Shaped>,
+    texts: &'a HashMap<String, String>,
+}
+
+/// One run of text in a card: what to shape, and where it may show.
+struct Paragraph<'a> {
+    text: &'a str,
+    font_size: Pixels,
+    wrap: Option<Pixels>,
+    color: Hsla,
+    bold: bool,
+    inner: Bounds<Pixels>,
 }
 
 impl Board<'_> {
@@ -558,7 +696,7 @@ impl Board<'_> {
         let line_height = font_size * LINE_HEIGHT;
         let color = self.palette.text_muted;
         let at = self.at(world);
-        let lines = &shape(self.text, body, font_size, None, color, window).lines;
+        let lines = &shape(self.text, body, font_size, None, color, false, window).lines;
         // A label is one line: it is short and never wrapped.
         let Some(line) = lines.first() else {
             return;
@@ -580,31 +718,81 @@ impl Board<'_> {
     }
 
     fn card_text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {
-        let body = body(node);
         let zoom = self.camera.zoom;
         let padding = CARD_PADDING * zoom;
         let area = self.area(node.rect());
         let width = f32::from(area.size.width) - 2.0 * padding;
         let height = f32::from(area.size.height) - 2.0 * padding;
-        if body.is_empty() || width < 1.0 || height < 1.0 {
+        if width < 1.0 || height < 1.0 {
             return;
         }
         let font_size = px((FONT_SIZE * zoom).max(MIN_FONT_SIZE));
-        let line_height = font_size * LINE_HEIGHT;
-        let color = if node.kind == NodeType::Group { self.palette.text_muted } else { self.palette.text };
+        let wrap = Some(px(width));
         let inner = Bounds {
             origin: point(area.origin.x + px(padding), area.origin.y + px(padding)),
             size: size(px(width), px(height)),
         };
-        let lines = &shape(self.text, body, font_size, Some(px(width)), color, window).lines;
-        window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
-            let mut y = inner.origin.y;
-            for line in lines {
+        let (text, muted) = (self.palette.text, self.palette.text_muted);
+        let body = body(node);
+        let mut top = inner.origin.y;
+        match node.kind {
+            NodeType::File => {
+                // The texts live as long as the board, so the note outlives the
+                // mutable use of the shape cache below.
+                let texts = self.texts;
+                let note = texts.get(body).map_or("", |text| card_body(text));
+                top += self.block(
+                    Paragraph { text: file_name(body), font_size, wrap: None, color: text, bold: true, inner },
+                    top,
+                    window,
+                    cx,
+                );
+                self.block(
+                    Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
+                    top,
+                    window,
+                    cx,
+                );
+            }
+            NodeType::Group => {
+                self.block(
+                    Paragraph { text: body, font_size, wrap, color: muted, bold: false, inner },
+                    top,
+                    window,
+                    cx,
+                );
+            }
+            NodeType::Text | NodeType::Link => {
+                self.block(Paragraph { text: body, font_size, wrap, color: text, bold: false, inner }, top, window, cx);
+            }
+        }
+    }
+
+    /// Shapes and paints one paragraph at `top`, and returns the height it
+    /// took. What hangs below the card is clipped away.
+    fn block(&mut self, paragraph: Paragraph<'_>, top: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+        if paragraph.text.is_empty() {
+            return px(0.0);
+        }
+        let line_height = paragraph.font_size * LINE_HEIGHT;
+        let shaped = shape(
+            self.text,
+            paragraph.text,
+            paragraph.font_size,
+            paragraph.wrap,
+            paragraph.color,
+            paragraph.bold,
+            window,
+        );
+        window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
+            let mut y = top;
+            for line in &shaped.lines {
                 // Failing to paint one line must not take the frame down.
-                let _ = line.paint(point(inner.origin.x, y), line_height, TextAlign::Left, None, window, cx);
+                let _ = line.paint(point(paragraph.inner.origin.x, y), line_height, TextAlign::Left, None, window, cx);
                 y += line_height;
             }
         });
+        line_height * shaped.lines.len() as f32
     }
 
     /// The handle and the ports of the one selected node.
@@ -668,6 +856,36 @@ mod tests {
     fn an_empty_board_has_nothing_to_fit() {
         assert_eq!(fit(&CanvasDoc::default(), Vec2::new(800.0, 600.0)).zoom, Camera::default().zoom);
         assert_eq!(fit(&CanvasDoc::default(), Vec2::ZERO).center, Vec2::ZERO);
+    }
+
+    #[test]
+    fn a_file_name_is_the_last_path_part_without_markdown() {
+        assert_eq!(file_name("Notes/Ideas.md"), "Ideas");
+        assert_eq!(file_name("Notes\\deep\\Plan.md"), "Plan");
+        assert_eq!(file_name("README"), "README");
+        assert_eq!(file_name(""), "");
+    }
+
+    #[test]
+    fn front_matter_is_not_part_of_a_card_body() {
+        assert_eq!(card_body("---\ntags: [a]\n---\n# Title\n"), "# Title\n");
+        assert_eq!(card_body("---\r\ntags: a\r\n...\r\nbody"), "body");
+        // A block that never closes is text of its own.
+        assert_eq!(card_body("---\ntext"), "---\ntext");
+        assert_eq!(card_body("no front matter"), "no front matter");
+        assert_eq!(card_body("\n\n  start"), "start");
+    }
+
+    #[test]
+    fn a_card_body_is_cut_to_its_head_on_a_character_boundary() {
+        // The two bytes of `é` straddle byte `TEXT_HEAD`.
+        let mut text = "a".repeat(TEXT_HEAD - 1);
+        text.push('é');
+        text.push_str("and more");
+        assert_eq!(card_body(&text), "a".repeat(TEXT_HEAD - 1));
+
+        let short = "short text ".repeat(10);
+        assert_eq!(card_body(&short), short);
     }
 
     #[test]

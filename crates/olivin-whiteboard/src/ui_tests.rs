@@ -31,6 +31,17 @@ fn close(a: Vec2, b: Vec2) -> bool {
     (a - b).length() < 1e-3
 }
 
+fn same_camera(a: Camera, b: Camera) -> bool {
+    close(a.center, b.center) && (a.zoom - b.zoom).abs() < 1e-3
+}
+
+/// The camera that shows `rect` with the padding the board leaves around it.
+fn fit_of(rect: Rect) -> Camera {
+    let mut camera = Camera::default();
+    camera.fit(rect, viewport(), FIT_PADDING);
+    camera
+}
+
 /// A camera that shows world (0, 0) at view (250, 250) and world (500, 300) at
 /// view (750, 550), at zoom 1.
 fn camera() -> Camera {
@@ -278,6 +289,44 @@ fn keys(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, keystrokes: &
     paint(view, cx);
 }
 
+/// A file card by its path in the document.
+fn file_card(id: &str, rect: Rect, path: &str) -> Node {
+    Node { kind: NodeType::File, file: Some(path.to_owned()), ..card(id, rect, "") }
+}
+
+/// Gives the view the texts of its file cards, the way the app does after
+/// loading them.
+fn set_texts(view: &Entity<WhiteboardView>, cx: &mut TestAppContext, pairs: &[(&str, &str)]) {
+    let texts = pairs.iter().map(|(path, text)| ((*path).to_owned(), (*text).to_owned())).collect();
+    view.update(cx, |view, cx| view.set_file_texts(texts, cx));
+}
+
+/// Paints another frame from `camera`, keeping the shapes of the frames before,
+/// so a reused shape stays reused and only a real reshape shows in its count.
+fn look(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
+    view.update(cx, |view, cx| {
+        view.camera.set(Some(camera));
+        cx.notify();
+    });
+    paint(view, cx);
+}
+
+/// Paints a frame that shapes every text again, so what it leaves in the cache
+/// is exactly what this frame drew.
+fn repaint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.text.borrow_mut().clear();
+        cx.notify();
+    });
+    paint(view, cx);
+}
+
+/// How many times the view shaped `body`, which tells a reused shape from a
+/// reshaped one.
+fn shapes(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> usize {
+    view.read_with(cx, |view, _| view.text.borrow().get(body).map_or(0, |shaped| shaped.shapes))
+}
+
 #[gpui::test]
 fn draws_an_empty_board(cx: &mut TestAppContext) {
     let (view, cx) = open(CanvasDoc::default(), cx);
@@ -344,9 +393,9 @@ fn draws_the_example_board_at_any_zoom(cx: &mut TestAppContext) {
             "a group label is card sized, at zoom {zoom}"
         );
         assert_eq!(
-            text_size(&view, cx, "Notes/Ideas.md"),
+            text_size(&view, cx, "Ideas"),
             Some((FONT_SIZE * zoom).max(MIN_FONT_SIZE)),
-            "the path of a file card is its text, at zoom {zoom}"
+            "a file card is titled with its file name, at zoom {zoom}"
         );
         assert_eq!(
             text_size(&view, cx, "talks about"),
@@ -360,7 +409,7 @@ fn draws_the_example_board_at_any_zoom(cx: &mut TestAppContext) {
     // label is drawn whether or not the ends it runs between are.
     for zoom in [2.0, Camera::MAX_ZOOM] {
         place(&view, cx, Camera { center, zoom });
-        assert!(text_size(&view, cx, "Notes/Ideas.md").is_none(), "a card outside the viewport is not drawn");
+        assert!(text_size(&view, cx, "Ideas").is_none(), "a card outside the viewport is not drawn");
         assert!(text_size(&view, cx, "Reading").is_some(), "the group around the viewport is drawn, at zoom {zoom}");
         assert!(text_size(&view, cx, "talks about").is_some(), "an edge label is drawn, at zoom {zoom}");
     }
@@ -1039,4 +1088,255 @@ fn an_escape_with_no_edit_open_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(board_of(&view, cx), before);
     assert!(!selected(&view, cx).is_empty(), "escape ends an edit, it does not clear the selection");
     assert!(events.borrow().is_empty());
+}
+
+/// A board holding one file card of the usual size, around the origin.
+fn file_board(path: &str) -> CanvasDoc {
+    let mut doc = CanvasDoc::default();
+    doc.nodes.push(file_card("note", Rect::from_origin_size(Vec2::ZERO, Vec2::new(400.0, 300.0)), path));
+    doc
+}
+
+#[gpui::test]
+fn a_file_card_shows_its_name_and_the_start_of_its_note(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
+    set_texts(&view, cx, &[("Notes/Ideas.md", "A note\nwith two lines")]);
+
+    place(&view, cx, camera());
+    assert_eq!(text_size(&view, cx, "Ideas"), Some(FONT_SIZE), "a file card is titled with its file name");
+    assert_eq!(text_size(&view, cx, "A note\nwith two lines"), Some(FONT_SIZE), "and shows the start of its note");
+    assert!(text_size(&view, cx, "Notes/Ideas.md").is_none(), "the path is not what a file card shows");
+}
+
+#[gpui::test]
+fn a_file_card_without_text_shows_its_name_alone(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
+    // The texts of a vault need not hold every card's path.
+    set_texts(&view, cx, &[("Notes/Other.md", "another note")]);
+
+    place(&view, cx, camera());
+    assert_eq!(
+        shaped(&view, cx),
+        vec![("Ideas".to_owned(), FONT_SIZE)],
+        "the name is all a file card without a note shows"
+    );
+}
+
+#[gpui::test]
+fn front_matter_is_skipped_in_a_file_card(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
+    set_texts(&view, cx, &[("Notes/Ideas.md", "---\ntags: [a]\n---\n# Title\nbody")]);
+
+    place(&view, cx, camera());
+    assert_eq!(text_size(&view, cx, "# Title\nbody"), Some(FONT_SIZE), "the note starts after its front matter");
+    assert!(shaped(&view, cx).iter().all(|(body, _)| !body.contains("tags")), "the front matter itself is not drawn");
+}
+
+#[gpui::test]
+fn a_long_note_is_cut_to_its_head(cx: &mut TestAppContext) {
+    // The two bytes of `é` straddle byte `TEXT_HEAD`, so the cut has to walk
+    // back to the boundary before it.
+    let mut text = "a".repeat(TEXT_HEAD - 1);
+    text.push('é');
+    text.push_str(&"b".repeat(98_000));
+    let (view, cx) = open(file_board("Notes/Long.md"), cx);
+    set_texts(&view, cx, &[("Notes/Long.md", text.as_str())]);
+
+    place(&view, cx, camera());
+    assert_eq!(text_size(&view, cx, &"a".repeat(TEXT_HEAD - 1)), Some(FONT_SIZE), "only the head is shaped");
+    assert!(
+        shaped(&view, cx).iter().all(|(body, _)| body.len() <= TEXT_HEAD),
+        "no card shapes more than {TEXT_HEAD} bytes"
+    );
+}
+
+#[gpui::test]
+fn a_file_card_too_small_for_a_line_shows_nothing(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.nodes.push(file_card("note", Rect::from_origin_size(Vec2::ZERO, Vec2::new(10.0, 10.0)), "Notes/Ideas.md"));
+    let (view, cx) = open(doc, cx);
+    set_texts(&view, cx, &[("Notes/Ideas.md", "a note")]);
+
+    place(&view, cx, camera());
+    assert!(shaped(&view, cx).is_empty(), "ten pixels leave no room for a name inside the padding");
+}
+
+#[gpui::test]
+fn set_file_texts_changes_what_a_card_shows(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
+    let events = events(&view, cx);
+
+    set_texts(&view, cx, &[("Notes/Ideas.md", "first note")]);
+    repaint(&view, cx);
+    assert!(text_size(&view, cx, "first note").is_some(), "a card shows the text it was given");
+
+    set_texts(&view, cx, &[("Notes/Ideas.md", "second note")]);
+    repaint(&view, cx);
+    assert!(text_size(&view, cx, "second note").is_some(), "the next text is shown");
+    assert!(text_size(&view, cx, "first note").is_none(), "and the one before it is gone");
+    assert!(events.borrow().is_empty(), "giving texts changes no document");
+}
+
+#[gpui::test]
+fn panning_reuses_a_shape_and_zooming_shapes_it_again(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.nodes.push(file_card(
+        "note",
+        Rect::from_center_size(camera().center, Vec2::new(400.0, 300.0)),
+        "Notes/Ideas.md",
+    ));
+    let (view, cx) = open(doc, cx);
+    set_texts(&view, cx, &[("Notes/Ideas.md", "a note")]);
+
+    place(&view, cx, camera());
+    assert_eq!(shapes(&view, cx, "Ideas"), 1, "the first frame shapes the name");
+
+    look(&view, cx, camera());
+    look(&view, cx, Camera { center: Vec2::new(200.0, 100.0), zoom: 1.0 });
+    assert_eq!(shapes(&view, cx, "Ideas"), 1, "another frame and a pan change neither text nor size");
+
+    look(&view, cx, Camera { center: Vec2::new(150.0, 50.0), zoom: 2.0 });
+    assert_eq!(shapes(&view, cx, "Ideas"), 2, "another zoom shapes it again");
+}
+
+#[gpui::test]
+fn adding_a_file_card_puts_it_in_the_middle_of_the_view_selected(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    // Panned and zoomed away from the default view, so the card's place shows
+    // which middle it was made in.
+    let cam = Camera { center: Vec2::new(500.0, 400.0), zoom: 2.0 };
+    place(&view, cx, cam);
+    // A press on the background focuses the board and selects nothing.
+    click(&view, cx, point(px(400.0), px(300.0)));
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    view.update(cx, |view, cx| view.add_file_card("Notes/New.md".to_owned(), cx));
+    paint(&view, cx);
+
+    let board = board_of(&view, cx);
+    let Some(card) = board.nodes.last() else {
+        panic!("the new file card is on top");
+    };
+    assert_eq!(card.kind, NodeType::File);
+    assert_eq!(card.file.as_deref(), Some("Notes/New.md"));
+    assert_eq!(
+        card.rect(),
+        Rect::from_center_size(cam.center, interact::FILE_CARD),
+        "the card is made in the middle of what the view shows"
+    );
+    assert_eq!(selected(&view, cx), vec![card.id.clone()], "and is the only selected card");
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()], "adding the card is reported once");
+    assert_eq!(steps(&view, cx), (true, false), "and is one step");
+
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "one step back takes the card away");
+}
+
+#[gpui::test]
+fn shift_1_fits_the_whole_board(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    let away = Camera { center: Vec2::new(900.0, 900.0), zoom: 3.0 };
+    place(&view, cx, away);
+    click(&view, cx, point(px(700.0), px(560.0)));
+    let events = events(&view, cx);
+
+    keys(&view, cx, "shift-1");
+    assert!(
+        same_camera(camera_of(&view, cx), fit(&board_of(&view, cx), viewport())),
+        "the whole board is fitted into the viewport, from {:?}",
+        camera_of(&view, cx)
+    );
+    assert!(events.borrow().is_empty(), "fitting the board changes no document");
+
+    // An empty board has nothing to fit, so the default view is shown.
+    view.update(cx, |view, cx| view.set_doc(CanvasDoc::default(), cx));
+    place(&view, cx, away);
+    click(&view, cx, point(px(700.0), px(560.0)));
+    keys(&view, cx, "shift-1");
+    assert_eq!(camera_of(&view, cx), Camera::default());
+}
+
+#[gpui::test]
+fn shift_2_fits_the_selection(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(500.0, 300.0)));
+    let events = events(&view, cx);
+
+    keys(&view, cx, "shift-2");
+    assert_eq!(camera_of(&view, cx), camera(), "with nothing selected there is nothing to fit");
+
+    view.update(cx, |view, cx| {
+        view.selected = vec![one.clone()];
+        cx.notify();
+    });
+    paint(&view, cx);
+    keys(&view, cx, "shift-2");
+    assert!(
+        same_camera(camera_of(&view, cx), fit_of(rect_of(&view, cx, &one))),
+        "one selected card is fitted: {:?}",
+        camera_of(&view, cx)
+    );
+
+    view.update(cx, |view, cx| {
+        view.selected = vec![one.clone(), two.clone()];
+        cx.notify();
+    });
+    paint(&view, cx);
+    keys(&view, cx, "shift-2");
+    let both = rect_of(&view, cx, &one).union(rect_of(&view, cx, &two));
+    assert!(
+        same_camera(camera_of(&view, cx), fit_of(both)),
+        "every selected card is fitted: {:?}",
+        camera_of(&view, cx)
+    );
+    assert!(events.borrow().is_empty(), "fitting the selection changes no document");
+}
+
+#[gpui::test]
+fn secondary_a_selects_every_node(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(500.0, 300.0)));
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    keys(&view, cx, "secondary-a");
+    assert_eq!(selected(&view, cx), vec![one, two], "every node, in the order of the document");
+    assert_eq!(board_of(&view, cx), before, "selecting changes no document");
+    assert!(events.borrow().is_empty(), "and reports nothing");
+
+    // Selecting everything again changes nothing either.
+    keys(&view, cx, "secondary-a");
+    assert_eq!(selected(&view, cx).len(), 2);
+    assert!(events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn the_board_keys_belong_to_the_editor_while_a_card_is_edited(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one".to_owned())));
+
+    // The shifted key types its character; the board does not fit itself.
+    keys(&view, cx, "shift-1->!");
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one!".to_owned())), "the editor keeps the shifted key");
+    assert_eq!(camera_of(&view, cx), camera(), "the board did not fit itself");
+
+    keys(&view, cx, "shift-2");
+    assert_eq!(camera_of(&view, cx), camera(), "nor did it fit a selection");
+
+    // The editor selects its own text, not every card of the board.
+    keys(&view, cx, "secondary-a");
+    assert!(selected(&view, cx).is_empty(), "opening an edit selected no card, and the key selected none either");
+    cx.simulate_input("X");
+    paint(&view, cx);
+    assert_eq!(editing(&view, cx), Some((one, "X".to_owned())), "the whole text was selected and replaced");
 }
