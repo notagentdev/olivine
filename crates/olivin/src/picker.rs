@@ -1,12 +1,31 @@
 //! The screen shown while no vault is open. Contract: `docs/contracts.md`, "olivin (the app)".
 
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock};
 
-use gpui::{Context, EventEmitter, IntoElement, PathPromptOptions, Render, Window, div, prelude::*, px};
+use gpui::{
+    Context, EventEmitter, Image, ImageFormat, ImageSource, Img, IntoElement, PathPromptOptions, Render, Stateful,
+    Window, div, img, prelude::*, px,
+};
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, theme};
 use olivin_vault::KnownVault;
 
 use crate::named;
+
+/// The app icon, built into the program: `assets/app-icon-256.png`, the 256 pixel
+/// picture of `assets/app-icon/`.
+const APP_ICON: &[u8] = include_bytes!("../assets/app-icon-256.png");
+
+/// The icon above the name of the app, 96 × 96 as `docs/design.md` says.
+fn app_icon() -> Stateful<Img> {
+    static ICON: LazyLock<Arc<Image>> =
+        LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())));
+    img(ImageSource::Image(ICON.clone()))
+        .id("app-icon")
+        .debug_selector(|| "app-icon".to_owned())
+        .flex_none()
+        .size(px(96.0))
+}
 
 /// The name shown for a vault: its folder name, or the whole path when it has none.
 pub fn folder_name(path: &Path) -> String {
@@ -110,7 +129,8 @@ impl Render for VaultPicker {
                     .justify_center()
                     .gap_3()
                     .p(px(16.0))
-                    .child(div().text_size(px(20.0)).child("Olivin"))
+                    .child(app_icon())
+                    .child(named(div(), "app-title").text_size(px(20.0)).child("Olivin"))
                     .child(
                         div()
                             .flex()
@@ -195,5 +215,128 @@ mod tests {
     fn folder_name_of_a_path() {
         assert_eq!(folder_name(Path::new("/home/me/Notes")), "Notes");
         assert_eq!(folder_name(Path::new("/")), "/");
+    }
+}
+
+/// The files beside the crate that carry the same icon: the bundle for macOS,
+/// the desktop entry for Linux, the program file for Windows.
+#[cfg(test)]
+mod packaging {
+    use std::path::{Path, PathBuf};
+
+    use super::APP_ICON;
+
+    /// A path from the root of the repository, where `packaging/` is.
+    fn repo(path: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(path)
+    }
+
+    fn read(path: &str) -> String {
+        std::fs::read_to_string(repo(path)).unwrap_or_else(|error| panic!("{path}: {error}"))
+    }
+
+    /// The text between `<string>` and `</string>` right after `<key>name</key>`.
+    fn plist_value(plist: &str, name: &str) -> Option<String> {
+        let after_key = plist.split(&format!("<key>{name}</key>")).nth(1)?;
+        let value = after_key.split_once("<string>")?.1;
+        value.split_once("</string>").map(|(value, _)| value.trim().to_owned())
+    }
+
+    #[test]
+    fn the_icon_in_the_program_is_a_png() {
+        assert!(APP_ICON.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]));
+    }
+
+    #[test]
+    fn the_macos_bundle_names_the_program_and_the_icon() {
+        let plist = read("packaging/macos/Info.plist");
+
+        assert_eq!(plist_value(&plist, "CFBundleExecutable").as_deref(), Some("olivin"));
+        assert_eq!(plist_value(&plist, "CFBundleIconFile").as_deref(), Some("Olivin"));
+        assert_eq!(plist_value(&plist, "CFBundleIdentifier").as_deref(), Some("org.olivin.Olivin"));
+        // The version of the workspace, which the crate is built with.
+        assert_eq!(plist_value(&plist, "CFBundleShortVersionString").as_deref(), Some(env!("CARGO_PKG_VERSION")));
+        assert!(repo("assets/app-icon/Olivin.icns").exists());
+    }
+
+    #[test]
+    fn the_linux_entry_names_the_icon_and_a_markdown_file() {
+        let entry = read("packaging/linux/olivin.desktop");
+
+        assert!(entry.lines().any(|line| line == "Icon=olivin"));
+        assert!(entry.lines().any(|line| line.starts_with("Exec=olivin")));
+        assert!(entry.lines().any(|line| line.starts_with("MimeType=") && line.contains("text/markdown")));
+    }
+
+    #[test]
+    fn the_windows_icon_the_build_script_names_is_there() {
+        // The same file `build.rs` gives the resource compiler.
+        assert!(repo("assets/app-icon/olivin.ico").exists());
+    }
+}
+
+#[cfg(test)]
+mod ui_tests {
+    //! The picker drawn on a real window by gpui's test support.
+
+    use gpui::{AnyView, Bounds, Entity, Pixels, TestAppContext, VisualTestContext, point, px, size};
+
+    use super::*;
+
+    const WIDTH: f32 = 900.0;
+    const HEIGHT: f32 = 700.0;
+
+    fn open(cx: &mut TestAppContext) -> (Entity<VaultPicker>, &mut VisualTestContext) {
+        cx.update(olivin_ui::init);
+        let vaults = [KnownVault { path: PathBuf::from("/notes"), last_opened: 1 }];
+        let (view, cx) = cx.add_window_view(|_, cx| VaultPicker::new(vaults.to_vec(), cx));
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        paint(&view, cx);
+        (view, cx)
+    }
+
+    fn paint(view: &Entity<VaultPicker>, cx: &mut VisualTestContext) {
+        cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(view.clone()));
+        cx.update(|window, _| window.refresh());
+    }
+
+    fn bounds(cx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
+        let selector: &'static str = Box::leak(key.to_owned().into_boxed_str());
+        cx.debug_bounds(selector).unwrap_or_else(|| panic!("no element called {key:?}"))
+    }
+
+    #[gpui::test]
+    fn the_icon_stands_above_the_name(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx);
+
+        let icon = bounds(cx, "app-icon");
+        assert_eq!(icon.size, size(px(96.0), px(96.0)));
+        let title = bounds(cx, "app-title");
+        assert!(icon.bottom() <= title.top(), "{icon:?} stands above {title:?}");
+    }
+
+    #[gpui::test]
+    fn the_names_the_contract_gives_still_work(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx);
+
+        assert!(cx.debug_bounds("open folder").is_some());
+        assert!(cx.debug_bounds("vault /notes").is_some());
+    }
+
+    #[gpui::test]
+    fn the_icon_is_a_picture_the_program_can_draw(cx: &mut TestAppContext) {
+        let (_view, cx) = open(cx);
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec()));
+
+        // Decoding happens off the UI thread; the second look is after it.
+        cx.update(|window, app| image.clone().use_render_image(window, app));
+        cx.run_until_parked();
+        let drawn = cx.update(|window, app| image.clone().get_render_image(window, app));
+
+        let size = drawn.map(|drawn| {
+            let size = drawn.size(0);
+            (size.width.0, size.height.0)
+        });
+        assert_eq!(size, Some((256, 256)));
     }
 }

@@ -8,6 +8,10 @@ use std::time::Duration;
 use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use olivin::root::{Launch, Root};
 
+/// The application id of the window: the name of the desktop entry in
+/// `packaging/linux/olivin.desktop`, so that Linux shows its icon for it.
+const APP_ID: &str = "olivin";
+
 fn main() {
     Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
         olivin_ui::init(cx);
@@ -29,6 +33,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
             titlebar: Some(TitlebarOptions { title: Some("Olivin".into()), ..Default::default() }),
+            app_id: Some(APP_ID.to_owned()),
             ..Default::default()
         };
         let launch = Launch::from_args(std::env::args().skip(1));
@@ -47,4 +52,18 @@ fn main() {
             cx.activate(true);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::APP_ID;
+
+    /// The window and the desktop entry are one name: Linux finds the entry's
+    /// icon for the window by it.
+    #[test]
+    fn the_desktop_entry_has_the_id_of_the_window() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packaging/linux/olivin.desktop");
+        let entry = std::fs::read_to_string(path).expect("the desktop entry");
+        assert!(entry.lines().any(|line| line == format!("StartupWMClass={APP_ID}")), "{entry}");
+    }
 }

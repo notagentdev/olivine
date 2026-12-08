@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Olivin
+GenericName=Note editor
+Comment=A local-first knowledge base of Markdown notes
+Exec=olivin %F
+Icon=olivin
+Terminal=false
+Categories=Office;TextEditor;
+MimeType=text/markdown;text/x-markdown;
+Keywords=notes;markdown;vault;graph;whiteboard;
+StartupWMClass=olivin
