@@ -14,7 +14,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 fn main() {
     let seconds: u64 = std::env::args().nth(1).and_then(|arg| arg.parse().ok()).unwrap_or(5);
 
-    Application::new().run(move |cx: &mut App| {
+    Application::new().with_assets(olivin_ui::Assets).run(move |cx: &mut App| {
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);
