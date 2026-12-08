@@ -10,7 +10,7 @@ Project language is English: code, comments, commit messages, docs.
 These are checked before anything is merged. Work that breaks one is rejected.
 
 1. **Clippy is 0/0.** `cargo clippy --workspace --all-targets -- -D warnings` prints no warning and no error. Do not silence a lint with `#[allow]`; fix the code.
-2. **No `unwrap()` and no `expect()` in production code.** Not one. Handle the error: `?`, `match`, `let … else`, `unwrap_or`, `unwrap_or_default`, `ok_or`. Tests (`#[cfg(test)]`, `tests/`) may use them. `panic!`, `todo!`, `unimplemented!`, `unreachable!` and indexing that can go out of bounds are the same thing in disguise: not in production code.
+2. **No `unwrap()` and no `expect()` in production code.** Not one. Handle the error: `?`, `match`, `let … else`, `unwrap_or`, `unwrap_or_default`, `ok_or`. Tests (`#[cfg(test)]`, `tests/`) may use them. `panic!`, `todo!`, `unimplemented!`, `unreachable!` and indexing or slicing that can go out of bounds (`a[i]`, `&s[a..b]`) are the same thing in disguise: not in production code. Clippy denies `unwrap`, `expect`, indexing and string slicing; iterate, or use `get` and handle `None`.
 3. **No `unsafe`.** It is forbidden workspace-wide.
 4. **Do not touch the Rust toolchain.** Never run `rustup update`, `rustup default`, `rustup toolchain install` or `rustup component add`. The toolchain is pinned in `rust-toolchain.toml` and is already installed.
 5. **Save disk space.** Never build with `--release`. Never change `[profile.*]` in the root `Cargo.toml` (no debug info, no incremental caches, on purpose). Do not set `CARGO_TARGET_DIR`. Do not create extra target directories.

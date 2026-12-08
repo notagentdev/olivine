@@ -27,10 +27,13 @@ serde_json = { version = "1", features = ["preserve_order"] }
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
-# No unwrap/expect in production code. Tests may use them (see clippy.toml).
+# Nothing that can panic in production code: no unwrap/expect, no indexing or
+# slicing that can go out of bounds. Tests may use them (see clippy.toml).
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
 
 # One profile for everything we build while developing:
 # - no debug info and no incremental caches, because disk space is tight;
