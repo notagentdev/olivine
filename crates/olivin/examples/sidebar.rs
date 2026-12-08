@@ -64,6 +64,8 @@ fn main() -> ExitCode {
 
     Application::new().run(move |cx: &mut App| {
         olivin_ui::init(cx);
+        // The rename field is an editor: its keys are bound by the editor crate.
+        olivin_editor::init(cx);
         let name = vault.name();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(300.), px(700.)), cx))),
@@ -82,9 +84,14 @@ fn main() -> ExitCode {
         let opened = cx.open_window(options, move |_, cx| {
             cx.new(move |cx| {
                 let view = SidebarOnly::new(name, entries, cx);
-                if let Some(path) = first_open.as_ref() {
-                    view.sidebar.update(cx, |sidebar, cx| sidebar.set_active(Some(path.clone()), cx));
-                }
+                // A whiteboard is what the app shows here, so a file may be added
+                // to one: the example turns the offer on.
+                view.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.set_board_open(true, cx);
+                    if let Some(path) = first_open.as_ref() {
+                        sidebar.set_active(Some(path.clone()), cx);
+                    }
+                });
                 view
             })
         });
