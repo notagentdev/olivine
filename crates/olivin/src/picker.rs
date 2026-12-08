@@ -2,9 +2,11 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, EventEmitter, IntoElement, PathPromptOptions, Render, SharedString, Window, div, prelude::*, px};
+use gpui::{Context, EventEmitter, IntoElement, PathPromptOptions, Render, Window, div, prelude::*, px};
 use olivin_ui::theme;
 use olivin_vault::KnownVault;
+
+use crate::named;
 
 /// The name shown for a vault: its folder name, or the whole path when it has none.
 pub fn folder_name(path: &Path) -> String {
@@ -41,6 +43,12 @@ impl VaultPicker {
         self.error = error;
         cx.notify();
     }
+
+    /// The error line under the list, when there is one.
+    #[cfg(test)]
+    pub(crate) fn error_for_test(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
 }
 
 impl Render for VaultPicker {
@@ -57,8 +65,7 @@ impl Render for VaultPicker {
             let path = vault.path.display().to_string();
             let open = vault.path.clone();
             list = list.child(
-                div()
-                    .id(SharedString::from(format!("vault {path}")))
+                named(div(), format!("vault {path}"))
                     .flex()
                     .flex_col()
                     .px_3()
@@ -92,8 +99,7 @@ impl Render for VaultPicker {
                     .child(list)
                     .children(self.error.as_ref().map(|error| div().text_color(theme.accent).child(error.clone())))
                     .child(
-                        div()
-                            .id("open folder")
+                        named(div(), "open folder")
                             .px_3()
                             .py_2()
                             .rounded_md()

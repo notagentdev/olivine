@@ -60,14 +60,16 @@ impl<'a> Tree<'a> {
             .iter()
             .enumerate()
             // `false` sorts before `true`, so folders come first.
-            .map(|(at, node)| (parents[at], !node.is_dir, node.name.to_lowercase(), node.name, at))
+            .map(|(at, node)| {
+                (parents.get(at).copied().flatten(), !node.is_dir, node.name.to_lowercase(), node.name, at)
+            })
             .collect();
         order.sort_unstable_by(|a, b| (a.0, a.1, &a.2, a.3).cmp(&(b.0, b.1, &b.2, b.3)));
 
         let mut roots = Vec::new();
         for (parent, _, _, _, at) in order {
-            match parent {
-                Some(parent) => nodes[parent].children.push(at),
+            match parent.and_then(|parent| nodes.get_mut(parent)) {
+                Some(parent) => parent.children.push(at),
                 None => roots.push(at),
             }
         }
@@ -80,7 +82,7 @@ impl<'a> Tree<'a> {
         let mut rows = Vec::with_capacity(self.nodes.len());
         let mut stack: Vec<(usize, usize)> = self.roots.iter().rev().map(|&at| (at, 0)).collect();
         while let Some((at, depth)) = stack.pop() {
-            let node = &self.nodes[at];
+            let Some(node) = self.nodes.get(at) else { continue };
             let is_expanded = node.is_dir && expanded.contains(node.path);
             rows.push(Row { path: node.path, name: node.name, depth, is_dir: node.is_dir, expanded: is_expanded });
             if is_expanded {

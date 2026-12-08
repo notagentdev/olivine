@@ -272,6 +272,12 @@ impl GraphView {
         cx.notify();
     }
 
+    /// The id the highlighted node was last given, whether or not the current
+    /// graph has a node of it.
+    pub fn highlighted(&self) -> Option<&str> {
+        self.highlighted_id.as_deref()
+    }
+
     fn resolve_highlighted(&mut self) {
         self.highlighted = self
             .highlighted_id
@@ -1021,6 +1027,15 @@ mod ui_tests {
         view.read_with(cx, |view, _| view.drag)
     }
 
+    fn highlighted(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Option<String> {
+        view.read_with(cx, |view, _| view.highlighted().map(str::to_owned))
+    }
+
+    /// The node the view marks, by index.
+    fn marked(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Option<u32> {
+        view.read_with(cx, |view, _| view.highlighted)
+    }
+
     fn hovered(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Option<u32> {
         view.read_with(cx, |view, _| view.hovered)
     }
@@ -1185,6 +1200,35 @@ mod ui_tests {
         view.update(cx, |view, cx| view.set_highlighted(Some("gone.md".to_owned()), cx));
         paint(&view, cx);
         assert_eq!(view.read_with(cx, |view, _| view.highlighted), None, "an unknown id marks nothing");
+    }
+
+    /// The id reads back as given, even for a graph that has no such node, and
+    /// a later graph marks it or nothing without `set_highlighted` again.
+    #[gpui::test]
+    fn highlighted_reads_back_the_id_and_follows_a_new_graph(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        assert_eq!(highlighted(&view, cx), None, "nothing is highlighted at first");
+
+        view.update(cx, |view, cx| view.set_highlighted(Some("b.md".to_owned()), cx));
+        assert_eq!(highlighted(&view, cx).as_deref(), Some("b.md"));
+        assert_eq!(marked(&view, cx), Some(1));
+
+        view.update(cx, |view, cx| view.set_highlighted(Some("gone.md".to_owned()), cx));
+        assert_eq!(highlighted(&view, cx).as_deref(), Some("gone.md"), "an unknown id is remembered too");
+        assert_eq!(marked(&view, cx), None, "an unknown id marks nothing yet");
+
+        let with_gone = GraphData { nodes: vec![graph_node("gone.md", NodeKind::Note, 0)], edges: Vec::new() };
+        view.update(cx, |view, cx| view.set_graph(with_gone, cx));
+        assert_eq!(marked(&view, cx), Some(0), "a graph that brings the node marks it");
+        assert_eq!(highlighted(&view, cx).as_deref(), Some("gone.md"));
+
+        view.update(cx, |view, cx| view.set_graph(triangle(), cx));
+        assert_eq!(marked(&view, cx), None, "a graph that loses it marks nothing");
+        assert_eq!(highlighted(&view, cx).as_deref(), Some("gone.md"), "but the id stays");
+
+        view.update(cx, |view, cx| view.set_highlighted(None, cx));
+        assert_eq!(highlighted(&view, cx), None);
+        assert_eq!(marked(&view, cx), None);
     }
 
     #[gpui::test]
