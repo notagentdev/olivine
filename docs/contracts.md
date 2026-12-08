@@ -150,7 +150,7 @@ impl GraphView {
 pub enum GraphViewEvent { NodeActivated(String) }
 ```
 
-- `set_graph`: nodes whose `id` was already shown keep their position, the camera stays. The first non-empty graph is fitted into view.
+- `set_graph`: nodes whose `id` was already shown keep their position; a new node starts next to a neighbour. The camera stays, except for the first non-empty graph: the camera follows that one while its layout unfolds, until the layout rests or the user moves the camera. A double-click on the background fits the whole graph again.
 - `set_highlighted`: marks one node, e.g. the note open in the editor.
 - `NodeActivated(id)` is emitted when the user clicks a node without dragging it.
 
@@ -179,12 +179,14 @@ impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self;
     pub fn text(&self) -> &str;
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>);
+    pub fn move_to_end(&mut self, cx: &mut Context<Self>);
 }
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
 ```
 
 - `init` binds the editor's keys. The app calls it once at startup.
 - `Changed` after every edit by the user, not after `set_text`. `SaveRequested` on `secondary-s`.
+- `move_to_end` puts the caret after the last character, with no selection. It emits nothing.
 - `OpenLink(link)` when the user clicks a link with the `secondary` modifier held; `link` is the `olivin_core::Link` under the pointer. The editor does not resolve it: the app does, with `LinkIndex::resolve`.
 - The enum will grow: match the variants you need and ignore the rest.
 
