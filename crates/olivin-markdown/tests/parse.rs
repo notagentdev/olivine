@@ -223,26 +223,31 @@ fn table_of_small_inputs() {
 fn offsets_are_byte_offsets_of_the_original_text() {
     let text = "äöü [[Note]]";
     let note = parse(text);
-    assert_eq!(note.links[0].range, 7..15);
-    assert_eq!(&text[note.links[0].range.clone()], "[[Note]]");
+    let link = note.links.first().unwrap();
+    assert_eq!(link.range, 7..15);
+    assert_eq!(text.get(link.range.clone()), Some("[[Note]]"));
 
     let text = "😀 ![[pic.png]]";
     let note = parse(text);
-    assert_eq!(note.links[0].range, 5..17);
-    assert_eq!(&text[note.links[0].range.clone()], "![[pic.png]]");
+    let link = note.links.first().unwrap();
+    assert_eq!(link.range, 5..17);
+    assert_eq!(text.get(link.range.clone()), Some("![[pic.png]]"));
 
     let text = "## Überschrift 中文";
     let note = parse(text);
-    assert_eq!(note.headings[0].offset, 0);
-    assert_eq!(note.headings[0].text, "Überschrift 中文");
+    let heading = note.headings.first().unwrap();
+    assert_eq!(heading.offset, 0);
+    assert_eq!(heading.text, "Überschrift 中文");
     assert_eq!(note.title, None);
 
     let text = "eins\r\n[[zwei]]\r\n# drei\r\n";
     let note = parse(text);
-    assert_eq!(note.links[0].range, 6..14);
-    assert_eq!(&text[note.links[0].range.clone()], "[[zwei]]");
-    assert_eq!(note.headings[0].offset, 16);
-    assert_eq!(&text[note.headings[0].offset..], "# drei\r\n");
+    let link = note.links.first().unwrap();
+    assert_eq!(link.range, 6..14);
+    assert_eq!(text.get(link.range.clone()), Some("[[zwei]]"));
+    let heading = note.headings.first().unwrap();
+    assert_eq!(heading.offset, 16);
+    assert_eq!(text.get(heading.offset..), Some("# drei\r\n"));
 }
 
 /// The parts of a link, borrowed from the note text.
@@ -305,7 +310,7 @@ fn sample_sources() -> Vec<&'static str> {
 #[test]
 fn sample_note_links_slice_back_to_their_source() {
     let note = parse(SAMPLE);
-    let sources: Vec<&str> = note.links.iter().map(|l| &SAMPLE[l.range.clone()]).collect();
+    let sources: Vec<&str> = note.links.iter().map(|l| SAMPLE.get(l.range.clone()).unwrap()).collect();
     assert_eq!(sources, sample_sources());
 
     assert_eq!(note.title.as_deref(), Some("Sample note"));
@@ -315,7 +320,7 @@ fn sample_note_links_slice_back_to_their_source() {
     let headings: Vec<(u8, &str)> = note.headings.iter().map(|h| (h.level, h.text.as_str())).collect();
     assert_eq!(headings, vec![(1, "Sample note"), (2, "Sub heading"), (4, "Deeper")]);
     for heading in &note.headings {
-        assert!(SAMPLE[heading.offset..].starts_with('#'), "heading offset {heading:?}");
+        assert!(SAMPLE.get(heading.offset..).is_some_and(|rest| rest.starts_with('#')), "heading offset {heading:?}");
     }
 
     let parts: Vec<Parts> = note
@@ -351,7 +356,7 @@ fn crlf_gives_the_same_note_with_shifted_offsets() {
     assert_eq!(lf.aliases, crlf.aliases);
     assert_eq!(lf.tags, crlf.tags);
 
-    let sources: Vec<&str> = crlf.links.iter().map(|l| &crlf_text[l.range.clone()]).collect();
+    let sources: Vec<&str> = crlf.links.iter().map(|l| crlf_text.get(l.range.clone()).unwrap()).collect();
     assert_eq!(sources, sample_sources());
 
     let shape = |note: &ParsedNote| -> Vec<Shape> {
@@ -363,9 +368,12 @@ fn crlf_gives_the_same_note_with_shifted_offsets() {
         |note: &ParsedNote| -> Vec<(u8, String)> { note.headings.iter().map(|h| (h.level, h.text.clone())).collect() };
     assert_eq!(headings(&lf), headings(&crlf));
     for heading in &crlf.headings {
-        assert!(crlf_text[heading.offset..].starts_with('#'), "heading offset {heading:?}");
+        assert!(
+            crlf_text.get(heading.offset..).is_some_and(|rest| rest.starts_with('#')),
+            "heading offset {heading:?}"
+        );
     }
-    assert!(crlf.headings[1].offset > lf.headings[1].offset);
+    assert!(crlf.headings.get(1).unwrap().offset > lf.headings.get(1).unwrap().offset);
 }
 
 const NASTY: &[&str] = &[
@@ -461,18 +469,72 @@ tags: [x, '#y']
 fn parse_never_panics() {
     for text in [SAMPLE, BUILT] {
         for i in 0..=text.len() {
-            if text.is_char_boundary(i) {
-                let _ = parse(&text[..i]);
+            if let Some(prefix) = text.get(..i) {
+                let _ = parse(prefix);
             }
         }
         let crlf = text.replace('\n', "\r\n");
         for i in 0..=crlf.len() {
-            if crlf.is_char_boundary(i) {
-                let _ = parse(&crlf[..i]);
+            if let Some(prefix) = crlf.get(..i) {
+                let _ = parse(prefix);
             }
         }
     }
     for text in NASTY {
         let _ = parse(text);
+    }
+}
+
+/// A note that uses every construct the parser knows, each with umlauts, Cyrillic,
+/// CJK, an emoji or a combining mark right before it, inside it and right after it.
+const MIXED: &str = "\
+---
+title: \"Über 東京 🎉\"
+aliases: [Café Kränzchen, Привет из Москвы, 東京の夜]
+tags: [naïve, 标签, тег]
+---
+# Überschrift 🎉e\u{0301}
+
+Ein #tag-ümlaut, ein #标签, ein abgebrochenes #tag🎉 und #2024-plan am Ende.
+
+- Punkt mit einem [[Café Kränzchen]] Wikilink
+- [[東京の夜#見出し|別名 エイリアス]], [[Naïve Bayes#Naïve]], [[Über den Wolken#^ä]]
+- ein Embed ![[Привет из Москвы]] und ![[Ελληνικά|griechisch]] und ![[😀]]
+- verschachtelt [[ä [[b]] c]], offen [[д, und [eckig] ohne Link.
+
+Ein [Markdown](<Ærøskøbing.md>) Link, ein [Alias テキスト](Bächle%20und%20Brunnen.md#Über),
+ein ![Embed](東京.md), ein [Schema](https://例子.example), ein [kaputt( und [](#見出し).
+
+Inline `code #keinTag [[kein Link]] 😀` und ``ein `Tick` naïve`` und ein offenes `x #tag.
+
+```rust
+# keine Überschrift #keinTag [[kein Link]] 🎉
+```
+
+~~~~
+## 見出し im Zaun ## #trotzdem
+~~~~
+
+###### sechs 見出し ######
+####### sieben #tag
+#nospace🙂 und ##  #tag  und ein Ende без Нового года 😀👍🏽
+";
+
+/// Cutting a note anywhere, including inside a multi-byte character's worth of bytes,
+/// must never panic, and every range the parser reports must be a range of whole
+/// characters inside the text it was given.
+#[test]
+fn every_prefix_of_a_mixed_note_parses_on_character_boundaries() {
+    for cut in (0..=MIXED.len()).filter(|cut| MIXED.is_char_boundary(*cut)) {
+        let Some(prefix) = MIXED.get(..cut) else { continue };
+        let note = parse(prefix);
+        for link in &note.links {
+            let range = link.range.clone();
+            assert!(prefix.get(range.clone()).is_some(), "cut {cut}: {link:?} is not a range of {prefix:?}");
+        }
+        for heading in &note.headings {
+            assert!(prefix.is_char_boundary(heading.offset), "cut {cut}: {heading:?} starts inside a character");
+            assert!(prefix.get(heading.offset..).is_some(), "cut {cut}: {heading:?} starts past the end of the text");
+        }
     }
 }
