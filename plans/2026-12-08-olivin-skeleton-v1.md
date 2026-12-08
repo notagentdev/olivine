@@ -39,12 +39,12 @@ Execution model: one orchestrator (root) and up to eight notagent-lite workers o
 
 ### Second stage: the first features on the skeleton
 
-- [ ] 18. Show notes as styled Markdown source in the editor, and give the editor a single-line input mode for search fields.
-- [ ] 19. Add name matching, full-text search, link rewriting for renames and the local graph to the index.
-- [ ] 20. Keep the graph view within one display refresh at 10,000 nodes by lowering detail while the picture moves, with the full picture at rest.
-- [ ] 21. Let whiteboard file cards show their note, add fit-to-view keys and a way to add a note as a card.
-- [ ] 22. Add the links panel, the workspace keys and quitting with a save to the app.
-- [ ] 23. Build the quick switcher, the search panel, renaming and deleting from the sidebar, graph filters and the local graph into the app on top of steps 18 to 22.
+- [x] 18. Show notes as styled Markdown source in the editor, and give the editor a single-line input mode for search fields.
+- [x] 19. Add name matching, full-text search, link rewriting for renames and the local graph to the index.
+- [x] 20. Keep the graph view within one display refresh at 10,000 nodes by lowering detail while the picture moves, with the full picture at rest.
+- [x] 21. Let whiteboard file cards show their note, add fit-to-view keys and a way to add a note as a card.
+- [x] 22. Add the links panel, the workspace keys and quitting with a save to the app.
+- [x] 23. Build the quick switcher, the search panel, renaming and deleting from the sidebar, graph filters and the local graph into the app on top of steps 18 to 22.
 
 ## Verification Criteria
 
