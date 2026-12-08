@@ -3687,6 +3687,7 @@ dependencies = [
  "olivin-ui",
  "olivin-vault",
  "olivin-whiteboard",
+ "tempfile",
 ]
 
 [[package]]

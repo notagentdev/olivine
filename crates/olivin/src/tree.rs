@@ -1,0 +1,95 @@
+//! The file tree the sidebar shows: one row per visible entry, in display order.
+//!
+//! The tree is prepared once per change of the entries, because the sidebar asks
+//! for its rows on every redraw.
+
+use std::collections::{HashMap, HashSet};
+
+use olivin_core::{FileKind, VaultPath};
+use olivin_vault::Entry;
+
+/// One visible line of the file tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row<'a> {
+    pub path: &'a VaultPath,
+    /// What to show: notes without their `.md`, everything else as the file name.
+    pub name: &'a str,
+    /// 0 for entries at the vault root level.
+    pub depth: usize,
+    pub is_dir: bool,
+    pub expanded: bool,
+}
+
+struct Node<'a> {
+    path: &'a VaultPath,
+    name: &'a str,
+    is_dir: bool,
+    children: Vec<usize>,
+}
+
+/// The entries of a vault, sorted into a tree once.
+pub struct Tree<'a> {
+    nodes: Vec<Node<'a>>,
+    roots: Vec<usize>,
+}
+
+impl<'a> Tree<'a> {
+    pub fn new(entries: &'a [Entry]) -> Self {
+        let mut nodes: Vec<Node<'a>> = entries
+            .iter()
+            .map(|entry| Node {
+                path: &entry.path,
+                name: if !entry.is_dir && entry.path.kind() == FileKind::Note {
+                    entry.path.stem()
+                } else {
+                    entry.path.file_name()
+                },
+                is_dir: entry.is_dir,
+                children: Vec::new(),
+            })
+            .collect();
+
+        let positions: HashMap<&VaultPath, usize> =
+            nodes.iter().enumerate().map(|(at, node)| (node.path, at)).collect();
+        let parents: Vec<Option<usize>> =
+            nodes.iter().map(|node| node.path.parent().and_then(|parent| positions.get(&parent).copied())).collect();
+
+        // Folders before files, then by name without case, then by the exact name.
+        // Sorting the whole list once leaves every group in order.
+        let mut order: Vec<(Option<usize>, bool, String, &str, usize)> = nodes
+            .iter()
+            .enumerate()
+            // `false` sorts before `true`, so folders come first.
+            .map(|(at, node)| (parents[at], !node.is_dir, node.name.to_lowercase(), node.name, at))
+            .collect();
+        order.sort_unstable_by(|a, b| (a.0, a.1, &a.2, a.3).cmp(&(b.0, b.1, &b.2, b.3)));
+
+        let mut roots = Vec::new();
+        for (parent, _, _, _, at) in order {
+            match parent {
+                Some(parent) => nodes[parent].children.push(at),
+                None => roots.push(at),
+            }
+        }
+        Self { nodes, roots }
+    }
+
+    /// The rows the sidebar shows, top to bottom: only entries whose every parent
+    /// folder is expanded, and the children of an expanded folder.
+    pub fn rows(&self, expanded: &HashSet<VaultPath>) -> Vec<Row<'a>> {
+        let mut rows = Vec::with_capacity(self.nodes.len());
+        let mut stack: Vec<(usize, usize)> = self.roots.iter().rev().map(|&at| (at, 0)).collect();
+        while let Some((at, depth)) = stack.pop() {
+            let node = &self.nodes[at];
+            let is_expanded = node.is_dir && expanded.contains(node.path);
+            rows.push(Row { path: node.path, name: node.name, depth, is_dir: node.is_dir, expanded: is_expanded });
+            if is_expanded {
+                stack.extend(node.children.iter().rev().map(|&child| (child, depth + 1)));
+            }
+        }
+        rows
+    }
+}
+
+#[cfg(test)]
+mod tests;
