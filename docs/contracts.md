@@ -309,7 +309,15 @@ impl Sidebar {
     pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>);
     pub fn set_active(&mut self, path: Option<VaultPath>, cx: &mut Context<Self>);
 }
-pub enum SidebarEvent { Open(VaultPath), NewNote, NewCanvas, OpenGraph, CloseVault }
+impl Sidebar {
+    pub fn begin_rename(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>);
+    pub fn set_board_open(&mut self, open: bool, cx: &mut Context<Self>);
+}
+pub enum SidebarEvent {
+    Open(VaultPath), NewNote, NewCanvas, OpenGraph, CloseVault,
+    Rename { from: VaultPath, name: String }, Delete(VaultPath),
+    NewNoteIn(Option<VaultPath>), NewFolderIn(Option<VaultPath>), AddToBoard(VaultPath),
+}
 
 // tabs.rs: the tab bar. It shows what it is given; the workspace owns the tabs.
 pub struct TabLabel { pub title: String, pub dirty: bool }
@@ -326,6 +334,22 @@ impl LinksPanel {
 }
 pub enum LinksPanelEvent { Open(VaultPath) }
 
+// switcher.rs: find a file by typing part of its name. Shown over the workspace.
+pub fn init(cx: &mut App);
+impl Switcher {
+    pub fn new(cx: &mut Context<Self>) -> Self;
+    pub fn set_matches(&mut self, matches: Vec<FileMatch>, cx: &mut Context<Self>);
+}
+pub enum SwitcherEvent { Query(String), Open(VaultPath), Create(String), Dismiss }
+
+// search_panel.rs: full-text search. Shown in place of the file tree.
+pub fn init(cx: &mut App);
+impl SearchPanel {
+    pub fn new(cx: &mut Context<Self>) -> Self;
+    pub fn set_results(&mut self, results: Vec<SearchResult>, cx: &mut Context<Self>);
+}
+pub enum SearchPanelEvent { Query(String), Open { path: VaultPath, offset: usize }, Dismiss }
+
 // live.rs: changes made on disk by other programs, delivered on the UI thread.
 pub fn watch(vault: &Vault, cx: &mut App, on_events: impl FnMut(Vec<VaultEvent>, &mut App) + 'static) -> Result<LiveVault, VaultError>;
 pub fn coalesce(events: Vec<VaultEvent>) -> Vec<VaultEvent>;
@@ -337,6 +361,10 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - `Root`: `Launch::vault` opens that vault at once; otherwise the picker is shown. `Session::load` runs off the UI thread. After loading, `Launch::open` goes to `Workspace::open_path` and `Launch::graph` to `Workspace::open_graph`.
 - `Workspace::save_all` writes every unsaved tab now. `Root` calls it before the vault or the window closes.
 - `Sidebar` owns which folders are expanded. `set_entries` keeps that state and the scroll position. `set_active` marks one row, expands its parent folders and scrolls it into view.
+- Sidebar menu: a click with the right mouse button on a row opens a small menu at the pointer. On a file: Rename, Delete, and "Add to whiteboard" while `set_board_open(true)`. On a folder: New note here, New folder here, Rename, Delete. On the empty space below the rows: New note, New folder. A choice emits the event (`NewNoteIn(None)` / `NewFolderIn(None)` for the vault root) and closes the menu; so does a click elsewhere or `escape`, without an event.
+- Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
+- `Switcher`: an input field and below it the matches it was last given, at most 50 rows: file name without `.md` with the matched characters marked, the folder muted. Every change of the field emits `Query(text)`, and so does the moment the switcher is shown; the workspace answers with `set_matches`. `down` / `up` move the marked row and wrap around; `enter` emits `Open` for the marked row, or `Create(text)` when there is no match and the text is not blank; `shift-enter` always emits `Create(text)` for a text that is not blank; a click on a row emits `Open`; `escape` emits `Dismiss`.
+- `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }`, on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
 - `TabBar` events carry the index into the list last given to `set_tabs`.
 - `LinksPanel` shows two lists for `note`: the notes that link to it and the files it links to, each with a count; a click on a row emits `Open`. With no note it says so.
 - Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel. `secondary-q` quits the app after saving everything.
