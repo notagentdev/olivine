@@ -28,15 +28,20 @@ fn graph(node_count: u32) -> GraphData {
     let mut edges = Vec::with_capacity(node_count as usize * 4);
     for source in 1..node_count {
         let mut added: [Option<u32>; 4] = [None; 4];
-        for slot in 0..4 {
+        for slot in 0..added.len() {
             let target = (next() % source).min(next() % source);
-            if added.contains(&Some(target)) {
+            if added.iter().flatten().any(|&seen| seen == target) {
                 continue;
             }
-            added[slot] = Some(target);
+            if let Some(slot) = added.get_mut(slot) {
+                *slot = Some(target);
+            }
             edges.push(GraphEdge { source, target });
-            nodes[source as usize].degree += 1;
-            nodes[target as usize].degree += 1;
+            for end in [source, target] {
+                if let Some(node) = nodes.get_mut(end as usize) {
+                    node.degree += 1;
+                }
+            }
         }
     }
     GraphData { nodes, edges }

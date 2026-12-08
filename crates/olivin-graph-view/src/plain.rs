@@ -173,8 +173,11 @@ pub fn seed_positions(positions: &mut [Option<Vec2>], edges: &[(u32, u32)]) {
     for &(a, b) in edges {
         let (a, b) = (a as usize, b as usize);
         if a < count && b < count && a != b {
-            neighbours[a].push(b as u32);
-            neighbours[b].push(a as u32);
+            for (from, to) in [(a, b), (b, a)] {
+                if let Some(list) = neighbours.get_mut(from) {
+                    list.push(to as u32);
+                }
+            }
         }
     }
     let mut sum = Vec2::ZERO;
