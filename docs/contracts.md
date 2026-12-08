@@ -169,6 +169,7 @@ pub enum WhiteboardEvent { Changed, OpenFile(String) }
 - `init` binds the whiteboard's keys (undo, redo, delete). The app calls it once at startup.
 - `Changed` is emitted once after every user action that changed the document, including undo and redo. `OpenFile(path)` when a file card is double-clicked.
 - `set_doc` shows another state of the same board (the file changed on disk): the camera stays, selection and undo history are cleared, `Changed` is not emitted.
+- A double-click on a text card edits its text in place; a double-click on the empty background creates a card and edits it. The edit ends with Escape or a click outside the card and is one undo step.
 
 ## olivin-editor
 
@@ -179,11 +180,13 @@ impl Editor {
     pub fn text(&self) -> &str;
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>);
 }
-pub enum EditorEvent { Changed, SaveRequested }
+pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link) }
 ```
 
 - `init` binds the editor's keys. The app calls it once at startup.
 - `Changed` after every edit by the user, not after `set_text`. `SaveRequested` on `secondary-s`.
+- `OpenLink(link)` when the user clicks a link with the `secondary` modifier held; `link` is the `olivin_core::Link` under the pointer. The editor does not resolve it: the app does, with `LinkIndex::resolve`.
+- The enum will grow: match the variants you need and ignore the rest.
 
 ## olivin (the app)
 
