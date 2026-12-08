@@ -7,11 +7,17 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 
 ## What works today
 
+- **Look.** A dark and a light theme after the default look of Obsidian, with the green of olivine as the
+  accent. The app follows the appearance of the system; the button at the foot of the ribbon, or
+  Cmd/Ctrl-Shift-T, steps through system, dark and light, and the choice is kept in
+  `<config dir>/olivin/settings.json`. `docs/design.md` has every size and colour with its source.
 - **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
   the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
-- **Notes.** Each note opens in its own tab. The editor shows the Markdown source with its styles (headings and
-  strong text bold, emphasis italic, code and quotes muted, links and tags coloured) and has selection, undo
-  and IME. Changes are saved one second after the last keystroke and before a tab or the vault closes. A click
+- **Notes.** Each note opens in its own tab. The editor shows the Markdown source in a readable column with its
+  styles (headings larger and bold, strong text bold, emphasis italic, markup faint, links underlined, tags and
+  code on a patch, quotes with a bar) and has selection, undo and IME. The line above a note shows its path and
+  goes back and forward through the files visited; a box at the bottom right counts backlinks, words and
+  characters. Changes are saved one second after the last keystroke and before a tab or the vault closes. A click
   on a link with Cmd (macOS) or Ctrl held follows it, and creates the note if it does not exist yet.
 - **Finding.** Cmd/Ctrl-O opens a note by typing part of its name, or creates it. Cmd/Ctrl-Shift-F searches the
   text of all notes and jumps to the line. A panel at the right lists the notes that link to the open note and
@@ -25,15 +31,15 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   only the most connected edges: at most 20,000, fewer in a very large window. At rest it draws them all.
 - **Whiteboards.** `.canvas` files in the open JSON Canvas format: cards, groups and edges; select, move, resize,
   connect, delete, undo; double-click to write on a card or to create one. A note can be put on a board as a
-  card that shows its text.
+  card that shows its text. Buttons on the board zoom, fit, undo, redo and add a card.
 
 Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
 Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, Shift-F
-search, Shift-L links panel, Q quit; F2 renames the open file. On a whiteboard, Shift-1 fits the board and
+search, Shift-L links panel, Shift-T theme, [ and ] back and forward, Q quit; F2 renames the open file. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection.
 
 Not there yet: a rendered preview that hides the Markdown markup, find and replace inside a note, drag and drop
-in the file tree, settings and themes, sync, plugins. Links inside `.canvas` files are not rewritten on a
+in the file tree, a settings view, an app icon, sync, plugins. Links inside `.canvas` files are not rewritten on a
 rename.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
@@ -86,10 +92,17 @@ It has not run yet: so far the code has been built and run on macOS only.
 | `olivin-index` | `ParsedNote`s → link resolution, backlinks, `GraphData`. | no |
 | `olivin-layout` | Force-directed layout: `Simulation`, background `LayoutHandle`. | no |
 | `olivin-canvas` | Whiteboard document, JSON Canvas 1.0. | no |
-| `olivin-ui` | Theme, gpui ↔ core conversions. | yes |
+| `olivin-ui` | The two themes, icons, shared sizes, gpui ↔ core conversions. | yes |
 | `olivin-graph-view` | The graph view. | yes |
 | `olivin-whiteboard` | The whiteboard view. | yes |
 | `olivin-editor` | The note editor. | yes |
 | `olivin` | The app: window, sidebar, tabs. | yes |
 
-`docs/contracts.md` has the public API of each crate; `AGENTS.md` has the conventions for working on the code.
+`docs/contracts.md` has the public API of each crate, `docs/design.md` the look of every view, and `AGENTS.md`
+the conventions for working on the code.
+
+## Credits
+
+The icons inside the app are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft and
+contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The files are unchanged;
+the licence text and the source commit are in `crates/olivin-ui/assets/icons/`.
