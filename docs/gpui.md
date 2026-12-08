@@ -76,3 +76,12 @@ After every step of a test, draw, so every paint path runs: a panic while painti
 ## Running a window while you work
 
 The user is working on this machine. A window that pops up and takes focus interrupts them. If you must run something with a window to check it, make it close itself after a few seconds, do not call `cx.activate(true)` in examples, and do it rarely. Prefer tests and printed measurements.
+
+## Themes and icons
+
+Measured while building `olivin-ui` (see `crates/olivin-ui/src/` and its `gallery` example):
+
+- **An icon is an SVG from the app's assets.** `olivin_ui::icon(IconName::Search)` is `svg().path("icons/search.svg")`; it draws only if the app was started with `Application::new().with_assets(olivin_ui::Assets)`. In a headless test there are no assets: the element is laid out and can be clicked, it just has no picture.
+- **An SVG takes its colour from its own `text_color`**, read when it is painted; a hover style on a parent does not reach it. To recolour an icon while its button is hovered, the button gets `.group("name")` and the icon `.group_hover("name", |style| style.text_color(…))`. `olivin_ui::icon_button` does this; an icon you colour yourself keeps your colour.
+- **`.line_height(…)` takes a length, not a factor.** Turn the factors of `olivin-ui` into pixels first: `px(f32::from(FONT_TEXT) * LINE_HEIGHT_TEXT)`.
+- **The theme can change while the app runs.** `olivin_ui::set_theme_mode` replaces the `Theme` global and refreshes every window. Read `theme(cx)` in `render` or `paint` each time; a colour kept in a field or a cache from an earlier frame goes stale.
