@@ -100,8 +100,13 @@ impl Simulation {
             .collect();
         let mut degrees = vec![0u32; node_count];
         for &(a, b) in &edges {
-            degrees[a as usize] += 1;
-            degrees[b as usize] += 1;
+            // The edges above are already known to be in range.
+            if let Some(degree) = degrees.get_mut(a as usize) {
+                *degree += 1;
+            }
+            if let Some(degree) = degrees.get_mut(b as usize) {
+                *degree += 1;
+            }
         }
         Self {
             params,
@@ -172,24 +177,34 @@ impl Simulation {
 
         for &(a, b) in &self.edges {
             let (a, b) = (a as usize, b as usize);
-            let delta = self.positions[b] + self.velocities[b] - self.positions[a] - self.velocities[a];
+            // Edges are validated in the constructor, so both ends are there;
+            // `get` only keeps the panic out.
+            let (Some(&position_a), Some(&position_b), Some(&degree_a), Some(&degree_b)) =
+                (self.positions.get(a), self.positions.get(b), self.degrees.get(a), self.degrees.get(b))
+            else {
+                continue;
+            };
+            let Ok([velocity_a, velocity_b]) = self.velocities.get_disjoint_mut([a, b]) else {
+                continue;
+            };
+            let delta = position_b + *velocity_b - position_a - *velocity_a;
             let length = delta.length().max(1e-3);
-            let strength = params.link_strength / self.degrees[a].min(self.degrees[b]).max(1) as f32;
+            let strength = params.link_strength / degree_a.min(degree_b).max(1) as f32;
             let pull = delta * ((length - params.link_distance) / length * alpha * strength);
             // The better connected end moves less.
-            let bias = self.degrees[a] as f32 / (self.degrees[a] + self.degrees[b]) as f32;
-            self.velocities[b] -= pull * bias;
-            self.velocities[a] += pull * (1.0 - bias);
+            let bias = degree_a as f32 / (degree_a + degree_b) as f32;
+            *velocity_b -= pull * bias;
+            *velocity_a += pull * (1.0 - bias);
         }
 
-        for i in 0..self.positions.len() {
-            if let Some(position) = self.pinned[i] {
-                self.positions[i] = position;
-                self.velocities[i] = Vec2::ZERO;
+        for ((position, velocity), pinned) in self.positions.iter_mut().zip(&mut self.velocities).zip(&self.pinned) {
+            if let Some(target) = *pinned {
+                *position = target;
+                *velocity = Vec2::ZERO;
             } else {
-                self.velocities[i] -= self.positions[i] * (params.center_strength * alpha);
-                self.velocities[i] = self.velocities[i] * (1.0 - params.velocity_decay);
-                self.positions[i] += self.velocities[i];
+                *velocity -= *position * (params.center_strength * alpha);
+                *velocity = *velocity * (1.0 - params.velocity_decay);
+                *position += *velocity;
             }
         }
     }
@@ -199,11 +214,14 @@ impl Simulation {
     fn add_repulsion(&mut self) {
         let scale = self.params.repulsion * self.alpha;
         let theta2 = self.params.theta * self.params.theta;
+        let (positions, cells, order) = (&self.positions, &self.cells, &self.order);
         // In tree order, which is spatial order: each node walks the cells its
         // neighbours just walked.
-        for k in 0..self.order.len() {
-            let i = self.order[k] as usize;
-            self.velocities[i] += repulsion_at(&self.positions, &self.cells, &self.order, i, scale, theta2);
+        for &node in order {
+            let i = node as usize;
+            if let Some(velocity) = self.velocities.get_mut(i) {
+                *velocity += repulsion_at(positions, cells, order, i, scale, theta2);
+            }
         }
     }
 
@@ -254,33 +272,45 @@ impl Simulation {
         // Bodies from the positions, then parents from their children:
         // children always come later in `cells`.
         for index in (0..self.cells.len()).rev() {
-            let cell = self.cells[index];
-            let (center, mass) = if cell.child_count == 0 {
-                let mut sum = Vec2::ZERO;
-                for &node in &self.order[cell.start as usize..cell.end as usize] {
-                    sum += self.positions[node as usize];
-                }
-                let mass = cell.end - cell.start;
-                (if mass > 0 { sum / mass as f32 } else { cell.min }, mass)
-            } else {
-                let children = cell.children as usize;
-                let mut sum = Vec2::ZERO;
-                let mut mass = 0;
-                for child in &self.cells[children..children + cell.child_count as usize] {
-                    sum += child.center * child.mass as f32;
-                    mass += child.mass;
-                }
-                (if mass > 0 { sum / mass as f32 } else { cell.min }, mass)
+            let Some((center, mass)) = self.mass_of(index) else {
+                continue;
             };
-            self.cells[index].center = center;
-            self.cells[index].mass = mass;
+            if let Some(cell) = self.cells.get_mut(index) {
+                cell.center = center;
+                cell.mass = mass;
+            }
+        }
+    }
+
+    /// Centre of mass and number of nodes of cell `index`, summed from its
+    /// nodes, or for a split cell from its children.
+    fn mass_of(&self, index: usize) -> Option<(Vec2, u32)> {
+        let cell = self.cells.get(index)?;
+        if cell.child_count == 0 {
+            let mut sum = Vec2::ZERO;
+            for node in self.order.get(cell.start as usize..cell.end as usize)? {
+                sum += *self.positions.get(*node as usize)?;
+            }
+            let mass = cell.end - cell.start;
+            Some((if mass > 0 { sum / mass as f32 } else { cell.min }, mass))
+        } else {
+            let children = cell.children as usize;
+            let mut sum = Vec2::ZERO;
+            let mut mass = 0;
+            for child in self.cells.get(children..children + cell.child_count as usize)? {
+                sum += child.center * child.mass as f32;
+                mass += child.mass;
+            }
+            Some((if mass > 0 { sum / mass as f32 } else { cell.min }, mass))
         }
     }
 
     /// Sorts the nodes of one cell into the quadrants they fall in, and adds a
     /// child cell for every quadrant that has nodes.
     fn split(&mut self, index: usize) {
-        let cell = self.cells[index];
+        let Some(&cell) = self.cells.get(index) else {
+            return;
+        };
         if cell.end - cell.start <= 1 {
             return;
         }
@@ -293,23 +323,34 @@ impl Simulation {
         let center = cell.min + Vec2::new(cell.half, cell.half);
         let (start, end) = (cell.start as usize, cell.end as usize);
 
+        self.scratch.clear();
+        let Some(nodes) = self.order.get(start..end) else {
+            return;
+        };
+        self.scratch.extend_from_slice(nodes);
+
         let mut counts = [0u32; 4];
-        for &node in &self.order[start..end] {
-            counts[quadrant(self.positions[node as usize], center)] += 1;
+        for &node in &self.scratch {
+            let Some(count) = self.quadrant_of(node, center).and_then(|quad| counts.get_mut(quad)) else {
+                continue;
+            };
+            *count += 1;
         }
         let mut offsets = [0u32; 4];
         let mut next = cell.start;
-        for (quad, &count) in counts.iter().enumerate() {
-            offsets[quad] = next;
+        for (offset, &count) in offsets.iter_mut().zip(&counts) {
+            *offset = next;
             next += count;
         }
-        self.scratch.clear();
-        self.scratch.extend_from_slice(&self.order[start..end]);
-        for k in 0..end - start {
-            let node = self.scratch[k];
-            let quadrant = quadrant(self.positions[node as usize], center);
-            self.order[offsets[quadrant] as usize] = node;
-            offsets[quadrant] += 1;
+        for &node in &self.scratch {
+            let Some(offset) = self.quadrant_of(node, center).and_then(|quad| offsets.get_mut(quad)) else {
+                continue;
+            };
+            let target = *offset as usize;
+            *offset += 1;
+            if let Some(slot) = self.order.get_mut(target) {
+                *slot = node;
+            }
         }
 
         let first_child = self.cells.len() as u32;
@@ -334,8 +375,16 @@ impl Simulation {
             child_start += count;
             child_count += 1;
         }
-        self.cells[index].children = first_child;
-        self.cells[index].child_count = child_count;
+        if let Some(parent) = self.cells.get_mut(index) {
+            parent.children = first_child;
+            parent.child_count = child_count;
+        }
+    }
+
+    /// Which quadrant of the square around `center` node `node` falls in, or
+    /// `None` when there is no such node.
+    fn quadrant_of(&self, node: u32, center: Vec2) -> Option<usize> {
+        self.positions.get(node as usize).map(|&position| quadrant(position, center))
     }
 
     /// Replaces positions that are not finite, so the tree always fits in a
@@ -361,18 +410,25 @@ fn quadrant(point: Vec2, center: Vec2) -> usize {
 /// of mass, a near cell is opened. `theta2` is `params.theta` squared; 0 opens
 /// every cell, which gives the exact pairwise sum.
 fn repulsion_at(positions: &[Vec2], cells: &[Cell], order: &[u32], i: usize, scale: f32, theta2: f32) -> Vec2 {
-    let position = positions[i];
+    let Some(&position) = positions.get(i) else {
+        return Vec2::ZERO;
+    };
     let mut push = Vec2::ZERO;
     // No cell is deeper than `MAX_DEPTH`, so a path is opened at most that
     // often and leaves at most three siblings pending per level: never more
-    // than `1 + 3 * MAX_DEPTH` entries on the stack.
+    // than `1 + 3 * MAX_DEPTH` entries, which is less than `STACK_LEN`. The
+    // array starts zeroed and the root is cell 0, so `top` alone is the stack.
     let mut stack = [0u32; STACK_LEN];
-    let mut top = 0;
-    stack[top] = 0;
-    top += 1;
+    let mut top = 1;
     while top > 0 {
         top -= 1;
-        let cell = cells[stack[top] as usize];
+        // `top` counts the entries, so both lookups only keep the panic out.
+        let Some(&index) = stack.get(top) else {
+            break;
+        };
+        let Some(&cell) = cells.get(index as usize) else {
+            break;
+        };
         let delta = position - cell.center;
         let distance_squared = delta.length_squared();
         if cell.mass == 1 {
@@ -384,15 +440,21 @@ fn repulsion_at(positions: &[Vec2], cells: &[Cell], order: &[u32], i: usize, sca
             } else {
                 let children = cell.children as usize;
                 for child in children..children + cell.child_count as usize {
-                    stack[top] = child as u32;
+                    let Some(slot) = stack.get_mut(top) else {
+                        break;
+                    };
+                    *slot = child as u32;
                     top += 1;
                 }
             }
         } else {
             // Too deep to split: sum the few nodes on the same spot one by one.
-            for &node in &order[cell.start as usize..cell.end as usize] {
+            for &node in order.get(cell.start as usize..cell.end as usize).into_iter().flatten() {
+                let Some(&other) = positions.get(node as usize) else {
+                    continue;
+                };
                 if node as usize != i {
-                    push += pair_push(position, positions[node as usize], scale, i, node as usize);
+                    push += pair_push(position, other, scale, i, node as usize);
                 }
             }
         }
