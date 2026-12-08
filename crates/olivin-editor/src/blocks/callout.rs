@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Bounds, Context, Corners, Pixels, Point, TransformationMatrix, WindowTextSystem, fill, point, px, size,
+    AnyElement, Bounds, Context, Corners, MouseButton, Pixels, Point, TransformationMatrix, WindowTextSystem, fill,
+    point, px, size,
 };
 use olivin_markdown::syntax::{Callout, CalloutKind, Line, Prefix, Span, SpanKind, Syntax};
 use olivin_ui::{Hue, ICON_SIZE, IconName, RADIUS_S};
@@ -160,6 +161,12 @@ pub fn title(drawn: &mut Drawn, line: &Line) {
 pub struct State {
     /// The box drawn for the line, by the start of the line on screen.
     boxes: HashMap<usize, Boxed>,
+    /// Whether a callout is folded, by the start of its first line: how a
+    /// callout is drawn, not what the note says.
+    folded: HashMap<usize, bool>,
+    /// Whether a click on a title was answered with no frame drawn since: a
+    /// click can be delivered twice, and the second one must not fold it back.
+    pending: bool,
 }
 
 /// What a line of a callout paints of its own.
@@ -170,6 +177,8 @@ struct Boxed {
     top: bool,
     /// Whether the line is the last of its callout: the box rounds its bottom.
     bottom: bool,
+    /// Whether the callout was folded when the line was drawn.
+    folded: bool,
 }
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
@@ -185,9 +194,25 @@ pub fn typed(_line: &Line, _state: &mut State, _text: &str, _selection: Range<us
 }
 
 /// Where the caret may go, from `from` to `to`, after a move that changes no
-/// text: `to`, every move allowed.
-pub fn allowed(_line: &Line, _state: &mut State, _from: usize, _to: usize) -> Option<usize> {
-    None
+/// text. The caret is never in a folded body: a move into one stops at the end
+/// of the title line, so that the arrows step over it.
+pub fn allowed(
+    syntax: &Syntax,
+    index: usize,
+    line: &Line,
+    state: &mut State,
+    _from: usize,
+    _to: usize,
+) -> Option<usize> {
+    let (_, kind) = callout(line)?;
+    if kind.title {
+        return None;
+    }
+    let title = first(syntax, index)?;
+    if !folded(syntax, title, state)? {
+        return None;
+    }
+    syntax.lines.get(title).map(|title| title.range.end)
 }
 
 /// What a line of this kind draws of its own, below its text or instead of it:
@@ -203,21 +228,52 @@ pub fn own(
     if space.mode != Mode::LivePreview || space.style.single_line {
         return None;
     }
+    state.pending = false;
     let (_, kind) = callout(line)?;
-    let top = above(syntax, index).is_none_or(|above| callout(above).is_none());
-    let bottom = !syntax.lines.get(index + 1).is_some_and(belongs);
-    state.boxes.insert(line.range.start, Boxed { callout: *kind, top, bottom });
-    None
+    let title = first(syntax, index)?;
+    let folded_now = folded(syntax, title, state)?;
+    let top = title == index;
+    let next = syntax.lines.get(index + 1).is_some_and(belongs);
+    // A folded body is not on screen: the box rounds its bottom at the title.
+    let bottom = !next || (top && folded_now);
+    state.boxes.insert(line.range.start, Boxed { callout: *kind, top, bottom, folded: folded_now });
+    if top || !folded_now {
+        return None;
+    }
+    if space.caret.touches(&line.range) {
+        // The caret was put into the body: the callout unfolds rather than
+        // swallowing it.
+        state.folded.insert(syntax.lines.get(title)?.range.start, false);
+        return None;
+    }
+    // A folded body takes no height.
+    Some(Own { height: px(0.), instead: true })
+}
+
+/// The first line of the callout that holds the line at `index`.
+fn first(syntax: &Syntax, index: usize) -> Option<usize> {
+    let mut index = index;
+    loop {
+        let line = syntax.lines.get(index)?;
+        let (_, callout) = callout(line)?;
+        if callout.title {
+            return Some(index);
+        }
+        index = index.checked_sub(1)?;
+    }
+}
+
+/// Whether the callout that starts at `title` is folded, from the `-` or `+` of
+/// its type the first time the line is drawn.
+fn folded(syntax: &Syntax, title: usize, state: &mut State) -> Option<bool> {
+    let line = syntax.lines.get(title)?;
+    let (_, callout) = callout(line)?;
+    Some(*state.folded.entry(line.range.start).or_insert(callout.fold == Some(true)))
 }
 
 /// Whether a line is one of the body lines of a callout that started above it.
 fn belongs(line: &Line) -> bool {
     callout(line).is_some_and(|(_, callout)| !callout.title)
-}
-
-/// The line above `index`.
-fn above(syntax: &Syntax, index: usize) -> Option<&Line> {
-    index.checked_sub(1).and_then(|index| syntax.lines.get(index))
 }
 
 /// What a line of this kind paints of its own, before or after its text: the
@@ -255,6 +311,21 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     ) {
         eprintln!("olivin-editor: cannot paint a callout icon: {error}");
     }
+    // A callout with a `-` or a `+` after its type folds: a chevron at the right
+    // end of the title says which way.
+    if boxed.callout.fold.is_none() {
+        return;
+    }
+    let chevron = if boxed.folded { IconName::ChevronRight } else { IconName::ChevronDown };
+    let place = Bounds::new(
+        point(boxed_bounds.right() - PAD - ICON_SIZE, boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.),
+        size(ICON_SIZE, ICON_SIZE),
+    );
+    if let Err(error) =
+        painted.window.paint_svg(place, chevron.path().into(), TransformationMatrix::unit(), colour, painted.cx)
+    {
+        eprintln!("olivin-editor: cannot paint a callout chevron: {error}");
+    }
 }
 
 /// Where the caret for `offset` is on a line of this kind: the layout's own
@@ -279,9 +350,26 @@ pub fn rects(
     None
 }
 
-/// What a click on a line of this kind does: pass, the editor handles it.
-pub fn click(_line: &Line, _state: &mut State, _click: &Click) -> Answer {
-    Answer::Pass
+/// What a click on a line of this kind does: on the line of the title of a
+/// callout that folds, it folds or unfolds the body; everywhere else the editor
+/// handles it.
+pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
+    if click.mode != Mode::LivePreview || click.button != MouseButton::Left || click.modifiers.secondary() {
+        return Answer::Pass;
+    }
+    let Some((_, kind)) = callout(line) else {
+        return Answer::Pass;
+    };
+    if !kind.title || kind.fold.is_none() || !click.bounds.contains(&click.point) {
+        return Answer::Pass;
+    }
+    if std::mem::replace(&mut state.pending, true) {
+        // The second delivery of one click: the callout is already folded.
+        return Answer::Repaint;
+    }
+    let folded = state.folded.entry(line.range.start).or_insert(kind.fold == Some(true));
+    *folded = !*folded;
+    Answer::Repaint
 }
 
 /// The element a line of this kind draws over the editor, a menu: none.

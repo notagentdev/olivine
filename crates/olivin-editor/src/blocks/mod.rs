@@ -503,11 +503,14 @@ pub fn typed(syntax: &Syntax, text: &str, state: &mut State, typed: &str, select
 
 /// Where the caret may go, from `from` to `to` (place 4). The default is `to`.
 pub fn allowed(syntax: &Syntax, state: &mut State, from: usize, to: usize) -> usize {
-    let Some(line) = line_at(syntax, to) else {
+    let Some(index) = syntax.lines.iter().position(|line| to <= line.range.end) else {
+        return to;
+    };
+    let Some(line) = syntax.lines.get(index) else {
         return to;
     };
     let allowed = match owner_of(syntax, line) {
-        Owner::Callout => callout::allowed(line, &mut state.callout, from, to),
+        Owner::Callout => callout::allowed(syntax, index, line, &mut state.callout, from, to),
         Owner::Code => code::allowed(line, &mut state.code, from, to),
         Owner::Embed => embed::allowed(line, &mut state.embed, from, to),
         Owner::List => list::allowed(line, &mut state.list, from, to),

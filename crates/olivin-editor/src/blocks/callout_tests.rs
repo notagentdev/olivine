@@ -2,10 +2,10 @@
 //! its title, the type of a callout that has none of its own, and the words it
 //! says about each kind.
 
-use gpui::{AnyView, Entity, Pixels, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
 
 use super::*;
-use crate::Editor;
+use crate::{Editor, PADDING};
 
 /// The editor fills the window, so window coordinates are view coordinates.
 const WIDTH: f32 = 800.0;
@@ -23,6 +23,37 @@ fn open<'a>(source: &str, cx: &'a mut TestAppContext) -> (Entity<Editor>, &'a mu
 /// Draws one frame.
 fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
     cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(view.clone()));
+}
+
+/// Focuses the editor and draws, which registers its input handler.
+fn focus(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let handle = view.read_with(cx, |view, _| view.focus_handle.clone());
+    cx.update(|window, _| window.focus(&handle));
+    paint(view, cx);
+}
+
+fn heights(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<Pixels> {
+    view.read_with(cx, |view, _| view.layout.borrow().paragraph_heights())
+}
+
+/// The top of the paragraph at `index`, in document pixels.
+fn top(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Pixels {
+    heights(view, cx).into_iter().take(index).fold(px(0.), |top, height| top + height)
+}
+
+fn caret(view: &Entity<Editor>, cx: &mut TestAppContext) -> usize {
+    view.read_with(cx, |view, _| view.buffer.cursor())
+}
+
+/// Clicks `x` pixels from the left of the column and `y` pixels from the top of
+/// the paragraph at `index`.
+fn click_at(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, x: Pixels, y: Pixels) {
+    let (left, column_top) = view.read_with(cx, |view, _| {
+        let column = view.column.get();
+        (column.left(), column.top())
+    });
+    let at = point(left + x, column_top + px(PADDING) + top(view, cx, index) + y);
+    cx.simulate_click(at, Modifiers::none());
 }
 
 /// Moves the caret to the end of the note, off the callout.
@@ -136,6 +167,82 @@ fn a_quote_is_still_a_quote(cx: &mut TestAppContext) {
     assert_eq!(bars(&view, cx, 0), 1, "a quote keeps its bar");
     assert_eq!(inset(&view, cx, 0), quote::INDENT);
     assert!(boxes(&view, cx).is_empty(), "a quote draws no box");
+}
+
+#[gpui::test]
+fn a_folded_callout_takes_no_height_for_its_body(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n> two\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+
+    let heights = heights(&view, cx);
+    assert_eq!(heights.get(1), Some(&px(0.)), "a folded body takes no height: {heights:?}");
+    assert_eq!(heights.get(2), Some(&px(0.)));
+    assert_eq!(drawn(&view, cx, 1), None, "nothing of a folded body is drawn");
+    assert!(heights.first().is_some_and(|height| *height > px(0.)), "the title keeps its height");
+}
+
+#[gpui::test]
+fn a_plus_after_the_type_starts_a_callout_open(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]+ A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    let heights = heights(&view, cx);
+    assert!(heights.get(1).is_some_and(|height| *height > px(0.)), "a callout with no fold marker stays open");
+}
+
+#[gpui::test]
+fn a_click_on_the_title_folds_the_body_and_another_unfolds_it(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "the callout starts folded");
+
+    focus(&view, cx);
+    click_at(&view, cx, 0, px(200.), px(8.));
+    paint(&view, cx);
+    let open_again = heights(&view, cx);
+    assert!(open_again.get(1).is_some_and(|height| *height > px(0.)), "a click unfolds it: {open_again:?}");
+
+    click_at(&view, cx, 0, px(200.), px(8.));
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "a second click folds it again");
+}
+
+#[gpui::test]
+fn a_callout_that_carries_no_fold_marker_does_not_fold(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note] A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    focus(&view, cx);
+    click_at(&view, cx, 0, px(200.), px(8.));
+    paint(&view, cx);
+    let heights = heights(&view, cx);
+    assert!(heights.get(1).is_some_and(|height| *height > px(0.)), "there is nothing to fold: {heights:?}");
+}
+
+#[gpui::test]
+fn the_caret_steps_over_a_folded_body(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    // The end of the title line, and the start of the body just past it.
+    let title_end = 18;
+    view.update(cx, |view, cx| view.move_to(title_end + 1, cx));
+    assert_eq!(caret(&view, cx), title_end, "the caret stops at the end of the title");
+}
+
+#[gpui::test]
+fn the_caret_in_the_body_unfolds_the_callout(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note]- A title\n> one\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(heights(&view, cx).get(1), Some(&px(0.)), "folded to begin with");
+
+    // A selection that reaches into the body unfolds it, since the caret may not
+    // stand in a folded body.
+    view.update(cx, |view, cx| view.select_all(cx));
+    paint(&view, cx);
+    let heights = heights(&view, cx);
+    assert!(heights.get(1).is_some_and(|height| *height > px(0.)), "the body unfolded: {heights:?}");
 }
 
 #[test]
