@@ -223,49 +223,68 @@ impl SyntaxCache {
     }
 
     /// Read the part of the note that changed, or all of it when that cannot be done safely, handing
-    /// the reader at most `limit` bytes in all. `false` when that bound was too small.
+    /// the reader at most `limit` bytes in all. `false` when that bound was too small, and then the
+    /// cache is as it was before the call.
     fn renew(&mut self, text: &str, limit: usize) -> bool {
         if !self.guessed && text == self.text {
             return true;
         }
-        if self.splice_in_place(text, limit) {
-            return true;
-        }
-        if text.len() > limit {
+        // Bytes handed to the reader are spent even when what they read is then refused.
+        let spent = match self.splice_in_place(text, limit) {
+            Reused::Done => return true,
+            Reused::Unread(spent) => spent,
+        };
+        if spent.saturating_add(text.len()) > limit {
             return false;
         }
-        self.syntax = syntax(text);
-        self.whole = volatile(text);
-        self.guessed = false;
-        self.remember(text);
+        self.read(text);
         true
     }
 
     /// Read again the lines round the change and put them back in place, handing the reader at most
-    /// `limit` bytes. `false` when that cannot be done.
-    fn splice_in_place(&mut self, text: &str, limit: usize) -> bool {
+    /// `limit` bytes.
+    fn splice_in_place(&mut self, text: &str, limit: usize) -> Reused {
         // Only a syntax that was read exactly can have a window cut out of it.
         if self.guessed || self.whole {
-            return false;
+            return Reused::Unread(0);
         }
-        let read = Plan::find(&self.text, &self.syntax, text)
-            .filter(|plan| plan.window.len() <= limit)
-            .and_then(|plan| plan.read(&self.syntax, text).map(|window| (plan, window)));
-        let Some((plan, window)) = read else {
-            return false;
+        let Some(plan) = Plan::find(&self.text, &self.syntax, text).filter(|plan| plan.window.len() <= limit) else {
+            return Reused::Unread(0);
+        };
+        let Some(window) = plan.read(&self.syntax, text) else {
+            return Reused::Unread(plan.window.len());
         };
         if !plan.apply(&mut self.syntax, &window) {
-            return false;
+            // A window that read back the same must go back in; when it does not, being right goes
+            // before the bound: read all of the note, whatever has been spent already.
+            self.read(text);
+            return Reused::Done;
         }
         self.whole = false;
         self.remember(text);
-        true
+        Reused::Done
+    }
+
+    /// Read all of `text` and hold it.
+    fn read(&mut self, text: &str) {
+        self.syntax = syntax(text);
+        self.whole = volatile(text);
+        self.guessed = false;
+        self.remember(text);
     }
 
     fn remember(&mut self, text: &str) {
         self.text.clear();
         self.text.push_str(text);
     }
+}
+
+/// What reusing the last read did.
+enum Reused {
+    /// The cache holds the text now.
+    Done,
+    /// The cache is as it was, and this many bytes went to the reader for nothing.
+    Unread(usize),
 }
 
 // ---------------------------------------------------------------- the stand-in
@@ -677,6 +696,8 @@ impl Plan {
     ///
     /// The window holds as many lines and tables as the old one did, so only the bytes inside it move;
     /// the lines and tables after it keep their places and only their offsets follow the change.
+    ///
+    /// `false` only when the window does not fit the note as it stands, and then nothing has moved.
     fn apply(&self, cached: &mut Syntax, window: &Syntax) -> bool {
         let base = |byte: usize| byte.saturating_add(self.window.start);
         let (Some(first), Some(last)) = (cached.lines.get(self.start), cached.lines.get(self.end)) else {
@@ -697,6 +718,15 @@ impl Plan {
                 prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, &base)).collect(),
                 spans: start..spans.len(),
             });
+        }
+        // Every slot the window goes into must be there before anything moves: from here on nothing
+        // can fail, so a `false` never leaves the cache half changed.
+        let scope = head..head.saturating_add(window.tables.len());
+        if cached.spans.get(block.clone()).is_none()
+            || cached.lines.get(self.start..=self.end).is_none()
+            || cached.tables.get(scope.clone()).is_none()
+        {
+            return false;
         }
         let added = spans.len();
         cached.spans.splice(block.clone(), spans);
@@ -721,21 +751,23 @@ impl Plan {
                 line.spans = moved(&line.spans, &span_moved);
             }
         }
-        let Some(slots) = cached.lines.get_mut(self.start..=self.end) else { return false };
-        for (slot, line) in slots.iter_mut().zip(lines) {
-            *slot = line;
+        if let Some(slots) = cached.lines.get_mut(self.start..=self.end) {
+            for (slot, line) in slots.iter_mut().zip(lines) {
+                *slot = line;
+            }
         }
         // The window's tables take the old ones' places; the ones after only move inside their cells.
-        for (offset, table) in window.tables.iter().enumerate() {
-            let Some(slot) = cached.tables.get_mut(head.saturating_add(offset)) else { return false };
-            *slot = Table {
-                lines: moved(&table.lines, &|index| index.saturating_add(self.start)),
-                alignments: table.alignments.clone(),
-                rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &base)).collect()).collect(),
-            };
+        if let Some(slots) = cached.tables.get_mut(scope) {
+            for (slot, table) in slots.iter_mut().zip(window.tables.iter()) {
+                *slot = Table {
+                    lines: moved(&table.lines, &|index| index.saturating_add(self.start)),
+                    alignments: table.alignments.clone(),
+                    rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &base)).collect()).collect(),
+                };
+            }
         }
         for index in head.saturating_add(self.tables)..cached.tables.len() {
-            let Some(table) = cached.tables.get_mut(index) else { return false };
+            let Some(table) = cached.tables.get_mut(index) else { continue };
             for row in &mut table.rows {
                 for cell in row {
                     let at = moved(cell, &byte_moved);
@@ -2364,6 +2396,22 @@ mod tests {
                 println!("  {phase}: {time:?}");
             }
         }
+    }
+
+    /// A window that does not fit the note is refused before anything moves, so the cache cannot be
+    /// left half changed behind a failed splice.
+    #[test]
+    fn a_window_that_does_not_fit_the_note_changes_nothing() {
+        let text = "| a |\n| - |\n| 1 |\n\npara\n";
+        let mut cached = syntax(text);
+        let before = cached.clone();
+        // A window that starts after the only table, but that also holds a table itself: there is no
+        // slot for it, and the old note must stay as it was.
+        let plan =
+            Plan { change: Change { prefix: 0, old_end: 0, new_end: 0 }, start: 4, end: 4, window: 0..0, tables: 0 };
+        let window = syntax("| b |\n| - |\n");
+        assert!(!plan.apply(&mut cached, &window), "no slot for a second table");
+        assert_eq!(cached, before, "a refused window leaves the note as it was");
     }
 
     /// A tiny xorshift, so the generated lists of spans are the same on every run.

@@ -862,6 +862,23 @@ fn try_update_does_not_cut_a_note_it_cannot_cut() {
 }
 
 #[test]
+fn try_update_counts_the_window_it_refused_towards_the_bound() {
+    let note = "first\n\nsecond\n\nthird\n\nfourth\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    // A fence typed before the third line opens a code block over the end of the window, so the
+    // window reads back differently, is refused, and the whole note has to be read instead.
+    let changed = note.replace("third", "```\nthird");
+    let window = 11;
+    assert_eq!(changed.len(), 33);
+    assert_eq!(cache.try_update(&changed, changed.len()), None, "the refused window is spent too");
+    assert_eq!(cache.syntax(), &syntax(note), "a refused update leaves the cache as it was");
+    let bound = changed.len() + window;
+    assert_eq!(cache.try_update(&changed, bound), Some(&syntax(&changed)));
+    assert_eq!(cache.syntax(), &syntax(&changed));
+}
+
+#[test]
 fn the_cache_takes_characters_away_from_the_middle_outwards() {
     let note = "# Title\n\nA paragraph with **bold**, `code`, [[link]] and a #tag.\n\n- a\n- b\n\n> quote\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
     let mut cache = SyntaxCache::new();
