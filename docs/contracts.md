@@ -484,6 +484,7 @@ impl Editor {
     pub fn select_all(&mut self, cx: &mut Context<Self>);
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
+#[non_exhaustive]   // it grows with the editor: match what you need and end with a `_` arm
 pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link), OpenUrl(String), EmbedsChanged }
 
 // the files a note shows inside itself
@@ -980,3 +981,112 @@ pub enum PaletteEvent { Query(String), Run(&'static str), Dismiss }
   links follow, and reports a name that is taken.
 - A row is dragged after the pointer moved 4 pixels with the button down. A folder is no target for itself, for
   what is inside it, or for what is already in it. `docs/design.md`, "File tree: drag and drop".
+
+## Stage 5, wave 2
+
+Built on the parts above. Each of these is one worker's task.
+
+### olivin-editor: what a host needs to drive it
+
+```rust
+impl Editor {
+    pub fn cursor(&self) -> usize;                           // the caret, a byte offset of `text()`
+    pub fn selection(&self) -> Range<usize>;                 // empty at the caret when nothing is selected
+    pub fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) -> bool;
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>);
+    pub fn scroll_top(&self) -> f32;
+    pub fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>);
+}
+pub enum EditorEvent { /* … */ Pasted(Attachment), Dropped(Vec<PathBuf>) }
+pub struct Attachment { pub name: String, pub bytes: Vec<u8> }   // a picture from the clipboard: `Pasted image.png`
+```
+
+- `edit` applies an `olivin_core::Edit` as one step of undo, keeps the caret at the same text (moved by what the
+  edit added or removed before it), emits `Changed`, and is `false` (nothing done) when the range does not fit.
+  `insert` replaces the selection, as typing does.
+- `Pasted`: the clipboard held a picture and no text. `Dropped`: files from outside the app were dropped on the
+  text; the caret is put where they were dropped. The app writes the files into the vault and calls `insert` with
+  the links. The editor writes nothing to disk.
+- `scroll_top` and `set_scroll_top`: so a note that is opened again is where it was left.
+
+### olivin-editor: commands for formatting and for lists
+
+Actions with the keys of Obsidian's "Editing shortcuts" page, each also a command of the app's table:
+bold (`secondary-b`), italic (`secondary-i`), a link (`secondary-k`), a comment (`secondary-/`), a task box on and
+off (`secondary-l`), strikethrough, highlight and inline code (no default key), heading 1 to 6 and no heading,
+bullet list, numbered list, quote; a line up and down (`alt-up`, `alt-down`), which for a list item moves the item
+with the items below it and stays inside its list; a line deleted (`secondary-shift-k`), a line duplicated.
+
+- Toggling: with a selection the marks go round it, or come off when it has them; without one they go round the
+  word at the caret, or as an empty pair with the caret inside.
+- Folding: a heading and a list item that has items below it can be folded from an arrow in the margin, shown
+  under the pointer and always when folded, and with `secondary-alt-left` and `secondary-alt-right` ("Folding").
+  What is folded is hidden, not changed. `Editor::folds() -> Vec<usize>` (the offsets of the folded lines) and
+  `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps the folds of a note in
+  `<vault>/.olivin/folds.json`, never in the note.
+
+### olivin-editor: reading view
+
+`Mode::Reading`: the note as formatted text that cannot be edited. No caret; every piece of markup is hidden; a
+click on a link follows it without the `secondary` modifier; text can be selected and copied; a task box can
+still be ticked. The button of the view header goes Live Preview → Source → Reading (o: "Views and editing
+mode").
+
+### olivin (the app): passages, mentions and block links
+
+- `EditorEvent::EmbedEdited { link, text }`: the app finds the part the embed shows as it did to show it
+  (`olivin_markdown::blocks`: the whole note, `section`, `block_by_id`) and puts `text` in its place: in the open
+  tab of that note when there is one (`Editor::edit`, so it is one step of undo there), else in the file.
+- Mentions: for the open note, every link to it in another note is one mention: the block that holds the link
+  (`block_at` of the link's start, its `whole`), its `crumbs`, the note's name as `source`. Order: notes that are
+  daily notes (`daily_note_date`) first, the newest day first; then the others by path; inside a note in source
+  order. Two links in one block are one mention. The app calls `set_mentions` after a note is opened and after
+  the vault changed. `MentionEdited` is written back as `EmbedEdited` is. `OpenMention` opens the note with the
+  caret at the block.
+- The setting `"mentions_in_note": true | false` (default true) and the command "Toggle linked mentions in the
+  note" switch the section.
+- "Copy link to block" (a command, and in the menu of the note): the block at the caret (`block_at`) gets an id
+  when it has none (`id_edit`, six characters of `a-z0-9`, applied with `Editor::edit`), and `[[Note#^id]]` goes
+  to the clipboard; "Copy embed of block" the same with `![[…]]`. This is the only way an id gets into a note.
+- A link `[[Note#^id]]` and `[[Note#Heading]]` opens the note with the caret at that block or heading.
+
+### olivin (the app): answers to suggestions
+
+For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with at most 50 rows:
+
+- `Link`, `Embed`: files by name (`match_names`), notes also by alias and by title; `label` the name, `detail` the
+  folder, `insert` what `LinkIndex::link_text` gives (for an alias `target|alias`). An empty query: the files
+  opened last. `Embed` lists pictures and other files first.
+- `Heading { target }`: the headings of that note (`LinkIndex::headings`), `detail` the level (`H2`).
+- `Block { target }`: the blocks of that note (`blocks`), `label` the first line of the block. Taking a block that
+  has no id gives it one, as "Copy link to block" does, in the open tab or in the file.
+- `Tag`: `LinkIndex::tags()` by name, `detail` the count.
+- `Command`: the commands of the table that work on the note (insert a template, the date, a task box, a table,
+  a callout, a code block, the headings).
+- `EditorEvent::Command(id)` runs that command.
+
+### olivin (the app): daily notes, templates, attachments
+
+- Commands "Open today's daily note", "Open previous daily note", "Open next daily note": the note of
+  `daily_note_path`, created from the template of the configuration (`fill`) when it is not there. With
+  `open_at_start` it is opened when the vault opens.
+- "Insert template": a list of the notes of the templates folder (the modal of the palette); the chosen one is
+  filled and inserted at the caret. "Insert current date", "Insert current time".
+- A new note goes where `NewNotePlace` says.
+- `Pasted` and `Dropped`: the app writes the file where `AttachmentPlace` says (`attachment_path`,
+  `write_bytes`, `import_file`) and inserts `![[name]]`, for a file that is no picture `[[name]]`.
+
+### olivin (the app): settings view
+
+`secondary-,` opens the settings as a modal with a list of sections at the left (o: "Settings"): Editor (default
+mode, mentions in the note), Files and links (new notes, attachments), Appearance (theme), Hotkeys (every command
+of the table with its key; a click on the key takes the next key press as the new one, a cross gives the default
+back; a key that two commands have is marked), Daily notes, Templates. The first, third and fourth write
+`settings.json`, the others `<vault>/.olivin/config.json`. Every change holds at once; there is no save button.
+
+### olivin (the app): more panels
+
+Right panel tabs Tags (`LinkIndex::tags` as a tree with counts; a click searches `tag:#name`) and Properties
+(the properties of the open note as a form, written back with `set_property` through `Editor::edit`; add, remove
+and rename a property). The links tab gets a third section "Unlinked mentions" (`unlinked_mentions` for the name
+and the aliases of the note), each with a button that makes the mention a link.
