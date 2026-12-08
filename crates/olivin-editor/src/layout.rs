@@ -12,6 +12,7 @@ use gpui::{
     App, Bounds, Font, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, WindowTextSystem, WrappedLine,
     point, px, size,
 };
+use olivin_core::Link;
 
 use crate::buffer::Buffer;
 
@@ -29,6 +30,7 @@ pub struct Style {
     pub font: Font,
     pub size: Pixels,
     pub color: Hsla,
+    pub link: Hsla,
 }
 
 /// The part of the editor the text is laid out for.
@@ -49,10 +51,15 @@ struct Paragraph {
     end: usize,
     /// End of the visible text: `end` without a trailing `\r`.
     text_end: usize,
+    /// Link ranges inside the paragraph, relative to `start`.
+    links: Vec<Range<usize>>,
     top: Pixels,
     height: Pixels,
     shaped: Option<Shaped>,
 }
+
+/// A shaped paragraph is only valid for the text and the links it was made from.
+type Key = (String, Vec<Range<usize>>);
 
 /// The laid out document. Paragraph tops and heights are in document pixels.
 pub struct Layout {
@@ -62,6 +69,8 @@ pub struct Layout {
     line_height: Pixels,
     char_width: f32,
     style: Option<Style>,
+    /// The links of the note, parsed when its text last changed.
+    links: Vec<Link>,
     paragraphs: Vec<Paragraph>,
     height: Pixels,
 }
@@ -81,6 +90,7 @@ impl Layout {
             line_height: px(24.),
             char_width: 16.0 * CHAR_WIDTH_RATIO,
             style: None,
+            links: Vec::new(),
             paragraphs: Vec::new(),
             height: px(0.),
         }
@@ -99,12 +109,13 @@ impl Layout {
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
         let rewrap = self.style.is_none() || width != self.width || style.size != self.font_size;
 
-        // Shapes can be kept for paragraphs whose text and geometry did not change.
+        // Shapes can be kept for paragraphs whose text and links did not change.
+        // The links stay on the paragraph: only a rebuild replaces them.
         let mut kept = HashMap::new();
         if !rewrap {
             for paragraph in &mut self.paragraphs {
                 if let Some(shaped) = paragraph.shaped.take() {
-                    kept.insert(shaped.text.to_string(), shaped.line);
+                    kept.insert((shaped.text.to_string(), paragraph.links.clone()), shaped.line);
                 }
             }
         }
@@ -113,10 +124,14 @@ impl Layout {
         self.font_size = style.size;
         self.line_height = style.size * LINE_SPACING;
         self.char_width = f32::from(style.size) * CHAR_WIDTH_RATIO;
-        self.style = Some(Style { font: style.font.clone(), size: style.size, color: style.color });
+        self.style = Some(Style { font: style.font.clone(), size: style.size, color: style.color, link: style.link });
 
-        if rewrap || self.version != buffer.version() {
+        let stale = self.version != buffer.version();
+        if stale {
             self.version = buffer.version();
+            self.links = olivin_markdown::parse(buffer.text()).links;
+        }
+        if rewrap || stale {
             self.paragraphs = self.build(buffer.text(), &kept);
         }
 
@@ -132,7 +147,7 @@ impl Layout {
                 continue;
             }
             let text = buffer.text().get(paragraph.start..paragraph.text_end).unwrap_or_default();
-            let Some(shaped) = self.shape(text, text_system) else {
+            let Some(shaped) = self.shape(text, &self.paragraphs[index].links, text_system) else {
                 continue;
             };
             let height = shaped.line.size(self.line_height).height;
@@ -143,6 +158,11 @@ impl Layout {
         self.top_up();
 
         scroll.clamp(px(0.), (self.height - viewport.height).max(px(0.)))
+    }
+
+    /// The link the caret at byte `offset` sits in, if any.
+    pub fn link_at(&self, offset: usize) -> Option<&Link> {
+        self.links.iter().find(|link| link.range.contains(&offset))
     }
 
     /// Where the caret for `offset` is, in document pixels.
@@ -275,7 +295,7 @@ impl Layout {
         shaped.line.position_for_index(index, self.line_height).map_or(px(0.), |position| position.x)
     }
 
-    fn build(&self, text: &str, kept: &HashMap<String, WrappedLine>) -> Vec<Paragraph> {
+    fn build(&self, text: &str, kept: &HashMap<Key, WrappedLine>) -> Vec<Paragraph> {
         let mut paragraphs = Vec::new();
         let mut start = 0;
         for (index, byte) in text.bytes().enumerate() {
@@ -288,18 +308,30 @@ impl Layout {
         paragraphs
     }
 
-    fn paragraph(&self, text: &str, start: usize, end: usize, kept: &HashMap<String, WrappedLine>) -> Paragraph {
+    fn paragraph(&self, text: &str, start: usize, end: usize, kept: &HashMap<Key, WrappedLine>) -> Paragraph {
         let text_end = match text.get(start..end) {
             Some(line) if line.ends_with('\r') => end - 1,
             _ => end,
         };
         let line = text.get(start..text_end).unwrap_or_default();
-        let shaped = kept.get(line).map(|shaped| Shaped { text: SharedString::new(line), line: shaped.clone() });
+        // Links never span lines; a link that runs past the paragraph is clipped.
+        let links: Vec<Range<usize>> = self
+            .links
+            .iter()
+            .filter_map(|link| {
+                let from = link.range.start.max(start);
+                let to = link.range.end.min(text_end);
+                (from < to).then(|| from - start..to - start)
+            })
+            .collect();
+        let shaped = kept
+            .get(&(line.to_string(), links.clone()))
+            .map(|shaped| Shaped { text: SharedString::new(line), line: shaped.clone() });
         let height = match &shaped {
             Some(shaped) => shaped.line.size(self.line_height).height,
             None => px(self.estimated_height(line)),
         };
-        Paragraph { start, end, text_end, top: px(0.), height, shaped }
+        Paragraph { start, end, text_end, links, top: px(0.), height, shaped }
     }
 
     fn estimated_height(&self, line: &str) -> f32 {
@@ -309,19 +341,22 @@ impl Layout {
         lines * f32::from(self.line_height)
     }
 
-    fn shape(&self, text: &str, text_system: &WindowTextSystem) -> Option<Shaped> {
+    fn shape(&self, text: &str, links: &[Range<usize>], text_system: &WindowTextSystem) -> Option<Shaped> {
         let style = self.style.as_ref()?;
         let text: SharedString = SharedString::new(text);
-        let run = TextRun {
-            len: text.len(),
-            font: style.font.clone(),
-            color: style.color,
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
+        let runs: Vec<TextRun> = runs(text.len(), links)
+            .into_iter()
+            .map(|(range, is_link)| TextRun {
+                len: range.len(),
+                font: style.font.clone(),
+                color: if is_link { style.link } else { style.color },
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            })
+            .collect();
         let wrap_width = (self.width > px(0.)).then_some(self.width);
-        let lines = match text_system.shape_text(text.clone(), self.font_size, &[run], wrap_width, None) {
+        let lines = match text_system.shape_text(text.clone(), self.font_size, &runs, wrap_width, None) {
             Ok(lines) => lines,
             Err(error) => {
                 eprintln!("olivin-editor: cannot shape a paragraph: {error}");
@@ -339,5 +374,162 @@ impl Layout {
             top += paragraph.height;
         }
         self.height = top;
+    }
+}
+
+/// The column a run of vertical moves keeps: the x of the first move of the
+/// run, until the caret moves another way.
+#[derive(Default)]
+pub struct Column(Option<Pixels>);
+
+impl Column {
+    /// The x to aim for now that the caret is at `x`.
+    pub fn x(&mut self, x: Pixels) -> Pixels {
+        *self.0.get_or_insert(x)
+    }
+
+    /// The caret moved another way: the next vertical move starts a new run.
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+}
+
+/// Splits `len` bytes into contiguous runs, marking the parts covered by `links`.
+///
+/// Link ranges are clipped to `len`, sorted and merged where they touch, so the
+/// runs never overlap and their lengths add up to `len`.
+fn runs(len: usize, links: &[Range<usize>]) -> Vec<(Range<usize>, bool)> {
+    let mut spans: Vec<Range<usize>> = links
+        .iter()
+        .filter_map(|link| {
+            let start = link.start.min(len);
+            let end = link.end.min(len);
+            (start < end).then_some(start..end)
+        })
+        .collect();
+    spans.sort_by_key(|span| span.start);
+    // Links may overlap or touch: one run per continuous link, so no run is empty.
+    let mut merged: Vec<Range<usize>> = Vec::new();
+    for span in spans {
+        match merged.last_mut() {
+            Some(last) if span.start <= last.end => last.end = last.end.max(span.end),
+            _ => merged.push(span),
+        }
+    }
+
+    let mut runs = Vec::new();
+    let mut at = 0;
+    for span in merged {
+        if span.start > at {
+            runs.push((at..span.start, false));
+        }
+        runs.push((span.start..span.end, true));
+        at = span.end;
+    }
+    if at < len {
+        runs.push((at..len, false));
+    }
+    runs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::px;
+    use olivin_core::LinkKind;
+
+    fn link(range: Range<usize>) -> Link {
+        Link { kind: LinkKind::Wiki, target: "Note".to_string(), heading: None, alias: None, embed: false, range }
+    }
+
+    fn lengths(runs: &[(Range<usize>, bool)]) -> usize {
+        runs.iter().map(|(range, _)| range.len()).sum()
+    }
+
+    /// One link range, without writing a one-element array of ranges.
+    fn one(range: Range<usize>) -> Vec<Range<usize>> {
+        vec![range]
+    }
+
+    #[test]
+    fn a_paragraph_without_links_is_one_run() {
+        let runs = runs(10, &[]);
+        assert_eq!(runs, vec![(0..10, false)]);
+    }
+
+    #[test]
+    fn a_link_at_the_start_splits_the_text() {
+        let runs = runs(10, &one(0..4));
+        assert_eq!(runs, vec![(0..4, true), (4..10, false)]);
+        assert_eq!(lengths(&runs), 10);
+    }
+
+    #[test]
+    fn a_link_at_the_end_leaves_no_empty_run() {
+        let runs = runs(10, &one(6..10));
+        assert_eq!(runs, vec![(0..6, false), (6..10, true)]);
+        assert_eq!(lengths(&runs), 10);
+    }
+
+    #[test]
+    fn two_links_keep_the_text_between_them() {
+        let runs = runs(12, &[0..4, 8..12]);
+        assert_eq!(runs, vec![(0..4, true), (4..8, false), (8..12, true)]);
+        assert_eq!(lengths(&runs), 12);
+    }
+
+    #[test]
+    fn a_link_past_the_end_is_clipped_and_a_link_outside_is_dropped() {
+        // `[[Note]]` cut off by the paragraph's end, and a link on the next line.
+        let runs = runs(10, &[6..20, 10..14]);
+        assert_eq!(runs, vec![(0..6, false), (6..10, true)]);
+        assert_eq!(lengths(&runs), 10);
+    }
+
+    #[test]
+    fn overlapping_and_unsorted_links_still_add_up() {
+        let runs = runs(10, &[6..9, 2..5, 4..7]);
+        assert_eq!(runs, vec![(0..2, false), (2..9, true), (9..10, false)]);
+        assert_eq!(lengths(&runs), 10);
+    }
+
+    #[test]
+    fn the_link_at_an_offset() {
+        let mut layout = Layout::new();
+        layout.links = vec![link(2..8), link(20..24)];
+        assert_eq!(layout.link_at(1), None);
+        assert_eq!(layout.link_at(2).map(|link| link.range.clone()), Some(2..8));
+        assert_eq!(layout.link_at(5).map(|link| link.range.clone()), Some(2..8));
+        // The end of a link is the first byte after it: no longer inside.
+        assert_eq!(layout.link_at(8), None);
+        assert_eq!(layout.link_at(21).map(|link| link.range.clone()), Some(20..24));
+        assert_eq!(layout.link_at(24), None);
+        assert_eq!(layout.link_at(100), None);
+    }
+
+    #[test]
+    fn a_link_is_clipped_to_its_paragraph() {
+        let mut layout = Layout::new();
+        // A link that runs past the end of the first paragraph.
+        layout.links = vec![link(8..14)];
+        let text = "abcdefghij\nklmnopqrst";
+        let paragraph = layout.paragraph(text, 0, 10, &HashMap::new());
+        assert_eq!(paragraph.links, vec![8..10]);
+        // A link that begins before the paragraph it is clipped to.
+        let paragraph = layout.paragraph(text, 11, text.len(), &HashMap::new());
+        assert_eq!(paragraph.links, vec![0..3]);
+    }
+
+    #[test]
+    fn a_run_of_vertical_moves_keeps_its_column() {
+        let mut column = Column::default();
+        // Long line: the run starts here, at x = 200.
+        assert!(column.x(px(200.)) == px(200.));
+        // The next line is short, so the caret is clamped to x = 30; the goal stays.
+        assert!(column.x(px(30.)) == px(200.));
+        assert!(column.x(px(30.)) == px(200.));
+        // Any other move of the caret starts a new run.
+        column.reset();
+        assert!(column.x(px(30.)) == px(30.));
     }
 }
