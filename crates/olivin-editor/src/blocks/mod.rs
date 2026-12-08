@@ -37,25 +37,52 @@
 //! `bars`, `band`, `unwrapped` and `label` follow from the text, so a line that
 //! did not change keeps them between frames.
 //!
-//! # What the later tasks plug in
+//! # The places a block plugs in
 //!
-//! Three things beyond drawing are not built here, but each has its place. Every
-//! file of this module answers them for the lines it owns with the behaviour of
-//! today as its default, and [`keys`], [`right_click`] and [`own`] ask the file
-//! of the line first and fall back to the default:
+//! Drawing is not all a block does. Every file of this module also answers the
+//! eight places below, for the lines it owns, and every answer has a default
+//! there: the behaviour of the editor today, so a block that does not care says
+//! nothing. The editor asks the file of the line under the caret, and the file
+//! of every line it lays out.
 //!
-//! - [`keys`]: what `enter`, `tab` and `shift-tab` do while the caret is on a
-//!   line of this kind. The default is the editor's own: `enter` breaks the
-//!   line, `tab` inserts a tab, `shift-tab` does what it does today (no key is
-//!   bound to it yet). A block that owns a container answers with the [`Edit`]
-//!   it wants instead, and the editor makes it.
-//! - [`right_click`]: what a click with the right mouse button on a line of
-//!   this kind does, again as an [`Edit`]. The default is nothing, and the
-//!   editor handles the click as it always does.
-//! - [`own`]: whether a line of this kind draws something of its own, below its
-//!   text or instead of it, and how high that is. The default is no: the text
-//!   alone, at the height the layout gives it. The space is reserved here and
-//!   the file of the block paints it.
+//! 1. [`State`]: what a block keeps between frames, one field per kind of block.
+//!    It is passed `&mut` to every function below, and reset when the text is
+//!    replaced. Default: nothing yet.
+//! 2. [`Edit`]: how a place changes the text. An edit replaces one range and
+//!    says where the selection is afterwards (an empty range is a caret), or
+//!    moves the selection and changes no text. One edit is one undo step, and
+//!    only an edit that changes the text emits `Changed`.
+//! 3. [`keys`] and [`typed`]: what `enter`, `shift-enter`, `tab`, `shift-tab`,
+//!    `backspace` and `delete` do while the caret is on the line, and what
+//!    typed or pasted text does. Both get the selection. Default: the editor's
+//!    own behaviour, on every key and on every character.
+//! 4. [`allowed`]: where the caret may be after a move that changes no text (an
+//!    arrow, home or end, a word or document move, a click, a drag). It gets
+//!    the offset the caret came from and the offset it aims for, and answers
+//!    the offset it ends at. Default: the offset it aimed for.
+//! 5. [`own`]: what a line draws of its own, below its text or instead of it.
+//!    It gets the [`Space`] of the line (style, column width, font size, line
+//!    height) and the text system, so a block can shape its own text and
+//!    keep it in [`State`]. Asked for the lines on screen and the line of the
+//!    caret only; a line drawn `instead` is neither shaped nor painted by the
+//!    layout. Default: no space, the text alone.
+//! 6. [`paint`]: what a block paints there, twice per line on screen, before the
+//!    text of the line (a background, a grid, a box) and after it (a picture, a
+//!    checkbox, an icon). It gets the bounds of the line, the bounds of its own
+//!    space, the style, the window and the app. Default: nothing.
+//! 7. [`caret_at`], [`offset_at`] and [`rects`]: the geometry of a line drawn
+//!    instead of its text — where the caret for a source offset is, the source
+//!    offset at a point, and the rectangles of a selected range. Points and
+//!    rectangles are from the left of the column and the top of the line; the
+//!    layout adds the origin. Default: the layout's own answer, which is what a
+//!    line drawn as its text wants.
+//! 8. [`click`] and [`element`]: what a left or right click on the line does
+//!    (it gets the point, the bounds of the line and of `own`, the button and
+//!    the modifiers), and the one element over the editor the block draws, a
+//!    menu. A click answers [`Answer::Pass`] (the editor handles it as today),
+//!    [`Answer::Repaint`] (the block changed its state), an [`Edit`] or an
+//!    `EditorEvent`; the element gets the editor's own context, so its
+//!    listeners reach the editor. Default: pass, and no element.
 //!
 //! A file that answers one of them keeps the answer next to the code of the
 //! feature: no handler in `src/lib.rs` has to learn about it.
@@ -64,18 +91,22 @@ pub mod callout;
 pub mod code;
 pub mod embed;
 pub mod list;
+#[cfg(test)]
+pub mod probe;
 pub mod quote;
 pub mod rule;
 pub mod table;
 
 use std::ops::Range;
 
-use gpui::{Pixels, px};
+use gpui::{AnyElement, App, Bounds, Context, Modifiers, MouseButton, Pixels, Point, Window, WindowTextSystem, px};
 use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
 use crate::Mode;
 use crate::display::Piece;
 use crate::inline::{self, Face};
+use crate::layout::Style;
+use crate::{Editor, EditorEvent};
 
 /// The size of the text of a code block, as a multiple of the body size.
 pub const CODE_SCALE: f32 = 0.875;
@@ -297,32 +328,55 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
     drawn
 }
 
-// ------------------------------------------------ the keys, the mouse, the space
+// ------------------------------------------------- the places a block plugs in
 
-/// An edit a block makes in place of the editor's own, on a key or a right
-/// click (contracts (a) and (b)).
+/// The state every kind of block keeps between frames, one field per kind.
+/// Nothing in it today: a block that shapes its own text or holds a menu keeps
+/// it here, and every function below gets it, `&mut`.
+#[derive(Default)]
+pub struct State {
+    pub callout: callout::State,
+    pub code: code::State,
+    pub embed: embed::State,
+    pub list: list::State,
+    pub quote: quote::State,
+    pub rule: rule::State,
+    pub table: table::State,
+    #[cfg(test)]
+    pub probe: probe::State,
+}
+
+/// An edit a block makes in place of the editor's own: on a key, on typed text,
+/// on a click. One edit is one undo step, and only an edit that changes the
+/// text is a change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Edit {
     /// Insert this text at the caret.
     Insert(String),
     /// Delete this many bytes before the caret: the indent of a level.
     DeleteBefore(usize),
-    /// Replace these bytes of the note with this text.
-    Replace(Range<usize>, String),
+    /// Replace these bytes of the note with this text, and leave the selection
+    /// in `select` afterwards: an empty range is a caret.
+    Replace { range: Range<usize>, text: String, select: Range<usize> },
+    /// Change no text, only where the selection is.
+    Select(Range<usize>),
 }
 
 /// What the keys do on a line of a block. `None` is the editor's own
-/// behaviour: `enter` breaks the line, `tab` inserts a tab, `shift-tab` does
-/// what it does today.
+/// behaviour: `enter` and `shift-enter` break the line, `tab` inserts a tab,
+/// `shift-tab` does what it does today, `backspace` and `delete` delete one
+/// character or the selection.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Keys {
     pub enter: Option<Edit>,
+    pub shift_enter: Option<Edit>,
     pub tab: Option<Edit>,
-    /// Asked in the same way as `tab`; no key is bound to it today.
     pub shift_tab: Option<Edit>,
+    pub backspace: Option<Edit>,
+    pub delete: Option<Edit>,
 }
 
-/// Something a line draws of its own (contract, point (c)).
+/// What a line draws of its own (place 5).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Own {
     /// How high it is, in pixels.
@@ -331,69 +385,279 @@ pub struct Own {
     pub instead: bool,
 }
 
-/// What the keys do while the caret is in `offset` (contract, point (a)).
-pub fn keys(syntax: &Syntax, offset: usize) -> Keys {
-    match owner(syntax, offset) {
-        Owner::Code(line) => code::keys(line),
-        Owner::Table(line) => table::keys(line),
-        Owner::Rule(line) => rule::keys(line),
-        Owner::Callout(line) => callout::keys(line),
-        Owner::List(line) => list::keys(line),
-        Owner::Quote(line) => quote::keys(line),
-        Owner::Embed(line) => embed::keys(line),
+/// What a block draws its own text with (places 5 and 7): the style of the
+/// note, the width of the column, the size and line height of the line. Points
+/// and rectangles the block answers are from the left of the column and the top
+/// of the line; the layout adds where the line is.
+#[derive(Clone, Copy)]
+pub struct Space<'a> {
+    pub style: &'a Style,
+    pub width: Pixels,
+    pub font_size: Pixels,
+    pub line_height: Pixels,
+}
+
+/// When a line is painted (place 6): before its text and after it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Before,
+    After,
+}
+
+/// What a block gets when a line is painted (place 6).
+pub struct Painted<'a> {
+    /// The bounds of the whole line, in window pixels.
+    pub bounds: Bounds<Pixels>,
+    /// The bounds of the space [`own`] asked for, in window pixels.
+    pub own: Option<Bounds<Pixels>>,
+    pub style: &'a Style,
+    pub window: &'a mut Window,
+    pub cx: &'a mut App,
+}
+
+/// What a block answers a click with (place 8).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Answer {
+    /// The editor handles the click as it always does.
+    #[default]
+    Pass,
+    /// Nothing but a repaint: the block changed its own state.
+    Repaint,
+    Edit(Edit),
+    Event(EditorEvent),
+}
+
+/// What a block gets when the editor is clicked (place 8).
+pub struct Click {
+    /// The point clicked, in document pixels.
+    pub point: Point<Pixels>,
+    /// The bounds of the line clicked, in document pixels.
+    pub bounds: Bounds<Pixels>,
+    /// The bounds of the space [`own`] asked for, in document pixels.
+    pub own: Option<Bounds<Pixels>>,
+    pub button: MouseButton,
+    pub modifiers: Modifiers,
+}
+
+/// What the keys do while the caret is in `offset` (place 3).
+pub fn keys(syntax: &Syntax, state: &mut State, offset: usize, selection: Option<&Range<usize>>) -> Keys {
+    let Some(line) = line_at(syntax, offset) else {
+        return Keys::default();
+    };
+    match owner_of(syntax, line) {
+        Owner::Callout => callout::keys(line, &mut state.callout, selection),
+        Owner::Code => code::keys(line, &mut state.code, selection),
+        Owner::Embed => embed::keys(line, &mut state.embed, selection),
+        Owner::List => list::keys(line, &mut state.list, selection),
+        Owner::Quote => quote::keys(line, &mut state.quote, selection),
+        Owner::Rule => rule::keys(line, &mut state.rule, selection),
+        Owner::Table => table::keys(line, &mut state.table, selection),
+        #[cfg(test)]
+        Owner::Probe => probe::keys(line, &mut state.probe, selection),
         Owner::Nothing => Keys::default(),
     }
 }
 
-/// The edit a right click in `offset` makes (contract, point (b)); `None`
-/// leaves the click to the editor.
-pub fn right_click(syntax: &Syntax, offset: usize) -> Option<Edit> {
-    match owner(syntax, offset) {
-        Owner::Code(line) => code::right_click(line, offset),
-        Owner::Table(line) => table::right_click(line, offset),
-        Owner::Rule(line) => rule::right_click(line, offset),
-        Owner::Callout(line) => callout::right_click(line, offset),
-        Owner::List(line) => list::right_click(line, offset),
-        Owner::Quote(line) => quote::right_click(line, offset),
-        Owner::Embed(line) => embed::right_click(line, offset),
+/// What typed or pasted `text` does, in place of the selection (place 3).
+pub fn typed(syntax: &Syntax, state: &mut State, text: &str, selection: Range<usize>) -> Option<Edit> {
+    let line = line_at(syntax, selection.end)?;
+    match owner_of(syntax, line) {
+        Owner::Callout => callout::typed(line, &mut state.callout, text, selection),
+        Owner::Code => code::typed(line, &mut state.code, text, selection),
+        Owner::Embed => embed::typed(line, &mut state.embed, text, selection),
+        Owner::List => list::typed(line, &mut state.list, text, selection),
+        Owner::Quote => quote::typed(line, &mut state.quote, text, selection),
+        Owner::Rule => rule::typed(line, &mut state.rule, text, selection),
+        Owner::Table => table::typed(line, &mut state.table, text, selection),
+        #[cfg(test)]
+        Owner::Probe => probe::typed(line, &mut state.probe, text, selection),
         Owner::Nothing => None,
     }
 }
 
-/// What the line at `index` draws of its own, above or instead of its text
-/// (contract, point (c)).
-pub fn own(syntax: &Syntax, index: usize) -> Option<Own> {
-    let line = syntax.lines.get(index)?;
-    let owner = owner_of(syntax, line);
-    match owner {
-        Owner::Code(line) => code::own(line),
-        Owner::Table(line) => table::own(line),
-        Owner::Rule(line) => rule::own(line),
-        Owner::Callout(line) => callout::own(line),
-        Owner::List(line) => list::own(line),
-        Owner::Quote(line) => quote::own(line),
-        Owner::Embed(line) => embed::own(line),
-        Owner::Nothing => None,
-    }
-}
-
-/// The file that owns the line the caret of `offset` is on.
-enum Owner<'a> {
-    Code(&'a Line),
-    Table(&'a Line),
-    Rule(&'a Line),
-    Callout(&'a Line),
-    List(&'a Line),
-    Quote(&'a Line),
-    Embed(&'a Line),
-    Nothing,
-}
-
-fn owner(syntax: &Syntax, offset: usize) -> Owner<'_> {
-    let Some(line) = line_at(syntax, offset) else {
-        return Owner::Nothing;
+/// Where the caret may go, from `from` to `to` (place 4). The default is `to`.
+pub fn allowed(syntax: &Syntax, state: &mut State, from: usize, to: usize) -> usize {
+    let Some(line) = line_at(syntax, to) else {
+        return to;
     };
-    owner_of(syntax, line)
+    let allowed = match owner_of(syntax, line) {
+        Owner::Callout => callout::allowed(line, &mut state.callout, from, to),
+        Owner::Code => code::allowed(line, &mut state.code, from, to),
+        Owner::Embed => embed::allowed(line, &mut state.embed, from, to),
+        Owner::List => list::allowed(line, &mut state.list, from, to),
+        Owner::Quote => quote::allowed(line, &mut state.quote, from, to),
+        Owner::Rule => rule::allowed(line, &mut state.rule, from, to),
+        Owner::Table => table::allowed(line, &mut state.table, from, to),
+        #[cfg(test)]
+        Owner::Probe => probe::allowed(line, &mut state.probe, from, to),
+        Owner::Nothing => None,
+    };
+    allowed.unwrap_or(to)
+}
+
+/// What the line at `index` draws of its own, below its text or instead of it
+/// (place 5).
+pub fn own(
+    syntax: &Syntax,
+    state: &mut State,
+    index: usize,
+    space: &Space<'_>,
+    text_system: &WindowTextSystem,
+) -> Option<Own> {
+    let line = syntax.lines.get(index)?;
+    match owner_of(syntax, line) {
+        Owner::Callout => callout::own(line, &mut state.callout, space, text_system),
+        Owner::Code => code::own(line, &mut state.code, space, text_system),
+        Owner::Embed => embed::own(line, &mut state.embed, space, text_system),
+        Owner::List => list::own(line, &mut state.list, space, text_system),
+        Owner::Quote => quote::own(line, &mut state.quote, space, text_system),
+        Owner::Rule => rule::own(line, &mut state.rule, space, text_system),
+        Owner::Table => table::own(line, &mut state.table, space, text_system),
+        #[cfg(test)]
+        Owner::Probe => probe::own(line, &mut state.probe, space, text_system),
+        Owner::Nothing => None,
+    }
+}
+
+/// Paints what the line draws of its own, before or after its text (place 6).
+pub(crate) fn paint(owner: Owner, line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    match owner {
+        Owner::Callout => callout::paint(line, &mut state.callout, stage, painted),
+        Owner::Code => code::paint(line, &mut state.code, stage, painted),
+        Owner::Embed => embed::paint(line, &mut state.embed, stage, painted),
+        Owner::List => list::paint(line, &mut state.list, stage, painted),
+        Owner::Quote => quote::paint(line, &mut state.quote, stage, painted),
+        Owner::Rule => rule::paint(line, &mut state.rule, stage, painted),
+        Owner::Table => table::paint(line, &mut state.table, stage, painted),
+        #[cfg(test)]
+        Owner::Probe => probe::paint(line, &mut state.probe, stage, painted),
+        Owner::Nothing => {}
+    }
+}
+
+/// Where the caret for `offset` is on a line drawn as something else, in
+/// document pixels (place 7). `None` is the layout's own answer.
+pub(crate) fn caret_at(
+    owner: Owner,
+    line: &Line,
+    state: &mut State,
+    space: &Space<'_>,
+    offset: usize,
+) -> Option<Point<Pixels>> {
+    match owner {
+        Owner::Callout => callout::caret(line, &mut state.callout, space, offset),
+        Owner::Code => code::caret(line, &mut state.code, space, offset),
+        Owner::Embed => embed::caret(line, &mut state.embed, space, offset),
+        Owner::List => list::caret(line, &mut state.list, space, offset),
+        Owner::Quote => quote::caret(line, &mut state.quote, space, offset),
+        Owner::Rule => rule::caret(line, &mut state.rule, space, offset),
+        Owner::Table => table::caret(line, &mut state.table, space, offset),
+        #[cfg(test)]
+        Owner::Probe => probe::caret(line, &mut state.probe, space, offset),
+        Owner::Nothing => None,
+    }
+}
+
+/// The offset at `point` on a line drawn as something else (place 7). `None` is
+/// the layout's own answer.
+pub(crate) fn offset_at(
+    owner: Owner,
+    line: &Line,
+    state: &mut State,
+    space: &Space<'_>,
+    point: Point<Pixels>,
+) -> Option<usize> {
+    match owner {
+        Owner::Callout => callout::offset_at(line, &mut state.callout, space, point),
+        Owner::Code => code::offset_at(line, &mut state.code, space, point),
+        Owner::Embed => embed::offset_at(line, &mut state.embed, space, point),
+        Owner::List => list::offset_at(line, &mut state.list, space, point),
+        Owner::Quote => quote::offset_at(line, &mut state.quote, space, point),
+        Owner::Rule => rule::offset_at(line, &mut state.rule, space, point),
+        Owner::Table => table::offset_at(line, &mut state.table, space, point),
+        #[cfg(test)]
+        Owner::Probe => probe::offset_at(line, &mut state.probe, space, point),
+        Owner::Nothing => None,
+    }
+}
+
+/// The rectangles of a selected range of a line drawn as something else (place
+/// 7). `None` is the layout's own answer.
+pub(crate) fn rects(
+    owner: Owner,
+    line: &Line,
+    state: &mut State,
+    space: &Space<'_>,
+    range: &Range<usize>,
+) -> Option<Vec<Bounds<Pixels>>> {
+    match owner {
+        Owner::Callout => callout::rects(line, &mut state.callout, space, range),
+        Owner::Code => code::rects(line, &mut state.code, space, range),
+        Owner::Embed => embed::rects(line, &mut state.embed, space, range),
+        Owner::List => list::rects(line, &mut state.list, space, range),
+        Owner::Quote => quote::rects(line, &mut state.quote, space, range),
+        Owner::Rule => rule::rects(line, &mut state.rule, space, range),
+        Owner::Table => table::rects(line, &mut state.table, space, range),
+        #[cfg(test)]
+        Owner::Probe => probe::rects(line, &mut state.probe, space, range),
+        Owner::Nothing => None,
+    }
+}
+
+/// What a click on the line does (place 8). The default is `Answer::Pass`: the
+/// editor handles the click.
+pub(crate) fn click(owner: Owner, line: &Line, state: &mut State, click: &Click) -> Answer {
+    match owner {
+        Owner::Callout => callout::click(line, &mut state.callout, click),
+        Owner::Code => code::click(line, &mut state.code, click),
+        Owner::Embed => embed::click(line, &mut state.embed, click),
+        Owner::List => list::click(line, &mut state.list, click),
+        Owner::Quote => quote::click(line, &mut state.quote, click),
+        Owner::Rule => rule::click(line, &mut state.rule, click),
+        Owner::Table => table::click(line, &mut state.table, click),
+        #[cfg(test)]
+        Owner::Probe => probe::click(line, &mut state.probe, click),
+        Owner::Nothing => Answer::Pass,
+    }
+}
+
+/// The one element a block draws over the text, a menu (place 8). The first
+/// block that answers wins; the listeners of the element reach the editor.
+pub fn element(state: &mut State, cx: &mut Context<Editor>) -> Option<AnyElement> {
+    const BLOCKS: usize = 7;
+    for index in 0..=BLOCKS {
+        let element = match index {
+            0 => callout::element(&mut state.callout, cx),
+            1 => code::element(&mut state.code, cx),
+            2 => embed::element(&mut state.embed, cx),
+            3 => list::element(&mut state.list, cx),
+            4 => quote::element(&mut state.quote, cx),
+            5 => rule::element(&mut state.rule, cx),
+            6 => table::element(&mut state.table, cx),
+            #[cfg(test)]
+            7 => probe::element(&mut state.probe, cx),
+            _ => None,
+        };
+        if let Some(element) = element {
+            return Some(element);
+        }
+    }
+    None
+}
+
+/// The file that owns a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Callout,
+    Code,
+    Embed,
+    List,
+    Quote,
+    Rule,
+    Table,
+    #[cfg(test)]
+    Probe,
+    Nothing,
 }
 
 /// The line that holds `offset`; a linear walk, on the few clicks and keys that
@@ -402,42 +666,49 @@ fn line_at(syntax: &Syntax, offset: usize) -> Option<&Line> {
     syntax.lines.iter().find(|line| offset <= line.range.end)
 }
 
-fn owner_of<'a>(syntax: &'a Syntax, line: &'a Line) -> Owner<'a> {
-    match line.kind {
-        kind if is_code(kind) => Owner::Code(line),
-        LineKind::TableHead(_) | LineKind::TableDelimiter(_) | LineKind::TableRow(_) => Owner::Table(line),
-        LineKind::Rule => Owner::Rule(line),
-        _ => owner_of_prefix(syntax, line),
+/// The file that owns `line`.
+pub(crate) fn owner_of(syntax: &Syntax, line: &Line) -> Owner {
+    // Only in tests: the probe block owns the HTML lines of a test note.
+    #[cfg(test)]
+    if matches!(line.kind, LineKind::Html) {
+        return Owner::Probe;
     }
+    match line.kind {
+        kind if is_code(kind) => return Owner::Code,
+        LineKind::TableHead(_) | LineKind::TableDelimiter(_) | LineKind::TableRow(_) => return Owner::Table,
+        LineKind::Rule => return Owner::Rule,
+        _ => {}
+    }
+    owner_of_prefix(syntax, line)
 }
 
-fn owner_of_prefix<'a>(syntax: &'a Syntax, line: &'a Line) -> Owner<'a> {
+fn owner_of_prefix(syntax: &Syntax, line: &Line) -> Owner {
     let mut in_list = false;
     let mut in_quote = false;
     for prefix in &line.prefix {
         match prefix {
-            Prefix::Quote { callout: Some(_), .. } => return Owner::Callout(line),
+            Prefix::Quote { callout: Some(_), .. } => return Owner::Callout,
             Prefix::Item { .. } | Prefix::Footnote { .. } => in_list = true,
             Prefix::Quote { .. } => in_quote = true,
         }
     }
     if in_list {
-        return Owner::List(line);
+        return Owner::List;
     }
     if in_quote {
-        return Owner::Quote(line);
+        return Owner::Quote;
     }
     let image = syntax
         .spans
         .get(line.spans.clone())
         .is_some_and(|spans| spans.iter().any(|span| matches!(span.kind, SpanKind::Image { .. })));
-    if image { Owner::Embed(line) } else { Owner::Nothing }
+    if image { Owner::Embed } else { Owner::Nothing }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::px;
+    use gpui::{point, px, size};
     use olivin_markdown::syntax;
 
     fn caret(offset: usize) -> Caret<'static> {
@@ -597,10 +868,19 @@ mod tests {
     fn no_block_claims_a_key_or_a_click_of_its_own_yet() {
         let text = "# h\n\n- a\n\n> b\n\n```\nx\n```\n\n| a | b |\n| - | - |\n\n![[p.png]]";
         let parsed = syntax::syntax(text);
-        assert_eq!(keys(&parsed, 0), Keys::default(), "the default takes no key");
-        assert_eq!(right_click(&parsed, 0), None, "and no click");
-        for index in 0..parsed.lines.len() {
-            assert_eq!(own(&parsed, index), None, "line {index} draws its text alone");
+        let mut state = State::default();
+        for (index, line) in parsed.lines.iter().enumerate() {
+            assert_eq!(keys(&parsed, &mut state, line.range.start, None), Keys::default(), "line {index} takes no key");
+            assert_eq!(typed(&parsed, &mut state, "x", line.range.clone()), None, "line {index} takes no text");
+            assert_eq!(allowed(&parsed, &mut state, line.range.start, line.range.end), line.range.end);
+            let asked = Click {
+                point: point(px(0.), px(0.)),
+                bounds: Bounds::new(point(px(0.), px(0.)), size(px(1.), px(1.))),
+                own: None,
+                button: MouseButton::Left,
+                modifiers: Modifiers::default(),
+            };
+            assert_eq!(click(Owner::Nothing, line, &mut state, &asked), Answer::Pass, "line {index} passes the click");
         }
     }
 

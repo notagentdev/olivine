@@ -56,7 +56,9 @@ actions!(
         Redo,
         Save,
         Enter,
+        ShiftEnter,
         Tab,
+        ShiftTab,
     ]
 );
 
@@ -117,7 +119,9 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
             KeyBinding::new("secondary-down", DocEnd, Some(context)),
             KeyBinding::new("secondary-shift-down", SelectDocEnd, Some(context)),
             KeyBinding::new("enter", Enter, Some(context)),
+            KeyBinding::new("shift-enter", ShiftEnter, Some(context)),
             KeyBinding::new("tab", Tab, Some(context)),
+            KeyBinding::new("shift-tab", ShiftTab, Some(context)),
         ]);
     }
     keys
@@ -149,6 +153,8 @@ pub struct Editor {
     buffer: Buffer,
     focus_handle: FocusHandle,
     layout: Rc<RefCell<Layout>>,
+    /// What the blocks keep between frames, shared with the layout.
+    state: Rc<RefCell<blocks::State>>,
     /// The text column, in window pixels. Written by the paint pass.
     column: Rc<Cell<Bounds<Pixels>>>,
     scroll: Rc<Cell<Pixels>>,
@@ -176,10 +182,13 @@ impl Focusable for Editor {
 
 impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
+        let layout = Layout::new();
+        let state = layout.state();
         Self {
             buffer: Buffer::new(text),
             focus_handle: cx.focus_handle(),
-            layout: Rc::new(RefCell::new(Layout::new())),
+            layout: Rc::new(RefCell::new(layout)),
+            state,
             column: Rc::new(Cell::new(Bounds::new(point(px(0.), px(0.)), size(px(0.), px(0.))))),
             scroll: Rc::new(Cell::new(px(0.))),
             scroll_x: Rc::new(Cell::new(px(0.))),
@@ -230,6 +239,8 @@ impl Editor {
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         self.buffer.set_text(text);
+        // The blocks keep what they drew of the text that is gone no longer.
+        *self.state.borrow_mut() = blocks::State::default();
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -239,22 +250,25 @@ impl Editor {
     /// Puts the caret after the last character, without a selection. Emits no
     /// event and records no undo step.
     pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.doc_end(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     /// Puts the caret at byte `offset`, clamped to the text and back to a
     /// character boundary, with no selection. Emits nothing.
     pub fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         let offset = self.buffer.clamp_offset(offset);
         self.buffer.move_to(offset, false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     /// Selects the whole text. Emits nothing.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.select_all();
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
@@ -267,101 +281,136 @@ impl Editor {
         cx.notify();
     }
 
-    fn moved(&mut self, cx: &mut Context<Self>) {
+    /// After a move that changes no text: the block of the line the caret ends
+    /// on may pull it back (see `blocks`, place 4).
+    fn moved(&mut self, from: usize, cx: &mut Context<Self>) {
+        self.clamped(from);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
         cx.notify();
     }
 
+    /// Lets the block of the line the caret moved onto pull it back.
+    fn clamped(&mut self, from: usize) {
+        let to = self.buffer.cursor();
+        let allowed = self.layout.borrow_mut().allowed(self.buffer.text(), from, to);
+        if allowed != to {
+            let extend = self.buffer.has_selection();
+            self.buffer.move_to(allowed, extend);
+        }
+    }
+
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.buffer.delete_backward();
+        let changed = match self.keys().backspace {
+            Some(edit) => self.apply(edit),
+            None => self.buffer.delete_backward(),
+        };
         self.after_edit(changed, cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.buffer.delete_forward();
+        let changed = match self.keys().delete {
+            Some(edit) => self.apply(edit),
+            None => self.buffer.delete_forward(),
+        };
         self.after_edit(changed, cx);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.left(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.left(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn right(&mut self, _: &Right, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.right(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.right(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.word_left(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_word_left(&mut self, _: &SelectWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.word_left(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.word_right(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_word_right(&mut self, _: &SelectWordRight, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.word_right(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn home(&mut self, _: &Home, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.line_start(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_home(&mut self, _: &SelectHome, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.line_start(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn end(&mut self, _: &End, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.line_end(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_end(&mut self, _: &SelectEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.line_end(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.doc_start(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_doc_start(&mut self, _: &SelectDocStart, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.doc_start(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.doc_end(false);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn select_doc_end(&mut self, _: &SelectDocEnd, _: &mut Window, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         self.buffer.doc_end(true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
@@ -384,6 +433,7 @@ impl Editor {
     /// column of the first move of the run on short lines. Off the first line
     /// it goes to the start of the text, off the last line to its end.
     fn move_vertical(&mut self, direction: f32, extend: bool, cx: &mut Context<Self>) {
+        let from = self.buffer.cursor();
         let offset = {
             let layout = self.layout.borrow();
             let cursor = self.buffer.cursor();
@@ -397,6 +447,7 @@ impl Editor {
             }
         };
         self.buffer.move_to(offset, extend);
+        self.clamped(from);
         // The caret may be clamped on a short line; the run keeps aiming for `x`.
         self.marked = None;
         self.reveal.set(true);
@@ -407,7 +458,15 @@ impl Editor {
         // A block that owns a container says what its next line starts with.
         let changed = match self.keys().enter {
             Some(edit) => self.apply(edit),
-            None => self.insert("\n"),
+            None => self.insert_raw("\n"),
+        };
+        self.after_edit(changed, cx);
+    }
+
+    fn shift_enter(&mut self, _: &ShiftEnter, _: &mut Window, cx: &mut Context<Self>) {
+        let changed = match self.keys().shift_enter {
+            Some(edit) => self.apply(edit),
+            None => self.insert_raw("\n"),
         };
         self.after_edit(changed, cx);
     }
@@ -415,26 +474,44 @@ impl Editor {
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
         let changed = match self.keys().tab {
             Some(edit) => self.apply(edit),
-            None => self.insert("\t"),
+            None => self.insert_raw("\t"),
         };
+        self.after_edit(changed, cx);
+    }
+
+    fn shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.keys().shift_tab else {
+            return;
+        };
+        let changed = self.apply(edit);
         self.after_edit(changed, cx);
     }
 
     /// What the block of the caret's line does with the keys (see `blocks`).
     fn keys(&self) -> blocks::Keys {
-        self.layout.borrow_mut().keys(self.buffer.text(), self.buffer.cursor())
+        let selection = self.buffer.selection();
+        self.layout.borrow_mut().keys(self.buffer.text(), self.buffer.cursor(), selection.as_ref())
     }
 
     /// Makes the edit a block asked for, in place of the editor's own.
-    fn apply(&mut self, edit: blocks::Edit) -> bool {
+    pub(crate) fn apply(&mut self, edit: blocks::Edit) -> bool {
         match edit {
-            blocks::Edit::Insert(text) => self.insert(&text),
+            blocks::Edit::Insert(text) => self.insert_raw(&text),
             blocks::Edit::DeleteBefore(len) => {
                 let end = self.buffer.cursor();
                 let Some(start) = end.checked_sub(len) else { return false };
                 self.buffer.replace_range(start..end, "")
             }
-            blocks::Edit::Replace(range, text) => self.buffer.replace_range(range, &text),
+            blocks::Edit::Replace { range, text, select } => {
+                let text = self.sanitised(&text);
+                let changed = self.buffer.replace_range(range, &text);
+                self.buffer.select(select);
+                changed
+            }
+            blocks::Edit::Select(range) => {
+                self.buffer.select(range);
+                false
+            }
         }
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
@@ -490,6 +567,10 @@ impl Editor {
             return;
         }
         window.focus(&self.focus_handle);
+        if self.clicked(event, cx) {
+            return;
+        }
+        let from = self.buffer.cursor();
         let offset = self.offset_for(event.position);
         if event.modifiers.secondary() {
             // A `secondary`-click opens a link and leaves the caret where it is.
@@ -516,7 +597,7 @@ impl Editor {
             self.selecting = true;
             self.buffer.move_to(offset, false);
         }
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
     /// A right click: the block of the line under the pointer may claim it.
@@ -525,11 +606,30 @@ impl Editor {
             return;
         }
         window.focus(&self.focus_handle);
-        let offset = self.offset_for(event.position);
-        let edit = self.layout.borrow_mut().right_click(self.buffer.text(), offset);
-        if let Some(edit) = edit {
-            let changed = self.apply(edit);
-            self.after_edit(changed, cx);
+        self.clicked(event, cx);
+    }
+
+    /// Asks the block of the line under the pointer what the click does (see
+    /// `blocks`, place 8). Answers whether the block handled it.
+    fn clicked(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
+        let origin = self.text_origin(self.column.get());
+        let position = point(event.position.x - origin.x, event.position.y - origin.y);
+        let answer = self.layout.borrow().click(position, event.button, event.modifiers);
+        match answer {
+            blocks::Answer::Pass => false,
+            blocks::Answer::Repaint => {
+                cx.notify();
+                true
+            }
+            blocks::Answer::Edit(edit) => {
+                let changed = self.apply(edit);
+                self.after_edit(changed, cx);
+                true
+            }
+            blocks::Answer::Event(event) => {
+                cx.emit(event);
+                true
+            }
         }
     }
 
@@ -541,17 +641,33 @@ impl Editor {
         if !self.selecting {
             return;
         }
+        let from = self.buffer.cursor();
         let offset = self.offset_for(event.position);
         self.buffer.move_to(offset, true);
-        self.moved(cx);
+        self.moved(from, cx);
     }
 
-    /// Inserts `text` in place of the selection, or at the caret.
+    /// Inserts `text` in place of the selection, or at the caret. The block of
+    /// the line may claim it (see `blocks`, place 3).
     fn insert(&mut self, text: &str) -> bool {
         let text = self.sanitised(text);
+        let selection = self.buffer.selection().unwrap_or_else(|| {
+            let caret = self.buffer.cursor();
+            caret..caret
+        });
+        let edit = self.layout.borrow_mut().typed(self.buffer.text(), &text, selection);
+        if let Some(edit) = edit {
+            return self.apply(edit);
+        }
+        self.insert_raw(&text)
+    }
+
+    /// Inserts `text` as it is: what a key the editor does not hand to a block
+    /// does.
+    fn insert_raw(&mut self, text: &str) -> bool {
         match self.buffer.selection() {
-            Some(range) => self.buffer.replace_range(range, &text),
-            None => self.buffer.insert(&text),
+            Some(range) => self.buffer.replace_range(range, text),
+            None => self.buffer.insert(text),
         }
     }
 
@@ -645,6 +761,12 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if range_utf16.is_none() && self.marked.is_none() {
+            // Text typed at the caret: the block of the line may claim it.
+            let changed = self.insert(new_text);
+            self.after_edit(changed, cx);
+            return;
+        }
         let range = match range_utf16 {
             Some(range) => Some(self.byte_range(range)),
             None => self.marked.clone().or_else(|| self.buffer.selection()),
@@ -770,7 +892,9 @@ impl Render for Editor {
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::enter))
+            .on_action(cx.listener(Self::shift_enter))
             .on_action(cx.listener(Self::tab))
+            .on_action(cx.listener(Self::shift_tab))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
@@ -897,6 +1021,7 @@ impl Render for Editor {
                 )
                 .size_full(),
             )
+            .children(blocks::element(&mut self.state.borrow_mut(), cx))
     }
 }
 
@@ -1242,8 +1367,9 @@ mod ui_tests {
 
         // Selected from the top to far below the last visible line.
         view.update(cx, |view, cx| {
+            let from = view.buffer.cursor();
             view.buffer.select(4..document.len());
-            view.moved(cx);
+            view.moved(from, cx);
         });
         paint(&view, cx);
         assert!(scroll(&view, cx) > px(0.0));
@@ -2577,6 +2703,226 @@ mod ui_tests {
             view.read_with(cx, |view, cx| (view.layout.borrow().text_colour(), olivin_ui::theme(cx).text));
         assert_eq!(drawn, Some(dark), "the dark theme's text colour");
         assert_ne!(dark, light, "the two themes differ");
+    }
+
+    // ------------------------------------------------- the places a block plugs in
+
+    /// A note whose first line the test-only block owns: an HTML line, then a
+    /// blank line, then plain body text from offset 8.
+    const PROBE_NOTE: &str = "<div>x\n\nbody";
+
+    /// What the test-only block kept between frames.
+    fn probe<T>(
+        view: &Entity<Editor>,
+        cx: &mut TestAppContext,
+        read: impl FnOnce(&crate::blocks::probe::State) -> T,
+    ) -> T {
+        view.read_with(cx, |view, _| read(&view.state.borrow().probe))
+    }
+
+    /// Place 1: every block kind has a state of its own, the view owns it, and
+    /// `set_text` starts it over.
+    #[gpui::test]
+    fn a_block_keeps_state_that_set_text_resets(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        let painted = probe(&view, cx, |probe| probe.before);
+        assert!(painted > 0, "the block was asked to paint its line");
+        assert_eq!(probe(&view, cx, |probe| probe.after), painted, "once before the text and once after");
+
+        // It keeps what it is given from one frame to the next.
+        view.update(cx, |view, cx| {
+            let mut state = view.state.borrow_mut();
+            state.probe.menu = true;
+            state.probe.below = true;
+            drop(state);
+            cx.notify();
+        });
+        paint(&view, cx);
+        assert!(probe(&view, cx, |probe| probe.menu && probe.below), "the block kept its state across a frame");
+
+        // New text starts every block over.
+        set_text(&view, cx, PROBE_NOTE);
+        assert!(!probe(&view, cx, |probe| probe.menu), "set_text resets every block's state");
+        assert!(!probe(&view, cx, |probe| probe.below));
+    }
+
+    /// Place 2: an edit replaces a range, says where the caret goes afterwards, is
+    /// one undo step, and only a change of text emits `Changed`.
+    #[gpui::test]
+    fn an_edit_places_the_caret_and_is_one_undo_step(cx: &mut TestAppContext) {
+        let (view, cx) = open(THREE_LINES, cx);
+        focus(&view, cx);
+        let log = events(&view, cx);
+
+        view.update(cx, |view, cx| {
+            let edit = blocks::Edit::Replace { range: 4..7, text: "TWO".to_owned(), select: 0..0 };
+            assert!(view.apply(edit));
+            view.after_edit(true, cx);
+        });
+        assert_eq!(text(&view, cx), "one TWO three\nfour five six\nseven");
+        assert_eq!(caret(&view, cx), 0, "the edit said where the caret goes");
+        assert_eq!(log.borrow().len(), 1);
+
+        // A move of the selection changes no text, so it says nothing.
+        view.update(cx, |view, _| assert!(!view.apply(blocks::Edit::Select(4..7))));
+        assert_eq!(selection(&view, cx), Some(4..7));
+        assert_eq!(log.borrow().len(), 1, "no Changed without a change of text");
+
+        // The whole replacement is one undo step.
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), THREE_LINES);
+    }
+
+    /// Place 3: the block answers every key that changes text, and typed text
+    /// arrives as the text itself.
+    #[gpui::test]
+    fn a_block_answers_the_keys_that_change_its_text(cx: &mut TestAppContext) {
+        let keys = [
+            ("enter", "<enter>"),
+            ("shift-enter", "<shift-enter>"),
+            ("tab", "<tab>"),
+            ("shift-tab", "<shift-tab>"),
+            ("backspace", "<backspace>"),
+            ("delete", "<delete>"),
+        ];
+        for (key, inserted) in keys {
+            let (view, cx) = open(PROBE_NOTE, cx);
+            focus(&view, cx);
+            move_caret(&view, cx, 2);
+            press(&view, cx, key);
+            assert_eq!(text(&view, cx), format!("<d{inserted}iv>x\n\nbody"), "for {key}");
+            assert_eq!(caret(&view, cx), 2 + inserted.len(), "for {key}");
+        }
+
+        // Typed text is handed over as the text.
+        let (view, cx) = open(PROBE_NOTE, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 2);
+        cx.simulate_input("A");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "<d<typed A>iv>x\n\nbody");
+    }
+
+    /// Place 4: the block answers where a caret move may land.
+    #[gpui::test]
+    fn a_block_answers_where_a_caret_move_may_land(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 0);
+
+        // A move into the block's line is pulled back to the start of it.
+        press(&view, cx, "right");
+        assert_eq!(caret(&view, cx), 0, "the block pulled the caret back");
+        press(&view, cx, "shift-right");
+        assert_eq!(selection(&view, cx), None, "a move it refuses leaves no selection either");
+
+        // A move out of the line is allowed.
+        view.update(cx, |view, cx| view.move_to_end(cx));
+        assert_eq!(caret(&view, cx), PROBE_NOTE.len(), "a move out of the line lands");
+    }
+
+    /// Place 5: the block shapes its own text from the space it is given, and a
+    /// line drawn instead of its text takes the height of what it drew.
+    #[gpui::test]
+    fn a_block_shapes_its_own_text_and_sets_the_height_of_its_line(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        let space = probe(&view, cx, |probe| probe.space).expect("the block was given the space of its line");
+        assert_eq!(space.0, px(crate::layout::text_width(WIDTH)), "the width of the column");
+        assert!(space.1 > px(0.) && space.2 > px(0.), "a font size and a line height: {space:?}");
+        assert_eq!(probe(&view, cx, |probe| probe.shaped), 1, "shaped with the window's text system");
+        assert_eq!(paragraph_heights(&view, cx).first().copied(), Some(px(48.)), "instead of its text");
+
+        // Below the text, the text is drawn too and the line grows by the block.
+        view.update(cx, |view, cx| {
+            view.state.borrow_mut().probe.below = true;
+            cx.notify();
+        });
+        paint(&view, cx);
+        let heights = paragraph_heights(&view, cx);
+        assert!(heights.first().copied().unwrap_or_default() > px(48.), "text plus the block: {heights:?}");
+    }
+
+    /// Place 6: the block is asked to paint twice per line, before and after its
+    /// text, with the bounds of the line and of the space it asked for.
+    #[gpui::test]
+    fn a_block_paints_before_and_after_the_text_of_its_line(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        let (before, after) = probe(&view, cx, |probe| (probe.before, probe.after));
+        assert!(before > 0, "asked before the text of its line");
+        assert_eq!(before, after, "and once after each time");
+
+        let bounds = probe(&view, cx, |probe| probe.painted_bounds).expect("the bounds of its line");
+        let own = probe(&view, cx, |probe| probe.painted_own).expect("the bounds of the space it asked for");
+        assert_eq!(bounds.size.height, px(48.));
+        assert_eq!(own.size.height, px(48.));
+        assert_eq!(
+            own.origin.y + own.size.height,
+            bounds.origin.y + bounds.size.height,
+            "the space sits at the bottom"
+        );
+    }
+
+    /// Place 7: the block says where the caret is on the line it drew, which
+    /// offset a point is, and what a selected range covers.
+    #[gpui::test]
+    fn a_block_answers_the_geometry_of_the_line_it_drew(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+
+        let caret = view.read_with(cx, |view, _| view.layout.borrow().caret(3));
+        assert_eq!(caret, point(px(30.), px(4.)), "the block's answer for the caret, placed by the layout");
+
+        let offset = view.read_with(cx, |view, _| view.layout.borrow().index_for_point(point(px(30.), px(5.))));
+        assert_eq!(offset, 3, "the block's answer for a point");
+
+        let rects = view.read_with(cx, |view, _| view.layout.borrow().selection_rects(0..2, point(px(0.), px(0.))));
+        assert_eq!(rects, vec![Bounds::new(point(px(0.), px(0.)), size(px(20.), px(8.)))], "the block's rects");
+    }
+
+    /// Place 8: a click on the line goes to its block first — which may repaint,
+    /// edit, speak, or leave the click to the editor — and a block may draw one
+    /// element over the text.
+    #[gpui::test]
+    fn a_click_goes_to_the_block_of_the_line_and_its_element_draws(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        let log = events(&view, cx);
+        focus(&view, cx);
+        assert!(cx.debug_bounds("probe-menu").is_none(), "no element yet");
+
+        // A right click speaks instead of moving the caret. A listener may run
+        // more than once for one simulated event, so every word it says is read.
+        let at = point_at(&view, cx, 3);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        let said = log.borrow().clone();
+        assert!(!said.is_empty(), "the block said nothing");
+        assert!(said.iter().all(|event| *event == EditorEvent::OpenUrl("probe://click".to_owned())), "{said:?}");
+        assert_eq!(text(&view, cx), PROBE_NOTE, "a click of its own changes no text");
+        assert_eq!(caret(&view, cx), 0, "the editor did not handle the click");
+
+        // A left click only repaints: the menu opens, the caret stays, nothing is said.
+        log.borrow_mut().clear();
+        click(&view, cx, 3, Modifiers::none());
+        assert_eq!(caret(&view, cx), 0, "the editor did not handle the click");
+        assert!(log.borrow().is_empty(), "a repaint says nothing: {:?}", log.borrow());
+        paint(&view, cx);
+        assert!(cx.debug_bounds("probe-menu").is_some(), "the block's element is drawn over the text");
+
+        // A click the block leaves alone is the editor's, as before.
+        let body = "<div>x\n\n".len();
+        click(&view, cx, body, Modifiers::none());
+        assert_eq!(caret(&view, cx), body, "the editor moved the caret");
+        assert!(log.borrow().is_empty(), "and said nothing");
+
+        // A shifted click on the line is passed back to the editor, which asks
+        // where the caret may land: across the line, the block allows it.
+        click(&view, cx, 3, Modifiers::shift());
+        assert_eq!(caret(&view, cx), 3, "the editor handled the click it was given");
+        assert_eq!(selection(&view, cx), Some(3..body), "a shifted click selects to it");
+
+        // A secondary click asks for an edit, and says where the caret goes with it.
+        click(&view, cx, 3, Modifiers::secondary_key());
+        assert_eq!(text(&view, cx), "<click>\n\nbody");
+        assert_eq!(caret(&view, cx), "<click>".len(), "the edit said where the caret goes");
+        assert_eq!(log.borrow().last(), Some(&EditorEvent::Changed));
     }
 
     // ---------------------------------------------------------------- benchmarks

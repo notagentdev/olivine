@@ -9,14 +9,16 @@
 //! paragraphs that are on screen ask the blocks of [`crate::blocks`] how they
 //! are drawn. An edit rereads only the lines it touched.
 
+use std::cell::RefCell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Font, Hsla, Pixels, Point, SharedString, TextAlign, TextRun, Window, WindowTextSystem, WrappedLine,
-    fill, point, px, size,
+    App, Bounds, Font, Hsla, Modifiers, MouseButton, Pixels, Point, SharedString, TextAlign, TextRun, Window,
+    WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
-use olivin_markdown::syntax::{LineKind, SpanKind, Syntax, SyntaxCache};
+use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
 use olivin_ui::{FONT_UI_SMALLER, RADIUS_S};
 
 use crate::Mode;
@@ -137,6 +139,12 @@ struct Paragraph {
     label: Option<String>,
     top: Pixels,
     height: Pixels,
+    /// The block that owns the line, and the line itself: what [`blocks::paint`],
+    /// the geometry and the clicks are asked for.
+    owner: blocks::Owner,
+    line: Option<Line>,
+    /// What the block draws of its own, below the text or instead of it.
+    own: Option<blocks::Own>,
     shaped: Option<Shaped>,
 }
 
@@ -171,6 +179,8 @@ pub struct Layout {
     mode: Mode,
     paragraphs: Vec<Paragraph>,
     height: Pixels,
+    /// What the blocks keep between frames.
+    state: Rc<RefCell<blocks::State>>,
 }
 
 impl Default for Layout {
@@ -192,7 +202,14 @@ impl Layout {
             mode: Mode::default(),
             paragraphs: Vec::new(),
             height: px(0.),
+            state: Rc::new(RefCell::new(blocks::State::default())),
         }
+    }
+
+    /// What the blocks keep between frames: the editor holds it too, to reset it
+    /// and to draw the element of a block.
+    pub(crate) fn state(&self) -> Rc<RefCell<blocks::State>> {
+        self.state.clone()
     }
 
     /// Shapes what is on screen. Returns the scroll offset, clamped to the document.
@@ -238,6 +255,7 @@ impl Layout {
 
         let text = buffer.text();
         let paragraphs = &mut self.paragraphs;
+        let state = self.state.clone();
         // The syntax is read once per change of the text, and only the lines that
         // changed are read again.
         let syntax = self.syntax.update(text);
@@ -284,39 +302,52 @@ impl Layout {
                 paragraph.bars = drawn.bars;
                 paragraph.unwrapped = drawn.unwrapped;
             }
+            // What the block draws of its own is asked before the shape: a line
+            // drawn instead of its text is not shaped at all.
+            let space = blocks::Space {
+                style: pass.style,
+                width: pass.width,
+                font_size: paragraph.font_size,
+                line_height: paragraph.line_height,
+            };
+            paragraph.own = blocks::own(pass.syntax, &mut state.borrow_mut(), index, &space, text_system);
+            let own = paragraph.own;
             // A line drawn as it was keeps its shape: a caret move reshapes only
             // the lines it reveals or hides syntax on.
-            if paragraph.shaped.as_ref().is_some_and(|shaped| shaped.display.drawn_from(line, &pieces)) {
+            let keeps = paragraph.shaped.as_ref().is_some_and(|shaped| shaped.display.drawn_from(line, &pieces));
+            if let Some(own) = own
+                && own.instead
+            {
+                paragraph.shaped = None;
+                paragraph.height = own.height;
                 continue;
             }
-            if paragraph.strip {
-                // An empty strip draws nothing: there is nothing to shape, and it
-                // takes half a line.
-                paragraph.shaped = None;
-                paragraph.height = paragraph.line_height * 0.5;
-            } else {
-                let display = Display::new(line, pieces);
-                paragraph.shaped = shape(
-                    &pass,
-                    display,
-                    &paragraph.faces,
-                    paragraph.font_size,
-                    paragraph.inset,
-                    paragraph.unwrapped,
-                    text_system,
-                );
-                paragraph.height = match &paragraph.shaped {
-                    Some(shaped) => shaped.line.size(paragraph.line_height).height,
-                    None => estimated_height(line, paragraph.font_size, paragraph.line_height, &pass),
-                };
-            }
-            if let Some(own) = blocks::own(pass.syntax, index) {
-                if own.instead {
+            if !keeps {
+                if paragraph.strip {
+                    // An empty strip draws nothing: there is nothing to shape, and it
+                    // takes half a line.
                     paragraph.shaped = None;
-                    paragraph.height = own.height;
+                    paragraph.height = paragraph.line_height * 0.5;
                 } else {
-                    paragraph.height += own.height;
+                    let display = Display::new(line, pieces);
+                    paragraph.shaped = shape(
+                        &pass,
+                        display,
+                        &paragraph.faces,
+                        paragraph.font_size,
+                        paragraph.inset,
+                        paragraph.unwrapped,
+                        text_system,
+                    );
+                    paragraph.height = match &paragraph.shaped {
+                        Some(shaped) => shaped.line.size(paragraph.line_height).height,
+                        None => estimated_height(line, paragraph.font_size, paragraph.line_height, &pass),
+                    };
                 }
+            }
+            if let Some(own) = own {
+                // The space of the block goes below its text.
+                paragraph.height += own.height;
             }
         }
 
@@ -324,16 +355,58 @@ impl Layout {
         scroll.clamp(px(0.), (self.height - viewport.height).max(px(0.)))
     }
 
-    /// What the block of the line under `offset` does with the keys, if it owns
-    /// a container (see `blocks`, point (a)).
-    pub fn keys(&mut self, text: &str, offset: usize) -> blocks::Keys {
-        blocks::keys(self.syntax.update(text), offset)
+    /// What the block of the line under `offset` does with a key, if it owns
+    /// one (see `blocks`, place 3).
+    pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
+        let state = self.state.clone();
+        let syntax = self.syntax.update(text);
+        blocks::keys(syntax, &mut state.borrow_mut(), offset, selection)
     }
 
-    /// The edit a right click under `offset` makes, if a block claims the click
-    /// (see `blocks`, point (b)).
-    pub fn right_click(&mut self, text: &str, offset: usize) -> Option<blocks::Edit> {
-        blocks::right_click(self.syntax.update(text), offset)
+    /// What the block of the line under the selection does with `typed` text, if
+    /// it claims it (see `blocks`, place 3).
+    pub fn typed(&mut self, text: &str, typed: &str, selection: Range<usize>) -> Option<blocks::Edit> {
+        let state = self.state.clone();
+        let syntax = self.syntax.update(text);
+        blocks::typed(syntax, &mut state.borrow_mut(), typed, selection)
+    }
+
+    /// Where the caret may go, from `from` to `to`, if a block claims the move
+    /// (see `blocks`, place 4).
+    pub fn allowed(&mut self, text: &str, from: usize, to: usize) -> usize {
+        let state = self.state.clone();
+        let syntax = self.syntax.update(text);
+        blocks::allowed(syntax, &mut state.borrow_mut(), from, to)
+    }
+
+    /// What a click at `position` does, in document pixels (see `blocks`, place 8).
+    pub fn click(&self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers) -> blocks::Answer {
+        let Some(paragraph) = self.paragraphs.iter().find(|paragraph| position.y < paragraph.top + paragraph.height)
+        else {
+            return blocks::Answer::Pass;
+        };
+        let Some(line) = &paragraph.line else {
+            return blocks::Answer::Pass;
+        };
+        let bounds = Bounds::new(point(px(0.), paragraph.top), size(self.width, paragraph.height));
+        let own = paragraph.own.map(|own| {
+            Bounds::new(point(px(0.), paragraph.top + paragraph.height - own.height), size(self.width, own.height))
+        });
+        let state = self.state.clone();
+        let click = blocks::Click { point: position, bounds, own, button, modifiers };
+        blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
+    }
+
+    /// What a block shapes its own text with, for a line it drew instead of its
+    /// text (see `blocks`, place 7).
+    fn space(&self, paragraph: &Paragraph) -> Option<blocks::Space<'_>> {
+        let style = self.style.as_ref()?;
+        Some(blocks::Space {
+            style,
+            width: self.width,
+            font_size: paragraph.font_size,
+            line_height: paragraph.line_height,
+        })
     }
 
     /// The link at byte `offset` of `text`, if there is one.
@@ -357,6 +430,16 @@ impl Layout {
         let Some(paragraph) = self.paragraph_at(offset) else {
             return point(px(0.), px(0.));
         };
+        if let Some(own) = paragraph.own
+            && own.instead
+            && let Some(line) = &paragraph.line
+            && let Some(space) = self.space(paragraph)
+        {
+            let state = self.state.clone();
+            if let Some(caret) = blocks::caret_at(paragraph.owner, line, &mut state.borrow_mut(), &space, offset) {
+                return point(caret.x, paragraph.top + caret.y);
+            }
+        }
         let Some(shaped) = &paragraph.shaped else {
             return point(paragraph.inset, paragraph.top);
         };
@@ -381,6 +464,17 @@ impl Layout {
         let Some(paragraph) = paragraph else {
             return 0;
         };
+        if let Some(own) = paragraph.own
+            && own.instead
+            && let Some(line) = &paragraph.line
+            && let Some(space) = self.space(paragraph)
+        {
+            let state = self.state.clone();
+            let inside = point(position.x, position.y - paragraph.top);
+            if let Some(offset) = blocks::offset_at(paragraph.owner, line, &mut state.borrow_mut(), &space, inside) {
+                return offset;
+            }
+        }
         let Some(shaped) = &paragraph.shaped else {
             return paragraph.start;
         };
@@ -405,6 +499,23 @@ impl Layout {
         for paragraph in &self.paragraphs {
             if paragraph.end <= range.start || paragraph.start >= range.end {
                 continue;
+            }
+            if let Some(own) = paragraph.own
+                && own.instead
+                && let Some(line) = &paragraph.line
+                && let Some(space) = self.space(paragraph)
+            {
+                let state = self.state.clone();
+                let state = &mut state.borrow_mut();
+                if let Some(asked) = blocks::rects(paragraph.owner, line, state, &space, &range) {
+                    let top = origin.y + paragraph.top;
+                    rects.extend(
+                        asked
+                            .into_iter()
+                            .map(|rect| Bounds::new(point(origin.x + rect.origin.x, top + rect.origin.y), rect.size)),
+                    );
+                    continue;
+                }
             }
             let start = range.start.saturating_sub(paragraph.start);
             let end = range.end.saturating_sub(paragraph.start);
@@ -515,58 +626,73 @@ impl Layout {
         }
 
         for paragraph in &self.paragraphs {
-            let Some(shaped) = &paragraph.shaped else {
-                continue;
-            };
             let top = origin.y + paragraph.top;
             if top + paragraph.height < from || top > to {
                 continue;
             }
-            // The bars of a quote sit on the left edge of the column, one per level.
-            for bar in 0..paragraph.bars {
-                let x = origin.x + quote::INDENT * bar as f32;
-                let rect = Bounds::new(point(x, top), size(px(quote::BAR), paragraph.height));
-                window.paint_quad(fill(rect, style.accent));
+            // The block of the line paints of its own twice: under its text, and
+            // over it. A line it draws instead of its text has no text to paint.
+            let bounds = Bounds::new(point(origin.x, top), size(self.width, paragraph.height));
+            let own = paragraph.own.map(|own| {
+                Bounds::new(point(origin.x, top + paragraph.height - own.height), size(self.width, own.height))
+            });
+            if let Some(line) = &paragraph.line {
+                let state = self.state.clone();
+                let painted = &mut blocks::Painted { bounds, own, style, window, cx };
+                blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::Before, painted);
             }
-            for (range, patch) in &paragraph.patches {
-                match patch {
-                    // A rule is a line across the column, at the middle of its own.
-                    Patch::Rule => {
-                        let y = top + (paragraph.height - px(quote::BAR)) / 2.;
-                        let rect = Bounds::new(point(origin.x, y), size(self.width, px(quote::BAR)));
-                        window.paint_quad(fill(rect, style.border));
-                    }
-                    Patch::Code | Patch::Tag | Patch::Highlight => {
-                        let (colour, radius) = match patch {
-                            Patch::Tag => (style.accent.opacity(TAG_ALPHA), paragraph.line_height / 2.),
-                            Patch::Highlight => (style.highlight, RADIUS_S),
-                            _ => (style.surface, RADIUS_S),
-                        };
-                        for rect in self.paragraph_rects(paragraph, range.start, range.end, origin, false) {
-                            window.paint_quad(fill(rect, colour).corner_radii(radius));
+            if let Some(shaped) = &paragraph.shaped {
+                // The bars of a quote sit on the left edge of the column, one per level.
+                for bar in 0..paragraph.bars {
+                    let x = origin.x + quote::INDENT * bar as f32;
+                    let rect = Bounds::new(point(x, top), size(px(quote::BAR), paragraph.height));
+                    window.paint_quad(fill(rect, style.accent));
+                }
+                for (range, patch) in &paragraph.patches {
+                    match patch {
+                        // A rule is a line across the column, at the middle of its own.
+                        Patch::Rule => {
+                            let y = top + (paragraph.height - px(quote::BAR)) / 2.;
+                            let rect = Bounds::new(point(origin.x, y), size(self.width, px(quote::BAR)));
+                            window.paint_quad(fill(rect, style.border));
+                        }
+                        Patch::Code | Patch::Tag | Patch::Highlight => {
+                            let (colour, radius) = match patch {
+                                Patch::Tag => (style.accent.opacity(TAG_ALPHA), paragraph.line_height / 2.),
+                                Patch::Highlight => (style.highlight, RADIUS_S),
+                                _ => (style.surface, RADIUS_S),
+                            };
+                            for rect in self.paragraph_rects(paragraph, range.start, range.end, origin, false) {
+                                window.paint_quad(fill(rect, colour).corner_radii(radius));
+                            }
                         }
                     }
                 }
+                let dot = px(list::DOT);
+                for left in &paragraph.dots {
+                    let y = top + (paragraph.line_height - dot) / 2.;
+                    let rect = Bounds::new(point(origin.x + *left, y), size(dot, dot));
+                    window.paint_quad(fill(rect, style.faint).corner_radii(dot / 2.));
+                }
+                if paragraph.strip
+                    && let Some(label) = &paragraph.label
+                {
+                    self.paint_label(label, point(origin.x, top), window, cx);
+                }
+                let text = Bounds::new(
+                    point(origin.x + paragraph.inset, top),
+                    size((self.width - paragraph.inset).max(px(0.)), paragraph.height),
+                );
+                let start = text.origin;
+                let painted = shaped.line.paint(start, paragraph.line_height, TextAlign::Left, Some(text), window, cx);
+                if let Err(error) = painted {
+                    eprintln!("olivin-editor: cannot paint a paragraph: {error}");
+                }
             }
-            let dot = px(list::DOT);
-            for left in &paragraph.dots {
-                let y = top + (paragraph.line_height - dot) / 2.;
-                let rect = Bounds::new(point(origin.x + *left, y), size(dot, dot));
-                window.paint_quad(fill(rect, style.faint).corner_radii(dot / 2.));
-            }
-            if paragraph.strip
-                && let Some(label) = &paragraph.label
-            {
-                self.paint_label(label, point(origin.x, top), window, cx);
-            }
-            let bounds = Bounds::new(
-                point(origin.x + paragraph.inset, top),
-                size((self.width - paragraph.inset).max(px(0.)), paragraph.height),
-            );
-            let start = bounds.origin;
-            let painted = shaped.line.paint(start, paragraph.line_height, TextAlign::Left, Some(bounds), window, cx);
-            if let Err(error) = painted {
-                eprintln!("olivin-editor: cannot paint a paragraph: {error}");
+            if let Some(line) = &paragraph.line {
+                let state = self.state.clone();
+                let painted = &mut blocks::Painted { bounds, own, style, window, cx };
+                blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::After, painted);
             }
         }
     }
@@ -798,6 +924,9 @@ fn paragraph(
         label: None,
         top: px(0.),
         height,
+        owner: syntax.map_or(blocks::Owner::Nothing, |line| blocks::owner_of(pass.syntax, line)),
+        line: syntax.cloned(),
+        own: None,
         shaped: known,
     }
 }
