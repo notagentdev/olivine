@@ -1,0 +1,53 @@
+# gpui 0.2.2 in Olivin
+
+gpui changes between versions. What is written here was checked against the 0.2.2 source; anything else, check yourself before you use it:
+
+`~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/src/` and `…/examples/`
+
+`grep -n "pub fn <name>" -r <that src dir>` answers most questions faster than guessing.
+
+## Patterns that compile in this repo
+
+| Need | Where to copy it from |
+|---|---|
+| Start the app, open a window | `crates/olivin/src/main.rs` |
+| A view (`Render`), clickable element, `cx.listener`, switching child views | `crates/olivin/src/main.rs` |
+| Focus handle, `Focusable`, `EventEmitter` | `crates/olivin-graph-view/src/lib.rs` |
+| Custom drawing with `canvas`, `paint_quad`, `paint_path` | `crates/olivin-graph-view/src/lib.rs` |
+| Redraw every frame only while something moves | `crates/olivin-graph-view/src/lib.rs` (`request_animation_frame`) |
+| Theme colours, `Vec2` ↔ `Point<Pixels>` | `crates/olivin-ui/src/lib.rs` |
+
+## Facts worth knowing
+
+**Views.** A view is a struct implementing `Render`; `render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement`. Create one with `cx.new(|cx| View::new(cx))`, which gives an `Entity<View>`. After changing state call `cx.notify()`, or nothing redraws. Tell other views with `cx.emit(Event)` (needs `impl EventEmitter<Event> for View {}`); listen with `cx.subscribe(&entity, |this, emitter, event, cx| …).detach()`.
+
+**Event handlers** on a `div()`: `on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| …))`, `on_mouse_up`, `on_mouse_up_out` (released outside the element: needed to end a drag reliably), `on_mouse_move`, `on_scroll_wheel`. `on_click` and `hover` need `.id("…")` first.
+
+**Event positions are window coordinates**, not element coordinates. A `canvas` knows its `bounds` only while painting, so keep them where the handlers can read them, e.g. an `Rc<Cell<Bounds<Pixels>>>` owned by the view and written in the paint closure. View position = `event.position - bounds.origin`.
+
+**Scrolling.** `ScrollWheelEvent { position, delta, modifiers, touch_phase }`; `delta` is `ScrollDelta::Pixels(point)` from trackpads and `ScrollDelta::Lines(point)` from wheels. `delta.pixel_delta(line_height)` gives pixels for both.
+
+**`canvas(prepaint, paint)`**: `prepaint: FnOnce(Bounds<Pixels>, &mut Window, &mut App) -> T`, `paint: FnOnce(Bounds<Pixels>, T, &mut Window, &mut App)`. Both closures are `'static`: move clones or `Arc`s in, not references to `self`. Give it a size (`.size_full()`).
+
+**Quads** are drawn instanced and are cheap in the thousands: `window.paint_quad(quad(bounds, corner_radius, fill, border_width, border_color, BorderStyle::default()))`. A square quad with corner radius = half its size is a circle. `gpui::fill(bounds, color)` is the short form for a plain rectangle.
+
+**Paths** are expensive per path, cheap per triangle. Draw many lines as **one** `Path`, not one path per line.
+- `PathBuilder::stroke(px(w))` + `move_to`/`line_to`/`curve_to`/`cubic_bezier_to` + `.build()` runs a tessellator with **16-bit indices: a path with more than about 16,000 line segments fails to build.** Fine for a handful of curves, wrong for a graph.
+- For bulk geometry build the triangles yourself: `Path::new(first_point)` then `path.push_triangle((a, b, c), (point(0., 1.), point(0., 1.), point(0., 1.)))` per triangle. No limit, no tessellator. A line is two triangles. See `paint_graph`.
+- `window.paint_path(path, color)`. One colour per path, so batch by colour.
+
+**Text you paint yourself.** `window.text_system().shape_line(text.into(), font_size, &[TextRun { len: text.len(), font: window.text_style().font(), color, background_color: None, underline: None, strikethrough: None }], None)` gives a `ShapedLine`; `line.paint(origin, line_height, window, cx)` draws it and returns a `Result`. The text must not contain `\n`. Shaping is the expensive part: shape once, keep the `ShapedLine`, paint it every frame. `shape_text(text, font_size, runs, Some(wrap_width), None)` gives wrapped lines (`WrappedLine`) with `position_for_index` / `closest_index_for_position` for cursors. `examples/input.rs` is a complete single-line text field including IME (`EntityInputHandler`), selection and clipboard; `examples/text_wrapper.rs` and `examples/text_layout.rs` show wrapping.
+
+**Keys.** `actions!(namespace, [Save, Undo]);` then at startup `cx.bind_keys([KeyBinding::new("secondary-s", Save, Some("Editor"))])`, and on the element `.key_context("Editor").track_focus(&self.focus_handle).on_action(cx.listener(Self::save))`. The element must have focus (`window.focus(&self.focus_handle)` on mouse down). `secondary` is Cmd on macOS and Ctrl elsewhere. `KeyBinding::new` panics on a context string it cannot parse: keep contexts to a single identifier.
+
+**Animation.** `window.request_animation_frame()` inside `render` asks for one more frame. Call it only while something is moving; a view that calls it unconditionally burns a core forever.
+
+**Background work.** `cx.spawn(async move |this, cx| { … })` runs on the main thread and can await; `cx.background_executor().spawn(async move { … })` runs off it. `this` is a `WeakEntity`: `this.update(cx, |view, cx| …)` returns a `Result` because the view may be gone; handle it with `.ok()` or `?`, never `unwrap`.
+
+**File dialogs.** `cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: None })` returns a receiver to await.
+
+**Panics hide in gpui calls too.** `cx.global::<T>()` panics if the global is missing; use `cx.try_global::<T>()`. `Entity::read`/`update` on the entity that is currently being updated panics; do not re-enter the view you are in.
+
+## Running a window while you work
+
+The user is working on this machine. A window that pops up and takes focus interrupts them. If you must run something with a window to check it, make it close itself after a few seconds, do not call `cx.activate(true)` in examples, and do it rarely. Prefer tests and printed measurements.

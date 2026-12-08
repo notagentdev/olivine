@@ -1,0 +1,67 @@
+# Olivin
+
+A local-first knowledge base like Obsidian: vaults of Markdown notes, a knowledge graph, whiteboards.
+Rust 1.95.0 + gpui 0.2.2, one code base for macOS, Windows and Linux.
+
+Project language is English: code, comments, commit messages, docs.
+
+## Hard rules
+
+These are checked before anything is merged. Work that breaks one is rejected.
+
+1. **Clippy is 0/0.** `cargo clippy --workspace --all-targets -- -D warnings` prints no warning and no error. Do not silence a lint with `#[allow]`; fix the code.
+2. **No `unwrap()` and no `expect()` in production code.** Not one. Handle the error: `?`, `match`, `let … else`, `unwrap_or`, `unwrap_or_default`, `ok_or`. Tests (`#[cfg(test)]`, `tests/`) may use them. `panic!`, `todo!`, `unimplemented!`, `unreachable!` and indexing that can go out of bounds are the same thing in disguise: not in production code.
+3. **No `unsafe`.** It is forbidden workspace-wide.
+4. **Do not touch the Rust toolchain.** Never run `rustup update`, `rustup default`, `rustup toolchain install` or `rustup component add`. The toolchain is pinned in `rust-toolchain.toml` and is already installed.
+5. **Save disk space.** Never build with `--release`. Never change `[profile.*]` in the root `Cargo.toml` (no debug info, no incremental caches, on purpose). Do not set `CARGO_TARGET_DIR`. Do not create extra target directories.
+6. **Cross-platform.** No code that only works on one OS. Paths go through `std::path` and `olivin_core::VaultPath`; never build paths with string concatenation or assume `/`. Key bindings use gpui's `secondary` modifier (Cmd on macOS, Ctrl elsewhere), never `cmd` or `ctrl` directly.
+7. **Stay in your crate.** A task names the crate you own. Do not edit other crates, the root `Cargo.toml`, `AGENTS.md` or `docs/`. If a contract in another crate is wrong or missing something, do not work around it and do not change it: tell the orchestrator.
+8. **Tests come with the code.** New logic has tests in the same crate. `cargo test -p <your crate>` passes.
+
+## Commands
+
+Run from the repository root (your worktree root).
+
+| What | Command |
+|---|---|
+| Build one crate | `cargo build -p <crate>` |
+| Test one crate | `cargo test -p <crate>` |
+| Lint everything | `cargo clippy --workspace --all-targets -- -D warnings` |
+| Format | `cargo fmt --all` |
+| Run the app | `cargo run -p olivin` |
+
+Format before you commit. `rustfmt.toml` sets the line width.
+
+## Layout
+
+| Crate | What it is | gpui |
+|---|---|---|
+| `olivin-core` | Shared contracts: `VaultPath`, `ParsedNote`, `GraphData`, `Vec2`/`Rect`/`Camera`. Owned by the orchestrator. | no |
+| `olivin-vault` | A vault on disk: scan, read, write, watch; list of known vaults. | no |
+| `olivin-markdown` | Text of a note → `ParsedNote` (links, tags, headings, front matter). | no |
+| `olivin-index` | `ParsedNote`s → link resolution, backlinks, `GraphData`. | no |
+| `olivin-layout` | Force-directed layout: `Simulation`, background `LayoutHandle`. | no |
+| `olivin-canvas` | Whiteboard document, JSON Canvas 1.0. | no |
+| `olivin-ui` | Theme, gpui ↔ core conversions. Owned by the orchestrator. | yes |
+| `olivin-graph-view` | The graph view. | yes |
+| `olivin-whiteboard` | The whiteboard view. | yes |
+| `olivin-editor` | The note editor. | yes |
+| `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
+
+`docs/contracts.md` has the public API each crate must provide. `docs/gpui.md` has the gpui patterns that are verified to work here.
+
+## Dependencies
+
+Add a third-party crate only when it replaces real work, and add it to your own crate's `Cargo.toml` with a version (not to `[workspace.dependencies]`). Prefer crates already in `Cargo.lock`.
+
+## gpui
+
+gpui 0.2.2 from crates.io. Its API differs from other versions and from most examples on the web, so do not write gpui code from memory. Read `docs/gpui.md` first, then the real source and examples:
+
+`~/.cargo/registry/src/index.crates.io-*/gpui-0.2.2/` (`src/`, `examples/`)
+
+Colours come from `olivin_ui::theme(cx)`. Pan/zoom math comes from `olivin_core::Camera`. Do not duplicate either.
+
+## Git
+
+Commit to the branch of your worktree. Small commits, imperative subject, no trailing period. Never push, merge, rebase or switch branches, and never create worktrees.

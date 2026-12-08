@@ -1,0 +1,47 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[workspace.dependencies]
+olivin-core = { path = "crates/olivin-core" }
+olivin-vault = { path = "crates/olivin-vault" }
+olivin-markdown = { path = "crates/olivin-markdown" }
+olivin-index = { path = "crates/olivin-index" }
+olivin-layout = { path = "crates/olivin-layout" }
+olivin-canvas = { path = "crates/olivin-canvas" }
+olivin-ui = { path = "crates/olivin-ui" }
+olivin-graph-view = { path = "crates/olivin-graph-view" }
+olivin-whiteboard = { path = "crates/olivin-whiteboard" }
+olivin-editor = { path = "crates/olivin-editor" }
+
+gpui = "0.2.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# No unwrap/expect in production code. Tests may use them (see clippy.toml).
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+
+# One profile for everything we build while developing:
+# - no debug info and no incremental caches, because disk space is tight;
+# - optimized, because the graph view is judged by how fluid it feels.
+# Do not build with --release during development: it doubles the artifacts.
+[profile.dev]
+opt-level = 2
+debug = false
+incremental = false
+strip = "debuginfo"
+
+[profile.release]
+debug = false
+strip = true

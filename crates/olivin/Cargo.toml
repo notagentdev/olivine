@@ -1,0 +1,22 @@
+[package]
+name = "olivin"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+olivin-core.workspace = true
+olivin-vault.workspace = true
+olivin-markdown.workspace = true
+olivin-index.workspace = true
+olivin-layout.workspace = true
+olivin-canvas.workspace = true
+olivin-ui.workspace = true
+olivin-graph-view.workspace = true
+olivin-whiteboard.workspace = true
+olivin-editor.workspace = true
+gpui.workspace = true

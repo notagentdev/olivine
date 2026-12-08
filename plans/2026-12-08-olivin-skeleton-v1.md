@@ -1,0 +1,81 @@
+# Olivin Skeleton: Vaults, Knowledge Graph, Whiteboard
+
+## Objective
+
+Olivin is a local-first knowledge base in the spirit of Obsidian: a folder of Markdown notes (a vault), a knowledge graph built from the links between notes, and a whiteboard for free-form canvases. This plan covers the skeleton only: a desktop app that opens a vault, lists and edits its notes, shows a fluid interactive graph of the vault, and opens and edits whiteboard files.
+
+Stack: Rust 1.95.0 (the locally installed toolchain, pinned per project, never updated globally) and gpui 0.2.2 from crates.io. Targets: macOS, Windows and Linux from one code base.
+
+The top quality goal is a fluid graph view: panning, zooming and dragging stay smooth at display refresh rate on a vault with several thousand notes.
+
+Assumptions made where the request was open:
+
+- Vaults are plain folders and stay compatible with Obsidian: Markdown notes with wikilinks, whiteboards stored in the open JSON Canvas format with the canvas file extension.
+- The editor in the skeleton is a plain-text Markdown editor, not a rich live preview.
+- No sync, plugins, search index or mobile targets in this phase.
+- The repository is local for now; a remote is added when the user decides so. The cross-platform CI workflow is written now and starts working once a remote exists.
+
+Execution model: one orchestrator (root) and up to eight notagent-lite workers on the deepseek-v4.1-flash-1017 model with high thinking, driven through notmux orchestration. Every worker follows the lazy-coder skill, works in its own git worktree under the worktrees folder inside the project, owns one crate, and never merges or pushes. The orchestrator defines the contracts first, verifies each result by building and testing it, and integrates the branches itself.
+
+## Implementation Plan
+
+- [ ] 1. Create the git repository, the Cargo workspace pinned to Rust 1.95.0 and gpui 0.2.2, the worktrees folder, and the conventions file every worker reads, so parallel work starts from one agreed base.
+- [ ] 2. Write the shared core crate by hand: relative vault paths, the parsed-note and graph data types, and the two-dimensional camera math, because these are the contracts that let eight crates be built independently.
+- [ ] 3. Put a compiling app shell on main that opens a gpui window with a sidebar and a tab area with placeholder panes, proving the toolchain and giving workers verified gpui patterns to copy.
+- [ ] 4. Give the layout crate and the canvas crate their final public interfaces with naive but working internals, so the two view crates can build against them while the real engines are written.
+- [ ] 5. Build the workspace once and clone the build output into each worktree, so no worker spends its first twenty minutes compiling gpui from zero.
+- [ ] 6. Worker vault: opening a folder as a vault, scanning it, reading, writing, creating, renaming and deleting notes, a persisted list of known vaults, and file watching for external changes.
+- [ ] 7. Worker markdown: extract wikilinks, embeds, Markdown links, tags, headings and front matter from a note while ignoring code, as the single source of truth for what a note links to.
+- [ ] 8. Worker index: resolve link targets to notes with Obsidian-style rules, keep backlinks and unresolved targets, update incrementally, and produce the graph data the view shows.
+- [ ] 9. Worker layout engine: a force simulation with Barnes-Hut repulsion, link springs, cooling and pinned nodes, running on a background thread and publishing position snapshots, with a benchmark for large graphs.
+- [ ] 10. Worker graph view: a gpui view that draws the snapshot with batched edges, instanced node quads, culling and zoom-dependent labels, with smooth pan, zoom about the cursor, hover highlight and node dragging.
+- [ ] 11. Worker canvas model: the JSON Canvas document with loading and saving that preserves unknown fields, editing operations, hit testing and undo, tested against documents written by Obsidian.
+- [ ] 12. Worker whiteboard view: a gpui infinite canvas that draws cards, groups and connecting edges and supports selecting, moving, resizing, creating and deleting cards.
+- [ ] 13. Worker editor: a minimal multi-line plain-text editor view in gpui with cursor, selection, clipboard, input-method support and saving, since gpui ships only a single-line example.
+- [ ] 14. Verify every worker result by reading the diff and running its build and tests, then merge the branches into main one at a time, fixing interface drift at the seams.
+- [ ] 15. Wire the real crates into the app shell: vault picker and recent vaults, file tree, opening notes in the editor, the graph tab fed by the index, whiteboard tabs, and live refresh from the file watcher.
+- [ ] 16. Measure the graph view on a generated vault of several thousand notes and tune simulation and drawing until frame times stay within one display refresh during pan, zoom and drag.
+- [ ] 17. Add the continuous-integration workflow that builds and tests on macOS, Windows and Linux, and resolve platform differences it reveals in paths, key bindings and system libraries.
+
+## Verification Criteria
+
+- The workspace builds without warnings and all tests pass on the pinned toolchain with one build command and one test command from the repository root.
+- Starting the app, choosing a folder with Markdown notes, and reopening the app shows that vault again in the list of recent vaults.
+- Editing and saving a note changes the file on disk; a change made to a file outside the app appears in the app without restarting.
+- A note that links to another note produces an edge in the graph; a link to a missing note produces a distinct unresolved node; removing the link removes the edge.
+- The layout benchmark advances a graph of 5,000 nodes and 20,000 edges in under 4 milliseconds per simulation step on the development machine.
+- With that graph on screen, pan, zoom and node drag hold at least 60 frames per second, and the view stops redrawing once the simulation has settled and the pointer is idle.
+- A canvas file written by Obsidian loads, displays its cards and edges, and after a save differs from the original only where the user changed it.
+- Clicking a node in the graph opens the note in the editor.
+- The continuous-integration workflow passes on macOS, Windows and Linux once a remote repository exists.
+
+## Potential Risks and Mitigations
+
+1. **Workers write gpui code against an API they remember wrongly, and it does not compile.**
+   Mitigation: the orchestrator lands a compiling shell first, documents the verified patterns, points workers at the gpui source and examples in the local cargo registry, and requires a successful build before a worker may report success.
+
+2. **Eight independently written crates do not fit together.**
+   Mitigation: shared types live in one core crate written before any worker starts; crates that others depend on get their public interface fixed up front; workers may not change the core crate and must message the orchestrator instead.
+
+3. **The graph view stutters on large vaults.**
+   Mitigation: simulation runs off the UI thread; drawing uses a small number of batched paths and instanced quads rather than one draw per edge; labels are shaped once and shown only when zoomed in; the benchmark and the measured frame time are acceptance criteria rather than afterthoughts.
+
+4. **Eight parallel builds exhaust the machine or the disk.**
+   Mitigation: each worktree starts from a copy-on-write clone of an already built output folder; workers on crates without gpui build only their own crate.
+
+5. **Code that works on macOS fails on Windows or Linux, which cannot be built locally.**
+   Mitigation: platform-neutral path handling and gpui's portable key modifier from the start; no platform-specific code outside gpui; the three-platform workflow is part of the skeleton, and its first run is treated as an expected round of fixes.
+
+6. **The plain-text editor grows into a large project of its own.**
+   Mitigation: its scope is fixed to what the skeleton needs; wrapping, syntax colouring and live preview are named as out of scope.
+
+7. **A worker reports success for work that is incomplete.**
+   Mitigation: a report is treated as a claim; the orchestrator builds, tests and reads every branch before merging and sends work back with concrete findings.
+
+## Alternative Approaches
+
+1. gpui from the Zed git repository instead of crates.io: newer features, but an unpinned moving target with a very large checkout; rejected for the skeleton, reconsidered if 0.2.2 blocks something.
+2. A ready-made component library for gpui: would give an editor, tabs and trees quickly, but the published versions build on a fork of gpui rather than gpui 0.2.2; rejected to keep one UI foundation.
+3. A custom GPU renderer for the graph outside gpui's drawing layer: the highest ceiling for very large graphs, at the cost of platform-specific surface handling; kept as the upgrade path if batched gpui drawing cannot hold the frame rate.
+4. One shared worktree with strict file ownership instead of one worktree per worker: less disk and no merging, but parallel builds would block each other and one broken crate would stop everyone; rejected.
+5. A layout computed once and then frozen instead of a live simulation: trivially smooth, but dragging and incremental growth of the graph would feel dead; rejected because fluidity includes interaction.
