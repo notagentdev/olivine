@@ -145,6 +145,7 @@ impl LinkIndex {
   - After the moves and the edits, every link that resolved to a moved file resolves to that file at its new path, and every link inside a moved note still resolves to the file it resolved to before.
   - A link is only edited if it would otherwise resolve differently. The new link keeps the form of the old one: wikilink or Markdown link, embed, heading, alias, whether the target was written as a bare name or a path and with or without `.md`. A bare name stays a bare name where that still resolves to the right file, else it becomes the full path. A Markdown link's destination is percent-encoded where needed.
   - Unresolved links are never edited. The index itself is not changed.
+  - Limits: the text of a Markdown link comes back trimmed, and a title after its destination is dropped. A file name with `|`, `#`, `]]` or a leading `[` cannot be written as a link target at all: the app must not offer such names.
 - `local_graph`: the part of `graph(options)` within `depth` edges of `center`, in either direction; `depth` 0 is the centre alone. Same node and edge rules, `degree` counted within the returned graph. A `center` the index does not know gives an empty graph.
 
 ```rust

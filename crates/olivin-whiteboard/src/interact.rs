@@ -4,7 +4,7 @@
 //! No window and no gpui here, so every rule below is tested directly. The
 //! view only turns mouse events into these calls.
 
-use olivin_canvas::{CanvasDoc, History, NodeType, Side};
+use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
@@ -15,6 +15,8 @@ pub const HANDLE_SIZE: f32 = 10.0;
 pub const PORT_RADIUS: f32 = 5.0;
 /// Size of the card a double click on the background makes, in world units.
 pub const NEW_CARD: Vec2 = Vec2::new(200.0, 100.0);
+/// Size of the card `add_file_card` makes, in world units.
+pub const FILE_CARD: Vec2 = Vec2::new(400.0, 300.0);
 /// Smallest size of the box a card is edited in, in view pixels.
 pub const EDIT_MIN: Vec2 = Vec2::new(240.0, 120.0);
 
@@ -181,6 +183,39 @@ pub fn new_card(doc: &mut CanvasDoc, selected: &mut Vec<String>, history: &mut H
     doc.bring_to_front(&id);
     *selected = vec![id.clone()];
     Edit { id, before: String::new() }
+}
+
+/// Adds a file card in the middle of the view, on top and selected. Always
+/// changes the document, as one undo step.
+pub fn add_file_card(
+    doc: &mut CanvasDoc,
+    selected: &mut Vec<String>,
+    history: &mut History,
+    camera: Camera,
+    viewport: Vec2,
+    file: &str,
+) -> String {
+    let center = camera.view_to_world(viewport / 2.0, viewport);
+    history.record(doc);
+    let id = doc.add_file_node(Rect::from_center_size(center, FILE_CARD), file);
+    doc.bring_to_front(&id);
+    *selected = vec![id.clone()];
+    id
+}
+
+/// Selects every node. True when that changed the selection.
+pub fn select_all(doc: &CanvasDoc, selected: &mut Vec<String>) -> bool {
+    let ids: Vec<String> = doc.nodes.iter().map(|node| node.id.clone()).collect();
+    if *selected == ids {
+        return false;
+    }
+    *selected = ids;
+    true
+}
+
+/// The world rectangle around every selected node, if any is selected.
+pub fn selection_bounds(doc: &CanvasDoc, selected: &[String]) -> Option<Rect> {
+    selected.iter().filter_map(|id| doc.node(id)).map(Node::rect).reduce(Rect::union)
 }
 
 /// Starts editing the text card under `world`, if there is one.
@@ -753,5 +788,42 @@ mod tests {
 
         // Nothing selected, nothing to do.
         assert!(!delete(&mut doc, &mut selected, &mut history));
+    }
+
+    #[test]
+    fn a_file_card_is_centred_on_the_view_and_on_top() {
+        let (mut doc, _, _) = board();
+        let mut selected = Vec::new();
+        let mut history = History::new();
+
+        let id = add_file_card(&mut doc, &mut selected, &mut history, camera(), VIEWPORT, "Notes/Ideas.md");
+
+        let card = doc.node(&id).map(Node::rect).unwrap_or_default();
+        assert_eq!(card, Rect::from_center_size(camera().center, FILE_CARD));
+        assert_eq!(top(&doc).as_deref(), Some(id.as_str()));
+        assert_eq!(selected, vec![id.clone()]);
+        assert!(doc.node(&id).is_some_and(|node| node.kind == NodeType::File));
+        assert_eq!(doc.node(&id).and_then(|node| node.file.clone()).as_deref(), Some("Notes/Ideas.md"));
+
+        // One undo step takes the card away again.
+        assert!(undo(&mut doc, &mut history, &mut selected));
+        assert!(doc.node(&id).is_none());
+    }
+
+    #[test]
+    fn select_all_picks_every_node_once() {
+        let (doc, one, two) = board();
+        let mut selected = Vec::new();
+        assert!(select_all(&doc, &mut selected));
+        assert_eq!(selected, vec![one, two]);
+        assert!(!select_all(&doc, &mut selected), "the same selection is no change");
+    }
+
+    #[test]
+    fn the_selection_bounds_span_every_selected_node() {
+        let (doc, one, two) = board();
+        assert_eq!(selection_bounds(&doc, &[]), None);
+        assert_eq!(selection_bounds(&doc, std::slice::from_ref(&one)), Some(rect(&doc, &one)));
+        assert_eq!(selection_bounds(&doc, &[one.clone(), two.clone()]), Some(rect(&doc, &one).union(rect(&doc, &two))));
     }
 }

@@ -1,0 +1,159 @@
+//! The edits to note texts that keep links working when files move. See `docs/contracts.md`.
+
+use std::ops::Range;
+
+use olivin_core::{FileKind, Link, LinkKind, VaultPath};
+
+use super::{LinkIndex, Moves, normalize};
+
+/// One change to a note's text: replace `range` with `text`, which is a complete link.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkEdit {
+    /// Byte range in the note's text as it was last given to
+    /// [`LinkIndex::set_note`].
+    pub range: Range<usize>,
+    /// What stands there afterwards: a whole link, of the same kind as the old one.
+    pub text: String,
+}
+
+impl LinkIndex {
+    /// The edits each note needs so that links survive `moves`, as (old path, edits).
+    ///
+    /// `moves` lists files as (old path, new path); a moved folder is given as
+    /// its files. A link is edited only when it would otherwise resolve
+    /// differently, and then it keeps its kind, heading, alias, embed and
+    /// whether its target was a bare name or a path. The index is not changed.
+    pub fn rename_edits(&self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
+        let plan = Moves::new(self, moves);
+        if plan.by_path.is_empty() {
+            return Vec::new();
+        }
+
+        let mut out = Vec::new();
+        for (path, note) in &self.notes {
+            let moved_note = plan.contains(path);
+            let mut edits = Vec::new();
+            for link in &note.links {
+                let target = normalize(&link.target);
+                if target.is_empty() || (!moved_note && !plan.may_change(&link.target)) {
+                    continue;
+                }
+                let Some(before) = self.resolve(&link.target, path) else {
+                    continue;
+                };
+                let expected = plan.apply(before);
+                if self.resolve_with(&link.target, path, Some(&plan)) == Some(expected) {
+                    continue;
+                }
+                edits.push(LinkEdit {
+                    range: link.range.clone(),
+                    text: self.rewrite(link, &target, expected, path, &plan),
+                });
+            }
+            if !edits.is_empty() {
+                edits.sort_by_key(|edit| edit.range.start);
+                out.push((path.clone(), edits));
+            }
+        }
+        out
+    }
+
+    /// The whole text of `link`, rewritten to reach `expected` from `from`.
+    fn rewrite(&self, link: &Link, target: &str, expected: &VaultPath, from: &VaultPath, plan: &Moves) -> String {
+        let suffix = if target.ends_with(".md") { ".md" } else { "" };
+        let (bare, full) = match expected.kind() {
+            FileKind::Note => {
+                (format!("{}{suffix}", expected.stem()), format!("{}{suffix}", without_extension(expected)))
+            }
+            _ => (expected.file_name().to_string(), expected.as_str().to_string()),
+        };
+        // A bare name stays a bare name where it still means the same file.
+        let was_path = target.contains('/');
+        let rewritten =
+            if !was_path && self.resolve_with(&bare, from, Some(plan)) == Some(expected) { bare } else { full };
+        link_text(link, &rewritten)
+    }
+}
+
+/// `path` without its extension, e.g. `folder/Note` for `folder/Note.md`.
+fn without_extension(path: &VaultPath) -> &str {
+    let Some(extension) = path.extension() else { return path.as_str() };
+    path.as_str().strip_suffix(extension).and_then(|rest| rest.strip_suffix('.')).unwrap_or_else(|| path.as_str())
+}
+
+/// The text of `link` with `target` in place of its target, keeping its form.
+fn link_text(link: &Link, target: &str) -> String {
+    let mut text = String::with_capacity(target.len() + 16);
+    if link.embed {
+        text.push('!');
+    }
+    match link.kind {
+        LinkKind::Wiki => {
+            text.push_str("[[");
+            text.push_str(target);
+            if let Some(heading) = &link.heading {
+                text.push('#');
+                text.push_str(heading);
+            }
+            // For a wikilink the alias is the `|display text` after the target.
+            if let Some(alias) = &link.alias {
+                text.push('|');
+                text.push_str(alias);
+            }
+            text.push_str("]]");
+        }
+        LinkKind::Markdown => {
+            // For a Markdown link the alias is the link text itself.
+            text.push('[');
+            if let Some(alias) = &link.alias {
+                text.push_str(alias);
+            }
+            text.push_str("](");
+            let mut destination = escape_destination(target);
+            if let Some(heading) = &link.heading {
+                destination.push('#');
+                destination.push_str(heading);
+            }
+            // `olivin_markdown::parse` cuts an unquoted destination at the first
+            // space, so a heading with one needs the angle bracket form.
+            if destination.chars().any(char::is_whitespace) {
+                text.push('<');
+                text.push_str(&destination);
+                text.push('>');
+            } else {
+                text.push_str(&destination);
+            }
+            text.push(')');
+        }
+    }
+    text
+}
+
+/// A Markdown link destination, percent-encoded wherever
+/// `olivin_markdown::parse` would otherwise read the link differently.
+fn escape_destination(target: &str) -> String {
+    let mut out = String::with_capacity(target.len());
+    for ch in target.chars() {
+        let needs_escape =
+            matches!(ch, ' ' | '%' | '(' | ')' | '<' | '>' | '[' | ']' | '#' | ':' | '\\' | '?') || ch.is_control();
+        if !needs_escape {
+            out.push(ch);
+            continue;
+        }
+        let mut bytes = [0u8; 4];
+        for byte in ch.encode_utf8(&mut bytes).bytes() {
+            push_percent(&mut out, byte);
+        }
+    }
+    out
+}
+
+fn push_percent(out: &mut String, byte: u8) {
+    const HEX: [u8; 16] = *b"0123456789ABCDEF";
+    out.push('%');
+    for nibble in [byte >> 4, byte & 0x0F] {
+        if let Some(digit) = HEX.get(usize::from(nibble)) {
+            out.push(char::from(*digit));
+        }
+    }
+}
