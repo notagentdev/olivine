@@ -303,6 +303,12 @@ impl GraphView {
         }
     }
 
+    /// Whether another frame has to follow this one: the layout is still
+    /// moving, the camera follows it, or a drag is in progress.
+    fn animating(&self, snapshot: Option<&Snapshot>) -> bool {
+        self.drag.is_some() || self.fitting || snapshot.is_some_and(|snapshot| !snapshot.settled)
+    }
+
     fn hit(&self, view: Vec2, viewport: Vec2) -> Option<u32> {
         let snapshot = self.layout.as_ref()?.snapshot();
         plain::hit_test(&snapshot.positions, &self.scene.radii, self.camera, viewport, view, plain::HIT_TOLERANCE)
@@ -821,8 +827,7 @@ impl Render for GraphView {
         }
 
         // Only ask for the next frame while something actually changes.
-        let moving = snapshot.as_ref().is_some_and(|snapshot| !snapshot.settled);
-        if self.drag.is_some() || self.fitting || moving {
+        if self.animating(snapshot.as_deref()) {
             window.request_animation_frame();
         }
 
@@ -915,5 +920,517 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+/// Headless tests on gpui's test platform: a real window, so the view lays
+/// out, hit-tests, paints and handles mouse input for real. No frames run on
+/// their own (the test window ignores animation requests), so every frame here
+/// is one the test asked for.
+#[cfg(test)]
+mod ui_tests {
+    use std::time::Duration;
+
+    use gpui::{
+        AnyView, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, size,
+    };
+    use olivin_core::{GraphEdge, GraphNode};
+
+    use super::*;
+
+    /// The view is drawn at the window's origin, so window coordinates and
+    /// view coordinates are the same.
+    const VIEW_WIDTH: f32 = 800.0;
+    const VIEW_HEIGHT: f32 = 600.0;
+
+    fn viewport() -> Vec2 {
+        Vec2::new(VIEW_WIDTH, VIEW_HEIGHT)
+    }
+
+    fn close(a: Vec2, b: Vec2) -> bool {
+        (a - b).length() < 1e-3
+    }
+
+    fn graph_node(id: &str, kind: NodeKind, degree: u32) -> GraphNode {
+        GraphNode { id: id.to_owned(), label: id.to_owned(), kind, degree }
+    }
+
+    fn edge(source: u32, target: u32) -> GraphEdge {
+        GraphEdge { source, target }
+    }
+
+    /// `a`–`b` linked, `c` alone: a neighbourhood to dim and a node to click.
+    fn triangle() -> GraphData {
+        GraphData {
+            nodes: vec![
+                graph_node("a.md", NodeKind::Note, 1),
+                graph_node("b.md", NodeKind::Note, 1),
+                graph_node("c.md", NodeKind::Note, 0),
+            ],
+            edges: vec![edge(0, 1)],
+        }
+    }
+
+    /// Hubs, unresolved links and tags in one graph of a size a vault reaches.
+    fn large_graph() -> GraphData {
+        let mut graph = GraphData::default();
+        for index in 0..300u32 {
+            let kind = match index % 5 {
+                0 => NodeKind::Note,
+                1 => NodeKind::Canvas,
+                2 => NodeKind::Attachment,
+                3 => NodeKind::Unresolved,
+                _ => NodeKind::Tag,
+            };
+            let degree = if index % 40 == 0 { 60 } else { index % 9 };
+            graph.nodes.push(graph_node(&format!("node-{index}.md"), kind, degree));
+        }
+        for hub in 0..5u32 {
+            for target in 1..60u32 {
+                graph.edges.push(edge(hub * 60, hub * 60 + target));
+            }
+        }
+        graph
+    }
+
+    /// A view of `graph` in its own window.
+    fn open(graph: GraphData, cx: &mut TestAppContext) -> (Entity<GraphView>, &mut VisualTestContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut view = GraphView::new(cx);
+            view.set_graph(graph, cx);
+            view
+        });
+        cx.simulate_resize(size(px(VIEW_WIDTH), px(VIEW_HEIGHT)));
+        (view, cx)
+    }
+
+    /// Paints one frame, the view filling the window from its origin.
+    fn paint(view: &Entity<GraphView>, cx: &mut VisualTestContext) {
+        cx.draw(point(px(0.0), px(0.0)), size(px(VIEW_WIDTH), px(VIEW_HEIGHT)), |_, _| AnyView::from(view.clone()));
+    }
+
+    fn snapshot(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Arc<Snapshot> {
+        view.read_with(cx, |view, _| view.layout.as_ref().map(LayoutHandle::snapshot)).unwrap_or_default()
+    }
+
+    fn camera(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Camera {
+        view.read_with(cx, |view, _| view.camera)
+    }
+
+    fn drag(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Option<Drag> {
+        view.read_with(cx, |view, _| view.drag)
+    }
+
+    fn hovered(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Option<u32> {
+        view.read_with(cx, |view, _| view.hovered)
+    }
+
+    fn near(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Vec<bool> {
+        view.read_with(cx, |view, _| view.near.as_ref().clone())
+    }
+
+    fn label_count(view: &Entity<GraphView>, cx: &mut TestAppContext) -> usize {
+        view.read_with(cx, |view, _| view.labels.borrow().len())
+    }
+
+    /// Whether the coming frame would be followed by another one.
+    fn animating(view: &Entity<GraphView>, cx: &mut TestAppContext) -> bool {
+        cx.update(|app| {
+            let view = view.read(app);
+            let snapshot = view.layout.as_ref().map(LayoutHandle::snapshot);
+            view.animating(snapshot.as_deref())
+        })
+    }
+
+    /// Where `node` currently sits on screen.
+    fn node_at(view: &Entity<GraphView>, cx: &mut TestAppContext, node: u32) -> Point<Pixels> {
+        let (position, camera) = view.read_with(cx, |view, _| {
+            let position =
+                view.layout.as_ref().and_then(|handle| handle.snapshot().positions.get(node as usize).copied());
+            (position.unwrap_or_default(), view.camera)
+        });
+        to_point(camera.world_to_view(position, viewport()))
+    }
+
+    /// A point of the view that is over no node, for background gestures.
+    fn background(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Point<Pixels> {
+        let corners = [(4.0, 4.0), (VIEW_WIDTH - 4.0, 4.0), (4.0, VIEW_HEIGHT - 4.0), (VIEW_WIDTH * 0.5, 4.0)];
+        for (x, y) in corners {
+            let at = point(px(x), px(y));
+            if view.read_with(cx, |view, _| view.hit(to_vec2(at), viewport())).is_none() {
+                return at;
+            }
+        }
+        panic!("every corner of the view is over a node");
+    }
+
+    /// Waits until the layout has settled, so node positions stop moving. The
+    /// default cooling would take seconds of wall clock.
+    fn settle(view: &Entity<GraphView>, cx: &mut TestAppContext) {
+        view.update(cx, |view, _| {
+            if let Some(handle) = &view.layout {
+                handle.set_params(LayoutParams { alpha_decay: 0.9, ..LayoutParams::default() });
+            }
+        });
+        wait_for(view, cx, |snapshot| snapshot.settled);
+    }
+
+    /// Waits (up to a generous deadline) for the layout thread to publish a
+    /// snapshot that satisfies `ready`.
+    fn wait_for(view: &Entity<GraphView>, cx: &mut TestAppContext, ready: impl Fn(&Snapshot) -> bool) -> Arc<Snapshot> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let latest = snapshot(view, cx);
+            if ready(&latest) {
+                return latest;
+            }
+            assert!(Instant::now() < deadline, "the layout did not reach the expected state");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    /// Every node id the view reported as activated.
+    fn activations(view: &Entity<GraphView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+        let log = Rc::new(RefCell::new(Vec::new()));
+        let sink = log.clone();
+        cx.update(|app| {
+            app.subscribe(view, move |_, event: &GraphViewEvent, _| {
+                let GraphViewEvent::NodeActivated(id) = event;
+                sink.borrow_mut().push(id.clone());
+            })
+            .detach();
+        });
+        log
+    }
+
+    #[gpui::test]
+    fn draws_an_empty_graph(cx: &mut TestAppContext) {
+        let (view, cx) = open(GraphData::default(), cx);
+        for _ in 0..3 {
+            paint(&view, cx);
+        }
+        assert_eq!(
+            view.read_with(cx, |view, _| view.bounds.get()),
+            Some(Rect::from_origin_size(Vec2::ZERO, viewport()))
+        );
+        assert_eq!(camera(&view, cx), Camera::default(), "an empty graph leaves the camera alone");
+    }
+
+    #[gpui::test]
+    fn draws_one_node_and_two_linked_ones(cx: &mut TestAppContext) {
+        let lone = GraphData { nodes: vec![graph_node("a.md", NodeKind::Note, 0)], edges: Vec::new() };
+        let (view, cx) = open(lone, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        let (view, cx) = open(triangle(), cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        assert!(view.read_with(cx, |view, _| view.bounds.get()).is_some());
+    }
+
+    /// Every size class of node mark, every node colour and both zoom limits.
+    #[gpui::test]
+    fn draws_every_node_size_at_every_zoom(cx: &mut TestAppContext) {
+        let degrees = [400, 0, 1, 4, 9, 16, 25, 64, 100];
+        let kinds = [NodeKind::Note, NodeKind::Canvas, NodeKind::Attachment, NodeKind::Unresolved, NodeKind::Tag];
+        let mut graph = GraphData::default();
+        for (index, degree) in degrees.iter().enumerate() {
+            let id = format!("node-{index}.md");
+            graph.nodes.push(graph_node(&id, kinds[index % kinds.len()], *degree));
+            if index > 0 {
+                graph.edges.push(edge(0, index as u32));
+            }
+        }
+        let (view, cx) = open(graph, cx);
+        paint(&view, cx);
+        let center = snapshot(&view, cx).positions.first().copied().unwrap_or_default();
+        for zoom in [Camera::MIN_ZOOM, 0.5, 1.0, 2.0, Camera::MAX_ZOOM] {
+            view.update(cx, |view, _| {
+                view.fitting = false;
+                view.camera = Camera { center, zoom };
+            });
+            paint(&view, cx);
+            paint(&view, cx);
+        }
+        assert_eq!(camera(&view, cx).zoom, Camera::MAX_ZOOM);
+    }
+
+    #[gpui::test]
+    fn draws_a_large_graph_while_the_layout_moves(cx: &mut TestAppContext) {
+        let (view, cx) = open(large_graph(), cx);
+        let mut generations = Vec::new();
+        for _ in 0..20 {
+            paint(&view, cx);
+            generations.push(snapshot(&view, cx).generation);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (Some(first), Some(last)) = (generations.first(), generations.last()) else {
+            panic!("no frame was drawn");
+        };
+        assert!(last > first, "the layout moved while it was drawn: {generations:?}");
+    }
+
+    #[gpui::test]
+    fn draws_the_highlighted_node(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        view.update(cx, |view, cx| view.set_highlighted(Some("b.md".to_owned()), cx));
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.highlighted), Some(1));
+
+        view.update(cx, |view, cx| view.set_highlighted(Some("gone.md".to_owned()), cx));
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| view.highlighted), None, "an unknown id marks nothing");
+    }
+
+    #[gpui::test]
+    fn draws_labels_only_once_zoomed_in(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        // Zoomed out, with the cache of the frames the window drew while it
+        // opened dropped: it then shows what a frame at this zoom shapes.
+        view.update(cx, |view, _| {
+            view.fitting = false;
+            view.camera = Camera { center: Vec2::ZERO, zoom: 0.5 };
+            view.labels.borrow_mut().clear();
+        });
+        paint(&view, cx);
+        paint(&view, cx);
+        assert_eq!(plain::label_opacity(0.5), 0.0, "labels are fully faded out below the fade-in zoom");
+        assert_eq!(label_count(&view, cx), 0, "no label is shaped while they are invisible");
+
+        view.update(cx, |view, _| view.camera.zoom = 2.0);
+        paint(&view, cx);
+        paint(&view, cx);
+        assert!(plain::label_opacity(2.0) > 0.0);
+        assert!(label_count(&view, cx) > 0, "labels are shaped and drawn once zoomed in");
+    }
+
+    #[gpui::test]
+    fn hovering_dimms_everything_but_the_neighbourhood_and_restores(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        let on_node = node_at(&view, cx, 0);
+        cx.simulate_mouse_move(on_node, None, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(hovered(&view, cx), Some(0));
+        assert_eq!(near(&view, cx), vec![true, true, false], "the hovered node and its neighbour stay bright");
+
+        let empty = background(&view, cx);
+        cx.simulate_mouse_move(empty, None, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(hovered(&view, cx), None);
+        assert!(near(&view, cx).is_empty(), "nothing is dimmed again");
+    }
+
+    #[gpui::test]
+    fn clicking_a_node_activates_it_and_a_drag_does_not(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        let activations = activations(&view, cx);
+
+        let on_node = node_at(&view, cx, 1);
+        cx.simulate_click(on_node, Modifiers::none());
+        assert_eq!(activations.borrow().clone(), vec!["b.md".to_owned()]);
+        assert!(drag(&view, cx).is_none(), "a click ends the drag");
+
+        let start = node_at(&view, cx, 0);
+        let moved = start + point(px(20.0), px(0.0));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+        assert_eq!(activations.borrow().len(), 1, "a press that travels further than the click slop is a drag");
+    }
+
+    #[gpui::test]
+    fn dragging_a_node_holds_it_under_the_cursor_and_releases_it(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        paint(&view, cx);
+
+        let start = node_at(&view, cx, 0);
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let moved = start + point(px(40.0), px(25.0));
+        cx.simulate_mouse_move(moved, Some(MouseButton::Left), Modifiers::none());
+        paint(&view, cx);
+
+        let grab = camera(&view, cx).view_to_world(to_vec2(moved), viewport());
+        let Some(Drag::Node { node, grab: held, .. }) = drag(&view, cx) else {
+            panic!("a node drag was expected");
+        };
+        assert_eq!(node, 0);
+        assert!(close(held, grab), "the node is held where the cursor is");
+        wait_for(&view, cx, |snapshot| snapshot.positions.first().is_some_and(|position| close(*position, grab)));
+
+        cx.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+        assert!(drag(&view, cx).is_none());
+        wait_for(&view, cx, |snapshot| snapshot.positions.first().is_some_and(|position| !close(*position, grab)));
+    }
+
+    #[gpui::test]
+    fn dragging_the_background_pans_the_camera(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        let start = background(&view, cx);
+        let before = camera(&view, cx);
+        let held = before.view_to_world(to_vec2(start), viewport());
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        let end = start + point(px(60.0), px(40.0));
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        paint(&view, cx);
+
+        let after = camera(&view, cx);
+        assert_eq!(after.zoom, before.zoom, "panning does not zoom");
+        assert!(
+            close(after.view_to_world(to_vec2(end), viewport()), held),
+            "the world point under the cursor stays put"
+        );
+    }
+
+    #[gpui::test]
+    fn scrolling_zooms_about_the_cursor_within_the_limits(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        // A small graph is fitted at the maximum zoom, so start in the middle.
+        view.update(cx, |view, _| {
+            view.fitting = false;
+            view.camera.zoom = 1.0;
+        });
+        paint(&view, cx);
+        let at = point(px(200.0), px(150.0));
+        cx.simulate_mouse_move(at, None, Modifiers::none());
+        let before = camera(&view, cx);
+        let held = before.view_to_world(to_vec2(at), viewport());
+        let wheel = |dy: f32| ScrollWheelEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        };
+
+        // A positive y delta is the scroll down direction, as in the whiteboard.
+        cx.simulate_event(wheel(100.0));
+        let zoomed = camera(&view, cx);
+        assert!(zoomed.zoom > before.zoom, "scrolling zooms in");
+        assert!(close(zoomed.view_to_world(to_vec2(at), viewport()), held), "the point under the cursor stays put");
+        paint(&view, cx);
+
+        for _ in 0..10 {
+            cx.simulate_event(wheel(2000.0));
+        }
+        assert_eq!(camera(&view, cx).zoom, Camera::MAX_ZOOM);
+        for _ in 0..10 {
+            cx.simulate_event(wheel(-2000.0));
+        }
+        assert_eq!(camera(&view, cx).zoom, Camera::MIN_ZOOM);
+    }
+
+    #[gpui::test]
+    fn double_clicking_the_background_fits_the_graph(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        let positions = snapshot(&view, cx).positions.clone();
+
+        view.update(cx, |view, _| view.camera = Camera { center: Vec2::new(5000.0, 5000.0), zoom: 0.05 });
+        paint(&view, cx);
+        let at = background(&view, cx);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        cx.simulate_event(MouseUpEvent {
+            position: at,
+            modifiers: Modifiers::none(),
+            button: MouseButton::Left,
+            click_count: 2,
+        });
+        paint(&view, cx);
+
+        let Some(world) = Rect::bounding(positions) else {
+            panic!("the graph has no nodes");
+        };
+        let mut fitted = Camera::default();
+        fitted.fit(world, viewport(), FIT_PADDING);
+        let after = camera(&view, cx);
+        assert!(close(after.center, fitted.center), "the whole graph is centred again");
+        assert!((after.zoom - fitted.zoom).abs() < 1e-4, "and zoomed to fit");
+    }
+
+    #[gpui::test]
+    fn a_new_graph_keeps_the_positions_of_surviving_nodes_and_the_camera(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+
+        // Known, widely spread positions, so a re-seeded node cannot pass for
+        // a kept one.
+        let placed = [Vec2::new(120.0, 0.0), Vec2::new(0.0, 120.0), Vec2::new(-120.0, -120.0)];
+        view.update(cx, |view, _| {
+            if let Some(handle) = &view.layout {
+                for (node, position) in placed.iter().enumerate() {
+                    handle.pin(node as u32, *position);
+                }
+            }
+        });
+        wait_for(&view, cx, |snapshot| {
+            placed
+                .iter()
+                .enumerate()
+                .all(|(node, position)| snapshot.positions.get(node).is_some_and(|known| close(*known, *position)))
+        });
+        paint(&view, cx);
+        let before = camera(&view, cx);
+
+        // `b` leaves, `d` joins; `a` and `c` stay.
+        let graph = GraphData {
+            nodes: vec![
+                graph_node("a.md", NodeKind::Note, 1),
+                graph_node("c.md", NodeKind::Note, 2),
+                graph_node("d.md", NodeKind::Note, 1),
+            ],
+            edges: vec![edge(0, 1), edge(1, 2)],
+        };
+        view.update(cx, |view, cx| view.set_graph(graph, cx));
+        settle(&view, cx);
+        paint(&view, cx);
+
+        assert_eq!(camera(&view, cx), before, "the camera stays where the user left it");
+        let after = snapshot(&view, cx);
+        for (node, was) in [(0usize, placed[0]), (1, placed[2])] {
+            let now = after.positions.get(node).copied().unwrap_or_default();
+            // A fresh spiral seed of these three nodes would be over 60 away.
+            assert!((now - was).length() < 30.0, "node {node} moved from {was:?} to {now:?}");
+        }
+        assert!(after.positions.get(2).is_some(), "the new node got a position");
+    }
+
+    #[gpui::test]
+    fn a_settled_untouched_view_asks_for_no_further_frame(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        assert!(!animating(&view, cx), "a settled graph that is untouched needs no frame");
+
+        let at = node_at(&view, cx, 0);
+        cx.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+        assert!(animating(&view, cx), "a drag keeps the frames coming");
+        cx.simulate_mouse_up(at, MouseButton::Left, Modifiers::none());
+        assert!(!animating(&view, cx));
     }
 }
