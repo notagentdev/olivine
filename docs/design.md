@@ -68,7 +68,10 @@ the bottom (m). Top: quick switcher (`GoToFile`), graph (`RepoForked`), new whit
 
 **View header.** Above the document, 36 high (m), `background`. Left: back (`ArrowLeft`) and forward (`ArrowRight`);
 one that cannot go is `text_faint` (m). Centre: the path of the open file as "folder / folder / Name": folders
-`text_muted`, the slashes `text_faint`, the name `text`, without the `.md` (m). The graph shows "Graph".
+`text_muted`, the slashes `text_faint`, the name `text`, without the `.md` (m). The graph shows "Graph". At the right
+end, while a note is shown: an icon button for the editing mode, `Book` in Live Preview and `Code` in Source mode;
+a click switches to the other mode, and the tooltip names the mode in use (c; Obsidian has this switch in its status
+bar). The mode holds for all notes and is kept in the settings file.
 
 **Status box.** In the bottom right corner of the document, over it: `surface`, a border at its top and left, the
 top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 and 10, entries 12 apart (m). A note:
