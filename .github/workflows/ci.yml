@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# The workflow only reads the repository.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    # A cold build of gpui plus the whole workspace; a hung step must not run for six hours.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      # The version lives only in rust-toolchain.toml: `rustup show` installs the
+      # toolchain that file names, and the components the local gates need are added
+      # to that same toolchain.
+      - name: Install the pinned toolchain
+        run: rustup show && rustup component add rustfmt clippy
+
+      # System libraries gpui 0.2.2 links on Linux, read from its dependency graph
+      # (~/.cargo/registry/src/*/gpui-0.2.2/Cargo.toml, features x11 and wayland):
+      #   the xkbcommon crate links -lxkbcommon and -lxkbcommon-x11 with #[link]
+      #     (gpui's x11 feature turns its x11 feature on);
+      #   freetype-sys (via zed-font-kit) probes freetype2 with pkg-config.
+      # Not needed: libwayland-dev and libfontconfig1-dev are skipped at build time,
+      # because wayland-sys and yeslogic-fontconfig-sys are built with their dlopen
+      # feature (wayland-backend/dlopen, font-kit/source-fontconfig-dlopen), and ash
+      # loads the Vulkan loader at run time (feature "loaded"). Their runtime
+      # libraries are already on the runner image.
+      - name: Install Linux system packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            pkg-config \
+            libfreetype-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev
+
+      - name: Cache cargo registry and target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      # The same gates as AGENTS.md, in the same order.
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
