@@ -1756,12 +1756,12 @@ impl<'a> Builder<'a> {
             .prefixes
             .get(index)
             .map_or(0, |prefixes| prefixes.iter().filter(|prefix| matches!(prefix, Prefix::Item { .. })).count());
-        let nested_item_follows = item_depth > 0
-            && self.prefixes.get(index + 1).is_some_and(|prefixes| {
-                prefixes.iter().filter(|prefix| matches!(prefix, Prefix::Item { .. })).count() > item_depth
-                    && prefixes.iter().any(|prefix| matches!(prefix, Prefix::Item { marker, .. } if !marker.is_empty()))
+        let item_ends = item_depth > 0
+            && self.prefixes.get(index + 1).is_none_or(|prefixes| {
+                prefixes.iter().filter(|prefix| matches!(prefix, Prefix::Item { .. })).count() < item_depth
+                    || prefixes.iter().any(|prefix| matches!(prefix, Prefix::Item { marker, .. } if !marker.is_empty()))
             });
-        let paragraph_end = self.paragraph_end.get(index).copied().unwrap_or(false) || nested_item_follows;
+        let paragraph_end = self.paragraph_end.get(index).copied().unwrap_or(false) || item_ends;
         let heading = matches!(kind, LineKind::Heading(_));
         while pos < end {
             let Some(next) = next_mark(text, pos, end) else { break };

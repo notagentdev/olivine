@@ -125,11 +125,7 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
                 .and_then(|i| out.get(*i))
                 .is_some_and(|b| matches!(b.kind, BlockKind::Heading(n) if n >= level))
             {
-                if let Some(index) = headings.pop()
-                    && let Some(block) = out.get_mut(index)
-                {
-                    block.whole.end = line.range.start;
-                }
+                headings.pop();
             }
             items.clear();
             let index = push(&mut out, BlockKind::Heading(level), line.range.start..finish, headings.last().copied());
@@ -199,11 +195,6 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
         }
         blank = false;
     }
-    for index in headings {
-        if let Some(block) = out.get_mut(index) {
-            block.whole.end = text.len();
-        }
-    }
     out
 }
 
@@ -216,7 +207,10 @@ pub fn block_by_id(blocks: &[Block], id: &str) -> Option<usize> {
 }
 
 fn plain(text: &str, parsed: &Syntax, range: Range<usize>) -> String {
-    let Some(line) = parsed.lines.iter().find(|line| line.range.start == range.start) else { return String::new() };
+    let index = parsed.lines.partition_point(|line| line.range.start < range.start);
+    let Some(line) = parsed.lines.get(index).filter(|line| line.range.start == range.start) else {
+        return String::new();
+    };
     let Some(source) = text.get(line.range.clone()) else { return String::new() };
     let start = line
         .prefix
@@ -260,7 +254,10 @@ fn normalized(s: &str) -> String {
 }
 
 pub fn section(text: &str, blocks: &[Block], heading: &str) -> Option<usize> {
-    let parsed = syntax(text);
+    section_of(text, &syntax(text), blocks, heading)
+}
+
+pub fn section_of(text: &str, parsed: &Syntax, blocks: &[Block], heading: &str) -> Option<usize> {
     let mut scope = 0..text.len();
     let mut found = None;
     for part in heading.split('#') {
@@ -271,7 +268,7 @@ pub fn section(text: &str, blocks: &[Block], heading: &str) -> Option<usize> {
                 matches!(block.kind, BlockKind::Heading(_))
                     && block.own.start >= scope.start
                     && block.own.start < scope.end
-                    && normalized(&plain(text, &parsed, block.own.clone())) == normalized(part)
+                    && normalized(&plain(text, parsed, block.own.clone())) == normalized(part)
             })
             .map(|(i, _)| i)?;
         let block = blocks.get(index)?;
@@ -282,12 +279,15 @@ pub fn section(text: &str, blocks: &[Block], heading: &str) -> Option<usize> {
 }
 
 pub fn crumbs(text: &str, blocks: &[Block], index: usize) -> Vec<String> {
-    let parsed = syntax(text);
+    crumbs_of(text, &syntax(text), blocks, index)
+}
+
+pub fn crumbs_of(text: &str, parsed: &Syntax, blocks: &[Block], index: usize) -> Vec<String> {
     let mut result = Vec::new();
     let mut next = blocks.get(index).and_then(|b| b.parent);
     while let Some(index) = next {
         let Some(block) = blocks.get(index) else { break };
-        result.push(plain(text, &parsed, block.own.clone()));
+        result.push(plain(text, parsed, block.own.clone()));
         next = block.parent.filter(|parent| *parent < index);
     }
     result.reverse();
@@ -295,7 +295,9 @@ pub fn crumbs(text: &str, blocks: &[Block], index: usize) -> Vec<String> {
 }
 
 pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit {
-    if block.id.is_some() {
+    if block.id.is_some()
+        || matches!(block.kind, BlockKind::FrontMatter | BlockKind::Rule | BlockKind::Heading(_) | BlockKind::Other)
+    {
         return Edit { range: 0..0, text: String::new() };
     }
     let range = if matches!(

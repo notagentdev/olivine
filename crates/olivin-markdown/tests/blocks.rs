@@ -55,7 +55,7 @@ fn ranges_and_parents() {
             (
                 BlockKind::Heading(2),
                 "## B\n",
-                "## B\n\n- one\n  continuation\n  - two\n    - three\n\n  paragraph\n\n",
+                "## B\n\n- one\n  continuation\n  - two\n    - three\n\n  paragraph\n",
                 Some(0)
             ),
             (
@@ -71,6 +71,83 @@ fn ranges_and_parents() {
             (BlockKind::Paragraph, "end\n", "end\n", Some(6)),
         ]
     );
+}
+
+#[test]
+fn exact_blocks_for_small_notes() {
+    use BlockKind::*;
+    type Expected<'a> = (BlockKind, &'a str, &'a str, Option<usize>, Option<&'a str>);
+    let cases: &[(&str, &[Expected<'_>])] = &[
+        ("---\na: b\n---\n", &[(FrontMatter, "---\na: b\n---\n", "---\na: b\n---\n", None, None)]),
+        ("words ^id\n", &[(Paragraph, "words ^id\n", "words ^id\n", None, Some("id"))]),
+        ("***\n", &[(Rule, "***\n", "***\n", None, None)]),
+        ("<div>html</div>\n", &[(Other, "<div>html</div>\n", "<div>html</div>\n", None, None)]),
+        ("> quote\n\n^q\n", &[(Quote, "> quote\n", "> quote\n\n^q\n", None, Some("q"))]),
+        (
+            "> [!note] title\n> text\n",
+            &[(Callout, "> [!note] title\n> text\n", "> [!note] title\n> text\n", None, None)],
+        ),
+        (
+            "```\none\n\ntwo\n```\n\n^c\n",
+            &[(Code, "```\none\n\ntwo\n```\n", "```\none\n\ntwo\n```\n\n^c\n", None, Some("c"))],
+        ),
+        (
+            "| a |\n|---|\n| b |\n\n^t\n",
+            &[(Table, "| a |\n|---|\n| b |\n", "| a |\n|---|\n| b |\n\n^t\n", None, Some("t"))],
+        ),
+        ("$$\nx\n$$\n", &[(Math, "$$\nx\n$$\n", "$$\nx\n$$\n", None, None)]),
+        (
+            "- a ^a\n  - b ^b\n    - c ^c\n",
+            &[
+                (ListItem, "- a ^a\n", "- a ^a\n  - b ^b\n    - c ^c\n", None, Some("a")),
+                (ListItem, "  - b ^b\n", "  - b ^b\n    - c ^c\n", Some(0), Some("b")),
+                (ListItem, "    - c ^c\n", "    - c ^c\n", Some(1), Some("c")),
+            ],
+        ),
+        (
+            "- a\n  continuation\n\n  paragraph\n",
+            &[
+                (ListItem, "- a\n  continuation\n", "- a\n  continuation\n\n  paragraph\n", None, None),
+                (Paragraph, "  paragraph\n", "  paragraph\n", Some(0), None),
+            ],
+        ),
+        (
+            "# A\n\n## B\n\n### C\n\ntext\n\n## D\n\n",
+            &[
+                (Heading(1), "# A\n", "# A\n\n## B\n\n### C\n\ntext\n\n## D\n", None, None),
+                (Heading(2), "## B\n", "## B\n\n### C\n\ntext\n", Some(0), None),
+                (Heading(3), "### C\n", "### C\n\ntext\n", Some(1), None),
+                (Paragraph, "text\n", "text\n", Some(2), None),
+                (Heading(2), "## D\n", "## D\n", Some(0), None),
+            ],
+        ),
+        (
+            "# A\r\n\r\ntext\r\n\r\n",
+            &[
+                (Heading(1), "# A\r\n", "# A\r\n\r\ntext\r\n", None, None),
+                (Paragraph, "text\r\n", "text\r\n", Some(0), None),
+            ],
+        ),
+    ];
+    for (text, expected) in cases {
+        let actual: Vec<_> = blocks(text)
+            .iter()
+            .map(|b| {
+                (
+                    b.kind,
+                    text.get(b.own.clone()).unwrap(),
+                    text.get(b.whole.clone()).unwrap(),
+                    b.parent,
+                    b.id.as_deref().map(str::to_owned),
+                )
+            })
+            .collect();
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(kind, own, whole, parent, id)| (*kind, *own, *whole, *parent, id.map(str::to_owned)))
+            .collect();
+        assert_eq!(actual, expected, "{text:?}");
+    }
 }
 
 #[test]
@@ -190,11 +267,34 @@ fn generated_ranges_are_nested_and_disjoint() {
 
 #[test]
 fn edits_round_trip() {
-    for text in ["paragraph\n", "- parent\n  - child\n", "> quote\n", "| a |\n|---|\n| b |\n"] {
+    for text in [
+        "paragraph\n",
+        "- parent\n  - child\n",
+        "> quote\n",
+        "> [!note] title\n> body\n",
+        "```\ncode\n```\n",
+        "| a |\n|---|\n| b |\n",
+        "$$\nx\n$$\n",
+    ] {
         let original = blocks(text);
         let block = original.first().unwrap();
         let edited = id_edit(text, block, "abc").apply(text).unwrap();
         let result = blocks(&edited);
         assert!(block_by_id(&result, "abc").is_some(), "{edited:?} {result:?}");
     }
+    for text in ["---\na: b\n---\n", "***\n", "# heading\n", "<div>html</div>\n"] {
+        let parsed = blocks(text);
+        assert!(id_edit(text, parsed.first().unwrap(), "abc").is_empty(), "{text:?}");
+    }
+}
+
+#[test]
+fn section_and_crumbs_reuse_syntax() {
+    let text = "# A\n## B\n- one\n  - two\n";
+    let parsed = olivin_markdown::syntax(text);
+    let blocks = olivin_markdown::blocks_of(text, &parsed);
+    let section = section(text, &blocks, "a#b");
+    assert_eq!(olivin_markdown::section_of(text, &parsed, &blocks, "a#b"), section);
+    let index = blocks.len() - 1;
+    assert_eq!(olivin_markdown::crumbs_of(text, &parsed, &blocks, index), crumbs(text, &blocks, index));
 }

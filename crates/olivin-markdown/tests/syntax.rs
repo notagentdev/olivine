@@ -521,12 +521,15 @@ fn ids_on_items_before_nested_items() {
         "- parent ^id\n  - child\n",
         "- parent\n  continuation ^id\n  - child\n",
         "- parent\n  - child ^id\n    - grandchild\n",
+        "- parent\n  - child ^id\n",
+        "- first ^id\n- second\n",
     ] {
         assert!(
             spans(text, "^id").iter().any(|(kind, value)| *kind == SpanKind::BlockId && value == "^id"),
             "{text:?}"
         );
     }
+    assert!(spans("- item ^id\n  continuation\n", "^id").is_empty());
 }
 
 #[test]
