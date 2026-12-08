@@ -7,6 +7,7 @@
 use gpui::prelude::*;
 use gpui::{Div, SharedString, Stateful};
 
+pub mod graph_bar;
 pub mod keys;
 pub mod links;
 pub mod live;

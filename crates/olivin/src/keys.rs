@@ -14,6 +14,7 @@ actions!(
         CloseTab,
         CloseVault,
         OpenGraph,
+        ToggleGraphMode,
         ToggleLinksPanel,
         NextTab,
         PreviousTab,
@@ -41,6 +42,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("secondary-shift-n", NewWhiteboard, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-g", OpenGraph, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-g", ToggleGraphMode, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-right", NextTab, Some(CONTEXT)),
         KeyBinding::new("secondary-alt-left", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-l", ToggleLinksPanel, Some(CONTEXT)),
@@ -84,7 +86,11 @@ fn set_menus(cx: &App) {
         },
         Menu {
             name: "View".into(),
-            items: vec![MenuItem::action("Graph", OpenGraph), MenuItem::action("Links Panel", ToggleLinksPanel)],
+            items: vec![
+                MenuItem::action("Graph", OpenGraph),
+                MenuItem::action("Vault or Note Graph", ToggleGraphMode),
+                MenuItem::action("Links Panel", ToggleLinksPanel),
+            ],
         },
     ]);
 }
