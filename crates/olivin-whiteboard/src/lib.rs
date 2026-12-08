@@ -194,6 +194,9 @@ impl WhiteboardView {
             editor
         });
         window.focus(&editor.read(cx).focus_handle(cx));
+        // The frame of this board takes the focus back on the same press; it
+        // steps aside when the press was already answered.
+        window.prevent_default();
         self.edit = Some(Editing { edit, editor });
         cx.notify();
     }
@@ -702,3 +705,6 @@ mod tests {
         assert_eq!(body(&card), "");
     }
 }
+
+#[cfg(test)]
+mod ui_tests;

@@ -1,0 +1,1042 @@
+//! Headless tests on gpui's test platform: a real window, so the board lays
+//! out, hit-tests and paints its canvas for real. No frame runs on its own, so
+//! every frame here is one a test asked for.
+//!
+//! What a frame draws can only be checked through what painting leaves behind
+//! (the shaped texts, the known bounds), so the drawing tests assert that a
+//! frame paints without panicking and that the text a card would show was
+//! shaped for the size the camera gives it.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{
+    AnyView, Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, ScrollDelta,
+    ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+};
+use olivin_canvas::{Edge, MIN_NODE_SIZE};
+
+use super::*;
+
+/// The board fills the window from its origin, so window and view coordinates
+/// are the same.
+const VIEW_WIDTH: f32 = 800.0;
+const VIEW_HEIGHT: f32 = 600.0;
+
+fn viewport() -> Vec2 {
+    Vec2::new(VIEW_WIDTH, VIEW_HEIGHT)
+}
+
+fn close(a: Vec2, b: Vec2) -> bool {
+    (a - b).length() < 1e-3
+}
+
+/// A camera that shows world (0, 0) at view (250, 250) and world (500, 300) at
+/// view (750, 550), at zoom 1.
+fn camera() -> Camera {
+    Camera { center: Vec2::new(150.0, 50.0), zoom: 1.0 }
+}
+
+/// Two 100 by 100 text cards at (0, 0) and (200, 0), by id.
+fn board() -> (CanvasDoc, String, String) {
+    let mut doc = CanvasDoc::default();
+    let one = doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
+    let two = doc.add_text_node(Rect::from_origin_size(Vec2::new(200.0, 0.0), Vec2::new(100.0, 100.0)), "two");
+    (doc, one, two)
+}
+
+/// A card of any size, so a test can build what a document from disk may hold
+/// but the editor never makes.
+fn card(id: &str, rect: Rect, text: &str) -> Node {
+    Node {
+        id: id.to_owned(),
+        x: rect.min.x as i64,
+        y: rect.min.y as i64,
+        width: rect.width() as i64,
+        height: rect.height() as i64,
+        color: None,
+        kind: NodeType::Text,
+        text: Some(text.to_owned()),
+        file: None,
+        subpath: None,
+        url: None,
+        label: None,
+        background: None,
+        background_style: None,
+        extra: Default::default(),
+    }
+}
+
+fn group(id: &str, rect: Rect, label: &str) -> Node {
+    Node { kind: NodeType::Group, text: None, label: Some(label.to_owned()), ..card(id, rect, "") }
+}
+
+fn link(id: &str, rect: Rect, url: &str) -> Node {
+    Node { kind: NodeType::Link, url: Some(url.to_owned()), ..card(id, rect, "") }
+}
+
+fn edge_mut<'a>(doc: &'a mut CanvasDoc, id: Option<&str>) -> Option<&'a mut Edge> {
+    let id = id?;
+    doc.edges.iter_mut().find(|edge| edge.id == id)
+}
+
+/// The text of the coloured card `index` of the example board.
+fn example_card(index: usize) -> String {
+    format!("card {index}\nsecond line\nand a third one that is long enough to wrap")
+}
+
+/// The board of `examples/board.rs`: a group holding four coloured cards, a
+/// file card and three edges, one labelled, one drawn with two arrows.
+fn example_board() -> CanvasDoc {
+    let mut doc = CanvasDoc::default();
+    doc.nodes.push(group("group", Rect::from_origin_size(Vec2::new(40.0, 40.0), Vec2::new(720.0, 400.0)), "Reading"));
+
+    let corners = [Vec2::new(80.0, 80.0), Vec2::new(380.0, 80.0), Vec2::new(80.0, 240.0), Vec2::new(380.0, 240.0)];
+    let colors = ["1", "2", "3", "4"];
+    let mut cards = Vec::new();
+    for (index, (min, color)) in corners.into_iter().zip(colors).enumerate() {
+        let id = doc.add_text_node(Rect::from_origin_size(min, Vec2::new(260.0, 140.0)), &example_card(index));
+        if let Some(node) = doc.nodes.iter_mut().find(|node| node.id == id) {
+            node.color = Some(color.to_owned());
+        }
+        cards.push(id);
+    }
+    let file =
+        doc.add_file_node(Rect::from_origin_size(Vec2::new(80.0, 480.0), Vec2::new(260.0, 90.0)), "Notes/Ideas.md");
+
+    if let [first, second, ..] = cards.as_slice() {
+        doc.add_edge(first, second);
+    }
+    let labelled = cards.get(1).and_then(|second| doc.add_edge(second, &file));
+    if let Some(edge) = edge_mut(&mut doc, labelled.as_deref()) {
+        edge.label = Some("talks about".to_owned());
+        edge.color = Some("#FF0000".to_owned());
+    }
+    let back = cards.first().and_then(|first| doc.add_edge(&file, first));
+    if let Some(edge) = edge_mut(&mut doc, back.as_deref()) {
+        edge.from_end = Some(End::Arrow);
+    }
+    doc
+}
+
+/// A view of `doc` in its own window, with the keys the board answers to.
+fn open(doc: CanvasDoc, cx: &mut TestAppContext) -> (Entity<WhiteboardView>, &mut VisualTestContext) {
+    cx.update(|app| {
+        olivin_ui::init(app);
+        olivin_editor::init(app);
+        init(app);
+    });
+    let (view, cx) = cx.add_window_view(|_, cx| WhiteboardView::new(doc, cx));
+    cx.simulate_resize(size(px(VIEW_WIDTH), px(VIEW_HEIGHT)));
+    (view, cx)
+}
+
+/// Paints one frame, the view filling the window from its origin.
+fn paint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+    cx.draw(point(px(0.0), px(0.0)), size(px(VIEW_WIDTH), px(VIEW_HEIGHT)), |_, _| AnyView::from(view.clone()));
+    // The window completes this frame on its next effect cycle. Finishing it
+    // here keeps one mouse listener per element: a frame left dirty shares its
+    // listeners with the frame the window draws over it, and every click then
+    // arrives twice.
+    cx.update(|window, _| window.refresh());
+}
+
+/// Puts the camera where the test wants it, then draws the frame showing it. A
+/// board is otherwise fitted into the viewport by its first paint, and a shape
+/// cached for the old zoom would hide the new one.
+fn place(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
+    view.update(cx, |view, cx| {
+        view.camera.set(Some(camera));
+        view.text.borrow_mut().clear();
+        cx.notify();
+    });
+    paint(view, cx);
+}
+
+/// Forgets the camera, the way a view that was never drawn has none, then draws
+/// the frame that fits one.
+fn unfitted(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+    view.update(cx, |view, cx| {
+        view.camera.set(None);
+        view.text.borrow_mut().clear();
+        cx.notify();
+    });
+    paint(view, cx);
+}
+
+fn camera_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Camera {
+    view.read_with(cx, |view, _| view.camera())
+}
+
+fn board_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> CanvasDoc {
+    view.read_with(cx, |view, _| view.doc.clone())
+}
+
+fn selected(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<String> {
+    view.read_with(cx, |view, _| view.selected.clone())
+}
+
+/// The rectangle of a node as the view has it now.
+fn rect_of(view: &Entity<WhiteboardView>, cx: &TestAppContext, id: &str) -> Rect {
+    view.read_with(cx, |view, _| view.doc.node(id).map(Node::rect).unwrap_or_default())
+}
+
+/// Whether an undo and a redo step is available.
+fn steps(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> (bool, bool) {
+    view.read_with(cx, |view, _| (view.history.can_undo(), view.history.can_redo()))
+}
+
+/// The open edit: the card it writes and the text the editor holds.
+fn editing(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Option<(String, String)> {
+    view.read_with(cx, |view, cx| {
+        let editing = view.edit.as_ref()?;
+        Some((editing.edit.id.clone(), editing.editor.read(cx).text().to_owned()))
+    })
+}
+
+/// Every text the last frames shaped, with the size it was shaped for.
+fn shaped(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<(String, f32)> {
+    view.read_with(cx, |view, _| {
+        view.text.borrow().iter().map(|(body, shaped)| (body.clone(), f32::from(shaped.font_size))).collect()
+    })
+}
+
+fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> Option<f32> {
+    shaped(view, cx).into_iter().find(|(text, _)| text == body).map(|(_, size)| size)
+}
+
+/// Every event the view emits from now on: "changed" or "open <path>".
+fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    cx.update(|app| {
+        app.subscribe(view, move |_, event: &WhiteboardEvent, _| {
+            sink.borrow_mut().push(match event {
+                WhiteboardEvent::Changed => "changed".to_owned(),
+                WhiteboardEvent::OpenFile(file) => format!("open {file}"),
+            });
+        })
+        .detach();
+    });
+    log
+}
+
+/// A world point in window pixels.
+fn at(camera: Camera, world: Vec2) -> Point<Pixels> {
+    to_point(camera.world_to_view(world, viewport()))
+}
+
+fn click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_click(at, Modifiers::none());
+    paint(view, cx);
+}
+
+fn shift_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_click(at, Modifiers::shift());
+    paint(view, cx);
+}
+
+/// Presses at `from`, moves to `to` and releases there.
+fn drag(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    paint(view, cx);
+}
+
+/// A double click as the platform sends it: one press and one release, both
+/// counted as the second click.
+fn double_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+    cx.simulate_event(MouseDownEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_event(MouseUpEvent {
+        position: at,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+    });
+    paint(view, cx);
+}
+
+fn scroll(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>, dy: f32, modifiers: Modifiers) {
+    cx.simulate_event(ScrollWheelEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
+        modifiers,
+        touch_phase: TouchPhase::Moved,
+    });
+    paint(view, cx);
+}
+
+fn keys(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, keystrokes: &str) {
+    cx.simulate_keystrokes(keystrokes);
+    paint(view, cx);
+}
+
+#[gpui::test]
+fn draws_an_empty_board(cx: &mut TestAppContext) {
+    let (view, cx) = open(CanvasDoc::default(), cx);
+    paint(&view, cx);
+    paint(&view, cx);
+
+    let bounds = view.read_with(cx, |view, _| *view.bounds.borrow());
+    assert_eq!(bounds.origin, point(px(0.0), px(0.0)));
+    assert_eq!(bounds.size, size(px(VIEW_WIDTH), px(VIEW_HEIGHT)));
+    assert_eq!(camera_of(&view, cx), Camera::default(), "there is nothing to fit into the viewport");
+    assert!(shaped(&view, cx).is_empty(), "an empty board shapes no text");
+}
+
+#[gpui::test]
+fn fits_the_board_into_the_viewport_until_a_camera_is_set(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+
+    unfitted(&view, cx);
+    let fitted = camera_of(&view, cx);
+    assert!(fitted.zoom > 1.0, "a board of 300 by 100 is magnified to fill the viewport: {fitted:?}");
+    let visible = fitted.visible_world(viewport());
+    assert!(
+        visible.contains(Vec2::ZERO) && visible.contains(Vec2::new(300.0, 100.0)),
+        "the whole board is shown: {fitted:?} shows {visible:?}"
+    );
+    assert_eq!(text_size(&view, cx, "one"), Some((FONT_SIZE * fitted.zoom).max(MIN_FONT_SIZE)));
+
+    // A fit is what a view without a camera gets; a camera it has is kept.
+    place(&view, cx, camera());
+    assert_eq!(camera_of(&view, cx), camera());
+    assert_eq!(text_size(&view, cx, "one"), Some(FONT_SIZE));
+    assert_eq!(text_size(&view, cx, "two"), Some(FONT_SIZE), "every card is shaped again for the new zoom");
+}
+
+#[gpui::test]
+fn draws_a_card_at_every_zoom(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
+    let (view, cx) = open(doc, cx);
+
+    for zoom in [Camera::MIN_ZOOM, 0.05, 0.2, 0.5, 1.0, 2.0, Camera::MAX_ZOOM] {
+        place(&view, cx, Camera { center: Vec2::new(50.0, 50.0), zoom });
+        // Text never shrinks below the readable minimum, and grows with the card.
+        let expected = (FONT_SIZE * zoom).max(MIN_FONT_SIZE);
+        let size = text_size(&view, cx, "one");
+        assert!(
+            size.is_some_and(|size| (size - expected).abs() < 1e-3),
+            "at zoom {zoom} the card text is shaped for {size:?} instead of {expected}"
+        );
+    }
+}
+
+#[gpui::test]
+fn draws_the_example_board_at_any_zoom(cx: &mut TestAppContext) {
+    let (view, cx) = open(example_board(), cx);
+    let center = Vec2::new(400.0, 240.0);
+
+    for zoom in [Camera::MIN_ZOOM, 0.5, 1.0] {
+        place(&view, cx, Camera { center, zoom });
+        assert_eq!(
+            text_size(&view, cx, "Reading"),
+            Some((FONT_SIZE * zoom).max(MIN_FONT_SIZE)),
+            "a group label is card sized, at zoom {zoom}"
+        );
+        assert_eq!(
+            text_size(&view, cx, "Notes/Ideas.md"),
+            Some((FONT_SIZE * zoom).max(MIN_FONT_SIZE)),
+            "the path of a file card is its text, at zoom {zoom}"
+        );
+        assert_eq!(
+            text_size(&view, cx, "talks about"),
+            Some((LABEL_SIZE * zoom).max(MIN_FONT_SIZE)),
+            "an edge label is smaller than card text, at zoom {zoom}"
+        );
+        assert!(text_size(&view, cx, &example_card(0)).is_some(), "a coloured card shows its text, at zoom {zoom}");
+    }
+
+    // Magnified, the file card is under the viewport and is not drawn; an edge
+    // label is drawn whether or not the ends it runs between are.
+    for zoom in [2.0, Camera::MAX_ZOOM] {
+        place(&view, cx, Camera { center, zoom });
+        assert!(text_size(&view, cx, "Notes/Ideas.md").is_none(), "a card outside the viewport is not drawn");
+        assert!(text_size(&view, cx, "Reading").is_some(), "the group around the viewport is drawn, at zoom {zoom}");
+        assert!(text_size(&view, cx, "talks about").is_some(), "an edge label is drawn, at zoom {zoom}");
+    }
+}
+
+#[gpui::test]
+fn draws_only_what_the_camera_shows(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(10_000.0, 10_000.0), Vec2::new(100.0, 100.0)), "shown");
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(9_900.0, 10_000.0), Vec2::new(100.0, 100.0)), "half");
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(9_000.0, 9_000.0), Vec2::new(100.0, 100.0)), "gone");
+    let (view, cx) = open(doc, cx);
+
+    // A board far outside the viewport of a camera showing the origin.
+    place(&view, cx, camera());
+    assert!(shaped(&view, cx).is_empty(), "a board outside the viewport is not shaped at all");
+
+    place(&view, cx, Camera { center: Vec2::new(10_050.0, 10_050.0), zoom: 1.0 });
+    assert!(text_size(&view, cx, "shown").is_some());
+    assert!(text_size(&view, cx, "half").is_some(), "a card that reaches into the viewport is drawn");
+    assert!(text_size(&view, cx, "gone").is_none(), "a card outside it is not");
+}
+
+#[gpui::test]
+fn draws_cards_without_text_and_cards_with_an_impossible_size(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(0.0, 300.0), Vec2::new(100.0, 100.0)), "");
+    doc.nodes.push(card("zero", Rect::from_origin_size(Vec2::new(200.0, 300.0), Vec2::ZERO), "zero"));
+    doc.nodes.push(card("negative", Rect::from_origin_size(Vec2::new(400.0, 300.0), Vec2::new(-50.0, -50.0)), "worse"));
+    doc.nodes.push(card("ok", Rect::from_origin_size(Vec2::new(600.0, 300.0), Vec2::new(100.0, 100.0)), "fine"));
+    let (view, cx) = open(doc, cx);
+
+    place(&view, cx, Camera { center: Vec2::new(400.0, 150.0), zoom: 1.0 });
+    assert_eq!(text_size(&view, cx, "fine"), Some(FONT_SIZE), "a card with room for text still draws it");
+    assert!(text_size(&view, cx, "zero").is_none(), "a card of no size has no room for text");
+    assert!(text_size(&view, cx, "worse").is_none(), "nor has one whose size is negative");
+    assert!(shaped(&view, cx).iter().all(|(body, _)| !body.is_empty()), "a card without text has nothing to shape");
+}
+
+#[gpui::test]
+fn draws_odd_text(cx: &mut TestAppContext) {
+    let long = "long ".repeat(200);
+    let mut doc = CanvasDoc::default();
+    doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 100.0)), &long);
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 0.0), Vec2::new(200.0, 100.0)), "日本語のテキスト");
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(600.0, 0.0), Vec2::new(200.0, 100.0)), "🙂 emoji");
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(0.0, 200.0), Vec2::new(200.0, 100.0)), "line\nline\n\nlast");
+    // The smallest card a document allows, filled with far more text than fits.
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 200.0), Vec2::new(MIN_NODE_SIZE, MIN_NODE_SIZE)), &long);
+    // A card around the centre of the camera, so it is on screen at any zoom,
+    // and large enough to keep a text area at the largest one.
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 50.0), Vec2::new(200.0, 200.0)), "tiny");
+
+    let (view, cx) = open(doc, cx);
+    let camera = Camera { center: Vec2::new(400.0, 150.0), zoom: 1.0 };
+
+    place(&view, cx, camera);
+    assert_eq!(text_size(&view, cx, &long), Some(FONT_SIZE));
+    assert_eq!(text_size(&view, cx, "日本語のテキスト"), Some(FONT_SIZE));
+    assert_eq!(text_size(&view, cx, "🙂 emoji"), Some(FONT_SIZE));
+    assert_eq!(text_size(&view, cx, "line\nline\n\nlast"), Some(FONT_SIZE));
+
+    // The same text is shaped again for another size. Only the card around the
+    // centre stays on screen as the camera moves in.
+    for zoom in [Camera::MIN_ZOOM, 0.1] {
+        place(&view, cx, Camera { zoom, ..camera });
+        let expected = (FONT_SIZE * zoom).max(MIN_FONT_SIZE);
+        assert_eq!(text_size(&view, cx, "tiny"), Some(expected), "at zoom {zoom}");
+        assert_eq!(text_size(&view, cx, &long), Some(expected), "at zoom {zoom}");
+    }
+    for zoom in [4.0, Camera::MAX_ZOOM] {
+        place(&view, cx, Camera { zoom, ..camera });
+        let expected = (FONT_SIZE * zoom).max(MIN_FONT_SIZE);
+        assert_eq!(text_size(&view, cx, "tiny"), Some(expected), "at zoom {zoom}");
+    }
+}
+
+#[gpui::test]
+fn draws_edges_in_every_state(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    let one = doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
+    let two = doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 0.0), Vec2::new(100.0, 100.0)), "two");
+
+    // One arrow, then none at all.
+    let arrows = doc.add_edge(&one, &two);
+    if let Some(edge) = edge_mut(&mut doc, arrows.as_deref()) {
+        edge.to_end = Some(End::None);
+    }
+    // Both arrows, a chosen side at each end, a colour and a label.
+    let both = doc.add_edge(&two, &one);
+    if let Some(edge) = edge_mut(&mut doc, both.as_deref()) {
+        edge.from_end = Some(End::Arrow);
+        edge.from_side = Some(Side::Left);
+        edge.to_side = Some(Side::Bottom);
+        edge.color = Some("#FF0000".to_owned());
+        edge.label = Some("a label".to_owned());
+    }
+    // An edge whose other end is not in the document, as a hand-edited file
+    // can hold.
+    doc.edges.push(Edge {
+        id: "broken".to_owned(),
+        from_node: one.clone(),
+        from_side: None,
+        from_end: None,
+        to_node: "missing".to_owned(),
+        to_side: None,
+        to_end: None,
+        color: None,
+        label: Some("never drawn".to_owned()),
+        extra: Default::default(),
+    });
+
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    assert_eq!(text_size(&view, cx, "a label"), Some(LABEL_SIZE), "an edge label is drawn at its own size");
+    assert!(text_size(&view, cx, "never drawn").is_none(), "an edge with an end that is not there is skipped whole");
+    assert_eq!(text_size(&view, cx, "one"), Some(FONT_SIZE), "the cards at the ends are drawn as usual");
+}
+
+#[gpui::test]
+fn draws_the_selection_and_while_dragging_a_connection(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    // One selected card draws its ports and its resize handle, at any zoom.
+    for zoom in [Camera::MIN_ZOOM, 1.0, Camera::MAX_ZOOM] {
+        view.update(cx, |view, cx| {
+            view.selected = vec![one.clone()];
+            view.camera.set(Some(Camera { zoom, ..camera() }));
+            cx.notify();
+        });
+        paint(&view, cx);
+        assert_eq!(selected(&view, cx), vec![one.clone()]);
+        assert!(text_size(&view, cx, "one").is_some(), "the selected card is still drawn, at zoom {zoom}");
+    }
+
+    // Several selected cards draw neither: there is no single corner or side
+    // to aim at.
+    view.update(cx, |view, cx| {
+        view.selected = vec![one.clone(), two.clone()];
+        view.camera.set(Some(camera()));
+        cx.notify();
+    });
+    paint(&view, cx);
+    assert_eq!(selected(&view, cx), vec![one.clone(), two.clone()]);
+
+    // A selection whose card is not there draws nothing and does not break.
+    view.update(cx, |view, cx| {
+        view.selected = vec!["gone".to_owned()];
+        cx.notify();
+    });
+    paint(&view, cx);
+
+    // A connection being dragged is drawn from its port to the pointer.
+    view.update(cx, |view, cx| {
+        view.selected = vec![one.clone()];
+        cx.notify();
+    });
+    paint(&view, cx);
+    cx.simulate_mouse_down(at(camera(), Vec2::new(100.0, 50.0)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(700.0), px(400.0)), Some(MouseButton::Left), Modifiers::none());
+    paint(&view, cx);
+    let preview = view.read_with(cx, |view, _| view.drag.as_ref().and_then(interact::Drag::preview));
+    assert_eq!(
+        preview,
+        Some((Vec2::new(100.0, 50.0), Side::Right, camera().view_to_world(Vec2::new(700.0, 400.0), viewport()))),
+        "the curve starts at the port it was dragged from and ends at the pointer"
+    );
+
+    // Releasing over nothing drops the curve and changes no document.
+    cx.simulate_mouse_up(at(camera(), Vec2::new(500.0, 300.0)), MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    assert!(view.read_with(cx, |view, _| view.drag.is_none()));
+    assert!(board_of(&view, cx).edges.is_empty());
+}
+
+#[gpui::test]
+fn draws_while_editing(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one".to_owned())));
+    let area = view.read_with(cx, |view, _| view.edit_area());
+    let Some(area) = area else {
+        panic!("an edit is open, so there is an area to draw it in");
+    };
+    // The box starts at the card, but is never smaller than the readable size.
+    assert_eq!(to_vec2(area.origin), Vec2::new(250.0, 250.0));
+    assert_eq!(Vec2::new(area.size.width.into(), area.size.height.into()), interact::EDIT_MIN);
+
+    // The card stays drawn under the editor, so its colour and text show
+    // around it.
+    paint(&view, cx);
+    assert_eq!(text_size(&view, cx, "one"), Some(FONT_SIZE));
+}
+
+#[gpui::test]
+fn a_click_selects_the_card_under_the_pointer_and_raises_it(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    assert_eq!(steps(&view, cx), (false, false));
+
+    // The card on top changes neither the order nor the document.
+    click(&view, cx, at(camera(), Vec2::new(250.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![two.clone()]);
+    assert!(events.borrow().is_empty(), "a click that changes nothing reports nothing");
+    assert_eq!(steps(&view, cx), (false, false), "and records nothing");
+
+    // The card below it is raised, which is a change of the document.
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![one.clone()]);
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()]);
+    let top = view.read_with(cx, |view, _| view.doc.nodes.last().map(|node| node.id.clone()));
+    assert_eq!(top, Some(one.clone()));
+    assert_eq!(steps(&view, cx), (true, false), "raising a card is one step");
+
+    // A press on the background clears the selection and nothing else.
+    click(&view, cx, at(camera(), Vec2::new(500.0, 300.0)));
+    assert!(selected(&view, cx).is_empty());
+    assert_eq!(events.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn shift_click_adds_and_removes_from_the_selection(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![one.clone()]);
+    shift_click(&view, cx, at(camera(), Vec2::new(250.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![one.clone(), two.clone()]);
+    shift_click(&view, cx, at(camera(), Vec2::new(250.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![one.clone()], "a second shift click takes the card out again");
+}
+
+#[gpui::test]
+fn dragging_moves_the_selection_and_is_one_undo_step(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(80.0, 30.0)));
+    assert_eq!(rect_of(&view, cx, &one).min, Vec2::new(30.0, -20.0));
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()], "one drag reports one change");
+    assert_eq!(steps(&view, cx), (true, false));
+
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "one drag is one step back");
+    assert_eq!(events.borrow().len(), 2, "undo is a change of its own");
+    assert!(selected(&view, cx).is_empty(), "undo drops a selection that may be gone");
+    assert_eq!(steps(&view, cx), (false, true));
+
+    keys(&view, cx, "secondary-shift-z");
+    assert_eq!(rect_of(&view, cx, &one).min, Vec2::new(30.0, -20.0));
+    assert_eq!(events.borrow().len(), 3);
+
+    // Nothing left to redo, and nothing to report.
+    keys(&view, cx, "secondary-shift-z");
+    assert_eq!(events.borrow().len(), 3);
+}
+
+#[gpui::test]
+fn dragging_follows_the_pointer_at_any_zoom(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc.clone(), cx);
+
+    for zoom in [0.5, 1.0, 2.0] {
+        view.update(cx, |view, cx| view.set_doc(doc.clone(), cx));
+        let camera = Camera { zoom, ..camera() };
+        place(&view, cx, camera);
+        drag(&view, cx, at(camera, Vec2::new(50.0, 50.0)), at(camera, Vec2::new(120.0, 90.0)));
+        assert_eq!(
+            rect_of(&view, cx, &one).min,
+            Vec2::new(70.0, 40.0),
+            "seventy world units right and forty down, whatever the pixels in between, at zoom {zoom}"
+        );
+    }
+}
+
+#[gpui::test]
+fn dragging_a_group_takes_what_lies_inside_it(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    let inside = doc.add_text_node(Rect::from_origin_size(Vec2::new(10.0, 10.0), Vec2::new(50.0, 50.0)), "inside");
+    let outside = doc.add_text_node(Rect::from_origin_size(Vec2::new(500.0, 500.0), Vec2::new(50.0, 50.0)), "outside");
+    doc.nodes.insert(0, group("group", Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 200.0)), "frame"));
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    // The group's own area, where no card lies on top of it.
+    drag(&view, cx, at(camera(), Vec2::new(150.0, 150.0)), at(camera(), Vec2::new(160.0, 180.0)));
+    assert_eq!(selected(&view, cx), vec!["group".to_owned()]);
+    assert_eq!(rect_of(&view, cx, "group").min, Vec2::new(10.0, 30.0));
+    assert_eq!(rect_of(&view, cx, &inside).min, Vec2::new(20.0, 40.0), "the card inside moves along");
+    assert_eq!(rect_of(&view, cx, &outside).min, Vec2::new(500.0, 500.0), "the card outside stays");
+}
+
+#[gpui::test]
+fn dragging_the_handle_resizes_down_to_the_smallest_size(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+
+    // The handle sits on the bottom-right corner; dragging it past the top-left
+    // one stops at the smallest card a document allows.
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 100.0)), at(camera(), Vec2::new(0.0, 0.0)));
+    let resized = rect_of(&view, cx, &one);
+    assert_eq!(resized.size(), Vec2::new(MIN_NODE_SIZE, MIN_NODE_SIZE), "the smallest size stops the handle");
+    assert_eq!(resized.min, Vec2::ZERO, "resizing keeps the opposite corner");
+}
+
+#[gpui::test]
+fn dragging_from_a_port_makes_an_edge(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+
+    // The right port of the first card, released over the second one.
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    let board = board_of(&view, cx);
+    let Some(edge) = board.edges.first() else {
+        panic!("releasing over a card makes an edge");
+    };
+    assert_eq!((edge.from_node.as_str(), edge.to_node.as_str()), (one.as_str(), two.as_str()));
+    assert_eq!(edge.from_side, Some(Side::Right), "the edge leaves from the port it was dragged from");
+    assert_eq!(events.borrow().len(), 2, "the click and the drag each report one change");
+}
+
+#[gpui::test]
+fn a_connection_released_over_nothing_changes_nothing(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(500.0, 300.0)));
+    assert!(board_of(&view, cx).edges.is_empty(), "a connection needs a card at its end");
+    assert_eq!(board_of(&view, cx), before);
+    assert!(events.borrow().is_empty(), "a drag that changes nothing reports nothing");
+    assert_eq!(steps(&view, cx), (true, false), "only the raised card is a step");
+}
+
+#[gpui::test]
+fn deleting_and_undoing_through_the_keys(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    doc.add_edge(&one, &two);
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    let before = board_of(&view, cx);
+    keys(&view, cx, "delete");
+    let board = board_of(&view, cx);
+    assert_eq!(board.nodes.len(), 1, "the selected card is gone");
+    assert!(board.edges.is_empty(), "and so is its edge");
+    assert!(selected(&view, cx).is_empty());
+    assert_eq!(*events.borrow(), vec!["changed".to_owned(); 2], "the click and the delete each report one change");
+
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "the card and its edge come back together");
+
+    // The other key does the same.
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    keys(&view, cx, "backspace");
+    assert_eq!(board_of(&view, cx).nodes.len(), 1);
+}
+
+#[gpui::test]
+fn double_clicking_a_text_card_edits_it_in_place(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one".to_owned())));
+    assert!(events.borrow().is_empty(), "opening an editor changes no document yet");
+    assert_eq!(steps(&view, cx), (false, false));
+
+    // The caret starts at the end, so typing goes on writing there.
+    cx.simulate_input(" more");
+    paint(&view, cx);
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one more".to_owned())));
+    assert!(events.borrow().is_empty(), "writing is not reported until the edit ends");
+
+    keys(&view, cx, "escape");
+    assert_eq!(editing(&view, cx), None);
+    assert_eq!(board_of(&view, cx).node(&one).and_then(|node| node.text.clone()), Some("one more".to_owned()));
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()], "the whole edit is one change");
+    assert_eq!(steps(&view, cx), (true, false), "and one step");
+
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx).node(&one).and_then(|node| node.text.clone()), Some("one".to_owned()));
+}
+
+#[gpui::test]
+fn ending_an_edit_without_a_change_reports_nothing(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    keys(&view, cx, "escape");
+
+    assert_eq!(editing(&view, cx), None);
+    assert_eq!(board_of(&view, cx), before);
+    assert!(events.borrow().is_empty(), "an edit that wrote nothing is no change");
+    assert_eq!(steps(&view, cx), (false, false), "and no step");
+}
+
+#[gpui::test]
+fn backspace_in_the_editor_deletes_a_character_not_the_card(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    keys(&view, cx, "backspace");
+    assert_eq!(editing(&view, cx), Some((one.clone(), "on".to_owned())), "the open editor keeps the keys");
+    assert!(board_of(&view, cx).node(&one).is_some());
+
+    keys(&view, cx, "escape");
+    assert_eq!(board_of(&view, cx).node(&one).and_then(|node| node.text.clone()), Some("on".to_owned()));
+}
+
+#[gpui::test]
+fn a_press_outside_the_edit_box_ends_the_edit_and_does_nothing_else(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    cx.simulate_input(" more");
+    paint(&view, cx);
+    assert_eq!(editing(&view, cx), Some((one.clone(), "one more".to_owned())));
+
+    // A press in the box belongs to the editor.
+    click(&view, cx, point(px(300.0), px(280.0)));
+    assert!(editing(&view, cx).is_some(), "a press in the box leaves the edit open");
+
+    // A press on the board only ends it: no card is selected, none is added.
+    click(&view, cx, point(px(700.0), px(560.0)));
+    assert_eq!(editing(&view, cx), None);
+    assert_eq!(board_of(&view, cx).nodes.len(), 2, "the press made no card");
+    assert!(selected(&view, cx).is_empty(), "and selected nothing");
+    assert_eq!(board_of(&view, cx).node(&one).and_then(|node| node.text.clone()), Some("one more".to_owned()));
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()], "the edit is written once");
+}
+
+#[gpui::test]
+fn double_clicking_the_background_makes_a_card_and_edits_it(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let world = Vec2::new(500.0, 300.0);
+
+    double_click(&view, cx, at(camera(), world));
+    let board = board_of(&view, cx);
+    assert_eq!(board.nodes.len(), 3, "a card was added");
+    let Some(card) = board.nodes.last() else {
+        panic!("the new card is on top");
+    };
+    assert_eq!(card.rect(), Rect::from_center_size(world, interact::NEW_CARD), "the card is made where the pointer is");
+    assert_eq!(card.text.as_deref(), Some(""));
+    assert_eq!(selected(&view, cx), vec![card.id.clone()]);
+    let id = card.id.clone();
+    assert_eq!(editing(&view, cx), Some((id.clone(), String::new())), "the new card is written in at once");
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()], "adding the card is reported");
+
+    cx.simulate_input("hi");
+    paint(&view, cx);
+    keys(&view, cx, "escape");
+    assert_eq!(board_of(&view, cx).node(&id).and_then(|node| node.text.clone()), Some("hi".to_owned()));
+    assert_eq!(events.borrow().len(), 2, "writing the text is the second change");
+
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx).nodes.len(), 3, "one step back, the card is still there");
+    assert_eq!(board_of(&view, cx).node(&id).and_then(|node| node.text.clone()), Some(String::new()));
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx).nodes.len(), 2, "the second step back takes the card away");
+}
+
+#[gpui::test]
+fn double_clicking_a_file_card_asks_to_open_it(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    let file = doc.add_file_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 100.0)), "Notes/Ideas.md");
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    double_click(&view, cx, at(camera(), Vec2::new(100.0, 50.0)));
+    assert_eq!(events.borrow().clone(), vec!["open Notes/Ideas.md".to_owned()]);
+    assert_eq!(editing(&view, cx), None, "a file card has no text to write");
+    assert_eq!(selected(&view, cx), vec![file], "it is selected like any other card");
+    assert_eq!(board_of(&view, cx), before, "opening a file changes no board");
+}
+
+#[gpui::test]
+fn double_clicking_a_group_or_a_link_starts_no_edit(cx: &mut TestAppContext) {
+    let mut doc = CanvasDoc::default();
+    doc.add_text_node(Rect::from_origin_size(Vec2::new(300.0, 0.0), Vec2::new(100.0, 100.0)), "card");
+    doc.nodes.insert(0, group("frame", Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 200.0)), "frame"));
+    doc.nodes.push(link(
+        "link",
+        Rect::from_origin_size(Vec2::new(600.0, 0.0), Vec2::new(200.0, 100.0)),
+        "https://example.com",
+    ));
+    let (view, cx) = open(doc, cx);
+    // World x is view x, world y is view y - 250.
+    let camera = Camera { center: Vec2::new(400.0, 50.0), zoom: 1.0 };
+    place(&view, cx, camera);
+    let events = events(&view, cx);
+    let before = board_of(&view, cx);
+
+    double_click(&view, cx, at(camera, Vec2::new(150.0, 150.0)));
+    assert_eq!(editing(&view, cx), None, "a group has no text to write");
+    double_click(&view, cx, at(camera, Vec2::new(700.0, 50.0)));
+    assert_eq!(editing(&view, cx), None, "nor has a link card");
+    assert_eq!(board_of(&view, cx), before, "neither was raised or changed");
+    assert!(events.borrow().is_empty(), "and neither reported anything");
+}
+
+#[gpui::test]
+fn dragging_the_background_pans_the_camera(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let before = camera_of(&view, cx);
+    let start = point(px(700.0), px(560.0));
+    let end = point(px(600.0), px(510.0));
+    let held = before.view_to_world(to_vec2(start), viewport());
+
+    drag(&view, cx, start, end);
+    let after = camera_of(&view, cx);
+    assert_eq!(after.zoom, before.zoom, "panning does not zoom");
+    assert!(close(after.view_to_world(to_vec2(end), viewport()), held), "the world point under the pointer stays put");
+    assert!(events.borrow().is_empty(), "panning changes no document");
+    assert_eq!(steps(&view, cx), (false, false));
+}
+
+#[gpui::test]
+fn scrolling_pans_and_secondary_scrolling_zooms_about_the_pointer(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let at = point(px(600.0), px(500.0));
+
+    // A plain scroll moves the board with the wheel.
+    let before = camera_of(&view, cx);
+    scroll(&view, cx, at, 100.0, Modifiers::none());
+    let after = camera_of(&view, cx);
+    assert_eq!(after.zoom, before.zoom, "a plain scroll does not zoom");
+    assert_eq!(after.center, before.center + Vec2::new(0.0, 100.0), "it moves the board by the wheel's distance");
+
+    // A secondary scroll zooms about the pointer, which stays over the same
+    // place on the board.
+    let before = camera_of(&view, cx);
+    let held = before.view_to_world(to_vec2(at), viewport());
+    scroll(&view, cx, at, 100.0, Modifiers::secondary_key());
+    let after = camera_of(&view, cx);
+    assert!(after.zoom > before.zoom, "scrolling with the secondary key zooms in");
+    assert!(close(after.view_to_world(to_vec2(at), viewport()), held), "the point under the pointer stays put");
+
+    // However long the wheel turns, the zoom stays in its limits.
+    for _ in 0..20 {
+        scroll(&view, cx, at, 2000.0, Modifiers::secondary_key());
+    }
+    assert_eq!(camera_of(&view, cx).zoom, Camera::MAX_ZOOM);
+    for _ in 0..20 {
+        scroll(&view, cx, at, -2000.0, Modifiers::secondary_key());
+    }
+    assert_eq!(camera_of(&view, cx).zoom, Camera::MIN_ZOOM);
+    assert!(events.borrow().is_empty(), "the camera belongs to the view, not to the document");
+}
+
+#[gpui::test]
+fn a_scroll_ends_an_edit_and_keeps_its_text(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    let away = point(px(700.0), px(560.0));
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    cx.simulate_input(" more");
+    paint(&view, cx);
+    scroll(&view, cx, away, 40.0, Modifiers::none());
+
+    assert_eq!(editing(&view, cx), None, "the board moves under the card, so the edit ends");
+    assert_eq!(board_of(&view, cx).node(&one).and_then(|node| node.text.clone()), Some("one more".to_owned()));
+    assert_eq!(events.borrow().clone(), vec!["changed".to_owned()]);
+
+    // With nothing to write, a scroll reports nothing.
+    scroll(&view, cx, away, 40.0, Modifiers::none());
+    assert_eq!(events.borrow().len(), 1);
+}
+
+#[gpui::test]
+fn set_doc_replaces_the_board_and_keeps_the_camera(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    let camera = Camera { center: Vec2::new(150.0, 50.0), zoom: 2.0 };
+    place(&view, cx, camera);
+    let events = events(&view, cx);
+
+    click(&view, cx, at(camera, Vec2::new(50.0, 50.0)));
+    drag(&view, cx, at(camera, Vec2::new(50.0, 50.0)), at(camera, Vec2::new(80.0, 30.0)));
+    assert_eq!(steps(&view, cx), (true, false));
+    let reported = events.borrow().len();
+
+    let mut other = CanvasDoc::default();
+    other.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 200.0)), "other");
+    view.update(cx, |view, cx| view.set_doc(other.clone(), cx));
+    paint(&view, cx);
+
+    assert_eq!(board_of(&view, cx), other, "the board is the new one");
+    assert_eq!(camera_of(&view, cx), camera, "the camera belongs to the view, not to the document");
+    assert!(selected(&view, cx).is_empty(), "the old selection names cards of another board");
+    assert_eq!(steps(&view, cx), (false, false), "the other document has its own history");
+    assert_eq!(events.borrow().len(), reported, "opening a document reports no change");
+}
+
+#[gpui::test]
+fn set_doc_while_editing_drops_the_edit_without_writing_it(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+
+    double_click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    cx.simulate_input(" more");
+    paint(&view, cx);
+
+    let mut other = CanvasDoc::default();
+    other.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 200.0)), "other");
+    view.update(cx, |view, cx| view.set_doc(other.clone(), cx));
+    paint(&view, cx);
+
+    assert_eq!(editing(&view, cx), None, "the edit belonged to the board that is gone");
+    assert_eq!(board_of(&view, cx), other, "nothing of the edit was written");
+    assert!(events.borrow().is_empty(), "nothing was written, so nothing is reported");
+}
+
+#[gpui::test]
+fn an_escape_with_no_edit_open_does_nothing(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let events = events(&view, cx);
+    // The topmost card, so the click changes nothing either.
+    click(&view, cx, at(camera(), Vec2::new(250.0, 50.0)));
+    let before = board_of(&view, cx);
+
+    keys(&view, cx, "escape");
+
+    assert_eq!(board_of(&view, cx), before);
+    assert!(!selected(&view, cx).is_empty(), "escape ends an edit, it does not clear the selection");
+    assert!(events.borrow().is_empty());
+}
