@@ -552,6 +552,31 @@ mod tests {
     }
 
     #[test]
+    fn the_end_is_after_the_last_character() {
+        // Empty text, text ending in a multi-byte character, text ending in a line break.
+        for text in ["", "aé😀", "one\n", "one\r\n", "one\n\n"] {
+            let mut buffer = buffer(text);
+            buffer.doc_end(false);
+            assert_eq!(buffer.cursor(), text.len());
+            assert_eq!(buffer.selection(), None);
+        }
+    }
+
+    #[test]
+    fn moving_to_the_end_clears_the_selection_and_is_no_undo_step() {
+        let mut buffer = buffer("aé");
+        buffer.move_to(0, false);
+        assert!(buffer.insert("x"));
+        buffer.select_all();
+        buffer.doc_end(false);
+        assert_eq!(buffer.cursor(), "xaé".len());
+        assert_eq!(buffer.selection(), None);
+        assert_eq!(buffer.undo_depth(), 1);
+        assert!(buffer.undo());
+        assert_eq!(buffer.text(), "aé");
+    }
+
+    #[test]
     fn moving_without_extend_collapses_the_selection() {
         let mut buffer = buffer("hello world");
         buffer.select(2..7);
