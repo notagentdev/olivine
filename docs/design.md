@@ -204,7 +204,7 @@ chosen (c) unless marked; Obsidian has these elements (o) and its own values are
 | Code block | fenced with `` ``` `` or `~~~`, or indented | Monospace at 0.875 of the text size; `surface` behind the whole block, across the column, `RADIUS_S` at its four corners; 12 free inside at the left; the language of the fence at the right end of the first strip, `FONT_UI_SMALLER`, `text_faint`. Lines do not wrap: a long line is cut off at the edge of the block. No colours for the code itself. |
 | Front matter | `---` … `---` at the start | Like a code block, text `text_muted`. |
 | Table | rows of cells between `\|` | See "Tables". |
-| Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. A picture that cannot be loaded: a box with the name in `text_muted`. |
+| Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. With a width only, the height follows the picture's proportions. A picture that cannot be loaded: a box with the name in `text_muted`. A picture from the web is not fetched (c: the app makes no network requests): a box with the URL, and a click on it opens the URL with the system. |
 | Embedded note | `![[Note]]`, `![[Note#Heading]]` | Below its line, a box with a bar of 2 in `accent` at the left: the name of the note in `text_muted`, `FONT_UI_SMALL`, then the text of the note (or of that section), formatted, at most 400 high, cut off below; it cannot be edited there. A click on the name opens the note. |
 | Other embeds | audio, PDF, a whiteboard, a search | A box with the file's name; a click opens the file. |
 | Diagram | a code block with the language `mermaid` | A code block. |
@@ -226,6 +226,17 @@ The colour and icon of a callout, by type (c; the eight colours are `Theme::pale
 | bug | red | `Bug` |
 | example | purple | `ListOrdered` |
 | quote (cite) | `text_muted` | `Quote` |
+
+### Keys in lists (o: "Use `Tab` or `Shift+Tab` to indent or unindent selected list items"; the rest is chosen)
+
+- `enter` in an item of a list starts the next item on a new line: the same inset, the same marker; a number one
+  higher; a task box that is empty. `enter` in an item with no text takes the marker away and leaves an empty line.
+  `shift-enter` breaks the line without a new item.
+- `tab` moves the item of the caret, or all items the selection touches, one level in (as far as one level below the
+  item above), `shift-tab` one level out. One level is the width of the marker of the item above. Outside a list and
+  a table, `tab` and `shift-tab` do what they did before.
+- `enter` in a quote or a callout starts the next line with the same `>` markers; in a line that has only the
+  markers, it takes them away.
 
 ### Tables
 

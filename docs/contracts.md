@@ -478,7 +478,22 @@ impl Editor {
     pub fn select_all(&mut self, cx: &mut Context<Self>);
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self;
 }
-pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link), OpenUrl(String) }
+pub enum EditorEvent { Changed, SaveRequested, OpenLink(Link), OpenUrl(String), EmbedsChanged }
+
+// planned, step 46: the files a note shows inside itself
+#[derive(Clone, Debug, PartialEq)]
+pub enum Embed {
+    /// A picture: the file on disk.
+    Image(PathBuf),
+    /// A note, or one section or block of it: the name to show and the Markdown text.
+    Note { name: String, text: String },
+    /// Any other file that is there (audio, PDF, a whiteboard): the name to show.
+    File { name: String },
+}
+impl Editor {
+    pub fn embeds(&self) -> Vec<Link>;
+    pub fn set_embeds(&mut self, embeds: Vec<(Link, Embed)>, cx: &mut Context<Self>);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode { LivePreview, Source }
@@ -499,6 +514,8 @@ impl Editor {
 - `move_to_end` puts the caret after the last character, with no selection. It emits nothing.
 - `OpenLink(link)` when the user clicks a link with the `secondary` modifier held; `link` is the `olivin_core::Link` under the pointer. The editor does not resolve it: the app does, with `LinkIndex::resolve`.
 - `OpenUrl(url)` (planned, step 43) when the user clicks, with the `secondary` modifier held, a link that leaves the vault: a `Link` span of `olivin_markdown::syntax` with a `url`. The app opens it with the system (`App::open_url`).
+- Embeds (planned, step 46; `docs/design.md`, "Elements": image, embedded note, other embeds). The editor never reads a file of the vault and never resolves a link: the app gives it what its embeds show. `embeds()` is every embed of the text with a target inside the vault (`Link::embed` is true), in the order of the text, each different link once. `set_embeds` gives the content for some of them; a link that is not in the list is drawn as missing (the box with its name), and so is every embed before the first call. `EmbedsChanged` is emitted after an edit by the user that changed what `embeds()` returns, not after `set_text`. A click on the name of an embedded note or on the box of a file emits `OpenLink(link)`; an embed of a picture from the web is not in `embeds()`, and a click on its box emits `OpenUrl(url)`.
+- The app's side: after it made an editor for a note, after `EmbedsChanged`, and after a change of the vault's files, it resolves every link of `embeds()` from the note's path (`LinkIndex::resolve`) and calls `set_embeds`: a picture (`avif`, `bmp`, `gif`, `jpeg`, `jpg`, `png`, `svg`, `webp`) as `Image` with its path on disk; a note as `Note` with its text, or with the text of the section `Link::heading` names (from that heading to the next heading of the same or a higher level) or of the block `^id`; any other file as `File`.
 - The enum will grow: match the variants you need and ignore the rest.
 
 ## olivin (the app)
