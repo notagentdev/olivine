@@ -7,18 +7,23 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, NodeKind, ParsedNote, VaultPath};
+use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, Heading, NodeKind, ParsedNote, VaultPath};
+
+use crate::tags::tag_prefixes;
 
 mod edits;
 mod local;
+mod mentions;
 mod names;
 mod query;
 mod search;
+mod tags;
 
 pub use edits::LinkEdit;
 pub use names::{NameMatch, match_names};
 pub use query::{FileFacts, Query};
 pub use search::{LineHit, SearchIndex, SearchResult};
+pub use tags::TagCount;
 
 /// What [`LinkIndex::graph`] includes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +56,8 @@ pub struct LinkIndex {
     by_segment: HashMap<String, BTreeSet<VaultPath>>,
     /// Lower-cased alias to the notes carrying it, for the alias fallback.
     by_alias: HashMap<String, BTreeSet<VaultPath>>,
-    /// Lower-cased tag to the notes carrying it, to walk tags backwards.
+    /// Lower-cased tag to the notes carrying it, and the same for every parent
+    /// of a nested tag, so a tag and everything below it is one lookup.
     by_tag: HashMap<String, BTreeSet<VaultPath>>,
     /// Lower-cased last segment of a link target to the notes writing it, so
     /// backlinks cost a lookup instead of a scan of every link.
@@ -211,14 +217,22 @@ impl LinkIndex {
 
     /// The node id of a tag: `#` plus its first spelling, in sorted note order.
     fn tag_id(&self, tag: &str) -> String {
-        let key = tag.to_lowercase();
-        let spelling = self
-            .by_tag
-            .get(&key)
-            .and_then(|notes| notes.iter().next())
-            .and_then(|path| self.notes.get(path))
-            .and_then(|note| note.tags.iter().find(|known| known.to_lowercase() == key));
-        format!("#{}", spelling.map_or(tag, String::as_str))
+        format!("#{}", self.tag_spelling(&tag.to_lowercase()).unwrap_or(tag))
+    }
+
+    /// The title of a note, as the `ParsedNote` last given for it said.
+    pub fn title(&self, path: &VaultPath) -> Option<&str> {
+        self.notes.get(path)?.title.as_deref()
+    }
+
+    /// The aliases of a note: the other names a link can reach it by.
+    pub fn aliases(&self, path: &VaultPath) -> &[String] {
+        self.notes.get(path).map_or(&[], |note| note.aliases.as_slice())
+    }
+
+    /// The headings of a note, in source order.
+    pub fn headings(&self, path: &VaultPath) -> &[Heading] {
+        self.notes.get(path).map_or(&[], |note| note.headings.as_slice())
     }
 
     /// `resolve`, seeing the vault as it is after `moves`.
@@ -299,7 +313,9 @@ impl LinkIndex {
             insert_key(&mut self.by_alias, alias.to_lowercase(), path);
         }
         for tag in &note.tags {
-            insert_key(&mut self.by_tag, tag.to_lowercase(), path);
+            for prefix in tag_prefixes(tag) {
+                insert_key(&mut self.by_tag, prefix.to_lowercase(), path);
+            }
         }
         for link in &note.links {
             let target = normalize(&link.target);
@@ -315,7 +331,9 @@ impl LinkIndex {
             remove_key(&mut self.by_alias, &alias.to_lowercase(), path);
         }
         for tag in &note.tags {
-            remove_key(&mut self.by_tag, &tag.to_lowercase(), path);
+            for prefix in tag_prefixes(tag) {
+                remove_key(&mut self.by_tag, &prefix.to_lowercase(), path);
+            }
         }
         for link in &note.links {
             let target = normalize(&link.target);
@@ -513,5 +531,9 @@ fn pair(pairs: &mut BTreeSet<(String, String)>, a: &str, b: &str) {
     pairs.insert((first.to_string(), second.to_string()));
 }
 
+#[cfg(test)]
+mod mentions_tests;
+#[cfg(test)]
+mod tags_tests;
 #[cfg(test)]
 mod tests;

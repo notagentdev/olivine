@@ -9,7 +9,10 @@ use std::ops::Range;
 
 use olivin_core::{Heading, Link, LinkKind, ParsedNote};
 
+pub mod properties;
 pub mod syntax;
+
+pub use properties::{Property, PropertyValue, properties, remove_property, rename_property, set_property};
 
 pub use syntax::{
     Alignment, Callout, CalloutKind, Line, LineKind, Prefix, Span, SpanKind, Syntax, SyntaxCache, Table, Task, syntax,

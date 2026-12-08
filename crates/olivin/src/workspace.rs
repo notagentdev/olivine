@@ -1708,6 +1708,8 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            // The editor's events grow with its features; what the workspace does not serve yet is not for it.
+            _ => {}
         }
     }
 
