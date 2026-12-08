@@ -786,6 +786,15 @@ fn the_cache_types_a_note_character_by_character() {
 }
 
 #[test]
+fn the_cache_keeps_table_indices_in_step_when_a_table_follows_the_window() {
+    // The window holds the first table, the tail only moves: the second table's index must not move with it.
+    let note = "# Title\n\n| a |\n| - |\n| 1 |\n\n| b |\n| - |\n| 2 |\n";
+    let mut cache = SyntaxCache::new();
+    check(&mut cache, note);
+    check(&mut cache, &note.replace("| 1 |", "| 3 |"));
+}
+
+#[test]
 fn the_cache_takes_characters_away_from_the_middle_outwards() {
     let note = "# Title\n\nA paragraph with **bold**, `code`, [[link]] and a #tag.\n\n- a\n- b\n\n> quote\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
     let mut cache = SyntaxCache::new();

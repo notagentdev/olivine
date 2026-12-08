@@ -194,12 +194,9 @@ impl SyntaxCache {
         if text == self.text {
             return;
         }
-        let spliced = if self.whole { None } else { splice(&self.text, &self.syntax, text) };
+        let spliced = if self.whole { None } else { splice(&self.text, &mut self.syntax, text) };
         match spliced {
-            Some(syntax) => {
-                self.syntax = syntax;
-                self.whole = false;
-            }
+            Some(()) => self.whole = false,
             None => {
                 self.syntax = syntax(text);
                 self.whole = volatile(text);
@@ -377,78 +374,85 @@ impl Plan {
         Some(reparsed)
     }
 
-    /// Put the window, read again, back into the note, or `None` when its lines do not fit.
-    fn build(&self, cached: &Syntax, window: &Syntax) -> Option<Syntax> {
+    /// Put the window, read again, back into the note, in place.
+    ///
+    /// The window holds as many lines and tables as the old one did, so only the bytes inside it move;
+    /// the lines and tables after it keep their places and only their offsets follow the change.
+    fn apply(&self, cached: &mut Syntax, window: &Syntax) -> bool {
         let base = |byte: usize| byte.saturating_add(self.window.start);
-        let mut out = Syntax::default();
-        for index in 0..self.start {
-            let line = cached.lines.get(index)?;
-            let spans = out.spans.len();
-            for span in cached.spans.get(line.spans.clone())? {
-                out.spans.push(span.clone());
-            }
-            out.lines.push(Line {
-                range: line.range.clone(),
-                kind: line.kind,
-                prefix: line.prefix.clone(),
-                spans: spans..out.spans.len(),
-            });
-        }
-        let head = out.tables.len();
-        for table in cached.tables.iter().filter(|table| table.lines.end <= self.start) {
-            out.tables.push(table.clone());
-        }
+        let (Some(first), Some(last)) = (cached.lines.get(self.start), cached.lines.get(self.end)) else {
+            return false;
+        };
+        // Where the window's spans were, and how many tables come before it.
+        let block = first.spans.start..last.spans.end;
+        let head = cached.tables.iter().filter(|table| table.lines.end <= self.start).count();
+        let mut lines = Vec::with_capacity(window.lines.len());
+        let mut spans = Vec::with_capacity(window.spans.len());
         for line in &window.lines {
-            let spans = out.spans.len();
-            for span in window.spans.get(line.spans.clone())? {
-                out.spans.push(Span { range: moved(&span.range, &base), kind: span.kind.clone() });
-            }
-            out.lines.push(Line {
+            let Some(own) = window.spans.get(line.spans.clone()) else { return false };
+            let start = spans.len();
+            spans.extend(own.iter().map(|span| Span { range: moved(&span.range, &base), kind: span.kind.clone() }));
+            lines.push(Line {
                 range: moved(&line.range, &base),
                 kind: table_index(line.kind, |index| index.saturating_add(head)),
                 prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, &base)).collect(),
-                spans: spans..out.spans.len(),
+                spans: start..spans.len(),
             });
         }
-        for table in &window.tables {
-            out.tables.push(Table {
+        let added = spans.len();
+        cached.spans.splice(block.clone(), spans);
+        let ended = block.start.saturating_add(added);
+        // The spans after the window only move; the window's own are the ones just read.
+        let (old_end, new_end) = (self.change.old_end, self.change.new_end);
+        let byte_moved = |at: usize| after(at, old_end, new_end);
+        if let Some(tail) = cached.spans.get_mut(ended..) {
+            for span in tail {
+                span.range = moved(&span.range, &byte_moved);
+            }
+        }
+        let span_moved = |at: usize| after(at, block.end, ended);
+        for line in &mut lines {
+            line.spans = block.start.saturating_add(line.spans.start)..block.start.saturating_add(line.spans.end);
+        }
+        // The lines after the window only move: the window still holds as many lines as it did.
+        if let Some(tail) = cached.lines.get_mut(self.end + 1..) {
+            for line in tail {
+                line.range = moved(&line.range, &byte_moved);
+                line.prefix = line.prefix.iter().map(|prefix| moved_prefix(prefix, &byte_moved)).collect();
+                line.spans = moved(&line.spans, &span_moved);
+            }
+        }
+        let Some(slots) = cached.lines.get_mut(self.start..=self.end) else { return false };
+        for (slot, line) in slots.iter_mut().zip(lines) {
+            *slot = line;
+        }
+        // The window's tables take the old ones' places; the ones after only move inside their cells.
+        for (offset, table) in window.tables.iter().enumerate() {
+            let Some(slot) = cached.tables.get_mut(head.saturating_add(offset)) else { return false };
+            *slot = Table {
                 lines: moved(&table.lines, &|index| index.saturating_add(self.start)),
                 alignments: table.alignments.clone(),
                 rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &base)).collect()).collect(),
-            });
+            };
         }
-        // The tail only moves.
-        let (old_end, new_end) = (self.change.old_end, self.change.new_end);
-        let tail = |byte: usize| after(byte, old_end, new_end);
-        for index in self.end + 1..cached.lines.len() {
-            let line = cached.lines.get(index)?;
-            let spans = out.spans.len();
-            for span in cached.spans.get(line.spans.clone())? {
-                out.spans.push(Span { range: moved(&span.range, &tail), kind: span.kind.clone() });
+        for index in head.saturating_add(self.tables)..cached.tables.len() {
+            let Some(table) = cached.tables.get_mut(index) else { return false };
+            for row in &mut table.rows {
+                for cell in row {
+                    let at = moved(cell, &byte_moved);
+                    *cell = at;
+                }
             }
-            out.lines.push(Line {
-                range: moved(&line.range, &tail),
-                kind: table_index(line.kind, |index| index.saturating_sub(self.tables)),
-                prefix: line.prefix.iter().map(|prefix| moved_prefix(prefix, &tail)).collect(),
-                spans: spans..out.spans.len(),
-            });
         }
-        for table in cached.tables.iter().filter(|table| table.lines.start > self.end) {
-            out.tables.push(Table {
-                lines: table.lines.clone(),
-                alignments: table.alignments.clone(),
-                rows: table.rows.iter().map(|row| row.iter().map(|cell| moved(cell, &tail)).collect()).collect(),
-            });
-        }
-        Some(out)
+        true
     }
 }
 
-/// Read again only the changed part of a note, or `None` when that cannot be done safely.
-fn splice(old: &str, cached: &Syntax, new: &str) -> Option<Syntax> {
+/// Read again only the changed part of a note, in place, or `None` when that cannot be done safely.
+fn splice(old: &str, cached: &mut Syntax, new: &str) -> Option<()> {
     let plan = Plan::find(old, cached, new)?;
     let window = plan.read(cached, new)?;
-    plan.build(cached, &window)
+    plan.apply(cached, &window).then_some(())
 }
 
 /// Whether a window of the note may start or end at the line at `index`: where the note can be split
@@ -2035,7 +2039,7 @@ mod tests {
     /// How one update of `text`, with a character typed in the middle, splits between the three
     /// phases of a splice. Test only, so no clock runs in a normal build.
     fn splice_phases(text: &str, rounds: usize) -> Vec<(&'static str, Duration)> {
-        const NAMES: [&str; 3] = ["find", "read", "build"];
+        const NAMES: [&str; 3] = ["find", "read", "apply"];
         let cached = syntax(text);
         let middle = text.len() / 2;
         let at = (0..=middle).rev().find(|at| text.is_char_boundary(*at)).unwrap_or(0);
@@ -2049,9 +2053,12 @@ mod tests {
             let clock = Instant::now();
             let window = plan.read(&cached, &changed).expect("the window reads as it did");
             best[1] = best[1].min(clock.elapsed());
+            // The clone is the test's own, so that every round starts from the same note.
+            let mut note = cached.clone();
             let clock = Instant::now();
-            plan.build(&cached, &window).expect("the window fits the note");
+            assert!(plan.apply(&mut note, &window), "the window fits the note");
             best[2] = best[2].min(clock.elapsed());
+            assert_eq!(note, syntax(&changed));
         }
         NAMES.iter().copied().zip(best).collect()
     }
