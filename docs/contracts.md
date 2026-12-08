@@ -153,6 +153,7 @@ pub enum GraphViewEvent { NodeActivated(String) }
 - `set_graph`: nodes whose `id` was already shown keep their position; a new node starts next to a neighbour. The camera stays, except for the first non-empty graph: the camera follows that one while its layout unfolds, until the layout rests or the user moves the camera. A double-click on the background fits the whole graph again.
 - `set_highlighted`: marks one node, e.g. the note open in the editor.
 - `NodeActivated(id)` is emitted when the user clicks a node without dragging it.
+- Scrolling zooms about the pointer; a positive pixel delta zooms in. The whiteboard uses the same direction: change both together or neither.
 
 ## olivin-whiteboard
 

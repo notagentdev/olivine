@@ -50,6 +50,23 @@ gpui changes between versions. What is written here was checked against the 0.2.
 
 **A window that is not visible draws no frames.** gpui stops its display link while the window is fully covered or on another desktop, and starts it again when it shows. A run that prints no `olivin perf:` line had a hidden window; it is not a measurement and not a bug. The first frame is still painted, so a panic in a paint path shows either way.
 
+## Headless UI tests
+
+gpui has a test platform: a window that exists only in memory, with simulated mouse and keyboard and a clock the test moves by hand. It is behind the feature `test-support`. `crates/olivin-graph-view/src/lib.rs` (`mod ui_tests`) is the worked example; copy from it. What was learned there:
+
+1. In the crate's `Cargo.toml`: `[dev-dependencies] gpui = { workspace = true, features = ["test-support"] }`. A test is `#[gpui::test] fn name(cx: &mut TestAppContext)`, inside a `#[cfg(test)] mod` of the crate so it can read private fields.
+2. `cx.add_window_view(|_, cx| View::new(cx))` gives `(Entity<V>, &mut VisualTestContext)`. Call `cx.simulate_resize(size(px(800.), px(600.)))`: the test window is 1920 × 1080 and a view's bounds follow the window, not the size given to `draw`.
+3. Draw with `cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| AnyView::from(view.clone()))`. It must be an `AnyView`: an `Entity` drawn directly is outside the rendered-view stack and `window.request_animation_frame()` then panics.
+4. Draw once before any input: hitboxes and mouse listeners exist only after a frame. Then `simulate_mouse_down` / `simulate_mouse_move` / `simulate_mouse_up`, `simulate_click`, `simulate_keystrokes`, `simulate_input`, `simulate_event(ScrollWheelEvent { delta: ScrollDelta::Pixels(..), .. })`. With the view at the origin, window coordinates are view coordinates.
+5. Read state with `view.read_with(cx, |view, _| view.field)`. Capture events with `cx.update(|app| app.subscribe(&view, |_, event: &Event, _| …).detach())`.
+6. Timers fire when the test moves the clock: `cx.executor().advance_clock(duration)`, then `cx.run_until_parked()`. No `sleep`, except to wait for a real thread (the layout thread, with a deadline).
+7. Compute click positions from the view's own state (its camera, its layout constants), not from hard-coded pixels.
+8. The test window draws no frames by itself and ignores animation requests: draw every frame you care about, and assert "needs another frame" on the predicate the render path uses (`GraphView::animating`).
+9. Caches survive frames, and the window drew frames while it opened: a test that asserts "nothing was shaped in this frame" must clear the cache first.
+10. `draw` returns no image: tests prove behaviour and that painting does not panic, not colours.
+
+After every step of a test, draw, so every paint path runs: a panic while painting must fail a test, not the first frame on a user's screen.
+
 ## Running a window while you work
 
 The user is working on this machine. A window that pops up and takes focus interrupts them. If you must run something with a window to check it, make it close itself after a few seconds, do not call `cx.activate(true)` in examples, and do it rarely. Prefer tests and printed measurements.
