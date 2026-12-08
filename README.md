@@ -21,8 +21,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Knowledge graph.** Notes, unresolved links and tags as a force-directed graph: pan, zoom about the cursor,
   drag nodes, hover to see a node's neighbours, click a node to open the note. Switches for tags, unresolved
   links, orphans and attachments; the whole vault, or the surroundings of the open note up to three links away.
-  The layout runs on its own thread. The view draws only while something moves, and while it moves it draws at
-  most 20,000 edges, the most connected first.
+  The layout runs on its own thread. The view draws only while something moves, and while it moves it draws
+  only the most connected edges: at most 20,000, fewer in a very large window. At rest it draws them all.
 - **Whiteboards.** `.canvas` files in the open JSON Canvas format: cards, groups and edges; select, move, resize,
   connect, delete, undo; double-click to write on a card or to create one. A note can be put on a board as a
   card that shows its text.
@@ -39,7 +39,7 @@ rename.
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
 system's cache, the graph (10,050 nodes, 44,202 edges, all on screen) is built in 0.1 s and drawn at 114 to
-120 frames per second while the layout moves; a full-text search takes 4 ms, finding a file by name 5 ms, and
+120 frames per second while the layout moves, also in a window of 2624 × 1696; a full-text search takes 4 ms, finding a file by name 5 ms, and
 renaming a note that 20 others link to 0.15 s. Make such a vault with
 `cargo run -p olivin-vault --example gen_vault -- <new folder> 10000`.
 
