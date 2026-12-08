@@ -3,11 +3,14 @@
 //! Opens a window with a generated graph, prints what it draws when
 //! `OLIVIN_PERF` is set, and quits by itself. It does not take focus from the
 //! user. With `pan` it keeps the camera moving, so frames are drawn also once
-//! the layout rests.
+//! the layout rests. `--size <width>x<height>` sets the window, `--size max`
+//! the size of the display it opens on.
 
 use std::time::{Duration, Instant};
 
-use gpui::{App, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Application, Bounds, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+};
 use olivin_core::{Camera, GraphData, GraphEdge, GraphNode, NodeKind, Vec2};
 use olivin_graph_view::GraphView;
 use olivin_ui::init;
@@ -48,14 +51,31 @@ fn graph(node_count: u32) -> GraphData {
     GraphData { nodes, edges }
 }
 
+/// `1200x800`, or `None` for anything else.
+fn parse_size(text: &str) -> Option<Size<Pixels>> {
+    let (width, height) = text.split_once('x')?;
+    Some(size(px(width.parse().ok()?), px(height.parse().ok()?)))
+}
+
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let at = argv.iter().position(|arg| arg == "--size");
+    let size_arg = at.and_then(|at| argv.get(at + 1).cloned());
+    if let Some(at) = at {
+        argv.drain(at..=at + 1);
+    }
+    let mut args = argv.into_iter();
     let nodes: u32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(2000);
     let seconds: u64 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(8);
     let pan = args.next().is_some_and(|arg| arg == "pan");
 
     Application::new().run(move |cx: &mut App| {
         init(cx);
+        let window_size = match size_arg.as_deref() {
+            Some("max") => cx.primary_display().map_or(size(px(1200.), px(800.)), |display| display.bounds().size),
+            other => other.and_then(parse_size).unwrap_or(size(px(1200.), px(800.))),
+        };
+        eprintln!("stress: window {}x{}, {nodes} nodes", f32::from(window_size.width), f32::from(window_size.height));
         let graph = graph(nodes);
         eprintln!("stress: {} nodes, {} edges, {seconds} s", graph.nodes.len(), graph.edges.len());
 
@@ -67,7 +87,7 @@ fn main() {
         .detach();
 
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
             titlebar: Some(TitlebarOptions { title: Some("Olivin stress".into()), ..Default::default() }),
             ..Default::default()
         };

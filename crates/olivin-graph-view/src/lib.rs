@@ -567,7 +567,7 @@ impl Paint {
                 &self.scene.edges,
                 &snapshot.positions,
                 world,
-                plain::EDGE_BUDGET,
+                plain::edge_budget(viewport),
                 |node| self.keeps_edges_of(node),
             ),
             _ => None,

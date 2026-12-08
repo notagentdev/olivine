@@ -30,12 +30,35 @@ pub const FIT_SNAP_ZOOM: f32 = 0.002;
 /// How far from its anchor a node without a previous position starts.
 pub const NEW_NODE_OFFSET: f32 = 14.0;
 /// Most edges drawn in one frame while the picture moves: a graph with more
-/// edges in view has the rest dropped, best first (see [`select_edges`]).
+/// edges in view has the rest dropped, best first (see [`select_edges`]). A
+/// view larger than [`BUDGET_REFERENCE`] gets less (see [`edge_budget`]).
 pub const EDGE_BUDGET: usize = 20_000;
+/// The largest view that is drawn with the whole [`EDGE_BUDGET`], measured on
+/// a 120 Hz display: a view this size or smaller holds the refresh.
+pub const BUDGET_REFERENCE: Vec2 = Vec2::new(1600.0, 1000.0);
+/// Never fewer edges than this while the picture moves, however large the view.
+pub const MIN_EDGE_BUDGET: usize = 2_000;
 /// An edge shorter than this many view pixels covers no pixel and is skipped.
 pub const MIN_EDGE_PIXELS: f32 = 0.5;
 /// Spreads the start positions of new nodes around their anchor.
 const GOLDEN_ANGLE: f32 = 2.399_963;
+
+/// The edge budget for a view of `viewport` view pixels.
+///
+/// Rasterising an edge costs its length in pixels, so a larger view spends
+/// more per edge: the budget is the full [`EDGE_BUDGET`] up to
+/// [`BUDGET_REFERENCE`] and falls with the square root of the area past it,
+/// which kept 120 frames per second at 2624 × 1696.
+pub fn edge_budget(viewport: Vec2) -> usize {
+    let area = viewport.x * viewport.y;
+    let reference = BUDGET_REFERENCE.x * BUDGET_REFERENCE.y;
+    // Not larger than the reference, or a size that is no number.
+    if !area.is_finite() || area <= reference {
+        return EDGE_BUDGET;
+    }
+    let scaled = EDGE_BUDGET as f32 * (reference / area).sqrt();
+    (scaled as usize).clamp(MIN_EDGE_BUDGET, EDGE_BUDGET)
+}
 
 /// A node's drawn radius in world units; hubs stand out.
 pub fn node_radius(degree: u32) -> f32 {
@@ -301,6 +324,28 @@ mod tests {
             assert!(radius >= previous);
             assert!((MIN_RADIUS..=MAX_RADIUS).contains(&radius), "degree {degree} gave {radius}");
             previous = radius;
+        }
+    }
+
+    #[test]
+    fn the_edge_budget_holds_the_reference_view_and_falls_with_a_larger_one() {
+        assert_eq!(edge_budget(Vec2::new(1200.0, 800.0)), EDGE_BUDGET);
+        assert_eq!(edge_budget(Vec2::new(320.0, 200.0)), EDGE_BUDGET);
+        assert_eq!(edge_budget(Vec2::ZERO), EDGE_BUDGET, "an empty view does not divide by zero");
+        assert_eq!(edge_budget(BUDGET_REFERENCE), EDGE_BUDGET);
+        let big = edge_budget(Vec2::new(2624.0, 1696.0));
+        assert!(big < EDGE_BUDGET && big > MIN_EDGE_BUDGET, "a big view is drawn with fewer edges: {big}");
+        // Never rises as a view grows, and never reaches zero.
+        for aspect in [1.0, 0.5, 2.0] {
+            let mut previous = EDGE_BUDGET;
+            for step in 0..400 {
+                let scale = 1.0 + step as f32 * 0.05;
+                let viewport = Vec2::new(1080.0 * scale, 660.0 * scale * aspect);
+                let budget = edge_budget(viewport);
+                assert!(budget <= previous, "{viewport:?} gave {budget} after {previous}");
+                assert!(budget >= MIN_EDGE_BUDGET);
+                previous = budget;
+            }
         }
     }
 
