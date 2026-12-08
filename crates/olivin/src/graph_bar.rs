@@ -165,9 +165,19 @@ impl Render for GraphBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         if !self.open {
-            // The corner: one button, until it is opened.
+            // The corner: one button on a floating box, until it is opened.
             return icon_button("graph-controls", IconName::SettingsGear, cx)
                 .debug_selector(|| "graph-controls".to_string())
+                .bg(theme.surface)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(RADIUS_M)
+                .shadow(vec![BoxShadow {
+                    color: theme.shadow,
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(0.),
+                }])
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open = true;
                     cx.notify();
@@ -264,7 +274,7 @@ impl Render for GraphBar {
                 .child(SharedString::from(label)),
             );
         }
-        box_.into_any_element()
+        named(box_, "graph-controls-box").into_any_element()
     }
 }
 

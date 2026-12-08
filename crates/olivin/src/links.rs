@@ -284,6 +284,11 @@ impl LinksPanel {
     pub(crate) fn headings_for_test(&self) -> (String, String) {
         (heading("Linked mentions", self.backlinks.len()), heading("Outgoing links", self.outgoing.len()))
     }
+
+    /// Whether each list is folded away, in the order of its heading.
+    pub(crate) fn folded_for_test(&self) -> (bool, bool) {
+        (self.backlinks_folded, self.outgoing_folded)
+    }
 }
 
 #[cfg(test)]

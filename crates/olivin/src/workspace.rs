@@ -1375,7 +1375,6 @@ impl Render for Workspace {
         let (graph_bar, links) = (self.graph_bar.clone(), self.links.clone());
         let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
         let chrome = self.chrome.clone();
-        let dim = theme.background.opacity(0.7);
         let (header, ribbon, view_header, status_box) =
             (self.header(cx), self.ribbon(cx), self.view_header(cx), self.status_box(cx));
 
@@ -1460,8 +1459,7 @@ impl Render for Workspace {
                                                 .absolute()
                                                 .top(px(FLOAT_GAP))
                                                 .right(px(FLOAT_GAP))
-                                                .rounded(RADIUS_M)
-                                                .overflow_hidden()
+                                                .occlude()
                                                 .track_focus(&chrome)
                                                 .child(graph_bar),
                                         )
@@ -1478,7 +1476,7 @@ impl Render for Workspace {
                     div()
                         .absolute()
                         .inset_0()
-                        .child(div().absolute().inset_0().bg(dim).occlude().on_mouse_down(
+                        .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|this, _, window, cx| this.dismiss_switcher(window, cx)),
                         ))

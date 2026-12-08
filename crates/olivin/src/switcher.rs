@@ -21,6 +21,8 @@ pub const CONTEXT: &str = "Switcher";
 
 /// The width of the panel.
 const WIDTH: f32 = 640.0;
+/// How much room the panel leaves at each side of a narrow window.
+const MARGIN: f32 = 16.0;
 /// How many rows the list shows before it scrolls.
 const VISIBLE_ROWS: usize = 10;
 /// The height of one row.
@@ -233,7 +235,7 @@ fn parts(runs: &[(String, bool)], plain: Hsla, marked: Hsla) -> Vec<AnyElement> 
 }
 
 impl Render for Switcher {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         // The app answers the first query with the files it knows. Emitted here,
         // not in `new`: a view is made before anyone subscribes to it.
@@ -259,7 +261,8 @@ impl Render for Switcher {
             .h_full(),
         );
 
-        named(div().flex().flex_col().w(px(WIDTH)).overflow_hidden(), "switcher")
+        let width = f32::from(window.viewport_size().width - px(2. * MARGIN)).min(WIDTH);
+        named(div().flex().flex_col().w(px(width)).overflow_hidden(), "switcher")
             .key_context(CONTEXT)
             .bg(theme.background)
             .text_color(theme.text)

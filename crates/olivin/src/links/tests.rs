@@ -1,7 +1,7 @@
 //! Headless tests of the links panel: a real window, laid out and clicked, the
 //! way a user does it.
 
-use gpui::{AnyView, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, Entity, Modifiers, ScrollStrategy, TestAppContext, VisualTestContext, point, px, size};
 use olivin_core::VaultPath;
 
 use super::*;
@@ -85,6 +85,20 @@ fn a_heading_folds_its_rows_away_and_unfolds_them_again(cx: &mut TestAppContext)
     click(cx, "links-heading");
     draw(&panel, cx);
     assert!(panel.read_with(cx, |panel, _| panel.outgoing_folded), "the outgoing links fold too");
+}
+
+#[gpui::test]
+fn many_backlinks_scroll_in_their_list(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let backlinks = (0..60).map(|number| path(&format!("notes/{number}.md"))).collect();
+    panel.update(cx, |panel, cx| panel.set_links(Some(path("notes/open.md")), backlinks, vec![], cx));
+    draw(&panel, cx);
+
+    panel.update(cx, |panel, _| panel.backlinks_scroll.scroll_to_item(59, ScrollStrategy::Top));
+    draw(&panel, cx);
+    let offset = panel.read_with(cx, |panel, _| panel.backlinks_scroll.0.borrow().base_handle.offset().y);
+    assert!(offset < px(0.0), "a long list of backlinks scrolls down");
+    assert!(drawn(cx, "backlinks-59"), "the last row is drawn after scrolling to it");
 }
 
 #[gpui::test]
