@@ -1,0 +1,169 @@
+//! What a callout draws in a headless window: the box of its kind, the colour of
+//! its title, the type of a callout that has none of its own, and the words it
+//! says about each kind.
+
+use gpui::{AnyView, Entity, Pixels, TestAppContext, VisualTestContext, point, px, size};
+
+use super::*;
+use crate::Editor;
+
+/// The editor fills the window, so window coordinates are view coordinates.
+const WIDTH: f32 = 800.0;
+const HEIGHT: f32 = 600.0;
+
+/// A view of `text` in its own window, drawn once.
+fn open<'a>(source: &str, cx: &'a mut TestAppContext) -> (Entity<Editor>, &'a mut VisualTestContext) {
+    cx.update(crate::init);
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(source.to_owned(), cx));
+    cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+    paint(&view, cx);
+    (view, cx)
+}
+
+/// Draws one frame.
+fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(view.clone()));
+}
+
+/// Moves the caret to the end of the note, off the callout.
+fn caret_away(view: &Entity<Editor>, cx: &mut TestAppContext) {
+    view.update(cx, |view, cx| view.move_to_end(cx));
+}
+
+/// The text drawn for the paragraph at `index`: `None` when it draws none.
+fn drawn(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Option<String> {
+    view.read_with(cx, |view, _| view.layout.borrow().paragraph_text(index).map(str::to_owned))
+}
+
+fn inset(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Pixels {
+    view.read_with(cx, |view, _| view.layout.borrow().inset(index))
+}
+
+fn bars(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> usize {
+    view.read_with(cx, |view, _| view.layout.borrow().bars(index))
+}
+
+/// The faces of the paragraph at `index`.
+fn faces(view: &Entity<Editor>, cx: &mut TestAppContext, index: usize) -> Vec<(Range<usize>, Face)> {
+    view.read_with(cx, |view, _| view.layout.borrow().faces(index).to_vec())
+}
+
+/// The boxes the callout drew, by the start of the line they belong to.
+fn boxes(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<(usize, Callout, bool, bool)> {
+    view.read_with(cx, |view, _| {
+        view.state
+            .borrow()
+            .callout
+            .boxes
+            .iter()
+            .map(|(start, boxed)| (*start, boxed.callout, boxed.top, boxed.bottom))
+            .collect()
+    })
+}
+
+#[gpui::test]
+fn the_title_of_a_callout_is_drawn_in_the_colour_of_its_type(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!tip] A title\n> body\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+
+    // The line of the title is the type and the title, without its markup.
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("A title"));
+    // Its colour is the cyan of a tip, bold, over the whole title.
+    let faces = faces(&view, cx, 0);
+    let tip = faces.iter().any(|(_, face)| face.tone == Tone::Hue(Hue::Cyan) && face.bold);
+    assert!(tip, "the title of a tip is cyan and bold: {faces:?}");
+    // The box stands where a quote bar would be, and it leaves 12 inside: the
+    // title keeps room for its icon as well, the body does not.
+    assert_eq!(inset(&view, cx, 0), PAD + ICON_SIZE + GAP);
+    assert_eq!(inset(&view, cx, 1), PAD);
+    assert_eq!(bars(&view, cx, 0), 0, "a callout draws no bar");
+    assert_eq!(bars(&view, cx, 1), 0);
+}
+
+#[gpui::test]
+fn every_line_of_a_callout_paints_a_box_of_its_own(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!note] A title\n> one\n> two\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+
+    let mut boxes = boxes(&view, cx);
+    boxes.sort_by_key(|(start, ..)| *start);
+    let starts: Vec<usize> = boxes.iter().map(|(start, ..)| *start).collect();
+    // Three lines of two characters each follow the 17 of the title:
+    // `> [!note] A title\n> one\n> two\n`.
+    assert_eq!(starts, vec![0, 18, 24], "the title and the two lines of the note: {boxes:?}");
+    // One box, round at the top of the first line and at the bottom of the last.
+    let flags: Vec<(bool, bool)> = boxes.iter().map(|(_, _, top, bottom)| (*top, *bottom)).collect();
+    assert_eq!(flags, vec![(true, false), (false, false), (false, true)], "{flags:?}");
+    assert!(boxes.iter().all(|(_, callout, ..)| callout.kind == CalloutKind::Note));
+}
+
+#[gpui::test]
+fn a_callout_with_no_title_draws_its_type(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!warning]\n> body\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("Warning"));
+    let faces = faces(&view, cx, 0);
+    assert!(faces.iter().any(|(_, face)| face.tone == Tone::Hue(Hue::Orange)), "{faces:?}");
+}
+
+#[gpui::test]
+fn the_type_of_a_callout_shows_while_the_caret_is_on_its_line(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!tip] A title\n> body\n\nafter", cx);
+    view.update(cx, |view, cx| view.move_to(2, cx));
+    paint(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("> [!tip] A title"), "the source shows");
+}
+
+#[gpui::test]
+fn source_mode_draws_the_source_of_a_callout(cx: &mut TestAppContext) {
+    let (view, cx) = open("> [!tip] A title\n> body\n\nafter", cx);
+    caret_away(&view, cx);
+    view.update(cx, |view, cx| view.set_mode(crate::Mode::Source, cx));
+    paint(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("> [!tip] A title"));
+    assert_eq!(inset(&view, cx, 0), px(0.), "the source stands where it is written");
+}
+
+#[gpui::test]
+fn a_quote_is_still_a_quote(cx: &mut TestAppContext) {
+    let (view, cx) = open("> quoted\n\nafter", cx);
+    caret_away(&view, cx);
+    paint(&view, cx);
+    assert_eq!(drawn(&view, cx, 0).as_deref(), Some("quoted"));
+    assert_eq!(bars(&view, cx, 0), 1, "a quote keeps its bar");
+    assert_eq!(inset(&view, cx, 0), quote::INDENT);
+    assert!(boxes(&view, cx).is_empty(), "a quote draws no box");
+}
+
+#[test]
+fn every_kind_of_callout_has_a_name_and_a_place_in_the_palette() {
+    let kinds = [
+        CalloutKind::Note,
+        CalloutKind::Abstract,
+        CalloutKind::Info,
+        CalloutKind::Todo,
+        CalloutKind::Tip,
+        CalloutKind::Success,
+        CalloutKind::Question,
+        CalloutKind::Warning,
+        CalloutKind::Failure,
+        CalloutKind::Danger,
+        CalloutKind::Bug,
+        CalloutKind::Example,
+        CalloutKind::Quote,
+    ];
+    for kind in kinds {
+        let name = name(kind);
+        assert!(name.starts_with(char::is_uppercase), "{name:?} is capitalised");
+        assert!(!icon(kind).path().is_empty());
+    }
+    assert_eq!(tone(CalloutKind::Quote), Tone::Muted, "a quote callout is the muted colour");
+    assert!(hue(CalloutKind::Quote).is_none());
+    assert_eq!(hue(CalloutKind::Tip), Some(Hue::Cyan));
+    assert_eq!(hue(CalloutKind::Danger), Some(Hue::Red));
+    assert_eq!(hue(CalloutKind::Example), Some(Hue::Purple));
+    assert_eq!(hue(CalloutKind::Note), Some(Hue::Blue));
+}

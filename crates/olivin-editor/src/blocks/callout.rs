@@ -1,13 +1,29 @@
-//! A callout, drawn as a quote with its type hidden until a task of its own
-//! gives it a title and a colour.
+//! A callout: a box of its own colour over all of its lines, the icon of its
+//! type and its title in that colour, and its type drawn in place of the markup
+//! when it carries no title.
 
+use std::collections::HashMap;
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem};
-use olivin_markdown::syntax::{Line, Prefix, Span};
+use gpui::{
+    AnyElement, Bounds, Context, Corners, Pixels, Point, TransformationMatrix, WindowTextSystem, fill, point, px, size,
+};
+use olivin_markdown::syntax::{Callout, CalloutKind, Line, Prefix, Span, SpanKind, Syntax};
+use olivin_ui::{Hue, ICON_SIZE, IconName, RADIUS_S};
 
-use super::{Answer, Click, Edit, Keys, Own, Painted, Space, Stage};
+use super::quote;
+use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
+use crate::Mode;
+use crate::display::Piece;
+use crate::inline::{Face, Tone};
+
+/// The free space between the edge of the box and its text.
+pub const PAD: Pixels = px(12.);
+/// The space between the icon of the type and the title.
+pub const GAP: Pixels = px(8.);
+/// The alpha of the background of the box.
+const BOX_ALPHA: f32 = 0.1;
 
 /// Whether `span` is the `[!type]- ` of the callout a line starts.
 pub fn marker(line: &Line, span: &Span) -> bool {
@@ -19,12 +35,142 @@ pub fn marker(line: &Line, span: &Span) -> bool {
     })
 }
 
-// The ten places a later task plugs in: see the comment at the top of this
-// module. Today a callout takes nothing and answers the default everywhere.
+/// The callout a line belongs to, with the marker of its quote.
+fn callout(line: &Line) -> Option<(&Range<usize>, &Callout)> {
+    line.prefix.iter().find_map(|prefix| match prefix {
+        Prefix::Quote { marker, callout: Some(callout) } => Some((marker, callout)),
+        _ => None,
+    })
+}
 
-/// What a line of this kind keeps between frames: nothing yet.
+/// The hue of a kind of callout; the kind that is a quote has none of its own.
+fn hue(kind: CalloutKind) -> Option<Hue> {
+    match kind {
+        CalloutKind::Note | CalloutKind::Info | CalloutKind::Todo => Some(Hue::Blue),
+        CalloutKind::Abstract | CalloutKind::Tip => Some(Hue::Cyan),
+        CalloutKind::Success => Some(Hue::Green),
+        CalloutKind::Question | CalloutKind::Warning => Some(Hue::Orange),
+        CalloutKind::Failure | CalloutKind::Danger | CalloutKind::Bug => Some(Hue::Red),
+        CalloutKind::Example => Some(Hue::Purple),
+        CalloutKind::Quote => None,
+    }
+}
+
+/// The colour of the title, the icon and the box of a kind of callout.
+fn tone(kind: CalloutKind) -> Tone {
+    hue(kind).map_or(Tone::Muted, Tone::Hue)
+}
+
+/// The icon of a kind of callout.
+fn icon(kind: CalloutKind) -> IconName {
+    match kind {
+        CalloutKind::Note => IconName::Edit,
+        CalloutKind::Abstract => IconName::ListUnordered,
+        CalloutKind::Info => IconName::Info,
+        CalloutKind::Todo => IconName::Checklist,
+        CalloutKind::Tip => IconName::Lightbulb,
+        CalloutKind::Success => IconName::Check,
+        CalloutKind::Question => IconName::Question,
+        CalloutKind::Warning => IconName::Warning,
+        CalloutKind::Failure => IconName::Close,
+        CalloutKind::Danger => IconName::Flame,
+        CalloutKind::Bug => IconName::Bug,
+        CalloutKind::Example => IconName::ListOrdered,
+        CalloutKind::Quote => IconName::Quote,
+    }
+}
+
+/// The name of a kind of callout, drawn in place of the type of a callout that
+/// has no title of its own.
+fn name(kind: CalloutKind) -> &'static str {
+    match kind {
+        CalloutKind::Note => "Note",
+        CalloutKind::Abstract => "Abstract",
+        CalloutKind::Info => "Info",
+        CalloutKind::Todo => "Todo",
+        CalloutKind::Tip => "Tip",
+        CalloutKind::Success => "Success",
+        CalloutKind::Question => "Question",
+        CalloutKind::Warning => "Warning",
+        CalloutKind::Failure => "Failure",
+        CalloutKind::Danger => "Danger",
+        CalloutKind::Bug => "Bug",
+        CalloutKind::Example => "Example",
+        CalloutKind::Quote => "Quote",
+    }
+}
+
+/// Draws one line of a callout: the box stands where a quote's bar would be, and
+/// the text sits 12 inside it, a step further on the line of the title, which
+/// keeps room for its icon.
+pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret<'_>, live: bool) {
+    let Some((_, callout)) = callout(line) else {
+        return;
+    };
+    drawn.faces.push((marker.clone(), Face::tone(Tone::Faint)));
+    if !live {
+        return;
+    }
+    drawn.inset = drawn.inset - quote::INDENT + PAD;
+    if callout.title {
+        drawn.inset += ICON_SIZE + GAP;
+    }
+    if caret.touches(&line.range) {
+        // The type of the callout shows while the caret is on its line.
+        return;
+    }
+    drawn.pieces.push(Piece { range: marker.clone(), shown: None });
+    let Some(markup) = markup(syntax, line) else {
+        return;
+    };
+    if markup.end < line.range.end {
+        // The words after the type are the title, drawn as they are.
+        return;
+    }
+    // A callout with no title draws its type instead: `[!tip]` reads `Tip`.
+    drawn.pieces.push(Piece { range: markup, shown: Some(name(callout.kind).to_owned()) });
+}
+
+/// The `[!type]- ` of a callout, where the syntax found it.
+fn markup(syntax: &Syntax, line: &Line) -> Option<Range<usize>> {
+    let spans = syntax.spans.get(line.spans.clone())?;
+    spans.iter().find(|span| matches!(span.kind, SpanKind::Markup) && marker(line, span)).map(|span| span.range.clone())
+}
+
+/// Draws the title of a callout in the colour of its kind. The faces of the
+/// syntax are all pushed before this one, so that the colour of the callout wins
+/// over the faint colour of its markup.
+pub fn title(drawn: &mut Drawn, line: &Line) {
+    let Some((marker, callout)) = callout(line) else {
+        return;
+    };
+    if !callout.title {
+        return;
+    }
+    let face = Face { bold: true, tone: tone(callout.kind), ..Face::default() };
+    drawn.faces.push((marker.end..line.range.end, face));
+}
+
+// The ten places a later task plugs in: see the comment at the top of this
+// module. A callout keeps the box of its lines between frames and answers the
+// default everywhere else.
+
+/// What a line of this kind keeps between frames.
 #[derive(Default)]
-pub struct State;
+pub struct State {
+    /// The box drawn for the line, by the start of the line on screen.
+    boxes: HashMap<usize, Boxed>,
+}
+
+/// What a line of a callout paints of its own.
+#[derive(Clone, Copy)]
+struct Boxed {
+    callout: Callout,
+    /// Whether the line is the first of its callout: the box rounds its top.
+    top: bool,
+    /// Whether the line is the last of its callout: the box rounds its bottom.
+    bottom: bool,
+}
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
 /// on a line of this kind: the editor's own, on every key.
@@ -46,13 +192,70 @@ pub fn allowed(_line: &Line, _state: &mut State, _from: usize, _to: usize) -> Op
 
 /// What a line of this kind draws of its own, below its text or instead of it:
 /// nothing, the text is the line.
-pub fn own(_line: &Line, _state: &mut State, _space: &Space<'_>, _text_system: &WindowTextSystem) -> Option<Own> {
+pub fn own(
+    syntax: &Syntax,
+    index: usize,
+    line: &Line,
+    state: &mut State,
+    space: &Space<'_>,
+    _text_system: &WindowTextSystem,
+) -> Option<Own> {
+    if space.mode != Mode::LivePreview || space.style.single_line {
+        return None;
+    }
+    let (_, kind) = callout(line)?;
+    let top = above(syntax, index).is_none_or(|above| callout(above).is_none());
+    let bottom = !syntax.lines.get(index + 1).is_some_and(belongs);
+    state.boxes.insert(line.range.start, Boxed { callout: *kind, top, bottom });
     None
 }
 
-/// What a line of this kind paints of its own, before or after its text:
-/// nothing.
-pub fn paint(_line: &Line, _state: &mut State, _stage: Stage, _painted: &mut Painted<'_>) {}
+/// Whether a line is one of the body lines of a callout that started above it.
+fn belongs(line: &Line) -> bool {
+    callout(line).is_some_and(|(_, callout)| !callout.title)
+}
+
+/// The line above `index`.
+fn above(syntax: &Syntax, index: usize) -> Option<&Line> {
+    index.checked_sub(1).and_then(|index| syntax.lines.get(index))
+}
+
+/// What a line of this kind paints of its own, before or after its text: the
+/// box of the callout and, on its first line, the icon of its type.
+pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
+    if stage != Stage::Before || painted.mode != Mode::LivePreview {
+        return;
+    }
+    let Some((_, callout)) = callout(line) else {
+        return;
+    };
+    let Some(boxed) = state.boxes.get(&line.range.start) else {
+        return;
+    };
+    let colour = tone(callout.kind).colour(painted.style);
+    let down = if boxed.top { RADIUS_S } else { px(0.) };
+    let up = if boxed.bottom { RADIUS_S } else { px(0.) };
+    let corners = Corners { top_left: down, top_right: down, bottom_right: up, bottom_left: up };
+    let boxed_bounds = painted.bounds;
+    painted.window.paint_quad(fill(boxed_bounds, colour.opacity(BOX_ALPHA)).corner_radii(corners));
+    if !boxed.callout.title {
+        return;
+    }
+    let place = Bounds::new(
+        point(boxed_bounds.left() + PAD, boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.),
+        size(ICON_SIZE, ICON_SIZE),
+    );
+    // Headless tests have no assets, where painting an icon draws nothing.
+    if let Err(error) = painted.window.paint_svg(
+        place,
+        icon(boxed.callout.kind).path().into(),
+        TransformationMatrix::unit(),
+        colour,
+        painted.cx,
+    ) {
+        eprintln!("olivin-editor: cannot paint a callout icon: {error}");
+    }
+}
 
 /// Where the caret for `offset` is on a line of this kind: the layout's own
 /// answer, since the line is drawn as its text.
@@ -85,6 +288,10 @@ pub fn click(_line: &Line, _state: &mut State, _click: &Click) -> Answer {
 pub fn element(_state: &mut State, _cx: &mut Context<Editor>) -> Option<AnyElement> {
     None
 }
+
+#[cfg(test)]
+#[path = "callout_tests.rs"]
+mod callout_tests;
 
 #[cfg(test)]
 mod tests {

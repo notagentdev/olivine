@@ -249,9 +249,10 @@ pub fn live_inset(line: &Line) -> Pixels {
     inset(line) + code
 }
 
-/// How many quote bars stand beside a line, one per level.
+/// How many quote bars stand beside a line, one per level: the box of a callout
+/// stands where its bar would be.
 pub fn bars(line: &Line) -> usize {
-    line.prefix.iter().filter(|prefix| matches!(prefix, Prefix::Quote { .. })).count()
+    line.prefix.iter().filter(|prefix| matches!(prefix, Prefix::Quote { callout: None, .. })).count()
 }
 
 /// Whether the line stands on the surface of a code block.
@@ -308,7 +309,11 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
     let (mut quotes, mut items) = (0usize, 0usize);
     for prefix in &line.prefix {
         match prefix {
-            Prefix::Quote { marker, .. } => {
+            Prefix::Quote { marker, callout: Some(_) } => {
+                quotes += 1;
+                callout::draw(syntax, &mut drawn, marker, line, caret, live);
+            }
+            Prefix::Quote { marker, callout: None } => {
                 quotes += 1;
                 quote::draw(&mut drawn, marker, line, caret, live);
             }
@@ -322,6 +327,11 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
     }
 
     drawn.faces.extend(inline::faces(syntax, line));
+    if live {
+        // Last, so that the colour of a callout's title wins over the faint
+        // colour of the markup it is written in.
+        callout::title(&mut drawn, line);
+    }
     drawn.patches.extend(inline::patches(syntax, line));
     if live {
         // Last, so that a hidden piece wins over the piece of a block.
@@ -524,7 +534,7 @@ pub fn own(
 ) -> Option<Own> {
     let line = syntax.lines.get(index)?;
     match owner_of(syntax, line) {
-        Owner::Callout => callout::own(line, &mut state.callout, space, text_system),
+        Owner::Callout => callout::own(syntax, index, line, &mut state.callout, space, text_system),
         Owner::Code => code::own(line, &mut state.code, space, text_system),
         Owner::Embed => embed::own(syntax, line, &mut state.embed, space, text_system),
         Owner::List => list::own(line, &mut state.list, space, text_system),
