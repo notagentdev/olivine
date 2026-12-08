@@ -1,40 +1,21 @@
 //! The quick switcher: a field to type a note's name, and the matches under it.
 //! Contract: `docs/contracts.md`.
 
-use std::{ops::Range, rc::Rc};
-
 use gpui::{
-    AnyElement, App, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, KeyBinding, Render, ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, actions, div, point, prelude::*, px, uniform_list,
+    App, Context, Div, EventEmitter, FocusHandle, Focusable, IntoElement, KeyBinding, Render, Stateful, Window,
+    actions, div, prelude::*,
 };
 use olivin_core::VaultPath;
-use olivin_editor::{Editor, EditorEvent};
-use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_S, theme};
+use olivin_ui::Theme;
 
-use crate::{FileMatch, named};
+use crate::FileMatch;
+use crate::modal::{self, Modal, parts, split};
 
+// The palette uses the same keys, without CreateFromText.
 actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, CreateFromText, DismissSwitcher]);
 
 /// The key context the panel registers, and every key below asks for.
 pub const CONTEXT: &str = "Switcher";
-
-/// The width of the panel.
-const WIDTH: f32 = 640.0;
-/// How much room the panel leaves at each side of a narrow window.
-const MARGIN: f32 = 16.0;
-/// How many rows the list shows before it scrolls.
-const VISIBLE_ROWS: usize = 10;
-/// The height of one row.
-const ROW_HEIGHT: f32 = 32.0;
-/// The height of the field's row.
-const FIELD_HEIGHT: f32 = 44.0;
-/// How far the rows are kept from the edges of the panel.
-const EDGE: f32 = 8.0;
-/// The most rows the switcher shows, however many matches it is given.
-const MAX_ROWS: usize = 50;
-/// The text in the field while it is empty.
-const PLACEHOLDER: &str = "Find or create a note…";
 
 /// What the switcher tells the rest of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,15 +30,6 @@ pub enum SwitcherEvent {
     Dismiss,
 }
 
-/// The colours rows share, copied so the element code needs no `cx`.
-#[derive(Clone, Copy)]
-struct RowColors {
-    text: Hsla,
-    muted: Hsla,
-    faint: Hsla,
-    hover: Hsla,
-}
-
 /// One row: a file, as the runs of its name and folder with the matches marked.
 struct RowData {
     path: VaultPath,
@@ -69,98 +41,43 @@ struct RowData {
 
 /// A quick way to a note by name, or to a new one.
 pub struct Switcher {
-    input: Entity<Editor>,
-    rows: Rc<Vec<RowData>>,
-    marked: usize,
-    scroll: UniformListScrollHandle,
-    /// Whether the first `Query` has been emitted; the field's changes emit the
-    /// rest.
-    queried: bool,
-    _input: Subscription,
+    modal: Modal<RowData>,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
 
 impl Focusable for Switcher {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.input.read(cx).focus_handle(cx)
+        self.modal.focus_handle(cx)
     }
 }
 
 impl Switcher {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| Editor::single_line(String::new(), PLACEHOLDER, cx));
-        let subscription = cx.subscribe(&input, |_this, input, event: &EditorEvent, cx| {
-            if matches!(event, EditorEvent::Changed) {
-                let text = input.read(cx).text().to_string();
-                cx.emit(SwitcherEvent::Query(text));
-            }
-        });
-        Self {
-            input,
-            rows: Rc::new(Vec::new()),
-            marked: 0,
-            scroll: UniformListScrollHandle::new(),
-            queried: false,
-            _input: subscription,
-        }
+        Self { modal: Modal::new("Find or create a note…", SwitcherEvent::Query, cx) }
     }
 
     /// Shows `matches`, most wanted first, the first row marked.
     pub fn set_matches(&mut self, matches: Vec<FileMatch>, cx: &mut Context<Self>) {
-        self.rows = Rc::new(matches.iter().take(MAX_ROWS).map(row_data).collect());
-        self.marked = 0;
-        if !self.rows.is_empty() {
-            self.scroll.scroll_to_item(0, ScrollStrategy::Center);
-        }
-        cx.notify();
+        self.modal.set_rows(matches.iter().take(modal::MAX_ROWS).map(row_data).collect(), cx);
     }
 
     /// The text in the field.
     pub fn query(&self, cx: &App) -> String {
-        self.input.read(cx).text().to_string()
+        self.modal.query(cx)
     }
 
     /// How many files the panel offers.
     #[cfg(test)]
     pub(crate) fn count_for_test(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// Moves the mark to `index`, wrapping around, and shows it.
-    fn mark(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.rows.is_empty() {
-            return;
-        }
-        self.marked = index % self.rows.len();
-        self.scroll.scroll_to_item(self.marked, ScrollStrategy::Center);
-        cx.notify();
-    }
-
-    fn select_next(&mut self, _: &SelectNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.mark(self.marked + 1, cx);
-    }
-
-    fn select_previous(&mut self, _: &SelectPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        let len = self.rows.len();
-        if len > 0 {
-            self.mark(self.marked + len - 1, cx);
-        }
+        self.modal.rows().len()
     }
 
     fn open_marked(&mut self, _: &OpenMarked, _: &mut Window, cx: &mut Context<Self>) {
-        match self.rows.get(self.marked) {
-            Some(row) => cx.emit(SwitcherEvent::Open(row.path.clone())),
+        match self.modal.selected() {
+            Some(row) => cx.emit(open(row)),
             None => self.create(cx),
         }
-    }
-
-    fn create_from_text(&mut self, _: &CreateFromText, _: &mut Window, cx: &mut Context<Self>) {
-        self.create(cx);
-    }
-
-    fn dismiss(&mut self, _: &DismissSwitcher, _: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(SwitcherEvent::Dismiss);
     }
 
     /// Emits `Create` for the field's text, unless it is blank.
@@ -206,147 +123,27 @@ fn row_data(file: &FileMatch) -> RowData {
     RowData { path: file.path.clone(), name: split(name, &name_marks), folder: split(&folder, &folder_marks) }
 }
 
-/// `text` cut into runs of (text, matched); a mark inside a character marks the
-/// whole character, so no run ever cuts one.
-fn split(text: &str, marks: &[usize]) -> Vec<(String, bool)> {
-    let mut runs: Vec<(String, bool)> = Vec::new();
-    for (offset, character) in text.char_indices() {
-        let marked = marks.contains(&offset);
-        match runs.last_mut() {
-            Some((run, last)) if *last == marked => run.push(character),
-            _ => runs.push((character.to_string(), marked)),
-        }
-    }
-    runs
+fn open(row: &RowData) -> SwitcherEvent {
+    SwitcherEvent::Open(row.path.clone())
 }
 
-/// The pieces of a row's text: the matched ones in `marked`, the rest in `plain`.
-fn parts(runs: &[(String, bool)], plain: Hsla, marked: Hsla) -> Vec<AnyElement> {
-    runs.iter()
-        .map(|(text, matched)| {
-            div()
-                .flex_shrink_0()
-                .text_color(if *matched { marked } else { plain })
-                .when(*matched, |run| run.font_weight(FontWeight::SEMIBOLD))
-                .child(SharedString::from(text.clone()))
-                .into_any_element()
-        })
-        .collect()
+fn content(line: Stateful<Div>, row: &RowData, colors: &Theme) -> Stateful<Div> {
+    let folder = (!row.folder.is_empty())
+        .then(|| div().flex_shrink_0().children(parts(&row.folder, colors.text_faint, colors.text)));
+    line.child(modal::title(&row.name, colors)).children(folder)
 }
 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx).clone();
-        // The app answers the first query with the files it knows. Emitted here,
-        // not in `new`: a view is made before anyone subscribes to it.
-        if !self.queried {
-            self.queried = true;
-            cx.emit(SwitcherEvent::Query(self.query(cx)));
-        }
-        let colors = RowColors {
-            text: theme.text,
-            muted: theme.text_muted,
-            faint: theme.text_faint,
-            hover: theme.surface_hover,
-        };
-        let count = self.rows.len();
-
-        let panel = cx.entity().downgrade();
-        let (rows, marked) = (self.rows.clone(), self.marked);
-        let list = div().px(px(EDGE)).h(px(count.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT)).overflow_hidden().child(
-            uniform_list("switcher-rows", count, move |range, _, _| {
-                rows_in_range(&rows, range, marked, &panel, colors)
-            })
-            .track_scroll(self.scroll.clone())
-            .h_full(),
-        );
-
-        let width = f32::from(window.viewport_size().width - px(2. * MARGIN)).min(WIDTH);
-        named(div().flex().flex_col().w(px(width)).overflow_hidden(), "switcher")
-            .key_context(CONTEXT)
-            .bg(theme.background)
-            .text_color(theme.text)
-            .text_size(FONT_UI_SMALL)
-            .border_1()
-            .border_color(theme.border)
-            .rounded(RADIUS_L)
-            .shadow(vec![BoxShadow {
-                color: theme.shadow,
-                offset: point(px(0.), px(8.)),
-                blur_radius: px(24.),
-                spread_radius: px(0.),
-            }])
-            .on_action(cx.listener(Self::select_next))
-            .on_action(cx.listener(Self::select_previous))
+        self.modal.first_query(SwitcherEvent::Query, cx);
+        self.modal
+            .render("switcher", "↵ to open", open, content, window, cx)
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.modal.navigate(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.modal.navigate(false, cx)))
             .on_action(cx.listener(Self::open_marked))
-            .on_action(cx.listener(Self::create_from_text))
-            .on_action(cx.listener(Self::dismiss))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .h(px(FIELD_HEIGHT))
-                    .px(px(EDGE + 4.))
-                    .text_size(FONT_UI_MEDIUM)
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(self.input.clone()),
-            )
-            .when(count > 0, |panel| panel.child(list))
-            .child(footer(theme.text_faint))
+            .on_action(cx.listener(|this, _: &CreateFromText, _, cx| this.create(cx)))
+            .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(SwitcherEvent::Dismiss)))
     }
-}
-
-/// The line under the rows: the keys the switcher answers to.
-fn footer(faint: Hsla) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap_3()
-        .h(px(32.))
-        .px(px(EDGE + 4.))
-        .text_size(FONT_UI_SMALLER)
-        .text_color(faint)
-        .children(["↑↓ to move", "↵ to open", "esc to close"])
-}
-
-/// The rows for `range` of the matches: only what the list shows.
-fn rows_in_range(
-    rows: &Rc<Vec<RowData>>,
-    range: Range<usize>,
-    marked: usize,
-    panel: &WeakEntity<Switcher>,
-    colors: RowColors,
-) -> Vec<Stateful<Div>> {
-    range
-        .filter_map(|index| {
-            let row = rows.get(index)?;
-            let path = row.path.clone();
-            let panel = panel.clone();
-            let folder = (!row.folder.is_empty())
-                .then(|| div().flex_shrink_0().children(parts(&row.folder, colors.faint, colors.text)));
-            Some(
-                named(
-                    div().flex().flex_row().items_center().gap_2().w_full().h(px(ROW_HEIGHT)),
-                    format!("switcher-row-{index}"),
-                )
-                .px(px(EDGE))
-                .rounded(RADIUS_S)
-                .cursor_pointer()
-                .when(index == marked, |line| line.bg(colors.hover))
-                .hover(move |style| style.bg(colors.hover))
-                .child(div().flex().flex_row().flex_1().overflow_hidden().children(parts(
-                    &row.name,
-                    colors.muted,
-                    colors.text,
-                )))
-                .children(folder)
-                .on_click(move |_, _, cx| {
-                    panel.update(cx, |_, cx| cx.emit(SwitcherEvent::Open(path.clone()))).ok();
-                }),
-            )
-        })
-        .collect()
 }
 
 #[cfg(test)]

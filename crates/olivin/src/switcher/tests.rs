@@ -8,9 +8,11 @@ use gpui::{
     Window, div, prelude::*, px, size,
 };
 use olivin_core::VaultPath;
+use olivin_ui::theme;
 
 use super::*;
 use crate::FileMatch;
+use crate::modal::WIDTH;
 
 /// A view that hosts the switcher and keeps every event it emits.
 struct Host {
@@ -129,11 +131,11 @@ fn row_marked(row: &RowData) -> (Vec<String>, Vec<String>) {
 
 /// The rows as (name, folder) pairs.
 fn rows(cx: &TestAppContext, switcher: &Entity<Switcher>) -> Vec<(String, String)> {
-    cx.read(|app| switcher.read(app).rows.iter().map(row_text).collect())
+    cx.read(|app| switcher.read(app).modal.rows().iter().map(row_text).collect())
 }
 
 fn marked_row(cx: &TestAppContext, switcher: &Entity<Switcher>) -> usize {
-    cx.read(|app| switcher.read(app).marked)
+    cx.read(|app| switcher.read(app).modal.marked())
 }
 
 // ------------------------------------------------------------ the rows
