@@ -127,7 +127,7 @@ fn flow(s: &str) -> Option<Vec<String>> {
         if c == '\'' || c == '"' {
             if quote == Some(c) {
                 quote = None;
-            } else if quote.is_none() {
+            } else if quote.is_none() && inner.get(start..i)?.trim().is_empty() {
                 quote = Some(c);
             }
         } else if c == ',' && quote.is_none() {
