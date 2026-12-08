@@ -7,6 +7,8 @@
 use gpui::prelude::*;
 use gpui::{Div, SharedString, Stateful};
 
+pub mod keys;
+pub mod links;
 pub mod live;
 pub mod picker;
 pub mod root;
@@ -16,6 +18,7 @@ pub mod tabs;
 pub mod tree;
 pub mod workspace;
 
+pub use keys::init;
 pub use session::{Change, Session, SessionError};
 pub use tree::{Row, Tree};
 

@@ -67,6 +67,7 @@ impl Root {
         // The phase below is replaced at once, by `open` or by `show_picker`.
         let mut root = Self { phase: Phase::Loading(String::new()), registry };
         let this = cx.weak_entity();
+        crate::keys::remember_root(this.clone());
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |root, cx| root.save_all(cx)).ok();
             true
@@ -176,7 +177,7 @@ impl Root {
     }
 
     /// Writes every unsaved tab before the vault or the window closes.
-    fn save_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) {
         if let Phase::Workspace(workspace) = &self.phase {
             let workspace = workspace.clone();
             workspace.update(cx, |workspace, cx| workspace.save_all(cx));

@@ -7,7 +7,9 @@
 use std::borrow::Borrow;
 use std::time::{Duration, Instant};
 
-use gpui::{App, Context, Entity, EventEmitter, Focusable, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window, div, prelude::*, px,
+};
 use olivin_canvas::CanvasDoc;
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
@@ -19,6 +21,8 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
+use crate::keys;
+use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -26,6 +30,8 @@ use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 
 /// The width of the sidebar, in pixels.
 const SIDEBAR_WIDTH: f32 = 260.;
+/// The width of the links panel, in pixels.
+const LINKS_WIDTH: f32 = 240.;
 /// How long after the last change a tab is written to disk.
 const AUTOSAVE: Duration = Duration::from_secs(1);
 
@@ -125,6 +131,12 @@ pub struct Workspace {
     session: Session,
     sidebar: Entity<Sidebar>,
     tab_bar: Entity<TabBar>,
+    links: Entity<LinksPanel>,
+    /// Whether the links panel is shown.
+    links_shown: bool,
+    /// What a click on the chrome (sidebar, tab bar, status bar) focuses, so
+    /// the workspace keys also work with no note focused.
+    chrome: FocusHandle,
     tabs: Vec<Tab>,
     active: Option<usize>,
     /// The file last marked active in the sidebar, so it is not rebuilt every frame.
@@ -139,8 +151,16 @@ impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
         let tab_bar = cx.new(TabBar::new);
+        let links = cx.new(LinksPanel::new);
+        let chrome = cx.focus_handle();
+        window.focus(&chrome);
         cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
             this.sidebar_event(event, window, cx);
+        })
+        .detach();
+        cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
+            let LinksPanelEvent::Open(path) = event;
+            this.open_path(path, window, cx);
         })
         .detach();
         cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
@@ -161,7 +181,19 @@ impl Workspace {
             }
         };
 
-        Self { session, sidebar, tab_bar, tabs: Vec::new(), active: None, active_shown: None, status, _live: live }
+        Self {
+            session,
+            sidebar,
+            tab_bar,
+            links,
+            links_shown: true,
+            chrome,
+            tabs: Vec::new(),
+            active: None,
+            active_shown: None,
+            status,
+            _live: live,
+        }
     }
 
     /// Opens a note or a whiteboard in a tab, or activates the tab it is in.
@@ -247,6 +279,7 @@ impl Workspace {
         self.active = Some(index);
         window.focus(&handle);
         self.refresh(cx);
+        self.set_links(cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -266,7 +299,15 @@ impl Workspace {
         self.active = active_after_close(len, self.active, index);
         match self.active {
             Some(next) if was_active => self.activate(next, window, cx),
-            _ => self.refresh(cx),
+            _ => {
+                // Without a tab there is nothing to type into, and the workspace
+                // keys need something focused inside it.
+                if self.active.is_none() {
+                    window.focus(&self.chrome);
+                }
+                self.refresh(cx);
+                self.set_links(cx);
+            }
         }
     }
 
@@ -350,6 +391,7 @@ impl Workspace {
         }
         if change.graph {
             self.set_graph(cx);
+            self.set_links(cx);
         }
         self.refresh(cx);
     }
@@ -361,6 +403,52 @@ impl Workspace {
         let view = view.clone();
         let graph = self.graph_data();
         view.update(cx, |view, cx| view.set_graph(graph, cx));
+    }
+
+    /// Shows the links of the active tab's note, or that there is none.
+    fn set_links(&mut self, cx: &mut Context<Self>) {
+        let note = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { target: Target::File(path), kind: TabKind::Note(_), .. }) => Some(path.clone()),
+            _ => None,
+        };
+        let (backlinks, outgoing) = match &note {
+            Some(path) => (
+                self.session.index().backlinks(path).into_iter().cloned().collect(),
+                self.session.index().outgoing(path).into_iter().cloned().collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let links = self.links.clone();
+        links.update(cx, |links, cx| links.set_links(note, backlinks, outgoing, cx));
+    }
+
+    /// Shows or hides the links panel.
+    fn toggle_links(&mut self, cx: &mut Context<Self>) {
+        self.links_shown = !self.links_shown;
+        cx.notify();
+    }
+
+    /// Shows the tab numbered `number`, counting from one. Nine is the last tab.
+    fn select_numbered(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let index = if number == 9 {
+            self.tabs.len().checked_sub(1)
+        } else {
+            Some(number.saturating_sub(1)).filter(|index| *index < self.tabs.len())
+        };
+        if let Some(index) = index {
+            self.activate(index, window, cx);
+        }
+    }
+
+    /// Shows the next tab, or with `forward` false the previous one. The ends wrap.
+    fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let len = self.tabs.len();
+        if len == 0 {
+            return;
+        }
+        let current = self.active.unwrap_or(0) % len;
+        let index = if forward { (current + 1) % len } else { (current + len - 1) % len };
+        self.activate(index, window, cx);
     }
 
     fn graph_data(&self) -> GraphData {
@@ -563,6 +651,14 @@ impl Render for Workspace {
                 TabKind::Canvas(view) => view.clone().into_any_element(),
                 TabKind::Graph(view) => view.clone().into_any_element(),
             });
+        let (sidebar, tab_bar, links) = (self.sidebar.clone(), self.tab_bar.clone(), self.links.clone());
+        let (links_shown, toggle_color) =
+            (self.links_shown, if self.links_shown { theme.accent } else { theme.text_muted });
+        let hover = theme.surface_hover;
+        let toggle = named(div().px_2().rounded_md().cursor_pointer().text_color(toggle_color), "links-toggle")
+            .hover(move |style| style.bg(hover))
+            .child("Links")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
 
         div()
             .flex()
@@ -571,7 +667,36 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.text)
             .text_sm()
-            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().child(self.sidebar.clone()))
+            .key_context(keys::CONTEXT)
+            .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
+                this.create_note(None, "Untitled", window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
+                this.create_canvas(None, "Untitled", window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
+                if let Some(index) = this.active {
+                    this.close(index, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
+                this.save_all(cx);
+                cx.emit(WorkspaceEvent::CloseVault);
+            }))
+            .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
+            .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab4, window, cx| this.select_numbered(4, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab5, window, cx| this.select_numbered(5, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab6, window, cx| this.select_numbered(6, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
+            .child(div().w(px(SIDEBAR_WIDTH)).h_full().flex_shrink_0().track_focus(&self.chrome).child(sidebar))
             .child(
                 div()
                     .flex()
@@ -579,22 +704,27 @@ impl Render for Workspace {
                     .flex_1()
                     .h_full()
                     .overflow_hidden()
-                    .child(self.tab_bar.clone())
+                    .child(div().track_focus(&self.chrome).child(tab_bar))
                     .child(named(div().flex_1().overflow_hidden(), "document").children(document))
                     .child(
                         div()
+                            .flex()
+                            .items_center()
                             .flex_shrink_0()
                             .px_3()
                             .py_1()
+                            .gap_2()
                             .bg(theme.surface)
                             .border_t_1()
                             .border_color(theme.border)
                             .text_color(theme.text_muted)
                             .text_xs()
-                            .truncate()
-                            .child(status),
+                            .track_focus(&self.chrome)
+                            .child(div().flex_1().truncate().child(status))
+                            .child(toggle),
                     ),
             )
+            .when(links_shown, |this| this.child(div().w(px(LINKS_WIDTH)).h_full().flex_shrink_0().child(links)))
     }
 }
 
@@ -653,6 +783,16 @@ impl Workspace {
             TabKind::Graph(view) => Some(view),
             _ => None,
         })
+    }
+
+    /// The links panel.
+    pub(crate) fn links_for_test(&self) -> &Entity<LinksPanel> {
+        &self.links
+    }
+
+    /// Whether the links panel is on screen.
+    pub(crate) fn links_shown_for_test(&self) -> bool {
+        self.links_shown
     }
 
     /// What the file watcher calls with a batch of events.

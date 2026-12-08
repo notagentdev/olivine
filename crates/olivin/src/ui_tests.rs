@@ -18,6 +18,7 @@ use olivin_graph_view::GraphViewEvent;
 use olivin_vault::{VaultEvent, VaultRegistry};
 use tempfile::TempDir;
 
+use crate::links::LinksPanel;
 use crate::root::{Launch, Root};
 use crate::workspace::Workspace;
 
@@ -86,6 +87,7 @@ fn start<'a>(
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);
+        crate::init(cx);
     });
     let registry = fixture.registry();
     let (root, cx) = cx.add_window_view(|window, cx| Root::with(launch, registry, window, cx));
@@ -152,6 +154,40 @@ fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
 
 fn active_row(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).active_for_test())
+}
+
+fn links(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Entity<LinksPanel> {
+    cx.read(|app| workspace.read(app).links_for_test().clone())
+}
+
+/// The file the links panel shows, or `None` when it says there is no note.
+fn links_note(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
+    let panel = links(cx, workspace);
+    cx.read(|app| panel.read(app).note_for_test())
+}
+
+fn backlinks(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+    let panel = links(cx, workspace);
+    cx.read(|app| panel.read(app).backlinks_for_test())
+}
+
+fn outgoing(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<String> {
+    let panel = links(cx, workspace);
+    cx.read(|app| panel.read(app).outgoing_for_test())
+}
+
+fn headings(cx: &TestAppContext, workspace: &Entity<Workspace>) -> (String, String) {
+    let panel = links(cx, workspace);
+    cx.read(|app| panel.read(app).headings_for_test())
+}
+
+fn links_shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> bool {
+    cx.read(|app| workspace.read(app).links_shown_for_test())
+}
+
+/// The width of the area the document is drawn in.
+fn document_width(cx: &mut VisualTestContext) -> gpui::Pixels {
+    bounds(cx, "document").size.width
 }
 
 /// A selector gpui can keep for the rest of the test.
@@ -566,4 +602,263 @@ fn closing_the_vault_saves_the_open_tabs(cx: &mut TestAppContext) {
     assert_eq!(cx.window_title().as_deref(), Some("Olivin"));
     assert_eq!(picker_error(cx, &root), None);
     assert_eq!(disk(&fixture, "a.md"), typed);
+}
+
+#[gpui::test]
+fn the_links_panel_lists_the_notes_around_the_open_one(cx: &mut TestAppContext) {
+    let fixture =
+        Fixture::new(&[("a.md", "see [[b]] and [[notes/c]]"), ("b.md", "back to [[a]]"), ("notes/c.md", "nothing")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("a.md"));
+    assert_eq!(backlinks(cx, &workspace), ["b"]);
+    assert_eq!(outgoing(cx, &workspace), ["b", "c"]);
+    assert_eq!(headings(cx, &workspace), ("Linked from (1)".to_string(), "Links to (2)".to_string()));
+    bounds(cx, "backlinks-0");
+    bounds(cx, "links-0");
+    bounds(cx, "links-1");
+
+    // An empty list says so instead of drawing rows.
+    click(cx, "row-2");
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(outgoing(cx, &workspace), ["a"]);
+    assert_eq!(headings(cx, &workspace).0, "Linked from (1)");
+    assert_eq!(headings(cx, &workspace).1, "Links to (1)");
+}
+
+#[gpui::test]
+fn the_links_panel_follows_the_active_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "see [[b]]"), ("b.md", "no links here")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+
+    // No tab at all: there is no note to show links for.
+    assert_eq!(links_note(cx, &workspace), None);
+    bounds(cx, "no-note");
+    assert!(cx.debug_bounds(selector("backlinks-count")).is_none());
+
+    click(cx, "row-0");
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("a.md"));
+    assert!(backlinks(cx, &workspace).is_empty());
+    assert_eq!(outgoing(cx, &workspace), ["b"]);
+    assert_eq!(headings(cx, &workspace), ("Linked from (0)".to_string(), "Links to (1)".to_string()));
+
+    click(cx, "row-1");
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(backlinks(cx, &workspace), ["a"]);
+    assert!(outgoing(cx, &workspace).is_empty());
+
+    // The graph is no file, so it has no links either.
+    click(cx, "Graph");
+    assert_eq!(links_note(cx, &workspace), None);
+    bounds(cx, "no-note");
+
+    click(cx, "tab-1-label");
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(backlinks(cx, &workspace), ["a"]);
+}
+
+#[gpui::test]
+fn a_links_row_opens_its_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "see [[b]]"), ("b.md", "back to [[a]]")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+
+    click(cx, "links-0");
+    assert_eq!(titles(cx, &workspace), ["a", "b"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("b.md"));
+    assert_eq!(links_note(cx, &workspace).as_deref(), Some("b.md"));
+
+    click(cx, "backlinks-0");
+    assert_eq!(titles(cx, &workspace), ["a", "b"]);
+    assert_eq!(active(cx, &workspace), Some(0));
+}
+
+#[gpui::test]
+fn the_links_panel_refreshes_when_the_links_change(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "text"), ("b.md", ""), ("c.md", "")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    assert!(outgoing(cx, &workspace).is_empty());
+
+    // A link typed into the open note shows up once the note is saved.
+    repaint(cx);
+    cx.simulate_input(" see [[b]]");
+    repaint(cx);
+    assert!(outgoing(cx, &workspace).is_empty(), "not before the note is saved");
+    advance(cx, 1100);
+    assert_eq!(outgoing(cx, &workspace), ["b"]);
+
+    // A link another file gained on disk shows up in the backlinks.
+    write(&fixture.root, "c.md", "points at [[a]]");
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("c.md"))]);
+    assert_eq!(backlinks(cx, &workspace), ["c"]);
+    assert_eq!(headings(cx, &workspace).0, "Linked from (1)");
+}
+
+#[gpui::test]
+fn the_links_panel_hides_and_shows(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert!(links_shown(cx, &workspace), "shown at start");
+    let narrow = document_width(cx);
+
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(!links_shown(cx, &workspace));
+    assert!(cx.debug_bounds(selector("backlinks-count")).is_none(), "the panel is gone");
+    assert!(document_width(cx) > narrow, "the document takes the room");
+
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(links_shown(cx, &workspace));
+    assert_eq!(document_width(cx), narrow);
+
+    click(cx, "links-toggle");
+    assert!(!links_shown(cx, &workspace));
+    click(cx, "links-toggle");
+    assert!(links_shown(cx, &workspace));
+}
+
+#[gpui::test]
+fn every_key_works_with_the_editor_focused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    // Closing the last dirty tab writes it first, and leaves the keys working.
+    cx.simulate_input("!");
+    repaint(cx);
+    let typed = text(cx, &workspace).expect("a note tab");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true)]);
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert!(tabs(cx, &workspace).is_empty());
+    assert_eq!(disk(&fixture, "a.md"), typed);
+    assert_eq!(links_note(cx, &workspace), None);
+
+    // With no tab open, the keys that need one do nothing.
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert!(tabs(cx, &workspace).is_empty());
+    cx.simulate_keystrokes("secondary-9");
+    repaint(cx);
+    assert!(tabs(cx, &workspace).is_empty());
+
+    cx.simulate_keystrokes("secondary-n");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Untitled"]);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Untitled.md"));
+
+    cx.simulate_keystrokes("secondary-shift-n");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Untitled", "Untitled.canvas"]);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    // A number above the tab count does nothing.
+    cx.simulate_keystrokes("secondary-3");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    cx.simulate_keystrokes("secondary-1");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+    cx.simulate_keystrokes("secondary-9");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1), "nine is the last tab");
+
+    // The tab steps wrap at both ends.
+    cx.simulate_keystrokes("secondary-alt-right");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+    cx.simulate_keystrokes("secondary-alt-left");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(1));
+    cx.simulate_keystrokes("secondary-alt-right");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+
+    cx.simulate_keystrokes("secondary-g");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Untitled", "Untitled.canvas", "Graph"]);
+    assert_eq!(active(cx, &workspace), Some(2));
+
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(!links_shown(cx, &workspace));
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(links_shown(cx, &workspace));
+}
+
+#[gpui::test]
+fn every_key_works_with_a_whiteboard_and_a_graph_focused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", "")]);
+    let launch = Launch { open: vec!["board.canvas".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("board.canvas"));
+    assert_eq!(links_note(cx, &workspace), None, "a whiteboard has no links");
+
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(!links_shown(cx, &workspace));
+
+    // The graph view was given focus by opening it: the keys still arrive.
+    cx.simulate_keystrokes("secondary-g");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["board.canvas", "Graph"]);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    cx.simulate_keystrokes("secondary-shift-l");
+    repaint(cx);
+    assert!(links_shown(cx, &workspace));
+
+    cx.simulate_keystrokes("secondary-1");
+    repaint(cx);
+    assert_eq!(active(cx, &workspace), Some(0));
+
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert_eq!(titles(cx, &workspace), ["Graph"]);
+}
+
+#[gpui::test]
+fn quitting_saves_every_open_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let launch = Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    assert_eq!(active(cx, &workspace), Some(1));
+
+    repaint(cx);
+    cx.simulate_input("!");
+    repaint(cx);
+    let second = text(cx, &workspace).expect("a note tab");
+    assert_ne!(second, "two");
+    click(cx, "tab-0-label");
+    repaint(cx);
+    cx.simulate_input("?");
+    repaint(cx);
+    let first = text(cx, &workspace).expect("a note tab");
+    assert_ne!(first, "one");
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), true), ("b".to_string(), true)]);
+
+    // What the quit action does before it asks the app to quit. The app is not
+    // asked, or the test process would quit with it.
+    cx.update(|_, app| crate::keys::save_everything(app));
+    repaint(cx);
+    assert_eq!(disk(&fixture, "a.md"), first);
+    assert_eq!(disk(&fixture, "b.md"), second);
+    assert_eq!(tabs(cx, &workspace), [("a".to_string(), false), ("b".to_string(), false)]);
 }
