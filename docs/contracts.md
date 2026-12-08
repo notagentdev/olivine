@@ -6,6 +6,101 @@ Shared types (`VaultPath`, `ParsedNote`, `Link`, `GraphData`, `Vec2`, `Rect`, `C
 
 Every function returns errors as values. Nothing here may panic on any input.
 
+## olivin-ui
+
+What every view shares: the theme (a dark and a light one), the icons, a few metrics, and the bridge between gpui's
+pixel types and `olivin_core`'s plain math. Views take every colour from `theme(cx)`; no view hard-codes a colour.
+
+```rust
+pub enum Appearance { Dark, Light }
+pub enum ThemeMode { System, Dark, Light }          // as_str() / from_name(&str) -> Option<Self>: "system", "dark", "light"
+
+pub fn init(cx: &mut App);                           // installs the dark theme, mode Dark
+pub fn theme(cx: &App) -> &Theme;                    // the dark theme if init was not called
+pub fn theme_mode(cx: &App) -> ThemeMode;
+pub fn set_theme_mode(mode: ThemeMode, cx: &mut App);            // System resolves with cx.window_appearance(); refreshes all windows
+pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App);   // re-resolves when the mode is System
+pub fn contrast(a: Hsla, b: Hsla) -> f32;            // WCAG contrast ratio of two opaque colours, 1.0 ..= 21.0
+
+impl Theme {
+    pub fn dark() -> Self;
+    pub fn light() -> Self;
+    pub fn for_appearance(appearance: Appearance) -> Self;
+    pub fn canvas_color(&self, preset: u8) -> Option<Hsla>;     // 1 ..= 6, the JSON Canvas preset colours
+}
+```
+
+`Theme` has public fields, all `Hsla` unless noted:
+
+| Field | Dark | Light | Used for |
+|---|---|---|---|
+| `appearance` | `Appearance::Dark` | `Appearance::Light` | which of the two this is |
+| `background` | `#1E1E1E` | `#FFFFFF` | editor, graph, whiteboard, the active tab |
+| `surface` | `#262626` | `#F6F6F6` | sidebars, menus, popovers, the status bar |
+| `surface_hover` | `#343434` | `#E6E6E6` | a hovered or selected row |
+| `tab_strip` | `#363636` | `#FCFCFC` | behind the tabs and the window header |
+| `control` | `#2D2D2D` | `#EEEEEE` | a plain button, a pressed toolbar button |
+| `control_hover` | `#363636` | `#E0E0E0` | a hovered plain button |
+| `badge` | `#424242` | `#D6D6D6` | small labels such as a file type |
+| `border` | `#363636` | `#E0E0E0` | every divider and outline |
+| `text` | `#DADADA` | `#222222` | normal text |
+| `text_muted` | `#B3B3B3` | `#5C5C5C` | secondary text, icons at rest |
+| `text_faint` | `#666666` | `#ABABAB` | Markdown markup, placeholders, card labels |
+| `accent` | `#A5C848` | `#4C6928` | filled accent: default button, checked box, active mark |
+| `accent_hover` | `#ACD35C` | `#5A7A2E` | the filled accent, hovered |
+| `accent_text` | `#ACD35C` | `#4C6928` | links, tags, an active icon |
+| `on_accent` | `#1E1E1E` | `#FFFFFF` | text and icons on `accent` |
+| `selection` | `accent` at 30 % alpha | `accent` at 25 % alpha | selected text |
+| `highlight` | `#E0DE71` at 35 % alpha | `#F7F8A5` | a search match in text |
+| `error` | `#FB464C` | `#E93147` | |
+| `warning` | `#E9973F` | `#EC7500` | |
+| `success` | `#44CF6E` | `#08B94E` | |
+| `scrim` | black at 50 % alpha | black at 30 % alpha | behind a modal |
+| `shadow` | black at 45 % alpha | black at 15 % alpha | the shadow of a menu or modal |
+| `graph_node` | `#B3B3B3` | `#5C5C5C` | a note |
+| `graph_node_unresolved` | `#666666` | `#ABABAB` | a link target that does not exist |
+| `graph_node_tag` | `#A882FF` | `#7852EE` | a tag |
+| `graph_node_attachment` | `#E0DE71` | `#E0AC00` | a file that is not a note |
+| `graph_node_focused` | `#ACD35C` | `#4C6928` | the hovered node and its neighbours |
+| `graph_edge` | `#3F3F3F` | `#DADADA` | |
+| `graph_edge_highlight` | `#A5C848` | `#4C6928` | edges of the hovered node |
+| `graph_text` | `#DADADA` | `#222222` | node labels |
+| `canvas_dot` | `#363636` | `#C0C0C0` | the dot grid of a whiteboard |
+| `canvas_card_border` | `#555555` | `#BDBDBD` | a card without a colour |
+| `canvas_colors: [Hsla; 6]` | `#FB464C #E9973F #E0DE71 #44CF6E #53DFDD #A882FF` | `#E93147 #EC7500 #E0AC00 #08B94E #00BFBC #7852EE` | presets 1 to 6: red, orange, yellow, green, cyan, purple |
+
+A coloured whiteboard card has a border in its colour at 70 % alpha and a fill in its colour at 7 % alpha, both over
+`background`.
+
+```rust
+pub enum IconName { Add, Archive, ArrowDown, /* … one variant per SVG in assets/icons, CamelCase of the file name */ }
+impl IconName {
+    pub const ALL: &'static [IconName];
+    pub fn path(self) -> &'static str;               // "icons/search.svg"
+}
+pub struct Assets;                                   // impl gpui::AssetSource: serves the embedded SVGs by IconName::path
+pub fn icon(name: IconName) -> Svg;                  // ICON_SIZE square, does not shrink; the caller sets text_color
+pub fn icon_button(id: impl Into<ElementId>, name: IconName, cx: &App) -> Stateful<Div>;
+                                                     // 26 x 26, RADIUS_S, icon in text_muted; hovered: surface_hover and text
+pub fn tooltip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView;   // for `.tooltip(...)`
+
+pub const RADIUS_S: Pixels;  // 4      small controls, rows, tags
+pub const RADIUS_M: Pixels;  // 8      cards, inputs, menus
+pub const RADIUS_L: Pixels;  // 12     modals
+pub const FONT_UI_SMALLER: Pixels;  // 12   status bar, badges
+pub const FONT_UI_SMALL: Pixels;    // 13   file tree, tabs, panels
+pub const FONT_UI_MEDIUM: Pixels;   // 15   menus, inputs
+pub const FONT_TEXT: Pixels;        // 16   the text of a note
+pub const ICON_SIZE: Pixels;        // 16
+pub const LINE_HEIGHT_TEXT: f32;    // 1.5
+pub const LINE_HEIGHT_TIGHT: f32;   // 1.3  rows, results, tooltips
+
+pub fn to_vec2(point: Point<Pixels>) -> Vec2;
+pub fn to_point(vec: Vec2) -> Point<Pixels>;
+```
+
+An app must start with `Application::new().with_assets(olivin_ui::Assets)`, or no icon is drawn.
+
 ## olivin-vault
 
 ```rust
