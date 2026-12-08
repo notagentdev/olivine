@@ -425,6 +425,18 @@ impl Layout {
         scroll.clamp(px(0.), (self.height - viewport.height).max(px(0.)))
     }
 
+    pub(crate) fn suggestion(
+        &mut self,
+        text: &str,
+        caret: usize,
+    ) -> Option<(crate::suggest::SuggestRequest, Range<usize>)> {
+        crate::suggest::query_at(text, caret, self.syntax.update(text))
+    }
+
+    pub(crate) fn suggestion_allowed(&mut self, text: &str, caret: usize) -> bool {
+        crate::suggest::allowed(caret, self.syntax.update(text))
+    }
+
     /// What the block of the line under `offset` does with a key, if it owns
     /// one (see `blocks`, place 3).
     pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
