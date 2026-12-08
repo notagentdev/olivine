@@ -17,7 +17,9 @@ use olivin_core::Link;
 use olivin_markdown::{Style as MarkdownStyle, StyleRun};
 use olivin_ui::RADIUS_S;
 
+use crate::Mode;
 use crate::buffer::Buffer;
+use crate::display::{Display, Piece};
 
 /// The widest the text column gets.
 pub const MAX_TEXT_WIDTH: f32 = 700.0;
@@ -89,8 +91,11 @@ pub struct Viewport {
     pub height: Pixels,
 }
 
+#[derive(Clone)]
 struct Shaped {
     line: WrappedLine,
+    /// The text shaped, and the source it was drawn from.
+    display: Display,
 }
 
 /// One source paragraph: the text between two `\n`s.
@@ -124,6 +129,7 @@ pub struct Layout {
     /// The styles of the note, collected when its text last changed.
     runs: Vec<StyleRun>,
     single_line: bool,
+    mode: Mode,
     paragraphs: Vec<Paragraph>,
     height: Pixels,
 }
@@ -145,6 +151,7 @@ impl Layout {
             links: Vec::new(),
             runs: Vec::new(),
             single_line: false,
+            mode: Mode::default(),
             paragraphs: Vec::new(),
             height: px(0.),
         }
@@ -158,10 +165,13 @@ impl Layout {
         style: &Style,
         viewport: &Viewport,
         scroll: Pixels,
-        cursor: usize,
+        mode: Mode,
     ) -> Pixels {
+        let cursor = buffer.cursor();
+        let selection = buffer.selection();
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
-        let switched = self.style.is_none() || style.single_line != self.single_line;
+        // A switch of mode draws every line differently: none of the shaped ones is kept.
+        let switched = self.style.is_none() || style.single_line != self.single_line || mode != self.mode;
         let rewrap = switched || width != self.width || style.size != self.font_size;
 
         // The paragraphs on screen keep their shaped lines when the text around
@@ -171,7 +181,7 @@ impl Layout {
             for (index, paragraph) in self.paragraphs.iter_mut().enumerate() {
                 if let Some(shaped) = paragraph.shaped.take() {
                     let runs = self.runs.get(paragraph.runs.clone()).unwrap_or_default().to_vec();
-                    survivors.push((index, paragraph.start, runs, shaped.line));
+                    survivors.push((index, paragraph.start, runs, shaped));
                 }
             }
         }
@@ -191,6 +201,7 @@ impl Layout {
             single_line: style.single_line,
         });
         self.single_line = style.single_line;
+        self.mode = mode;
 
         // The note is read again only when its text changed, or when a switch
         // between a note and an input field changed what is wanted.
@@ -222,12 +233,25 @@ impl Layout {
             };
             let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
-            if (!on_screen && !at_cursor) || paragraph.shaped.is_some() {
+            if !on_screen && !at_cursor {
                 continue;
             }
             let text = buffer.text().get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let runs = self.runs.get(paragraph.runs.clone()).unwrap_or_default();
-            let Some(shaped) = self.shape(text, runs, paragraph.start, paragraph.font_size, text_system) else {
+            let on_line = at_cursor
+                || selection.as_ref().is_some_and(|range| range.start < paragraph.end && range.end > paragraph.start);
+            // Source mode and a one-line field draw the line as it is.
+            let pieces = match self.mode {
+                Mode::LivePreview => hidden(text, paragraph.start, runs, cursor, selection.as_ref(), on_line),
+                Mode::Source => Vec::new(),
+            };
+            // The lines that are drawn as they are kept their shape: a caret
+            // move reshapes only the lines it reveals or hides syntax on.
+            if paragraph.shaped.as_ref().is_some_and(|shaped| shaped.display.drawn_from(text, &pieces)) {
+                continue;
+            }
+            let display = Display::new(text, pieces);
+            let Some(shaped) = self.shape(display, runs, paragraph.start, paragraph.font_size, text_system) else {
                 continue;
             };
             let height = shaped.line.size(paragraph.line_height).height;
@@ -256,6 +280,8 @@ impl Layout {
             return point(px(0.), paragraph.top);
         };
         let local = offset.clamp(paragraph.start, paragraph.text_end) - paragraph.start;
+        // Positions are positions of the text drawn, which is not the source line.
+        let local = shaped.display.to_display(local);
         shaped
             .line
             .position_for_index(local, paragraph.line_height)
@@ -280,7 +306,8 @@ impl Layout {
         let local = match shaped.line.closest_index_for_position(point(position.x, y), paragraph.line_height) {
             Ok(index) | Err(index) => index,
         };
-        paragraph.start + local.min(paragraph.text_end - paragraph.start)
+        let len = shaped.display.text().len();
+        paragraph.start + shaped.display.to_source(local.min(len))
     }
 
     /// The highlight rectangles for `range`, in pixels from `origin` (already scrolled).
@@ -312,17 +339,21 @@ impl Layout {
         to_line_end: bool,
     ) -> Vec<Bounds<Pixels>> {
         let mut rects = Vec::new();
-        let len = paragraph.text_end - paragraph.start;
+        let source_len = paragraph.text_end - paragraph.start;
         let top = origin.y + paragraph.top;
         // A blank line shows the caret column when the range covers it.
-        if len == 0 {
+        if source_len == 0 {
             rects.push(Bounds::new(point(origin.x, top), size(px(4.), paragraph.line_height)));
             return rects;
         }
-        let (start, end) = (start.min(len), end.min(len));
         let Some(shaped) = &paragraph.shaped else {
             return rects;
         };
+        let (start, end) = (start.min(source_len), end.min(source_len));
+        // `start` and `end` are offsets of the source line; the rectangles are
+        // measured on the text drawn for it.
+        let (start, end) = (shaped.display.to_display(start), shaped.display.to_display(end));
+        let len = shaped.display.text().len();
         if start >= end {
             return rects;
         }
@@ -505,6 +536,13 @@ impl Layout {
         self.paragraphs.iter().map(|paragraph| paragraph.height).collect()
     }
 
+    /// The text drawn for the paragraph at `index`, as last shaped.
+    #[cfg(test)]
+    pub fn paragraph_text(&self, index: usize) -> Option<&str> {
+        let paragraph = self.paragraphs.get(index)?;
+        Some(paragraph.shaped.as_ref()?.display.text())
+    }
+
     pub fn height(&self) -> Pixels {
         self.height
     }
@@ -519,7 +557,7 @@ impl Layout {
 
     /// Rebuilds the paragraphs of `text`, keeping the shaped lines of the
     /// paragraphs that did not change. `survivors` is indexed by paragraph.
-    fn rebuild(&mut self, text: &str, survivors: &[(usize, usize, Vec<StyleRun>, WrappedLine)]) {
+    fn rebuild(&mut self, text: &str, survivors: &[(usize, usize, Vec<StyleRun>, Shaped)]) {
         let lines = self.paragraphs.len();
         // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
         let mut paragraphs = std::mem::take(&mut self.paragraphs);
@@ -549,7 +587,7 @@ impl Layout {
         text: &str,
         range: Range<usize>,
         next: &mut usize,
-        survivor: Option<&(usize, usize, Vec<StyleRun>, WrappedLine)>,
+        survivor: Option<&(usize, usize, Vec<StyleRun>, Shaped)>,
     ) -> Paragraph {
         let start = range.start;
         let end = range.end;
@@ -568,9 +606,10 @@ impl Layout {
         let quote = styles.iter().any(|run| run.style == MarkdownStyle::Quote);
         let (font_size, line_height) = paragraph_metrics(level, self.font_size);
         let known = survivor.and_then(|(_, old_start, styles, shaped)| {
+            // A shaped line is kept only for the source it was drawn from.
             let same =
-                shaped.text.as_ref() == line && same_styles(styles, *old_start, self.runs.get(runs.clone())?, start);
-            same.then(|| Shaped { line: shaped.clone() })
+                shaped.display.line() == line && same_styles(styles, *old_start, self.runs.get(runs.clone())?, start);
+            same.then(|| shaped.clone())
         });
         let height = match &known {
             Some(shaped) => shaped.line.size(line_height).height,
@@ -609,15 +648,23 @@ impl Layout {
 
     fn shape(
         &self,
-        text: &str,
+        display: Display,
         runs: &[StyleRun],
         base: usize,
         font_size: Pixels,
         text_system: &WindowTextSystem,
     ) -> Option<Shaped> {
         let style = self.style.as_ref()?;
-        let text: SharedString = SharedString::new(text);
-        let runs: Vec<TextRun> = spans(base, text.len(), runs)
+        let text: SharedString = SharedString::new(display.text());
+        // The styles are runs of the source line: they go through the same map.
+        let drawn: Vec<StyleRun> = runs
+            .iter()
+            .filter_map(|run| {
+                let range = display.range(run.range.start.saturating_sub(base)..run.range.end.saturating_sub(base))?;
+                Some(StyleRun { range, style: run.style })
+            })
+            .collect();
+        let runs: Vec<TextRun> = spans(0, text.len(), &drawn)
             .into_iter()
             .map(|(range, markdown)| TextRun {
                 len: range.len(),
@@ -638,7 +685,7 @@ impl Layout {
             }
         };
         let line = lines.into_iter().next()?;
-        Some(Shaped { line })
+        Some(Shaped { line, display })
     }
 
     fn top_up(&mut self) {
@@ -677,6 +724,63 @@ fn same_styles(old: &[StyleRun], old_base: usize, new: &[StyleRun], new_base: us
                 |range: &Range<usize>, base: usize| (range.start as i64 - base as i64, range.end as i64 - base as i64);
             old.style == new.style && offset(&old.range, old_base) == offset(&new.range, new_base)
         })
+}
+
+/// The syntax of `text`, the paragraph at `base`, that Live Preview leaves out:
+/// the markup of an element away from the caret, and the markers of a heading
+/// or a quote while the caret and the selection are off its line. Ranges are
+/// relative to the paragraph.
+fn hidden(
+    text: &str,
+    base: usize,
+    runs: &[StyleRun],
+    cursor: usize,
+    selection: Option<&Range<usize>>,
+    on_line: bool,
+) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for run in runs.iter().filter(|run| run.style == MarkdownStyle::Markup) {
+        // The element the markup belongs to is the innermost style around it.
+        let Some(element) = runs
+            .iter()
+            .filter(|element| {
+                element.style != MarkdownStyle::Markup
+                    && element.range.start <= run.range.start
+                    && element.range.end >= run.range.end
+            })
+            .min_by_key(|element| (Reverse(element.range.start), element.range.end))
+        else {
+            continue;
+        };
+        let shown = match element.style {
+            // A marker shows while the caret or the selection is on its line.
+            MarkdownStyle::Heading(_) | MarkdownStyle::Quote => on_line,
+            // Syntax inside a line shows while the caret is in the element or at
+            // one of its edges, and while the selection touches it.
+            MarkdownStyle::Strong | MarkdownStyle::Emphasis | MarkdownStyle::Strikethrough | MarkdownStyle::Code => {
+                let inside = element.range.start <= cursor && cursor <= element.range.end;
+                let touching =
+                    selection.is_some_and(|range| range.start < element.range.end && range.end > element.range.start);
+                inside || touching
+            }
+            _ => true,
+        };
+        if shown {
+            continue;
+        }
+        let start = run.range.start.saturating_sub(base).min(text.len());
+        let mut end = run.range.end.saturating_sub(base).min(text.len());
+        // The space after a `#` or a `>` goes with the marker it follows.
+        if matches!(element.style, MarkdownStyle::Heading(_) | MarkdownStyle::Quote) {
+            while matches!(text.as_bytes().get(end), Some(b' ' | b'\t')) {
+                end += 1;
+            }
+        }
+        if start < end {
+            pieces.push(Piece { range: start..end, shown: None });
+        }
+    }
+    pieces
 }
 
 /// Cuts the `len` bytes at `base` into spans of one style each: the cuts are the
