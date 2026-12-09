@@ -17,6 +17,8 @@ mod counts;
 mod daily;
 #[path = "empty_tab.rs"]
 mod empty_tab;
+#[path = "file_view.rs"]
+pub(crate) mod file_view;
 #[path = "graph_menu.rs"]
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
@@ -83,6 +85,7 @@ use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
+use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
@@ -174,6 +177,7 @@ enum TabKind {
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
     Empty,
+    File(Entity<FileView>),
 }
 
 struct Tab {
@@ -204,7 +208,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) | TabKind::Empty => None,
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => None,
         }
     }
 }
@@ -572,6 +576,9 @@ impl Workspace {
             }
             return;
         }
+        if path.kind() == FileKind::Other {
+            return self.open_file_tab(path, right, window, cx);
+        }
         if !self.check_passage_source(path, cx) {
             return;
         }
@@ -597,7 +604,7 @@ impl Workspace {
                 Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            FileKind::Other => return self.report(format!("{path} is not a note or a whiteboard"), cx),
+            FileKind::Other => return,
         };
         let group = self.open_group(right, window, cx);
         self.push_tab(Target::File(path.clone()), kind, group, window, cx);
@@ -653,7 +660,7 @@ impl Workspace {
                 })
                 .detach();
             }
-            TabKind::Empty => {}
+            TabKind::Empty | TabKind::File(_) => {}
         }
         let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
         // A file opened over an empty tab takes its place.
@@ -1433,7 +1440,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Empty => {}
+            TabKind::Empty | TabKind::File(_) => {}
         }
         entries
     }
@@ -1708,7 +1715,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Empty, .. }) | None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Empty | TabKind::File(_), .. }) | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -2002,6 +2009,9 @@ impl Workspace {
             let Some(path) = tab.path().cloned() else { continue };
             if let Some((_, to)) = renamed.moves.iter().find(|(old, _)| *old == path) {
                 tab.target = Target::File(to.clone());
+                if let TabKind::File(view) = &tab.kind {
+                    view.update(cx, |view, cx| view.set_path(to.clone(), cx));
+                }
             }
         }
         self.layouts_follow(from, to, cx);
@@ -2180,6 +2190,9 @@ impl Workspace {
         let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
         let Some(tab) = self.tabs.get(index) else { return };
         let dirty = tab.save.dirty;
+        if matches!(tab.kind, TabKind::File(_)) {
+            return self.reload_file_tabs(path, cx);
+        }
         let Some(Ok(open)) = tab.document(cx) else { return };
         let disk = match self.session.vault().read(path) {
             Ok(text) => text,
@@ -2205,7 +2218,7 @@ impl Workspace {
                 }
                 Err(error) => self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Empty => {}
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => {}
         }
     }
 
@@ -2464,6 +2477,10 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
+            // The browser of the system is the host's to open, and it does not yet.
+            WhiteboardEvent::OpenUrl(_) => {}
+            // The host does not serve the menu or the file picker yet.
+            WhiteboardEvent::Menu { .. } | WhiteboardEvent::PickFile { .. } => {}
         }
     }
 
@@ -2616,6 +2633,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
             .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
@@ -3065,7 +3084,7 @@ fn title(target: &Target) -> String {
 /// The icon a tab shows before its title, when its kind has one.
 fn tab_icon(kind: &TabKind) -> Option<IconName> {
     match kind {
-        TabKind::Note(_) | TabKind::Empty => None,
+        TabKind::Note(_) | TabKind::Empty | TabKind::File(_) => None,
         TabKind::Canvas(_) => Some(IconName::Layout),
         TabKind::Graph(_) => Some(IconName::RepoForked),
     }

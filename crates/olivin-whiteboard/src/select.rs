@@ -131,6 +131,9 @@ pub fn duplicate(doc: &mut CanvasDoc, ids: &[String]) -> Vec<String> {
         if let Some(copy) = doc.edges.iter_mut().find(|other| other.id == id) {
             *copy = edge;
             copy.id = id.clone();
+            // The link keeps its look, and joins the copies it was made for.
+            copy.from_node = from.to_owned();
+            copy.to_node = to.to_owned();
         }
     }
     copies

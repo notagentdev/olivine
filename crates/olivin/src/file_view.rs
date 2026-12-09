@@ -1,0 +1,426 @@
+//! The tab of a file that is no note and no whiteboard: a picture, or a page with the name, the size and a
+//! button that opens the file in the app of the system.
+//! Contract: `docs/contracts.md`, "a tab for a picture and for any other file".
+
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{
+    App, Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, RenderImage, Subscription, Window,
+    canvas, div, img, prelude::*, px,
+};
+use olivin_core::VaultPath;
+use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
+use olivin_vault::Vault;
+
+use super::{TabKind, Target, Workspace};
+use crate::named;
+
+/// The space around a picture that is fitted to its tab.
+const MARGIN: f32 = 16.;
+/// A larger file is not read as a picture.
+const MAX_BYTES: u64 = 50 * 1024 * 1024;
+/// A picture that would take more memory than this once decoded is not shown.
+const MAX_DECODED: u64 = 128 * 1024 * 1024;
+const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+const CANNOT_SHOW: &str = "Cannot show this picture";
+const CANNOT_READ: &str = "Cannot read this file";
+
+/// Whether the ending of `path` is one of a picture.
+pub(crate) fn is_picture(path: &VaultPath) -> bool {
+    path.extension().is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large
+/// as fits with [`MARGIN`] around it and never larger than its own size.
+pub(crate) fn picture_size(natural: (f32, f32), tab: (f32, f32), own: bool) -> (f32, f32) {
+    let (width, height) = natural;
+    if own || width <= 0. || height <= 0. {
+        return natural;
+    }
+    let scale = ((tab.0 - 2. * MARGIN) / width).min((tab.1 - 2. * MARGIN) / height).clamp(0., 1.);
+    (width * scale, height * scale)
+}
+
+/// A size in bytes as text: "512 B", "12 KB", "1.2 MB".
+pub(crate) fn size_text(bytes: u64) -> String {
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.;
+    let mut unit = 0;
+    while value >= 1023.5 && unit < 2 {
+        value /= 1024.;
+        unit += 1;
+    }
+    let unit = ["KB", "MB", "GB"].get(unit).copied().unwrap_or("GB");
+    if value < 9.95 { format!("{value:.1} {unit}").replace(".0 ", " ") } else { format!("{value:.0} {unit}") }
+}
+
+struct Picture {
+    /// Decoded once, off the main thread: a file that cannot be decoded is no picture.
+    image: Arc<RenderImage>,
+    width: f32,
+    height: f32,
+}
+
+enum Content {
+    Loading,
+    Picture(Picture),
+    /// The page of a file: the line of a fault, when there is one.
+    Page(Option<&'static str>),
+}
+
+struct Loaded {
+    size: u64,
+    content: Content,
+}
+
+/// Reads `path` for the view. Runs off the main thread.
+fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>) -> Loaded {
+    let page = |size, fault| Loaded { size, content: Content::Page(fault) };
+    let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
+    let size = metadata.len();
+    if !is_picture(path) {
+        return page(size, None);
+    }
+    if size > MAX_BYTES {
+        return page(size, Some(CANNOT_SHOW));
+    }
+    let bytes = match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
+        Ok(bytes) => bytes,
+        Err(_) => return page(size, Some(CANNOT_READ)),
+    };
+    match decode(bytes, path, decode_with) {
+        Some(picture) => Loaded { size, content: Content::Picture(picture) },
+        None => page(size, Some(CANNOT_SHOW)),
+    }
+}
+
+/// The picture in `bytes` and its own size, unless it cannot be shown. The bytes say which format it is;
+/// only an SVG has no mark of its own.
+fn decode(
+    bytes: Vec<u8>,
+    path: &VaultPath,
+    decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
+) -> Option<Picture> {
+    let (format, (width, height)) = match image::guess_format(&bytes) {
+        Ok(format) => {
+            let shown = match format {
+                image::ImageFormat::Png => ImageFormat::Png,
+                image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+                image::ImageFormat::Gif => ImageFormat::Gif,
+                image::ImageFormat::WebP => ImageFormat::Webp,
+                image::ImageFormat::Bmp => ImageFormat::Bmp,
+                image::ImageFormat::Tiff => ImageFormat::Tiff,
+                _ => return None,
+            };
+            let (width, height) =
+                image::ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions().ok()?;
+            (shown, (width as f32, height as f32))
+        }
+        Err(_) if path.extension().is_some_and(|ending| ending.eq_ignore_ascii_case("svg")) => {
+            let tree = usvg::Tree::from_data(&bytes, &usvg::Options::default()).ok()?;
+            (ImageFormat::Svg, (tree.size().width(), tree.size().height()))
+        }
+        Err(_) => return None,
+    };
+    let fits = width >= 1. && height >= 1. && f64::from(width) * f64::from(height) * 4. <= MAX_DECODED as f64;
+    if !fits {
+        return None;
+    }
+    let image = decode_with(Image::from_bytes(format, bytes))?;
+    let own = image.size(0);
+    Some(Picture { image, width: own.width.0 as f32, height: own.height.0 as f32 })
+}
+
+pub(crate) struct FileView {
+    path: VaultPath,
+    root: PathBuf,
+    size: u64,
+    content: Content,
+    /// Whether the picture is shown in its own size (a click changes it).
+    own_size: bool,
+    /// The size of the tab, as it was drawn last.
+    tab: (f32, f32),
+    /// Bumped by every read, so an answer nobody waits for is dropped.
+    job: u64,
+    /// Takes the picture out of the caches of gpui when the view goes.
+    _release: Subscription,
+    #[cfg(test)]
+    opened: Vec<PathBuf>,
+}
+
+impl FileView {
+    pub(crate) fn new(path: VaultPath, root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let release = cx.on_release(|this, cx| this.drop_picture(cx));
+        let mut view = Self {
+            path,
+            root,
+            size: 0,
+            content: Content::Loading,
+            own_size: false,
+            tab: (0., 0.),
+            job: 0,
+            _release: release,
+            #[cfg(test)]
+            opened: Vec::new(),
+        };
+        view.reload(cx);
+        view
+    }
+
+    /// Reads the file again, off the main thread. The old content stays until the new one is there.
+    pub(crate) fn reload(&mut self, cx: &mut Context<Self>) {
+        self.job += 1;
+        let job = self.job;
+        let (root, path) = (self.root.clone(), self.path.clone());
+        // The renderer of gpui draws an SVG; its type cannot be named outside gpui.
+        let renderer = cx.svg_renderer();
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load(&root, &path, move |image| image.to_image_data(renderer).ok()) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.job == job {
+                    this.drop_picture(cx);
+                    this.size = loaded.size;
+                    this.content = loaded.content;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn drop_picture(&self, cx: &mut App) {
+        if let Content::Picture(picture) = &self.content {
+            cx.drop_image(picture.image.clone(), None);
+        }
+    }
+
+    /// The file was renamed or moved: it is shown under its new name.
+    pub(crate) fn set_path(&mut self, path: VaultPath, cx: &mut Context<Self>) {
+        self.path = path;
+        self.reload(cx);
+    }
+
+    /// The file the button opens in the app of the system.
+    pub(crate) fn system_path(&self) -> PathBuf {
+        self.path.to_fs(&self.root)
+    }
+
+    fn open_default(&mut self, cx: &mut Context<Self>) {
+        let path = self.system_path();
+        // The test platform of gpui cannot start another app.
+        #[cfg(test)]
+        {
+            self.opened.push(path);
+            cx.notify();
+        }
+        #[cfg(not(test))]
+        cx.open_with_system(&path);
+    }
+
+    fn picture(&self, picture: &Picture, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let (width, height) = picture_size((picture.width, picture.height), self.tab, self.own_size);
+        let shown = named(div(), "file-picture")
+            .flex_none()
+            .w(px(width))
+            .h(px(height))
+            .cursor_pointer()
+            .child(img(ImageSource::Render(picture.image.clone())).size_full().object_fit(ObjectFit::Fill))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.own_size = !this.own_size;
+                cx.notify();
+            }));
+        // Centred only where it fits: a picture larger than the tab starts at the edge, so all of it can be scrolled to.
+        named(div(), "file-scroll")
+            .size_full()
+            .flex()
+            .p(px(MARGIN))
+            .overflow_scroll()
+            .when(width + 2. * MARGIN <= self.tab.0, |scroller| scroller.justify_center())
+            .when(height + 2. * MARGIN <= self.tab.1, |scroller| scroller.items_center())
+            .child(shown)
+            .into_any_element()
+    }
+
+    fn page(&self, fault: Option<&'static str>, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = theme(cx).clone();
+        let button = named(div(), "file-open")
+            .px(px(10.))
+            .py(px(4.))
+            .rounded(RADIUS_S)
+            .cursor_pointer()
+            .whitespace_nowrap()
+            .text_size(FONT_UI_SMALL)
+            .text_color(theme.text_muted)
+            .hover(move |style| style.bg(theme.control_hover))
+            .child("Open in default app")
+            .on_click(cx.listener(|this, _, _, cx| this.open_default(cx)));
+        let line = |key: &'static str, text: String| {
+            named(div(), key).text_size(FONT_UI_SMALL).text_color(theme.text_muted).child(text)
+        };
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .size_full()
+            .child(icon(IconName::File).size(px(48.)).text_color(theme.text_faint))
+            .child(
+                named(div(), "file-name")
+                    .text_size(FONT_UI_MEDIUM)
+                    .text_color(theme.text)
+                    .child(self.path.file_name().to_owned()),
+            )
+            .child(line("file-size", size_text(self.size)))
+            .children(fault.map(|fault| line("file-fault", fault.to_owned())))
+            .child(button)
+            .into_any_element()
+    }
+}
+
+impl Render for FileView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let view = cx.entity().downgrade();
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let tab = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+                view.update(cx, |this, cx| {
+                    if this.tab != tab {
+                        this.tab = tab;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+        let body = match &self.content {
+            Content::Loading => div().into_any_element(),
+            Content::Picture(picture) => self.picture(picture, cx),
+            Content::Page(fault) => self.page(*fault, cx),
+        };
+        named(div(), "file-view").relative().size_full().bg(theme(cx).background).child(measure).child(body)
+    }
+}
+
+impl Workspace {
+    /// Opens `path` in a tab of its own: no text is read, the view reads the file itself.
+    pub(super) fn open_file_tab(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let root = self.session.vault().root().to_owned();
+        // A layout that is restored leaves out a file that is gone.
+        if self.layouts.building && !path.to_fs(&root).is_file() {
+            return;
+        }
+        let view = cx.new(|cx| FileView::new(path.clone(), root, cx));
+        let group = self.open_group(right, window, cx);
+        self.push_tab(Target::File(path.clone()), TabKind::File(view), group, window, cx);
+    }
+
+    /// Reads the file of every tab that shows `path` again.
+    pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let (TabKind::File(view), Some(shown)) = (&tab.kind, tab.path())
+                && shown == path
+            {
+                view.update(cx, |view, cx| view.reload(cx));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+impl Workspace {
+    /// The view of the active tab, when it shows a file.
+    pub(crate) fn file_view_for_test(&self) -> Option<&gpui::Entity<FileView>> {
+        match &self.tabs.get(self.active?)?.kind {
+            TabKind::File(view) => Some(view),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl FileView {
+    pub(crate) fn is_loading(&self) -> bool {
+        matches!(self.content, Content::Loading)
+    }
+
+    /// The line of a fault the page shows, when there is one.
+    pub(crate) fn fault(&self) -> Option<&'static str> {
+        match self.content {
+            Content::Page(fault) => fault,
+            _ => None,
+        }
+    }
+
+    /// The own size of the picture, unless the file is not shown as one.
+    pub(crate) fn natural(&self) -> Option<(f32, f32)> {
+        match &self.content {
+            Content::Picture(picture) => Some((picture.width, picture.height)),
+            _ => None,
+        }
+    }
+
+    /// The size of the tab, as it was drawn last, and whether the picture is in its own size.
+    pub(crate) fn state(&self) -> ((f32, f32), bool) {
+        (self.tab, self.own_size)
+    }
+
+    pub(crate) fn opened(&self) -> &[PathBuf] {
+        &self.opened
+    }
+
+    pub(crate) fn name(&self) -> &str {
+        self.path.file_name()
+    }
+
+    pub(crate) fn size_line(&self) -> String {
+        size_text(self.size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_is_fitted_with_a_margin_and_never_enlarged() {
+        let near = |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 0.01 && (b - d).abs() < 0.01;
+        assert_eq!(picture_size((100., 50.), (800., 600.), false), (100., 50.));
+        assert!(near(picture_size((3000., 1500.), (800., 600.), false), (768., 384.)));
+        assert!(near(picture_size((1000., 2000.), (800., 600.), false), (284., 568.)));
+        assert_eq!(picture_size((3000., 1500.), (800., 600.), true), (3000., 1500.));
+        assert_eq!(picture_size((3000., 1500.), (0., 0.), false), (0., 0.));
+    }
+
+    #[test]
+    fn a_size_is_written_in_the_unit_that_fits() {
+        assert_eq!(size_text(0), "0 B");
+        assert_eq!(size_text(512), "512 B");
+        assert_eq!(size_text(1024), "1 KB");
+        assert_eq!(size_text(12 * 1024), "12 KB");
+        assert_eq!(size_text(1_258_291), "1.2 MB");
+        assert_eq!(size_text(1024 * 1024 - 1), "1 MB");
+        assert_eq!(size_text(3 * 1024 * 1024 * 1024), "3 GB");
+    }
+
+    #[test]
+    fn the_endings_of_a_picture_are_known_in_any_case() {
+        for name in ["a.png", "a.PNG", "a.jpg", "a.jpeg", "a.JPEG", "a.gif", "a.webp", "a.bmp", "a.BMP", "a.svg"] {
+            assert!(is_picture(&VaultPath::new(name).unwrap()), "{name}");
+        }
+        for name in ["a.avif", "a.pdf", "a.mp3", "png", ".png"] {
+            assert!(!is_picture(&VaultPath::new(name).unwrap()), "{name}");
+        }
+    }
+}

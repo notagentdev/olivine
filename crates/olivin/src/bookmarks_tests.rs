@@ -2,15 +2,15 @@
 
 use std::fs;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, TestAppContext, VisualTestContext, point, px};
 use olivin_vault::VaultEvent;
 use serde_json::{Value, json};
 
 use crate::root::Launch;
 use crate::sidebar::SidebarEvent;
 use crate::ui_tests::{
-    Fixture, active_path, advance, apply, bounds, click, disk, opening, path, repaint, right_click, row_of, start,
-    status, workspace,
+    Fixture, active_path, advance, apply, bounds, click, disk, drag, opening, path, repaint, right_click, row_of,
+    start, status, text, titles, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -407,4 +407,273 @@ fn the_third_toggle_switches_between_the_tree_the_search_and_the_bookmarks(cx: &
 
     run(cx, "Show bookmarks");
     bounds(cx, "no-bookmarks");
+}
+
+/// The visible rows as how many groups hold them.
+fn depths(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<usize> {
+    cx.read(|app| ws.read(app).bookmark_rows_for_test(app)).into_iter().map(|(_, depth)| depth).collect()
+}
+
+/// Where the caret of the note a tab shows is.
+fn cursor(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<usize> {
+    cx.read(|app| ws.read(app).note_for_test().map(|view| view.read(app).cursor()))
+}
+
+/// A point inside the top or the bottom band of a row.
+fn edge(cx: &mut VisualTestContext, key: &str, top: bool) -> gpui::Point<gpui::Pixels> {
+    let bounds = bounds(cx, key);
+    let y = if top { bounds.top() + px(3.) } else { bounds.bottom() - px(3.) };
+    point(bounds.left() + px(30.), y)
+}
+
+#[gpui::test]
+fn a_group_is_created_named_and_takes_a_bookmark_that_is_dragged_into_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    run(cx, "Bookmark the active tab");
+    show(cx);
+    assert_eq!(names(cx, &ws), ["a"]);
+
+    // The button on the right of the bar adds a group, its name in a field.
+    click(cx, "bookmarks-add-group");
+    repaint(cx);
+    bounds(cx, "bookmark-row-1");
+    cx.simulate_input("Ideas");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["a", "Ideas"]);
+    assert_eq!(
+        items(&fixture),
+        [json!({"type": "file", "path": "a.md"}), json!({"type": "group", "title": "Ideas", "items": []}),]
+    );
+
+    // Let go in the middle of the group: at the end of what it holds.
+    let (from, to) = (bounds(cx, "bookmark-row-0").center(), bounds(cx, "bookmark-row-1").center());
+    drag(cx, from, to);
+    assert_eq!(names(cx, &ws), ["Ideas", "a"]);
+    assert_eq!(depths(cx, &ws), [0, 1]);
+    assert_eq!(
+        items(&fixture),
+        [json!({"type": "group", "title": "Ideas", "items": [{"type": "file", "path": "a.md"}]})]
+    );
+
+    // A click on the group opens and closes it.
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["Ideas"]);
+    assert_eq!(
+        items(&fixture),
+        [json!({"type": "group", "title": "Ideas", "collapsed": true, "items": [{"type": "file", "path": "a.md"}]})]
+    );
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["Ideas", "a"]);
+
+    // Removing the group takes what it holds with it.
+    right_click(cx, "bookmark-row-0");
+    click(cx, "bookmark-menu-3");
+    repaint(cx);
+    assert!(items(&fixture).is_empty());
+    bounds(cx, "no-bookmarks");
+}
+
+#[gpui::test]
+fn a_dragged_row_lands_between_two_rows_and_comes_back_out_of_a_group(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2"), ("c.md", "3")],
+        json!({"items": [
+            {"type": "file", "path": "a.md"},
+            {"type": "group", "title": "G", "items": [{"type": "file", "path": "b.md"}]},
+            {"type": "file", "path": "c.md"},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    assert_eq!(names(cx, &ws), ["a", "G", "b", "c"]);
+
+    // A group goes neither into itself nor in front of one of its own rows.
+    let before = items(&fixture);
+    let group = bounds(cx, "bookmark-row-1").center();
+    drag(cx, group, point(group.x + px(8.), group.y));
+    assert_eq!(items(&fixture), before);
+    let above = edge(cx, "bookmark-row-2", true);
+    drag(cx, group, above);
+    assert_eq!(items(&fixture), before);
+
+    // On the top of the first row: in front of it.
+    let from = bounds(cx, "bookmark-row-3").center();
+    let top = edge(cx, "bookmark-row-0", true);
+    drag(cx, from, top);
+    assert_eq!(names(cx, &ws), ["c", "a", "G", "b"]);
+    let order: Vec<String> =
+        items(&fixture).iter().map(|item| item["path"].as_str().unwrap_or("group").to_owned()).collect();
+    assert_eq!(order, ["c.md", "a.md", "group"]);
+    assert_eq!(items(&fixture)[2]["items"], json!([{"type": "file", "path": "b.md"}]));
+
+    // The bottom of the first row: behind it, and out of the group.
+    let child = bounds(cx, "bookmark-row-3").center();
+    let bottom = edge(cx, "bookmark-row-0", false);
+    drag(cx, child, bottom);
+    assert_eq!(names(cx, &ws), ["c", "b", "a", "G"]);
+    assert_eq!(depths(cx, &ws), [0, 0, 0, 0]);
+    assert_eq!(items(&fixture)[3], json!({"type": "group", "title": "G", "items": []}));
+}
+
+#[gpui::test]
+fn a_bookmark_inside_a_group_is_renamed_moved_and_removed_there(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2")],
+        json!({"items": [{"type": "group", "title": "G", "items": [
+            {"type": "file", "path": "a.md"},
+            {"type": "file", "path": "b.md"},
+        ]}]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    assert_eq!(names(cx, &ws), ["G", "a", "b"]);
+
+    // Moved up among the items of its own group, not out of it.
+    right_click(cx, "bookmark-row-2");
+    click(cx, "bookmark-menu-1");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["G", "b", "a"]);
+    assert_eq!(items(&fixture)[0]["items"][0]["path"], "b.md");
+
+    right_click(cx, "bookmark-row-1");
+    click(cx, "bookmark-menu-0");
+    repaint(cx);
+    cx.simulate_input("Second");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["G", "Second", "a"]);
+    assert_eq!(items(&fixture)[0]["items"][0], json!({"type": "file", "path": "b.md", "title": "Second"}));
+
+    right_click(cx, "bookmark-row-1");
+    click(cx, "bookmark-menu-3");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["G", "a"]);
+    assert_eq!(items(&fixture)[0]["items"], json!([{"type": "file", "path": "a.md"}]));
+}
+
+#[gpui::test]
+fn the_heading_under_the_caret_is_bookmarked_and_opened_at_its_place(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Note.md", "# One\nbody\n# Two\nmore\n")]);
+    let (ws, cx) = open(cx, &fixture, &["Note.md"]);
+    assert_eq!(cursor(cx, &ws), Some(0));
+
+    run(cx, "Bookmark heading under cursor");
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "Note.md", "subpath": "#One"})]);
+
+    // The caret is in the section of the second heading now.
+    cx.simulate_keystrokes("down down");
+    repaint(cx);
+    run(cx, "Bookmark heading under cursor");
+    assert_eq!(items(&fixture)[1], json!({"type": "file", "path": "Note.md", "subpath": "#Two"}));
+
+    show(cx);
+    assert_eq!(names(cx, &ws), ["Note > One", "Note > Two"]);
+    assert_eq!(depths(cx, &ws), [0, 0]);
+    click(cx, "bookmark-row-1");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Note.md"));
+    assert_eq!(cursor(cx, &ws), Some(11), "the caret is on the heading the bookmark names");
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(cursor(cx, &ws), Some(0));
+}
+
+#[gpui::test]
+fn a_note_without_a_heading_above_the_caret_says_so(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "just text\n")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    run(cx, "Bookmark heading under cursor");
+    assert_eq!(status(cx, &ws).as_deref(), Some("No heading here"));
+    assert!(items_missing(&fixture));
+
+    // And with no note in front either.
+    click(cx, "files-toggle");
+    repaint(cx);
+    run(cx, "Bookmark heading under cursor");
+    assert_eq!(status(cx, &ws).as_deref(), Some("No heading here"));
+}
+
+#[gpui::test]
+fn the_block_under_the_caret_gets_an_id_and_is_bookmarked(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Note.md", "one\n\ntwo\n")]);
+    let (ws, cx) = open(cx, &fixture, &["Note.md"]);
+
+    run(cx, "Bookmark block under cursor");
+    let subpath = items(&fixture)[0]["subpath"].as_str().unwrap_or_default().to_owned();
+    let id = subpath.trim_start_matches("#^").to_owned();
+    assert!(!id.is_empty(), "the block got an id: {subpath}");
+    assert_eq!(text(cx, &ws).as_deref(), Some(format!("one ^{id}\n\ntwo\n").as_str()));
+
+    show(cx);
+    assert_eq!(names(cx, &ws), [format!("Note > ^{id}")]);
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Note.md"));
+    assert_eq!(cursor(cx, &ws), Some(0), "the caret is at the start of the block");
+}
+
+#[gpui::test]
+fn the_graph_is_bookmarked_and_a_click_opens_it(cx: &mut TestAppContext) {
+    let fixture = seed(&[("a.md", "one")], json!({"items": [{"type": "graph"}]}));
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx);
+    assert_eq!(names(cx, &ws), ["Graph"]);
+
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(titles(cx, &ws), ["a", "Graph"]);
+    assert_eq!(active_path(cx, &ws), None);
+    assert_eq!(items(&fixture), [json!({"type": "graph"})]);
+}
+
+#[gpui::test]
+fn the_active_graph_tab_is_bookmarked_but_the_graph_of_a_note_is_not(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_owned()], graph: true, ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(titles(cx, &ws), ["a", "Graph"]);
+
+    run(cx, "Bookmark the active tab");
+    assert_eq!(items(&fixture), [json!({"type": "graph"})]);
+    assert_eq!(names(cx, &ws), ["Graph"]);
+
+    cx.simulate_keystrokes("secondary-shift-g");
+    repaint(cx);
+    run(cx, "Bookmark the active tab");
+    assert_eq!(status(cx, &ws).as_deref(), Some("The graph of a note cannot be bookmarked"));
+    assert_eq!(items(&fixture).len(), 1);
+}
+
+#[gpui::test]
+fn a_bookmark_in_a_group_follows_a_rename_and_goes_with_a_deletion(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("Note.md", "# One\nbody\n"), ("b.md", "# Two\nmore\n")],
+        json!({"items": [{"type": "group", "title": "G", "items": [
+            {"type": "file", "path": "Note.md", "subpath": "#One"},
+            {"type": "file", "path": "b.md", "subpath": "#Two"},
+        ]}]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(names(cx, &ws), ["G", "Note > One", "b > Two"]);
+
+    right_click(cx, &row_of(cx, &ws, "Note.md"));
+    click(cx, "menu-item-0");
+    repaint(cx);
+    cx.simulate_input("Other");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(items(&fixture)[0]["items"][0], json!({"type": "file", "path": "Other.md", "subpath": "#One"}));
+    assert_eq!(names(cx, &ws), ["G", "Other > One", "b > Two"]);
+
+    right_click(cx, &row_of(cx, &ws, "b.md"));
+    click(cx, "menu-item-1");
+    repaint(cx);
+    assert_eq!(items(&fixture)[0]["items"], json!([{"type": "file", "path": "Other.md", "subpath": "#One"}]));
+    assert_eq!(names(cx, &ws), ["G", "Other > One"]);
 }
