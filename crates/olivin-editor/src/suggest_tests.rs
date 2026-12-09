@@ -69,6 +69,48 @@ fn typing_choosing_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn taken_rows_report_request_and_item_after_changed(cx: &mut TestAppContext) {
+    for input in ["[[No", "![[pic", "[[Note#He", "[[Note#^ab", "#pro", "/ta"] {
+        for method in ["enter", "tab", "click", "escape"] {
+            let (view, cx) = open("", cx);
+            let events = Rc::new(RefCell::new(Vec::new()));
+            let sink = events.clone();
+            cx.update(|_, app| {
+                app.subscribe(&view, move |_, event: &EditorEvent, _| sink.borrow_mut().push(event.clone())).detach()
+            });
+            focus(&view, cx);
+            for c in input.chars() {
+                cx.simulate_input(&c.to_string());
+                paint(&view, cx);
+            }
+            answer(&view, cx);
+            let request = view.read_with(cx, |v, _| v.suggest.current.as_ref().unwrap().0.clone());
+            events.borrow_mut().clear();
+            if method == "click" {
+                let bounds = view.read_with(cx, |v, _| v.suggest.popup_bounds.get());
+                cx.simulate_click(point(bounds.left() + px(20.), bounds.top() + px(18.)), gpui::Modifiers::none());
+            } else {
+                cx.simulate_keystrokes(method);
+            }
+            paint(&view, cx);
+            let events = events.borrow();
+            let taken: Vec<_> = events.iter().filter(|e| matches!(e, EditorEvent::SuggestionTaken { .. })).collect();
+            if method == "escape" || input == "/ta" {
+                assert!(taken.is_empty(), "{input} {method}: {events:?}");
+                if method != "escape" {
+                    assert!(events.contains(&EditorEvent::Command("First".into())));
+                }
+            } else {
+                assert_eq!(taken, vec![&EditorEvent::SuggestionTaken { request, suggestion: items().remove(0) }]);
+                let changed = events.iter().position(|e| *e == EditorEvent::Changed).unwrap();
+                let taken = events.iter().position(|e| matches!(e, EditorEvent::SuggestionTaken { .. })).unwrap();
+                assert!(changed < taken);
+            }
+        }
+    }
+}
+
+#[gpui::test]
 fn pair_and_backspace(cx: &mut TestAppContext) {
     let (view, cx) = open("", cx);
     focus(&view, cx);

@@ -141,6 +141,8 @@ impl Editor {
         self.after_edit(changed, cx);
         if matches!(request.kind, SuggestKind::Command) {
             cx.emit(EditorEvent::Command(item.insert));
+        } else {
+            cx.emit(EditorEvent::SuggestionTaken { request, suggestion: item });
         }
         true
     }

@@ -48,7 +48,7 @@ use crate::layout::{Column, Layout, PADDING, Style, text_width};
 pub use blocks::embed::Embed;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
-pub use passage::Mention;
+pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
 actions!(
@@ -173,6 +173,16 @@ pub enum EditorEvent {
     SaveRequested,
     /// The user `secondary`-clicked a link. The editor does not resolve it.
     OpenLink(Link),
+    /// A link was followed inside a passage.
+    OpenLinkFrom {
+        link: Link,
+        from: PassageSource,
+    },
+    /// A suggestion was written into the text, after `Changed`.
+    SuggestionTaken {
+        request: SuggestRequest,
+        suggestion: Suggestion,
+    },
     /// The user `secondary`-clicked a link that opens a URL.
     OpenUrl(String),
     /// The embeds of the text are not the ones they were: the host resolves them
