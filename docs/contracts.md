@@ -1091,12 +1091,41 @@ Vec<usize>` (the offsets of the folded lines) and `set_folds`, and `EditorEvent:
 the folds of a note in `<vault>/.olivin/folds.json`, never in the note. Keys: none by default
 (`secondary-alt-left` and `secondary-alt-right` change the tab in the app).
 
+```rust
+impl Editor {
+    /// The byte offsets of the starts of the folded lines, sorted.
+    pub fn folds(&self) -> Vec<usize>;
+    /// Folds exactly the lines that start at these offsets. An offset that is not the start of a line that can
+    /// be folded is left out. Emits no `FoldsChanged`.
+    pub fn set_folds(&mut self, folds: &[usize], cx: &mut Context<Self>);
+}
+pub enum EditorEvent { /* … */ FoldsChanged }   // the user folded or unfolded, or an edit moved or opened a fold
+```
+
+- What a fold hides: below a heading, every line up to the next heading of the same or a higher level; below a
+  list item, the lines of its `whole` block after its own first line (`olivin_markdown::blocks`).
+- A fold follows its line through edits: text typed above it moves it. An edit inside what is hidden, a caret
+  that is put there (find, a link to a block, `Editor::edit`, undo) and a selection that reaches into it unfold
+  it: the caret is never in text that is not drawn.
+- Commands, in the table of `commands()`, without keys: `editor:toggle-fold` ("Toggle fold on the current
+  line"), `editor:fold-more` ("Fold more"), `editor:fold-less` ("Fold less"), `editor:fold-all` ("Fold all
+  headings and lists"), `editor:unfold-all` ("Unfold all headings and lists").
+- A field of one line and a passage do not fold.
+
 ### olivin-editor: reading view
 
 `Mode::Reading`: the note as formatted text that cannot be edited. No caret; every piece of markup is hidden; a
 click on a link follows it without the `secondary` modifier; text can be selected and copied; a task box can
 still be ticked. The button of the view header goes Live Preview → Source → Reading (o: "Views and editing
 mode").
+
+- Ticking a task box is the one edit of this mode: it emits `Changed` and is one step of undo. Typing, paste,
+  cut, drop, the formatting commands, replace and `tab` change nothing; `Editor::edit`, `insert` and `set_text`
+  (the host's own changes) still work.
+- Find works (`secondary-f`), replace does not open. Copy works. Suggestions do not open.
+- Embeds are drawn as in Live Preview; a passage in them cannot be edited in this mode, and the linked mentions
+  at the foot of the note cannot either. Their links are followed by a plain click as well.
+- A field of one line has no reading mode: `set_mode` does nothing there, as today.
 
 ### olivin (the app): passages, mentions and block links
 

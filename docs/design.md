@@ -371,6 +371,19 @@ padding 2 and 8, its name in `text`, 12 right of and below the pointer (c). The 
 outline of 1 in `accent` around its row and its rows below (c); the empty part of the tree stands for the vault
 root and gets the outline around the whole tree. A closed folder under a dragged row for 600 ms opens (c).
 
+**Folding** (o: "Folding"). A heading with lines below it and a list item with items below it have an arrow in the
+margin, at the left of their first line: `ChevronDown` of 14 in `text_faint`, its right edge 6 left of the text of
+a heading and 6 left of the dot, the number or the box of a list item, in the middle of the first row of the line.
+It is drawn while the pointer is over that line; under the pointer itself it is `text`. A folded line always shows
+`ChevronRight` in `text_muted`, and behind its text, 6 further, a chip with "…" (`control`, `RADIUS_S`, padding 0
+and 6, `text_muted`). A click on the arrow folds and unfolds; a click on the chip unfolds. What is folded takes no
+height. The arrows are drawn in Live Preview and in Source mode, not in a field of one line (c).
+
+**Reading view** (o: "Views and editing mode"). The note as Live Preview draws it with the caret nowhere: no line
+shows its markup, there is no caret, and nothing can be typed. The pointer is an arrow over text and a hand over a
+link, a tag and a task box. Selected text has `selection` behind it. The button of the view header shows
+`BookOpen` in this mode and goes Live Preview, Source, Reading, Live Preview (c).
+
 **Passages.** A part of another note inside a note.
 - An embedded note keeps its box (see "Elements": embedded note). The text in it is edited where it is: the caret
   and the selection are drawn there, and the box of the passage that has the focus has its border in `accent` (c).
