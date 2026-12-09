@@ -66,6 +66,11 @@ pub enum SidebarEvent {
         from: VaultPath,
         into: Option<VaultPath>,
     },
+    /// "Bookmark" or "Remove bookmark" was chosen for a row.
+    ToggleBookmark {
+        path: VaultPath,
+        is_dir: bool,
+    },
 }
 
 /// One row on screen, owned so it can outlive the entries it was made from.
@@ -101,6 +106,12 @@ enum MenuAction {
     AddToBoard(VaultPath),
     NewNote(Option<VaultPath>),
     NewFolder(Option<VaultPath>),
+    /// Whether the row is bookmarked already decides the label.
+    Bookmark {
+        path: VaultPath,
+        is_dir: bool,
+        bookmarked: bool,
+    },
 }
 
 impl MenuAction {
@@ -113,6 +124,8 @@ impl MenuAction {
             Self::NewNote(None) => "New note",
             Self::NewFolder(Some(_)) => "New folder here",
             Self::NewFolder(None) => "New folder",
+            Self::Bookmark { bookmarked: false, .. } => "Bookmark",
+            Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
     }
 }
@@ -184,6 +197,8 @@ pub struct Sidebar {
     list_area: Rc<RefCell<Bounds<Pixels>>>,
     /// Whether a whiteboard is open, which adds a file's "Add to whiteboard".
     board_open: bool,
+    /// The files and folders that are bookmarked, which the menu's last item says.
+    bookmarked: HashSet<VaultPath>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -205,6 +220,7 @@ impl Sidebar {
             drag: None,
             list_area: Rc::new(RefCell::new(Bounds::default())),
             board_open: false,
+            bookmarked: HashSet::new(),
         };
         sidebar.refresh();
         sidebar
@@ -256,6 +272,23 @@ impl Sidebar {
     /// a board is open.
     pub fn set_board_open(&mut self, open: bool, cx: &mut Context<Self>) {
         self.board_open = open;
+        cx.notify();
+    }
+
+    /// The files and folders that are bookmarked.
+    pub fn set_bookmarked(&mut self, bookmarked: HashSet<VaultPath>, cx: &mut Context<Self>) {
+        self.bookmarked = bookmarked;
+        cx.notify();
+    }
+
+    /// Opens the folder `path` and its parents and scrolls its row into view.
+    pub fn reveal(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        self.expanded.extend(folders_to_open(path));
+        self.expanded.insert(path.clone());
+        self.refresh();
+        if let Some(index) = row_index(&self.rows, path) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        }
         cx.notify();
     }
 
@@ -454,7 +487,9 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = menu_actions(target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open).len();
+        let items =
+            menu_actions(target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked)
+                .len();
         let at = menu_at(position, *self.area.borrow(), items);
         self.rename = None;
         self.menu = Some(Menu { target, at });
@@ -534,6 +569,9 @@ impl Sidebar {
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
             MenuAction::NewNote(path) => cx.emit(SidebarEvent::NewNoteIn(path.clone())),
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
+            MenuAction::Bookmark { path, is_dir, .. } => {
+                cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
+            }
         }
         cx.notify();
     }
@@ -542,7 +580,8 @@ impl Sidebar {
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let menu = self.menu.as_ref()?;
         let theme = theme(cx).clone();
-        let actions = menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open);
+        let actions =
+            menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked);
         let items = actions.into_iter().enumerate().map(|(index, action)| {
             // A destructive item says so before it is under the pointer.
             let text = if matches!(action, MenuAction::Delete(_)) { theme.error } else { theme.text };
@@ -625,8 +664,12 @@ fn guide_levels(depth: usize) -> Range<usize> {
 
 /// What a right click on `target` offers: `None` for the empty space below the
 /// rows, otherwise the row and whether it is a folder.
-fn menu_actions(target: Option<(&VaultPath, bool)>, board_open: bool) -> Vec<MenuAction> {
-    match target {
+fn menu_actions(
+    target: Option<(&VaultPath, bool)>,
+    board_open: bool,
+    bookmarked: &HashSet<VaultPath>,
+) -> Vec<MenuAction> {
+    let mut actions = match target {
         None => vec![MenuAction::NewNote(None), MenuAction::NewFolder(None)],
         Some((path, true)) => vec![
             MenuAction::NewNote(Some(path.clone())),
@@ -641,7 +684,11 @@ fn menu_actions(target: Option<(&VaultPath, bool)>, board_open: bool) -> Vec<Men
             }
             actions
         }
+    };
+    if let Some((path, is_dir)) = target {
+        actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
     }
+    actions
 }
 
 /// The height a menu of `items` items takes.
@@ -651,7 +698,7 @@ fn menu_height(items: usize) -> f32 {
 
 /// Where a menu of `items` items opened at `position` goes, kept inside `area`
 /// so it never leaves the sidebar.
-fn menu_at(position: Point<Pixels>, area: Bounds<Pixels>, items: usize) -> Point<Pixels> {
+pub(crate) fn menu_at(position: Point<Pixels>, area: Bounds<Pixels>, items: usize) -> Point<Pixels> {
     let right = (f32::from(area.size.width) - MENU_WIDTH).max(0.0);
     let bottom = (f32::from(area.size.height) - menu_height(items)).max(0.0);
     let x = (f32::from(position.x) - f32::from(area.origin.x)).clamp(0.0, right);
@@ -939,7 +986,7 @@ impl Sidebar {
     pub(crate) fn menu_for_test(&self) -> Vec<&'static str> {
         let Some(menu) = self.menu.as_ref() else { return Vec::new() };
         let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-        menu_actions(target, self.board_open).iter().map(MenuAction::label).collect()
+        menu_actions(target, self.board_open, &self.bookmarked).iter().map(MenuAction::label).collect()
     }
 
     /// Where a dragged row would land: `None` for no target at all, then `None`
@@ -1069,13 +1116,19 @@ mod tests {
         let folder = path("notes");
         let file = path("notes/a.md");
         let labels = |target: Option<(&VaultPath, bool)>, board_open: bool| {
-            menu_actions(target, board_open).iter().map(MenuAction::label).collect::<Vec<_>>()
+            menu_actions(target, board_open, &HashSet::new()).iter().map(MenuAction::label).collect::<Vec<_>>()
         };
 
         assert_eq!(labels(None, false), ["New note", "New folder"]);
-        assert_eq!(labels(Some((&folder, true)), false), ["New note here", "New folder here", "Rename", "Delete"]);
-        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete"]);
-        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard"]);
+        assert_eq!(
+            labels(Some((&folder, true)), false),
+            ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
+        );
+        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark"]);
+        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        let marked = HashSet::from([file.clone()]);
+        let actions = menu_actions(Some((&file, false)), false, &marked);
+        assert_eq!(actions.last().map(MenuAction::label), Some("Remove bookmark"));
     }
 }
 
@@ -1195,6 +1248,7 @@ mod ui_tests {
             SidebarEvent::NewFolderIn(path) => format!("new folder in {}", place(path)),
             SidebarEvent::AddToBoard(path) => format!("add {} to the board", path.as_str()),
             SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
+            SidebarEvent::ToggleBookmark { path, is_dir } => format!("bookmark {} {is_dir}", path.as_str()),
         }
     }
 
@@ -1207,7 +1261,7 @@ mod ui_tests {
         view.read_with(cx, |view, _| {
             let Some(menu) = view.menu.as_ref() else { return Vec::new() };
             let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-            menu_actions(target, view.board_open).iter().map(MenuAction::label).collect()
+            menu_actions(target, view.board_open, &view.bookmarked).iter().map(MenuAction::label).collect()
         })
     }
 
@@ -1231,11 +1285,11 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark"]);
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
 
         click(&view, cx, "menu-item-2");
         assert!(!menu_open(&view, cx));
@@ -1248,7 +1302,7 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-0");
-        assert_eq!(labels(&view, cx), ["New note here", "New folder here", "Rename", "Delete"]);
+        assert_eq!(labels(&view, cx), ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]);
 
         click(&view, cx, "menu-item-0");
         assert!(!menu_open(&view, cx));
