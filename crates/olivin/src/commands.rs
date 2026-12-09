@@ -56,6 +56,9 @@ commands! {
     Tab9, "workspace:goto-tab-9", "Go to tab 9", Some("secondary-9");
     Quit, "app:quit", "Quit Olivin", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
+    ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
+    CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
+    CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;
 }
 
 pub fn all() -> &'static [Command] {

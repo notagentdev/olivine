@@ -4,11 +4,12 @@
 //! Nothing here touches a window, so a whole vault's embeds can be resolved and
 //! tested on their own. The editor draws what it is given; this decides it.
 
+use std::ops::Range;
 use std::path::Path;
 
 use olivin_core::{FileKind, Link, VaultPath};
 use olivin_editor::Embed;
-use olivin_markdown::parse;
+use olivin_markdown::{SpanKind, block_by_id, blocks, blocks_of, id_edit, section_of, syntax};
 
 use crate::Session;
 
@@ -16,28 +17,42 @@ use crate::Session;
 const PICTURES: [&str; 8] = ["avif", "bmp", "gif", "jpeg", "jpg", "png", "svg", "webp"];
 
 /// What every one of `links`, written in `from`, shows in the editor.
-pub(crate) fn resolve(session: &Session, from: &VaultPath, links: Vec<Link>) -> Vec<(Link, Embed)> {
+pub(crate) fn resolve(
+    session: &Session,
+    from: &VaultPath,
+    links: Vec<Link>,
+    read: impl Fn(&VaultPath) -> Option<String>,
+) -> Vec<(Link, Embed)> {
     let root = session.vault().root();
     links
         .into_iter()
         .map(|link| {
-            let embed = embed_of(session, root, from, &link);
+            let embed = embed_of(session, root, from, &link, &read);
             (link, embed)
         })
         .collect()
 }
 
 /// What one link shows.
-fn embed_of(session: &Session, root: &Path, from: &VaultPath, link: &Link) -> Embed {
+fn embed_of(
+    session: &Session,
+    root: &Path,
+    from: &VaultPath,
+    link: &Link,
+    read: &impl Fn(&VaultPath) -> Option<String>,
+) -> Embed {
     let target = link.target.trim();
     // A link to a note that is not there shows its name, like any other file.
     let Some(path) = session.index().resolve(target, from) else {
         return Embed::File { name: file_name(target) };
     };
     match path.kind() {
-        FileKind::Note => match session.read_note(path) {
-            Ok(text) => Embed::Note { name: path.stem().to_string(), text: section(&text, link.heading.as_deref()) },
-            Err(_) => Embed::File { name: path.file_name().to_string() },
+        FileKind::Note => match read(path) {
+            Some(text) => {
+                let text = part(&text, link.heading.as_deref()).and_then(|part| part.shown(&text)).unwrap_or(text);
+                Embed::Note { name: path.stem().to_string(), text }
+            }
+            None => Embed::File { name: path.file_name().to_string() },
         },
         _ if picture(path) => Embed::Image(path.to_fs(root)),
         _ => Embed::File { name: path.file_name().to_string() },
@@ -55,64 +70,76 @@ fn file_name(target: &str) -> String {
     if name.is_empty() { target.to_string() } else { name.to_string() }
 }
 
-/// The part of `text` a link's `#` asks for: a heading's section, from the
-/// heading to the next one of the same or a higher level, or the paragraph a
-/// block id marks. The whole text when it asks for nothing or for what is not
-/// there.
-fn section(text: &str, heading: Option<&str>) -> String {
-    let Some(heading) = heading.map(str::trim).filter(|heading| !heading.is_empty()) else {
-        return text.to_string();
-    };
-    match heading.strip_prefix('^') {
-        Some(id) => block(text, id).unwrap_or_else(|| text.to_string()),
-        None => heading_section(text, heading).unwrap_or_else(|| text.to_string()),
+/// A source range, and the marker (if any) hidden from an editable embed.
+#[derive(Clone, Debug)]
+pub(crate) struct Part {
+    pub(crate) range: Range<usize>,
+    marker: Option<(Range<usize>, String)>,
+}
+
+impl Part {
+    pub(crate) fn new(range: Range<usize>) -> Self {
+        Self { range, marker: None }
     }
-}
 
-/// `text` from the heading called `heading` to the next one that ends it.
-fn heading_section(text: &str, heading: &str) -> Option<String> {
-    let headings = parse(text).headings;
-    let start = headings.iter().find(|candidate| candidate.text.eq_ignore_ascii_case(heading))?;
-    let end = headings
-        .iter()
-        .find(|candidate| candidate.offset > start.offset && candidate.level <= start.level)
-        .map_or(text.len(), |next| next.offset);
-    text.get(start.offset..end).map(|section| section.trim_end().to_string())
-}
-
-/// The paragraph that carries the block id `id`, without the id itself. An id
-/// alone on its line names the paragraph above it.
-fn block(text: &str, id: &str) -> Option<String> {
-    let marker = format!("^{id}");
-    let lines: Vec<&str> = text.split('\n').collect();
-    let marked = lines.iter().position(|line| line.split_whitespace().last() == Some(marker.as_str()))?;
-    let anchor = if lines.get(marked).is_some_and(|line| line.trim() == marker) {
-        let mut blank = marked;
-        while blank > 0 && lines.get(blank - 1).is_some_and(|line| line.trim().is_empty()) {
-            blank -= 1;
+    pub(crate) fn shown(&self, source: &str) -> Option<String> {
+        if let Some((marker, _)) = &self.marker {
+            let before = source.get(self.range.start..marker.start)?;
+            let after = source.get(marker.end..self.range.end)?;
+            Some(format!("{before}{after}"))
+        } else {
+            Some(source.get(self.range.clone())?.to_owned())
         }
-        blank.checked_sub(1)?
-    } else {
-        marked
-    };
-    let mut start = anchor;
-    while start > 0 && !lines.get(start - 1).is_some_and(|line| line.trim().is_empty()) {
-        start -= 1;
     }
-    let found: Vec<&str> = lines
-        .iter()
-        .enumerate()
-        .take(anchor + 1)
-        .skip(start)
-        .map(|(index, line)| if index == marked { strip(line, marker.as_str()) } else { line.trim_end() })
-        .filter(|line| !line.is_empty())
-        .collect();
-    Some(found.join("\n"))
+
+    /// The new source bytes, plus their corresponding part for the next key.
+    pub(crate) fn replace(&self, mut text: String) -> Option<(String, Self)> {
+        let mut next = Self::new(self.range.start..self.range.start + text.len());
+        if let Some((_, id)) = &self.marker
+            && !text.is_empty()
+        {
+            let parsed = blocks(&text);
+            let edit = id_edit(&text, parsed.first()?, id);
+            if edit.text.is_empty() {
+                return None;
+            }
+            let start = self.range.start + edit.range.start;
+            next.marker = Some((start..start + edit.text.len(), id.clone()));
+            next.range.end += edit.text.len();
+            text.replace_range(edit.range, &edit.text);
+        }
+        Some((text, next))
+    }
 }
 
-/// `line` without a trailing `marker`.
-fn strip<'a>(line: &'a str, marker: &str) -> &'a str {
-    line.trim_end().strip_suffix(marker).map_or(line.trim_end(), |rest| rest.trim_end())
+/// Missing anchors have no writable range; the embed preview falls back to the note.
+pub(crate) fn part(text: &str, heading: Option<&str>) -> Option<Part> {
+    let Some(heading) = heading.map(str::trim).filter(|heading| !heading.is_empty()) else {
+        return Some(Part::new(0..text.len()));
+    };
+    let parsed = syntax(text);
+    let blocks = blocks_of(text, &parsed);
+    let Some(id) = heading.strip_prefix('^') else {
+        return blocks.get(section_of(text, &parsed, &blocks, heading)?).map(|block| Part::new(block.whole.clone()));
+    };
+    let block = blocks.get(block_by_id(&blocks, id)?)?;
+    let id = block.id.clone()?;
+    let marker = format!("^{id}");
+    let trailing = text.get(block.own.end..block.whole.end)?;
+    let hidden = if trailing.trim() == marker {
+        block.own.end..block.whole.end
+    } else {
+        let span = parsed.spans.iter().rev().find(|span| {
+            span.kind == SpanKind::BlockId
+                && span.range.start >= block.own.start
+                && span.range.end <= block.own.end
+                && text.get(span.range.clone()) == Some(marker.as_str())
+        })?;
+        let prefix = text.get(block.own.start..span.range.start)?;
+        let start = span.range.start - usize::from(prefix.ends_with([' ', '\t']));
+        start..span.range.end
+    };
+    Some(Part { range: block.whole.clone(), marker: Some((hidden, id)) })
 }
 
 #[cfg(test)]
@@ -155,7 +182,7 @@ mod tests {
 
     /// What one embed of a note shows.
     fn show(session: &Session, from: &str, link: Link) -> Embed {
-        let resolved = resolve(session, &path(from), vec![link]);
+        let resolved = resolve(session, &path(from), vec![link], |path| session.read_note(path).ok());
         resolved.into_iter().next().map(|(_, embed)| embed).expect("one embed")
     }
 
@@ -189,7 +216,7 @@ mod tests {
         let (_dir, session) = vault(&[("s.md", text)]);
         assert_eq!(
             show(&session, "a.md", embed("s", Some("Two"))),
-            Embed::Note { name: "s".to_string(), text: "## Two\n\nb\n\n### Deep\n\nc".to_string() }
+            Embed::Note { name: "s".to_string(), text: "## Two\n\nb\n\n### Deep\n\nc\n".to_string() }
         );
     }
 
@@ -208,7 +235,7 @@ mod tests {
         let (_dir, session) = vault(&[("b.md", text)]);
         assert_eq!(
             show(&session, "a.md", embed("b", Some("^b"))),
-            Embed::Note { name: "b".to_string(), text: "two\nmore".to_string() }
+            Embed::Note { name: "b".to_string(), text: "two\nmore\n".to_string() }
         );
     }
 
@@ -218,8 +245,29 @@ mod tests {
         let (_dir, session) = vault(&[("q.md", text)]);
         assert_eq!(
             show(&session, "a.md", embed("q", Some("^q"))),
-            Embed::Note { name: "q".to_string(), text: "> quote".to_string() }
+            Embed::Note { name: "q".to_string(), text: "> quote\n".to_string() }
         );
+    }
+
+    #[test]
+    fn a_list_item_includes_nested_items_and_hides_only_its_own_id() {
+        let text = "Intro\n\n- Item ^id\n  - First ^nested\n  - Second\n\nOutro";
+        let start = text.find("- Item").unwrap();
+        let end = text.find("\n\nOutro").unwrap() + 1;
+        let part = part(text, Some("^id")).unwrap();
+        assert_eq!(part.range, start..end);
+        assert_eq!(part.shown(text).unwrap(), "- Item\n  - First ^nested\n  - Second\n");
+    }
+
+    #[test]
+    fn an_id_on_its_own_line_is_included_in_the_range_below_a_table() {
+        let table = "| a |\n| --- |\n| b |\n";
+        let text = format!("Intro\n\n{table}\n^table\n\nOutro");
+        let part = part(&text, Some("^table")).unwrap();
+        assert_eq!(text.get(part.range.clone()).unwrap(), format!("{table}\n^table\n"));
+        assert_eq!(part.shown(&text).unwrap(), table);
+        let (replacement, _) = part.replace(table.replace("b", "c")).unwrap();
+        assert_eq!(replacement, format!("{}\n^table\n", table.replace("b", "c")));
     }
 
     #[test]
@@ -232,8 +280,10 @@ mod tests {
     fn every_link_keeps_its_place() {
         let (_dir, session) = vault(&[("s.md", "s"), ("p.png", "p")]);
         let links = vec![embed("s", None), embed("p.png", None), embed("gone.doc", None)];
-        let resolved: Vec<Embed> =
-            resolve(&session, &path("a.md"), links.clone()).into_iter().map(|(_, embed)| embed).collect();
+        let resolved: Vec<Embed> = resolve(&session, &path("a.md"), links.clone(), |path| session.read_note(path).ok())
+            .into_iter()
+            .map(|(_, embed)| embed)
+            .collect();
         assert_eq!(resolved.len(), 3);
         assert!(matches!(resolved.first(), Some(Embed::Note { .. })));
         assert!(matches!(resolved.get(1), Some(Embed::Image(_))));
@@ -255,13 +305,14 @@ mod tests {
         let (session, _) = Session::load(&root).expect("a vault");
 
         let started = Instant::now();
-        let none = resolve(&session, &path("note-0.md"), Vec::new());
+        let read = |path: &VaultPath| session.read_note(path).ok();
+        let none = resolve(&session, &path("note-0.md"), Vec::new(), read);
         println!("a note with no embed: {:?} for {} embeds", started.elapsed(), none.len());
         assert!(none.is_empty());
 
         let links = vec![embed("note-1", None), embed("note-2", None), embed("note-3", Some("#Body"))];
         let started = Instant::now();
-        let shown = resolve(&session, &path("note-0.md"), links);
+        let shown = resolve(&session, &path("note-0.md"), links, read);
         println!("a note with three embeds: {:?} for {} embeds", started.elapsed(), shown.len());
         assert_eq!(shown.len(), 3);
     }

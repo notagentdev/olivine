@@ -193,6 +193,9 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:toggle-source",
         "file:rename",
         "command-palette:open",
+        "editor:toggle-mentions",
+        "editor:copy-block-link",
+        "editor:copy-block-embed",
     ];
     assert_eq!(all().len(), expected.len());
     for id in expected {

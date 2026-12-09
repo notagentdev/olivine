@@ -1,0 +1,290 @@
+use std::fs;
+
+use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px};
+use olivin_editor::layout::text_width;
+use olivin_editor::{EditorEvent, Embed, Mention};
+use olivin_markdown::parse;
+
+use super::Workspace;
+use crate::root::Launch;
+use crate::settings;
+use crate::ui_tests::{
+    Fixture, active_path, advance, bounds, disk, opening, path, repaint, start, status, text, workspace,
+};
+
+const ITEM: &str = "- item ^id\n  - one\n  - two\n";
+const SOURCE: &str = "- item ^id\n  - one\n  - two\n\nOutside\n";
+const HOST: &str = "![[Note#^id]]\n";
+
+fn launch(fixture: &Fixture, open: &[&str]) -> Launch {
+    Launch { open: open.iter().map(|name| (*name).into()).collect(), ..opening(fixture) }
+}
+
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    repaint(cx);
+}
+
+fn type_keys(cx: &mut VisualTestContext, keys: &str) {
+    for key in keys.chars() {
+        cx.simulate_input(&key.to_string());
+        repaint(cx);
+    }
+}
+
+fn command(cx: &mut VisualTestContext, title: &str) {
+    press(cx, "secondary-p");
+    cx.simulate_input(title);
+    repaint(cx);
+    press(cx, "enter");
+}
+
+fn open(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, name: &str) {
+    workspace.update_in(cx, |ws, window, cx| ws.open_path(&path(name), window, cx));
+    repaint(cx);
+}
+
+fn emit(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, event: EditorEvent) {
+    let editor = cx.read(|app| workspace.read(app).note_for_test().unwrap().clone());
+    cx.update(|_, app| editor.update(app, |_, cx| cx.emit(event)));
+    repaint(cx);
+}
+
+fn mentions(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<Mention> {
+    cx.read(|app| workspace.read(app).mentions_for_test())
+}
+
+fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+    cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()))
+}
+
+fn click_excerpt(cx: &mut VisualTestContext, y: f32) {
+    let document = bounds(cx, "document");
+    cx.simulate_click(point(document.center().x, document.top() + px(y)), Modifiers::default());
+    repaint(cx);
+}
+
+#[gpui::test]
+fn a_closed_embed_source_is_edited_in_place_after_the_delay(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(
+        cx.read(|app| ws.read(app).embeds_trace[0].1.clone()),
+        Embed::Note { name: "Note".into(), text: ITEM.replace(" ^id", "") }
+    );
+    // One source line above the embed; click the end of the first passage line.
+    click_excerpt(cx, 101.);
+    type_keys(cx, "abcde");
+    assert_eq!(text(cx, &ws).as_deref(), Some(HOST));
+    advance(cx, 999);
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+    advance(cx, 1);
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE.replace("item", "itemabcde"));
+}
+
+#[gpui::test]
+fn an_open_embed_source_updates_with_one_undo_and_saves(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Note.md", "Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    click_excerpt(cx, 101.);
+    type_keys(cx, "x");
+    press(cx, "secondary-1");
+    let edited = SOURCE.replace("item", "itemx");
+    assert_eq!(text(cx, &ws).as_deref(), Some(edited.as_str()));
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), edited);
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some(SOURCE));
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+}
+
+#[gpui::test]
+fn pending_passages_are_opened_and_save_all_flushes_them(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    click_excerpt(cx, 101.);
+    type_keys(cx, "x");
+    let edited = SOURCE.replace("item", "itemx");
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+    ws.update_in(cx, |ws, _, cx| ws.save_all(cx));
+    assert_eq!(disk(&fixture, "Note.md"), edited);
+    repaint(cx);
+    type_keys(cx, "y");
+    open(cx, &ws, "Note.md");
+    assert_eq!(disk(&fixture, "Note.md"), edited);
+    assert_eq!(text(cx, &ws), Some(SOURCE.replace("item", "itemxy")));
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), SOURCE.replace("item", "itemxy"));
+}
+
+#[gpui::test]
+fn a_stale_anchor_does_not_overwrite_the_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    let without_anchor = SOURCE.replace(" ^id", "");
+    fs::write(fixture.root.join("Note.md"), &without_anchor).unwrap();
+    emit(cx, &ws, EditorEvent::EmbedEdited { link: parse(HOST).links.remove(0), text: "stale".into() });
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), without_anchor);
+}
+
+#[gpui::test]
+fn mentions_are_ordered_by_daily_date_then_path_and_grouped_by_block(cx: &mut TestAppContext) {
+    let today = "2026-03-02";
+    let yesterday = "2026-03-01";
+    let fixture = Fixture::new(&[
+        ("Host.md", "[[Host]]"),
+        ("2026-03-01.md", "# Heading [[Host]]\n\nNot part of the heading line.\n"),
+        ("2026-03-02.md", "# Parent\n\n- Top\n  - [[Host]] nested\n    - Child\n"),
+        ("Alpha.md", "# First\n\n## Second\n\n![[Host]] and [[Host]]\n"),
+    ]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    let actual = mentions(cx, &ws);
+    let rows: Vec<_> = actual
+        .iter()
+        .map(|mention| {
+            (
+                mention.source.as_str(),
+                mention.crumbs.iter().map(String::as_str).collect::<Vec<_>>(),
+                mention.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (today, vec!["Parent", "Top"], "  - [[Host]] nested\n    - Child\n"),
+            (yesterday, vec![], "# Heading [[Host]]\n"),
+            ("Alpha", vec!["First", "Second"], "![[Host]] and [[Host]]\n"),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_mention_keeps_the_caret_and_opens_at_its_block(cx: &mut TestAppContext) {
+    let original = "Unrelated\n\n[[Host]] tail\n\nKeep this.\n";
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", original)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let id = mentions(cx, &ws)[0].id.clone();
+    // Text, header gap, mentions header and source label above the child.
+    click_excerpt(cx, 171.);
+    type_keys(cx, "abcde");
+    assert_eq!(text(cx, &ws).as_deref(), Some("Host"));
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Source.md"), original.replace("tail", "tailabcde"));
+    assert_eq!(mentions(cx, &ws)[0].id, id);
+    let document = bounds(cx, "document");
+    let x = document.center().x - px(text_width(document.size.width.into()) / 2.) + px(42.);
+    cx.simulate_click(point(x, document.top() + px(151.)), Modifiers::default());
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Source.md"));
+    cx.update(|window, app| {
+        let editor = ws.read(app).note_for_test().unwrap().read(app);
+        assert_eq!(editor.cursor(), "Unrelated\n\n".len());
+        assert!(editor.focus_handle(app).is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn toggle_mentions_persists_the_setting(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "[[Host]]")]);
+    let file = fixture.dir.path().join("settings.json");
+    settings::save_to(&file, &settings::Settings { mentions_in_note: false, ..Default::default() }).unwrap();
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |ws, _, cx| ws.set_settings_file(file.clone(), cx));
+    repaint(cx);
+    assert!(mentions(cx, &ws).is_empty());
+    command(cx, "toggle linked mentions in the note");
+    assert!(settings::load_from(&file).mentions_in_note);
+    assert_eq!(mentions(cx, &ws).len(), 1);
+    command(cx, "toggle linked mentions in the note");
+    assert!(!settings::load_from(&file).mentions_in_note);
+    assert!(mentions(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn saving_a_new_link_refreshes_mentions_in_an_open_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md", "Source.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    cx.simulate_input("[[Host");
+    repaint(cx);
+    press(cx, "secondary-1");
+    assert!(mentions(cx, &ws).is_empty());
+    advance(cx, 1000);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Host.md"));
+    assert_eq!(mentions(cx, &ws)[0].text, "[[Host]]");
+}
+
+#[gpui::test]
+fn open_link_moves_the_caret_to_the_part_or_start(cx: &mut TestAppContext) {
+    let source = "Start\n\n# Heading\n\nBlock ^id\n";
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Note.md", source)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    for (link, start) in [("[[Note#Heading]]", 7), ("[[Note#^id]]", 18), ("[[#Missing]]", 0)] {
+        emit(cx, &ws, EditorEvent::OpenLink(parse(link).links.remove(0)));
+        assert_eq!(active_path(cx, &ws).as_deref(), Some("Note.md"));
+        assert_eq!(cx.read(|app| ws.read(app).note_for_test().unwrap().read(app).cursor()), start);
+    }
+}
+
+#[gpui::test]
+fn copy_block_commands_insert_reuse_and_undo_an_id(cx: &mut TestAppContext) {
+    let source = "---\nkey: value\n---\n\n# Heading\n\nParagraph";
+    let fixture = Fixture::new(&[("Note.md", source)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Note.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    ws.update_in(cx, |ws, window, cx| ws.move_caret(&path("Note.md"), source.len(), window, cx));
+    command(cx, "copy link to block");
+    let written = text(cx, &ws).unwrap();
+    let id = written.strip_prefix(&format!("{source} ^")).unwrap();
+    assert_eq!(id.len(), 6);
+    assert!(id.bytes().all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase()));
+    assert_eq!(clipboard(cx).unwrap(), format!("[[Note#^{id}]]"));
+    command(cx, "copy embed of block");
+    assert_eq!(text(cx, &ws).as_deref(), Some(written.as_str()));
+    assert_eq!(clipboard(cx).unwrap(), format!("![[Note#^{id}]]"));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some(source));
+    ws.update_in(cx, |ws, window, cx| ws.move_caret(&path("Note.md"), source.find('#').unwrap(), window, cx));
+    command(cx, "copy link to block");
+    assert_eq!(clipboard(cx).as_deref(), Some("[[Note#Heading]]"));
+    assert_eq!(text(cx, &ws).as_deref(), Some(source));
+    ws.update_in(cx, |ws, window, cx| ws.move_caret(&path("Note.md"), 0, window, cx));
+    command(cx, "copy link to block");
+    assert_eq!(clipboard(cx).as_deref(), Some("[[Note#Heading]]"));
+    assert_eq!(status(cx, &ws).as_deref(), Some("This block cannot carry an id"));
+    assert_eq!(text(cx, &ws).as_deref(), Some(source));
+}
+
+#[gpui::test]
+#[ignore = "generates a ten-thousand-note vault"]
+fn mentions_of_five_hundred_notes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    olivin_vault::generate_vault(&fixture.root, 9499, 1).unwrap();
+    fs::write(fixture.root.join("BenchmarkMentionTarget.md"), "Target").unwrap();
+    for i in 0..500 {
+        fs::write(fixture.root.join(format!("BenchmarkSource{i}.md")), "[[BenchmarkMentionTarget]]").unwrap();
+    }
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["BenchmarkMentionTarget.md"]));
+    let ws = workspace(cx, &root);
+    assert_eq!(mentions(cx, &ws).len(), 500);
+    let (total, main) = cx.read(|app| ws.read(app).mentions_timing_for_test()).unwrap();
+    println!("500 mentions / 10,000 notes: {total:?} request to set_mentions, {main:?} on the main thread");
+}
