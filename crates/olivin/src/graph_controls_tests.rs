@@ -487,7 +487,7 @@ fn the_menu_of_a_tag_searches_for_it(cx: &mut TestAppContext) {
     open_menu(cx, &ws, "#idea");
     assert_eq!(menu_rows(cx, &ws), ["Search for this tag"]);
     click(cx, "graph-menu-item-0");
-    assert_eq!(cx.read(|app| ws.read(app).search_query_for_test().to_owned()), "tag:#idea");
+    assert_eq!(cx.read(|app| ws.read(app).search_query_for_test(app)), "tag:#idea");
 }
 
 #[gpui::test]
