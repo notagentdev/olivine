@@ -26,6 +26,9 @@ pub mod switcher;
 pub mod tabs;
 pub mod tags;
 pub mod tree;
+pub mod tree_sort;
+#[cfg(test)]
+mod tree_sort_tests;
 pub mod workspace;
 
 pub(crate) mod embeds;
@@ -51,7 +54,11 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod bookmarks_tests;
+#[cfg(test)]
 mod commands_tests;
+#[cfg(test)]
+mod folds_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]

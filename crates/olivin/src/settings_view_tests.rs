@@ -371,8 +371,11 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     cx.simulate_input("tab");
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
-    assert_eq!(titles.len(), 12);
-    assert!(titles.iter().all(|id| id.starts_with("workspace:")), "{titles:?}");
+    assert_eq!(titles.len(), 13);
+    assert!(
+        titles.iter().all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"),
+        "{titles:?}"
+    );
 
     press(cx, "secondary-a");
     cx.simulate_input("shift");
@@ -411,4 +414,13 @@ fn hotkeys_applied_again_swap_keys_and_give_them_back(cx: &mut TestAppContext) {
     press(cx, "secondary-shift-n");
     assert_eq!(titles(cx, &setup.workspace).len(), 4);
     assert!(titles(cx, &setup.workspace)[3].ends_with(".canvas"));
+}
+
+#[gpui::test]
+fn the_reading_button_puts_the_open_note_in_the_reading_view(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    open_settings(cx, &setup);
+    click_on(cx, "settings-mode-reading");
+    assert_eq!(editor_modes(cx, &setup.workspace), [Mode::Reading]);
+    assert_eq!(saved(&setup)["editor_mode"], "reading");
 }

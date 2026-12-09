@@ -648,6 +648,13 @@ impl SettingsView {
                         |this, _, cx| this.set_mode(Mode::Source, cx),
                         cx,
                     ),
+                    self.button(
+                        "settings-mode-reading",
+                        "Reading",
+                        mode == Mode::Reading,
+                        |this, _, cx| this.set_mode(Mode::Reading, cx),
+                        cx,
+                    ),
                 ];
                 vec![
                     row(
