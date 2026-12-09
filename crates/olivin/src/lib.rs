@@ -23,6 +23,7 @@ pub mod session;
 pub mod sidebar;
 pub mod switcher;
 pub mod tabs;
+pub mod tags;
 pub mod tree;
 pub mod workspace;
 
@@ -32,6 +33,7 @@ pub(crate) mod history;
 mod modal;
 pub(crate) mod settings;
 pub(crate) mod settings_view;
+mod suggest;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
@@ -53,6 +55,10 @@ mod move_tests;
 mod outline_tests;
 #[cfg(test)]
 mod settings_view_tests;
+#[cfg(test)]
+mod suggest_tests;
+#[cfg(test)]
+mod tags_tests;
 #[cfg(test)]
 mod ui_tests;
 

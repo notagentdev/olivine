@@ -769,6 +769,11 @@ impl SearchIndex {
 }
 ```
 
+- `SearchIndex` is `Clone`, `Send` and `Sync`. A clone is a view of the index as it is at that moment: it shares
+  the texts (none is copied; about 1 ms for 10,000 notes), and a later `set`, `remove` or `set_tags` on either does
+  not change the other. It is how a walk over every text (`search`, `unlinked_mentions`) runs off the main thread:
+  clone on the main thread, search in a background task.
+
 - `tags`: every tag of the vault without its `#`, and every parent of a nested tag (`a` for `a/b`), sorted by name
   without case. `notes` counts the notes that have the tag or a tag below it, each note once. Tags that differ only
   in case are one tag, spelled as first met in path order. `tagged` gives those notes, sorted.
@@ -1057,6 +1062,27 @@ pub fn commands() -> &'static [EditorCommand];      // every command of the edit
   `alt-delete` delete the word before and after the caret.
 - A single-line editor has none of these but the two word deletes.
 
+### olivin-editor: what a host learns of a row that was taken and of a link in a passage
+
+```rust
+pub enum EditorEvent {
+    /* … */
+    /// A row of the suggestions was taken and written into the text: the request it answered and the row.
+    /// Emitted after `Changed`. Not for `Command` rows: those emit `Command`.
+    SuggestionTaken { request: SuggestRequest, suggestion: Suggestion },
+    /// A link inside a passage was followed. In place of `OpenLink`, which stays for the links of the note itself.
+    OpenLinkFrom { link: Link, from: PassageSource },
+}
+/// The passage an event came from: an embed, by the link that embeds it, or a mention, by its id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PassageSource { Embed(Link), Mention(String) }
+```
+
+- The app resolves a link of `OpenLinkFrom` from the note the passage shows, not from the note it is shown in.
+- A picture whose file could not be read or decoded is tried again when `set_embeds` is called again for it, and a
+  picture whose file changed is drawn anew then: no failed load and no old picture is kept for the life of the
+  window.
+
 ### olivin-editor: folding
 
 A heading and a list item that has items below it can be folded from an arrow in the margin, shown under the
@@ -1120,9 +1146,11 @@ For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with a
 
 `secondary-,` opens the settings as a modal with a list of sections at the left (o: "Settings"): Editor (default
 mode, mentions in the note), Files and links (new notes, attachments), Appearance (theme), Hotkeys (every command
-of the table with its key; a click on the key takes the next key press as the new one, a cross gives the default
-back; a key that two commands have is marked), Daily notes, Templates. The first, third and fourth write
-`settings.json`, the others `<vault>/.olivin/config.json`. Every change holds at once; there is no save button.
+of the table with its key; a click on the key takes the next key press as the new one, `backspace` then takes the
+key away, a cross gives the default back; a key that two commands have is marked; a change works at once, without
+a restart), Daily notes, Templates, File recovery (`Recovery`). The first, third and fourth write `settings.json`,
+the others `<vault>/.olivin/config.json` through `Session::set_config`. Every change holds at once; there is no
+save button.
 
 ### olivin (the app): more panels
 

@@ -332,6 +332,16 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
   nested tag, and at the right end, 12 from the edge, the count of its notes in `FONT_UI_SMALLER`, `text_faint`.
   16 further in per level. Sorted by name. Under the pointer `surface_hover`. A vault without tags: "No tags" in
   `text_faint`, 12 from the edges.
+- Properties (o: "Properties view"): the fourth tab, icon `Info`. One row per property of the open note, 30 high,
+  12 from the edges: the key in `text_muted`, `FONT_UI_SMALL`, in a column of 96 (a click makes it a field: `enter`
+  renames); then the value as its control over the rest of the row: a text, a number and a date as a field
+  without a border until it has the focus (a value the type cannot hold is drawn in `error` and not written); a
+  checkbox as the box of a task; a list as its items in chips (`control`, `RADIUS_S`, padding 1 and 6, a cross in
+  the chip under the pointer takes the item out) with a field behind them that adds one on `enter`; anything else
+  as its source in `text_faint`, not editable, with the tooltip "Edit in the note". Under the pointer the row is
+  `surface_hover` and has a cross (`Close`, a button of 22) at its right end that removes the property. Below the
+  rows a plain button "Add property" (the look of the buttons of the find bar). A note without properties: "No
+  properties" in `text_faint`, 12 from the edges, and the button (c).
 - Links, a third section "Unlinked mentions" below "Linked mentions" and "Outgoing links", with the same heading row
   (it folds, and it starts folded) and the count behind it (o: "Backlinks", "Unlinked mentions"). A row: the name
   of the note as a file row, and below it, 24 in, the line of the mention in `FONT_UI_SMALLER`, `text_muted`, the
