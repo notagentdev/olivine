@@ -2358,8 +2358,10 @@ impl WhiteboardView {
   `to_end`, `color`, `label`), and an arrowhead is drawn at every end that is `End::Arrow`.
 - **Selecting a link** (o: "Canvas", "Connect cards"). A click nearer than 6 view pixels to the curve of a link,
   or on its label, selects that link and clears the selection of before; with `shift` the link is added or
-  removed. A card under the pointer wins over a link. `delete` and `backspace` remove the selected links with
-  the selected cards, as one step of undo. "Select all" and a selection box select cards, not links (c).
+  removed. A text card, a file card or a web card under the pointer wins over a link. A group does not: where
+  a link runs over the body of a group, the link wins, for a click, for a double click and for the handles at
+  its ends (measured: on the example board a press at the middle of two of the three links hit the group).
+  `delete` and `backspace` remove the selected links with the selected cards, as one step of undo. "Select all" and a selection box select cards, not links (c).
 - **The two ends.** A link that is selected, or that the pointer is over, shows a round handle at each end. A
   drag on a handle moves that end: released over another card, the link ends at that card, at the side that is
   nearest to the pointer; released on the empty board, the link is removed; released over the card of its
