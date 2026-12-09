@@ -241,6 +241,15 @@ fn write_delimiter(written: &mut String, alignments: &[Alignment], columns: usiz
     written.push('\n');
 }
 
+/// Whether `offset` stands between the two bytes of the `\|` that writes a pipe
+/// in a cell: the one place in a table the caret may not stand, because it is a
+/// character of the cell and not two.
+pub fn between_escape(text: &str, offset: usize) -> bool {
+    text.as_bytes().get(offset) == Some(&b'|')
+        && offset.checked_sub(1).and_then(|before| text.as_bytes().get(before)) == Some(&b'\\')
+        && offset.checked_sub(2).is_none_or(|before| text.as_bytes().get(before) != Some(&b'\\'))
+}
+
 /// What typed text is written as inside a cell: a `|` would end the cell and a
 /// newline would end the row, so both are written as a cell can hold them.
 pub fn escape(typed: &str) -> String {
@@ -394,6 +403,19 @@ mod tests {
     #[test]
     fn typed_text_cannot_end_a_cell_or_a_row() {
         assert_eq!(escape("a|b\nc"), "a\\|b c");
+    }
+
+    #[test]
+    fn an_escaped_pipe_is_one_character_of_a_cell() {
+        let text = "| a\\|b | c |";
+        // The `|` of the pair, the one place the caret may not stand.
+        assert!(between_escape(text, 4));
+        assert!(!between_escape(text, 3));
+        assert!(!between_escape(text, 5));
+        // Two backslashes escape one backslash, so the pipe after them ends the cell.
+        assert!(!between_escape("| a\\\\| b |", 5));
+        assert!(!between_escape("| b |", 0));
+        assert!(!between_escape("| b |", 5));
     }
 
     #[test]

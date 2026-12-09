@@ -8,6 +8,8 @@ pub const RADIUS_BASE: f32 = 3.0;
 pub const RADIUS_SCALE: f32 = 1.6;
 pub const MIN_RADIUS: f32 = 2.5;
 pub const MAX_RADIUS: f32 = 18.0;
+/// Nodes stay visible even when zoomed far out.
+pub const MIN_SCREEN_RADIUS: f32 = 0.75;
 /// Extra view pixels around a node that still count as a hit.
 pub const HIT_TOLERANCE: f32 = 6.0;
 /// The visible world is grown by this many view pixels before culling.
@@ -33,6 +35,8 @@ pub const NEW_NODE_OFFSET: f32 = 14.0;
 /// edges in view has the rest dropped, best first (see [`select_edges`]). A
 /// view larger than [`BUDGET_REFERENCE`] gets less (see [`edge_budget`]).
 pub const EDGE_BUDGET: usize = 20_000;
+/// Most arrowheads in a moving frame at the reference size.
+const ARROW_BUDGET: usize = 10_000;
 /// The largest view that is drawn with the whole [`EDGE_BUDGET`], measured on
 /// a 120 Hz display: a view this size or smaller holds the refresh.
 pub const BUDGET_REFERENCE: Vec2 = Vec2::new(1600.0, 1000.0);
@@ -60,9 +64,68 @@ pub fn edge_budget(viewport: Vec2) -> usize {
     (scaled as usize).clamp(MIN_EDGE_BUDGET, EDGE_BUDGET)
 }
 
+pub fn setting(value: f32, min: f32, max: f32, default: f32) -> f32 {
+    if value.is_nan() { default } else { value.clamp(min, max) }
+}
+
+/// Arrowheads have a budget of their own, scaled like the links they sit on.
+pub fn moving_budgets(viewport: Vec2, arrows: bool) -> (usize, usize) {
+    let links = edge_budget(viewport);
+    let heads = if arrows { links * ARROW_BUDGET / EDGE_BUDGET } else { 0 };
+    (links, heads)
+}
+
 /// A node's drawn radius in world units; hubs stand out.
 pub fn node_radius(degree: u32) -> f32 {
     (RADIUS_BASE + RADIUS_SCALE * (degree as f32).sqrt()).clamp(MIN_RADIUS, MAX_RADIUS)
+}
+
+#[inline]
+pub fn scaled_radius(radii: &[f32], index: usize, node_size: f32) -> f32 {
+    radii.get(index).copied().unwrap_or(MIN_RADIUS) * node_size
+}
+
+#[inline]
+pub fn screen_radius(radius: f32, zoom: f32) -> f32 {
+    (radius * zoom).max(MIN_SCREEN_RADIUS)
+}
+
+/// The shaft extends this far to either side of the link's centreline.
+pub fn half_edge_width(thickness: f32) -> f32 {
+    thickness * 0.5
+}
+
+pub struct ArrowHead {
+    pub tip: Vec2,
+    pub base: Vec2,
+    pub corner_a: Vec2,
+    pub corner_b: Vec2,
+    pub has_shaft: bool,
+}
+
+/// The triangle at the target rim. The endpoints and radii are in view pixels;
+/// `length` is the already measured distance between the centres.
+#[inline]
+pub fn arrow_head(
+    a: Vec2,
+    b: Vec2,
+    length: f32,
+    source_radius: f32,
+    target_radius: f32,
+    width: f32,
+) -> Option<ArrowHead> {
+    if length - source_radius - target_radius < 16.0 {
+        return None;
+    }
+    let direction = (b - a) * length.recip();
+    let scale = width.min(3.0);
+    let tip = b - direction * target_radius;
+    let head_length = 6.0 * scale;
+    let base = tip - direction * head_length;
+    let across = Vec2::new(-direction.y, direction.x) * (2.5 * scale);
+    // A maximum-length head can reach past the source of a very short link.
+    let has_shaft = length - target_radius > head_length;
+    Some(ArrowHead { tip, base, corner_a: base + across, corner_b: base - across, has_shaft })
 }
 
 /// The part of the world to draw, grown by `margin` view pixels.
@@ -113,10 +176,12 @@ pub fn hit_test(
     viewport: Vec2,
     view: Vec2,
     tolerance: f32,
+    node_size: f32,
 ) -> Option<u32> {
     let mut hit: Option<(u32, f32)> = None;
     for (index, &position) in positions.iter().enumerate() {
-        let reach = radii.get(index).copied().unwrap_or(MIN_RADIUS).mul_add(camera.zoom, tolerance);
+        let radius = scaled_radius(radii, index, node_size);
+        let reach = screen_radius(radius, camera.zoom) + tolerance;
         let distance = (camera.world_to_view(position, viewport) - view).length_squared();
         if distance > reach * reach {
             continue;
@@ -151,7 +216,7 @@ pub fn edge_rank(edges: &[(u32, u32)], node_count: usize) -> Vec<u32> {
     rank
 }
 
-/// The edges to draw this frame, as slots into `edges` in slot order, or
+/// The edges to draw this frame, as slots into `edges` in rank order, or
 /// `None` when every edge in view fits the budget and all of them are drawn.
 ///
 /// `rank` is [`edge_rank`]: edges are taken best first, so the ones dropped
@@ -185,11 +250,7 @@ pub fn select_edges(
             dropped = true;
         }
     }
-    if !dropped {
-        return None;
-    }
-    chosen.sort_unstable();
-    Some(chosen)
+    dropped.then_some(chosen)
 }
 
 /// Node indices by label priority: highest degree first, then document order.
@@ -224,6 +285,27 @@ pub fn select_labels(order: &[u32], positions: &[Vec2], visible: Rect, hovered: 
 /// Label opacity at `zoom`: invisible below [`LABEL_ZOOM_MIN`], then fading in.
 pub fn label_opacity(zoom: f32) -> f32 {
     ((zoom - LABEL_ZOOM_MIN) / (LABEL_ZOOM_FULL - LABEL_ZOOM_MIN)).clamp(0.0, 1.0) * LABEL_ALPHA_MAX
+}
+
+pub fn faded_label_opacity(zoom: f32, text_fade: f32) -> f32 {
+    label_opacity(zoom * text_fade.exp2())
+}
+
+pub fn key_camera(mut camera: Camera, viewport: Vec2, key: &str, shift: bool) -> Option<Camera> {
+    let speed = if shift { 4 } else { 1 };
+    let pan = 50.0 * speed as f32;
+    match key {
+        "left" => camera.pan_by_view(Vec2::new(-pan, 0.0)),
+        "right" => camera.pan_by_view(Vec2::new(pan, 0.0)),
+        "up" => camera.pan_by_view(Vec2::new(0.0, -pan)),
+        "down" => camera.pan_by_view(Vec2::new(0.0, pan)),
+        "+" | "=" | "-" => {
+            let power = if key == "-" { -speed } else { speed };
+            camera.zoom_about(viewport * 0.5, viewport, 1.2_f32.powi(power));
+        }
+        _ => return None,
+    }
+    Some(camera)
 }
 
 /// Whether a press at `down` and a release at `up` (both view pixels) is a
@@ -328,6 +410,59 @@ mod tests {
     }
 
     #[test]
+    fn stock_display_matches_the_original_at_five_zooms() {
+        let radius = node_radius(12);
+        for zoom in [0.02, 0.9, 1.2, 1.5, 8.0] {
+            assert_eq!(screen_radius(scaled_radius(&[radius], 0, 1.0), zoom), (radius * zoom).max(0.75));
+            assert_eq!(2.0 * half_edge_width(1.0), 1.0);
+            assert_eq!(faded_label_opacity(zoom, 0.0), label_opacity(zoom));
+        }
+    }
+
+    #[test]
+    fn display_scales_the_shapes_but_keeps_the_radius_floor() {
+        let radius = node_radius(5);
+        let doubled = scaled_radius(&[radius], 0, 2.0);
+        assert_eq!(screen_radius(doubled, 1.0), 2.0 * screen_radius(radius, 1.0));
+        assert_eq!(screen_radius(doubled, Camera::MIN_ZOOM), 0.75);
+        assert_eq!(2.0 * half_edge_width(3.0), 3.0);
+    }
+
+    #[test]
+    fn label_fade_starts_and_finishes_at_half_or_twice_the_zoom() {
+        for (text_fade, start, middle, end) in [(1.0, 0.45, 0.6, 0.75), (-1.0, 1.8, 2.4, 3.0)] {
+            assert_eq!(faded_label_opacity(start, text_fade), 0.0);
+            assert!(close(faded_label_opacity(middle, text_fade), 0.45));
+            assert_eq!(faded_label_opacity(end, text_fade), LABEL_ALPHA_MAX);
+        }
+    }
+
+    #[test]
+    fn arrow_at_the_target_rim_points_along_the_link_and_caps_its_scale() {
+        let a = Vec2::new(1.0, 2.0);
+        let b = Vec2::new(31.0, 42.0);
+        let direction = Vec2::new(0.6, 0.8);
+        for (width, length, span) in [(1.0, 6.0, 5.0), (3.0, 18.0, 15.0), (5.0, 18.0, 15.0)] {
+            let head = arrow_head(a, b, (b - a).length(), 3.0, 5.0, width).unwrap();
+            assert!(head.has_shaft);
+            assert!(close((head.tip - (b - direction * 5.0)).length(), 0.0));
+            assert!(close((head.tip - head.base - direction * length).length(), 0.0));
+            assert!(close((head.corner_a - head.corner_b).length(), span));
+            assert!(close(((head.corner_a + head.corner_b) * 0.5 - head.base).length(), 0.0));
+        }
+    }
+
+    #[test]
+    fn arrows_need_sixteen_pixels_between_the_rims() {
+        let a = Vec2::ZERO;
+        assert!(arrow_head(a, a, 0.0, 3.0, 5.0, 1.0).is_none());
+        assert!(arrow_head(a, Vec2::new(23.99, 0.0), 23.99, 3.0, 5.0, 1.0).is_none());
+        assert!(arrow_head(a, Vec2::new(24.0, 0.0), 24.0, 3.0, 5.0, 1.0).is_some());
+        let short = arrow_head(a, Vec2::new(18.0, 0.0), 18.0, 1.0, 1.0, 3.0).unwrap();
+        assert!(!short.has_shaft);
+    }
+
+    #[test]
     fn the_edge_budget_holds_the_reference_view_and_falls_with_a_larger_one() {
         assert_eq!(edge_budget(Vec2::new(1200.0, 800.0)), EDGE_BUDGET);
         assert_eq!(edge_budget(Vec2::new(320.0, 200.0)), EDGE_BUDGET);
@@ -350,14 +485,27 @@ mod tests {
     }
 
     #[test]
+    fn heads_scale_with_the_view_without_changing_the_link_budget() {
+        for (viewport, links, heads) in [
+            (Vec2::new(320.0, 200.0), EDGE_BUDGET, ARROW_BUDGET),
+            (BUDGET_REFERENCE, EDGE_BUDGET, ARROW_BUDGET),
+            (BUDGET_REFERENCE * 2.0, EDGE_BUDGET / 2, ARROW_BUDGET / 2),
+            (BUDGET_REFERENCE * 20.0, MIN_EDGE_BUDGET, ARROW_BUDGET / 10),
+        ] {
+            assert_eq!(moving_budgets(viewport, false), (links, 0));
+            assert_eq!(moving_budgets(viewport, true), (links, heads));
+        }
+    }
+
+    #[test]
     fn hit_test_prefers_the_nearest_node() {
         let camera = at(Vec2::ZERO, 1.0);
         let viewport = Vec2::new(100.0, 100.0);
         let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0)];
         let radii = [3.0, 3.0];
         // World origin sits at view (50, 50), the second node at view (60, 50).
-        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(50.0, 50.0), HIT_TOLERANCE), Some(0));
-        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(57.0, 50.0), HIT_TOLERANCE), Some(1));
+        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(50.0, 50.0), HIT_TOLERANCE, 1.0), Some(0));
+        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(57.0, 50.0), HIT_TOLERANCE, 1.0), Some(1));
     }
 
     #[test]
@@ -367,8 +515,8 @@ mod tests {
         let positions = [Vec2::ZERO];
         let radii = [3.0];
         // Radius 3 plus tolerance 6 reaches 9 view pixels.
-        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(58.0, 50.0), HIT_TOLERANCE), Some(0));
-        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(60.0, 50.0), HIT_TOLERANCE), None);
+        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(58.0, 50.0), HIT_TOLERANCE, 1.0), Some(0));
+        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(60.0, 50.0), HIT_TOLERANCE, 1.0), None);
     }
 
     #[test]
@@ -377,8 +525,8 @@ mod tests {
         let viewport = Vec2::new(80.0, 60.0);
         let positions = [Vec2::ZERO, Vec2::new(30.0, 30.0)];
         let radii = [2.5, 2.5];
-        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(40.0, 30.0), HIT_TOLERANCE), None);
-        assert_eq!(hit_test(&[], &[], camera, viewport, Vec2::ZERO, HIT_TOLERANCE), None);
+        assert_eq!(hit_test(&positions, &radii, camera, viewport, Vec2::new(40.0, 30.0), HIT_TOLERANCE, 1.0), None);
+        assert_eq!(hit_test(&[], &[], camera, viewport, Vec2::ZERO, HIT_TOLERANCE, 1.0), None);
     }
 
     #[test]
@@ -447,13 +595,12 @@ mod tests {
     #[test]
     fn a_big_frame_takes_the_budget_best_first_and_the_same_edges_next_time() {
         let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
-        // A hub at the origin with three leaves; 1–2 is the edge of two
-        // middling nodes, so it ranks last.
-        let edges = [(0, 1), (0, 2), (0, 3), (1, 2)];
+        // Edges from hub 0 to nodes 1 and 2 rank above its edge to leaf 3.
+        let edges = [(0, 3), (0, 1), (0, 2), (1, 2)];
         let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), Vec2::new(-10.0, 0.0)];
         let rank = edge_rank(&edges, positions.len());
         let chosen = select_edges(&rank, &edges, &positions, world, 3, |_| false);
-        assert_eq!(chosen, Some(vec![0, 1, 2]));
+        assert_eq!(chosen, Some(vec![1, 2, 0]));
         assert_eq!(select_edges(&rank, &edges, &positions, world, 3, |_| false), chosen);
     }
 

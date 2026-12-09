@@ -4,18 +4,24 @@
 //! the edges and the selection. The view only redraws when something changed,
 //! never every frame.
 
+mod arrange;
 mod edge;
 mod interact;
+mod select;
+mod snap;
+
+pub use arrange::Arrange;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, Div, Entity, EventEmitter, FocusHandle,
-    Focusable, FontWeight, Hsla, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path,
-    PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, Stateful, TextAlign, TextRun, Window,
-    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
+    App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, CursorStyle, Div, Entity, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent,
+    SharedString, Stateful, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad,
+    rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
@@ -87,6 +93,25 @@ const EDIT_FRAME: f32 = 4.0;
 const MAX_SHAPES: usize = 512;
 /// How much of a note a file card shows below its name, in bytes.
 const TEXT_HEAD: usize = 2000;
+/// How much of the accent colour a selection box shows.
+const BOX_ALPHA: f32 = 0.1;
+
+/// What the board allows, beside the document itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardSettings {
+    /// Moved and sized cards land on multiples of [`snap::GRID`].
+    pub snap_to_grid: bool,
+    /// Cards snap to the edges and middles of the cards that do not move.
+    pub snap_to_objects: bool,
+    /// Nothing changes the document; the board can still be looked at.
+    pub read_only: bool,
+}
+
+impl Default for BoardSettings {
+    fn default() -> Self {
+        Self { snap_to_grid: true, snap_to_objects: true, read_only: false }
+    }
+}
 
 pub enum WhiteboardEvent {
     /// The document was edited and should be saved.
@@ -113,6 +138,11 @@ pub struct WhiteboardView {
     focus_handle: FocusHandle,
     /// The card whose text is being written, if any.
     edit: Option<Editing>,
+    settings: BoardSettings,
+    /// Space held: a drag of the board moves the camera, and nothing snaps.
+    space: bool,
+    /// The cursor the pointer asks for, by what it is over.
+    cursor: CursorStyle,
 }
 
 /// An open edit: which text is being written where.
@@ -205,12 +235,60 @@ impl WhiteboardView {
             history: History::new(),
             focus_handle: cx.focus_handle(),
             edit: None,
+            settings: BoardSettings::default(),
+            space: false,
+            cursor: CursorStyle::Arrow,
         }
     }
 
     /// The document as it is now, including edits.
     pub fn doc(&self) -> &CanvasDoc {
         &self.doc
+    }
+
+    /// What the board allows right now.
+    pub fn settings(&self) -> BoardSettings {
+        self.settings
+    }
+
+    /// Sets what the board allows. Asks for a new frame only when something
+    /// changed.
+    pub fn set_settings(&mut self, settings: BoardSettings, cx: &mut Context<Self>) {
+        if self.settings == settings {
+            return;
+        }
+        self.settings = settings;
+        cx.notify();
+    }
+
+    /// Lines the selected cards up, as one undo step. Needs two cards, and
+    /// three to distribute them.
+    pub fn arrange(&mut self, how: Arrange, cx: &mut Context<Self>) {
+        if self.locked() || self.drag.is_some() {
+            return;
+        }
+        let before = self.doc.clone();
+        if !arrange::apply(&mut self.doc, &self.selected, how) {
+            return;
+        }
+        self.history.record(&before);
+        cx.emit(WhiteboardEvent::Changed);
+        cx.notify();
+    }
+
+    /// Whether the document may change at all.
+    fn locked(&self) -> bool {
+        self.settings.read_only
+    }
+
+    /// What a drag does, from the settings and the keyboard.
+    fn options(&self, modifiers: Modifiers) -> interact::Options {
+        interact::Options {
+            shift: modifiers.shift,
+            space: self.space,
+            snap_to_grid: self.settings.snap_to_grid,
+            snap_to_objects: self.settings.snap_to_objects,
+        }
     }
 
     /// Shows another document, as one opened from disk. The camera and the
@@ -235,6 +313,9 @@ impl WhiteboardView {
     /// Adds a file card in the middle of what the view shows, on top and
     /// selected, as one undo step.
     pub fn add_file_card(&mut self, file: String, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         let camera = self.camera();
         let viewport = self.viewport();
         interact::add_file_card(&mut self.doc, &mut self.selected, &mut self.history, camera, viewport, &file);
@@ -320,6 +401,14 @@ impl WhiteboardView {
         let viewport = self.viewport();
         let view = self.view_at(event.position);
         let world = camera.view_to_world(view, viewport);
+        let locked = self.locked();
+
+        // Space held, a drag of the board moves the camera instead.
+        if self.space {
+            self.drag = Some(interact::pan(view));
+            cx.notify();
+            return;
+        }
 
         if event.click_count >= 2 {
             match self.doc.node_at(world) {
@@ -328,33 +417,68 @@ impl WhiteboardView {
                         cx.emit(WhiteboardEvent::OpenFile(file));
                     }
                 }
-                Some(node) if node.kind == NodeType::Text => {
+                Some(node) if node.kind == NodeType::Text && !locked => {
                     if let Some(edit) = interact::start_edit(&self.doc, world) {
                         self.begin_edit(edit, window, cx);
                     }
                     return;
                 }
                 Some(_) => {}
-                None => {
+                None if !locked => {
                     let edit = interact::new_card(&mut self.doc, &mut self.selected, &mut self.history, world);
                     cx.emit(WhiteboardEvent::Changed);
                     self.begin_edit(edit, window, cx);
                     return;
                 }
+                None => {}
             }
         }
 
         let was = self.selected.clone();
-        self.drag = interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, event.modifiers.shift);
+        let shift = event.modifiers.shift;
+        // A read-only board still selects and still draws a box; it changes
+        // nothing else, and a press on a handle starts no resize.
+        self.drag = if locked {
+            match interact::target(&self.doc, &self.selected, world, camera.zoom) {
+                interact::Target::Node(id) => {
+                    select::card_press(&mut self.selected, &id, shift);
+                    None
+                }
+                interact::Target::Background => {
+                    interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
+                }
+                interact::Target::Resize(_) | interact::Target::Port(_) => None,
+            }
+        } else {
+            interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
+        };
+        let options = self.options(event.modifiers);
+        if let Some(drag) = self.drag.as_mut() {
+            drag.options(options);
+            // Alt at the press copies the selection: the copies move, the
+            // originals stay where they are.
+            if event.modifiers.alt {
+                drag.copy(&mut self.doc, &mut self.selected);
+            }
+        }
         if self.drag.is_some() || self.selected != was {
             cx.notify();
         }
     }
 
+    /// The middle button drags the camera, whatever lies under it.
+    fn on_mouse_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus_handle);
+        self.drag = Some(interact::pan(self.view_at(event.position)));
+        cx.notify();
+    }
+
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(mut drag) = self.drag.take() else {
+            self.hover(event.position, cx);
             return;
         };
+        drag.options(self.options(event.modifiers));
         let viewport = self.viewport();
         let view = self.view_at(event.position);
         let mut camera = self.camera();
@@ -364,20 +488,61 @@ impl WhiteboardView {
         cx.notify();
     }
 
+    /// A pointer with no button down: the resize cursor of the handle it is
+    /// over, or the plain one.
+    fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let camera = self.camera();
+        let world = camera.view_to_world(self.view_at(position), self.viewport());
+        let cursor = match interact::target(&self.doc, &self.selected, world, camera.zoom) {
+            interact::Target::Resize(handle) => resize_cursor(handle),
+            _ => CursorStyle::Arrow,
+        };
+        if self.cursor != cursor {
+            self.cursor = cursor;
+            cx.notify();
+        }
+    }
+
+    /// Space held turns a drag of the board into a drag of the camera, and
+    /// turns snapping off while a card moves or is sized.
+    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && !self.space {
+            self.space = true;
+            cx.notify();
+        }
+    }
+
+    fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "space" && self.space {
+            self.space = false;
+            cx.notify();
+        }
+    }
+
     fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
-        let preview = drag.preview().is_some();
         let viewport = self.viewport();
         let view = self.view_at(event.position);
         let mut camera = self.camera();
+        // A box is the view's own: it selects what it touched and changes no
+        // document.
+        if let interact::Drag::Select { start, before, .. } = drag {
+            let cursor = camera.view_to_world(view, viewport);
+            if select::finish(&self.doc, &mut self.selected, start, cursor, before) {
+                cx.notify();
+            }
+            return;
+        }
+        let preview = drag.preview().is_some();
+        let guides = !drag.guides().is_empty();
         let changed = interact::release(&mut self.doc, &mut self.history, &mut camera, viewport, drag, view);
         self.camera.set(Some(camera));
         if changed {
             cx.emit(WhiteboardEvent::Changed);
         }
-        if changed || preview {
+        if changed || preview || guides {
             cx.notify();
         }
     }
@@ -391,7 +556,7 @@ impl WhiteboardView {
         self.end_edit(window, cx);
         let viewport = self.viewport();
         let mut camera = self.camera();
-        if event.modifiers.secondary() {
+        if event.modifiers.secondary() || self.space {
             let anchor = self.view_at(event.position);
             camera.zoom_about(anchor, viewport, (delta.y * ZOOM_PER_PIXEL).exp());
         } else {
@@ -414,6 +579,9 @@ impl WhiteboardView {
     }
 
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         if interact::delete(&mut self.doc, &mut self.selected, &mut self.history) {
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
@@ -442,6 +610,9 @@ impl WhiteboardView {
 
     /// Takes one step back, as the undo key does.
     fn undo_now(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
@@ -450,6 +621,9 @@ impl WhiteboardView {
 
     /// Puts back one step, as the redo key does.
     fn redo_now(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
@@ -494,6 +668,9 @@ impl WhiteboardView {
     /// Adds a card in the middle of what the view shows, and opens it to be
     /// written.
     fn add_card(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
         self.end_edit(window, cx);
         let viewport = self.viewport();
         let world = self.camera().view_to_world(viewport / 2.0, viewport);
@@ -574,6 +751,9 @@ impl Render for WhiteboardView {
         let text = self.text.clone();
         let file_texts = self.file_texts.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
+        let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
+        let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
+        let cursor = self.cursor;
         let doc = self.doc.clone();
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
@@ -597,11 +777,17 @@ impl Render for WhiteboardView {
             .on_action(cx.listener(Self::fit_selection))
             .on_action(cx.listener(Self::select_all))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_middle))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up(MouseButton::Middle, cx.listener(Self::on_mouse_up))
             // Released outside the view: the drag still has to end.
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::on_mouse_up))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .cursor(cursor)
             .child(
                 canvas(
                     move |bounds, _, _| *store.borrow_mut() = bounds,
@@ -621,6 +807,8 @@ impl Render for WhiteboardView {
                             palette,
                             selected,
                             preview,
+                            box_,
+                            guides,
                             text: &mut cache,
                             texts: &file_texts,
                         }
@@ -668,6 +856,16 @@ fn control(
         .tooltip(tooltip(tip))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(on_click))
+}
+
+/// The cursor of a handle: the direction it sizes the selection in.
+fn resize_cursor(handle: select::Handle) -> CursorStyle {
+    match handle {
+        select::Handle::TopLeft | select::Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
+        select::Handle::TopRight | select::Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
+        select::Handle::Left | select::Handle::Right => CursorStyle::ResizeLeftRight,
+        select::Handle::Top | select::Handle::Bottom => CursorStyle::ResizeUpDown,
+    }
 }
 
 /// The camera that shows the whole board, in the given viewport.
@@ -813,6 +1011,10 @@ struct Board<'a> {
     palette: Theme,
     selected: Vec<String>,
     preview: Option<Preview>,
+    /// The box the background drag is drawing, in world units.
+    box_: Option<Rect>,
+    /// The lines the move or size in progress snapped to.
+    guides: Vec<snap::Guide>,
     text: &'a mut HashMap<String, Shaped>,
     texts: &'a HashMap<String, String>,
 }
@@ -856,6 +1058,8 @@ impl Board<'_> {
             self.node(node, selected, window, cx);
         }
         self.selection(doc, window);
+        self.selecting(window);
+        self.guide(window);
         self.dragging(window);
     }
 
@@ -1066,9 +1270,44 @@ impl Board<'_> {
             let quad = quad(area, radius, self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
             window.paint_quad(quad);
         }
-        let area = self.area(interact::handle(rect, interact::HANDLE_SIZE / self.camera.zoom));
-        let quad = quad(area, px(2.0), self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
+        // Only the corners are marked; an edge is sized from the band beside
+        // it, and the pointer over it shows the cursor of its direction.
+        for corner in select::corners(rect, select::CORNER / self.camera.zoom) {
+            let area = self.area(corner);
+            let quad =
+                quad(area, px(1.0), self.palette.background, px(1.0), self.palette.accent, BorderStyle::default());
+            window.paint_quad(quad);
+        }
+    }
+
+    /// The box a drag of the background is drawing.
+    fn selecting(&self, window: &mut Window) {
+        let Some(box_) = self.box_ else {
+            return;
+        };
+        let fill = self.palette.accent.opacity(BOX_ALPHA);
+        let quad = quad(self.area(box_), px(0.), fill, px(1.0), self.palette.accent, BorderStyle::default());
         window.paint_quad(quad);
+    }
+
+    /// The lines a move or a size snapped to.
+    fn guide(&self, window: &mut Window) {
+        if self.guides.is_empty() {
+            return;
+        }
+        let mut path = PathBuilder::stroke(px(1.0));
+        for guide in &self.guides {
+            let (from, to) = if guide.vertical {
+                (Vec2::new(guide.at, guide.from), Vec2::new(guide.at, guide.to))
+            } else {
+                (Vec2::new(guide.from, guide.at), Vec2::new(guide.to, guide.at))
+            };
+            path.move_to(self.at(from));
+            path.line_to(self.at(to));
+        }
+        if let Ok(path) = path.build() {
+            window.paint_path(path, self.palette.accent);
+        }
     }
 
     /// The edge that a connection drag is drawing.
@@ -1251,5 +1490,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod arrange_tests;
 #[cfg(test)]
 mod ui_tests;

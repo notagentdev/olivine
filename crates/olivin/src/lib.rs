@@ -62,6 +62,8 @@ mod commands_tests;
 #[cfg(test)]
 mod composer_tests;
 #[cfg(test)]
+mod empty_tab_tests;
+#[cfg(test)]
 mod folds_tests;
 #[cfg(test)]
 mod footnotes_tests;
@@ -75,6 +77,8 @@ mod move_tests;
 mod note_menu_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod pins_tests;
 #[cfg(test)]
 mod preview_tests;
 #[cfg(test)]
