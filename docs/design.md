@@ -332,7 +332,7 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
   nested tag, and at the right end, 12 from the edge, the count of its notes in `FONT_UI_SMALLER`, `text_faint`.
   16 further in per level. Sorted by name. Under the pointer `surface_hover`. A vault without tags: "No tags" in
   `text_faint`, 12 from the edges.
-- Links, a third section "Unlinked mentions" below "Backlinks" and "Outgoing links", with the same heading row
+- Links, a third section "Unlinked mentions" below "Linked mentions" and "Outgoing links", with the same heading row
   (it folds, and it starts folded) and the count behind it (o: "Backlinks", "Unlinked mentions"). A row: the name
   of the note as a file row, and below it, 24 in, the line of the mention in `FONT_UI_SMALLER`, `text_muted`, the
   mention itself in `text`, semibold, as the search panel draws a match. While the vault is read: "Searching…" in
