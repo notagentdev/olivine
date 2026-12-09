@@ -16,18 +16,30 @@ pub const INSET: Pixels = px(12.);
 /// Draws one line of a block: monospace, in the colour of its kind, and the
 /// language of a fence as its label.
 pub fn draw(drawn: &mut Drawn, syntax: &Syntax, line: &Line, text: &str) {
+    draw_with_colours(drawn, syntax, line, text, None);
+}
+
+pub(crate) fn draw_with_colours(drawn: &mut Drawn, syntax: &Syntax, line: &Line, text: &str, state: Option<&State>) {
     let tone = match line.kind {
         LineKind::Fence => Tone::Faint,
         LineKind::FrontMatter | LineKind::FrontMatterEdge | LineKind::Math | LineKind::MathEdge => Tone::Muted,
         _ => Tone::Body,
     };
     drawn.faces.push((line.range.clone(), Face::mono(tone)));
-    drawn.label = label(syntax, line, text);
+    if line.kind == LineKind::Code
+        && let Some(state) = state
+    {
+        let start = line.range.start;
+        drawn.faces.extend(
+            state.tones(line).iter().map(|(range, tone)| (start + range.start..start + range.end, Face::mono(*tone))),
+        );
+    }
+    drawn.label = language(syntax, line, text).map(str::to_owned);
 }
 
 /// The language a fence names, as the `Info` span of its line: text before it
 /// is the fence itself.
-fn label(syntax: &Syntax, line: &Line, text: &str) -> Option<String> {
+pub(crate) fn language<'a>(syntax: &Syntax, line: &Line, text: &'a str) -> Option<&'a str> {
     let spans = syntax.spans.get(line.spans.clone())?;
     for span in spans {
         if !matches!(span.kind, SpanKind::Info) {
@@ -35,17 +47,12 @@ fn label(syntax: &Syntax, line: &Line, text: &str) -> Option<String> {
         }
         let start = span.range.start.checked_sub(line.range.start)?;
         let end = span.range.end.checked_sub(line.range.start)?;
-        return text.get(start..end).map(str::to_string);
+        return text.get(start..end);
     }
     None
 }
 
-// The ten places a later task plugs in: see the comment at the top of this
-// module. Today a code block takes nothing and answers the default everywhere.
-
-/// What a line of this kind keeps between frames: nothing yet.
-#[derive(Default)]
-pub struct State;
+pub use crate::code_colours::Cache as State;
 
 /// What `enter`, `shift-enter`, `tab`, `shift-tab`, `backspace` and `delete` do
 /// on a line of this kind: the editor's own, on every key.
