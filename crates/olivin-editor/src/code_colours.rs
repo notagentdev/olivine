@@ -1,10 +1,12 @@
 //! Language grammars shared by the app, and token colours kept per fenced block.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui::{Context, Global};
+use gpui::{App, Context, Global, WeakEntity};
 use olivin_markdown::syntax::{Line, LineKind, Syntax};
 use olivin_ui::Hue;
 use syntect::easy::ScopeRangeIterator;
@@ -17,6 +19,11 @@ use crate::inline::Tone;
 
 const MAX_LINES: usize = 5_000;
 type Tones = Vec<(Range<usize>, Tone)>;
+
+struct ColouredRow {
+    range: Range<usize>,
+    tones: Tones,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -119,46 +126,43 @@ impl Grammars {
             .map(Kind::tone)
     }
 
-    fn block(
-        &self,
-        language: &SyntaxReference,
-        text: &str,
-        start: usize,
-        lines: &[Line],
-    ) -> Option<Vec<(usize, Tones)>> {
-        let mut parser = ParseState::new(language);
+    fn block(&self, language: &str, text: &str, mut offset: usize) -> Option<Vec<ColouredRow>> {
+        let mut parser = ParseState::new(self.language(language)?);
         let mut stack = ScopeStack::new();
         let mut input = String::new();
-        lines
-            .iter()
-            .map(|line| {
-                let content = text.get(line.range.clone())?;
-                input.clear();
-                input.push_str(content);
-                input.push('\n');
-                let ops = parser.parse_line(&input, &self.syntaxes).ok()?;
-                let mut tones: Tones = Vec::new();
-                for (range, op) in ScopeRangeIterator::new(&ops, &input) {
-                    stack.apply(op).ok()?;
-                    let end = range.end.min(content.len());
-                    if range.start >= end {
-                        continue;
-                    }
-                    let Some(token) = content.get(range.start..end) else { continue };
-                    if let Some(tone) = self.tone(&stack, token) {
-                        if let Some((last, previous)) = tones.last_mut()
-                            && *previous == tone
-                            && last.end == range.start
-                        {
-                            last.end = end;
-                        } else {
-                            tones.push((range.start..end, tone));
-                        }
+        let mut coloured = Vec::new();
+        let mut lines = text.split('\n').peekable();
+        while let Some(line) = lines.next() {
+            let content = if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
+            input.clear();
+            input.push_str(content);
+            input.push('\n');
+            let ops = parser.parse_line(&input, &self.syntaxes).ok()?;
+            let mut tones: Tones = Vec::new();
+            for (range, op) in ScopeRangeIterator::new(&ops, &input) {
+                stack.apply(op).ok()?;
+                let end = range.end.min(content.len());
+                if range.start >= end {
+                    continue;
+                }
+                let Some(token) = content.get(range.start..end) else { continue };
+                if let Some(tone) = self.tone(&stack, token) {
+                    if let Some((last, previous)) = tones.last_mut()
+                        && *previous == tone
+                        && last.end == range.start
+                    {
+                        last.end = end;
+                    } else {
+                        tones.push((range.start..end, tone));
                     }
                 }
-                Some((line.range.start - start, tones))
-            })
-            .collect()
+            }
+            if !tones.is_empty() {
+                coloured.push(ColouredRow { range: offset..offset + content.len(), tones });
+            }
+            offset += line.len() + 1;
+        }
+        Some(coloured)
     }
 }
 
@@ -197,27 +201,116 @@ pub(crate) fn sync(editor: &Editor, cx: &Context<Editor>) {
     }
 }
 
+#[derive(Default)]
 struct Block {
-    // Offsets relative to the opener let the whole cache survive an edit before it.
+    // The running job follows this opener when a preceding edit moves it.
+    key: Rc<Cell<usize>>,
+    // Offsets inside a block are relative to its opener.
     end: usize,
-    body_end: usize,
+    body: Range<usize>,
     lines: usize,
-    tones: Vec<(usize, Tones)>,
+    language: Option<String>,
+    rows: Vec<ColouredRow>,
     seen: u64,
+    dirty: bool,
+    pending: bool,
+    // A job keeps its slot until completion, even after its snapshot goes stale.
+    running: Option<bool>,
 }
 
 impl Block {
     fn matches(&self, syntax: &Syntax, index: usize, start: usize) -> bool {
+        if self.dirty {
+            return false;
+        }
         if self.lines == 0 {
-            return true; // An unsupported language cannot gain colours by editing its body.
+            return self.language.is_none()
+                || syntax.lines.get(index + 1).is_none_or(|line| line.kind != LineKind::Code);
         }
         let last = index + self.lines;
         syntax
             .lines
-            .get(last)
-            .is_some_and(|line| line.kind == LineKind::Code && line.range.end == start + self.body_end)
+            .get(index + 1)
+            .is_some_and(|line| line.kind == LineKind::Code && line.range.start == start + self.body.start)
+            && syntax
+                .lines
+                .get(last)
+                .is_some_and(|line| line.kind == LineKind::Code && line.range.end == start + self.body.end)
             && (self.lines > MAX_LINES || syntax.lines.get(last + 1).is_none_or(|line| line.kind != LineKind::Code))
     }
+
+    fn edit(&mut self, old: Range<usize>, new_len: usize) {
+        self.dirty = true;
+        self.pending = false;
+        self.invalidate();
+        self.end = self.end.max(old.end) - old.len() + new_len;
+        self.rows.retain_mut(|row| {
+            if row.range.end <= old.start {
+                true
+            } else if old.end <= row.range.start {
+                row.range = row.range.start - old.len() + new_len..row.range.end - old.len() + new_len;
+                true
+            } else {
+                false
+            }
+        });
+    }
+
+    fn invalidate(&mut self) {
+        if let Some(current) = &mut self.running {
+            *current = false;
+        }
+    }
+
+    fn snapshot(&mut self, text: &str) -> Option<Snapshot> {
+        if self.running.is_some() || !self.pending {
+            return None;
+        }
+        let language = self.language.clone()?;
+        let start = self.key.get();
+        let text = text.get(start + self.body.start..start + self.body.end)?.to_owned();
+        self.running = Some(true);
+        self.pending = false;
+        Some(Snapshot { text, language, offset: self.body.start })
+    }
+}
+
+struct Snapshot {
+    text: String,
+    language: String,
+    offset: usize,
+}
+
+pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
+    let mut state = editor.state.borrow_mut();
+    let cache = &mut state.code;
+    for key in std::mem::take(&mut cache.queued) {
+        if let Some((grammars, snapshot)) = cache.snapshot(&key, editor.text()) {
+            run(view.clone(), key, grammars, snapshot, cx);
+        }
+    }
+}
+
+fn run(view: WeakEntity<Editor>, key: Rc<Cell<usize>>, grammars: Arc<Grammars>, snapshot: Snapshot, cx: &App) {
+    let task = cx
+        .background_executor()
+        .spawn(async move { grammars.block(&snapshot.language, &snapshot.text, snapshot.offset).unwrap_or_default() });
+    cx.spawn(async move |cx| {
+        let rows = task.await;
+        let _ = view.update(cx, |editor, cx| {
+            let mut state = editor.state.borrow_mut();
+            let cache = &mut state.code;
+            cache.advance(&editor.buffer);
+            let Some(block) = cache.block(&key) else { return };
+            if block.running.take() == Some(true) {
+                block.rows = rows;
+                cx.notify();
+            } else if let Some((grammars, snapshot)) = cache.snapshot(&key, editor.text()) {
+                run(view.clone(), key, grammars, snapshot, cx);
+            }
+        });
+    })
+    .detach();
 }
 
 /// The syntax-derived faces a code block keeps between frames.
@@ -225,6 +318,7 @@ impl Block {
 pub struct Cache {
     grammars: Option<Arc<Grammars>>,
     blocks: BTreeMap<usize, Block>,
+    queued: Vec<Rc<Cell<usize>>>,
     version: u64,
     generation: u64,
     ready: bool,
@@ -233,7 +327,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// Drop changed blocks and move the ones after the splice without visiting their rows.
+    /// Invalidate touched snapshots, keeping the colours of rows outside the splice.
     pub(crate) fn advance(&mut self, buffer: &Buffer) {
         let version = buffer.version();
         if version == self.version {
@@ -253,11 +347,16 @@ impl Cache {
         }
         self.blocks = std::mem::take(&mut self.blocks)
             .into_iter()
-            .filter_map(|(start, block)| {
+            .filter_map(|(start, mut block)| {
                 if start + block.end < old.start {
                     Some((start, block))
                 } else if old.end <= start && old.start < start {
-                    Some((start - old.len() + new_len, block))
+                    let start = start - old.len() + new_len;
+                    block.key.set(start);
+                    Some((start, block))
+                } else if old.start >= start && (old.start > start || new_len > 0 || old.end <= start + block.end) {
+                    block.edit(old.start - start..old.end - start, new_len);
+                    Some((start, block))
                 } else {
                     None
                 }
@@ -283,38 +382,48 @@ impl Cache {
             block.seen = self.generation;
             return;
         }
-        let Some(language) = text.get(line.range.clone()).and_then(|text| code::language(syntax, line, text)) else {
+        let name = text.get(line.range.clone()).and_then(|text| code::language(syntax, line, text));
+        if name.is_none() && !self.blocks.contains_key(&start) {
             return;
-        };
-        let mut block =
-            Block { end: line.range.end - start, body_end: 0, lines: 0, tones: Vec::new(), seen: self.generation };
-        if let Some(language) = grammars.language(language) {
+        }
+        let end = line.range.end - start;
+        let block =
+            self.blocks.entry(start).or_insert_with(|| Block { key: Rc::new(Cell::new(start)), ..Block::default() });
+        block.invalidate();
+        block.seen = self.generation;
+        block.dirty = false;
+        block.end = end;
+        block.body = 0..0;
+        block.lines = 0;
+        block.language = name.filter(|name| grammars.language(name).is_some()).map(str::to_owned);
+        if block.language.is_some() {
             let first = index + 1;
             let mut rows =
                 syntax.lines.iter().skip(first).take(MAX_LINES + 1).take_while(|line| line.kind == LineKind::Code);
-            let Some(first_row) = rows.next() else { return };
-            block.lines = 1;
-            block.body_end = first_row.range.end - start;
-            for row in rows {
-                block.lines += 1;
-                block.body_end = row.range.end - start;
-            }
-            block.end = block.body_end;
-            if block.lines <= MAX_LINES {
-                let after = first + block.lines;
-                if let Some(close) = syntax.lines.get(after).filter(|line| line.kind == LineKind::Fence) {
-                    block.end = close.range.end - start;
+            if let Some(row) = rows.next() {
+                block.lines = 1;
+                block.body = row.range.start - start..row.range.end - start;
+                for row in rows {
+                    block.lines += 1;
+                    block.body.end = row.range.end - start;
                 }
-                if let Some(lines) = syntax.lines.get(first..after) {
-                    #[cfg(test)]
-                    {
-                        self.highlights += 1;
-                    }
-                    block.tones = grammars.block(language, text, start, lines).unwrap_or_default();
+                block.end = block.body.end;
+                if block.lines <= MAX_LINES
+                    && let Some(close) =
+                        syntax.lines.get(first + block.lines).filter(|line| line.kind == LineKind::Fence)
+                {
+                    block.end = close.range.end - start;
                 }
             }
         }
-        self.blocks.insert(start, block);
+        block.pending = (1..=MAX_LINES).contains(&block.lines);
+        if block.pending {
+            if block.running.is_none() {
+                self.queued.push(block.key.clone());
+            }
+        } else {
+            block.rows.clear();
+        }
     }
 
     pub(crate) fn end(&mut self, hidden: &[Range<usize>]) {
@@ -329,15 +438,30 @@ impl Cache {
     pub(crate) fn tones(&self, line: &Line) -> &[(Range<usize>, Tone)] {
         let offset = line.range.start;
         let Some((&start, block)) = self.blocks.range(..offset).next_back() else { return &[] };
-        if block.seen != self.generation || block.tones.is_empty() || offset > start + block.body_end {
+        if block.seen != self.generation || offset < start + block.body.start || offset > start + block.body.end {
             return &[];
         }
         block
-            .tones
-            .binary_search_by_key(&(offset - start), |(offset, _)| *offset)
+            .rows
+            .binary_search_by_key(&(offset - start), |row| row.range.start)
             .ok()
-            .and_then(|index| block.tones.get(index))
-            .map_or(&[], |(_, tones)| tones.as_slice())
+            .and_then(|index| block.rows.get(index))
+            .filter(|row| row.range.end == line.range.end - start)
+            .map_or(&[], |row| row.tones.as_slice())
+    }
+
+    fn block(&mut self, key: &Rc<Cell<usize>>) -> Option<&mut Block> {
+        self.blocks.get_mut(&key.get()).filter(|block| Rc::ptr_eq(&block.key, key))
+    }
+
+    fn snapshot(&mut self, key: &Rc<Cell<usize>>, text: &str) -> Option<(Arc<Grammars>, Snapshot)> {
+        let grammars = self.grammars.as_ref()?.clone();
+        let snapshot = self.block(key)?.snapshot(text)?;
+        #[cfg(test)]
+        {
+            self.highlights += 1;
+        }
+        Some((grammars, snapshot))
     }
 
     #[cfg(test)]

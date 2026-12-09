@@ -1164,6 +1164,7 @@ impl Render for Editor {
                             scroll,
                             editor.mode,
                         );
+                        code_colours::launch(editor, prepaint_entity.downgrade(), cx);
                         if nested {
                             return;
                         }

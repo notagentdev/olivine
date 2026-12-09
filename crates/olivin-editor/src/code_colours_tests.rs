@@ -30,6 +30,12 @@ fn ready(view: &Entity<Editor>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
     paint(view, cx);
     assert!(view.read_with(cx, |editor, _| editor.state.borrow().code.load_time().is_some()));
+    settle(view, cx);
+}
+
+fn settle(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    paint(view, cx);
 }
 
 fn go(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize) {
@@ -37,8 +43,9 @@ fn go(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize) {
     paint(view, cx);
 }
 
-fn input(view: &Entity<Editor>, cx: &mut VisualTestContext, text: &str) {
-    cx.simulate_input(text);
+fn input(view: &Entity<Editor>, cx: &mut VisualTestContext, key: &str) {
+    // Unlike simulate_input, only perform the main-thread work.
+    cx.update(|window, cx| window.dispatch_keystroke(Keystroke::parse(key).unwrap(), cx));
     paint(view, cx);
 }
 
@@ -116,6 +123,7 @@ fn named_fences_and_aliases_only(cx: &mut TestAppContext) {
     for name in ["rs", "Rust", "RUST", ""] {
         view.update(cx, |editor, cx| editor.set_text(format!("```{name}\nfn main() {{}}\n```"), cx));
         paint(&view, cx);
+        settle(&view, cx);
         if name.is_empty() {
             plain(&view, cx, 1);
         } else {
@@ -148,7 +156,8 @@ fn typing_recolours_only_the_edited_block(cx: &mut TestAppContext) {
     let text = "Before\n\n```rs\nlet value = rest;\n```\n\n```rs\nfn untouched() {}\n```\n\nAfter";
     let (view, cx) = open(text, cx);
     ready(&view, cx);
-    let (body, green) = view.read_with(cx, |_, cx| (theme(cx).text, theme(cx).hue(Hue::Green)));
+    let (body, green, yellow) =
+        view.read_with(cx, |_, cx| (theme(cx).text, theme(cx).hue(Hue::Green), theme(cx).hue(Hue::Yellow)));
     assert_eq!(colour(&view, cx, 3, "rest"), body);
     assert_eq!(count(&view, cx), 2);
     for _ in 0..20 {
@@ -162,7 +171,39 @@ fn typing_recolours_only_the_edited_block(cx: &mut TestAppContext) {
     go(&view, cx, text.find("rest").unwrap() + 'é'.len_utf8());
     input(&view, cx, "\"");
     assert_eq!(count(&view, cx), 3);
+    assert_eq!(colour(&view, cx, 7, "untouched"), yellow);
+    settle(&view, cx);
+    assert_eq!(count(&view, cx), 3);
     assert_eq!(colour(&view, cx, 3, "\"rest;"), green);
+}
+
+#[gpui::test]
+fn rapid_edits_keep_other_rows_and_only_apply_the_last_snapshot(cx: &mut TestAppContext) {
+    let source = "Before\n\n```rs\nfn main() {}\nlet value = rest;\n// tail\n```";
+    let (view, cx) = open(source, cx);
+    ready(&view, cx);
+    let (yellow, faint) = view.read_with(cx, |_, cx| (theme(cx).hue(Hue::Yellow), theme(cx).text_faint));
+    go(&view, cx, source.find("rest").unwrap());
+    input(&view, cx, "\"");
+    assert_eq!(count(&view, cx), 2);
+    assert_eq!(colour(&view, cx, 3, "main"), yellow);
+    input(&view, cx, "backspace");
+    input(&view, cx, "/");
+    input(&view, cx, "/");
+    go(&view, cx, 1);
+    input(&view, cx, "é");
+    assert_eq!(count(&view, cx), 2, "only one job per block can run at a time");
+    assert_eq!(colour(&view, cx, 3, "main"), yellow);
+    plain(&view, cx, 4);
+    assert_eq!(colour(&view, cx, 5, "// tail"), faint);
+
+    let notices = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = notices.clone();
+    cx.update(|_, cx| cx.observe(&view, move |_, _| seen.set(seen.get() + 1)).detach());
+    settle(&view, cx);
+    assert_eq!(count(&view, cx), 3, "the latest edited snapshot starts one follow-up job");
+    assert_eq!(notices.get(), 1, "the stale snapshot does not request a repaint");
+    assert_eq!(colour(&view, cx, 4, "//rest;"), faint);
 }
 
 #[gpui::test]
@@ -204,7 +245,7 @@ fn background_load_notifies_and_preserves_caret_selection_and_copy(cx: &mut Test
     let seen = notices.clone();
     cx.update(|_, cx| cx.observe(&view, move |_, _| seen.set(seen.get() + 1)).detach());
     ready(&view, cx);
-    assert_eq!(notices.get(), 1, "the loader asks for one repaint without input");
+    assert_eq!(notices.get(), 2, "the loader and first colours each request one repaint without input");
     assert_eq!(view.read_with(cx, |editor, _| (editor.cursor(), editor.selection())), (before.1, before.2.clone()));
     let green = view.read_with(cx, |_, cx| theme(cx).hue(Hue::Green));
     assert_eq!(colour(&view, cx, 1, "\"é\""), green);
@@ -224,19 +265,31 @@ fn colours_in_a_thousand_line_rust_block(cx: &mut TestAppContext) {
     ready(&view, cx);
     let first_coloured = start.elapsed();
     let load = view.read_with(cx, |editor, _| editor.state.borrow().code.load_time().unwrap());
-    go(&view, cx, "```rust\n".len() + row.len() * 500 + "    let ".len());
-    let start = Instant::now();
-    input(&view, cx, "a");
-    let inside = start.elapsed();
-    go(&view, cx, note.len() + 1);
-    let start = Instant::now();
-    input(&view, cx, "b");
-    let outside = start.elapsed();
+    let mut inside = Vec::new();
+    let mut outside = Vec::new();
+    let mut recolour = Vec::new();
+    for _ in 0..5 {
+        go(&view, cx, "```rust\n".len() + row.len() * 500 + "    let ".len());
+        let start = Instant::now();
+        input(&view, cx, "a");
+        inside.push(start.elapsed());
+        settle(&view, cx);
+        recolour.push(start.elapsed());
+        let end = view.read_with(cx, |editor, _| editor.text().len());
+        go(&view, cx, end);
+        let start = Instant::now();
+        input(&view, cx, "b");
+        outside.push(start.elapsed());
+    }
     let start = Instant::now();
     paint(&view, cx);
     let unchanged = start.elapsed();
+    inside.sort_unstable();
+    outside.sort_unstable();
+    recolour.sort_unstable();
     println!(
-        "editor: 1,000 Rust lines: load {load:?}, first frame {first:?}, ready + first coloured frame {first_coloured:?}, inside edit {inside:?}, outside edit {outside:?}, unchanged frame {unchanged:?}"
+        "editor: 1,000 Rust lines: load {load:?}, first frame {first:?}, ready + first coloured frame {first_coloured:?}, median inside key + paint {:?}, outside key + paint {:?}, inside key to colours {:?}, unchanged frame {unchanged:?}",
+        inside[2], outside[2], recolour[2],
     );
-    assert_eq!(count(&view, cx), 2);
+    assert_eq!(count(&view, cx), 6);
 }
