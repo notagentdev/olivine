@@ -7,6 +7,9 @@ mod find;
 #[cfg(test)]
 mod find_tests;
 pub mod format;
+use layout::fold;
+#[cfg(test)]
+mod fold_tests;
 #[cfg(test)]
 mod format_tests;
 mod host;
@@ -98,6 +101,7 @@ pub fn init(cx: &mut App) {
     keys.extend(find::bindings());
     keys.extend(suggest::bindings());
     keys.extend(passage::bindings());
+    keys.extend(fold::bindings());
     cx.bind_keys(keys);
 }
 
@@ -159,6 +163,8 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum EditorEvent {
+    /// The user's folds changed, or an edit moved or opened one.
+    FoldsChanged,
     /// The text was edited.
     Changed,
     /// An image was pasted, except in single-line editors and passages.
@@ -298,7 +304,9 @@ impl Editor {
 
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let version = self.buffer.version();
         self.buffer.set_text(text);
+        self.folds_after_edit(self.buffer.version() != version, cx);
         // The blocks keep what they drew of the text that is gone no longer.
         *self.state.borrow_mut() = blocks::State::default();
         self.state.borrow_mut().embed.set_nested(self.passages.is_child());
@@ -334,6 +342,7 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        self.folds_after_edit(changed, cx);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -349,6 +358,7 @@ impl Editor {
     /// on may pull it back (see `blocks`, place 4).
     fn moved(&mut self, from: usize, cx: &mut Context<Self>) {
         self.clamped(from);
+        self.reveal_folds(cx);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -517,11 +527,12 @@ impl Editor {
                     layout.index_for_point(point(x, y))
                 }
                 None if direction < 0. => 0,
-                None => self.buffer.text().len(),
+                None => layout.fold.vertical_end(self.buffer.text().len(), extend),
             }
         };
         self.buffer.move_to(offset, extend);
         self.clamped(from);
+        self.reveal_folds(cx);
         // The caret may be clamped on a short line; the run keeps aiming for `x`.
         self.marked = None;
         self.reveal.set(true);
@@ -700,6 +711,9 @@ impl Editor {
     fn clicked(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) -> bool {
         let origin = self.text_origin(self.column.get());
         let position = point(event.position.x - origin.x, event.position.y - origin.y);
+        if self.fold_click(position, event, cx) {
+            return true;
+        }
         let answer = self.layout.borrow().click(position, event.button, event.modifiers);
         match answer {
             blocks::Answer::Pass => false,
@@ -724,6 +738,7 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.fold_hover(event.position, cx);
         if !self.selecting {
             return;
         }
@@ -889,6 +904,7 @@ impl EntityInputHandler for Editor {
         let start = range.start;
         let new_text = self.sanitised(new_text);
         let changed = self.buffer.compose(range, &new_text);
+        self.folds_after_edit(changed, cx);
         // shortcut: the preedit caret sits after the marked text; the IME's own
         // selection inside the preedit is ignored.
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
@@ -956,7 +972,7 @@ impl Render for Editor {
         };
 
         let bar = self.find_bar(window, cx);
-        Self::format_actions(Self::find_actions(div(), cx), cx)
+        Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -1045,6 +1061,7 @@ impl Render for Editor {
                         let (viewport, scroll) = editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
+                        layout.fold.disabled = nested || single_line;
                         layout.set_passage_layout(
                             editor.passages.height(),
                             nested && !editor.focus_handle.is_focused(window),
@@ -3168,7 +3185,7 @@ mod ui_tests {
     // ---------------------------------------------------------------- benchmarks
 
     /// The note the editor benchmark types into: 5000 lines, a style on most of them.
-    fn bench_note() -> String {
+    pub(crate) fn bench_note() -> String {
         (0..5000)
             .map(|index| match index % 5 {
                 0 => format!("# A heading of some considerable length, number {index}\n"),

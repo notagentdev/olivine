@@ -210,6 +210,7 @@ impl Editor {
     /// Makes `found` the selection, scrolled into view. The focus stays where it is.
     fn select_match(&mut self, found: Range<usize>, cx: &mut Context<Self>) {
         self.buffer.select(found);
+        self.reveal_folds(cx);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
