@@ -59,7 +59,7 @@ use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
-use olivin_vault::VaultEvent;
+use olivin_vault::{Trash, VaultEvent};
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
@@ -87,7 +87,7 @@ use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
 #[path = "file_actions.rs"]
-mod file_actions;
+pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
 mod passages;
@@ -346,6 +346,9 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// What the commands asked the system to show or open, which a test window cannot.
+    #[cfg(test)]
+    system_requests: Vec<file_actions::SystemRequest>,
     /// The popover with what a hovered link leads to.
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
@@ -528,6 +531,8 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            #[cfg(test)]
+            system_requests: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
@@ -1825,6 +1830,7 @@ impl Workspace {
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
             theme: theme_mode(cx),
+            deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
         };
@@ -1855,6 +1861,11 @@ impl Workspace {
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
+            SettingsEvent::DeletedFiles(trash) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.deleted_files = *trash;
+                }
+            }
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {
                     self.report(format!("cannot save the vault settings: {error}"), cx);
@@ -2261,6 +2272,7 @@ impl Workspace {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
+            SidebarEvent::OpenNewTab(path) => self.open_path(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
@@ -2276,6 +2288,12 @@ impl Workspace {
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
             SidebarEvent::MergeNote(path) => self.pick_merge(path.clone(), window, cx),
+            SidebarEvent::Duplicate(path) => self.duplicate_file(path, window, cx),
+            SidebarEvent::MoveTo(path) => self.pick_move(path, window, cx),
+            SidebarEvent::CopyPath(path) => self.copy_path(path, false, cx),
+            SidebarEvent::OpenDefaultApp(path) => self.open_in_default_app(path, cx),
+            SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
+            SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {

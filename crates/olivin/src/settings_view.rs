@@ -15,7 +15,7 @@ use olivin_editor::{Editor, Mode};
 use olivin_ui::{
     FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon_button, theme,
 };
-use olivin_vault::{AttachmentPlace, NewNotePlace, VaultConfig, format, now};
+use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, now};
 
 use crate::commands::{self, Command, Hotkeys};
 use crate::named;
@@ -50,6 +50,7 @@ pub(crate) enum SettingsEvent {
     PagePreview(bool),
     LoadWebPictures(bool),
     Theme(ThemeMode),
+    DeletedFiles(Trash),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
     ViewRecovery,
@@ -63,6 +64,7 @@ pub(crate) struct Initial {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub theme: ThemeMode,
+    pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
 }
@@ -297,6 +299,7 @@ pub(crate) struct SettingsView {
     hotkeys: Hotkeys,
     new_place: Place,
     attachment_place: Place,
+    deleted_files: Trash,
     fields: Vec<(FieldId, Entity<Editor>)>,
     /// The fields whose text the type could not hold.
     errors: BTreeSet<FieldId>,
@@ -341,6 +344,7 @@ impl SettingsView {
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
+            deleted_files: initial.deleted_files,
             config: initial.config,
             hotkeys: initial.hotkeys,
             fields,
@@ -456,6 +460,12 @@ impl SettingsView {
     fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.emit(SettingsEvent::Theme(theme));
+        cx.notify();
+    }
+
+    fn set_deleted_files(&mut self, trash: Trash, cx: &mut Context<Self>) {
+        self.deleted_files = trash;
+        cx.emit(SettingsEvent::DeletedFiles(trash));
         cx.notify();
     }
 
@@ -768,6 +778,22 @@ impl SettingsView {
                     Place::Folder => Some(self.field(FieldId::AttachFolder, window, cx)),
                     _ => None,
                 };
+                let deleted = [
+                    ("settings-deleted-vault", "Olivin trash (.trash folder)", Trash::Vault),
+                    ("settings-deleted-system", "System trash", Trash::System),
+                    ("settings-deleted-permanent", "Permanently delete", Trash::Permanent),
+                ]
+                .into_iter()
+                .map(|(key, label, trash)| {
+                    self.button(
+                        key,
+                        label,
+                        self.deleted_files == trash,
+                        move |this, _, cx| this.set_deleted_files(trash, cx),
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>();
                 vec![
                     row("Default location for new notes", "Where a new note is made.", stack(group(new), new_field)),
                     row(
@@ -775,6 +801,7 @@ impl SettingsView {
                         "Where pasted and dropped files are put.",
                         stack(group(attachments), attachment_field),
                     ),
+                    row("Deleted files", "Where a deleted file goes.", group(deleted).into_any_element()),
                     row(
                         "Load pictures from the web",
                         "The server of a picture learns that the note was opened.",

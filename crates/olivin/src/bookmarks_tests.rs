@@ -110,22 +110,50 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
     let (ws, cx) = open(cx, &fixture, &[]);
 
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]);
-    click(cx, "menu-item-2");
+    assert_eq!(
+        menu(cx, &ws),
+        [
+            "Open in new tab",
+            "Open to the right",
+            "Make a copy",
+            "Move file to…",
+            "Bookmark",
+            "Merge entire file with…",
+            "Copy path",
+            "Open in default app",
+            "Show in system explorer",
+            "Rename",
+            "Delete",
+        ]
+    );
+    click(cx, "menu-item-4");
     repaint(cx);
     right_click(cx, &row_of(cx, &ws, "notes"));
-    assert_eq!(menu(cx, &ws), ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]);
+    assert_eq!(
+        menu(cx, &ws),
+        [
+            "New note here",
+            "New folder here",
+            "New whiteboard here",
+            "Move folder to…",
+            "Bookmark",
+            "Copy path",
+            "Show in system explorer",
+            "Rename",
+            "Delete",
+        ]
+    );
     click(cx, "menu-item-4");
     repaint(cx);
     assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md"}), json!({"type": "folder", "path": "notes"})]);
     assert_eq!(names(cx, &ws), ["a", "notes"]);
 
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Remove bookmark", "Merge entire file with…", "Open to the right"]);
-    click(cx, "menu-item-2");
+    assert_eq!(menu(cx, &ws)[4], "Remove bookmark");
+    click(cx, "menu-item-4");
     repaint(cx);
     right_click(cx, &row_of(cx, &ws, "notes"));
-    assert_eq!(menu(cx, &ws).last(), Some(&"Remove bookmark"));
+    assert_eq!(menu(cx, &ws)[4], "Remove bookmark");
     click(cx, "menu-item-4");
     repaint(cx);
     assert!(items(&fixture).is_empty());
@@ -253,7 +281,7 @@ fn bookmarks_follow_a_rename_a_move_and_a_delete_made_in_the_app(cx: &mut TestAp
 
     // Renamed in the tree.
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     repaint(cx);
     cx.simulate_input("z");
     cx.simulate_keystrokes("enter");
@@ -271,11 +299,11 @@ fn bookmarks_follow_a_rename_a_move_and_a_delete_made_in_the_app(cx: &mut TestAp
 
     // A delete removes the bookmark, and those below a folder.
     right_click(cx, &row_of(cx, &ws, "z.md"));
-    click(cx, "menu-item-1");
+    click(cx, "menu-item-10");
     repaint(cx);
     assert_eq!(items(&fixture).len(), 3);
     right_click(cx, &row_of(cx, &ws, "archive"));
-    click(cx, "menu-item-3");
+    click(cx, "menu-item-8");
     repaint(cx);
     assert!(items(&fixture).is_empty());
     assert!(names(cx, &ws).is_empty());

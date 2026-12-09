@@ -31,6 +31,12 @@ impl Workspace {
     /// the system, on the clipboard.
     pub(super) fn copy_active_path(&mut self, full: bool, cx: &mut Context<Self>) {
         let Some(path) = self.active_file() else { return self.report(NO_FILE, cx) };
+        self.copy_path(&path, full, cx);
+    }
+
+    /// Puts the path of `path` on the clipboard: from the vault folder, or with
+    /// `full` from the root of the system.
+    pub(super) fn copy_path(&mut self, path: &VaultPath, full: bool, cx: &mut Context<Self>) {
         let text =
             if full { path.to_fs(self.session.vault().root()).display().to_string() } else { path.as_str().to_owned() };
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
@@ -47,24 +53,52 @@ impl Workspace {
     /// Shows the active file in the file manager of the system.
     pub(super) fn show_active_in_system(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file() else { return self.report(NO_FILE, cx) };
+        self.show_in_system(&path, cx);
+    }
+
+    /// Shows `path` in the file manager of the system.
+    pub(super) fn show_in_system(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
         cx.reveal_path(&path.to_fs(self.session.vault().root()));
+        // A test window has no file manager and no programs to open with.
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.system_requests.push(SystemRequest::Reveal(path.clone()));
+        }
     }
 
     /// Opens the active file with the program the system has for it.
     pub(super) fn open_active_in_default_app(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.active_file() else { return self.report(NO_FILE, cx) };
+        self.open_in_default_app(&path, cx);
+    }
+
+    /// Opens `path` with the program the system has for it.
+    pub(super) fn open_in_default_app(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        #[cfg(not(test))]
         cx.open_with_system(&path.to_fs(self.session.vault().root()));
+        #[cfg(test)]
+        {
+            let _ = cx;
+            self.system_requests.push(SystemRequest::Open(path.clone()));
+        }
     }
 
     /// Copies the active file beside itself, under the first free number, and
     /// opens the copy in a new tab.
     pub(super) fn duplicate_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.active_file() else { return self.report(NO_FILE, cx) };
-        let text = match self.session.vault().read(&path) {
+        self.duplicate_file(&path, window, cx);
+    }
+
+    /// Copies `path` beside itself under the first free number, in a new tab.
+    pub(super) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        let text = match self.session.vault().read(path) {
             Ok(text) => text,
             Err(error) => return self.report(format!("cannot copy {path}: {error}"), cx),
         };
-        let Some(copy) = self.free_copy(&path) else { return self.report(format!("cannot copy {path}"), cx) };
+        let Some(copy) = self.free_copy(path) else { return self.report(format!("cannot copy {path}"), cx) };
         match self.session.create_new(&copy, &text) {
             Ok(_) => self.opened(copy, cx, window),
             Err(error) => self.report(format!("cannot copy {path}: {error}"), cx),
@@ -90,9 +124,14 @@ impl Workspace {
     /// Opens the list of folders the active file can move into.
     pub(super) fn move_active_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(path) = self.active_file() else { return self.report(NO_FILE, cx) };
-        let folders = self.move_folders(&path);
+        self.pick_move(&path, window, cx);
+    }
+
+    /// Opens the list of folders `path`, a file or a folder, can move into.
+    pub(super) fn pick_move(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        let folders = self.move_folders(path);
         self.dismiss_modal(window, cx);
-        let picker = cx.new(|cx| MoveFile::new(path, folders, cx));
+        let picker = cx.new(|cx| MoveFile::new(path.clone(), folders, cx));
         cx.subscribe_in(&picker, window, |this, _, event: &MoveEvent, window, cx| {
             this.move_file_event(event, window, cx);
         })
@@ -190,6 +229,15 @@ impl Workspace {
             Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
         }
     }
+}
+
+/// What the app asked the system to do with a file. A test window has neither a
+/// file manager nor a program to open with, so the request is only recorded.
+#[cfg(test)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SystemRequest {
+    Reveal(VaultPath),
+    Open(VaultPath),
 }
 
 /// What a folder row of "Move file to…" says: its path, or "/" for the vault folder.
@@ -351,6 +399,10 @@ impl Render for DeleteFileDialog {
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn system_requests_for_test(&self) -> Vec<SystemRequest> {
+        self.system_requests.clone()
+    }
+
     pub(crate) fn move_file_open_for_test(&self) -> bool {
         self.move_file.is_some()
     }
