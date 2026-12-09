@@ -423,12 +423,17 @@ impl Images {
 
 /// Possible HTML markers. Advance across buffer splices without rescanning the note.
 #[derive(Default)]
-struct Offsets {
+pub(crate) struct Offsets {
     version: u64,
     starts: Vec<usize>,
 }
 
 impl Offsets {
+    pub(crate) fn starts(&mut self, buffer: &Buffer, marker: &[u8]) -> &[usize] {
+        self.update(buffer, marker);
+        &self.starts
+    }
+
     fn update(&mut self, buffer: &Buffer, marker: &[u8]) {
         let version = buffer.version();
         let bytes = buffer.text().as_bytes();
@@ -464,7 +469,7 @@ impl Offsets {
     }
 }
 
-fn line_at(syntax: &Syntax, at: usize) -> Option<(usize, &Line)> {
+pub(crate) fn line_at(syntax: &Syntax, at: usize) -> Option<(usize, &Line)> {
     let index = syntax.lines.partition_point(|line| line.range.end < at);
     Some((index, syntax.lines.get(index)?))
 }
@@ -475,25 +480,31 @@ fn raw_start(syntax: &Syntax, index: usize, line: &Line) -> bool {
         && index.checked_sub(1).and_then(|i| syntax.lines.get(i)).is_none_or(|above| above.kind != LineKind::Html)
 }
 
+pub(crate) fn image_link(syntax: &Syntax, text: &str, at: usize) -> Option<(Range<usize>, String)> {
+    let (index, line) = line_at(syntax, at)?;
+    let range =
+        html_spans(syntax, line).find(|span| span.range.start == at).map(|span| span.range.clone()).or_else(|| {
+            let start = content_start(line);
+            let raw = text.get(start..line.range.end)?;
+            (raw_start(syntax, index, line) && start + raw.len() - raw.trim_start().len() == at)
+                .then(|| at..at + raw.trim().len())
+        })?;
+    let Tag::Image(SpanKind::Image { target, .. }) = tag(text.get(range.clone())?)? else { return None };
+    Some((range, target))
+}
+
 pub(crate) fn add_links(syntax: &Syntax, text: &str, starts: &[usize], links: &mut Vec<Link>) {
-    let html = starts.iter().filter_map(|&at| {
-        let (index, line) = line_at(syntax, at)?;
-        let range = html_spans(syntax, line)
-            .find(|span| span.range.start == at)
-            .map(|span| span.range.clone())
-            .or_else(|| {
-                let start = content_start(line);
-                let raw = text.get(start..line.range.end)?;
-                (raw_start(syntax, index, line) && start + raw.len() - raw.trim_start().len() == at)
-                    .then(|| at..at + raw.trim().len())
-            })?;
-        let Tag::Image(SpanKind::Image { target, .. }) = tag(text.get(range.clone())?)? else { return None };
-        if embed::is_web(&target) {
-            return None;
-        }
-        Some(Link { kind: LinkKind::Markdown, target, heading: None, alias: None, embed: true, range })
-    });
-    links.extend(html);
+    links.extend(starts.iter().filter_map(|&at| {
+        let (range, target) = image_link(syntax, text, at)?;
+        (!embed::is_web(&target)).then_some(Link {
+            kind: LinkKind::Markdown,
+            target,
+            heading: None,
+            alias: None,
+            embed: true,
+            range,
+        })
+    }));
     links.sort_by_key(|link| link.range.start);
     let mut seen = std::collections::HashSet::new();
     links.retain(|link| seen.insert((link.kind, link.target.clone(), link.heading.clone())));

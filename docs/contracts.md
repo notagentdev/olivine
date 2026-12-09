@@ -1965,12 +1965,18 @@ pub struct FileTimes { pub modified: Option<std::time::SystemTime>, pub created:
 
 impl SearchIndex {
     pub fn set_times(&mut self, path: &VaultPath, times: FileTimes);   // gone with the note on `remove`
-    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> Vec<SearchResult>;
+    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome;
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchOutcome {
+    pub results: Vec<SearchResult>,
+    /// The regular expressions of the query ran out of their time: notes may be missing.
+    pub cut_short: bool,
 }
 ```
 
-- `Query::parse(text)` is `parse_with(text, false)`, and `search(query, limit)` is `search_with` with the
-  default options. What both give for a term of before this wave does not change.
+- `Query::parse(text)` is `parse_with(text, false)`, and `search(query, limit)` gives the `results` of
+  `search_with` with the default options. What both give for a term of before this wave does not change.
 - **Groups.** Terms in parentheses are one term: `meeting (work OR meetup) personal`. `-(work meetup)` matches
   a file that does not match the group. Inside a group the rules of the top level hold. `OR` binds weaker than
   terms side by side, as before. A parenthesis that is not closed, or a closing one alone, is part of a word:
@@ -2007,6 +2013,11 @@ impl SearchIndex {
 - **Order.** `Relevance` is the order of before. By name: the file name without its folders, case ignored,
   then the path. By time: `ModifiedNewest` and `CreatedNewest` put the newest first, the other two the oldest;
   a note without that time comes last; equal times go by path. The order is made before `limit` cuts.
+- **The time of expressions.** Measured on the first build of this section: `/((a+)\2?)+$/` over 300 notes
+  of 2,000 bytes took 7.4 s, 25 ms for each note, until the limit of steps ended each search. So the regular
+  expressions of one call of `search_with`, `search` or `matching` have 300 ms together (c). When that time
+  is used up, the expressions of the query match nothing in the notes that are left, and `search_with` says
+  so with `cut_short`. A call without an expression, or one that stays in its time, has `cut_short` false.
 - **Speed.** A query with none of the new forms costs what it cost before: the ignored benchmarks of the crate,
   run once before the first change and once after the last, stay within 10 %. The text of a note is cut into
   lines, blocks, sections or tasks only for a query that has such a term. An expression is compiled once for a

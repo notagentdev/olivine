@@ -33,6 +33,8 @@ pub(crate) mod slides;
 mod unique;
 #[path = "unlinked.rs"]
 mod unlinked;
+#[path = "web_pictures.rs"]
+pub(crate) mod web_pictures;
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -308,6 +310,7 @@ pub struct Workspace {
     history_hold: bool,
     /// The settings file and the values the workspace loaded from it, when it may save.
     settings: Option<(PathBuf, settings::Settings)>,
+    web_pictures: web_pictures::Shown,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
     /// The quick switcher, while it is on screen.
@@ -482,6 +485,7 @@ impl Workspace {
             suggestions: crate::suggest::Cache::default(),
             history_hold: false,
             settings: None,
+            web_pictures: web_pictures::Shown::default(),
             status,
             switcher: None,
             palette: None,
@@ -754,6 +758,7 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_board_open(board, cx));
         }
         self.refresh_graph(cx);
+        self.sync_web_pictures(cx);
         cx.notify();
     }
 
@@ -1106,7 +1111,9 @@ impl Workspace {
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
+        let load_web_pictures = settings.load_web_pictures;
         self.settings = Some((file, settings));
+        self.set_web_pictures_enabled(load_web_pictures, cx);
         self.show_mentions(cx);
         cx.notify();
     }
@@ -1632,6 +1639,7 @@ impl Workspace {
             editor_mode: self.editor_mode,
             mentions_in_note,
             page_preview,
+            load_web_pictures: self.web_pictures_enabled(),
             theme: theme_mode(cx),
             config: self.session.config().clone(),
             hotkeys,
@@ -1661,6 +1669,7 @@ impl Workspace {
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
+            SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {

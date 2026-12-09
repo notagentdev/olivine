@@ -48,6 +48,7 @@ pub(crate) enum SettingsEvent {
     EditorMode(Mode),
     MentionsInNote(bool),
     PagePreview(bool),
+    LoadWebPictures(bool),
     Theme(ThemeMode),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
@@ -60,6 +61,7 @@ pub(crate) struct Initial {
     pub editor_mode: Mode,
     pub mentions_in_note: bool,
     pub page_preview: bool,
+    pub load_web_pictures: bool,
     pub theme: ThemeMode,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -289,6 +291,7 @@ pub(crate) struct SettingsView {
     editor_mode: Mode,
     mentions_in_note: bool,
     page_preview: bool,
+    load_web_pictures: bool,
     theme: ThemeMode,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -334,6 +337,7 @@ impl SettingsView {
             editor_mode: initial.editor_mode,
             mentions_in_note: initial.mentions_in_note,
             page_preview: initial.page_preview,
+            load_web_pictures: initial.load_web_pictures,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -464,6 +468,12 @@ impl SettingsView {
     fn toggle_page_preview(&mut self, cx: &mut Context<Self>) {
         self.page_preview = !self.page_preview;
         cx.emit(SettingsEvent::PagePreview(self.page_preview));
+        cx.notify();
+    }
+
+    fn toggle_web_pictures(&mut self, cx: &mut Context<Self>) {
+        self.load_web_pictures = !self.load_web_pictures;
+        cx.emit(SettingsEvent::LoadWebPictures(self.load_web_pictures));
         cx.notify();
     }
 
@@ -764,6 +774,12 @@ impl SettingsView {
                         "Default location for new attachments",
                         "Where pasted and dropped files are put.",
                         stack(group(attachments), attachment_field),
+                    ),
+                    row(
+                        "Load pictures from the web",
+                        "The server of a picture learns that the note was opened.",
+                        self.switch("settings-web-pictures", self.load_web_pictures, Self::toggle_web_pictures, cx)
+                            .into_any_element(),
                     ),
                 ]
             }

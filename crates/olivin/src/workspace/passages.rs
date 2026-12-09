@@ -104,6 +104,7 @@ impl Workspace {
         let Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) = self.tabs.get(index) else {
             return;
         };
+        self.refresh_web_pictures(view, cx);
         let links = view.read(cx).embeds();
         if !force
             && self.passages.embed_links.get(&view.entity_id()).is_some_and(|previous| {
