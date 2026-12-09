@@ -126,6 +126,58 @@ fn pending_passages_are_opened_and_save_all_flushes_them(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn editing_an_embed_keeps_the_replaced_block_line_end(cx: &mut TestAppContext) {
+    let host = "![[Note#^b1]]";
+    let fixture = Fixture::new(&[("Host.md", host), ("Note.md", "Before\n\nbeta ^b1\n\n- p ^p1\n")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    emit(cx, &ws, EditorEvent::EmbedEdited { link: parse(host).links.remove(0), text: "beta one\n\nbeta two".into() });
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), "Before\n\nbeta one ^b1\n\nbeta two\n\n- p ^p1\n");
+}
+
+#[gpui::test]
+fn editing_a_mention_keeps_the_replaced_block_line_end(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "Before\r\n\r\n[[Host]] beta\r\n\r\n- p\r\n")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    let id = mentions(cx, &ws)[0].id.clone();
+    emit(cx, &ws, EditorEvent::MentionEdited { id, text: "[[Host]] beta one\r\n\r\nbeta two".into() });
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Source.md"), "Before\r\n\r\n[[Host]] beta one\r\n\r\nbeta two\r\n\r\n- p\r\n");
+}
+
+#[gpui::test]
+fn a_missing_anchor_reports_once_until_the_passage_is_written(cx: &mut TestAppContext) {
+    let host = "![[Note#Nope]]";
+    let original = "# Other\n\nOriginal\n";
+    let fixture = Fixture::new(&[("Host.md", host), ("Note.md", original)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    let edit = |cx: &mut VisualTestContext, text: &str| {
+        emit(cx, &ws, EditorEvent::EmbedEdited { link: parse(host).links.remove(0), text: text.into() });
+    };
+    let missing = Some("Cannot save passage: its source changed or the part is missing");
+    edit(cx, "Not written");
+    assert_eq!(status(cx, &ws).as_deref(), missing);
+    ws.update_in(cx, |ws, _, cx| ws.report("Other status", cx));
+    edit(cx, "Still not written");
+    advance(cx, 1000);
+    assert_eq!(status(cx, &ws).as_deref(), Some("Other status"));
+    assert_eq!(disk(&fixture, "Note.md"), original);
+
+    let source = fixture.root.join("Note.md");
+    fs::write(&source, "# Nope\n\nOriginal\n").unwrap();
+    edit(cx, "# Nope\n\nWritten");
+    advance(cx, 1000);
+    assert_eq!(disk(&fixture, "Note.md"), "# Nope\n\nWritten\n");
+    ws.update_in(cx, |ws, _, cx| ws.report("Other status", cx));
+    fs::write(&source, original).unwrap();
+    edit(cx, "Not written again");
+    assert_eq!(status(cx, &ws).as_deref(), missing);
+}
+
+#[gpui::test]
 fn a_stale_anchor_does_not_overwrite_the_note(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
     let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));

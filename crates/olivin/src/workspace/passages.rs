@@ -25,6 +25,7 @@ pub(super) struct Passages {
     sequence: u64,
     recent_embed: Option<RecentEmbed>,
     embed_links: HashMap<VaultPath, Vec<Link>>,
+    missing: HashSet<PassageKey>,
     mentions_disabled: bool,
     mention_job: u64,
     mention_host: Option<Entity<Editor>>,
@@ -46,6 +47,12 @@ struct RecentEmbed {
     heading: Option<String>,
     source: Arc<str>,
     part: Part,
+}
+
+#[derive(Eq, Hash, PartialEq)]
+enum PassageKey {
+    Embed { host: VaultPath, target: String, heading: Option<String> },
+    Mention(String),
 }
 
 struct LocatedMention {
@@ -115,37 +122,57 @@ impl Workspace {
     pub(super) fn forget_passage_tab(&mut self, index: usize) {
         if let Some(path) = self.tabs.get(index).and_then(Tab::path) {
             self.passages.embed_links.remove(path);
+            self.passages.missing.retain(|key| !matches!(key, PassageKey::Embed { host, .. } if host == path));
         }
     }
 
-    pub(super) fn edit_embed(&mut self, index: usize, link: &Link, text: &str, cx: &mut Context<Self>) {
-        let Some(from) = self.tabs.get(index).and_then(Tab::path) else { return };
-        let Some(path) = self.session.index().resolve(link.target.trim(), from).cloned() else { return };
+    fn editable_embed(&self, from: &VaultPath, link: &Link, cx: &App) -> Option<(VaultPath, String, Part)> {
+        let path = self.session.index().resolve(link.target.trim(), from)?.clone();
         if path.kind() != FileKind::Note {
-            return;
+            return None;
         }
-        let Ok(source) = self.note_text(&path, cx) else { return };
+        let source = self.note_text(&path, cx).ok()?;
         let part = self
             .passages
             .recent_embed
             .as_ref()
             .filter(|recent| recent.path == path && recent.heading == link.heading && *recent.source == source)
             .map(|recent| recent.part.clone())
-            .or_else(|| embeds::part(&source, link.heading.as_deref()));
-        let Some(part) = part else { return };
+            .or_else(|| embeds::part(&source, link.heading.as_deref()))?;
+        Some((path, source, part))
+    }
+
+    pub(super) fn edit_embed(&mut self, index: usize, link: &Link, text: &str, cx: &mut Context<Self>) {
+        let Some(from) = self.tabs.get(index).and_then(Tab::path) else { return };
+        let key = PassageKey::Embed { host: from.clone(), target: link.target.clone(), heading: link.heading.clone() };
+        let Some((path, source, part)) = self.editable_embed(from, link, cx) else {
+            return self.report_missing_passage(key, cx);
+        };
         if let Some((source, part)) = self.replace_passage(&path, source, &part, text, cx) {
+            self.passages.missing.remove(&key);
             self.passages.recent_embed =
                 (!text.is_empty()).then(|| RecentEmbed { path, heading: link.heading.clone(), source, part });
         }
     }
 
     pub(super) fn edit_mention(&mut self, view: &Entity<Editor>, id: &str, text: &str, cx: &mut Context<Self>) {
-        let Some(mention) = self.mention(view, id) else { return };
-        let path = mention.path.clone();
-        let part = Part::new(mention.range.clone());
-        let Ok(source) = self.note_text(&path, cx) else { return };
-        if *mention.source == source && !part.range.is_empty() {
-            self.replace_passage(&path, source, &part, text, cx);
+        let key = PassageKey::Mention(id.to_owned());
+        let located = self.mention(view, id).and_then(|mention| {
+            let source = self.note_text(&mention.path, cx).ok()?;
+            (*mention.source == source && !mention.range.is_empty())
+                .then(|| (mention.path.clone(), source, Part::new(mention.range.clone())))
+        });
+        let Some((path, source, part)) = located else {
+            return self.report_missing_passage(key, cx);
+        };
+        if self.replace_passage(&path, source, &part, text, cx).is_some() {
+            self.passages.missing.remove(&key);
+        }
+    }
+
+    fn report_missing_passage(&mut self, key: PassageKey, cx: &mut Context<Self>) {
+        if self.passages.missing.insert(key) {
+            self.report("Cannot save passage: its source changed or the part is missing", cx);
         }
     }
 
@@ -160,12 +187,14 @@ impl Workspace {
         if part.shown(&source)?.as_str() == text {
             return None;
         }
-        let Some((replacement, next)) = part.replace(text.to_owned()) else {
+        let Some((replacement, next)) = part.replace(&source, text) else {
             self.report("This edit cannot keep the block id", cx);
             return None;
         };
         let edit = Edit { range: part.range.clone(), text: replacement };
-        source.get(edit.range.clone())?;
+        if source.get(edit.range.clone())? == edit.text {
+            return None;
+        }
         if let Some(view) = self.open_editor(path).cloned() {
             if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
                 return None;

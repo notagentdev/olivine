@@ -93,7 +93,14 @@ impl Part {
     }
 
     /// The new source bytes, plus their corresponding part for the next key.
-    pub(crate) fn replace(&self, mut text: String) -> Option<(String, Self)> {
+    pub(crate) fn replace(&self, source: &str, text: &str) -> Option<(String, Self)> {
+        let mut text = if text.is_empty() {
+            String::new()
+        } else {
+            let old = source.get(self.range.clone())?;
+            let end = old.trim_end_matches(['\r', '\n']).len();
+            format!("{}{}", text.trim_end_matches(['\r', '\n']), old.get(end..)?)
+        };
         let mut next = Self::new(self.range.start..self.range.start + text.len());
         if let Some((_, id)) = &self.marker
             && !text.is_empty()
@@ -266,7 +273,7 @@ mod tests {
         let part = part(&text, Some("^table")).unwrap();
         assert_eq!(text.get(part.range.clone()).unwrap(), format!("{table}\n^table\n"));
         assert_eq!(part.shown(&text).unwrap(), table);
-        let (replacement, _) = part.replace(table.replace("b", "c")).unwrap();
+        let (replacement, _) = part.replace(&text, &table.replace("b", "c")).unwrap();
         assert_eq!(replacement, format!("{}\n^table\n", table.replace("b", "c")));
     }
 
