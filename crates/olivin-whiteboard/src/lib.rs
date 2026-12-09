@@ -16,6 +16,7 @@ mod snap;
 pub use arrange::Arrange;
 pub use cards::CardInfo;
 pub use controls::{MenuTarget, PickKind};
+pub use links::LinkDirection;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -33,7 +34,6 @@ use olivin_editor::Editor;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme, to_point, to_vec2};
 
 use interact::Preview;
-use links::LinkDirection;
 
 actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit, FitBoard, FitSelection, SelectAll]);
 
