@@ -1863,6 +1863,10 @@ is its source, an embed is its link, and a code block has no colours.
 - Any depth the syntax gives: a list in a quote, a quote in a list item, a callout in a callout.
 - Source mode shows the source, as everywhere. The reading view draws what Live Preview draws with the caret
   nowhere.
+- In Source mode a table is lines of text, at the top level and in a container: typed text, a deletion,
+  `enter`, `tab` and `shift-tab` do what they do in any line, and no other byte of the table changes.
+  (Measured before the wave: one character typed into a cell in Source mode rewrote the delimiter line,
+  `| - | - |` to `| --- | --- |`.)
 - Speed: a line without a container costs what it cost before. One character typed into 303,890 bytes stays
   within 10 % of the time before the change, measured once.
 - Not changed by this job: a Mermaid diagram and a math block inside a container (the report says what each
