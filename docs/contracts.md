@@ -1120,9 +1120,11 @@ For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with a
 
 `secondary-,` opens the settings as a modal with a list of sections at the left (o: "Settings"): Editor (default
 mode, mentions in the note), Files and links (new notes, attachments), Appearance (theme), Hotkeys (every command
-of the table with its key; a click on the key takes the next key press as the new one, a cross gives the default
-back; a key that two commands have is marked), Daily notes, Templates. The first, third and fourth write
-`settings.json`, the others `<vault>/.olivin/config.json`. Every change holds at once; there is no save button.
+of the table with its key; a click on the key takes the next key press as the new one, `backspace` then takes the
+key away, a cross gives the default back; a key that two commands have is marked; a change works at once, without
+a restart), Daily notes, Templates, File recovery (`Recovery`). The first, third and fourth write `settings.json`,
+the others `<vault>/.olivin/config.json` through `Session::set_config`. Every change holds at once; there is no
+save button.
 
 ### olivin (the app): more panels
 

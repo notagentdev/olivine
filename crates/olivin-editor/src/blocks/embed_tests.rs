@@ -18,9 +18,15 @@ const HEIGHT: f32 = 600.0;
 /// A picture that loads: the smallest one the program carries.
 const PNG: &[u8] = include_bytes!("../../../../assets/app-icon/png/olivin-16.png");
 
-/// A picture on disk for a note to embed, in a folder of this process only.
+/// A picture on disk for a note to embed, in a folder of this call only.
+///
+/// The tests run side by side: with one file for all of them, one test could
+/// read the picture while another wrote it again, and a load that fails is
+/// kept for the whole run of that test.
 fn picture(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir().join(format!("olivin-embeds-{}", std::process::id()));
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("olivin-embeds-{}-{call}", std::process::id()));
     std::fs::create_dir_all(&folder).expect("a folder for the picture");
     let path = folder.join(name);
     std::fs::write(&path, PNG).expect("the picture");
