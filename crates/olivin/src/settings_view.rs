@@ -26,9 +26,9 @@ actions!(settings_view, [CloseSettings, CommitField]);
 /// The key context of the modal. While a key is awaited, `Capturing` is added.
 const CONTEXT: &str = "Settings";
 const IDLE: &str = "Settings && !Capturing";
-const WIDTH: f32 = 860.;
-const HEIGHT: f32 = 600.;
-const MARGIN: f32 = 32.;
+pub(crate) const WIDTH: f32 = 860.;
+pub(crate) const HEIGHT: f32 = 600.;
+pub(crate) const MARGIN: f32 = 32.;
 const FIELD_WIDTH: f32 = 220.;
 const TOGGLE: (f32, f32) = (34., 18.);
 const KNOB: f32 = 14.;
@@ -50,6 +50,8 @@ pub(crate) enum SettingsEvent {
     Theme(ThemeMode),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
+    ViewRecovery,
+    ClearRecovery,
 }
 
 /// What the modal starts from.
@@ -277,6 +279,7 @@ pub(crate) struct SettingsView {
     errors: BTreeSet<FieldId>,
     /// The command whose key is awaited.
     waiting: Option<&'static str>,
+    confirm_clear: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -318,6 +321,7 @@ impl SettingsView {
             fields,
             errors: BTreeSet::new(),
             waiting: None,
+            confirm_clear: false,
             _subscriptions: subscriptions,
         }
     }
@@ -372,6 +376,9 @@ impl SettingsView {
 
     fn open(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
+        if self.section != section {
+            self.confirm_clear = false;
+        }
         self.section = section;
         self.waiting = None;
         cx.notify();
@@ -809,6 +816,37 @@ impl SettingsView {
                     "History length",
                     "Days a snapshot is kept.",
                     self.field_with_preview(FieldId::RecoveryKeep, window, cx),
+                ),
+                row(
+                    "Snapshot history",
+                    "View or clear this vault’s snapshots.",
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(self.button(
+                            "settings-recovery-view",
+                            "View",
+                            false,
+                            |this, window, cx| {
+                                this.commit_focused(window, cx);
+                                cx.emit(SettingsEvent::ViewRecovery);
+                            },
+                            cx,
+                        ))
+                        .child(self.button(
+                            if self.confirm_clear { "settings-recovery-confirm" } else { "settings-recovery-clear" },
+                            if self.confirm_clear { "Clear all snapshots?" } else { "Clear" },
+                            self.confirm_clear,
+                            |this, _, cx| {
+                                if this.confirm_clear {
+                                    cx.emit(SettingsEvent::ClearRecovery);
+                                }
+                                this.confirm_clear = !this.confirm_clear;
+                                cx.notify();
+                            },
+                            cx,
+                        ))
+                        .into_any_element(),
                 ),
             ],
         }

@@ -1,0 +1,357 @@
+//! File recovery tested against real files and headless window input.
+
+use std::fs;
+use std::time::Instant;
+
+use gpui::{
+    Entity, Keystroke, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point,
+    px,
+};
+use olivin_vault::{Snapshots, format, moment_at};
+
+use crate::root::Launch;
+use crate::ui_tests::{
+    Fixture, active_path, advance, bounds, click, disk, double_click, drag, opening, path, repaint, row_of, start,
+    status, text, titles, workspace,
+};
+use crate::workspace::{Workspace, recovery::RecoveryView};
+
+const NOW: u64 = 2_000_000_000;
+
+fn launch<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+    open: &[&str],
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (root, cx) =
+        start(cx, fixture, Launch { open: open.iter().map(|name| (*name).to_owned()).collect(), ..opening(fixture) });
+    let workspace = workspace(cx, &root);
+    workspace.update(cx, |workspace, cx| workspace.set_snapshot_folder(fixture.dir.path().join("copies"), NOW, cx));
+    repaint(cx);
+    (workspace, cx)
+}
+
+fn copies(fixture: &Fixture) -> Snapshots {
+    Snapshots::open(fixture.dir.path().join("copies"))
+}
+
+fn seed(store: &Snapshots, name: &str, taken: u64, text: &str) {
+    assert!(store.take(&path(name), text, taken, 0).unwrap());
+}
+
+fn history(store: &Snapshots, name: &str) -> Vec<(u64, String)> {
+    store.of(&path(name)).unwrap().iter().map(|copy| (copy.taken, store.text(copy).unwrap())).collect()
+}
+
+fn press(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    repaint(cx);
+}
+
+fn input(cx: &mut VisualTestContext, input: &str) {
+    cx.simulate_input(input);
+    repaint(cx);
+}
+
+fn click_on(cx: &mut VisualTestContext, id: &str) {
+    click(cx, id);
+    repaint(cx);
+}
+
+fn shown(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<Entity<RecoveryView>> {
+    cx.read(|app| workspace.read(app).recovery_for_test().cloned())
+}
+
+fn open_recovery(cx: &mut VisualTestContext, workspace: &Entity<Workspace>) -> Entity<RecoveryView> {
+    press(cx, "secondary-p");
+    input(cx, "file recovery");
+    press(cx, "enter");
+    shown(cx, workspace).expect("command opened recovery")
+}
+
+fn selected(cx: &TestAppContext, view: &Entity<RecoveryView>) -> (Option<String>, Option<String>) {
+    cx.read(|app| {
+        let (note, text) = view.read(app).selection_for_test();
+        (note.map(ToString::to_string), text.map(str::to_owned))
+    })
+}
+
+fn recovery_settings(cx: &mut VisualTestContext) {
+    press(cx, "secondary-,");
+    click_on(cx, "settings-section-recovery");
+}
+
+#[gpui::test]
+fn a_save_takes_snapshots_only_at_the_configured_interval(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let store = copies(&fixture);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    input(cx, "a");
+    press(cx, "secondary-s");
+    let first = disk(&fixture, "a.md");
+    assert_eq!(history(&store, "a.md"), [(NOW, first.clone())]);
+
+    workspace.update(cx, |workspace, _| workspace.set_snapshot_time(NOW + 10));
+    input(cx, "b");
+    press(cx, "secondary-s");
+    let second = disk(&fixture, "a.md");
+    assert_ne!(first, second);
+    assert_eq!(history(&store, "a.md"), [(NOW, first.clone())]);
+
+    workspace.update(cx, |workspace, _| workspace.set_snapshot_time(NOW + 301));
+    press(cx, "secondary-s");
+    assert_eq!(history(&store, "a.md"), [(NOW + 301, second), (NOW, first)]);
+}
+
+#[gpui::test]
+fn disabling_recovery_leaves_saves_working_without_snapshots(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    recovery_settings(cx);
+    click_on(cx, "settings-recovery-on");
+    press(cx, "escape");
+    input(cx, "z");
+    press(cx, "secondary-s");
+    assert_ne!(disk(&fixture, "a.md"), "one");
+    assert_eq!(text(cx, &workspace), Some(disk(&fixture, "a.md")));
+    assert!(copies(&fixture).notes().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn the_pending_embed_save_takes_a_snapshot_of_the_closed_source(cx: &mut TestAppContext) {
+    let source = "- item ^id\n  - one\n  - two\n\nOutside\n";
+    let fixture = Fixture::new(&[("Host.md", "![[Note#^id]]\n"), ("Note.md", source)]);
+    let (_, cx) = launch(cx, &fixture, &["Host.md"]);
+    let document = bounds(cx, "document");
+    cx.simulate_click(point(document.center().x, document.top() + px(101.)), Modifiers::none());
+    repaint(cx);
+    input(cx, "x");
+    assert_eq!(disk(&fixture, "Note.md"), source);
+    advance(cx, 1_000);
+    let edited = source.replace("item", "itemx");
+    assert_eq!(disk(&fixture, "Note.md"), edited);
+    assert_eq!(history(&copies(&fixture), "Note.md"), [(NOW, edited)]);
+}
+
+#[gpui::test]
+fn history_follows_a_rename_and_a_folder_move(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/a.md", "one"), ("notes/c.md", "two"), ("docs/d.md", "three")]);
+    let store = copies(&fixture);
+    seed(&store, "notes/c.md", NOW, "two");
+    let (workspace, cx) = launch(cx, &fixture, &["notes/a.md"]);
+    press(cx, "secondary-s");
+    press(cx, "f2");
+    input(cx, "b");
+    press(cx, "enter");
+    assert_eq!(history(&store, "notes/b.md"), [(NOW, "one".to_owned())]);
+    assert!(store.of(&path("notes/a.md")).unwrap().is_empty());
+
+    let source = bounds(cx, &row_of(cx, &workspace, "notes")).center();
+    let destination = bounds(cx, &row_of(cx, &workspace, "docs")).center();
+    drag(cx, source, destination);
+    repaint(cx);
+    assert_eq!(history(&store, "docs/notes/b.md"), [(NOW, "one".to_owned())]);
+    assert_eq!(history(&store, "docs/notes/c.md"), [(NOW, "two".to_owned())]);
+    assert!(store.of(&path("notes/b.md")).unwrap().is_empty());
+    assert!(store.of(&path("notes/c.md")).unwrap().is_empty());
+}
+
+#[gpui::test]
+fn opening_a_vault_prunes_its_old_snapshots(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 8 * 86_400, "old");
+    seed(&store, "a.md", NOW - 6 * 86_400, "young");
+    seed(&store, "expired.md", NOW - 8 * 86_400, "expired");
+    let (_, _) = launch(cx, &fixture, &["a.md"]);
+    assert_eq!(history(&store, "a.md"), [(NOW - 6 * 86_400, "young".to_owned())]);
+    assert_eq!(store.notes().unwrap(), [path("a.md")]);
+}
+
+#[gpui::test]
+fn the_modal_filters_surfaces_snapshot_details_and_copies_the_preview(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Alpha.md", "in editor"), ("Zebra.md", "also exists")]);
+    let store = copies(&fixture);
+    seed(&store, "Alpha.md", NOW - 1, "short");
+    seed(&store, "Alpha.md", NOW, &"123456789012345\n".repeat(128));
+    seed(&store, "Zebra.md", NOW, "striped");
+    let (workspace, cx) = launch(cx, &fixture, &["Zebra.md"]);
+    let view = open_recovery(cx, &workspace);
+    assert_eq!(cx.read(|app| view.read(app).notes_for_test()), [path("Alpha.md"), path("Zebra.md")]);
+    assert_eq!(selected(cx, &view), (Some("Zebra.md".to_owned()), Some("striped".to_owned())));
+
+    click_on(cx, "recovery-filter");
+    input(cx, "aLP");
+    assert_eq!(cx.read(|app| view.read(app).notes_for_test()), [path("Alpha.md")]);
+    click_on(cx, "recovery-note-Alpha.md");
+    let rows = cx.read(|app| view.read(app).snapshots_for_test());
+    assert_eq!(rows.iter().map(|row| row.0).collect::<Vec<_>>(), [NOW, NOW - 1]);
+    for (taken, date, size) in rows {
+        assert_eq!(date.as_ref(), format(&moment_at(taken), "YYYY-MM-DD HH:mm"));
+        assert_eq!(size.as_ref(), if taken == NOW { "2 KB" } else { "5 B" });
+    }
+    let position = bounds(cx, "recovery-preview").center();
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    repaint(cx);
+    assert!(cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    click_on(cx, &format!("recovery-time-{}", NOW - 1));
+    assert!(!cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    assert_eq!(selected(cx, &view), (Some("Alpha.md".to_owned()), Some("short".to_owned())));
+    click_on(cx, "recovery-copy");
+    assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(), Some("short"));
+}
+
+#[gpui::test]
+fn the_modal_closes_with_escape_the_scrim_and_the_close_button(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    open_recovery(cx, &workspace);
+    bounds(cx, "recovery-empty");
+    press(cx, "secondary-n");
+    assert_eq!(titles(cx, &workspace), ["a"]);
+    press(cx, "escape");
+    assert!(shown(cx, &workspace).is_none());
+    input(cx, "z");
+    assert!(text(cx, &workspace).unwrap().contains('z'));
+
+    open_recovery(cx, &workspace);
+    cx.simulate_click(point(px(4.), px(4.)), Modifiers::none());
+    repaint(cx);
+    assert!(shown(cx, &workspace).is_none());
+    open_recovery(cx, &workspace);
+    click_on(cx, "recovery-close");
+    assert!(shown(cx, &workspace).is_none());
+}
+
+#[gpui::test]
+fn restoring_an_open_note_keeps_a_snapshot_and_is_one_undo(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "current")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW, "previous");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    open_recovery(cx, &workspace);
+    click_on(cx, "recovery-restore");
+    assert!(shown(cx, &workspace).is_none());
+    assert_eq!(text(cx, &workspace).as_deref(), Some("previous"));
+    assert_eq!(history(&store, "a.md"), [(NOW + 1, "current".to_owned()), (NOW, "previous".to_owned())]);
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("current"));
+}
+
+#[gpui::test]
+fn restoring_closed_or_deleted_notes_writes_the_file_and_shows_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("closed.md", "current"), ("other.md", "other")]);
+    let store = copies(&fixture);
+    seed(&store, "closed.md", NOW - 10, "previous");
+    seed(&store, "folder/gone.md", NOW - 10, "deleted");
+    let (workspace, cx) = launch(cx, &fixture, &["other.md"]);
+    open_recovery(cx, &workspace);
+    click_on(cx, "recovery-note-closed.md");
+    click_on(cx, "recovery-restore");
+    assert_eq!(disk(&fixture, "closed.md"), "previous");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("closed.md"));
+    assert_eq!(history(&store, "closed.md").first().unwrap().1, "current");
+
+    open_recovery(cx, &workspace);
+    click_on(cx, "recovery-note-folder/gone.md");
+    click_on(cx, "recovery-restore");
+    assert!(shown(cx, &workspace).is_none());
+    assert_eq!(disk(&fixture, "folder/gone.md"), "deleted");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("folder/gone.md"));
+}
+
+#[gpui::test]
+fn saving_and_restoring_a_whiteboard_also_keep_its_history(cx: &mut TestAppContext) {
+    let empty = r#"{"nodes":[],"edges":[]}"#;
+    let fixture = Fixture::new(&[("board.canvas", empty)]);
+    let store = copies(&fixture);
+    seed(&store, "board.canvas", NOW - 301, empty);
+    let (workspace, cx) = launch(cx, &fixture, &["board.canvas"]);
+    double_click(cx, "document");
+    advance(cx, 1_100);
+    let saved = disk(&fixture, "board.canvas");
+    assert_eq!(history(&store, "board.canvas"), [(NOW, saved.clone()), (NOW - 301, empty.to_owned())]);
+
+    open_recovery(cx, &workspace);
+    click_on(cx, &format!("recovery-time-{}", NOW - 301));
+    click_on(cx, "recovery-restore");
+    assert_eq!(disk(&fixture, "board.canvas"), empty);
+    cx.read(|app| {
+        let board = workspace.read(app).whiteboard_for_test().unwrap().read(app);
+        assert!(board.doc().nodes.is_empty());
+    });
+    assert_eq!(history(&store, "board.canvas").first(), Some(&(NOW, saved)));
+}
+
+#[gpui::test]
+fn settings_can_view_or_clear_snapshots_with_a_confirmation(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW, "previous");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    recovery_settings(cx);
+    click_on(cx, "settings-recovery-view");
+    assert!(shown(cx, &workspace).is_some());
+    press(cx, "escape");
+
+    recovery_settings(cx);
+    click_on(cx, "settings-recovery-clear");
+    bounds(cx, "settings-recovery-confirm");
+    assert_eq!(store.notes().unwrap(), [path("a.md")]);
+    click_on(cx, "settings-section-editor");
+    click_on(cx, "settings-section-recovery");
+    bounds(cx, "settings-recovery-clear");
+    click_on(cx, "settings-recovery-clear");
+    press(cx, "escape");
+    recovery_settings(cx);
+    bounds(cx, "settings-recovery-clear");
+    assert_eq!(store.notes().unwrap(), [path("a.md")]);
+
+    click_on(cx, "settings-recovery-clear");
+    click_on(cx, "settings-recovery-confirm");
+    assert!(store.notes().unwrap().is_empty());
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Snapshots cleared"));
+}
+
+#[gpui::test]
+fn an_unwritable_snapshot_store_does_not_break_a_save(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    fs::write(fixture.dir.path().join("copies"), "not a folder").unwrap();
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    input(cx, "z");
+    press(cx, "secondary-s");
+    assert_ne!(disk(&fixture, "a.md"), "one");
+    let message = status(cx, &workspace).unwrap();
+    assert!(message.starts_with("File recovery: cannot take a snapshot:"), "{message}");
+    assert_eq!(message.lines().count(), 1);
+}
+
+#[gpui::test]
+#[ignore = "creates 100,000 snapshot files"]
+fn saving_with_a_large_recovery_store_does_not_wait_for_it(cx: &mut TestAppContext) {
+    let original = "a".repeat(20_000);
+    let fixture = Fixture::new(&[("note-0.md", &original)]);
+    let store = copies(&fixture);
+    for note in 0..2_000 {
+        for snapshot in 1..=50 {
+            seed(&store, &format!("note-{note}.md"), NOW - 301 * (51 - snapshot), &snapshot.to_string());
+        }
+    }
+    let (_, cx) = launch(cx, &fixture, &["note-0.md"]);
+    let save = Keystroke::parse("secondary-s").unwrap();
+    // Dispatch without running the test executor, so disk work enqueued by the save cannot run yet.
+    let elapsed = cx.update(|window, cx| {
+        let start = Instant::now();
+        window.dispatch_keystroke(save, cx);
+        start.elapsed()
+    });
+    println!("Foreground save including snapshot enqueue (upper bound): {elapsed:?}");
+    assert_eq!(store.of(&path("note-0.md")).unwrap().len(), 50);
+    repaint(cx);
+    assert_eq!(history(&store, "note-0.md").first(), Some(&(NOW, original)));
+}

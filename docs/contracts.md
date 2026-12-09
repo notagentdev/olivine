@@ -1333,3 +1333,150 @@ impl Vault {
   whose file is gone (changed outside the app) is drawn in `text_faint` and says so when clicked.
 - Not built: groups, bookmarks of headings, blocks and graphs, reordering by drag.
 
+## Stage 5, wave 3
+
+The Obsidian help pages named with "o:" are local reference, as in `docs/design.md`.
+
+### olivin (the app): the folds of a note are kept
+
+- `<vault>/.olivin/folds.json` holds, for each note that has folds, the folded lines:
+  `{"notes": {"<vault path>": [{"at": 120, "line": "## Heading"}]}}`, `at` the byte offset of the start of the
+  line and `line` its text. It is read once when the vault is opened; a file that cannot be read means no folds;
+  keys the app does not know are kept. Nothing about folds is written into a note.
+- When a note gets its tab, its entries go to `Editor::set_folds`: an entry folds the line at `at` when that line
+  still has the text `line`; else the one line of the note with that text, when there is exactly one; else the
+  entry is left out.
+- On `EditorEvent::FoldsChanged` the app takes `Editor::folds()` and the text of each of those lines as the
+  entries of the note, and writes the file one second after the last change, off the main thread, atomically. A
+  note without folds has no entry.
+- A rename or a move made in the app (a file, or a folder with what is in it) moves the entries; a delete made in
+  the app removes them.
+
+### olivin (the app): the reading view in the settings, a daily note made once, the list of templates
+
+- The settings view offers three editing modes: "Live Preview", "Source", "Reading".
+- A daily note is made with `Vault::create_new`, so the app and another program never replace each other's note
+  of the day: on `AlreadyExists` the note that is there is opened.
+- "Insert template": when the list of templates arrives and another modal was opened meanwhile (the settings,
+  file recovery, the quick switcher, the command palette), the list is not shown.
+
+### olivin (the app): counts, a random note, a unique note
+
+- The status bar of a note shows "N words" and "N characters", and while text is selected "S of N words" and
+  "S of N characters" (o: "Word count"). A word is what `split_whitespace` gives, a character is a `char`. The
+  text is counted when it or the selection changed, never in a frame in which neither did: a frame compares the
+  count of edits of the tab and the range of the selection with the ones it counted for.
+- "Open random note" (`app:random-note`, no key; o: "Random note"): a note of the vault other than the open one,
+  each with the same chance. With no other note the status bar says "No other note".
+- "Create new unique note" (`app:new-unique-note`, no key; o: "Unique note creator"): a note named after the time
+  now in the format `config.unique.format`, in `config.unique.folder` (not set: where new notes go), with the
+  text of `config.unique.template` filled as "Insert template" fills a template (not set: empty). When the name
+  is taken the time goes on by one minute until a name is free (o: "the new note uses the next available
+  timestamp"); the note is made with `Vault::create_new`. It opens in a tab.
+- The settings view has a section "Unique notes" with the three fields, after "Templates".
+
+```rust
+// olivin-vault, config.rs
+pub struct UniqueNotes { pub format: String, pub folder: Option<VaultPath>, pub template: Option<VaultPath> }
+// default: format "YYYYMMDDHHmm", no folder, no template
+pub struct VaultConfig { /* … */ pub unique: UniqueNotes }   // "unique": {"format": …, "folder": …, "template": …}
+```
+
+### olivin (the app): note composer
+
+Merging two notes and moving a part of a note into another (o: "Note composer").
+
+- "Merge current file with another file…" (`composer:merge`, no key), and "Merge entire file with…" in the menu
+  of a note in the file tree. A picker (the modal of the quick switcher; placeholder "Merge <name> into…") lists
+  the other notes of the vault. `enter` on a note adds the source at the end of it, `shift-enter` at its start
+  (after its front matter). Then the picker asks once in place of its list: "Merge <source> into <target>?
+  <source> goes to the trash."; `enter` merges, `escape` goes back to the list.
+- What a merge does, in this order: (1) every link to the source in the vault is made a link to the target, as a
+  rename makes it (`rename_edits` for the move source → target); (2) the text of the source without its front
+  matter goes into the target with one empty line between the two texts; a property of the source that the
+  target does not have is added to the target, and `tags` and `aliases` get the items of both, each once; (3) the
+  source goes to the trash (`Vault::delete`). The change of the target is one edit: in its open tab one step of
+  undo (`Editor::edit`), else in the file. The tab of the source closes; the target is shown.
+- "Extract current selection…" (`composer:extract-selection`) and "Extract this heading…"
+  (`composer:extract-heading`), no keys, only in Live Preview and Source. The text is the selection, or the
+  section of the heading the caret is in or below (`olivin_markdown::section`: the heading line and all to the
+  next heading of the same or a higher level). A picker (placeholder "Extract to…") lists the notes and offers to
+  create one from the typed name; for a heading the field starts with the heading's text. `enter` on a note adds
+  the text at its end, `shift-enter` at its start; the create row, or `secondary-enter`, makes a new note with
+  that text (`Vault::create_new`, where new notes go). In the source the text is replaced by a link to the
+  destination (`LinkIndex::link_text`), as one edit and one step of undo.
+- With nothing selected "Extract current selection…" says "Nothing is selected"; with no heading above the caret
+  "Extract this heading…" says "No heading here".
+- Not built: a template for the extracted text, an embed or nothing in place of the link, a merge without the
+  question.
+
+### olivin-editor: the link under the pointer
+
+```rust
+pub enum EditorEvent { /* … */ LinkHovered(Option<HoveredLink>) }
+pub struct HoveredLink {
+    pub link: Link,
+    /// The passage the link is in, when it is in one (as in `OpenLinkFrom`).
+    pub from: Option<PassageSource>,
+    /// Where the pointer is, in the window.
+    pub at: Point<Pixels>,
+    /// Whether the `secondary` modifier is down.
+    pub secondary: bool,
+}
+```
+
+- `LinkHovered(Some(…))` when the pointer comes over an internal link (a wikilink, or an embed drawn as a link;
+  not a web address) and no mouse button is down; again when `secondary` goes down or up over that link;
+  `LinkHovered(None)` when the pointer leaves the link or the editor, and when a button goes down. Never twice
+  with the same content. In all three modes; a field of one line emits none.
+- A passage reports through its host with `from` set.
+- A move of the pointer asks the layout for the link at the pointer, which looks at one line. The editor draws
+  nothing for it.
+
+### olivin (the app): page preview
+
+- 300 ms after `LinkHovered(Some(…))` with the pointer still on that link, the app shows a popover with what the
+  link leads to (o: "Page preview"): in Reading at once after that time, in Live Preview and Source only while
+  `secondary` is down. Nothing is shown for a link that resolves to no file.
+- The popover holds a title (the name of the note, and `# Heading` or `^block` when the link names a part) and
+  an `Editor` in `Mode::Reading` with the text of the note, or of the part the link names, found as an embed
+  finds it (`embeds.rs`). A picture is shown as a picture. The text is the one of the open tab when the note is
+  open, else it is read from the file in a background task; a text for a link that is not hovered any more is
+  dropped.
+- The link is resolved from the note it is written in (`link_origin`).
+- It stays while the pointer is over the link or over the popover, and closes 200 ms after the pointer left
+  both; at once on a key, a click outside it, a scroll of the note under it and a change of the tab. There is
+  one popover at a time, and a link inside a popover opens none.
+- In the popover the text can be selected and copied and the wheel scrolls it. A click on a link in it follows
+  that link from the note shown, a click on the title opens the note; both close the popover.
+- The setting `"page_preview": true | false` (default true) and the switch "Page preview" in the settings view
+  turn it off.
+- Not built: previews from the file tree, the search and the links panel.
+
+### olivin (the app): groups of tabs side by side
+
+- The centre of the window holds one or more **groups** side by side. A group has its tabs, its active tab, its
+  view header and its content. One group has the focus: the one last clicked in or opened into. "The active tab"
+  everywhere in this document is the active tab of that group: commands, the right panel, the status bar and
+  the history go by it.
+- A file is open in at most one tab of the window, as before: opening a file that is open in another group
+  shows that tab and gives its group the focus.
+- "Split right" (`workspace:split-right`, no key; also in the menu of a tab, a right click; o: "Split a tab
+  group"): the tab moves into a new group at the right of its group. When it is the only tab of its group, the
+  new group is empty and has the focus, so the next file opened goes there.
+- "Open to the right": in the menu of a file in the tree (o: "File explorer"), `secondary-alt-enter` in the quick
+  switcher, and a click on a link with `secondary` and `alt`. The file opens in the group at the right of the
+  focused one (a new group when there is none), and that group gets the focus.
+- "Move tab to the group on the right" and "… on the left" (`workspace:move-tab-right`, `workspace:move-tab-left`,
+  no keys): into the neighbour group, or into a new group at that side when there is none. "Focus the group on
+  the right" and "… on the left" (`workspace:focus-group-right`, `workspace:focus-group-left`, no keys).
+- A group whose last tab is closed or moved away closes, and an empty group closes when another group gets the
+  focus. The last group of the window never closes.
+- `secondary-1` … `secondary-9`, next tab and previous tab work in the focused group. A tab is dragged inside its
+  own strip as before.
+- The groups share the width of the centre. The border between two groups is dragged to change their shares; no
+  group gets narrower than 240; a double click on the border makes the two equal.
+- A graph and a whiteboard can be in any group. The find bar, the scroll and the folds belong to the editor of a
+  tab and go with it.
+- Not kept across a restart (the open tabs are not either). Not built: a split downward, one note in two groups,
+  dragging a tab to another group, saved layouts.
