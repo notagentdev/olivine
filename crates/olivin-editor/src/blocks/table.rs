@@ -33,7 +33,6 @@ use olivin_ui::{FONT_UI_SMALL, RADIUS_S, theme};
 use super::table_source::{self, Rendered, Source};
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
-use crate::Mode;
 use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
 use crate::layout::Style;
@@ -609,7 +608,7 @@ pub fn own(
     space: &Space<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Own> {
-    if space.mode != Mode::LivePreview || space.style.single_line || !line.prefix.is_empty() {
+    if !crate::reading::formats(space.mode) || space.style.single_line || !line.prefix.is_empty() {
         return None;
     }
     let index = table_index(line.kind)?;
@@ -765,7 +764,8 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     let Some(index) = table_index(line.kind) else {
         return Answer::Pass;
     };
-    if click.button != MouseButton::Right {
+    // The menu of a table edits it.
+    if crate::reading::on(click.mode) || click.button != MouseButton::Right {
         state.menu = None;
         return Answer::Pass;
     }
@@ -1407,7 +1407,7 @@ mod tests {
     fn source_mode_draws_the_exact_source_of_a_table(cx: &mut TestAppContext) {
         let (view, cx) = open(TABLE, cx);
         focus(&view, cx);
-        view.update(cx, |view, cx| view.set_mode(Mode::Source, cx));
+        view.update(cx, |view, cx| view.set_mode(crate::Mode::Source, cx));
         paint(&view, cx);
         let lines = TABLE.lines().map(str::to_owned).collect::<Vec<_>>();
         for (index, line) in lines.iter().enumerate() {
