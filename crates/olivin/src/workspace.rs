@@ -614,8 +614,9 @@ impl Workspace {
             }
             TabKind::Graph(view) => {
                 cx.subscribe_in(view, window, |this, _, event: &GraphViewEvent, window, cx| {
-                    let GraphViewEvent::NodeActivated(id) = event;
-                    this.node_activated(id, window, cx);
+                    if let GraphViewEvent::NodeActivated(id) = event {
+                        this.node_activated(id, window, cx);
+                    }
                 })
                 .detach();
             }
