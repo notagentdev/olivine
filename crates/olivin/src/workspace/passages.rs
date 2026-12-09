@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{App, ClipboardItem, Context, Entity, Window};
 use olivin_core::{Edit, FileKind, Link, VaultPath};
-use olivin_editor::{Editor, Mention};
+use olivin_editor::{Editor, Mention, PassageSource, SuggestKind, SuggestRequest, Suggestion};
 use olivin_markdown::{BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs_of, id_edit, parse, syntax};
 use olivin_vault::{DailyNotes, Vault, VaultError, daily_note_date};
 
 use super::{AUTOSAVE, SaveState, Tab, TabKind, Target, Workspace};
 use crate::embeds::{self, Part};
+use crate::suggest::fresh_id;
 
 const MENTION_LIMIT: usize = 500;
 
@@ -432,6 +433,65 @@ impl Workspace {
         }
     }
 
+    /// The note a link is written in: the note of the tab, or for a link of a passage the note that passage shows.
+    /// The tab's note when the source is gone (the embed removed, the mention not listed any more).
+    pub(super) fn link_origin(
+        &self,
+        index: usize,
+        view: &Entity<Editor>,
+        source: Option<&PassageSource>,
+        cx: &App,
+    ) -> Option<VaultPath> {
+        let host = self.tabs.get(index).and_then(Tab::path)?;
+        let shown = match source {
+            Some(PassageSource::Embed(embed))
+                if view.read(cx).embeds().iter().any(|l| l.target == embed.target && l.heading == embed.heading) =>
+            {
+                self.session.index().resolve(embed.target.trim(), host).filter(|p| p.kind() == FileKind::Note).cloned()
+            }
+            Some(PassageSource::Mention(id)) => self.mention(view, id).map(|mention| mention.path.clone()),
+            _ => None,
+        };
+        Some(shown.unwrap_or_else(|| host.clone()))
+    }
+
+    /// A row of a block without an id was taken: the id it names goes into that block, as "Copy link to block" does.
+    pub(super) fn block_id_taken(
+        &mut self,
+        from: &VaultPath,
+        request: &SuggestRequest,
+        row: &Suggestion,
+        cx: &mut Context<Self>,
+    ) {
+        let SuggestKind::Block { target } = &request.kind else { return };
+        let index = self.session.index();
+        let Some(path) = (if target.is_empty() { Some(from) } else { index.resolve(target, from) }).cloned() else {
+            return;
+        };
+        let Some((at, listed)) = self.suggestions.take_block(&path, &row.insert) else { return };
+        let written = self.note_text(&path, cx).ok().and_then(|text| {
+            let blocks = blocks(&text);
+            let block = blocks.get(at).filter(|block| {
+                block.id.is_none()
+                    && text.get(block.own.clone()) == Some(listed.as_str())
+                    && block_by_id(&blocks, &row.insert).is_none()
+            })?;
+            let edit = id_edit(&text, block, &row.insert);
+            (!edit.text.is_empty()).then_some((text, edit))
+        });
+        let Some((text, edit)) = written else {
+            return self.report("The link has no block yet: the note changed", cx);
+        };
+        match self.open_editor(&path).cloned() {
+            Some(view) => {
+                if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
+                    self.report("The link has no block yet: the note changed", cx);
+                }
+            }
+            None => self.queue_passage_save(&path, &text, &edit, cx),
+        }
+    }
+
     pub(super) fn copy_block(&mut self, embed: bool, cx: &mut Context<Self>) {
         let Some(path) = self.active_note() else { return };
         let Some(view) = self.open_editor(&path).cloned() else { return };
@@ -456,13 +516,7 @@ impl Workspace {
         } else if let Some(id) = &block.id {
             format!("^{id}")
         } else {
-            let id = loop {
-                let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
-                let id: String = (0..6).map(|_| fastrand::choice(alphabet).copied().map_or('a', char::from)).collect();
-                if block_by_id(&blocks, &id).is_none() {
-                    break id;
-                }
-            };
+            let id = fresh_id(&blocks);
             let edit = id_edit(text, block, &id);
             if edit.text.is_empty() || !view.update(cx, |view, cx| view.edit(&edit, cx)) {
                 return self.report("This block cannot carry an id", cx);
