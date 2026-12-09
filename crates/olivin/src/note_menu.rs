@@ -1,12 +1,12 @@
 //! The active note's menu and the menu styling shared with the file tree.
 
 use gpui::{
-    BoxShadow, Context, Div, FocusHandle, Hsla, Stateful, Subscription, Window, deferred, div, point, prelude::*, px,
-    relative,
+    AnyElement, BoxShadow, Context, Div, FocusHandle, Hsla, ScrollHandle, Stateful, Subscription, Window, deferred,
+    div, point, prelude::*, px, relative,
 };
 use olivin_ui::{IconName, RADIUS_M, RADIUS_S, Theme, theme, tooltip};
 
-use super::{RECENT_COMMANDS, Workspace};
+use super::{FLOAT_GAP, HEADER_HEIGHT, RECENT_COMMANDS, Workspace};
 use crate::{chrome_icon_button, commands, named};
 
 pub(crate) const MENU_WIDTH: f32 = 170.;
@@ -43,16 +43,37 @@ pub(crate) fn menu_item(id: String, label: &'static str, text: Hsla, theme: &The
     .child(label)
 }
 
-const ITEMS: [(&str, &str); 5] = [
-    ("editor:copy-block-link", "Copy link to block"),
-    ("editor:copy-block-embed", "Copy embed of block"),
-    ("editor:insert-template", "Insert template"),
-    ("editor:open-search", "Find in note"),
-    ("file:rename", "Rename file"),
+/// The rows of the menu, part by part: a line runs between two parts.
+const PARTS: [&[(&str, &str)]; 5] = [
+    &[("workspace:split-right", "Split right"), ("workspace:split-down", "Split down")],
+    &[
+        ("file:rename", "Rename file"),
+        ("file:move", "Move file to…"),
+        ("file:duplicate", "Make a copy"),
+        ("bookmarks:bookmark-current-view", "Bookmark"),
+        ("composer:merge", "Merge entire file with…"),
+    ],
+    &[
+        ("editor:copy-block-link", "Copy link to block"),
+        ("editor:copy-block-embed", "Copy embed of block"),
+        ("editor:insert-template", "Insert template"),
+        ("editor:open-search", "Find in note"),
+    ],
+    &[
+        ("file:copy-path", "Copy path"),
+        ("file:copy-full-path", "Copy full path"),
+        ("file:open-default-app", "Open in default app"),
+        ("file:show-in-system", "Show in system explorer"),
+        ("file:reveal-in-navigation", "Reveal file in navigation"),
+    ],
+    &[("file:delete", "Delete file")],
 ];
 
 pub(super) struct NoteMenu {
     focus: FocusHandle,
+    scroll: ScrollHandle,
+    /// How tall the rows may be before they scroll: the window less the headers.
+    height: f32,
     _blur: Subscription,
 }
 
@@ -65,15 +86,26 @@ impl Workspace {
         div().relative().flex_none().child(button).when_some(
             self.note_menu.as_ref().filter(|_| focused),
             |this, menu| {
-                let items = ITEMS.into_iter().map(|(id, label)| {
-                    menu_item(format!("note-menu-{id}"), label, theme.text, &theme).on_click(cx.listener(
-                        move |this, _, window, cx| {
-                            this.note_menu = None;
-                            this.run_command(id, window, cx);
-                            cx.notify();
-                        },
-                    ))
-                });
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (part, items) in PARTS.iter().enumerate() {
+                    if part > 0 {
+                        rows.push(
+                            named(div().h(px(1.)).my(px(4.)).bg(theme.border), format!("note-menu-line-{part}"))
+                                .into_any_element(),
+                        );
+                    }
+                    for (id, label) in items.iter().copied() {
+                        rows.push(
+                            menu_item(format!("note-menu-{id}"), label, theme.text, &theme)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.note_menu = None;
+                                    this.run_command(id, window, cx);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                        );
+                    }
+                }
                 this.child(deferred(
                     named(menu_surface(&theme).absolute().top(relative(1.)).right_0(), "note-menu-popup")
                         .track_focus(&menu.focus)
@@ -84,20 +116,29 @@ impl Workspace {
                             }
                         }))
                         .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss_note_menu(window, cx)))
-                        .children(items),
+                        .child(
+                            named(div().flex().flex_col(), "note-menu-list")
+                                .max_h(px(menu.height))
+                                .overflow_y_scroll()
+                                .track_scroll(&menu.scroll)
+                                .children(rows),
+                        ),
                 ))
             },
         )
     }
 
     fn open_note_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A menu taller than the window scrolls: it opens below the headers.
+        let viewport = f32::from(window.viewport_size().height);
+        let height = (viewport - HEADER_HEIGHT - 2. * FLOAT_GAP - 2. * MENU_PADDING).max(0.);
         let focus = cx.focus_handle();
         let blur = cx.on_blur(&focus, window, |this, _, cx| {
             this.note_menu = None;
             cx.notify();
         });
         window.focus(&focus);
-        self.note_menu = Some(NoteMenu { focus, _blur: blur });
+        self.note_menu = Some(NoteMenu { focus, scroll: ScrollHandle::new(), height, _blur: blur });
         cx.notify();
     }
 
