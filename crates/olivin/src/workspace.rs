@@ -1913,9 +1913,10 @@ impl Workspace {
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
-            // A link in a passage is followed from the note it is shown in, until its source is used.
+            // A link of a passage belongs to the note the passage shows.
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
-                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
+                let Some(from) = self.link_origin(index, view, source, cx) else { return };
                 match link_action(self.session.index(), &from, link) {
                     LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
                     LinkAction::Create(target) => {
@@ -1939,17 +1940,15 @@ impl Workspace {
             EditorEvent::Suggest(Some(request)) => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
-                let rows = self.suggestions.answer(&self.session, &from, request, &recent, |path| {
-                    self.tabs
-                        .iter()
-                        .find(|tab| tab.path() == Some(path))
-                        .and_then(|tab| match &tab.kind {
-                            TabKind::Note(editor) => Some(editor.read(cx).text().to_string()),
-                            _ => None,
-                        })
-                        .or_else(|| self.session.read_note(path).ok())
-                });
+                let mut suggestions = std::mem::take(&mut self.suggestions);
+                let rows =
+                    suggestions.answer(&self.session, &from, request, &recent, |path| self.note_text(path, cx).ok());
+                self.suggestions = suggestions;
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            }
+            EditorEvent::SuggestionTaken { request, suggestion } => {
+                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                self.block_id_taken(&from, request, suggestion, cx);
             }
             EditorEvent::Command(id) => {
                 if let Some(command) = commands::find(id) {
