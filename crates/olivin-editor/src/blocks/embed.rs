@@ -95,6 +95,7 @@ struct Placed {
     /// The text of the box, shaped.
     name: WrappedLine,
     size: Size<Pixels>,
+    inset: Pixels,
 }
 
 /// What a line of this kind draws.
@@ -116,9 +117,9 @@ impl Placed {
     /// Where the embed is drawn, in the space of its line: at the top of the
     /// space `own` asked for, never wider than the column.
     fn bounds(&self, own: Bounds<Pixels>) -> Bounds<Pixels> {
-        let width = self.size.width.min(own.size.width);
+        let width = self.size.width.min((own.size.width - self.inset).max(px(0.)));
         Bounds::new(
-            point(own.origin.x, own.origin.y + own.size.height - self.size.height),
+            point(own.origin.x + self.inset, own.origin.y + own.size.height - self.size.height),
             size(width, self.size.height),
         )
     }
@@ -138,6 +139,11 @@ impl Placed {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(super) fn placed_bounds(&self, start: usize, slot: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+        Some(self.placed.get(&start)?.bounds(slot))
+    }
+
     pub(crate) fn set_nested(&mut self, nested: bool) {
         self.nested = nested;
     }
@@ -165,11 +171,17 @@ impl State {
     }
 
     pub(crate) fn estimate(&self, syntax: &Syntax, line: &Line, caret: &Caret<'_>, mode: Mode) -> Option<Own> {
+        if !line.prefix.is_empty() && !crate::reading::formats(mode) {
+            return None;
+        }
         let span = image(syntax, line)?;
         let SpanKind::Image { target, .. } = &span.kind else { return None };
         let answer = answer_index(self, target)?;
         let height = self.note_height(answer, target, line.range.start)?;
-        let instead = crate::reading::formats(mode) && span.range == line.range && !caret.touches(&line.range);
+        let instead = line.prefix.is_empty()
+            && crate::reading::formats(mode)
+            && span.range == line.range
+            && !caret.touches(&line.range);
         Some(Own { height: if instead { height } else { height + GAP }, instead })
     }
 
@@ -242,7 +254,8 @@ pub(crate) fn own_span(
     // A picture from the web is no link of the note: nothing resolves it.
     let web = is_web(target);
     let answer = if web { None } else { answer_of(state, target) };
-    if !crate::reading::formats(space.mode) && !matches!(answer, Some((_, Embed::Note { .. }))) {
+    let contained = !line.prefix.is_empty();
+    if !crate::reading::formats(space.mode) && (contained || !matches!(answer, Some((_, Embed::Note { .. })))) {
         state.placed.remove(&line.range.start);
         return None;
     }
@@ -258,23 +271,26 @@ pub(crate) fn own_span(
         }
         None => (Kind::Missing, last_segment(target).to_owned()),
     };
+    let available = if contained { super::room(line, space.width) } else { space.width };
     let size = match (&kind, answer) {
-        (Kind::Note, _) => {
-            size(space.width, state.note_height(answer_index(state, target)?, target, line.range.start)?)
-        }
+        (Kind::Note, _) => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
         (Kind::Picture(path), _) => {
             let intrinsic = state.pictures.get(path).copied().flatten();
-            picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, space.width)
-                .unwrap_or_else(|| size(space.width, BOX))
+            picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, available)
+                .unwrap_or_else(|| size(available, BOX))
         }
-        _ => size(space.width, BOX),
+        _ => size(available, BOX),
     };
-    let name = box_name(space.style, text_system, &label, space.width - PAD * 2.);
-    // An embed alone on its line is the whole line: it draws instead of its text.
-    let instead = crate::reading::formats(space.mode) && span.range == line.range && !space.caret.touches(&line.range);
+    let name = box_name(space.style, text_system, &label, available - PAD * 2.);
+    // Only a top-level embed can replace the source line.
+    let instead = !contained
+        && crate::reading::formats(space.mode)
+        && span.range == line.range
+        && !space.caret.touches(&line.range);
     let height = if instead { size.height } else { size.height + GAP };
     let link = answer.map(|(link, _)| link.clone());
-    let placed = Placed { kind, link, key: target.clone(), name, size };
+    let inset = super::container_inset(line);
+    let placed = Placed { kind, link, key: target.clone(), name, size, inset };
     state.placed.insert(line.range.start, placed);
     Some(Own { height, instead })
 }

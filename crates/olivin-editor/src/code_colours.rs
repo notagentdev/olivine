@@ -13,7 +13,7 @@ use syntect::easy::ScopeRangeIterator;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
 use crate::Editor;
-use crate::blocks::code;
+use crate::blocks::{code, content_start};
 use crate::buffer::Buffer;
 use crate::inline::Tone;
 
@@ -126,14 +126,17 @@ impl Grammars {
             .map(Kind::tone)
     }
 
-    fn block(&self, language: &str, text: &str, mut offset: usize) -> Option<Vec<ColouredRow>> {
+    fn block(&self, language: &str, text: &str, mut offset: usize, prefixes: &[usize]) -> Option<Vec<ColouredRow>> {
         let mut parser = ParseState::new(self.language(language)?);
         let mut stack = ScopeStack::new();
         let mut input = String::new();
         let mut coloured = Vec::new();
         let mut lines = text.split('\n').peekable();
+        let mut prefixes = prefixes.iter().copied();
         while let Some(line) = lines.next() {
-            let content = if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
+            let raw = if lines.peek().is_some() { line.strip_suffix('\r').unwrap_or(line) } else { line };
+            let prefix = prefixes.next().unwrap_or_default();
+            let content = raw.get(prefix..)?;
             input.clear();
             input.push_str(content);
             input.push('\n');
@@ -147,18 +150,19 @@ impl Grammars {
                 }
                 let Some(token) = content.get(range.start..end) else { continue };
                 if let Some(tone) = self.tone(&stack, token) {
+                    let shifted = prefix + range.start..prefix + end;
                     if let Some((last, previous)) = tones.last_mut()
                         && *previous == tone
-                        && last.end == range.start
+                        && last.end == shifted.start
                     {
-                        last.end = end;
+                        last.end = shifted.end;
                     } else {
-                        tones.push((range.start..end, tone));
+                        tones.push((shifted, tone));
                     }
                 }
             }
             if !tones.is_empty() {
-                coloured.push(ColouredRow { range: offset..offset + content.len(), tones });
+                coloured.push(ColouredRow { range: offset..offset + raw.len(), tones });
             }
             offset += line.len() + 1;
         }
@@ -208,6 +212,7 @@ struct Block {
     // Offsets inside a block are relative to its opener.
     end: usize,
     body: Range<usize>,
+    prefixes: Vec<usize>,
     lines: usize,
     language: Option<String>,
     rows: Vec<ColouredRow>,
@@ -271,7 +276,7 @@ impl Block {
         let text = text.get(start + self.body.start..start + self.body.end)?.to_owned();
         self.running = Some(true);
         self.pending = false;
-        Some(Snapshot { text, language, offset: self.body.start })
+        Some(Snapshot { text, language, offset: self.body.start, prefixes: self.prefixes.clone() })
     }
 }
 
@@ -279,6 +284,7 @@ struct Snapshot {
     text: String,
     language: String,
     offset: usize,
+    prefixes: Vec<usize>,
 }
 
 pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
@@ -292,9 +298,9 @@ pub(crate) fn launch(editor: &Editor, view: WeakEntity<Editor>, cx: &App) {
 }
 
 fn run(view: WeakEntity<Editor>, key: Rc<Cell<usize>>, grammars: Arc<Grammars>, snapshot: Snapshot, cx: &App) {
-    let task = cx
-        .background_executor()
-        .spawn(async move { grammars.block(&snapshot.language, &snapshot.text, snapshot.offset).unwrap_or_default() });
+    let task = cx.background_executor().spawn(async move {
+        grammars.block(&snapshot.language, &snapshot.text, snapshot.offset, &snapshot.prefixes).unwrap_or_default()
+    });
     cx.spawn(async move |cx| {
         let rows = task.await;
         let _ = view.update(cx, |editor, cx| {
@@ -394,6 +400,7 @@ impl Cache {
         block.dirty = false;
         block.end = end;
         block.body = 0..0;
+        block.prefixes.clear();
         block.lines = 0;
         block.language = name.filter(|name| grammars.language(name).is_some()).map(str::to_owned);
         if block.language.is_some() {
@@ -401,11 +408,14 @@ impl Cache {
             let mut rows =
                 syntax.lines.iter().skip(first).take(MAX_LINES + 1).take_while(|line| line.kind == LineKind::Code);
             if let Some(row) = rows.next() {
-                block.lines = 1;
-                block.body = row.range.start - start..row.range.end - start;
-                for row in rows {
+                let prefixed = !line.prefix.is_empty();
+                block.body.start = row.range.start - start;
+                for row in std::iter::once(row).chain(rows) {
                     block.lines += 1;
                     block.body.end = row.range.end - start;
+                    if prefixed {
+                        block.prefixes.push(content_start(row) - row.range.start);
+                    }
                 }
                 block.end = block.body.end;
                 if block.lines <= MAX_LINES

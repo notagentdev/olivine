@@ -784,6 +784,50 @@ fn check(cache: &mut SyntaxCache, text: &str) {
     assert_eq!(got, syntax(text), "the cache differs for {text:?}");
 }
 
+const QUOTED_FENCES: [&str; 4] = [
+    "> ```rust\n> let x = 1;\n> ```\n> after",
+    "> [!note]\n> ```rust\n> let x = 1;\n> ```\n> after",
+    "> > ```rust\n> > let x = 1;\n> > ```\n> > after",
+    "> - ```rust\n>   let x = 1;\n>   ```\n>   after",
+];
+
+#[test]
+fn quoted_fences_name_their_language_and_stop_at_the_closing_fence() {
+    for (text, start) in QUOTED_FENCES.into_iter().zip([0, 1, 0, 0]) {
+        let parsed = syntax(text);
+        assert_eq!(
+            &kinds(text)[start..],
+            &[LineKind::Fence, LineKind::Code, LineKind::Fence, LineKind::Text],
+            "{text}"
+        );
+        let opening = &parsed.lines[start];
+        let spans = &parsed.spans[opening.spans.clone()];
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|span| span.kind == SpanKind::Info)
+                .map(|span| slice(text, &span.range))
+                .collect::<Vec<_>>(),
+            ["rust"]
+        );
+    }
+}
+
+#[test]
+fn the_cache_agrees_after_edits_in_a_quoted_fence() {
+    for quoted in QUOTED_FENCES {
+        let text = format!("Before\n\n{quoted}\n\nAfter\n");
+        for (needle, character) in [("let x", 'y'), ("```rust", '`'), ("```\n", 'x')] {
+            let mut cache = SyntaxCache::new();
+            check(&mut cache, &text);
+            let mut changed = text.clone();
+            let at = text.find(needle).unwrap() + needle.len() - 1;
+            changed.insert(at, character);
+            check(&mut cache, &changed);
+        }
+    }
+}
+
 #[test]
 fn the_cache_hands_out_its_last_read_without_the_text() {
     let mut cache = SyntaxCache::new();
