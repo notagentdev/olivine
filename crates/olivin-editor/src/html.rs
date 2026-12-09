@@ -12,7 +12,7 @@ use olivin_core::{Link, LinkKind};
 use olivin_markdown::syntax::{Line, LineKind, Span, SpanKind, Syntax};
 
 use crate::Mode;
-use crate::blocks::{Caret, Drawn, Own, Patch, Space, embed};
+use crate::blocks::{Caret, Drawn, Own, Patch, Space, content_start, embed};
 use crate::buffer::Buffer;
 use crate::display::Piece;
 use crate::inline::{Face, Tone};
@@ -270,7 +270,10 @@ impl Cache {
 
     pub(crate) fn line(&mut self, syntax: &Syntax, index: usize, note: &str, text: &str) -> Option<&Parsed> {
         let line = syntax.lines.get(index)?;
-        let raw = raw_start(syntax, index, line) && text.trim_start().starts_with('<');
+        let raw = raw_start(syntax, index, line)
+            && text
+                .get(content_start(line) - line.range.start..)
+                .is_some_and(|text| text.trim_start().starts_with('<'));
         let relative = |span: &Span| {
             span.range.start.saturating_sub(line.range.start)..span.range.end.saturating_sub(line.range.start)
         };
@@ -334,8 +337,9 @@ impl Parsed {
             }
         }
         if self.raw && self.spans.is_empty() && self.block_comment.is_none() {
-            let trimmed = self.text.trim();
-            let start = self.text.len() - self.text.trim_start().len();
+            let raw = self.text.get(content_start(line) - line.range.start..).unwrap_or_default();
+            let trimmed = raw.trim();
+            let start = self.text.len() - raw.trim_start().len();
             if let Some(Tag::Image(kind)) = tag(trimmed) {
                 self.images.push(Span { range: start..start + trimmed.len(), kind });
             }
@@ -480,8 +484,9 @@ pub(crate) fn image_link(syntax: &Syntax, text: &str, at: usize) -> Option<(Rang
     let (index, line) = line_at(syntax, at)?;
     let range =
         html_spans(syntax, line).find(|span| span.range.start == at).map(|span| span.range.clone()).or_else(|| {
-            let raw = text.get(line.range.clone())?;
-            (raw_start(syntax, index, line) && line.range.start + raw.len() - raw.trim_start().len() == at)
+            let start = content_start(line);
+            let raw = text.get(start..line.range.end)?;
+            (raw_start(syntax, index, line) && start + raw.len() - raw.trim_start().len() == at)
                 .then(|| at..at + raw.trim().len())
         })?;
     let Tag::Image(SpanKind::Image { target, .. }) = tag(text.get(range.clone())?)? else { return None };

@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{AnyView, Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 
+use crate::blocks::{callout, list, quote};
 use crate::{Editor, EditorEvent, Mode, PADDING, WebPicture};
 
 const URL: &str = "https://e.org/p.png";
@@ -93,5 +94,69 @@ fn draws_the_address_reason_or_picture_and_secondary_click_opens_the_address(cx:
     view.update(cx, |view, cx| view.set_text(format!("![[{URL}|300]]\nnext"), cx));
     paint(&view, cx);
     assert_eq!(read_box(cx).2, size(px(300.), px(300.)));
+    std::fs::remove_file(file).unwrap();
+}
+
+#[gpui::test]
+fn web_markdown_and_html_pictures_keep_the_room_and_inset_of_each_container(cx: &mut TestAppContext) {
+    let file = std::env::temp_dir().join(format!("olivin-web-containers-{}.png", std::process::id()));
+    std::fs::write(&file, include_bytes!("../../../assets/app-icon/png/olivin-16.png")).unwrap();
+    for (heading, prefix, inset, right) in [
+        ("", "> ", quote::INDENT, px(0.)),
+        ("> [!tip] Title\n>\n", "> ", callout::PAD, callout::PAD),
+        ("- Item\n\n", "  ", list::INDENT, px(0.)),
+    ] {
+        let gap = if prefix == "> " { ">\n" } else { "\n" };
+        for markup in [format!("![a]({URL})"), format!("<img src=\"{URL}\">")] {
+            let note = format!("{heading}{prefix}{markup}\n{gap}{prefix}<img src=local.png>\n\nend");
+            let (view, cx) = open(&note, cx);
+            view.update(cx, |view, cx| view.set_mode(Mode::Reading, cx));
+            paint(&view, cx);
+            view.read_with(cx, |view, _| {
+                assert_eq!(view.web_pictures(), [URL]);
+                let links = view.embeds();
+                assert_eq!(links.len(), 1);
+                assert_eq!(links[0].target, "local.png");
+            });
+
+            let geometry = |cx: &mut VisualTestContext| {
+                view.read_with(cx, |view, _| {
+                    let column = view.column.get();
+                    let layout = view.layout.borrow();
+                    let origin = view.text_origin(column);
+                    let slots = layout.embed_slots(origin, column, None);
+                    assert_eq!(slots.len(), 1);
+                    let (start, slot) = slots[0];
+                    assert!(slot.top() > (origin + layout.caret(start + prefix.len())).y);
+                    let bounds = view.state.borrow().embed.placed_bounds(start, slot).unwrap();
+                    assert_eq!(bounds.left(), slot.left() + inset);
+                    (bounds.size, slot.size.width - inset - right)
+                })
+            };
+            let (drawn, room) = geometry(cx);
+            assert_eq!(drawn, size(room, px(44.)));
+
+            view.update(cx, |view, cx| view.set_web_pictures(vec![(URL.into(), WebPicture::File(file.clone()))], cx));
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                cx.run_until_parked();
+                paint(&view, cx);
+                if geometry(cx).0 == size(px(16.), px(16.)) {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "web picture was not decoded in {note:?}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+
+            view.update(cx, |view, cx| {
+                view.set_web_pictures(vec![(URL.into(), WebPicture::Failed("Not a picture".into()))], cx);
+            });
+            paint(&view, cx);
+            let (drawn, room) = geometry(cx);
+            assert_eq!(drawn, size(room, px(64.)));
+            let (label, reason, _) = view.read_with(cx, |view, _| view.web_box_for_test()).unwrap();
+            assert_eq!((label.as_str(), reason.as_deref()), (URL, Some("Not a picture")));
+        }
+    }
     std::fs::remove_file(file).unwrap();
 }
