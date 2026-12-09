@@ -7,7 +7,7 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, Heading, NodeKind, ParsedNote, VaultPath};
+use olivin_core::{FileKind, GraphData, GraphEdge, GraphNode, Heading, Link, NodeKind, ParsedNote, VaultPath};
 
 use crate::tags::tag_prefixes;
 
@@ -233,6 +233,13 @@ impl LinkIndex {
     /// The headings of a note, in source order.
     pub fn headings(&self, path: &VaultPath) -> &[Heading] {
         self.notes.get(path).map_or(&[], |note| note.headings.as_slice())
+    }
+
+    /// The links a note writes, in source order, with their ranges in the text
+    /// the `ParsedNote` last given for it was read from. Empty for a file that
+    /// is no note.
+    pub fn links(&self, path: &VaultPath) -> &[Link] {
+        self.notes.get(path).map_or(&[], |note| note.links.as_slice())
     }
 
     /// `resolve`, seeing the vault as it is after `moves`.

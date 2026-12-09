@@ -780,3 +780,19 @@ fn bench_local_graph_depth_2() {
     assert!(!local.nodes.is_empty() && !local.edges.is_empty());
     assert!(millis < 5.0, "local_graph took {millis:.3} ms");
 }
+
+#[test]
+fn the_links_of_a_note_are_those_it_was_last_given_with() {
+    let mut index = index_of(&["a.md", "b.md", "pic.png"], &[("a.md", note(&["b", "pic.png"]))]);
+    let targets = |index: &LinkIndex, of: &str| -> Vec<String> {
+        index.links(&path(of)).iter().map(|link| link.target.clone()).collect()
+    };
+    assert_eq!(targets(&index, "a.md"), ["b", "pic.png"]);
+    assert!(index.links(&path("b.md")).is_empty());
+    assert!(index.links(&path("pic.png")).is_empty());
+
+    index.set_note(path("a.md"), note(&["b"]));
+    assert_eq!(targets(&index, "a.md"), ["b"]);
+    index.remove(&path("a.md"));
+    assert!(index.links(&path("a.md")).is_empty());
+}
