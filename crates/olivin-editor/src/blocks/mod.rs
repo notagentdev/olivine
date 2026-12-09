@@ -284,7 +284,7 @@ pub fn strip(syntax: &Syntax, index: usize, caret: &Caret<'_>) -> bool {
 
 /// What the line at `index` of `syntax` draws, in its own `text`.
 pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: Mode) -> Drawn {
-    draw_with_code(syntax, index, text, caret, mode, None)
+    draw_with_code(syntax, index, text, caret, mode, None, None)
 }
 
 pub(crate) fn draw_with_code(
@@ -294,6 +294,7 @@ pub(crate) fn draw_with_code(
     caret: &Caret<'_>,
     mode: Mode,
     code: Option<&code::State>,
+    html: Option<(&crate::html::Parsed, &embed::State)>,
 ) -> Drawn {
     let Some(line) = syntax.lines.get(index) else {
         return Drawn::default();
@@ -342,6 +343,9 @@ pub(crate) fn draw_with_code(
         }
     }
 
+    if let Some((html, embeds)) = html {
+        html.draw(&mut drawn, line, mode, caret, embeds);
+    }
     drawn.faces.extend(inline::faces(syntax, line));
     if live {
         // Last, so that the colour of a callout's title wins over the faint

@@ -33,6 +33,7 @@ pub enum Tone {
     Accent,
     /// A colour of the theme's palette: the title and the icon of a callout.
     Hue(Hue),
+    Rgb(u32),
 }
 
 impl Tone {
@@ -44,6 +45,7 @@ impl Tone {
             Tone::Faint => style.faint,
             Tone::Accent => style.accent_text,
             Tone::Hue(hue) => style.hue(hue),
+            Tone::Rgb(rgb) => gpui::rgb(rgb).into(),
         }
     }
 }
@@ -56,6 +58,7 @@ pub struct Face {
     pub struck: bool,
     pub underline: bool,
     pub mono: bool,
+    pub small: bool,
     pub tone: Tone,
 }
 
@@ -94,6 +97,7 @@ impl Face {
             struck: self.struck || inner.struck,
             underline: self.underline || inner.underline,
             mono: self.mono || inner.mono,
+            small: self.small || inner.small,
             tone: if inner.tone == Tone::Body { self.tone } else { inner.tone },
         }
     }
@@ -628,6 +632,7 @@ mod tests {
             struck: rng.below(4) == 0,
             underline: rng.below(4) == 0,
             mono: rng.below(3) == 0,
+            small: false,
             tone,
         }
     }

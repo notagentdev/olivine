@@ -21,6 +21,9 @@ mod host_tests;
 mod hover;
 #[cfg(test)]
 mod hover_tests;
+mod html;
+#[cfg(test)]
+mod html_tests;
 pub mod inline;
 pub mod layout;
 mod passage;
