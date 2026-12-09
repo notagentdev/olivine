@@ -193,6 +193,12 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:toggle-source",
         "file:rename",
         "command-palette:open",
+        "daily:open-today",
+        "daily:open-previous",
+        "daily:open-next",
+        "editor:insert-template",
+        "editor:insert-date",
+        "editor:insert-time",
     ];
     assert_eq!(all().len(), expected.len());
     for id in expected {

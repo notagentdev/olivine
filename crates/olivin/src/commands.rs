@@ -56,6 +56,12 @@ commands! {
     Tab9, "workspace:goto-tab-9", "Go to tab 9", Some("secondary-9");
     Quit, "app:quit", "Quit Olivin", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
+    DailyToday, "daily:open-today", "Open today's daily note", None;
+    DailyPrevious, "daily:open-previous", "Open previous daily note", None;
+    DailyNext, "daily:open-next", "Open next daily note", None;
+    InsertTemplate, "editor:insert-template", "Insert template", None;
+    InsertDate, "editor:insert-date", "Insert current date", None;
+    InsertTime, "editor:insert-time", "Insert current time", None;
 }
 
 pub fn all() -> &'static [Command] {
