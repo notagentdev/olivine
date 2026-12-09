@@ -47,6 +47,7 @@ pub(crate) enum SettingsEvent {
     Close,
     EditorMode(Mode),
     MentionsInNote(bool),
+    PagePreview(bool),
     Theme(ThemeMode),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
@@ -58,6 +59,7 @@ pub(crate) enum SettingsEvent {
 pub(crate) struct Initial {
     pub editor_mode: Mode,
     pub mentions_in_note: bool,
+    pub page_preview: bool,
     pub theme: ThemeMode,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -71,16 +73,18 @@ pub(crate) enum Section {
     Hotkeys,
     Daily,
     Templates,
+    Unique,
     Recovery,
 }
 
-const SECTIONS: [(Section, &str, &str); 7] = [
+const SECTIONS: [(Section, &str, &str); 8] = [
     (Section::Editor, "editor", "Editor"),
     (Section::Files, "files", "Files and links"),
     (Section::Appearance, "appearance", "Appearance"),
     (Section::Hotkeys, "hotkeys", "Hotkeys"),
     (Section::Daily, "daily", "Daily notes"),
     (Section::Templates, "templates", "Templates"),
+    (Section::Unique, "unique", "Unique notes"),
     (Section::Recovery, "recovery", "File recovery"),
 ];
 
@@ -96,12 +100,15 @@ pub(crate) enum FieldId {
     TemplateFolder,
     TemplateDate,
     TemplateTime,
+    UniqueFormat,
+    UniqueFolder,
+    UniqueTemplate,
     RecoveryEvery,
     RecoveryKeep,
     Filter,
 }
 
-const FIELDS: [FieldId; 12] = [
+const FIELDS: [FieldId; 15] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
@@ -111,6 +118,9 @@ const FIELDS: [FieldId; 12] = [
     FieldId::TemplateFolder,
     FieldId::TemplateDate,
     FieldId::TemplateTime,
+    FieldId::UniqueFormat,
+    FieldId::UniqueFolder,
+    FieldId::UniqueTemplate,
     FieldId::RecoveryEvery,
     FieldId::RecoveryKeep,
     FieldId::Filter,
@@ -129,6 +139,9 @@ impl FieldId {
             Self::TemplateFolder => ("templates-folder", "No template folder"),
             Self::TemplateDate => ("templates-date", "YYYY-MM-DD"),
             Self::TemplateTime => ("templates-time", "HH:mm"),
+            Self::UniqueFormat => ("unique-format", "YYYYMMDDHHmm"),
+            Self::UniqueFolder => ("unique-folder", "Vault folder"),
+            Self::UniqueTemplate => ("unique-template", "No template"),
             Self::RecoveryEvery => ("recovery-every", "Minutes"),
             Self::RecoveryKeep => ("recovery-keep", "Days"),
             Self::Filter => ("filter", "Filter"),
@@ -137,7 +150,7 @@ impl FieldId {
 
     /// Whether the text is a date format, and so has a line under it with today in it.
     fn is_date_format(self) -> bool {
-        matches!(self, Self::DailyFormat | Self::TemplateDate | Self::TemplateTime)
+        matches!(self, Self::DailyFormat | Self::TemplateDate | Self::TemplateTime | Self::UniqueFormat)
     }
 }
 
@@ -190,6 +203,9 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         FieldId::TemplateFolder => path(&config.templates.folder),
         FieldId::TemplateDate => config.templates.date_format.clone(),
         FieldId::TemplateTime => config.templates.time_format.clone(),
+        FieldId::UniqueFormat => config.unique.format.clone(),
+        FieldId::UniqueFolder => path(&config.unique.folder),
+        FieldId::UniqueTemplate => path(&config.unique.template),
         FieldId::RecoveryEvery => config.recovery.every_minutes.to_string(),
         FieldId::RecoveryKeep => config.recovery.keep_days.to_string(),
         FieldId::Filter => String::new(),
@@ -216,6 +232,9 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::TemplateFolder => set(optional(), |folder| config.templates.folder = folder),
         FieldId::TemplateDate => set(format(), |format| config.templates.date_format = format),
         FieldId::TemplateTime => set(format(), |format| config.templates.time_format = format),
+        FieldId::UniqueFormat => set(format(), |format| config.unique.format = format),
+        FieldId::UniqueFolder => set(optional(), |folder| config.unique.folder = folder),
+        FieldId::UniqueTemplate => set(optional(), |template| config.unique.template = template),
         FieldId::RecoveryEvery => set(count(), |count| config.recovery.every_minutes = count),
         FieldId::RecoveryKeep => set(count(), |count| config.recovery.keep_days = count),
         FieldId::Filter => true,
@@ -269,6 +288,7 @@ pub(crate) struct SettingsView {
     section: Section,
     editor_mode: Mode,
     mentions_in_note: bool,
+    page_preview: bool,
     theme: ThemeMode,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -313,6 +333,7 @@ impl SettingsView {
             section: Section::Editor,
             editor_mode: initial.editor_mode,
             mentions_in_note: initial.mentions_in_note,
+            page_preview: initial.page_preview,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -330,7 +351,7 @@ impl SettingsView {
         self.fields.iter().find(|(field, _)| *field == id).map(|(_, editor)| editor)
     }
 
-    fn text(&self, id: FieldId, cx: &App) -> String {
+    pub(crate) fn text(&self, id: FieldId, cx: &App) -> String {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
@@ -437,6 +458,12 @@ impl SettingsView {
     fn toggle_mentions(&mut self, cx: &mut Context<Self>) {
         self.mentions_in_note = !self.mentions_in_note;
         cx.emit(SettingsEvent::MentionsInNote(self.mentions_in_note));
+        cx.notify();
+    }
+
+    fn toggle_page_preview(&mut self, cx: &mut Context<Self>) {
+        self.page_preview = !self.page_preview;
+        cx.emit(SettingsEvent::PagePreview(self.page_preview));
         cx.notify();
     }
 
@@ -631,6 +658,13 @@ impl SettingsView {
                         |this, _, cx| this.set_mode(Mode::Source, cx),
                         cx,
                     ),
+                    self.button(
+                        "settings-mode-reading",
+                        "Reading",
+                        mode == Mode::Reading,
+                        |this, _, cx| this.set_mode(Mode::Reading, cx),
+                        cx,
+                    ),
                 ];
                 vec![
                     row(
@@ -645,6 +679,17 @@ impl SettingsView {
                             "settings-mentions",
                             self.mentions_in_note,
                             |this, cx| this.toggle_mentions(cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        "Page preview",
+                        "Show what a link leads to when the pointer rests on it (in Live Preview and Source with the secondary key down).",
+                        self.switch(
+                            "settings-page-preview",
+                            self.page_preview,
+                            |this, cx| this.toggle_page_preview(cx),
                             cx,
                         )
                         .into_any_element(),
@@ -793,6 +838,23 @@ impl SettingsView {
                     "Time format",
                     "How a template writes the time.",
                     self.field_with_preview(FieldId::TemplateTime, window, cx),
+                ),
+            ],
+            Section::Unique => vec![
+                row(
+                    "Format",
+                    "How the name of a unique note is written.",
+                    self.field_with_preview(FieldId::UniqueFormat, window, cx),
+                ),
+                row(
+                    "Folder",
+                    "The folder unique notes are made in. Empty: where new notes go.",
+                    self.field_with_preview(FieldId::UniqueFolder, window, cx),
+                ),
+                row(
+                    "Template",
+                    "The note a new unique note starts from.",
+                    self.field_with_preview(FieldId::UniqueTemplate, window, cx),
                 ),
             ],
             Section::Recovery => vec![

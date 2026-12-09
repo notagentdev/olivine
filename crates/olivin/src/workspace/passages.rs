@@ -74,7 +74,7 @@ fn read_source(vault: &Vault, path: &VaultPath, memory: Option<&str>) -> Result<
 }
 
 impl Workspace {
-    fn open_editor(&self, path: &VaultPath) -> Option<&Entity<Editor>> {
+    pub(super) fn open_editor(&self, path: &VaultPath) -> Option<&Entity<Editor>> {
         let tab = self.tabs.get(self.index_of(&Target::File(path.clone()))?)?;
         match &tab.kind {
             TabKind::Note(view) => Some(view),
@@ -82,7 +82,7 @@ impl Workspace {
         }
     }
 
-    fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
+    pub(super) fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
         self.open_editor(path)
             .map(|view| view.read(cx).text())
             .or_else(|| self.passages.pending.get(path).map(|pending| pending.text.as_str()))
@@ -180,7 +180,7 @@ impl Workspace {
     pub(super) fn replace_passage(
         &mut self,
         path: &VaultPath,
-        mut source: String,
+        source: String,
         part: &Part,
         text: &str,
         cx: &mut Context<Self>,
@@ -193,29 +193,40 @@ impl Workspace {
             return None;
         };
         let edit = Edit { range: part.range.clone(), text: replacement };
+        Some((self.edit_passage(path, source, &edit, cx)?, next))
+    }
+
+    pub(super) fn edit_passage(
+        &mut self,
+        path: &VaultPath,
+        mut source: String,
+        edit: &Edit,
+        cx: &mut Context<Self>,
+    ) -> Option<Arc<str>> {
         if source.get(edit.range.clone())? == edit.text {
             return None;
         }
         if let Some(view) = self.open_editor(path).cloned() {
-            if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
+            if view.read(cx).text() != source || !view.update(cx, |view, cx| view.edit(edit, cx)) {
                 return None;
             }
         } else {
-            self.queue_passage_save(path, &source, &edit, cx);
+            self.queue_passage_save(path, &source, edit, cx);
         }
         // A result started before this edit must not echo the previous text into a child.
         self.passages.mention_job += 1;
         let previous = source.clone();
         source.replace_range(edit.range.clone(), &edit.text);
         let source: Arc<str> = source.into();
+        let inserted = edit.range.start..edit.range.start + edit.text.len();
         for mention in &mut self.passages.mentions {
             if mention.path == *path && *mention.source == previous {
                 if mention.range == edit.range {
-                    mention.range = next.range.clone();
+                    mention.range = inserted.clone();
                     mention.mention.text.clone_from(&edit.text);
                 } else if mention.range.start >= edit.range.end {
-                    mention.range = next.range.end + (mention.range.start - edit.range.end)
-                        ..next.range.end + (mention.range.end - edit.range.end);
+                    mention.range = inserted.end + (mention.range.start - edit.range.end)
+                        ..inserted.end + (mention.range.end - edit.range.end);
                 } else if mention.range.end > edit.range.start {
                     // The edit overlapped this block: only a new parse can locate it safely.
                     continue;
@@ -223,7 +234,7 @@ impl Workspace {
                 mention.source = source.clone();
             }
         }
-        Some((source, next))
+        Some(source)
     }
 
     fn queue_passage_save(&mut self, path: &VaultPath, source: &str, edit: &Edit, cx: &mut Context<Self>) {
@@ -252,34 +263,48 @@ impl Workspace {
     }
 
     pub(super) fn check_passage_source(&mut self, path: &VaultPath, cx: &mut Context<Self>) -> bool {
-        if let Some(pending) = self.passages.pending.get(path)
-            && !self.session.read_note(path).is_ok_and(|text| text == pending.original)
-        {
-            self.report(format!("Cannot save passage: {path} changed on disk"), cx);
+        if let Err(message) = self.verify_passage_source(path) {
+            self.report(message, cx);
             return false;
         }
         true
     }
 
-    fn save_passage(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
-        if !self.check_passage_source(path, cx) {
-            return;
+    fn verify_passage_source(&self, path: &VaultPath) -> Result<(), String> {
+        if let Some(pending) = self.passages.pending.get(path)
+            && !self.session.read_note(path).is_ok_and(|text| text == pending.original)
+        {
+            return Err(format!("Cannot save passage: {path} changed on disk"));
         }
-        let Some(pending) = self.passages.pending.get(path) else { return };
+        Ok(())
+    }
+
+    fn save_passage(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        if let Err(message) = self.flush_passage(path, cx) {
+            self.report(message, cx);
+        }
+    }
+
+    pub(super) fn flush_passage(&mut self, path: &VaultPath, cx: &mut Context<Self>) -> Result<(), String> {
+        self.verify_passage_source(path)?;
+        let Some(pending) = self.passages.pending.get(path) else { return Ok(()) };
         if pending.text == pending.original {
             self.passages.pending.remove(path);
             self.show_mentions(cx);
-            return;
+            return Ok(());
         }
-        match self.session.save_note(path, &pending.text) {
-            Ok(change) => {
-                if let Some(pending) = self.passages.pending.remove(path) {
-                    self.take_snapshot(path.clone(), pending.text, cx);
-                }
-                self.changed(change, cx);
-            }
-            Err(error) => self.report(format!("cannot save {path}: {error}"), cx),
+        let change =
+            self.session.save_note(path, &pending.text).map_err(|error| format!("cannot save {path}: {error}"))?;
+        if let Some(pending) = self.passages.pending.remove(path) {
+            self.take_snapshot(path.clone(), pending.text, cx);
         }
+        self.changed(change, cx);
+        Ok(())
+    }
+
+    pub(super) fn discard_passage(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        self.passages.pending.remove(path);
+        self.show_mentions(cx);
     }
 
     pub(super) fn save_passages(&mut self, cx: &mut Context<Self>) {
@@ -425,8 +450,15 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_at_part(&mut self, path: &VaultPath, link: &Link, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path(path, window, cx);
+    pub(super) fn open_at_part(
+        &mut self,
+        path: &VaultPath,
+        link: &Link,
+        right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(path, right, window, cx);
         if let Some(heading) = link.heading.as_deref()
             && let Some(view) = self.open_editor(path)
         {

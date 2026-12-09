@@ -139,6 +139,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
         ("hotkeys", Section::Hotkeys),
         ("daily", Section::Daily),
         ("templates", Section::Templates),
+        ("unique", Section::Unique),
         ("recovery", Section::Recovery),
     ];
     for (name, expected) in all {
@@ -262,6 +263,25 @@ fn daily_notes_templates_and_recovery_are_written(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn unique_notes_show_and_write_their_fields(cx: &mut TestAppContext) {
+    let existing = json!({"unique": {"format": "YYYY-MM-DD HHmm", "folder": "Zettel"}});
+    let (setup, cx) = setup(cx, &[(".olivin/config.json", &existing.to_string())], &[]);
+    let view = open_settings(cx, &setup);
+    section(cx, "unique");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueFormat, app)), "YYYY-MM-DD HHmm");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueFolder, app)), "Zettel");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueTemplate, app)), "");
+    type_in(cx, "unique-format", "YYYYMMDD-HHmm");
+    type_in(cx, "unique-folder", "");
+    type_in(cx, "unique-template", "Templates/Unique.md");
+    assert_eq!(config_file(&setup)["unique"], json!({"format": "YYYYMMDD-HHmm", "template": "Templates/Unique.md"}));
+    assert_eq!(cx.read(|app| view.read(app).preview(FieldId::UniqueFormat, app)), format(&now(), "YYYYMMDD-HHmm"));
+    type_in(cx, "unique-format", "");
+    assert!(marked(cx, &view, FieldId::UniqueFormat));
+    assert_eq!(config(cx, &setup).unique.format, "YYYYMMDD-HHmm");
+}
+
+#[gpui::test]
 fn what_the_app_does_not_know_stays_in_the_vault_config(cx: &mut TestAppContext) {
     let existing =
         json!({"future": {"x": 1}, "recovery": {"on": true, "every_minutes": 5, "keep_days": 7, "extra": 2}});
@@ -351,7 +371,7 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     cx.simulate_input("tab");
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
-    assert_eq!(titles.len(), 13);
+    assert_eq!(titles.len(), 15);
     assert!(
         titles.iter().all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"),
         "{titles:?}"
@@ -394,4 +414,13 @@ fn hotkeys_applied_again_swap_keys_and_give_them_back(cx: &mut TestAppContext) {
     press(cx, "secondary-shift-n");
     assert_eq!(titles(cx, &setup.workspace).len(), 4);
     assert!(titles(cx, &setup.workspace)[3].ends_with(".canvas"));
+}
+
+#[gpui::test]
+fn the_reading_button_puts_the_open_note_in_the_reading_view(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    open_settings(cx, &setup);
+    click_on(cx, "settings-mode-reading");
+    assert_eq!(editor_modes(cx, &setup.workspace), [Mode::Reading]);
+    assert_eq!(saved(&setup)["editor_mode"], "reading");
 }

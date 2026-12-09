@@ -18,6 +18,9 @@ mod format_tests;
 mod host;
 #[cfg(test)]
 mod host_tests;
+mod hover;
+#[cfg(test)]
+mod hover_tests;
 pub mod inline;
 pub mod layout;
 mod passage;
@@ -28,6 +31,8 @@ mod random;
 mod reading;
 #[cfg(test)]
 mod reading_tests;
+#[cfg(test)]
+mod renumber_tests;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
@@ -54,6 +59,7 @@ use crate::layout::{Column, Layout, PADDING, Style, text_width};
 pub use blocks::embed::Embed;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
+pub use hover::HoveredLink;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
@@ -212,6 +218,8 @@ pub enum EditorEvent {
     },
     /// The user opened the note of a linked-mentions group.
     OpenMention(String),
+    /// The internal link under the pointer changed: `None` when there is none.
+    LinkHovered(Option<HoveredLink>),
 }
 
 /// How much of the Markdown source the editor draws.
@@ -252,6 +260,9 @@ pub struct Editor {
     suggest: suggest::State,
     passages: passage::State,
     reading: reading::State,
+    hover: hover::State,
+    /// Set while a key of the user changes the text: the lists it touched are numbered again.
+    renumber: bool,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -285,6 +296,8 @@ impl Editor {
             suggest: suggest::State::default(),
             passages: passage::State::default(),
             reading: reading::State::default(),
+            hover: hover::State::default(),
+            renumber: false,
         }
     }
 
@@ -370,6 +383,9 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed && self.renumber {
+            self.numbers_again(cx);
+        }
         self.folds_after_edit(changed, cx);
         self.state.borrow_mut().code.advance(&self.buffer);
         self.marked = None;
@@ -416,7 +432,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_backward(),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
@@ -427,7 +443,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_forward(),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -599,7 +615,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\n"),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn shift_enter(&mut self, _: &ShiftEnter, _: &mut Window, cx: &mut Context<Self>) {
@@ -624,7 +640,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\t"),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -635,7 +651,7 @@ impl Editor {
             return;
         };
         let changed = self.apply(edit);
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     /// What the block of the caret's line does with the keys (see `blocks`).
@@ -706,14 +722,16 @@ impl Editor {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
         let changed = self.buffer.delete_selection();
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if reading::on(self.mode) {
             return;
         }
+        self.renumber = true;
         self.paste_from_clipboard(cx);
+        self.renumber = false;
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
@@ -727,10 +745,12 @@ impl Editor {
         let delta = event.delta.pixel_delta(window.line_height());
         self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
         self.reveal.set(false);
+        self.hover_again(cx);
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_end(cx);
         if event.button != MouseButton::Left {
             return;
         }
@@ -816,6 +836,7 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.hover_move(event, cx);
         self.reading_hover(event.position, cx);
         self.fold_hover(event.position, cx);
         if !self.selecting {
@@ -1060,6 +1081,7 @@ impl Render for Editor {
 
         let bar = self.find_bar(window, cx);
         Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
+            .id(("editor", cx.entity_id()))
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
@@ -1109,6 +1131,12 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
+                if !hovered {
+                    editor.hover_end(cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(Self::hover_modifiers))
             .children(self.suggest_element(cx))
             .child(
                 canvas(
