@@ -57,7 +57,7 @@ fn current(cx: &TestAppContext, ws: &Entity<Workspace>) -> Value {
 
 fn layout(tabs: &[&str]) -> Value {
     json!({
-        "groups": [{"share": 1., "tabs": tabs, "active": tabs.len().checked_sub(1)}],
+        "groups": [{"share": 1., "column": 0, "height": 1., "tabs": tabs, "active": tabs.len().checked_sub(1)}],
         "focused": 0, "sidebar_width": 260., "links_width": 240., "links_shown": true, "right_tab": "links"
     })
 }
@@ -109,6 +109,86 @@ fn a_split_and_its_panels_come_back_and_quiet_frames_do_no_work(cx: &mut TestApp
     assert_eq!(current(view, &ws), expected);
     assert_eq!(active_path(view, &ws).as_deref(), Some("c.md"));
     assert!(!links_shown(view, &ws));
+}
+
+#[gpui::test]
+fn a_split_down_round_trips_in_last_and_named_layouts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md", "c.md"]);
+    command(view, "Split down");
+    command(view, "Focus the group above");
+    command(view, "Split right");
+    resize(view, "group-splitter-0", 40.);
+    let from = bounds(view, "group-row-splitter-0").center();
+    drag(view, from, point(from.x, from.y + px(100.)));
+    let expected = current(view, &ws);
+    let groups = expected["groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 3);
+    for (group, column, tab) in [(&groups[0], 0, "a.md"), (&groups[1], 0, "c.md"), (&groups[2], 1, "b.md")] {
+        assert_eq!(group["tabs"], json!([tab]));
+        assert_eq!(group["column"], column);
+    }
+    assert_eq!(groups[0]["share"], groups[1]["share"]);
+    assert!(groups[0]["share"].as_f64().unwrap() > 0.5);
+    assert!(groups[0]["height"].as_f64().unwrap() > 0.5);
+    assert!(groups[1]["height"].as_f64().unwrap() < 0.5);
+    assert_eq!(groups[2]["height"], 1.);
+    let upper = bounds(view, "group-0-pane");
+    let lower = bounds(view, "group-1-pane");
+    let right = bounds(view, "group-2-pane");
+    command(view, "Manage layouts");
+    input(view, "Stacked");
+    keys(view, "enter escape");
+    command(view, "Close vault");
+    assert_eq!(kept(&fixture, LAST), expected);
+    assert_eq!(kept(&fixture, NAMED)["layouts"]["Stacked"], expected);
+
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(current(view, &ws), expected);
+    assert_eq!(bounds(view, "group-0-pane"), upper);
+    assert_eq!(bounds(view, "group-1-pane"), lower);
+    assert_eq!(bounds(view, "group-2-pane"), right);
+    let (ws, view) = open(cx, &fixture, &["b.md"]);
+    assert_eq!(current(view, &ws), layout(&["b.md"]));
+    command(view, "Manage layouts");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), expected);
+    assert_eq!(bounds(view, "group-1-pane"), lower);
+}
+
+#[gpui::test]
+fn old_groups_still_form_columns_and_keep_their_extra_keys(cx: &mut TestAppContext) {
+    let mut before = layout(&[]);
+    before["groups"] = json!([
+        {"share": 0.5, "tabs": ["a.md"], "active": 0, "color": "blue"},
+        {"share": 0.5, "tabs": ["b.md"], "active": 0}
+    ]);
+    before["focused"] = json!(1);
+    let named = json!({"layouts": {"Old": before}});
+    let fixture =
+        Fixture::new(&[("a.md", "one"), ("b.md", "two"), (LAST, &before.to_string()), (NAMED, &named.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
+    let first = bounds(view, "group-0-pane");
+    let second = bounds(view, "group-1-pane");
+    assert_eq!(first.top(), second.top());
+    assert_eq!(first.size.height, second.size.height);
+    assert!(second.left() > first.right());
+    click(view, "links-toggle");
+    advance(view, 1200);
+    let written = kept(&fixture, LAST);
+    assert_eq!(written["groups"][0]["color"], "blue");
+    for index in 0..2 {
+        assert_eq!(written["groups"][index]["column"], index);
+        assert_eq!(written["groups"][index]["height"], 1.);
+    }
+    keys(view, "secondary-w");
+    command(view, "Manage layouts");
+    keys(view, "enter");
+    assert_eq!(bounds(view, "group-0-pane"), first);
+    assert_eq!(bounds(view, "group-1-pane"), second);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("b.md"));
+    assert_eq!(kept(&fixture, NAMED), named);
 }
 
 #[gpui::test]
