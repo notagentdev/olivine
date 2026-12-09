@@ -12,23 +12,30 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   Cmd/Ctrl-Shift-T, steps through system, dark and light, and the choice is kept in
   `<config dir>/olivin/settings.json`. `docs/design.md` has every size and colour with its source.
 - **Window.** The sidebar and the links panel have a splitter: drag it to make the panel between 180 and 600
-  wide, double-click it for the default width; the widths are kept. Tabs are moved by drag and drop.
+  wide, double-click it for the default width; the widths are kept. Tabs are moved by drag and drop. "Split right"
+  (the menu of a tab, the command palette) puts a tab into a second group at its right: the groups stand side by
+  side, each with its own tabs, and the border between them is dragged. A file is open in one tab of the window
+  only. "Open to the right" is in the menu of a file in the tree, on Cmd/Ctrl-Alt-Enter in the quick switcher and
+  on a link clicked with Cmd/Ctrl and Alt.
 - **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
   the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
 - **Notes.** Each note opens in its own tab, in a readable column, with selection, undo and IME. The line above
   a note shows its path and goes back and forward through the files visited; a box at the bottom right counts
-  backlinks, words and characters. Changes are saved one second after the last keystroke and before a tab or the
+  backlinks, words and characters, of the selection too. Changes are saved one second after the last keystroke and before a tab or the
   vault closes. A click on a link with Cmd (macOS) or Ctrl held follows it, creates the note if it does not exist
   yet, and opens a link to the web with the system.
 - **Live Preview.** A note is edited as formatted text: the Markdown syntax is hidden and shows where the caret
   is. The file is always plain Markdown. Headings, strong text, emphasis, strikethrough, highlights, inline code,
   links shown by their text, tags, footnote references, escapes and entities; bullets in place of list markers,
-  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. A task is a
+  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. A code block
+  whose fence names a language has colours for its keywords, strings, comments and names. A task is a
   box that a click ticks. A callout (`> [!tip] Title`) is a box in the colour of its type with an icon; with
   `-` or `+` after the type it folds from the arrow at the right of its title. A click with Cmd/Ctrl on a
   footnote reference goes to its definition. Enter starts the next item of a list, the next task or the next
   line of a quote, and ends a list on an empty item; Tab and Shift-Tab move items one level in and out. The button at
-  the right of the path line, or Cmd/Ctrl-E, switches all notes to Source mode, which shows every character.
+  the right of the path line steps through Live Preview, Source mode, which shows every character, and the
+  reading view; Cmd/Ctrl-E switches between the first two. A numbered list that is in order stays in order when
+  an item is added, removed or moved.
   What counts as Markdown is what Obsidian's help lists: CommonMark, the tables, task lists, strikethrough,
   footnotes and autolinks of GitHub Flavored Markdown, and wikilinks, embeds, tags, highlights, comments, block
   ids, callouts and math.
@@ -38,12 +45,37 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Embeds.** `![[image.png]]` and `![alt](path)` show the picture below their line, with `|300` or `|300x200`
   for a size; `![[Note]]` and `![[Note#Heading]]` show the text of the note or of that section in a box; any
   other file is a box with its name.
+- **Reading view and folding.** The reading view shows a note as formatted text that cannot be edited: a plain
+  click follows a link, text can be selected and copied, a task box can still be ticked. A heading and a list
+  item with items below it fold from an arrow before them; the folds of a note are kept in `.olivin/folds.json`.
+- **Help while typing.** `[[` suggests notes, `[[Note#` its headings, `[[Note#^` its blocks, `#` tags, and `/` at
+  the start of a line the commands. Cmd/Ctrl-F finds in the note, Cmd/Ctrl-H replaces. Commands format the
+  selection (bold, italics, comment, link), tick a task, move a line up or down and delete a line.
+- **Passages.** An embedded note or section is edited where it is shown; the change is written to its own note.
+  The notes that link to a note are listed at its foot with the lines that mention it (a setting turns this off).
+  A link to a block gives that block an id, and only then: nothing else writes into a note on its own.
+- **Page preview.** In the reading view the pointer on a link shows the note it leads to in a small window; in
+  Live Preview and Source mode with Cmd/Ctrl held.
 - **Finding.** Cmd/Ctrl-O opens a note by typing part of its name, or creates it. Cmd/Ctrl-Shift-F searches the
   text of all notes and jumps to the line; a term can use `file:`, `path:`, `content:`, `tag:`, `line:`, `OR`
-  and `-` as in Obsidian's search. A panel at the right lists the notes that link to the open note and
-  the files it links to.
+  and `-` as in Obsidian's search. The panel at the right has four tabs: the notes that link to the open note, the files
+  it links to and the notes that name it without a link (one click makes the mention a link); the outline of
+  its headings; the tags of the vault with their counts; and the properties of the note as a form.
+- **Commands and settings.** Cmd/Ctrl-P opens the command palette with every command of the app and the editor.
+  Cmd/Ctrl-, opens the settings: the default mode of the editor, where new notes and attachments go, the theme,
+  daily notes, templates, unique notes, file recovery, and the key of every command, which can be changed there.
+- **Daily notes and templates.** Commands open the daily note of today, of the day before and of the day after,
+  made from a template; insert a template, the date or the time; make a note with a unique name from the time;
+  open a random note. A picture pasted or dropped into a note is saved where the settings say and embedded.
 - **Files.** A right click in the file tree renames, moves to the vault's `.trash` folder, and creates notes and
-  folders inside a folder. A rename rewrites the links that point to the file, so none breaks.
+  folders inside a folder. A rename rewrites the links that point to the file, so none breaks. Files and folders
+  are moved by drag and drop. The tree sorts by name or by the time a file was changed or made. Files, folders
+  and searches can be bookmarked; the bookmarks have a panel of their own.
+- **Note composer.** A note is merged into another one: its links are rewritten, its text and its properties are
+  added, and it goes to the trash only after the other note is saved. The selection, or the section of a
+  heading, is moved into another note or a new one, with a link left in its place.
+- **File recovery.** The app keeps snapshots of the notes it writes, outside the vault; a view lists them by
+  note and time and restores one as a step of undo.
 - **Knowledge graph.** Notes, unresolved links and tags as a force-directed graph: pan, zoom about the cursor,
   drag nodes, hover to see a node's neighbours, click a node to open the note. Switches for tags, unresolved
   links, orphans and attachments; the whole vault, or the surroundings of the open note up to three links away.
@@ -56,14 +88,17 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   card that shows its text. Buttons on the board zoom, fit, undo, redo and add a card.
 
 Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
-Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, Shift-F
-search, Shift-L links panel, Shift-T theme, E Live Preview or Source mode, [ and ] back and forward, Q quit; F2 renames the open file. On a whiteboard, Shift-1 fits the board and
+Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, P command
+palette, comma settings, Shift-F search, F find in the note, H replace in the note, Shift-L links panel, Shift-T
+theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, / comment, Shift-K delete line,
+[ and ] back and forward, Q quit; Alt-Up and Alt-Down move a line; F2 renames the open file. Every key can be
+changed in the settings. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection.
 
-Not there yet: typeset math, Mermaid diagrams, rendered HTML and colours inside code blocks (all four are shown
-as their source); pictures from the web (a box with the address); a reading view; tables and embeds inside
-quotes, callouts and list items (shown as source and as links); renumbering a numbered list; panes side by side; find and replace inside a note; drag
-and drop in the file tree; a settings view; sync; plugins. Links inside `.canvas` files are not rewritten on a
+Not there yet: typeset math, Mermaid diagrams and rendered HTML (all three are shown as their source); colours
+for a code block inside a quote, a callout or a list item; pictures from the web (a box with the address); tables and embeds inside
+quotes, callouts and list items (shown as source and as links); a split of the window downward; tabs that come
+back after a restart; a view of the footnotes; slides; the list of all properties of the vault; sync; plugins. Links inside `.canvas` files are not rewritten on a
 rename.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a

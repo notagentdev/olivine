@@ -284,6 +284,17 @@ pub fn strip(syntax: &Syntax, index: usize, caret: &Caret<'_>) -> bool {
 
 /// What the line at `index` of `syntax` draws, in its own `text`.
 pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: Mode) -> Drawn {
+    draw_with_code(syntax, index, text, caret, mode, None)
+}
+
+pub(crate) fn draw_with_code(
+    syntax: &Syntax,
+    index: usize,
+    text: &str,
+    caret: &Caret<'_>,
+    mode: Mode,
+    code: Option<&code::State>,
+) -> Drawn {
     let Some(line) = syntax.lines.get(index) else {
         return Drawn::default();
     };
@@ -305,7 +316,7 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
         LineKind::Html => drawn.faces.push((line.range.clone(), Face::mono(inline::Tone::Faint))),
         // In Source mode the characters of a rule are drawn like any other.
         LineKind::Rule if live => rule::draw(&mut drawn, line, caret),
-        kind if is_code(kind) => code::draw(&mut drawn, syntax, line, text),
+        kind if is_code(kind) => code::draw_with_colours(&mut drawn, syntax, line, text, code),
         LineKind::TableHead(_) | LineKind::TableDelimiter(_) | LineKind::TableRow(_) => table::draw(&mut drawn),
         _ => {}
     }
