@@ -29,42 +29,6 @@ pub(crate) struct State {
 }
 
 impl Editor {
-    pub(crate) fn suggest_pair(&mut self, typed: &str) -> bool {
-        let caret = self.buffer.cursor();
-        let text = self.buffer.text();
-        if self.is_input()
-            || self.buffer.multiple()
-            || self.buffer.has_selection()
-            || typed != "["
-            || !text.get(..caret).is_some_and(|s| s.ends_with('['))
-            || text.get(caret..).is_some_and(|s| s.starts_with(']'))
-            || !self.layout.borrow_mut().suggestion_allowed(text, caret)
-        {
-            return false;
-        }
-        let changed = self.buffer.replace_range(caret..caret, "[]]");
-        self.buffer.move_to(caret + 1, false);
-        changed
-    }
-
-    pub(crate) fn suggest_backspace(&mut self, cx: &mut Context<Self>) -> bool {
-        let caret = self.buffer.cursor();
-        let Some(start) = caret.checked_sub(2) else { return false };
-        let text = self.buffer.text();
-        if self.is_input()
-            || self.buffer.multiple()
-            || self.buffer.has_selection()
-            || text.get(start..caret) != Some("[[")
-            || text.get(caret..caret + 2) != Some("]]")
-            || !self.layout.borrow_mut().suggestion_allowed(text, caret)
-        {
-            return false;
-        }
-        let changed = self.buffer.replace_range(start..caret + 2, "");
-        self.after_edit(changed, cx);
-        true
-    }
-
     pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
         let next = if self.is_input()
             || self.buffer.multiple()

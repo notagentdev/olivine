@@ -21,15 +21,17 @@ use olivin_core::Link;
 use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
 use olivin_ui::{FONT_UI_SMALLER, Hue, RADIUS_S};
 
-use crate::Mode;
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
 use crate::buffer::Buffer;
 use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
 use crate::math::{self, SpanPicture};
+use crate::{EditorOptions, Mode, pairs};
 
 #[path = "fold.rs"]
 pub(crate) mod fold;
+#[path = "gutter.rs"]
+mod gutter;
 #[path = "renumber.rs"]
 pub(crate) mod renumber;
 
@@ -252,6 +254,25 @@ impl Pass<'_> {
     }
 }
 
+pub(crate) enum TypedEdit {
+    Block(blocks::Edit),
+    Pair(pairs::Edit),
+}
+
+fn paired(
+    syntax: &Syntax,
+    text: &str,
+    typed: &str,
+    range: &Range<usize>,
+    options: Option<EditorOptions>,
+) -> Option<TypedEdit> {
+    let options = options?;
+    if !(typed.len() == 1 && typed.as_bytes().first().is_some_and(u8::is_ascii_punctuation)) {
+        return None;
+    }
+    pairs::typed(text, syntax, range.clone(), typed.chars().next()?, options).map(TypedEdit::Pair)
+}
+
 /// The laid out document. Paragraph tops and heights are in document pixels.
 pub struct Layout {
     version: u64,
@@ -265,6 +286,7 @@ pub struct Layout {
     single_line: bool,
     mode: Mode,
     paragraphs: Vec<Paragraph>,
+    gutter: gutter::Gutter,
     pub(crate) fold: fold::Folds,
     height: Pixels,
     tail_height: Pixels,
@@ -293,6 +315,7 @@ impl Layout {
             single_line: false,
             mode: Mode::default(),
             paragraphs: Vec::new(),
+            gutter: gutter::Gutter::default(),
             fold: fold::Folds::default(),
             height: px(0.),
             tail_height: px(0.),
@@ -393,6 +416,7 @@ impl Layout {
             state.code.advance(buffer);
             state.diagram.advance(buffer);
             rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden(), &mut state);
+            self.gutter.refresh_guides(paragraphs);
         }
         let (refresh_embeds, focused_embed) = {
             let state = state.borrow();
@@ -692,10 +716,6 @@ impl Layout {
         crate::suggest::query_at(text, caret, self.syntax.update(text))
     }
 
-    pub(crate) fn suggestion_allowed(&mut self, text: &str, caret: usize) -> bool {
-        crate::suggest::allowed(caret, self.syntax.update(text))
-    }
-
     /// What the block of the line under `offset` does with a key, if it owns
     /// one (see `blocks`, place 3).
     pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
@@ -714,15 +734,39 @@ impl Layout {
         blocks::typed(syntax, text, &mut state.borrow_mut(), typed, selection, mode)
     }
 
+    pub(crate) fn typed_key(
+        &mut self,
+        text: &str,
+        typed: &str,
+        selection: Range<usize>,
+        options: Option<EditorOptions>,
+    ) -> Option<TypedEdit> {
+        let mode = self.drawn_mode();
+        let syntax = self.syntax.update(text);
+        paired(syntax, text, typed, &selection, options).or_else(|| {
+            blocks::typed(syntax, text, &mut self.state.borrow_mut(), typed, selection, mode).map(TypedEdit::Block)
+        })
+    }
+
     pub(crate) fn typed_many<'a>(
         &mut self,
         text: &str,
         inputs: impl Iterator<Item = (std::borrow::Cow<'a, str>, Range<usize>)>,
-    ) -> Vec<Option<blocks::Edit>> {
+        options: Option<EditorOptions>,
+    ) -> Vec<Option<TypedEdit>> {
         let mode = self.drawn_mode();
         let syntax = self.syntax.update(text);
         let mut state = self.state.borrow_mut();
-        inputs.map(|(typed, range)| blocks::typed(syntax, text, &mut state, &typed, range, mode)).collect()
+        inputs
+            .map(|(typed, range)| {
+                paired(syntax, text, &typed, &range, options)
+                    .or_else(|| blocks::typed(syntax, text, &mut state, &typed, range, mode).map(TypedEdit::Block))
+            })
+            .collect()
+    }
+
+    pub(crate) fn pair_backspace_allowed(&mut self, text: &str, caret: usize) -> bool {
+        pairs::backspace_allowed(self.syntax.update(text), caret)
     }
 
     /// Where the caret may go, from `from` to `to`, if a block claims the move

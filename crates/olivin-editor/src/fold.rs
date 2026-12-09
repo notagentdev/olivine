@@ -579,10 +579,12 @@ impl Layout {
                 }
             }
         }
-        Some(Bounds::new(
-            point(left - px(20.), paragraph.top + (paragraph.line_height - px(14.)) / 2.),
-            size(px(14.), px(14.)),
-        ))
+        let mut x = left - px(20.);
+        let gutter = self.gutter_width();
+        if gutter > px(0.) && x < px(0.) {
+            x = x.min(-px(14.)) - gutter;
+        }
+        Some(Bounds::new(point(x, paragraph.top + (paragraph.line_height - px(14.)) / 2.), size(px(14.), px(14.))))
     }
 
     fn chip(&self, paragraph: &Paragraph) -> Option<Bounds<Pixels>> {
