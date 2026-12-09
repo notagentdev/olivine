@@ -13,6 +13,7 @@ use crate::modal::{Modal, ModalChrome};
 use crate::switcher::{CreateExtracted, DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
 
 pub(super) struct GroupLayout {
+    pub id: Option<GroupId>,
     pub share: f32,
     pub column: usize,
     pub height: f32,
@@ -63,6 +64,7 @@ impl GroupLayout {
             value => Some(index(value).filter(|at| *at < tabs.len())?),
         };
         ((0. ..=1.).contains(&share) && (0. ..=1.).contains(&height)).then_some(Self {
+            id: None,
             share,
             column,
             height,
@@ -103,19 +105,32 @@ impl Layout {
         })
     }
 
-    fn encode(self, previous: &Value) -> Value {
+    fn group_ids(&self) -> Vec<Option<GroupId>> {
+        self.groups.iter().map(|group| group.id).collect()
+    }
+
+    fn encode(self, previous: &Value, ids: Option<&[Option<GroupId>]>) -> Value {
         let mut layout = previous.as_object().cloned().unwrap_or_default();
         let mut old = layout.remove("groups").and_then(|value| value.as_array().cloned()).unwrap_or_default();
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
             let tabs: Vec<_> = group.tabs.iter().map(|tab| tab.path().map_or("graph", VaultPath::as_str)).collect();
-            // Keep a group's extra keys with its tabs rather than with its old position.
-            let existing = old.iter().position(|group| {
-                group.get("tabs").and_then(Value::as_array).is_some_and(|targets| {
-                    targets.iter().filter_map(Value::as_str).any(|target| tabs.contains(&target))
+            let existing = if let Some(ids) = ids {
+                // Shared tab paths cannot tell two live groups apart.
+                ids.iter().position(|id| id.is_some() && *id == group.id)
+            } else {
+                let overlaps = |group: &Value| {
+                    group.get("tabs").and_then(Value::as_array).is_some_and(|targets| {
+                        targets.iter().filter_map(Value::as_str).any(|target| tabs.contains(&target))
+                    })
+                };
+                Some(if old.get(index).is_some_and(overlaps) {
+                    index
+                } else {
+                    old.iter().position(overlaps).unwrap_or(index)
                 })
-            });
-            let mut value = old
-                .get_mut(existing.unwrap_or(index))
+            };
+            let mut value = existing
+                .and_then(|index| old.get_mut(index))
                 .and_then(|value| value.take().as_object().cloned())
                 .unwrap_or_default();
             value.insert("tabs".into(), json!(tabs));
@@ -212,6 +227,8 @@ impl LayoutFile {
 pub(super) struct Layouts {
     last: LayoutFile,
     named: LayoutFile,
+    last_ids: Option<Vec<Option<GroupId>>>,
+    named_ids: HashMap<String, Vec<Option<GroupId>>>,
     capture: bool,
     pub(super) building: bool,
     pub(super) picker: Option<Entity<LayoutPicker>>,
@@ -238,6 +255,8 @@ impl Layouts {
         Self {
             last,
             named,
+            last_ids: None,
+            named_ids: HashMap::new(),
             capture: false,
             building: false,
             picker: None,
@@ -293,18 +312,25 @@ impl Workspace {
 
     pub(crate) fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(layout) = Layout::decode(&self.layouts.last.json)
-            && self.apply_layout(layout, true, window, cx)
+            && let Some(ids) = self.apply_layout(layout, true, window, cx)
         {
+            self.layouts.last_ids = Some(ids);
             // Opening the daily note in `new` can have armed the timer before restore.
             self.layouts.last.dirty = false;
             self.layouts.capture = false;
         }
     }
 
-    fn apply_layout(&mut self, layout: Layout, startup: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn apply_layout(
+        &mut self,
+        layout: Layout,
+        startup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Vec<Option<GroupId>>> {
         self.layouts.building = true;
         let applied = self.build_groups(layout.groups, layout.focused, startup, window, cx);
-        if applied {
+        if applied.is_some() {
             self.sidebar_width = layout.sidebar_width;
             self.links_width = layout.links_width;
             self.links_shown = layout.links_shown;
@@ -338,9 +364,17 @@ impl Workspace {
         .detach();
     }
 
+    fn capture_last_layout(&mut self) {
+        let layout = self.capture_layout();
+        let ids = layout.group_ids();
+        self.layouts.last.json = layout.encode(&self.layouts.last.json, self.layouts.last_ids.as_deref());
+        self.layouts.last_ids = Some(ids);
+        self.layouts.capture = false;
+    }
+
     fn last_layout_write(&mut self) -> Option<Write> {
-        if std::mem::take(&mut self.layouts.capture) {
-            self.layouts.last.json = self.capture_layout().encode(&self.layouts.last.json);
+        if self.layouts.capture {
+            self.capture_last_layout();
         }
         self.layouts.last.write()
     }
@@ -439,15 +473,20 @@ impl Workspace {
                     return;
                 }
                 self.dismiss_modal(window, cx);
-                if self.apply_layout(layout, false, window, cx) {
-                    self.layout_changed(cx);
+                if let Some(ids) = self.apply_layout(layout, false, window, cx) {
+                    self.layouts.named_ids.insert(name.clone(), ids);
+                    self.layouts.last_ids = None;
+                    self.capture_last_layout();
+                    self.queue_last_layout(cx);
                 }
             }
             PickerEvent::Save(name) => {
                 let layout = self.capture_layout();
                 if let Some(layouts) = self.layouts.named.json.get_mut("layouts").and_then(Value::as_object_mut) {
+                    let ids = layout.group_ids();
                     let old = layouts.entry(name.clone()).or_insert(Value::Null);
-                    *old = layout.encode(old);
+                    *old = layout.encode(old, self.layouts.named_ids.get(name).map(Vec::as_slice));
+                    self.layouts.named_ids.insert(name.clone(), ids);
                     self.write_named_layouts(cx);
                     self.refresh_layout_picker(cx);
                 }
@@ -461,6 +500,7 @@ impl Workspace {
                     .and_then(Value::as_object_mut)
                     .and_then(|map| map.remove(name));
                 if removed.is_some() {
+                    self.layouts.named_ids.remove(name);
                     self.write_named_layouts(cx);
                     self.refresh_layout_picker(cx);
                 }
@@ -480,7 +520,7 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn layout_for_test(&self) -> Value {
-        self.current_layout().encode(&Value::Null)
+        self.current_layout().encode(&Value::Null, None)
     }
 
     #[cfg(test)]

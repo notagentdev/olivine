@@ -25,6 +25,8 @@ pub(crate) mod note_menu;
 mod preview;
 #[path = "property_rename.rs"]
 mod property_rename;
+#[path = "same_note.rs"]
+mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
 #[path = "unique.rs"]
@@ -132,7 +134,7 @@ pub enum WorkspaceEvent {
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 /// What a tab shows, without the view behind it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Target {
     /// A file in the vault, as a note or a whiteboard tab.
     File(VaultPath),
@@ -162,6 +164,7 @@ struct Tab {
     target: Target,
     kind: TabKind,
     save: SaveState,
+    handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
 }
@@ -188,7 +191,7 @@ impl Tab {
 }
 
 /// Unsaved edits, and the token a pending save is matched against.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct SaveState {
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
@@ -288,6 +291,8 @@ pub struct Workspace {
     /// the workspace keys also work with no note focused.
     chrome: FocusHandle,
     tabs: Vec<Tab>,
+    #[cfg(test)]
+    note_writes: usize,
     active: Option<usize>,
     /// The file last marked active in the sidebar, so it is not rebuilt every frame.
     active_shown: Option<VaultPath>,
@@ -463,6 +468,8 @@ impl Workspace {
             counts: Default::default(),
             chrome,
             tabs: Vec::new(),
+            #[cfg(test)]
+            note_writes: 0,
             active: None,
             active_shown: None,
             history: History::new(),
@@ -501,7 +508,13 @@ impl Workspace {
 
     fn open_file(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.index_of(&Target::File(path.clone())) {
-            return self.activate(index, window, cx);
+            if right && path.kind() == FileKind::Note {
+                let group = self.open_group(true, window, cx);
+                self.show_note_in_group(index, group, window, cx);
+            } else {
+                self.activate(index, window, cx);
+            }
+            return;
         }
         if !self.check_passage_source(path, cx) {
             return;
@@ -551,17 +564,15 @@ impl Workspace {
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
         self.flush_folds(cx);
         self.save_passages(cx);
-        for index in 0..self.tabs.len() {
-            if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
-                self.save(index, cx);
-            }
+        for index in self.dirty_documents() {
+            self.save(index, cx);
         }
         self.flush_layouts(cx);
     }
 
     /// The tab holding `target`, when it is still open.
     fn index_of(&self, target: &Target) -> Option<usize> {
-        position(&self.tabs, target)
+        self.index_in_group(self.groups.focused(), target).or_else(|| position(&self.tabs, target))
     }
 
     fn push_tab(&mut self, target: Target, kind: TabKind, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
@@ -586,7 +597,15 @@ impl Workspace {
                 .detach();
             }
         }
-        self.tabs.push(Tab { group, target, kind, save: SaveState::default(), file_texts: HashMap::new() });
+        let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
+        self.tabs.push(Tab {
+            group,
+            target,
+            kind,
+            save: save.unwrap_or_default(),
+            handled_changes: 0,
+            file_texts: HashMap::new(),
+        });
         let index = self.tabs.len() - 1;
         self.show_file_texts(index, &[], cx);
         if !self.layouts.building {
@@ -611,12 +630,12 @@ impl Workspace {
         if self.tabs.get(index).is_none() {
             return;
         }
-        if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+        if !self.has_other_copy(index) && self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
             self.save(index, cx);
-        }
-        // A save that failed keeps its tab: closing it would drop the edits.
-        if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
-            return;
+            // A save that failed keeps its tab: closing it would drop the edits.
+            if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+                return;
+            }
         }
         let was_active = self.active == Some(index);
         self.forget_passage_tab(index);
@@ -644,16 +663,16 @@ impl Workspace {
         let result = if is_note { self.session.save_note(&path, &text) } else { self.session.save_file(&path, &text) };
         match result {
             Ok(change) => {
-                if let Some(tab) = self.tabs.get_mut(index) {
-                    tab.save.saved(true);
+                #[cfg(test)]
+                {
+                    self.note_writes += usize::from(is_note);
                 }
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
                 self.take_snapshot(path, text, cx);
                 self.changed(change, cx);
             }
             Err(error) => {
-                if let Some(tab) = self.tabs.get_mut(index) {
-                    tab.save.saved(false);
-                }
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(false));
                 self.report(format!("cannot save {path}: {error}"), cx);
             }
         }
@@ -664,6 +683,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let generation = tab.save.changed();
         let target = tab.target.clone();
+        self.update_other_save_states(index);
         let outlined = target.clone();
         self.properties_later(target.clone(), generation, cx);
         self.refresh(cx);
@@ -1782,12 +1802,7 @@ impl Workspace {
         if !self.save_before_leaving(cx) {
             return;
         }
-        for index in (0..self.tabs.len()).rev() {
-            let gone = self.tabs.get(index).and_then(Tab::path).is_some_and(|tab| below(tab, path));
-            if gone {
-                self.close(index, window, cx);
-            }
-        }
+        self.close_path_tabs(path, window, cx);
         match self.session.delete(path) {
             Ok(change) => {
                 let name = path.file_name().to_string();
@@ -1935,7 +1950,7 @@ impl Workspace {
         for event in events {
             let paths: Vec<VaultPath> = match &event {
                 VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
-                VaultEvent::Rescan => self.tabs.iter().filter_map(|tab| tab.path().cloned()).collect(),
+                VaultEvent::Rescan => self.open_file_paths(),
             };
             match self.session.apply(&event) {
                 Ok(change) => {
@@ -1973,14 +1988,7 @@ impl Workspace {
     fn reload(&mut self, index: usize, path: &VaultPath, text: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
         match &tab.kind {
-            TabKind::Note(view) => {
-                let view = view.clone();
-                let text = text.to_string();
-                view.update(cx, |view, cx| view.set_text(text, cx));
-                if let Some(tab) = self.tabs.get_mut(index) {
-                    tab.save.edits += 1;
-                }
-            }
+            TabKind::Note(_) => self.reload_note_copies(path, text, cx),
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
                     let view = view.clone();
@@ -2039,10 +2047,9 @@ impl Workspace {
 
     /// A file that was open is gone: keep it, marked unsaved, and say so.
     fn gone(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
-        if let Some(tab) = self.tabs.get_mut(index) {
-            tab.save.changed();
-        }
+        self.update_save_state(&Target::File(path.clone()), |save| {
+            save.changed();
+        });
         self.report(format!("{} was removed on disk", path.file_name()), cx);
     }
 
@@ -2164,7 +2171,7 @@ impl Workspace {
             return;
         };
         match event {
-            EditorEvent::Changed => self.edited(index, cx),
+            EditorEvent::Changed => self.note_changed(index, view, cx),
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
             EditorEvent::FoldsChanged => self.folds_changed(index, cx),
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
