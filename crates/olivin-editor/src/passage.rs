@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, Bounds, ContentMask, Context, CursorStyle, Entity, FocusHandle, FontWeight, KeyBinding,
     MouseButton, Pixels, Subscription, Window, actions, canvas, div, point, px, size,
 };
+use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, theme};
 
 use crate::layout::{LINE_SPACING, PADDING, Viewport};
@@ -18,6 +19,13 @@ pub(crate) fn bindings() -> Vec<KeyBinding> {
     let mut keys = crate::bindings("Passage");
     keys.push(KeyBinding::new("escape", EscapePassage, Some("Passage")));
     keys
+}
+
+/// The passage in which a link was followed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PassageSource {
+    Embed(Link),
+    Mention(String),
 }
 
 /// One block of another note that links to this one.
@@ -44,6 +52,7 @@ impl Live {
     pub(crate) fn new(
         host: &Editor,
         text: String,
+        source: PassageSource,
         changed: impl Fn(&mut Editor, String, &mut Context<Editor>) + 'static,
         cx: &mut Context<Editor>,
     ) -> Self {
@@ -57,7 +66,10 @@ impl Live {
         let focus = view.read(cx).focus_handle.clone();
         let events = cx.subscribe(&view, move |host, view, event: &EditorEvent, cx| match event {
             EditorEvent::Changed => changed(host, view.read(cx).text().to_owned(), cx),
-            EditorEvent::SaveRequested | EditorEvent::OpenLink(_) | EditorEvent::OpenUrl(_) => cx.emit(event.clone()),
+            EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
+                cx.emit(EditorEvent::OpenLinkFrom { link: link.clone(), from: source.clone() });
+            }
+            EditorEvent::SaveRequested | EditorEvent::OpenUrl(_) => cx.emit(event.clone()),
             _ => {}
         });
         Self { view, focus, _events: events }
@@ -457,6 +469,7 @@ impl Editor {
             let live = Live::new(
                 self,
                 entry.mention.text.clone(),
+                PassageSource::Mention(id.clone()),
                 move |host, text, cx| {
                     if let Some(i) = host.passages.indexes.get(&changed_id)
                         && let Some(entry) = host.passages.mentions.get_mut(*i)
