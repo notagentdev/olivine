@@ -1,7 +1,7 @@
 //! Dates and times as Obsidian's settings write them: Moment.js format tokens.
 //! All arithmetic is our own and pure; only [`now`] asks the system.
 
-use chrono::{Datelike, Local, Timelike};
+use chrono::{DateTime, Datelike, Local, TimeZone, Timelike};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Date {
@@ -20,12 +20,25 @@ pub struct Moment {
 
 /// The local time of this computer.
 pub fn now() -> Moment {
-    let now = Local::now();
+    moment_of(&Local::now())
+}
+
+/// Second 0 in UTC, the last resort when the local time of an instant cannot be computed.
+const EPOCH: Moment = Moment { date: Date { year: 1970, month: 1, day: 1 }, hour: 0, minute: 0, second: 0 };
+
+/// The local time of this computer at `seconds` since the Unix epoch, and the
+/// moment of second 0 for an instant `chrono` cannot hold.
+pub fn moment_at(seconds: u64) -> Moment {
+    let at = |seconds: i64| Local.timestamp_opt(seconds, 0).single().map(|time| moment_of(&time));
+    i64::try_from(seconds).ok().and_then(at).or_else(|| at(0)).unwrap_or(EPOCH)
+}
+
+fn moment_of(time: &DateTime<Local>) -> Moment {
     Moment {
-        date: Date { year: now.year(), month: now.month() as u8, day: now.day() as u8 },
-        hour: now.hour() as u8,
-        minute: now.minute() as u8,
-        second: now.second() as u8,
+        date: Date { year: time.year(), month: time.month() as u8, day: time.day() as u8 },
+        hour: time.hour() as u8,
+        minute: time.minute() as u8,
+        second: time.second() as u8,
     }
 }
 
