@@ -46,6 +46,7 @@ const EDGE_STEP: f32 = 8.0;
 pub enum SidebarEvent {
     /// A file row was clicked.
     Open(VaultPath),
+    OpenRight(VaultPath),
     NewNote,
     NewCanvas,
     OpenGraph,
@@ -101,6 +102,7 @@ impl RowInfo {
 /// One entry of an open context menu, with what choosing it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
+    OpenRight(VaultPath),
     Rename(VaultPath),
     Delete(VaultPath),
     AddToBoard(VaultPath),
@@ -117,6 +119,7 @@ enum MenuAction {
 impl MenuAction {
     fn label(&self) -> &'static str {
         match self {
+            Self::OpenRight(_) => "Open to the right",
             Self::Rename(_) => "Rename",
             Self::Delete(_) => "Delete",
             Self::AddToBoard(_) => "Add to whiteboard",
@@ -564,6 +567,7 @@ impl Sidebar {
     fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         match action {
+            MenuAction::OpenRight(path) => cx.emit(SidebarEvent::OpenRight(path.clone())),
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
             MenuAction::Delete(path) => cx.emit(SidebarEvent::Delete(path.clone())),
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
@@ -687,6 +691,9 @@ fn menu_actions(
     };
     if let Some((path, is_dir)) = target {
         actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
+        if !is_dir {
+            actions.push(MenuAction::OpenRight(path.clone()));
+        }
     }
     actions
 }
@@ -1124,11 +1131,14 @@ mod tests {
             labels(Some((&folder, true)), false),
             ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
         );
-        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark"]);
-        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark", "Open to the right"]);
+        assert_eq!(
+            labels(Some((&file, false)), true),
+            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Open to the right"]
+        );
         let marked = HashSet::from([file.clone()]);
         let actions = menu_actions(Some((&file, false)), false, &marked);
-        assert_eq!(actions.last().map(MenuAction::label), Some("Remove bookmark"));
+        assert_eq!(actions.get(2).map(MenuAction::label), Some("Remove bookmark"));
     }
 }
 
@@ -1238,6 +1248,7 @@ mod ui_tests {
         let place = |path: &Option<VaultPath>| path.as_ref().map_or("-".to_owned(), |path| path.as_str().to_owned());
         match event {
             SidebarEvent::Open(path) => format!("open {}", path.as_str()),
+            SidebarEvent::OpenRight(path) => format!("open {} to the right", path.as_str()),
             SidebarEvent::NewNote => "new note".to_owned(),
             SidebarEvent::NewCanvas => "new whiteboard".to_owned(),
             SidebarEvent::OpenGraph => "graph".to_owned(),
@@ -1285,11 +1296,11 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark", "Open to the right"]);
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Open to the right"]);
 
         click(&view, cx, "menu-item-2");
         assert!(!menu_open(&view, cx));

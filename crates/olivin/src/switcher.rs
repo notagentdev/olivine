@@ -12,7 +12,7 @@ use crate::FileMatch;
 use crate::modal::{self, Modal, parts, split};
 
 // The palette uses the same keys, without CreateFromText.
-actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, CreateFromText, DismissSwitcher]);
+actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, OpenMarkedRight, CreateFromText, DismissSwitcher]);
 
 /// The key context the panel registers, and every key below asks for.
 pub const CONTEXT: &str = "Switcher";
@@ -24,6 +24,7 @@ pub enum SwitcherEvent {
     Query(String),
     /// A row was chosen: show that file.
     Open(VaultPath),
+    OpenRight(VaultPath),
     /// No row fits: make a note with this name.
     Create(String),
     /// The user left the switcher.
@@ -100,6 +101,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(CONTEXT)),
         KeyBinding::new("enter", OpenMarked, Some(CONTEXT)),
+        KeyBinding::new("secondary-alt-enter", OpenMarkedRight, Some(CONTEXT)),
         KeyBinding::new("shift-enter", CreateFromText, Some(CONTEXT)),
         KeyBinding::new("escape", DismissSwitcher, Some(CONTEXT)),
     ]);
@@ -146,6 +148,13 @@ impl Render for Switcher {
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.modal.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.modal.navigate(false, cx)))
             .on_action(cx.listener(Self::open_marked))
+            .when(self.create, |panel| {
+                panel.on_action(cx.listener(|this, _: &OpenMarkedRight, _, cx| {
+                    if let Some(row) = this.modal.selected() {
+                        cx.emit(SwitcherEvent::OpenRight(row.path.clone()));
+                    }
+                }))
+            })
             .when(self.create, |panel| panel.on_action(cx.listener(|this, _: &CreateFromText, _, cx| this.create(cx))))
             .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(SwitcherEvent::Dismiss)))
     }

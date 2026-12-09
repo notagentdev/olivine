@@ -55,6 +55,8 @@ mod bookmarks_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod groups_tests;
+#[cfg(test)]
 mod move_tests;
 #[cfg(test)]
 mod note_menu_tests;

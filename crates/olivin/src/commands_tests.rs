@@ -209,6 +209,11 @@ fn known_command_ids_and_default_keys_are_unique() {
         "bookmarks:open",
         "bookmarks:bookmark-current-view",
         "bookmarks:bookmark-current-search",
+        "workspace:split-right",
+        "workspace:move-tab-right",
+        "workspace:move-tab-left",
+        "workspace:focus-group-right",
+        "workspace:focus-group-left",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();

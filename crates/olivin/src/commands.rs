@@ -80,6 +80,11 @@ commands! {
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;
+    SplitRight, "workspace:split-right", "Split right", None;
+    MoveTabRight, "workspace:move-tab-right", "Move tab to the group on the right", None;
+    MoveTabLeft, "workspace:move-tab-left", "Move tab to the group on the left", None;
+    FocusGroupRight, "workspace:focus-group-right", "Focus the group on the right", None;
+    FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
 }
 
 pub fn all() -> &'static [Command] {

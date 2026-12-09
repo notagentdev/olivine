@@ -84,7 +84,7 @@ impl Workspace {
                             }
                         }
                         crate::switcher::SwitcherEvent::Dismiss => this.dismiss_modal(window, cx),
-                        crate::switcher::SwitcherEvent::Create(_) => {}
+                        crate::switcher::SwitcherEvent::Create(_) | crate::switcher::SwitcherEvent::OpenRight(_) => {}
                     },
                 )
                 .detach();

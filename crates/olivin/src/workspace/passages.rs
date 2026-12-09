@@ -425,8 +425,15 @@ impl Workspace {
         }
     }
 
-    pub(super) fn open_at_part(&mut self, path: &VaultPath, link: &Link, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_path(path, window, cx);
+    pub(super) fn open_at_part(
+        &mut self,
+        path: &VaultPath,
+        link: &Link,
+        right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_file(path, right, window, cx);
         if let Some(heading) = link.heading.as_deref()
             && let Some(view) = self.open_editor(path)
         {
