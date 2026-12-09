@@ -27,16 +27,15 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-struct HotkeysApplied;
+/// The hotkeys the keymap has been given so far, so the next call adds only the difference.
+#[derive(Default)]
+struct HotkeysApplied(commands::Hotkeys);
 impl Global for HotkeysApplied {}
 
-/// Adds overrides once, after the default bindings are installed.
-pub(crate) fn apply_hotkeys(hotkeys: &BTreeMap<String, Option<String>>, cx: &mut App) {
-    if cx.has_global::<HotkeysApplied>() {
-        return;
-    }
-    cx.set_global(HotkeysApplied);
-    let bindings = commands::overrides(hotkeys);
+/// Rebinds the commands whose key differs from the last call (the first call: from the defaults).
+pub(crate) fn apply_hotkeys(hotkeys: &commands::Hotkeys, cx: &mut App) {
+    let bindings = commands::overrides(&cx.default_global::<HotkeysApplied>().0, hotkeys);
+    cx.set_global(HotkeysApplied(hotkeys.clone()));
     if !bindings.is_empty() {
         cx.bind_keys(bindings);
         set_menus(cx);

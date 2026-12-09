@@ -9,7 +9,7 @@ use super::Workspace;
 use crate::root::Launch;
 use crate::settings;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, disk, opening, path, repaint, start, status, text, workspace,
+    Fixture, active_path, advance, bounds, click, disk, opening, path, repaint, start, status, text, workspace,
 };
 
 const ITEM: &str = "- item ^id\n  - one\n  - two\n";
@@ -265,6 +265,26 @@ fn toggle_mentions_persists_the_setting(cx: &mut TestAppContext) {
     command(cx, "toggle linked mentions in the note");
     assert!(!settings::load_from(&file).mentions_in_note);
     assert!(mentions(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn the_switch_of_the_settings_shows_and_hides_mentions(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "[[Host]]")]);
+    let file = fixture.dir.path().join("settings.json");
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |ws, _, cx| ws.set_settings_file(file.clone(), cx));
+    repaint(cx);
+    assert_eq!(mentions(cx, &ws).len(), 1);
+    press(cx, "secondary-,");
+    click(cx, "settings-mentions");
+    repaint(cx);
+    assert!(mentions(cx, &ws).is_empty());
+    assert!(!settings::load_from(&file).mentions_in_note);
+    click(cx, "settings-mentions");
+    repaint(cx);
+    assert_eq!(mentions(cx, &ws).len(), 1);
+    assert!(settings::load_from(&file).mentions_in_note);
 }
 
 #[gpui::test]

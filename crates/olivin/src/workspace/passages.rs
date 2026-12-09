@@ -389,11 +389,16 @@ impl Workspace {
 
     pub(super) fn toggle_mentions(&mut self, cx: &mut Context<Self>) {
         let enabled = !self.mentions_enabled();
+        self.set_mentions_enabled(enabled, cx);
+        self.save_settings(cx);
+    }
+
+    /// Shows or hides the linked mentions in the notes. The caller saves the settings.
+    pub(super) fn set_mentions_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.passages.mentions_disabled = !enabled;
         if let Some((_, settings)) = &mut self.settings {
             settings.mentions_in_note = enabled;
         }
-        self.save_settings(cx);
         self.show_mentions(cx);
     }
 

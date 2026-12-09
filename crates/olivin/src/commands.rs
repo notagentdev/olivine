@@ -56,6 +56,7 @@ commands! {
     Tab9, "workspace:goto-tab-9", "Go to tab 9", Some("secondary-9");
     Quit, "app:quit", "Quit Olivin", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
+    OpenSettings, "app:open-settings", "Open settings", Some("secondary-,");
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
     CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
     CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;
@@ -69,36 +70,42 @@ pub fn find(id: &str) -> Option<&'static Command> {
     all().iter().find(|command| command.id == id)
 }
 
+/// The hotkeys of the settings file: a command id and its key, `None` for a key taken away.
+pub(crate) type Hotkeys = BTreeMap<String, Option<String>>;
+
+/// The key that runs `command`: the file's, unless it is no key, else the default.
+pub(crate) fn key_of(command: &Command, hotkeys: &Hotkeys) -> Option<String> {
+    match hotkeys.get(command.id) {
+        Some(Some(key)) if binding(key, Box::new(NoAction)).is_some() => Some(key.clone()),
+        Some(None) => None,
+        _ => command.key.map(str::to_string),
+    }
+}
+
 /// The effective workspace binding of each command, with absent or invalid overrides using the default.
 pub fn bindings(hotkeys: &BTreeMap<String, Option<String>>) -> Vec<KeyBinding> {
-    all()
-        .iter()
-        .filter_map(|command| {
-            override_binding(command, hotkeys).unwrap_or_else(|| binding(command.key?, (command.action)()))
-        })
-        .collect()
+    all().iter().filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)())).collect()
 }
 
-/// What to add to the existing defaults at startup. Clear old keys before assigning any new ones, so keys can be swapped.
-pub(crate) fn overrides(hotkeys: &BTreeMap<String, Option<String>>) -> Vec<KeyBinding> {
-    let mut clear = Vec::new();
-    let mut replacements = Vec::new();
-    for command in all() {
-        if let Some(replacement) = override_binding(command, hotkeys) {
-            clear.extend(command.key.and_then(|key| binding(key, Box::new(NoAction))));
-            replacements.extend(replacement);
+/// What to add to the bindings of `old` to get those of `new`. Clear the old keys of the commands that
+/// changed before assigning any new ones, so keys can be swapped; a command that shared a cleared key is bound again.
+pub(crate) fn overrides(old: &Hotkeys, new: &Hotkeys) -> Vec<KeyBinding> {
+    let keys: Vec<_> = all().iter().map(|command| (command, key_of(command, old), key_of(command, new))).collect();
+    let cleared: Vec<&String> =
+        keys.iter().filter(|(_, old, new)| old != new).filter_map(|(_, old, _)| old.as_ref()).collect();
+    let mut bindings: Vec<KeyBinding> = cleared.iter().filter_map(|key| binding(key, Box::new(NoAction))).collect();
+    for (command, old, new) in &keys {
+        let Some(key) = new else { continue };
+        if old != new || cleared.contains(&key) {
+            bindings.extend(binding(key, (command.action)()));
         }
     }
-    clear.extend(replacements);
-    clear
+    bindings
 }
 
-/// `Some(None)` explicitly disables a key; `None` leaves it alone.
-fn override_binding(command: &Command, hotkeys: &BTreeMap<String, Option<String>>) -> Option<Option<KeyBinding>> {
-    match hotkeys.get(command.id)? {
-        Some(key) => binding(key, (command.action)()).map(Some),
-        None => Some(None),
-    }
+/// Whether `key` is written the way the settings file writes keys, and gpui can bind it.
+pub(crate) fn is_key(key: &str) -> bool {
+    binding(key, Box::new(NoAction)).is_some()
 }
 
 fn binding(key: &str, action: Box<dyn Action>) -> Option<KeyBinding> {
