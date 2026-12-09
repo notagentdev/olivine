@@ -16,7 +16,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   (the menu of a tab, the command palette) puts a tab into a second group at its right: the groups stand side by
   side, each with its own tabs, and the border between them is dragged. A file is open in one tab of the window
   only. "Open to the right" is in the menu of a file in the tree, on Cmd/Ctrl-Alt-Enter in the quick switcher and
-  on a link clicked with Cmd/Ctrl and Alt.
+  on a link clicked with Cmd/Ctrl and Alt. The layout of the window (groups, tabs, panels) comes back when the
+  vault opens again. "Manage layouts" saves a layout under a name, loads it and deletes it.
 - **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
   the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
 - **Notes.** Each note opens in its own tab, in a readable column, with selection, undo and IME. The line above
@@ -102,8 +103,8 @@ Shift-2 the selection.
 
 Not there yet: typeset math, Mermaid diagrams and rendered HTML (all three are shown as their source); colours
 for a code block inside a quote, a callout or a list item; pictures from the web (a box with the address); tables and embeds inside
-quotes, callouts and list items (shown as source and as links); a split of the window downward; tabs that come
-back after a restart; a rename of a property in every note; sync; plugins. Links inside `.canvas` files are not rewritten on a
+quotes, callouts and list items (shown as source and as links); a split of the window downward;
+a rename of a property in every note; sync; plugins. Links inside `.canvas` files are not rewritten on a
 rename.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
