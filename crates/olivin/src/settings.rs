@@ -21,6 +21,7 @@ pub(crate) enum RightTab {
     Links,
     Outline,
     Tags,
+    Properties,
 }
 
 impl RightTab {
@@ -30,6 +31,7 @@ impl RightTab {
             Self::Links => "links",
             Self::Outline => "outline",
             Self::Tags => "tags",
+            Self::Properties => "properties",
         }
     }
 
@@ -39,6 +41,7 @@ impl RightTab {
             "links" => Some(Self::Links),
             "outline" => Some(Self::Outline),
             "tags" => Some(Self::Tags),
+            "properties" => Some(Self::Properties),
             _ => None,
         }
     }
