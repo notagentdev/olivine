@@ -1295,6 +1295,13 @@ impl Layout {
         self.paragraphs.get(index)?.math_row.as_ref()?.error()
     }
 
+    #[cfg(test)]
+    pub fn math_error_font_size(&self, index: usize, window: &Window) -> Option<Pixels> {
+        let row = self.paragraphs.get(index)?.math_row.as_ref()?;
+        let line = row.error_line(self.style.as_ref()?, window.text_system())?;
+        Some(line.unwrapped_layout.font_size)
+    }
+
     /// How many paragraphs keep a shape between frames.
     #[cfg(test)]
     pub fn shaped_paragraphs(&self) -> usize {

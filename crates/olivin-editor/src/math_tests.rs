@@ -3,7 +3,7 @@
 use std::time::Instant;
 
 use gpui::{AnyView, Bounds, Entity, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
-use olivin_ui::{ThemeMode, set_theme_mode, theme};
+use olivin_ui::{FONT_UI_SMALLER, ThemeMode, set_theme_mode, theme};
 
 use crate::{Editor, Mode, init};
 
@@ -174,6 +174,52 @@ fn math_errors_keep_the_source_and_report_the_block_error(cx: &mut TestAppContex
             );
         }
         assert!(!layout.math_error(4).unwrap().is_empty());
+    });
+}
+
+#[gpui::test]
+fn math_collapsed_block_has_equal_padding_above_and_below(cx: &mut TestAppContext) {
+    let (view, cx) = open(NOTE, cx);
+    for scale in [1., 2.] {
+        view.update(cx, |editor, cx| editor.set_scale(scale, cx));
+        settle(&view, cx);
+        view.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let picture = layout.math_block_bounds(1).unwrap();
+            let heights = layout.paragraph_heights();
+            let gap = px(8.) * scale;
+            assert!((picture.top() - heights[0] - gap).abs() < px(0.01));
+            assert!((heights[0] + heights[1] - picture.bottom() - gap).abs() < px(0.01));
+        });
+    }
+}
+
+#[gpui::test]
+fn math_revealed_block_has_padding_only_above_the_picture(cx: &mut TestAppContext) {
+    let (view, cx) = open(NOTE, cx);
+    view.update(cx, |editor, cx| editor.set_scale(2., cx));
+    go(&view, cx, NOTE.find('\\').unwrap());
+    assert!(block(&view, cx, 3).is_none());
+    let next_line = NOTE.find("the value").unwrap();
+    let source_bottom = view.read_with(cx, |editor, _| editor.layout.borrow().caret(next_line).y);
+    settle(&view, cx);
+    view.read_with(cx, |editor, _| {
+        let layout = editor.layout.borrow();
+        let picture = layout.math_block_bounds(3).unwrap();
+        let block_bottom = layout.caret(next_line).y;
+        assert!((picture.top() - source_bottom - px(16.)).abs() < px(0.01));
+        assert!((block_bottom - picture.bottom()).abs() < px(0.01));
+    });
+}
+
+#[gpui::test]
+fn math_error_message_uses_code_label_size_at_editor_zoom(cx: &mut TestAppContext) {
+    let (view, cx) = open("before\n$$\n\\notacommand\n$$", cx);
+    view.update(cx, |editor, cx| editor.set_scale(2., cx));
+    settle(&view, cx);
+    cx.update(|window, cx| {
+        let layout = view.read(cx).layout.borrow();
+        assert_eq!(layout.math_error_font_size(3, window), Some(FONT_UI_SMALLER));
     });
 }
 

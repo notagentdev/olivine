@@ -4,11 +4,18 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
 
-use gpui::{App, Bounds, ContentMask, Pixels, SharedString, TextAlign, TextRun, Window, point, px, size};
+use gpui::{
+    App, Bounds, ContentMask, Pixels, SharedString, TextAlign, TextRun, Window, WindowTextSystem, WrappedLine, point,
+    px, size,
+};
 use olivin_markdown::syntax::{LineKind, Syntax};
+use olivin_ui::{FONT_TEXT, FONT_UI_SMALLER};
 
 use super::{Caret, Drawn, Own, Space};
+use crate::layout::Style;
 use crate::math::{Cache, Picture, RenderKey, error_face};
+
+const BLOCK_GAP: Pixels = px(8.);
 
 pub(crate) fn is_math(kind: LineKind) -> bool {
     matches!(kind, LineKind::MathEdge | LineKind::Math)
@@ -114,30 +121,34 @@ impl Row {
     pub fn bounds(&self, own: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
         let Some(Visual::Picture(picture)) = &self.visual else { return None };
         let left = own.origin.x + (own.size.width - picture.width) / 2.;
-        let top = own.origin.y + (own.size.height - picture.height()) / 2.;
+        let padding = own.size.height - picture.height();
+        let top = own.origin.y + if self.hidden() { padding / 2. } else { padding };
         Some(Bounds::new(point(left, top), size(picture.width, picture.height())))
     }
 
-    pub fn paint(&self, own: Bounds<Pixels>, space: &crate::layout::Style, window: &mut Window, cx: &mut App) {
+    pub fn error_line(&self, style: &Style, text_system: &WindowTextSystem) -> Option<WrappedLine> {
+        let Some(Visual::Error(error)) = &self.visual else { return None };
+        let message = SharedString::new(error.split(['\r', '\n']).next().unwrap_or_default());
+        let run = TextRun {
+            len: message.len(),
+            font: style.font.clone(),
+            color: style.error,
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        text_system.shape_text(message, FONT_UI_SMALLER, &[run], None, None).ok()?.into_iter().next()
+    }
+
+    pub fn paint(&self, own: Bounds<Pixels>, style: &Style, window: &mut Window, cx: &mut App) {
         match &self.visual {
             Some(Visual::Picture(picture)) => {
                 if let Some(bounds) = self.bounds(own) {
                     picture.paint(bounds.origin, window);
                 }
             }
-            Some(Visual::Error(error)) => {
-                let message = SharedString::new(error.split(['\r', '\n']).next().unwrap_or_default());
-                let run = TextRun {
-                    len: message.len(),
-                    font: space.font.clone(),
-                    color: space.error,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                if let Ok(lines) = window.text_system().shape_text(message, space.size, &[run], None, None)
-                    && let Some(line) = lines.first()
-                {
+            Some(Visual::Error(_)) => {
+                if let Some(line) = self.error_line(style, window.text_system()) {
                     window.with_content_mask(Some(ContentMask { bounds: own }), |window| {
                         let _ = line.paint(own.origin, own.size.height, TextAlign::Left, Some(own), window, cx);
                     });
@@ -221,8 +232,10 @@ impl Frame {
         if let Some(Visual::Picture(picture)) = visual {
             if !show_source || index == block.last {
                 let show_picture = show_source || index == block.first;
+                let gap = BLOCK_GAP * (f32::from(space.style.size) / f32::from(FONT_TEXT));
+                let padding = if show_source { gap } else { gap * 2. };
                 row.own = Some(Own {
-                    height: if show_picture { picture.height().max(space.line_height) } else { px(0.) },
+                    height: if show_picture { picture.height() + padding } else { px(0.) },
                     instead: !show_source,
                 });
                 if show_picture {
