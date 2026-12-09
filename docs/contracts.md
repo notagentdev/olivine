@@ -1641,9 +1641,9 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
   typeset while the caret and the selection are outside its source. With the caret in a span, the span is its
   source. With the caret in a block, the block is its source and the typeset formula stands below its last line.
 - A block is typeset in display style and stands in the middle of the column. A span is typeset in text style and
-  stands in its line on the baseline of the text; a line is as high as its highest formula needs. The size follows
-  the size of the text of the line (a heading, `Editor::set_scale`). A block wider than the column is scaled down
-  to the column.
+  stands in its line on the baseline of the text. The size follows the size of the text of the line (a heading,
+  `Editor::set_scale`). A span higher than its line is scaled down to the height of the line; a block wider than
+  the column is scaled down to the column.
 - The colour is `text` of the theme, in both themes, also after a switch.
 - A formula the typesetter cannot read keeps its source, drawn in `error`. For a block the message of the
   typesetter stands below it in `error`, in one line cut at the column.
