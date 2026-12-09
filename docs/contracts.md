@@ -2559,3 +2559,219 @@ impl WhiteboardView {
   `jump_to`, `groups`, `selected_cards` and `OpenUrl` work.
 - Not built here: pictures and other media in a card (a later task); the background picture of a group; the
   menus and the pickers (the host: a later task).
+
+### olivin (the app): what a menu does with a file
+
+```rust
+// olivin-vault (exception: the worker of this task adds it there)
+/// Where a deleted file goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trash {
+    /// `.trash/` of the vault.
+    #[default]
+    Vault,
+    /// The trash of the system.
+    System,
+    /// Nowhere: the file is removed for good.
+    Permanent,
+}
+
+impl Vault {
+    /// `delete` stays and is `delete_as(path, Trash::Vault)`.
+    pub fn delete_as(&self, path: &VaultPath, trash: Trash) -> Result<(), VaultError>;
+}
+```
+
+- Today (m): the menu of a note ("More options", `note_menu.rs`) has five rows; the menu of a file in the
+  tree (`sidebar.rs`, `menu_actions`) has "Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire
+  file with…", "Open to the right"; a folder has "New note here", "New folder here", "Rename", "Delete",
+  "Bookmark". `Vault::delete` moves a file or a folder into `.trash/` of the vault. A file is moved by a drag
+  in the tree only.
+- **New commands,** at the end of the table; each acts on the file of the active tab, and with no file in the
+  active tab the status line says "No file is open" (c):
+
+  | Id | Title | What it does |
+  |---|---|---|
+  | `file:copy-path` | "Copy path" | The path from the vault folder, with `/`, on the clipboard (o: "More options menu"). |
+  | `file:copy-full-path` | "Copy full path" | The path from the root of the system, as the system writes it (c). |
+  | `file:reveal-in-navigation` | "Reveal file in navigation" | Shows the tree and the row of the file (`Sidebar::reveal`) (o). |
+  | `file:show-in-system` | "Show in system explorer" | `App::reveal_path` (o; one title on every system (c)). |
+  | `file:open-default-app` | "Open in default app" | `App::open_with_system` (o). |
+  | `file:delete` | "Delete current file" | What "Delete" of the tree does (o: "Manage notes"). |
+  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
+  | `file:move` | "Move current file to another folder" | Opens a list of the folders of the vault, the vault folder first as "/", filtered by typing; `enter` moves the file there with the same hooks as a drag in the tree (links, tabs, bookmarks, folds, snapshots) (o: "File explorer", "Move a file or folder"). |
+
+- **The menu of a note,** in this order, with a line between the parts (o: "More options menu"): "Split
+  right", "Split down" | "Rename file", "Move file to…", "Make a copy", "Bookmark", "Merge entire file with…"
+  | "Copy link to block", "Copy embed of block", "Insert template", "Find in note" | "Copy path", "Copy full
+  path", "Open in default app", "Show in system explorer", "Reveal file in navigation" | "Delete file". Each
+  row runs its command. The menu scrolls when the window is too low for it.
+- **The menu of a file in the tree,** in this order (o: "File explorer", "Use the context menu"): "Open in new
+  tab", "Open to the right", "Make a copy", "Move file to…", "Bookmark" or "Remove bookmark", "Merge entire
+  file with…" (a note), "Add to whiteboard" (a whiteboard is open), "Copy path", "Open in default app", "Show
+  in system explorer", "Rename", "Delete". **Of a folder:** "New note here", "New folder here", "New
+  whiteboard here", "Move folder to…", "Bookmark" or "Remove bookmark", "Copy path", "Show in system
+  explorer", "Rename", "Delete". The empty part of the tree keeps its two rows.
+- **Deleted files** (o: "Manage notes", "Delete a note"). The settings file gets `deleted_files` ("vault",
+  "system", "permanent"; first value "vault" (c): the tests of the app and a first delete never reach outside
+  the vault). The settings view, "Files and links", gets the choice "Deleted files" with "Olivin trash (.trash
+  folder)", "System trash" and "Permanently delete". `Trash::System` uses the crate `trash` 5.4 (m: needs Rust
+  1.87; not in the lock file yet). With "Permanently delete", a delete first opens a list with the question
+  "Delete <name> for good?" and the rows "Cancel" (marked first) and "Delete" (c). The status line says "Moved
+  <name> to the trash", or "Deleted <name>" after a delete for good.
+- No test moves a file into the trash of the system: the test of `Trash::System` asks only for the error of a
+  file that is not there.
+- Not built here: a copy of a folder; "Open in new window"; the path as a URL; files left out of the search
+  and the graph ("Excluded files").
+
+### olivin (the app): groups of bookmarks, headings, blocks and the graph
+
+- Today (m): `.olivin/bookmarks.json` holds a flat list of items of the types "file", "folder" and "search",
+  each with an optional "title"; keys it does not know are kept (`bookmarks.rs`). The panel shows one row per
+  bookmark; its menu has "Rename", "Move up", "Move down", "Remove". "Bookmark the active tab" bookmarks the
+  file of a note or whiteboard tab.
+- **The file** gets (c: the keys Obsidian's own file uses, as far as known): an item of the type "group" with
+  "title" and "items" (a list of items; a group can hold groups), and "collapsed": true while it is collapsed;
+  an item of the type "file" with "subpath" ("#Heading" or "#^id"); an item of the type "graph". A file of
+  today loads unchanged.
+- **Groups** (o: "Bookmarks", "Add a bookmark group"). The bar of the panel gets "New bookmark group": a group
+  at the end of the list, with its title "New group" in edit. A row of a group has a chevron and its title; a
+  click collapses or opens it; its items stand below it, 16 further in for each level. "Remove" of a group
+  removes its items with it (o). "Rename", "Move up" and "Move down" work on a group and inside a group, among
+  the items of the same list.
+- **A drag** (o: "select and drag"): a row dropped on the row of a group goes to the end of that group; a row
+  dropped between two rows goes there, and a line shows the place; a group cannot go into itself or into a
+  group inside it. A drag of less than 4 pixels is a click.
+- **A heading and a block** (o: "Bookmark a heading", "Bookmark a block"). New commands, at the end of the
+  table: `bookmarks:bookmark-heading`, "Bookmark heading under cursor": the heading whose section holds the
+  caret; with no heading above the caret the status line says "No heading here". `bookmarks:bookmark-block`,
+  "Bookmark block under cursor": the block of the caret, with the id "Copy link to block" gives it (the same
+  code). The row shows the name of the note, " > " and the heading, or the id of the block. A click opens the
+  note at that place, as a click on a link `[[Note#Heading]]` does (the same code).
+- **The graph** (o: "Bookmark a graph"). "Bookmark the active tab" on the graph of the vault adds an item of
+  the type "graph" named "Graph"; a click on it opens the graph. On the graph of a note the status line says
+  "The graph of a note cannot be bookmarked".
+- A bookmark of a heading or a block follows a rename and a move of its file, and goes away with it, as a
+  bookmark of a file does; inside groups too. A heading that was renamed is not followed (c).
+- Not built here: several files bookmarked at once; a dialog for the title at the time a bookmark is added
+  ("Rename" does it); bookmarks of web pages.
+
+### olivin (the app): a tab for a picture and for any other file
+
+- Today (m): a file that is no note and no whiteboard cannot be opened: `Workspace::open_path` reports "<path>
+  is not a note or a whiteboard" (`FileKind::Other`). The tree shows such files.
+- **A tab for every file.** A file of another kind opens in a tab of its own (`TabKind::File`, a new view in
+  `src/file_view.rs`), from the tree, the quick switcher, a link in a note and a layout that is restored. The
+  title of the tab is the name of the file with its ending.
+- **A picture:** a file that ends in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp` or `.svg` (m: the
+  formats `gpui::ImageFormat` has; `.avif` is not one of them). Its bytes are read off the main thread
+  (`Vault::read_bytes`). It stands in the middle of the tab, as large as fits with 16 around it and never
+  larger than its own size. A click changes between that and its own size; in its own size the tab scrolls
+  when the picture is larger than the tab (c). A file of more than 50 MB, and one that cannot be read as a
+  picture, is shown as any other file, with the line "Cannot show this picture" (c).
+- **Any other file** (PDF, sound, video, the rest): a page with the icon `File`, the name of the file, its
+  size ("1.2 MB") and the button "Open in default app" (`App::open_with_system`) (c).
+- The tab follows a rename and a move of its file, closes when the file is deleted, and loads the file again
+  when it changes on disk, as a tab of a note does.
+- The panels of the right side show their empty states for such a tab. The commands that need a note do
+  nothing for it.
+- Not built here: a viewer for PDF, sound and video; zoom steps with the wheel; `.avif`.
+
+### olivin-editor: line breaks, links and blocks of HTML
+
+- Today (m): `src/html.rs` gives a look to pairs of inline tags (`<b>`, `<mark>`, `<span style="color: …">` and
+  the others of "olivin-editor: HTML in the text"), draws `<img>` of a file of the vault and hides comments.
+  `<br>`, `<a>` and every line of a block of HTML (`LineKind::Html`) are drawn as the text they are.
+- **`<br>`** (also `<br/>` and `<br />`, in any case) in a paragraph, a heading, a list item, a quote or a
+  callout: in Reading, and in Live Preview while the caret is not in the line, the tag is not shown and the
+  text behind it starts on a new line of the same block, at the same inset (c). In a cell of a table it stays
+  text: a cell has one line (a later task).
+- **`<a href="H">T</a>`** is the Markdown link `[T](H)`: the same look, the same rule of when its tags are
+  hidden as `<b>` has, the same click (`OpenUrl` for an address of the web, `OpenLink` for a file of the
+  vault), the same entry in the links of the note (c). An `<a>` without `href`, and one with an `href` that
+  starts with `javascript:` or `data:`, stays text.
+- **A block of HTML** (o: "HTML content": no Markdown is read inside it, and a blank line ends it). When every
+  tag in the block is one of `<div>`, `<p>`, `<center>`, `<details>`, `<summary>`, `<h1>` to `<h6>`, `<hr>`,
+  `<br>`, `<a>` and the inline tags with a look, the block is drawn without its tags in Reading, and in Live
+  Preview while the caret is outside the block (c):
+  - A line that holds only tags takes no room. The text between the tags is drawn as the text of a paragraph,
+    with the looks of the inline tags.
+  - `<center>`, and `align="center"` on a `<div>`, a `<p>` or a heading, centre their lines; `align="right"`
+    puts them at the right.
+  - `<h1>` to `<h6>` have the look of a heading of that level. They are no headings of the note: not in the
+    outline, not a target of a link (c). `<hr>` is the rule that `---` draws.
+  - `<details>`: one line with a triangle and the text of its `<summary>` ("Details" without one); the rest of
+    the block is hidden until a click on that line opens it, and a second click hides it again. `<details
+    open>` starts open. The state is kept while the note is open and is not saved (c).
+  - With the caret in the block, and in Source mode, the block is its source, as today.
+- A block with any other tag (`<table>`, `<iframe>`, `<script>`, `<style>`, `<video>`, …) stays the text it
+  is. Nothing in a note is executed, and nothing is loaded from the web.
+- Speed: a line without `<` costs what it cost before. One character typed into 303,890 bytes stays within
+  10 % of the time before the change, measured three times in turn before and after
+  (`typing_one_character_in_a_big_note_is_fast`).
+- Not built: tables of HTML; `<br>` in a cell of a table; lists of HTML; CSS other than `color`.
+
+### olivin-editor: the options of the editor
+
+```rust
+/// What the user can switch on and off for the editor of a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorOptions {
+    pub readable_line_length: bool,
+    pub line_numbers: bool,
+    pub indentation_guides: bool,
+    pub pair_brackets: bool,
+    pub pair_markdown: bool,
+}
+
+impl Default for EditorOptions {
+    /// `true`, `false`, `true`, `true`, `true`: what the editor does today, plus the pairs.
+    fn default() -> Self;
+}
+
+impl Editor {
+    pub fn options(&self) -> EditorOptions;
+    pub fn set_options(&mut self, options: EditorOptions, cx: &mut Context<Self>);
+}
+```
+
+- Today (m): the column of the text is at most `MAX_TEXT_WIDTH` (700 at scale 1) wide, in the middle of the
+  editor. No line has a number. A list has no lines between its levels. A typed bracket is one character. The
+  settings view has no switch for any of this.
+- **Readable line length** (o: "Settings", "Editor"). Off: the column is as wide as the editor, less the room
+  at its sides that a narrow editor has today (c).
+- **Line numbers** (o: "Show line numbers in the gutter"). On: in Live Preview and in Source mode every line
+  of the note has its number (from 1, the lines of the source) at the left of the column, right-aligned in a
+  gutter that is as wide as the largest number of the note needs, plus 12 to the text (c). A line that wraps
+  has its number at its first row. Lines a fold hides have no number; the numbers below go on as in the
+  source. A block that is drawn as one thing (a table, a diagram, typeset math) has the number of its first
+  line. The line of the caret has its number in `text_muted`, the others in `text_faint`. Reading has no
+  numbers (c). The gutter is no place for the caret and takes no click.
+- **Indentation guides** (o: "Show vertical relationship lines between list items"). On: every list item that
+  has items below it at a deeper level has a line 1 wide from below its mark down to the last of them, in
+  Live Preview and in Reading (c).
+- **Pairs of brackets** (o: "Pair brackets and quotes automatically"). On: a typed `(`, `[`, `{`, `"` or `'`
+  with a selection puts the selection between it and its partner, and the selection stays selected. Without a
+  selection the partner is put behind the caret when the character behind the caret is white space, the end
+  of the line or a closing bracket; for `"` and `'` the character before the caret must also be no letter and
+  no digit (c). A typed closing character that is the next character moves the caret over it. `backspace`
+  between an empty pair takes both. Inside a code block and inside inline code nothing is paired (c).
+- **Pairs of Markdown** (o: "Pair symbols automatically for bold, italic, code, and more"). On: a typed `*`,
+  `_`, `` ` ``, `~`, `=`, `$` or `%` with a selection puts the selection between two of it. Without a
+  selection only `` ` `` gets its partner, by the rule of brackets (c): a lone `*` or `_` is more often a
+  mark of a list or a part of a word.
+- Every caret pairs as it would alone, and a typed character with its partner is one step of undo. Text that
+  comes from the clipboard, from a suggestion or from the host is never paired. A field of one line takes no
+  options (m: it is `Editor::single_line`).
+- **The app** (exception: the worker of this task adds it): the settings file gets `readable_line_length`,
+  `line_numbers`, `indentation_guides`, `pair_brackets`, `pair_markdown` with the first values above; the
+  settings view, "Editor", gets the switches "Readable line length", "Show line numbers", "Show indentation
+  guides", "Auto-pair brackets", "Auto-pair Markdown syntax" (o), each with one line of help; every editor
+  of a note tab gets the options when it opens and when a switch changes.
+- Speed: with the first values, one character typed into 303,890 bytes stays within 10 % of the time before
+  the change, measured three times in turn before and after
+  (`typing_one_character_in_a_big_note_is_fast`); with line numbers on it is under 2 ms (one ignored test
+  prints it).
+- Not built: strict line breaks (a single line break is a line break in every mode, which is what such an
+  app does with that setting off); "Smart lists" and "Indent using tabs" as switches; right-to-left text;
+  folding switched off.
