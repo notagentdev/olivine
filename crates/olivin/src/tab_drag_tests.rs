@@ -70,7 +70,7 @@ fn beside<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspac
     let (ws, cx) = open(cx, fixture, &["a", "b", "c"]);
     click(cx, "tab-0-label");
     repaint(cx);
-    command(cx, "Split right");
+    command(cx, "Move tab to the group on the right");
     groups(cx, &ws, 1, &[&["b", "c"], &["a"]]);
     (ws, cx)
 }
@@ -81,7 +81,7 @@ fn a_tab_dropped_between_the_tabs_of_another_group_takes_that_place(cx: &mut Tes
     let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
     click(cx, "tab-1-label");
     repaint(cx);
-    command(cx, "Split right");
+    command(cx, "Move tab to the group on the right");
     groups(cx, &ws, 1, &[&["a", "c"], &["b"]]);
     click(cx, &row_of(cx, &ws, "d.md"));
     repaint(cx);
@@ -101,7 +101,7 @@ fn a_tab_dropped_after_the_last_tab_of_another_group_goes_last(cx: &mut TestAppC
     let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
     click(cx, "tab-1-label");
     repaint(cx);
-    command(cx, "Split right");
+    command(cx, "Move tab to the group on the right");
     click(cx, &row_of(cx, &ws, "d.md"));
     repaint(cx);
 
@@ -233,7 +233,7 @@ fn the_only_tab_of_a_group_leaves_the_group_gone_and_no_empty_one(cx: &mut TestA
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     click(cx, "tab-0-label");
     repaint(cx);
-    command(cx, "Split right");
+    command(cx, "Move tab to the group on the right");
     groups(cx, &ws, 1, &[&["b"], &["a"]]);
 
     let strip = bounds(cx, "group-1-strip");
@@ -267,7 +267,7 @@ fn a_moved_tab_keeps_its_text_its_caret_and_its_undo(cx: &mut TestAppContext) {
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     click(cx, "tab-0-label");
     repaint(cx);
-    command(cx, "Split right");
+    command(cx, "Move tab to the group on the right");
     groups(cx, &ws, 1, &[&["b"], &["a"]]);
     cx.simulate_input("!");
     repaint(cx);
@@ -443,7 +443,7 @@ fn a_frame_without_a_drag_does_no_work_of_the_drag(cx: &mut TestAppContext) {
 fn a_tab_dropped_on_the_strip_of_a_group_below_takes_its_place(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);
-    command(cx, "Split down");
+    command(cx, "Move tab to the group below");
     groups(cx, &ws, 1, &[&["a", "b"], &["c"]]);
 
     let strip = bounds(cx, "group-1-strip");
@@ -452,4 +452,77 @@ fn a_tab_dropped_on_the_strip_of_a_group_below_takes_its_place(cx: &mut TestAppC
 
     groups(cx, &ws, 1, &[&["b"], &["a", "c"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"), "the dropped tab is active");
+}
+
+/// One note in two groups, `[["a", "b"], ["a"]]`, the second view on the right.
+fn second_view<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (ws, cx) = open(cx, fixture, &["a", "b"]);
+    click(cx, "tab-0-label");
+    repaint(cx);
+    command(cx, "Split right");
+    groups(cx, &ws, 1, &[&["a", "b"], &["a"]]);
+    (ws, cx)
+}
+
+#[gpui::test]
+fn a_second_view_dropped_on_the_middle_of_its_other_group_is_closed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first"), ("b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &["a"]);
+    command(cx, "Split right");
+    groups(cx, &ws, 1, &[&["a"], &["a"]]);
+    cx.simulate_input("!");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "a.md"), "first", "the change is not saved yet");
+
+    let middle = bounds(cx, "group-1-document").center();
+    drag_tab(cx, "group-0-tab-0-label", middle);
+
+    groups(cx, &ws, 0, &[&["a"]]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"), "the tab of the note that was there takes it");
+    assert_eq!(text(cx, &ws).as_deref(), Some("!first"), "the note keeps the change");
+    assert_eq!(tabs(cx, &ws), [("a".to_string(), true)], "one tab left, still unsaved");
+    assert_eq!(disk(&fixture, "a.md"), "first", "and nothing written");
+}
+
+#[gpui::test]
+fn a_second_view_dropped_on_the_strip_of_its_other_group_is_closed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first")]);
+    let (ws, cx) = open(cx, &fixture, &["a"]);
+    command(cx, "Split right");
+    groups(cx, &ws, 1, &[&["a"], &["a"]]);
+    cx.simulate_input("!");
+    repaint(cx);
+
+    let strip = bounds(cx, "group-1-strip").center();
+    drag_tab(cx, "group-0-tab-0-label", strip);
+
+    groups(cx, &ws, 0, &[&["a"]]);
+    assert_eq!(text(cx, &ws).as_deref(), Some("!first"), "the note keeps the change");
+    assert_eq!(tabs(cx, &ws), [("a".to_string(), true)], "one tab left, still unsaved");
+}
+
+#[gpui::test]
+fn a_second_view_dropped_on_an_edge_of_its_other_group_makes_a_group_beside_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first"), ("b.md", "two")]);
+    let (ws, cx) = second_view(cx, &fixture);
+
+    let right = at(bounds(cx, "group-1-document"), 0.9, 0.5);
+    drag_tab(cx, "group-0-tab-0-label", right);
+
+    groups(cx, &ws, 2, &[&["b"], &["a"], &["a"]]);
+    assert_eq!(tabs(cx, &ws).iter().filter(|(name, _)| name == "a").count(), 2, "two tabs of the note");
+}
+
+#[gpui::test]
+fn a_second_view_dragged_onto_an_edge_of_its_own_group_changes_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "first"), ("b.md", "two")]);
+    let (ws, cx) = second_view(cx, &fixture);
+    let document = bounds(cx, "group-1-document");
+
+    // Its group holds that one tab only, so no zone takes it, the middle least of all.
+    for (fx, fy) in [(0.5, 0.5), (0.05, 0.5), (0.95, 0.5), (0.5, 0.05), (0.5, 0.95)] {
+        drag_tab(cx, "group-1-tab-0-label", at(document, fx, fy));
+        groups(cx, &ws, 1, &[&["a", "b"], &["a"]]);
+    }
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
 }

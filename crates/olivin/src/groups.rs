@@ -599,20 +599,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(origin) = self.tabs.get(index).map(|tab| tab.group) else { return };
-        if origin == destination {
-            return;
-        }
-        let mut tab = self.take_group_tab(index);
-        tab.group = destination;
-        let at = self
-            .tab_indexes(destination)
-            .nth(place)
-            .or_else(|| self.tab_indexes(destination).last().map(|last| last + 1))
-            .unwrap_or(self.tabs.len());
-        self.tabs.insert(at, tab);
-        self.groups.remove_empty(origin);
-        self.activate(at, window, cx);
+        self.move_to_existing_group(index, destination, Some(place), window, cx);
     }
 
     /// Puts the tab at `index` into a new group beside `beside`.
@@ -631,6 +618,7 @@ impl Workspace {
         self.tabs.push(tab);
         self.groups.remove_empty(origin);
         self.activate(self.tabs.len() - 1, window, cx);
+        self.layout_changed(cx);
     }
 
     fn tab_bar_event(&mut self, group: GroupId, event: TabBarEvent, window: &mut Window, cx: &mut Context<Self>) {
