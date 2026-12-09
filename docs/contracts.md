@@ -759,6 +759,8 @@ impl LinkIndex {
     pub fn title(&self, path: &VaultPath) -> Option<&str>;
     pub fn aliases(&self, path: &VaultPath) -> &[String];
     pub fn headings(&self, path: &VaultPath) -> &[Heading];
+    /// The links a note writes, in source order, with their ranges in the text it was last parsed from.
+    pub fn links(&self, path: &VaultPath) -> &[Link];
     pub fn link_text(&self, to: &VaultPath, from: &VaultPath) -> String;
 }
 // mentions.rs
