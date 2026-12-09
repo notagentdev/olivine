@@ -216,6 +216,16 @@ impl Paragraph {
     fn hidden_math(&self) -> bool {
         self.math_row.as_ref().is_some_and(|row| row.hidden())
     }
+
+    fn blocks_rectangle(&self) -> bool {
+        self.own.is_some_and(|own| {
+            (own.instead && matches!(self.owner, blocks::Owner::Table | blocks::Owner::Code))
+                || self.owner == blocks::Owner::Embed
+                || self.math_row.as_ref().is_some_and(|row| {
+                    row.bounds(Bounds::new(point(px(0.), px(0.)), size(px(0.), own.height))).is_some()
+                })
+        })
+    }
 }
 
 /// A visual row or a source line currently replaced by a block.
@@ -330,6 +340,8 @@ impl Layout {
         let cursor = if hidden { usize::MAX } else { buffer.cursor() };
         let selection = if hidden { None } else { buffer.selection() };
         let selection = selection.as_ref();
+        let extra = if hidden { &[] } else { buffer.extra_carets() };
+        let caret = Caret { cursor, selection, extra };
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
         // A switch of mode or of style draws every line differently: none of the
         // shaped ones is kept. A face bakes a font and a colour into the runs of a
@@ -399,7 +411,7 @@ impl Layout {
                             Some(own) => paragraph.height - own.height,
                             None => paragraph.height,
                         };
-                        paragraph.own = embed.estimate(pass.syntax, line, &Caret { cursor, selection }, mode);
+                        paragraph.own = embed.estimate(pass.syntax, line, &caret, mode);
                         paragraph.height = match paragraph.own {
                             Some(own) if own.instead => own.height,
                             Some(own) => base + own.height,
@@ -429,7 +441,6 @@ impl Layout {
             blocks::math::Frame::default()
         };
         let mut diagrams = state.borrow().diagram.frame(drawn_mode);
-        let caret = Caret { cursor, selection };
         state.borrow_mut().callout.begin(buffer);
         let mut height_shift = px(0.);
         for paragraph in paragraphs.iter_mut() {
@@ -703,6 +714,17 @@ impl Layout {
         blocks::typed(syntax, text, &mut state.borrow_mut(), typed, selection, mode)
     }
 
+    pub(crate) fn typed_many<'a>(
+        &mut self,
+        text: &str,
+        inputs: impl Iterator<Item = (std::borrow::Cow<'a, str>, Range<usize>)>,
+    ) -> Vec<Option<blocks::Edit>> {
+        let mode = self.drawn_mode();
+        let syntax = self.syntax.update(text);
+        let mut state = self.state.borrow_mut();
+        inputs.map(|(typed, range)| blocks::typed(syntax, text, &mut state, &typed, range, mode)).collect()
+    }
+
     /// Where the caret may go, from `from` to `to`, if a block claims the move
     /// (see `blocks`, place 4).
     pub fn allowed(&mut self, text: &str, from: usize, to: usize) -> usize {
@@ -779,7 +801,7 @@ impl Layout {
             font_size: paragraph.font_size,
             line_height: paragraph.line_height,
             mode: self.mode,
-            caret: blocks::Caret { cursor: usize::MAX, selection: None },
+            caret: blocks::Caret { cursor: usize::MAX, selection: None, extra: &[] },
         })
     }
 
@@ -831,6 +853,72 @@ impl Layout {
             .map_or(point(paragraph.inset, paragraph.top), |position| {
                 point(paragraph.inset + position.x, paragraph.top + position.y)
             })
+    }
+
+    pub(crate) fn blocks_extra_caret(&self, position: Point<Pixels>) -> bool {
+        let Some(paragraph) = self.paragraphs.iter().find(|p| position.y < p.top + p.height) else {
+            return false;
+        };
+        paragraph.blocks_rectangle()
+            || paragraph.shaped.as_ref().is_some_and(|shaped| {
+                math::hit_span(
+                    &paragraph.formulas,
+                    &shaped.line,
+                    &shaped.display,
+                    paragraph.line_height,
+                    point(paragraph.inset, paragraph.top),
+                    position,
+                )
+                .is_some()
+            })
+    }
+
+    pub(crate) fn rectangle(&self, from: Point<Pixels>, to: Point<Pixels>) -> Vec<crate::carets::Caret> {
+        let mut carets = Vec::new();
+        let height = self.height();
+        let top = from.y.min(to.y).clamp(px(0.), (height - px(1.)).max(px(0.)));
+        let bottom = from.y.max(to.y).clamp(top, (height - px(1.)).max(top));
+        for paragraph in &self.paragraphs {
+            if paragraph.top > bottom {
+                break;
+            }
+            if paragraph.top + paragraph.height <= top || paragraph.blocks_rectangle() {
+                continue;
+            }
+            let rows = paragraph.shaped.as_ref().map_or(1, |shaped| {
+                (shaped.line.size(paragraph.line_height).height / paragraph.line_height).round() as usize
+            });
+            for row in 0..rows {
+                let y = paragraph.line_height * row as f32;
+                let end = if row + 1 == rows { paragraph.height } else { y + paragraph.line_height };
+                if paragraph.top + y > bottom || paragraph.top + end <= top {
+                    continue;
+                }
+                if paragraph.shaped.as_ref().is_some_and(|shaped| {
+                    paragraph.formulas.iter().any(|span| {
+                        shaped
+                            .line
+                            .object_baseline(shaped.display.to_display(span.range.start), paragraph.line_height)
+                            .is_some_and(|origin| y <= origin.y && origin.y < y + paragraph.line_height)
+                    })
+                }) {
+                    continue;
+                }
+                let offset = |x| {
+                    let Some(shaped) = &paragraph.shaped else { return paragraph.start };
+                    let (Ok(index) | Err(index)) = shaped.line.closest_index_for_position(
+                        point(x - paragraph.inset, y + paragraph.line_height / 2.),
+                        paragraph.line_height,
+                    );
+                    paragraph.start + shaped.display.to_source(index)
+                };
+                carets.push(crate::carets::Caret::new(offset(from.x), offset(to.x)));
+            }
+        }
+        if to.y < from.y {
+            carets.reverse();
+        }
+        carets
     }
 
     /// The text offset closest to `position`, in document pixels.
@@ -1463,7 +1551,8 @@ impl Layout {
     }
 
     fn paragraph_at(&self, offset: usize) -> Option<&Paragraph> {
-        self.paragraphs.iter().find(|paragraph| offset <= paragraph.end).or(self.paragraphs.last())
+        let index = self.paragraphs.partition_point(|paragraph| paragraph.end < offset);
+        self.paragraphs.get(index).or(self.paragraphs.last())
     }
 
     fn x_for(&self, shaped: &Shaped, line_height: Pixels, index: usize) -> Pixels {

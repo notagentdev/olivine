@@ -153,6 +153,7 @@ pub struct Drawn {
 pub struct Caret<'a> {
     pub cursor: usize,
     pub selection: Option<&'a Range<usize>>,
+    pub(crate) extra: &'a [crate::carets::Caret],
 }
 
 impl Caret<'_> {
@@ -161,6 +162,12 @@ impl Caret<'_> {
     pub fn touches(&self, range: &Range<usize>) -> bool {
         (range.start <= self.cursor && self.cursor <= range.end)
             || self.selection.is_some_and(|selection| selection.start < range.end && selection.end > range.start)
+            || self.extra.iter().any(|caret| {
+                let selection = caret.range();
+                range.contains(&caret.head)
+                    || caret.head == range.end
+                    || (selection.start < range.end && selection.end > range.start)
+            })
     }
 }
 
@@ -790,10 +797,9 @@ pub(crate) enum Owner {
     Nothing,
 }
 
-/// The line that holds `offset`; a linear walk, on the few clicks and keys that
-/// need it.
+/// The source lines are ordered by their byte ranges.
 fn line_at(syntax: &Syntax, offset: usize) -> Option<&Line> {
-    syntax.lines.iter().find(|line| offset <= line.range.end)
+    syntax.lines.get(syntax.lines.partition_point(|line| line.range.end < offset))
 }
 
 /// The file that owns `line`.
@@ -857,7 +863,7 @@ mod tests {
     use olivin_markdown::syntax;
 
     fn caret(offset: usize) -> Caret<'static> {
-        Caret { cursor: offset, selection: None }
+        Caret { cursor: offset, selection: None, extra: &[] }
     }
 
     fn drawn(text: &str, index: usize, caret: &Caret<'_>) -> Drawn {
@@ -1001,12 +1007,12 @@ mod tests {
     #[test]
     fn the_caret_touches_an_element_at_its_edges_and_through_a_selection() {
         let selection = 2..5;
-        let caret = Caret { cursor: 10, selection: Some(&selection) };
+        let caret = Caret { cursor: 10, selection: Some(&selection), extra: &[] };
         assert!(caret.touches(&(4..6)), "the selection touches the range");
         assert!(!caret.touches(&(12..14)), "and does not reach this one");
-        assert!(Caret { cursor: 4, selection: None }.touches(&(4..6)), "the start edge");
-        assert!(Caret { cursor: 6, selection: None }.touches(&(4..6)), "the end edge");
-        assert!(!Caret { cursor: 7, selection: None }.touches(&(4..6)));
+        assert!(Caret { cursor: 4, selection: None, extra: &[] }.touches(&(4..6)), "the start edge");
+        assert!(Caret { cursor: 6, selection: None, extra: &[] }.touches(&(4..6)), "the end edge");
+        assert!(!Caret { cursor: 7, selection: None, extra: &[] }.touches(&(4..6)));
     }
 
     #[test]

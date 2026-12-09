@@ -510,7 +510,7 @@ mod tests {
         let line = note.lines.get(1).cloned().expect("a body line");
         let marker =
             line.prefix.iter().find_map(callout).map(|(marker, _)| marker.clone()).expect("the marker of a callout");
-        let away = Caret { cursor: usize::MAX, selection: None };
+        let away = Caret { cursor: usize::MAX, selection: None, extra: &[] };
         let mut drawn = Drawn::default();
         draw(&note, &mut drawn, &marker, &line, &away, true);
         assert_eq!(drawn.right, PAD, "the free inside of the box is kept at the right too");
