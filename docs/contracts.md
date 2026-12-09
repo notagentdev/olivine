@@ -769,6 +769,11 @@ impl SearchIndex {
 }
 ```
 
+- `SearchIndex` is `Clone`, `Send` and `Sync`. A clone is a view of the index as it is at that moment: it shares
+  the texts (none is copied; about 1 ms for 10,000 notes), and a later `set`, `remove` or `set_tags` on either does
+  not change the other. It is how a walk over every text (`search`, `unlinked_mentions`) runs off the main thread:
+  clone on the main thread, search in a background task.
+
 - `tags`: every tag of the vault without its `#`, and every parent of a nested tag (`a` for `a/b`), sorted by name
   without case. `notes` counts the notes that have the tag or a tag below it, each note once. Tags that differ only
   in case are one tag, spelled as first met in path order. `tagged` gives those notes, sorted.
