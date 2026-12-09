@@ -165,6 +165,10 @@ impl Session {
         self.texts.search(query, limit)
     }
 
+    pub(crate) fn search_index(&self) -> &SearchIndex {
+        &self.texts
+    }
+
     /// The files whose path, text or tags match `query`, sorted by path: the
     /// nodes of a graph group.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {

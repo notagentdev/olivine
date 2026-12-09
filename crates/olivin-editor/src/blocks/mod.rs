@@ -287,7 +287,7 @@ pub fn draw(syntax: &Syntax, index: usize, text: &str, caret: &Caret<'_>, mode: 
     let Some(line) = syntax.lines.get(index) else {
         return Drawn::default();
     };
-    let live = mode == Mode::LivePreview;
+    let live = crate::reading::formats(mode);
     let mut drawn = Drawn::default();
     if live {
         drawn.inset = live_inset(line);

@@ -16,7 +16,6 @@ use super::list;
 use super::quote;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
-use crate::Mode;
 use crate::display::Piece;
 use crate::inline::{Face, Tone};
 
@@ -234,7 +233,7 @@ pub fn own(
     space: &Space<'_>,
     _text_system: &WindowTextSystem,
 ) -> Option<Own> {
-    if space.mode != Mode::LivePreview || space.style.single_line {
+    if !crate::reading::formats(space.mode) || space.style.single_line {
         return None;
     }
     state.pending = false;
@@ -311,7 +310,7 @@ fn belongs(line: &Line) -> bool {
 /// What a line of this kind paints of its own, before or after its text: the
 /// box of the callout and, on its first line, the icon of its type.
 pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
-    if stage != Stage::Before || painted.mode != Mode::LivePreview {
+    if stage != Stage::Before || !crate::reading::formats(painted.mode) {
         return;
     }
     boxed(line, state, painted);
@@ -396,7 +395,7 @@ pub fn rects(
 /// everywhere else the editor handles it, so that a click on the title puts the
 /// caret there.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
-    if click.mode != Mode::LivePreview || click.button != MouseButton::Left || click.modifiers.secondary() {
+    if !crate::reading::formats(click.mode) || click.button != MouseButton::Left || click.modifiers.secondary() {
         return Answer::Pass;
     }
     if let Some(answer) = state.ticked.click(line, click) {
