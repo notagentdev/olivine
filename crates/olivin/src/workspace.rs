@@ -13,6 +13,8 @@ mod bookmarks;
 mod daily;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "preview.rs"]
+mod preview;
 #[path = "unlinked.rs"]
 mod unlinked;
 
@@ -273,6 +275,8 @@ pub struct Workspace {
     palette: Option<Entity<Palette>>,
     palette_recent: Vec<&'static str>,
     note_menu: Option<note_menu::NoteMenu>,
+    /// The popover with what a hovered link leads to.
+    preview: preview::Preview,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
     recovery: recovery::Recovery,
@@ -417,6 +421,7 @@ impl Workspace {
             palette: None,
             palette_recent: Vec::new(),
             note_menu: None,
+            preview: preview::Preview::default(),
             settings_view: None,
             search: None,
             search_query: String::new(),
@@ -1502,9 +1507,11 @@ impl Workspace {
             .as_ref()
             .map(|(_, settings)| (settings.mentions_in_note, settings.hotkeys.clone()))
             .unwrap_or((true, Default::default()));
+        let page_preview = self.preview_enabled();
         let initial = Initial {
             editor_mode: self.editor_mode,
             mentions_in_note,
+            page_preview,
             theme: theme_mode(cx),
             config: self.session.config().clone(),
             hotkeys,
@@ -1533,6 +1540,7 @@ impl Workspace {
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
+            SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {
@@ -1999,6 +2007,7 @@ impl Workspace {
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
+            EditorEvent::LinkHovered(hovered) => self.preview_hovered(view, hovered.as_ref(), window, cx),
             // A link of a passage belongs to the note the passage shows.
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
@@ -2129,6 +2138,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
+        self.preview_check();
         let document: Option<AnyElement> =
             self.active.and_then(|index| self.tabs.get(index)).map(|tab| match &tab.kind {
                 TabKind::Note(view) => view.clone().into_any_element(),
@@ -2278,10 +2288,12 @@ impl Render for Workspace {
                     this.drag_splitter(f32::from(event.position.x), window, cx);
                 }
             }))
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
+            .children(self.preview_element(cx))
             .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
                     div()

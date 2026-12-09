@@ -11,7 +11,7 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, theme};
 
 use crate::layout::{LINE_SPACING, PADDING, Viewport};
-use crate::{Editor, EditorEvent, Mode};
+use crate::{Editor, EditorEvent, HoveredLink, Mode};
 
 actions!(passage, [EscapePassage]);
 
@@ -68,6 +68,10 @@ impl Live {
             EditorEvent::Changed => changed(host, view.read(cx).text().to_owned(), cx),
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 cx.emit(EditorEvent::OpenLinkFrom { link: link.clone(), from: source.clone() });
+            }
+            EditorEvent::LinkHovered(hovered) => {
+                let from = Some(source.clone());
+                cx.emit(EditorEvent::LinkHovered(hovered.clone().map(|hovered| HoveredLink { from, ..hovered })));
             }
             EditorEvent::SaveRequested | EditorEvent::OpenUrl(_) => cx.emit(event.clone()),
             _ => {}

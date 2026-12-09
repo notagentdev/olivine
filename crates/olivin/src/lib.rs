@@ -61,6 +61,8 @@ mod note_menu_tests;
 #[cfg(test)]
 mod outline_tests;
 #[cfg(test)]
+mod preview_tests;
+#[cfg(test)]
 mod properties_tests;
 #[cfg(test)]
 mod recovery_tests;
