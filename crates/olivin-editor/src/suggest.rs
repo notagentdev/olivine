@@ -64,7 +64,7 @@ impl Editor {
     }
 
     pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
-        let next = if self.is_input() || self.buffer.has_selection() {
+        let next = if self.is_input() || self.buffer.has_selection() || crate::reading::on(self.mode) {
             None
         } else {
             self.layout.borrow_mut().suggestion(self.buffer.text(), self.buffer.cursor())

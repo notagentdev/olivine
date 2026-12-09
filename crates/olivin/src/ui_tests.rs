@@ -2117,21 +2117,45 @@ fn the_editor_mode_button_and_its_key_switch_the_note(cx: &mut TestAppContext) {
 
     click(cx, "editor-mode");
     repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Reading]);
+    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::Reading, "the button saves the mode");
+
+    click(cx, "editor-mode");
+    repaint(cx);
     assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview]);
-    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::LivePreview, "the button saves the mode");
+    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::LivePreview);
+
+    cx.simulate_keystrokes("secondary-e");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
+
+    cx.simulate_keystrokes("secondary-e");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Reading]);
+}
+
+#[gpui::test]
+fn three_clicks_go_through_live_preview_source_and_reading(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    let file = fixture.dir.path().join("olivin").join("settings.json");
+    fs::create_dir_all(file.parent().expect("the settings folder")).expect("the settings folder");
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview]);
 
     click(cx, "editor-mode");
     repaint(cx);
     assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
-    assert_eq!(crate::settings::load_from(&file).editor_mode, Mode::Source);
-
-    cx.simulate_keystrokes("secondary-e");
+    click(cx, "editor-mode");
+    repaint(cx);
+    assert_eq!(editor_modes(cx, &workspace), [Mode::Reading]);
+    assert!(fs::read_to_string(&file).unwrap_or_default().contains("\"reading\""), "the file holds reading");
+    click(cx, "editor-mode");
     repaint(cx);
     assert_eq!(editor_modes(cx, &workspace), [Mode::LivePreview]);
-
-    cx.simulate_keystrokes("secondary-e");
-    repaint(cx);
-    assert_eq!(editor_modes(cx, &workspace), [Mode::Source]);
 }
 
 #[gpui::test]

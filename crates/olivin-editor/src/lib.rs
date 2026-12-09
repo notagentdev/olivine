@@ -19,6 +19,9 @@ mod passage;
 mod passage_tests;
 #[cfg(test)]
 mod random;
+mod reading;
+#[cfg(test)]
+mod reading_tests;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
@@ -32,9 +35,9 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler, EventEmitter,
-    FocusHandle, Focusable, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollWheelEvent, SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, EventEmitter, FocusHandle, Focusable,
+    KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, ScrollWheelEvent,
+    SharedString, UTF16Selection, Window, actions, canvas, div, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
@@ -98,6 +101,7 @@ pub fn init(cx: &mut App) {
     keys.extend(find::bindings());
     keys.extend(suggest::bindings());
     keys.extend(passage::bindings());
+    keys.extend(reading::bindings());
     cx.bind_keys(keys);
 }
 
@@ -209,6 +213,8 @@ pub enum Mode {
     LivePreview,
     /// Every character of the Markdown source.
     Source,
+    /// Drawn as Live Preview draws it with the caret nowhere, and it cannot be edited.
+    Reading,
 }
 
 pub struct Editor {
@@ -236,6 +242,7 @@ pub struct Editor {
     find: Option<find::State>,
     suggest: suggest::State,
     passages: passage::State,
+    reading: reading::State,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -267,6 +274,7 @@ impl Editor {
             find: None,
             suggest: suggest::State::default(),
             passages: passage::State::default(),
+            reading: reading::State::default(),
         }
     }
 
@@ -289,7 +297,7 @@ impl Editor {
         self.mode
     }
 
-    /// Switches between Live Preview and the Markdown source. A one-line field
+    /// Switches between Live Preview, the Markdown source and the reading view. A one-line field
     /// has no modes. The text, the caret, the selection and the undo history stay.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
         if self.is_input() || self.mode == mode {
@@ -298,7 +306,11 @@ impl Editor {
         self.mode = mode;
         self.set_passage_modes(mode, cx);
         self.column_x.reset();
-        self.reveal.set(true);
+        // The reading view has no caret to show.
+        self.reveal.set(!reading::on(mode));
+        if reading::on(mode) {
+            self.update_suggestions(cx);
+        }
         cx.notify();
     }
 
@@ -377,6 +389,9 @@ impl Editor {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         if self.suggest_backspace(cx) {
             return;
         }
@@ -388,6 +403,9 @@ impl Editor {
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         let changed = match self.keys().delete {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_forward(),
@@ -468,6 +486,9 @@ impl Editor {
     }
 
     fn doc_start(&mut self, _: &DocStart, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return self.scroll_to_edge(false, cx);
+        }
         let from = self.buffer.cursor();
         self.buffer.doc_start(false);
         self.moved(from, cx);
@@ -480,6 +501,9 @@ impl Editor {
     }
 
     fn doc_end(&mut self, _: &DocEnd, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return self.scroll_to_edge(true, cx);
+        }
         let from = self.buffer.cursor();
         self.buffer.doc_end(false);
         self.moved(from, cx);
@@ -492,6 +516,9 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return self.scroll_lines(-1., cx);
+        }
         if self.suggest_move(-1, cx) {
             return;
         }
@@ -503,6 +530,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return self.scroll_lines(1., cx);
+        }
         if self.suggest_move(1, cx) {
             return;
         }
@@ -540,6 +570,9 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         if self.suggest_take(cx) {
             return;
         }
@@ -552,6 +585,9 @@ impl Editor {
     }
 
     fn shift_enter(&mut self, _: &ShiftEnter, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         let changed = match self.keys().shift_enter {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\n"),
@@ -560,6 +596,9 @@ impl Editor {
     }
 
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         if self.suggest_take(cx) {
             return;
         }
@@ -571,6 +610,9 @@ impl Editor {
     }
 
     fn shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         let Some(edit) = self.keys().shift_tab else {
             return;
         };
@@ -606,11 +648,17 @@ impl Editor {
         }
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         let changed = self.buffer.undo();
         self.after_edit(changed, cx);
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         let changed = self.buffer.redo();
         self.after_edit(changed, cx);
     }
@@ -621,13 +669,18 @@ impl Editor {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.buffer.selection().and_then(|range| self.buffer.text().get(range)) else {
-            self.copy_line(cx);
+            if !reading::on(self.mode) {
+                self.copy_line(cx);
+            }
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         if !self.buffer.has_selection() && self.cut_line(cx) {
             return;
         }
@@ -639,6 +692,9 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
         self.paste_from_clipboard(cx);
     }
 
@@ -662,6 +718,7 @@ impl Editor {
         }
         self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
+        self.reading_down(event);
         if self.clicked(event, cx) {
             return;
         }
@@ -711,6 +768,9 @@ impl Editor {
         let origin = self.text_origin(self.column.get());
         let position = point(event.position.x - origin.x, event.position.y - origin.y);
         let answer = self.layout.borrow().click(position, event.button, event.modifiers);
+        if reading::on(self.mode) {
+            return self.reading_answer(answer, cx);
+        }
         match answer {
             blocks::Answer::Pass => false,
             blocks::Answer::Repaint => {
@@ -729,11 +789,13 @@ impl Editor {
         }
     }
 
-    fn mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = false;
+        self.reading_up(event, cx);
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.reading_hover(event.position, cx);
         if !self.selecting {
             return;
         }
@@ -860,6 +922,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if reading::on(self.mode) {
+            return;
+        }
         if range_utf16.is_none() && self.marked.is_none() {
             // Text typed at the caret: the block of the line may claim it.
             let changed = self.insert_typed(new_text);
@@ -886,6 +951,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if reading::on(self.mode) {
+            return;
+        }
         let range = match range_utf16 {
             Some(range) => self.byte_range(range),
             None => {
@@ -957,19 +1025,19 @@ impl Render for Editor {
         let prepaint_reveal = self.reveal.clone();
         let suggest_bounds = self.suggest.bounds.clone();
         let paint_focus = self.focus_handle.clone();
-        let context = if nested {
+        let context = reading::context(self.mode, nested).unwrap_or(if nested {
             "Passage"
         } else if self.is_input() {
             "Input"
         } else {
             "Editor"
-        };
+        });
 
         let bar = self.find_bar(window, cx);
         Self::format_actions(Self::find_actions(div(), cx), cx)
             .key_context(context)
             .track_focus(&self.focus_handle)
-            .cursor(CursorStyle::IBeam)
+            .cursor(self.cursor_style())
             .size_full()
             .when(!nested, |view| view.bg(background))
             .on_action(cx.listener(Self::escape_passage))
@@ -1007,6 +1075,8 @@ impl Render for Editor {
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::shift_tab))
             .on_action(cx.listener(Self::suggest_escape))
+            .on_action(cx.listener(Self::page_up))
+            .on_action(cx.listener(Self::page_down))
             .on_drop(cx.listener(Self::drop_external))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -1142,7 +1212,7 @@ impl Render for Editor {
                             }
                         }
                         layout.paint_text(origin, bounds.intersect(&window.content_mask().bounds), window, cx);
-                        if paint_focus.is_focused(window) {
+                        if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let caret = layout.caret(cursor);
                             let rect = Bounds::new(
                                 point(origin.x + caret.x, origin.y + caret.y),

@@ -80,7 +80,10 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 
 **Sidebar.** `surface`, a border on its right.
 - Toolbar: 40 high, icon buttons in the centre, 4 apart (m): New note (`Edit`), New folder (`NewFolder`), New
-  whiteboard (`Layout`), Graph (`RepoForked`), Collapse all (`CollapseAll`).
+  whiteboard (`Layout`), Graph (`RepoForked`), Change sort order (`SortPrecedence`), Collapse all (`CollapseAll`).
+  The sort button opens a menu below it with the six orders ("File name (A to Z)", "File name (Z to A)",
+  "Modified time (new to old)", "Modified time (old to new)", "Created time (new to old)", "Created time (old to
+  new)"); the one in use has a `Check` of 14 in `accent_text` at its right end (o: "Change sort order").
 - File tree: a row is 26 high (d), text `text_muted`, 8 away from both edges of the sidebar, `RADIUS_S` (m). The row
   of the open file: `surface_hover` and `text` (m). A level is 16 further in (c), with a guide line of 1 in `border`
   down each open folder (m). A folder has `ChevronRight` or `ChevronDown` (14, `text_faint`) before its name; a file
@@ -393,6 +396,15 @@ Right: the text of the chosen snapshot in the monospace font, `FONT_UI_SMALL`, `
 scrolls; below it a row of 44 with a border at its top and, at its right end, the plain buttons "Copy" and
 "Restore" (the look of the buttons of the find bar, 8 apart, 12 from the edge). No snapshots: "No snapshots yet"
 in `text_faint` in the middle of the modal (c).
+
+**Bookmarks** (o: "Bookmarks"). In place of the file tree, like the search panel; its button in the header is
+`Bookmark`, after the one of the search. At the top a row of 40 as the toolbar of the sidebar, with one icon
+button in its centre: "Bookmark the active tab" (`Add`). Below it the bookmarks as rows of the file tree (26 high,
+the same text and hover colours), each with an icon of 14 in `text_faint` before its name: `File` for a file,
+`Folder` for a folder, `Search` for a search. The name is the title, else the name of the file or folder without
+`.md`, else the query. A bookmark whose file is gone: `text_faint`. No bookmarks: "No bookmarks" in `text_faint`,
+12 from the edges. A right click opens the menu of the bookmark, with the look of the menu of the tree; "Rename"
+makes the name a field, as renaming a file in the tree does (c).
 
 **Passages.** A part of another note inside a note.
 - An embedded note keeps its box (see "Elements": embedded note). The text in it is edited where it is: the caret
