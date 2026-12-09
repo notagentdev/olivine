@@ -9,6 +9,8 @@
 mod attachments;
 #[path = "daily.rs"]
 mod daily;
+#[path = "unlinked.rs"]
+mod unlinked;
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -208,6 +210,7 @@ pub struct Workspace {
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
+    unlinked: unlinked::Unlinked,
     outline: Entity<Outline>,
     tags: Entity<TagsPanel>,
     /// The tab of the right panel on screen.
@@ -320,8 +323,7 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
-            let LinksPanelEvent::Open(path) = event;
-            this.open_path(path, window, cx);
+            this.links_event(event, window, cx);
         })
         .detach();
         cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
@@ -364,6 +366,7 @@ impl Workspace {
             tab_bar,
             graph_bar,
             links,
+            unlinked: unlinked::Unlinked::default(),
             outline,
             tags,
             right_tab: settings::RightTab::default(),
@@ -513,6 +516,7 @@ impl Workspace {
         self.set_outline(cx);
         self.show_embeds(index, cx);
         self.show_mentions(cx);
+        self.refresh_unlinked(false, cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +547,7 @@ impl Workspace {
                 self.set_links(cx);
                 self.set_outline(cx);
                 self.show_mentions(cx);
+                self.refresh_unlinked(false, cx);
             }
         }
     }
@@ -691,6 +696,7 @@ impl Workspace {
         self.refresh_search(cx);
         self.refresh(cx);
         self.show_mentions(cx);
+        self.refresh_unlinked(true, cx);
     }
 
     /// Rebuilds the graph of the open graph tab, timing it under `OLIVIN_PERF`.
@@ -889,6 +895,7 @@ impl Workspace {
         self.right_tab = tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         self.save_settings(cx);
         cx.notify();
     }
@@ -897,6 +904,7 @@ impl Workspace {
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         cx.notify();
     }
 
@@ -909,6 +917,7 @@ impl Workspace {
         self.right_tab = settings.right_tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);

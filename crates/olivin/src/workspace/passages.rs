@@ -176,7 +176,7 @@ impl Workspace {
         }
     }
 
-    fn replace_passage(
+    pub(super) fn replace_passage(
         &mut self,
         path: &VaultPath,
         mut source: String,
