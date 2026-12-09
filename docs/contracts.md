@@ -2106,6 +2106,45 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
 - Speed: one character typed into a note of 300,000 bytes costs what it cost before (the benchmark of the crate,
   within 10 %).
 
+### olivin-editor: more than one caret
+
+```rust
+impl Editor {
+    /// Every selection in the order of the text; a caret is an empty range. One entry while there is one caret.
+    pub fn selections(&self) -> Vec<Range<usize>>;
+}
+```
+
+- Today (m): the buffer has one selection (`src/buffer.rs`: `anchor`, `head`). The editor reads neither `alt`
+  nor the middle button of the mouse.
+- **A caret more** (o: "Multiple cursors"): a click with `alt` and without `secondary` adds a caret at that
+  place. On a place that has a caret it takes that caret away, as long as one caret is left (c). The caret
+  placed last is the main caret.
+- **A rectangular selection** (o: "Multiple cursors", "Rectangular selection"): a drag with `shift` and `alt`,
+  or with the middle button. Every row of text on screen from the row of the press to the row of the pointer
+  gets one selection: from the place nearest to the x of the press to the place nearest to the x of the
+  pointer in that row (c: rows on screen, so a wrapped line gives one selection per row). A row that ends left
+  of both gets a caret at its end. The selections of before the drag are gone.
+- **Back to one caret:** `escape`, and a click without `alt`, which places the caret as today.
+- **Every caret acts as it would alone,** from the last one in the text to the first, and the whole is one
+  step of undo: typed text, text committed by an input method, `backspace`, `delete`, `enter`, `tab`, the
+  moves by character, by word, to the start and the end of the line and of the note, up and down, each with
+  and without `shift`, and the format commands of the editor. Carets that come to the same place, and
+  selections that touch or overlap, become one.
+- **The clipboard:** "Copy" takes the texts of the selections in the order of the text, joined by line breaks;
+  "Cut" removes them too. "Paste": when the text of the clipboard has as many lines as there are carets, every
+  caret gets one line, in order; else every caret gets the whole text (c).
+- **One caret only** (c): the lists of suggestions do not open while there is more than one caret. No extra
+  caret is placed in a table that is shown as a grid, in an embed, a diagram or a formula that is drawn: a
+  click with `alt` there does what a click does, and a rectangular selection leaves such rows out.
+- **The host:** `cursor()` and `selection()` are the main caret. `set_selection`, `edit`, `insert`, a match of
+  the find row, undo, redo and every change from outside leave one caret (c). `EditorEvent`s are what they
+  are with one caret: one event per action.
+- Every caret and every selection is drawn as the one of today; the carets blink together.
+- Speed: with one caret a key costs what it cost before (the benchmark of the crate, within 10 %). One
+  character typed at 100 carets in 100 lines one below the other, in a note of 300,000 bytes, costs less than
+  8 ms (c; an ignored test prints the time).
+
 ### olivin (the app): the search panel uses all the terms
 
 - Today (m): the panel has its field and its results. `Session::search` calls `SearchIndex::search` on the main
