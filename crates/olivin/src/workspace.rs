@@ -687,11 +687,13 @@ impl Workspace {
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.suggestions.clear();
-        if change.entries {
-            let entries = self.session.entries().to_vec();
-            let sidebar = self.sidebar.clone();
-            sidebar.update(cx, |sidebar, cx| sidebar.set_entries(entries, cx));
-            self.sync_bookmarks(cx);
+        if change.entries || !change.paths.is_empty() {
+            let entries = change.entries.then(|| self.session.entries().to_vec());
+            let root = self.session.vault().root();
+            self.sidebar.update(cx, |sidebar, cx| sidebar.vault_changed(root, entries, &change.paths, cx));
+            if change.entries {
+                self.sync_bookmarks(cx);
+            }
         }
         if change.graph {
             self.set_graph(cx);
@@ -1002,6 +1004,7 @@ impl Workspace {
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         self.settings = Some((file, settings));
         self.show_mentions(cx);
         cx.notify();
@@ -1909,17 +1912,27 @@ impl Workspace {
         self.report(format!("{} was removed on disk", path.file_name()), cx);
     }
 
+    fn close_vault(&mut self, cx: &mut Context<Self>) {
+        if self.save_before_leaving(cx) {
+            self.sidebar.update(cx, |sidebar, _| sidebar.cancel_sort_read());
+            cx.emit(WorkspaceEvent::CloseVault);
+        }
+    }
+
     fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
-            SidebarEvent::CloseVault => {
-                if self.save_before_leaving(cx) {
-                    cx.emit(WorkspaceEvent::CloseVault);
+            SidebarEvent::SetSort(sort) => {
+                self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(*sort, self.session.vault().root(), cx));
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.tree_sort = *sort;
                 }
+                self.save_settings(cx);
             }
+            SidebarEvent::CloseVault => self.close_vault(cx),
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
@@ -2177,9 +2190,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
-                if this.save_before_leaving(cx) {
-                    cx.emit(WorkspaceEvent::CloseVault);
-                }
+                this.close_vault(cx);
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))

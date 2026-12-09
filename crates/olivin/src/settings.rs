@@ -6,6 +6,8 @@ use std::{collections::BTreeMap, io};
 use olivin_editor::Mode;
 use olivin_ui::ThemeMode;
 
+use crate::tree_sort::TreeSort;
+
 /// The default width of the sidebar (or the search panel in its place).
 pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
 /// The default width of the links panel.
@@ -55,6 +57,7 @@ pub(crate) struct Settings {
     pub sidebar_width: f32,
     pub links_width: f32,
     pub right_tab: RightTab,
+    pub tree_sort: TreeSort,
     /// Whether a note shows the blocks that link to it below its text.
     pub mentions_in_note: bool,
     pub hotkeys: BTreeMap<String, Option<String>>,
@@ -68,6 +71,7 @@ impl Default for Settings {
             sidebar_width: SIDEBAR_WIDTH,
             links_width: LINKS_WIDTH,
             right_tab: RightTab::default(),
+            tree_sort: TreeSort::default(),
             mentions_in_note: true,
             hotkeys: BTreeMap::new(),
         }
@@ -97,6 +101,11 @@ pub(crate) fn load_from(file: &Path) -> Settings {
             .get("right_tab")
             .and_then(serde_json::Value::as_str)
             .and_then(RightTab::from_name)
+            .unwrap_or_default(),
+        tree_sort: json
+            .get("tree_sort")
+            .and_then(serde_json::Value::as_str)
+            .and_then(TreeSort::from_name)
             .unwrap_or_default(),
         mentions_in_note: json.get("mentions_in_note").and_then(serde_json::Value::as_bool).unwrap_or(true),
         hotkeys: json
@@ -141,6 +150,7 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "sidebar_width": settings.sidebar_width.round(),
         "links_width": settings.links_width.round(),
         "right_tab": settings.right_tab.as_str(),
+        "tree_sort": settings.tree_sort.as_str(),
         "mentions_in_note": settings.mentions_in_note,
         "hotkeys": settings.hotkeys,
     });
