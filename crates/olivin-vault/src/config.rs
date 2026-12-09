@@ -50,6 +50,19 @@ impl Default for Templates {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovery {
+    pub on: bool,
+    pub every_minutes: u32,
+    pub keep_days: u32,
+}
+
+impl Default for Recovery {
+    fn default() -> Self {
+        Self { on: true, every_minutes: 5, keep_days: 7 }
+    }
+}
+
 /// The settings of one vault. Keys this version does not know are kept in `rest`
 /// and written back by `save`, so a newer version's settings survive.
 #[derive(Clone, Debug, Default)]
@@ -58,6 +71,7 @@ pub struct VaultConfig {
     pub new_notes: NewNotePlace,
     pub daily: DailyNotes,
     pub templates: Templates,
+    pub recovery: Recovery,
     rest: Value,
 }
 
@@ -67,6 +81,7 @@ impl PartialEq for VaultConfig {
             && self.new_notes == other.new_notes
             && self.daily == other.daily
             && self.templates == other.templates
+            && self.recovery == other.recovery
     }
 }
 
@@ -81,6 +96,7 @@ impl VaultConfig {
         let section = |name: &str| json.get(name).cloned().unwrap_or_default();
         let (attachments, new_notes, daily, templates) =
             (section("attachments"), section("new_notes"), section("daily"), section("templates"));
+        let recovery = section("recovery");
         let default = Self::default();
         Self {
             attachments: place(&attachments, "vault", &["folder", "same-folder", "subfolder"])
@@ -108,6 +124,11 @@ impl VaultConfig {
                 folder: path(&templates, "folder"),
                 date_format: text(&templates, "date_format").unwrap_or(default.templates.date_format),
                 time_format: text(&templates, "time_format").unwrap_or(default.templates.time_format),
+            },
+            recovery: Recovery {
+                on: recovery.get("on").and_then(Value::as_bool).unwrap_or(default.recovery.on),
+                every_minutes: positive(&recovery, "every_minutes").unwrap_or(default.recovery.every_minutes),
+                keep_days: positive(&recovery, "keep_days").unwrap_or(default.recovery.keep_days),
             },
             rest: json,
         }
@@ -157,6 +178,14 @@ impl VaultConfig {
                 ("time_format", Some(json!(self.templates.time_format))),
             ],
         );
+        set(
+            "recovery",
+            vec![
+                ("on", Some(json!(self.recovery.on))),
+                ("every_minutes", Some(json!(self.recovery.every_minutes))),
+                ("keep_days", Some(json!(self.recovery.keep_days))),
+            ],
+        );
         let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
         Ok(atomic_write(&file(vault), &bytes)?)
     }
@@ -164,6 +193,10 @@ impl VaultConfig {
 
 fn file(vault: &Vault) -> std::path::PathBuf {
     vault.root().join(".olivin").join("config.json")
+}
+
+fn positive(section: &Value, key: &str) -> Option<u32> {
+    section.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
 }
 
 fn text(section: &Value, key: &str) -> Option<String> {
