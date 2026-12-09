@@ -6,6 +6,7 @@ use std::{collections::BTreeMap, io};
 use olivin_editor::Mode;
 use olivin_index::SearchSort;
 use olivin_ui::ThemeMode;
+use olivin_vault::Trash;
 
 use crate::search_panel::{sort_from_key, sort_key};
 use crate::tree_sort::TreeSort;
@@ -54,6 +55,25 @@ impl RightTab {
     }
 }
 
+/// Where a deleted file goes, as the settings file spells it.
+pub(crate) fn trash_name(trash: Trash) -> &'static str {
+    match trash {
+        Trash::Vault => "vault",
+        Trash::System => "system",
+        Trash::Permanent => "permanent",
+    }
+}
+
+/// The trash a name stands for, unless no version of the app knows it.
+pub(crate) fn trash_from_name(name: &str) -> Option<Trash> {
+    match name {
+        "vault" => Some(Trash::Vault),
+        "system" => Some(Trash::System),
+        "permanent" => Some(Trash::Permanent),
+        _ => None,
+    }
+}
+
 /// What the app keeps between windows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -63,6 +83,8 @@ pub(crate) struct Settings {
     pub links_width: f32,
     pub right_tab: RightTab,
     pub tree_sort: TreeSort,
+    /// Where a deleted file goes: the vault's trash, the system's, or nowhere.
+    pub deleted_files: Trash,
     /// Whether a note shows the blocks that link to it below its text.
     pub mentions_in_note: bool,
     /// Whether a link shows what it leads to when the pointer rests on it.
@@ -90,6 +112,7 @@ impl Default for Settings {
             links_width: LINKS_WIDTH,
             right_tab: RightTab::default(),
             tree_sort: TreeSort::default(),
+            deleted_files: Trash::default(),
             mentions_in_note: true,
             page_preview: true,
             load_web_pictures: false,
@@ -131,6 +154,11 @@ pub(crate) fn load_from(file: &Path) -> Settings {
             .get("tree_sort")
             .and_then(serde_json::Value::as_str)
             .and_then(TreeSort::from_name)
+            .unwrap_or_default(),
+        deleted_files: json
+            .get("deleted_files")
+            .and_then(serde_json::Value::as_str)
+            .and_then(trash_from_name)
             .unwrap_or_default(),
         mentions_in_note: json.get("mentions_in_note").and_then(serde_json::Value::as_bool).unwrap_or(true),
         page_preview: json.get("page_preview").and_then(serde_json::Value::as_bool).unwrap_or(true),
@@ -187,6 +215,7 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "links_width": settings.links_width.round(),
         "right_tab": settings.right_tab.as_str(),
         "tree_sort": settings.tree_sort.as_str(),
+        "deleted_files": trash_name(settings.deleted_files),
         "mentions_in_note": settings.mentions_in_note,
         "page_preview": settings.page_preview,
         "load_web_pictures": settings.load_web_pictures,
@@ -324,6 +353,25 @@ mod tests {
         assert!(!settings.search_explain);
         assert!(!settings.search_collapse);
         assert!(!settings.search_more_context);
+    }
+
+    #[test]
+    fn the_trash_a_deleted_file_goes_to_round_trips() {
+        let (_dir, file) = temporary();
+        for trash in [Trash::Vault, Trash::System, Trash::Permanent] {
+            save_to(&file, &Settings { deleted_files: trash, ..Settings::default() })
+                .expect("the settings are written");
+            assert_eq!(load_from(&file).deleted_files, trash);
+        }
+    }
+
+    #[test]
+    fn a_file_without_the_deleted_files_keeps_them_in_the_vault() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        assert_eq!(load_from(&file).deleted_files, Trash::Vault);
+        written(&file, "{\"deleted_files\": \"the sea\"}");
+        assert_eq!(load_from(&file).deleted_files, Trash::Vault);
     }
 
     #[test]

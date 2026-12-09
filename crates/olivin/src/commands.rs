@@ -103,6 +103,14 @@ commands! {
     CloseAll, "workspace:close-all", "Close all tabs", None;
     ReopenTab, "workspace:reopen-tab", "Reopen closed tab", None;
     NewTab, "workspace:new-tab", "New tab", Some("secondary-t");
+    CopyPath, "file:copy-path", "Copy path", None;
+    CopyFullPath, "file:copy-full-path", "Copy full path", None;
+    RevealInNavigation, "file:reveal-in-navigation", "Reveal file in navigation", None;
+    ShowInSystem, "file:show-in-system", "Show in system explorer", None;
+    OpenDefaultApp, "file:open-default-app", "Open in default app", None;
+    DeleteFile, "file:delete", "Delete current file", None;
+    Duplicate, "file:duplicate", "Make a copy of the current file", None;
+    MoveFile, "file:move", "Move current file to another folder", None;
 }
 
 pub fn all() -> &'static [Command] {
