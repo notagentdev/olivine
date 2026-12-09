@@ -216,7 +216,8 @@ pub(crate) fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body
     shaped(view, cx).into_iter().find(|(text, _)| text == body).map(|(_, size)| size)
 }
 
-/// Every event the view emits from now on: "changed" or "open <path>".
+/// Every event the view emits from now on: "changed", "open <path>" or "open
+/// url <address>".
 pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     let log = Rc::new(RefCell::new(Vec::new()));
     let sink = log.clone();
@@ -225,6 +226,7 @@ pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> 
             sink.borrow_mut().push(match event {
                 WhiteboardEvent::Changed => "changed".to_owned(),
                 WhiteboardEvent::OpenFile(file) => format!("open {file}"),
+                WhiteboardEvent::OpenUrl(url) => format!("open url {url}"),
             });
         })
         .detach();
@@ -979,7 +981,7 @@ fn double_clicking_a_group_or_a_link_starts_no_edit(cx: &mut TestAppContext) {
     double_click(&view, cx, at(camera, Vec2::new(700.0, 50.0)));
     assert_eq!(editing(&view, cx), None, "nor has a link card");
     assert_eq!(board_of(&view, cx), before, "neither was raised or changed");
-    assert!(events.borrow().is_empty(), "and neither reported anything");
+    assert_eq!(*events.borrow(), vec!["open url https://example.com".to_owned()], "a web card opens its page");
 }
 
 #[gpui::test]
