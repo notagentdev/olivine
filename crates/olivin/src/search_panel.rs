@@ -320,7 +320,7 @@ fn build_rows(results: Vec<SearchResult>) -> (Vec<Row>, usize) {
 ///
 /// The ranges are clamped to character boundaries, so bogus ones never cut a
 /// character in two and the parts always join back to `text`.
-fn parts(text: &str, marks: &[Range<usize>]) -> Vec<(SharedString, bool)> {
+pub(crate) fn parts(text: &str, marks: &[Range<usize>]) -> Vec<(SharedString, bool)> {
     let mut parts: Vec<(SharedString, bool)> = Vec::new();
     let mut last = 0;
     for mark in marks {
@@ -369,15 +369,14 @@ fn badge(count: u32, theme: &Theme) -> Div {
         .child(count.to_string())
 }
 
-/// One part of a matching line: the match itself in `text` over `highlight`.
-fn part(text: &SharedString, marked: bool, theme: &Theme) -> Div {
+/// One part of a matching line: the match itself in `text`.
+pub(crate) fn part(text: &SharedString, marked: bool, theme: &Theme) -> Div {
     // One part per segment, so a mark is a colour and never a cut through the
     // text; the row clips what does not fit.
     div()
         .flex_shrink_0()
         .whitespace_nowrap()
         .text_color(if marked { theme.text } else { theme.text_muted })
-        .when(marked, |part| part.bg(theme.highlight))
         .child(text.clone())
 }
 
@@ -422,9 +421,11 @@ fn rows_in_range(
                     .child(div().flex_shrink_0().truncate().text_color(theme.text).child(name.clone()))
                     .child(div().flex_1().truncate().text_color(theme.text_muted).child(folder.clone()))
                     .child(badge(*count, theme)),
-                RowKind::Line { parts } => element
-                    .pl(px(PADDING + INDENT))
-                    .children(parts.iter().map(|(text, marked)| part(text, *marked, theme))),
+                RowKind::Line { parts } => {
+                    element.pl(px(PADDING + INDENT)).children(parts.iter().map(|(text, marked)| {
+                        part(text, *marked, theme).when(*marked, |part| part.bg(theme.highlight))
+                    }))
+                }
             };
             Some(element)
         })
