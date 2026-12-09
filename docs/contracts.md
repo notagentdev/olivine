@@ -1740,7 +1740,8 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - Before: every note with unsaved text is saved, as before a file is renamed. A note that cannot be saved stops
   the rename with nothing written.
 - How: off the main thread, in one task. Each note is read from the disk, changed and written through the vault
-  (atomically, as every write of a note). The text it had goes to the file recovery as a snapshot first. A note
+  (atomically, as every write of a note). The text it had goes to the file recovery as a snapshot first, when the
+  file recovery is on; the interval of the settings does not hold that snapshot back. A note
   that cannot be read or written is left as it is, and the work goes on. While the task runs the status line says
   "Renaming property…" and a second rename is refused.
 - After: the session takes in the changed notes as it takes in changes from the disk (links, search, graph,
