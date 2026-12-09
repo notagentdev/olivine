@@ -350,17 +350,17 @@ pub(crate) fn error_face(drawn: &mut Drawn, range: &Range<usize>) {
 
 /// The text system shapes the object replacement character. Give its glyph the
 /// formula's advance before wrapping so it behaves like one indivisible glyph.
-pub(crate) fn fit_objects(line: &mut WrappedLine, display: &Display, spans: &[SpanPicture], wrap: Option<Pixels>) {
+pub(crate) fn fit_advances(layout: &LineLayout, objects: impl Iterator<Item = (usize, Pixels)>) -> LineLayout {
     let mut layout = LineLayout {
-        font_size: line.font_size(),
-        width: line.unwrapped_layout.width,
-        ascent: line.ascent(),
-        descent: line.descent(),
-        runs: line.runs().to_vec(),
-        len: line.len(),
+        font_size: layout.font_size,
+        width: layout.width,
+        ascent: layout.ascent,
+        descent: layout.descent,
+        runs: layout.runs.clone(),
+        len: layout.len,
     };
     let mut delta = px(0.);
-    let mut spans = spans.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).peekable();
+    let mut spans = objects.peekable();
     let mut glyphs = layout.runs.iter_mut().flat_map(|run| &mut run.glyphs).peekable();
     while let Some(glyph) = glyphs.next() {
         let x = glyph.position.x;
@@ -372,7 +372,12 @@ pub(crate) fn fit_objects(line: &mut WrappedLine, display: &Display, spans: &[Sp
         }
     }
     layout.width += delta;
-    let boundaries = wrap.map(|width| object_wraps(&layout, display.text(), width));
+    layout
+}
+
+pub(crate) fn fit_objects(line: &mut WrappedLine, text: &str, objects: &[(usize, Pixels)], wrap: Option<Pixels>) {
+    let layout = fit_advances(&line.unwrapped_layout, objects.iter().copied());
+    let boundaries = wrap.map(|width| object_wraps(&layout, text, width));
     **line = Arc::new(WrappedLineLayout {
         unwrapped_layout: Arc::new(layout),
         wrap_boundaries: boundaries.into_iter().flatten().collect(),
@@ -416,22 +421,21 @@ fn object_wraps(layout: &LineLayout, text: &str, width: Pixels) -> Vec<WrapBound
 
 pub(crate) fn span_bounds(
     span: &SpanPicture,
-    line: &WrappedLine,
+    line: &crate::html::TextLine,
     display: &Display,
     line_height: Pixels,
     origin: Point<Pixels>,
 ) -> Option<Bounds<Pixels>> {
-    let at = line.position_for_index(display.to_display(span.range.start), line_height)?;
-    let baseline = (line_height + line.ascent() - line.descent()) / 2.;
+    let at = line.object_baseline(display.to_display(span.range.start), line_height)?;
     Some(Bounds::new(
-        point(origin.x + at.x, origin.y + at.y + baseline - span.picture.above),
+        point(origin.x + at.x, origin.y + at.y - span.picture.above),
         size(span.picture.width, span.picture.height()),
     ))
 }
 
 pub(crate) fn hit_span<'a>(
     spans: &'a [SpanPicture],
-    line: &WrappedLine,
+    line: &crate::html::TextLine,
     display: &Display,
     line_height: Pixels,
     origin: Point<Pixels>,

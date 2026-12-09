@@ -99,6 +99,16 @@ impl Snapshots {
     }
 
     pub fn take(&self, path: &VaultPath, text: &str, now: u64, every: u64) -> Result<bool, VaultError> {
+        self.take_at(path, text, now, Some(every))
+    }
+
+    /// Keeps the pre-edit text without waiting for the normal snapshot interval.
+    /// Callers serialize writes to a store, as with `take` and `moved`.
+    pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError> {
+        self.take_at(path, text, now, None)
+    }
+
+    fn take_at(&self, path: &VaultPath, text: &str, mut now: u64, every: Option<u64>) -> Result<bool, VaultError> {
         if path.kind() == FileKind::Other {
             return Ok(false);
         }
@@ -115,15 +125,30 @@ impl Snapshots {
                 if !entry.file_type()?.is_file() {
                     continue;
                 }
-                if now.saturating_sub(taken) < every || fs::read(entry.path())? == text.as_bytes() {
+                if every.is_some_and(|every| now.saturating_sub(taken) < every)
+                    || fs::read(entry.path())? == text.as_bytes()
+                {
                     return Ok(false);
                 }
                 break;
             }
         }
         let folder = self.folder(path, true)?.ok_or_else(|| io::Error::other("snapshot folder missing"))?;
-        atomic_write(&folder.join(format!("{now}.snapshot")), text.as_bytes())?;
-        Ok(true)
+        loop {
+            let target = folder.join(format!("{now}.snapshot"));
+            if every.is_none() {
+                match fs::symlink_metadata(&target) {
+                    Ok(_) => {
+                        now = now.checked_add(1).ok_or_else(|| io::Error::other("no free snapshot time"))?;
+                        continue;
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+            atomic_write(&target, text.as_bytes())?;
+            return Ok(true);
+        }
     }
 
     pub fn of(&self, path: &VaultPath) -> Result<Vec<Snapshot>, VaultError> {

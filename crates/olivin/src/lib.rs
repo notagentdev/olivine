@@ -82,6 +82,8 @@ mod properties_all_tests;
 #[cfg(test)]
 mod properties_tests;
 #[cfg(test)]
+mod property_rename_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod settings_view_tests;

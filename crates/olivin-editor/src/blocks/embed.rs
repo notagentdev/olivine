@@ -62,6 +62,7 @@ pub enum Embed {
 /// What a line of this kind keeps between frames.
 #[derive(Default)]
 pub struct State {
+    html_images: crate::html::Images,
     /// The answer of the host for every embed of the text, with the link it answers.
     embeds: Vec<(Link, Embed)>,
     /// The target an image span draws, as written, to the place in `embeds` of
@@ -222,10 +223,19 @@ pub fn own(
     space: &Space<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Own> {
+    own_span(line, state, space, text_system, image(syntax, line)?)
+}
+
+pub(crate) fn own_span(
+    line: &Line,
+    state: &mut State,
+    space: &Space<'_>,
+    text_system: &WindowTextSystem,
+    span: &Span,
+) -> Option<Own> {
     if state.nested || space.style.single_line {
         return None;
     }
-    let span = image(syntax, line)?;
     let SpanKind::Image { target, width, height } = &span.kind else {
         return None;
     };
@@ -433,7 +443,13 @@ impl Editor {
     /// Every embed of the text, in the order it appears and each one once: the
     /// target of `![[Note]]` and of `![alt](pic.png)`, never a link to the web.
     pub fn embeds(&self) -> Vec<Link> {
-        links_of(self.text())
+        let mut links = links_of(self.text());
+        if self.input.is_none() && !self.passages.is_child() {
+            let mut state = self.state.borrow_mut();
+            let starts = state.embed.html_images.starts(&self.buffer);
+            self.layout.borrow_mut().html_links(self.text(), starts, &mut links);
+        }
+        links
     }
 
     /// What the host resolved the embeds of the text to: [`Editor::embeds`], each
@@ -443,9 +459,10 @@ impl Editor {
         if self.input.is_some() || self.passages.is_child() {
             return;
         }
+        let links = self.embeds();
         let mut state = self.state.borrow_mut();
         let state = &mut state.embed;
-        state.links = Some(links_of(self.text()));
+        state.links = Some(links);
         let mut pictures_changed = false;
         for (_, embed) in &embeds {
             let Embed::Image(path) = embed else { continue };
@@ -499,7 +516,7 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
-        let links = links_of(self.buffer.text());
+        let links = self.embeds();
         let mut state = self.state.borrow_mut();
         if state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
             return;
@@ -542,6 +559,18 @@ fn image<'a>(syntax: &'a Syntax, line: &Line) -> Option<&'a Span> {
 
 /// The answer of the host for `target`, with the link it answers: the target as
 /// written, or its note without the heading its section is in.
+impl State {
+    pub(crate) fn supports_html(&self, target: &str) -> bool {
+        !self.nested && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_)))))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn html_picture_size(&self, start: usize) -> Option<Size<Pixels>> {
+        let placed = self.placed.get(&start)?;
+        matches!(placed.kind, Kind::Picture(_)).then_some(placed.size)
+    }
+}
+
 fn answer_of<'a>(state: &'a State, target: &str) -> Option<&'a (Link, Embed)> {
     state.embeds.get(answer_index(state, target)?)
 }
@@ -559,7 +588,7 @@ fn link_name(link: &Link) -> String {
 }
 
 /// Whether a target names a URL rather than a file of the vault.
-fn is_web(target: &str) -> bool {
+pub(crate) fn is_web(target: &str) -> bool {
     target.starts_with("http://") || target.starts_with("https://")
 }
 

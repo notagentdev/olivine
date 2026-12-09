@@ -92,6 +92,11 @@ commands! {
     FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
     StartPresentation, "slides:start", "Start presentation", None;
     ManageLayouts, "workspaces:manage", "Manage layouts", None;
+    SplitDown, "workspace:split-down", "Split down", None;
+    FocusGroupBelow, "workspace:focus-group-below", "Focus the group below", None;
+    FocusGroupAbove, "workspace:focus-group-above", "Focus the group above", None;
+    MoveTabDown, "workspace:move-tab-down", "Move tab to the group below", None;
+    MoveTabUp, "workspace:move-tab-up", "Move tab to the group above", None;
 }
 
 pub fn all() -> &'static [Command] {

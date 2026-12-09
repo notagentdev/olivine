@@ -21,6 +21,9 @@ mod host_tests;
 mod hover;
 #[cfg(test)]
 mod hover_tests;
+mod html;
+#[cfg(test)]
+mod html_tests;
 pub mod inline;
 pub mod layout;
 mod math;
@@ -421,6 +424,7 @@ impl Editor {
         }
         self.folds_after_edit(changed, cx);
         self.state.borrow_mut().code.advance(&self.buffer);
+        self.state.borrow_mut().diagram.advance(&self.buffer);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -618,7 +622,8 @@ impl Editor {
             let layout = self.layout.borrow();
             let cursor = self.buffer.cursor();
             match layout.line_target(cursor, direction) {
-                Some(y) => {
+                Some(layout::LineTarget::Offset(offset)) => offset,
+                Some(layout::LineTarget::Y(y)) => {
                     let x = self.column_x.x(layout.caret(cursor).x);
                     layout.vertical_index(point(x, y), direction)
                 }
@@ -1045,6 +1050,7 @@ impl EntityInputHandler for Editor {
         let changed = self.buffer.compose(range, &new_text);
         self.folds_after_edit(changed, cx);
         self.state.borrow_mut().code.advance(&self.buffer);
+        self.state.borrow_mut().diagram.advance(&self.buffer);
         // shortcut: the preedit caret sits after the marked text; the IME's own
         // selection inside the preedit is ignored.
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
@@ -1221,6 +1227,7 @@ impl Render for Editor {
                             nested && !editor.focus_handle.is_focused(window),
                         );
                         editor.state.borrow_mut().embed.update_focus(window);
+                        editor.state.borrow_mut().diagram.configure(width, editor.scale(), window.scale_factor(), cx);
                         editor.state.borrow_mut().math.scale = window.scale_factor();
                         let mut prepared = layout.prepare(
                             &editor.buffer,
@@ -1232,6 +1239,7 @@ impl Render for Editor {
                         );
                         code_colours::launch(editor, prepaint_entity.downgrade(), cx);
                         if nested {
+                            blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
                             math::launch(editor, prepaint_entity.downgrade(), cx);
                             prepaint_column.set(column);
                             return;
@@ -1278,6 +1286,7 @@ impl Render for Editor {
                             let spare = viewport.height - layout.height();
                             column.origin.y += spare.max(px(0.)) / 2.;
                         }
+                        blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
                         prepaint_column.set(column);
                         prepaint_scroll.set(prepared);
                     },

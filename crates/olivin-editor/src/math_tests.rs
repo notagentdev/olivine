@@ -158,6 +158,31 @@ fn math_clicks_and_arrows_reveal_the_source(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn math_next_to_small_html_keeps_its_width_and_click_target(cx: &mut TestAppContext) {
+    let source = "before\na <small>small</small> $x^2$ after";
+    let (view, cx) = open(source, cx);
+    settle(&view, cx);
+    let start = source.find('$').unwrap();
+    let end = start + "$x^2$".len();
+    let picture = span(&view, cx, 1).unwrap();
+    view.read_with(cx, |editor, _| {
+        let layout = editor.layout.borrow();
+        let sizes = layout.html_font_sizes(1).unwrap();
+        assert!(sizes.contains(&(layout.font_size() * 0.8)));
+        assert!((layout.caret(end).x - picture.right()).abs() < px(0.01));
+    });
+    click(&view, cx, picture);
+    assert_eq!(cursor(&view, cx), start);
+    for offset in [source.find("a <").unwrap(), source.find(">small").unwrap() + 3, start - 1, start + 2, end + 2] {
+        go(&view, cx, offset);
+        view.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            assert_eq!(layout.index_for_point(layout.caret(offset)), offset);
+        });
+    }
+}
+
+#[gpui::test]
 fn math_errors_keep_the_source_and_report_the_block_error(cx: &mut TestAppContext) {
     let (view, cx) = open("before\n$\\frac{a}$\n$$\n\\notacommand\n$$", cx);
     settle(&view, cx);
