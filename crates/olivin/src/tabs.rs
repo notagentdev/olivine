@@ -1,8 +1,11 @@
 //! The tab bar. Contract: `docs/contracts.md`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use gpui::{
-    AnyElement, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Point, Render,
-    ScrollHandle, SharedString, Window, div, prelude::*, px, transparent_black,
+    AnyElement, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
+    Render, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
 };
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, icon};
@@ -42,7 +45,7 @@ pub struct TabLabel {
 pub enum TabBarEvent {
     Activate(usize),
     Close(usize),
-    /// A tab dropped on another place: the index it had, and the one it has afterwards.
+    /// A tab dragged to another place in this bar.
     Move {
         from: usize,
         to: usize,
@@ -64,15 +67,17 @@ pub struct TabBar {
     scroll: ScrollHandle,
     /// A press on a tab that may still become a drag.
     press: Option<Press>,
+    /// Where the tabs were painted, in tab order.
+    rects: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// Where a dragged tab would go, drawn as a line; the workspace decides.
+    place: Option<usize>,
 }
 
 /// A press on a tab: a click while the pointer stays, a drag once it moves.
 struct Press {
     from: usize,
-    start: Point<gpui::Pixels>,
+    start: Point<Pixels>,
     moved: bool,
-    /// The index the tab would take, in the list as it is now.
-    place: Option<usize>,
 }
 
 pub(crate) struct TabMenuEvent(pub usize, pub Point<gpui::Pixels>);
@@ -82,7 +87,16 @@ impl EventEmitter<TabMenuEvent> for TabBar {}
 
 impl TabBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { tabs: Vec::new(), active: None, focused: true, group: None, scroll: ScrollHandle::new(), press: None }
+        Self {
+            tabs: Vec::new(),
+            active: None,
+            focused: true,
+            group: None,
+            scroll: ScrollHandle::new(),
+            press: None,
+            rects: Rc::default(),
+            place: None,
+        }
     }
 
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>) {
@@ -137,6 +151,7 @@ impl TabBar {
                 .gap_1()
                 .flex_shrink_0()
                 .h(px(HEIGHT))
+                .relative()
                 .min_w(px(MIN_WIDTH))
                 .max_w(px(MAX_WIDTH))
                 .pl(px(PADDING_LEFT))
@@ -159,9 +174,15 @@ impl TabBar {
                 cx.emit(TabMenuEvent(index, event.position));
             }),
         )
-        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
-            this.dragged(event, index, cx);
-        }))
+        .child(
+            // Where the tab is, for the place a dragged tab would take.
+            {
+                let rects = self.rects.clone();
+                canvas(move |bounds, _, _| rects.borrow_mut().push(bounds), |_, _, _, _: &mut gpui::App| {})
+                    .absolute()
+                    .size_full()
+            },
+        )
         .child(
             // Everything but the close button: one click target per tab.
             named(
@@ -195,41 +216,60 @@ impl TabBar {
 
     /// A press on a tab: a click while the pointer stays put, a drag once it moves.
     fn pressed(&mut self, index: usize, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.press = Some(Press { from: index, start: event.position, moved: false, place: None });
+        self.press = Some(Press { from: index, start: event.position, moved: false });
         cx.notify();
     }
 
-    /// Moves further than the threshold, or not: a dragged tab goes where
-    /// `place` says, and the tab under the pointer is that place.
-    fn dragged(&mut self, event: &MouseMoveEvent, place: usize, cx: &mut Context<Self>) {
-        let Some(press) = &mut self.press else { return };
-        if !press.moved && (event.position - press.start).magnitude() > DRAG_THRESHOLD {
-            press.moved = true;
-        }
+    /// Whether a press on a tab is waiting: it may become a click or a drag.
+    pub(crate) fn pressing(&self) -> bool {
+        self.press.is_some()
+    }
+
+    /// The tab a press drags, once the pointer moved further than the threshold.
+    pub(crate) fn drag_start(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
+        let press = self.press.as_mut()?;
         if !press.moved {
+            if (position - press.start).magnitude() <= DRAG_THRESHOLD {
+                return None;
+            }
+            press.moved = true;
+            cx.notify();
+        }
+        Some(press.from)
+    }
+
+    /// The place a tab dropped at `x` takes: before the first tab the pointer is left of.
+    pub(crate) fn place_at(&self, x: Pixels) -> usize {
+        self.rects.borrow().iter().filter(|bounds| bounds.origin.x + bounds.size.width < x).count()
+    }
+
+    /// Shows the line where a dragged tab would go, or none.
+    pub(crate) fn set_place(&mut self, place: Option<usize>, cx: &mut Context<Self>) {
+        if self.place == place {
             return;
         }
-        press.place = Some(place);
+        self.place = place;
         cx.notify();
-        // The tab bar would otherwise take every move for the place after the last tab.
-        cx.stop_propagation();
     }
 
-    /// A move over the tab bar itself: the dragged tab goes after the last one.
-    fn dragged_to_end(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        self.dragged(event, self.tabs.len(), cx);
+    /// A drag is over: no place line and no press are left.
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        let place = self.place.take();
+        let press = self.press.take();
+        if place.is_some() || press.is_some() {
+            cx.notify();
+        }
     }
 
-    /// The release inside the tab bar: a click activates, a drag moves.
-    fn released(&mut self, cx: &mut Context<Self>) {
+    /// The release inside the tab bar: a click activates, a drag moves the tab to where it was let
+    /// go. A release on another bar or outside them is the workspace's (`TabBar::end_drag`).
+    fn released(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(press) = self.press.take() else { return };
-        let len = self.tabs.len();
         if press.moved {
-            if let Some(place) = press.place {
-                let to = if place > press.from { place - 1 } else { place };
-                cx.emit(TabBarEvent::Move { from: press.from, to });
-            }
-        } else if press.from < len {
+            let place = self.place_at(position.x);
+            let to = if place > press.from { place - 1 } else { place };
+            cx.emit(TabBarEvent::Move { from: press.from, to });
+        } else if press.from < self.tabs.len() {
             cx.emit(TabBarEvent::Activate(press.from));
         }
         cx.notify();
@@ -261,7 +301,8 @@ impl TabBar {
 impl Render for TabBar {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
-        let place = self.press.as_ref().filter(|press| press.moved).and_then(|press| press.place);
+        self.rects.borrow_mut().clear();
+        let place = self.place;
         let mut tabs = Vec::with_capacity(self.tabs.len().saturating_mul(2));
         for (index, label) in self.tabs.iter().enumerate() {
             if place == Some(index) {
@@ -281,10 +322,10 @@ impl Render for TabBar {
             .flex_1()
             .min_w(px(0.))
             .h_full()
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
-                this.dragged_to_end(event, cx);
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.released(cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, _, cx| this.released(event.position, cx)),
+            )
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.released_outside(cx)))
             .child(
                 div()

@@ -6,16 +6,16 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Bounds, Context, Corners, MouseButton, Pixels, Point, TransformationMatrix, WindowTextSystem, fill,
-    point, px, size,
+    AnyElement, Bounds, Context, Corners, MouseButton, Pixels, Point, TransformationMatrix, fill, point, px, size,
 };
 use olivin_markdown::syntax::{Callout, CalloutKind, Line, Prefix, Span, SpanKind, Syntax};
 use olivin_ui::{Hue, ICON_SIZE, IconName, RADIUS_S};
 
 use super::list;
 use super::quote;
-use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
+use super::{Answer, Caret, Click, Drawn, Edit, Keys, Painted, Space, Stage, prefix_inset};
 use crate::Editor;
+use crate::buffer::Buffer;
 use crate::display::Piece;
 use crate::inline::{Face, Tone};
 
@@ -40,11 +40,11 @@ pub fn marker(line: &Line, span: &Span) -> bool {
 }
 
 /// The callout a line belongs to, with the marker of its quote.
-fn callout(line: &Line) -> Option<(&Range<usize>, &Callout)> {
-    line.prefix.iter().find_map(|prefix| match prefix {
+fn callout(prefix: &Prefix) -> Option<(&Range<usize>, &Callout)> {
+    match prefix {
         Prefix::Quote { marker, callout: Some(callout) } => Some((marker, callout)),
         _ => None,
-    })
+    }
 }
 
 /// The hue of a kind of callout; the kind that is a quote has none of its own.
@@ -108,7 +108,7 @@ fn name(kind: CalloutKind) -> &'static str {
 /// the text sits 12 inside it, a step further on the line of the title, which
 /// keeps room for its icon.
 pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret<'_>, live: bool) {
-    let Some((_, callout)) = callout(line) else {
+    let Some((_, callout)) = line.prefix.iter().filter_map(callout).find(|(range, _)| *range == marker) else {
         return;
     };
     drawn.faces.push((marker.clone(), Face::tone(Tone::Faint)));
@@ -116,7 +116,7 @@ pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Li
         return;
     }
     drawn.inset = drawn.inset - quote::INDENT + PAD;
-    drawn.right = PAD;
+    drawn.right += PAD;
     if callout.title {
         drawn.inset += ICON_SIZE + GAP;
     }
@@ -125,7 +125,7 @@ pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Li
         return;
     }
     drawn.pieces.push(Piece { range: marker.clone(), shown: None });
-    let Some(markup) = markup(syntax, line) else {
+    let Some(markup) = callout.title.then(|| markup(syntax, line, marker.end)).flatten() else {
         return;
     };
     if markup.end < line.range.end {
@@ -137,23 +137,22 @@ pub fn draw(syntax: &Syntax, drawn: &mut Drawn, marker: &Range<usize>, line: &Li
 }
 
 /// The `[!type]- ` of a callout, where the syntax found it.
-fn markup(syntax: &Syntax, line: &Line) -> Option<Range<usize>> {
+fn markup(syntax: &Syntax, line: &Line, start: usize) -> Option<Range<usize>> {
     let spans = syntax.spans.get(line.spans.clone())?;
-    spans.iter().find(|span| matches!(span.kind, SpanKind::Markup) && marker(line, span)).map(|span| span.range.clone())
+    spans
+        .iter()
+        .find(|span| matches!(span.kind, SpanKind::Markup) && span.range.start == start)
+        .map(|span| span.range.clone())
 }
 
 /// Draws the title of a callout in the colour of its kind. The faces of the
 /// syntax are all pushed before this one, so that the colour of the callout wins
 /// over the faint colour of its markup.
 pub fn title(drawn: &mut Drawn, line: &Line) {
-    let Some((marker, callout)) = callout(line) else {
-        return;
-    };
-    if !callout.title {
-        return;
+    for (marker, callout) in line.prefix.iter().filter_map(callout).filter(|(_, callout)| callout.title) {
+        let face = Face { bold: true, tone: tone(callout.kind), ..Face::default() };
+        drawn.faces.push((marker.end..line.range.end, face));
     }
-    let face = Face { bold: true, tone: tone(callout.kind), ..Face::default() };
-    drawn.faces.push((marker.end..line.range.end, face));
 }
 
 // The ten places a later task plugs in: see the comment at the top of this
@@ -164,7 +163,9 @@ pub fn title(drawn: &mut Drawn, line: &Line) {
 #[derive(Default)]
 pub struct State {
     /// The box drawn for the line, by the start of the line on screen.
-    boxes: HashMap<usize, Boxed>,
+    boxes: HashMap<usize, Vec<Boxed>>,
+    version: u64,
+    scopes: HashMap<usize, Range<usize>>,
     /// Whether a callout is folded, by what makes it that callout: how a
     /// callout is drawn, not what the note says.
     folded: HashMap<Key, bool>,
@@ -179,8 +180,10 @@ pub struct State {
 #[derive(Clone, Copy)]
 struct Boxed {
     /// The callout this line belongs to, which a click on its title asks for.
-    key: Key,
+    key: Option<Key>,
     callout: Callout,
+    left: Pixels,
+    right: Pixels,
     /// Whether the line is the first of its callout: the box rounds its top.
     top: bool,
     /// Whether the line is the last of its callout: the box rounds its bottom.
@@ -212,99 +215,137 @@ pub fn allowed(
     _from: usize,
     _to: usize,
 ) -> Option<usize> {
-    let (_, kind) = callout(line)?;
-    if kind.title {
-        return None;
-    }
-    let title = first(syntax, index)?;
-    if !folded(syntax, title, state)? {
-        return None;
-    }
-    syntax.lines.get(title).map(|title| title.range.end)
+    let depth = hidden(syntax, index, line, state)?;
+    syntax.lines.get(first(syntax, index, depth, state)?).map(|title| title.range.end)
 }
 
-/// What a line of this kind draws of its own, below its text or instead of it:
-/// nothing, the text is the line.
-pub fn own(
-    syntax: &Syntax,
-    index: usize,
-    line: &Line,
-    state: &mut State,
-    space: &Space<'_>,
-    _text_system: &WindowTextSystem,
-) -> Option<Own> {
-    if !crate::reading::formats(space.mode) || space.style.single_line {
-        return None;
+impl State {
+    #[cfg(test)]
+    pub(super) fn box_insets(&self, start: usize) -> Vec<(Pixels, Pixels)> {
+        self.boxes.get(&start).into_iter().flatten().map(|boxed| (boxed.left, boxed.right)).collect()
     }
-    state.pending = false;
-    let (_, kind) = callout(line)?;
-    let title = first(syntax, index)?;
-    let key = key(syntax, title)?;
-    let folded_now = folded(syntax, title, state)?;
-    let top = title == index;
-    let next = syntax.lines.get(index + 1).is_some_and(belongs);
-    // A folded body is not on screen: the box rounds its bottom at the title.
-    let bottom = !next || (top && folded_now);
-    state.boxes.insert(line.range.start, Boxed { key, callout: *kind, top, bottom, folded: folded_now });
-    if top || !folded_now {
-        return None;
-    }
-    if space.caret.touches(&line.range) {
-        // The caret was put into the body: the callout unfolds rather than
-        // swallowing it.
-        state.folded.insert(key, false);
-        return None;
-    }
-    // A folded body takes no height.
-    Some(Own { height: px(0.), instead: true })
-}
 
-/// The first line of the callout that holds the line at `index`.
-fn first(syntax: &Syntax, index: usize) -> Option<usize> {
-    let mut index = index;
-    loop {
-        let line = syntax.lines.get(index)?;
-        let (_, callout) = callout(line)?;
-        if callout.title {
-            return Some(index);
+    pub(crate) fn begin(&mut self, buffer: &Buffer) {
+        self.pending = false;
+        let version = buffer.version();
+        if self.version == version {
+            return;
         }
-        index = index.checked_sub(1)?;
+        let previous = std::mem::replace(&mut self.version, version);
+        self.scopes.clear();
+        self.boxes.clear();
+        if self.folded.is_empty() {
+            return;
+        }
+        let Some(splice) = buffer.last_splice.as_ref().filter(|_| previous + 1 == version) else {
+            self.folded.clear();
+            return;
+        };
+        let (old, new_len) = splice.change();
+        self.folded = std::mem::take(&mut self.folded)
+            .into_iter()
+            .filter_map(|(mut key, folded)| {
+                if old.contains(&key.anchor) {
+                    return None;
+                }
+                if old.end <= key.anchor {
+                    key.anchor = key.anchor - old.len() + new_len;
+                }
+                Some((key, folded))
+            })
+            .collect();
     }
 }
 
-/// Whether the callout that starts at `title` is folded, from the `-` or `+` of
-/// its type the first time the line is drawn.
-fn folded(syntax: &Syntax, title: usize, state: &mut State) -> Option<bool> {
-    let key = key(syntax, title)?;
-    Some(*state.folded.entry(key).or_insert(key.fold == Some(true)))
+fn hidden(syntax: &Syntax, index: usize, line: &Line, state: &mut State) -> Option<usize> {
+    line.prefix.iter().enumerate().find_map(|(depth, prefix)| {
+        let (_, kind) = callout(prefix)?;
+        let default = kind.fold?;
+        if kind.title {
+            return None;
+        }
+        let folded = if state.folded.is_empty() {
+            default
+        } else {
+            let title = first(syntax, index, depth, state)?;
+            let key = key(syntax.lines.get(title)?.prefix.get(depth)?, depth)?;
+            state.folded.get(&key).copied().unwrap_or(default)
+        };
+        folded.then_some(depth)
+    })
 }
 
-/// What makes a callout that callout while the lines above it come and go: its
-/// type, the way its type line folds, and how many callouts of that type start
-/// before it. A fold is kept by this rather than by the offset of the line, so
-/// that a line typed or deleted above it does not lose it.
+/// A folded ancestor takes no height, even for rows which own a separate block.
+pub(crate) fn hides(syntax: &Syntax, index: usize, line: &Line, state: &mut State, caret: &Caret<'_>) -> bool {
+    while let Some(depth) = hidden(syntax, index, line, state) {
+        if !caret.touches(&line.range) {
+            return true;
+        }
+        let Some(title) = first(syntax, index, depth, state) else { break };
+        let Some(key) =
+            syntax.lines.get(title).and_then(|line| line.prefix.get(depth)).and_then(|prefix| key(prefix, depth))
+        else {
+            break;
+        };
+        state.folded.insert(key, false);
+    }
+    false
+}
+
+/// Remember the local run at this depth instead of walking back to its title for every row.
+fn first(syntax: &Syntax, index: usize, depth: usize, state: &mut State) -> Option<usize> {
+    if let Some(scope) = state.scopes.get(&depth).filter(|scope| scope.contains(&index)) {
+        return Some(scope.start);
+    }
+    let mut title = index;
+    while belongs(syntax.lines.get(title)?, depth) {
+        title = title.checked_sub(1)?;
+    }
+    syntax.lines.get(title)?.prefix.get(depth).and_then(callout)?;
+    let end = index + 1 + syntax.lines.iter().skip(index + 1).take_while(|line| belongs(line, depth)).count();
+    state.scopes.insert(depth, title..end);
+    Some(title)
+}
+
+/// Prepare each ancestor's backdrop, from the outside in, independently of the content owner.
+pub(crate) fn prepare(syntax: &Syntax, index: usize, line: &Line, state: &mut State) {
+    let mut left = px(0.);
+    let mut right = px(0.);
+    let mut boxes = Vec::new();
+    for (depth, prefix) in line.prefix.iter().enumerate() {
+        if let Some((_, kind)) = callout(prefix) {
+            let key = key(prefix, depth);
+            let folded = key.and_then(|key| state.folded.get(&key).copied()).or(kind.fold).unwrap_or(false);
+            let top = kind.title;
+            let next = syntax.lines.get(index + 1).is_some_and(|line| belongs(line, depth));
+            let bottom = !next || (top && folded);
+            boxes.push(Boxed { key, callout: *kind, left, right, top, bottom, folded });
+            right += PAD;
+        }
+        left += prefix_inset(prefix);
+    }
+    if !boxes.is_empty() {
+        state.boxes.insert(line.range.start, boxes);
+    }
+}
+
+/// A fold override is anchored to the start of its callout markup and shifts with edits above it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     kind: &'static str,
-    fold: Option<bool>,
-    number: usize,
+    fold: bool,
+    depth: usize,
+    anchor: usize,
 }
 
-/// The identity of the callout that starts at `title`.
-fn key(syntax: &Syntax, title: usize) -> Option<Key> {
-    let (_, mine) = callout(syntax.lines.get(title)?)?;
-    let number = syntax.lines.iter().take(title).filter(|line| starts_like(line, mine)).count();
-    Some(Key { kind: name(mine.kind), fold: mine.fold, number })
-}
-
-/// Whether a line starts a callout that reads like the callout of `mine`.
-fn starts_like(line: &Line, mine: &Callout) -> bool {
-    callout(line).is_some_and(|(_, other)| other.title && other.kind == mine.kind && other.fold == mine.fold)
+fn key(prefix: &Prefix, depth: usize) -> Option<Key> {
+    let (marker, kind) = callout(prefix)?;
+    Some(Key { kind: name(kind.kind), fold: kind.fold.filter(|_| kind.title)?, depth, anchor: marker.end })
 }
 
 /// Whether a line is one of the body lines of a callout that started above it.
-fn belongs(line: &Line) -> bool {
-    callout(line).is_some_and(|(_, callout)| !callout.title)
+fn belongs(line: &Line, depth: usize) -> bool {
+    line.prefix.get(depth).and_then(callout).is_some_and(|(_, callout)| !callout.title)
 }
 
 /// What a line of this kind paints of its own, before or after its text: the
@@ -313,58 +354,65 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     if stage != Stage::Before || !crate::reading::formats(painted.mode) {
         return;
     }
-    boxed(line, state, painted);
-    // Over the box of the callout: a task on one of its lines is a task as
-    // anywhere else.
-    list::paint_task(line, stage, painted);
+    if let Some(boxes) = state.boxes.get(&line.range.start) {
+        for boxed in boxes {
+            boxed.paint(painted);
+        }
+    }
 }
 
-/// Paints the box of a callout over the line, and the icon of its type and the
-/// chevron that folds it on the line of its title.
-fn boxed(line: &Line, state: &State, painted: &mut Painted<'_>) {
-    let Some((_, callout)) = callout(line) else {
-        return;
-    };
-    let Some(boxed) = state.boxes.get(&line.range.start) else {
-        return;
-    };
-    let colour = tone(callout.kind).colour(painted.style);
-    let down = if boxed.top { RADIUS_S } else { px(0.) };
-    let up = if boxed.bottom { RADIUS_S } else { px(0.) };
-    let corners = Corners { top_left: down, top_right: down, bottom_right: up, bottom_left: up };
-    let boxed_bounds = painted.bounds;
-    painted.window.paint_quad(fill(boxed_bounds, colour.opacity(BOX_ALPHA)).corner_radii(corners));
-    if !boxed.callout.title {
-        return;
+impl Boxed {
+    fn bounds(self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            point(bounds.left() + self.left, bounds.top()),
+            size((bounds.size.width - self.left - self.right).max(px(0.)), bounds.size.height),
+        )
     }
-    let place = Bounds::new(
-        point(boxed_bounds.left() + PAD, boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.),
-        size(ICON_SIZE, ICON_SIZE),
-    );
-    // Headless tests have no assets, where painting an icon draws nothing.
-    if let Err(error) = painted.window.paint_svg(
-        place,
-        icon(boxed.callout.kind).path().into(),
-        TransformationMatrix::unit(),
-        colour,
-        painted.cx,
-    ) {
-        eprintln!("olivin-editor: cannot paint a callout icon: {error}");
-    }
-    // A callout with a `-` or a `+` after its type folds: a chevron at the right
-    // end of the title says which way.
-    if boxed.callout.fold.is_none() {
-        return;
-    }
-    let chevron = if boxed.folded { IconName::ChevronRight } else { IconName::ChevronDown };
-    let place = Bounds::new(
-        point(boxed_bounds.right() - PAD - ICON_SIZE, boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.),
-        size(ICON_SIZE, ICON_SIZE),
-    );
-    if let Err(error) =
-        painted.window.paint_svg(place, chevron.path().into(), TransformationMatrix::unit(), colour, painted.cx)
-    {
-        eprintln!("olivin-editor: cannot paint a callout chevron: {error}");
+
+    /// Paints the box over the line, and the icon and chevron on the title.
+    fn paint(self, painted: &mut Painted<'_>) {
+        let boxed = self;
+        let colour = tone(boxed.callout.kind).colour(painted.style);
+        let down = if boxed.top { RADIUS_S } else { px(0.) };
+        let up = if boxed.bottom { RADIUS_S } else { px(0.) };
+        let corners = Corners { top_left: down, top_right: down, bottom_right: up, bottom_left: up };
+        let boxed_bounds = self.bounds(painted.bounds);
+        painted.window.paint_quad(fill(boxed_bounds, colour.opacity(BOX_ALPHA)).corner_radii(corners));
+        if !boxed.callout.title {
+            return;
+        }
+        let place = Bounds::new(
+            point(boxed_bounds.left() + PAD, boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.),
+            size(ICON_SIZE, ICON_SIZE),
+        );
+        // Headless tests have no assets, where painting an icon draws nothing.
+        if let Err(error) = painted.window.paint_svg(
+            place,
+            icon(boxed.callout.kind).path().into(),
+            TransformationMatrix::unit(),
+            colour,
+            painted.cx,
+        ) {
+            eprintln!("olivin-editor: cannot paint a callout icon: {error}");
+        }
+        // A callout with a `-` or a `+` after its type folds: a chevron at the right
+        // end of the title says which way.
+        if boxed.callout.fold.is_none() {
+            return;
+        }
+        let chevron = if boxed.folded { IconName::ChevronRight } else { IconName::ChevronDown };
+        let place = Bounds::new(
+            point(
+                boxed_bounds.right() - PAD - ICON_SIZE,
+                boxed_bounds.top() + (boxed_bounds.size.height - ICON_SIZE) / 2.,
+            ),
+            size(ICON_SIZE, ICON_SIZE),
+        );
+        if let Err(error) =
+            painted.window.paint_svg(place, chevron.path().into(), TransformationMatrix::unit(), colour, painted.cx)
+        {
+            eprintln!("olivin-editor: cannot paint a callout chevron: {error}");
+        }
     }
 }
 
@@ -402,24 +450,19 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
         // A task on a line of the callout is ticked as one anywhere else.
         return answer;
     }
-    let Some((_, kind)) = callout(line) else {
-        return Answer::Pass;
-    };
-    if !kind.title || kind.fold.is_none() || !click.bounds.contains(&click.point) {
-        return Answer::Pass;
-    }
-    if click.point.x < click.bounds.right() - CHEVRON {
-        // Off the chevron: the caret goes where the click landed.
-        return Answer::Pass;
-    }
-    let Some(key) = state.boxes.get(&line.range.start).map(|boxed| boxed.key) else {
+    let Some(key) = state.boxes.get(&line.range.start).and_then(|boxes| {
+        boxes.iter().rev().find_map(|boxed| {
+            let bounds = boxed.bounds(click.bounds);
+            (bounds.contains(&click.point) && click.point.x >= bounds.right() - CHEVRON).then_some(boxed.key).flatten()
+        })
+    }) else {
         return Answer::Pass;
     };
     if std::mem::replace(&mut state.pending, true) {
         // The second delivery of one click: the callout is already folded.
         return Answer::Repaint;
     }
-    let folded = state.folded.entry(key).or_insert(kind.fold == Some(true));
+    let folded = state.folded.entry(key).or_insert(key.fold);
     *folded = !*folded;
     Answer::Repaint
 }
@@ -465,7 +508,8 @@ mod tests {
     fn the_text_of_a_callout_wraps_twelve_before_the_right_edge_of_its_box() {
         let note = syntax("> [!tip] A title\n> body\n");
         let line = note.lines.get(1).cloned().expect("a body line");
-        let marker = callout(&line).map(|(marker, _)| marker.clone()).expect("the marker of a callout");
+        let marker =
+            line.prefix.iter().find_map(callout).map(|(marker, _)| marker.clone()).expect("the marker of a callout");
         let away = Caret { cursor: usize::MAX, selection: None };
         let mut drawn = Drawn::default();
         draw(&note, &mut drawn, &marker, &line, &away, true);

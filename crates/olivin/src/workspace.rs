@@ -41,7 +41,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful, Subscription, Window, div,
+    prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
@@ -83,6 +84,8 @@ mod passages;
 mod passages_tests;
 #[path = "recovery.rs"]
 pub(crate) mod recovery;
+#[path = "tab_drag.rs"]
+mod tab_drag;
 
 /// The height of the window header that holds the tabs.
 const HEADER_HEIGHT: f32 = 40.;
@@ -268,6 +271,8 @@ pub struct Workspace {
     editor_mode: Mode,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
+    /// The tab being dragged, while one is.
+    tab_drag: tab_drag::TabDrag,
     /// Whether the links panel is shown.
     links_shown: bool,
     /// The graph's filters.
@@ -457,6 +462,7 @@ impl Workspace {
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
             splitter_drag: None,
+            tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
             graph_options: GraphOptions::default(),
             graph_mode: GraphMode::Vault,
@@ -2316,6 +2322,7 @@ impl Render for Workspace {
             return slides;
         }
         let theme = theme(cx).clone();
+        self.tab_drag.begin_frame();
         self.preview_check();
         // The search panel stands in place of the file tree while it is shown.
         let left: AnyElement = match self.search.clone() {
@@ -2474,6 +2481,7 @@ impl Render for Workspace {
                             .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
                     }),
             )
+            .children(self.tab_drag_layer(cx))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.splitter_drag.is_some() {
                     this.drag_splitter(event.position, window, cx);
@@ -2483,6 +2491,13 @@ impl Render for Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_tab(event.position, cx)))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
+            )
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
+            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
