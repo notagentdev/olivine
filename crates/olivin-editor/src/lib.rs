@@ -33,6 +33,8 @@ mod reading;
 mod reading_tests;
 #[cfg(test)]
 mod renumber_tests;
+#[cfg(test)]
+mod scale_tests;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
@@ -54,7 +56,7 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, PADDING, Style, text_width};
+use crate::layout::{Column, Layout, PADDING, Style, scaled_text_width};
 
 pub use blocks::embed::Embed;
 pub use format::{EditorCommand, commands};
@@ -255,6 +257,8 @@ pub struct Editor {
     column_x: Column,
     selecting: bool,
     mode: Mode,
+    scale: f32,
+    center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
     suggest: suggest::State,
@@ -292,6 +296,8 @@ impl Editor {
             column_x: Column::default(),
             selecting: false,
             mode: Mode::LivePreview,
+            scale: 1.,
+            center_vertically: false,
             find: None,
             suggest: suggest::State::default(),
             passages: passage::State::default(),
@@ -335,6 +341,30 @@ impl Editor {
             self.update_suggestions(cx);
         }
         cx.notify();
+    }
+
+    /// Scales the note's text and maximum column width, but not a one-line field.
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
+        if self.is_input() || scale.is_nan() {
+            return;
+        }
+        let scale = scale.clamp(0.5, 4.);
+        if self.scale != scale {
+            self.scale = scale;
+            cx.notify();
+        }
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// Centers a short note vertically. Longer notes scroll as usual.
+    pub fn set_center_vertically(&mut self, center: bool, cx: &mut Context<Self>) {
+        if !self.is_input() && self.center_vertically != center {
+            self.center_vertically = center;
+            cx.notify();
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -1149,11 +1179,10 @@ impl Render for Editor {
                         let width = if single_line || nested {
                             bounds.size.width
                         } else {
-                            px(text_width(f32::from(bounds.size.width)))
+                            px(scaled_text_width(f32::from(bounds.size.width), editor.scale))
                         };
                         let left = bounds.left() + (bounds.size.width - width) / 2.;
-                        let column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
-                        prepaint_column.set(column);
+                        let mut column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
 
                         let colors = theme(cx);
                         let style = Style {
@@ -1162,7 +1191,7 @@ impl Render for Editor {
                             size: if single_line {
                                 text_style.font_size.to_pixels(window.rem_size())
                             } else {
-                                FONT_TEXT
+                                FONT_TEXT * editor.scale
                             },
                             color: colors.text,
                             muted: colors.text_muted,
@@ -1175,7 +1204,11 @@ impl Render for Editor {
                             hues: colors.palette,
                             single_line,
                         };
-                        let (viewport, scroll) = editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
+                        let (mut viewport, scroll) =
+                            editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
+                        if editor.center_vertically && !nested {
+                            viewport.height = (viewport.height - px(2. * PADDING)).max(px(0.));
+                        }
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
                         layout.fold.disabled = nested || single_line;
@@ -1194,6 +1227,7 @@ impl Render for Editor {
                         );
                         code_colours::launch(editor, prepaint_entity.downgrade(), cx);
                         if nested {
+                            prepaint_column.set(column);
                             return;
                         }
                         if prepaint_reveal.get() {
@@ -1233,6 +1267,11 @@ impl Render for Editor {
                                 prepaint_scroll_x.set(wanted.max(px(0.)));
                             }
                         }
+                        if editor.center_vertically {
+                            let spare = viewport.height - layout.height();
+                            column.origin.y += spare.max(px(0.)) / 2.;
+                        }
+                        prepaint_column.set(column);
                         prepaint_scroll.set(prepared);
                     },
                     move |bounds, (), window, cx| {

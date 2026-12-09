@@ -90,6 +90,7 @@ commands! {
     MoveTabLeft, "workspace:move-tab-left", "Move tab to the group on the left", None;
     FocusGroupRight, "workspace:focus-group-right", "Focus the group on the right", None;
     FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
+    StartPresentation, "slides:start", "Start presentation", None;
 }
 
 pub fn all() -> &'static [Command] {

@@ -21,6 +21,8 @@ mod groups;
 pub(crate) mod note_menu;
 #[path = "preview.rs"]
 mod preview;
+#[path = "slides.rs"]
+pub(crate) mod slides;
 #[path = "unique.rs"]
 mod unique;
 #[path = "unlinked.rs"]
@@ -301,6 +303,7 @@ pub struct Workspace {
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
     recovery: recovery::Recovery,
+    slides: Option<slides::Slides>,
     /// The folds of the notes, kept with the vault.
     folds: folds::Folds,
     /// The search panel, while it stands in for the file tree.
@@ -419,6 +422,7 @@ impl Workspace {
         let open_daily = session.config().daily.open_at_start;
         let mut workspace = Self {
             recovery: recovery::Recovery::new(session.vault().root(), cx),
+            slides: None,
             folds: folds::Folds::load(session.vault().root()),
             session,
             passages: passages::Passages::default(),
@@ -2260,6 +2264,9 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(slides) = self.slides_element(cx) {
+            return slides;
+        }
         let theme = theme(cx).clone();
         self.preview_check();
         // The search panel stands in place of the file tree while it is shown.
@@ -2365,6 +2372,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
+                this.start_slides(this.active_note(), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
             .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
@@ -2423,6 +2433,7 @@ impl Render for Workspace {
                         ),
                 ))
             })
+            .into_any_element()
     }
 }
 
