@@ -23,6 +23,7 @@ pub mod session;
 pub mod sidebar;
 pub mod switcher;
 pub mod tabs;
+pub mod tags;
 pub mod tree;
 pub mod workspace;
 
@@ -49,6 +50,8 @@ mod commands_tests;
 mod move_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod tags_tests;
 #[cfg(test)]
 mod ui_tests;
 

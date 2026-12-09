@@ -20,6 +20,7 @@ pub(crate) enum RightTab {
     #[default]
     Links,
     Outline,
+    Tags,
 }
 
 impl RightTab {
@@ -28,6 +29,7 @@ impl RightTab {
         match self {
             Self::Links => "links",
             Self::Outline => "outline",
+            Self::Tags => "tags",
         }
     }
 
@@ -36,6 +38,7 @@ impl RightTab {
         match name {
             "links" => Some(Self::Links),
             "outline" => Some(Self::Outline),
+            "tags" => Some(Self::Tags),
             _ => None,
         }
     }
