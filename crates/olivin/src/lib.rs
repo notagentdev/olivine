@@ -12,6 +12,7 @@ use olivin_ui::{IconName, RADIUS_S, icon};
 pub mod commands;
 pub mod footnotes;
 pub mod graph_bar;
+pub mod graph_slider;
 pub mod keys;
 pub mod links;
 pub mod live;
@@ -67,6 +68,8 @@ mod empty_tab_tests;
 mod folds_tests;
 #[cfg(test)]
 mod footnotes_tests;
+#[cfg(test)]
+mod graph_controls_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
