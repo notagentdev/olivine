@@ -445,9 +445,9 @@ fn a_one_line_field_has_the_word_deletes_and_nothing_else(cx: &mut TestAppContex
 #[test]
 fn the_table_of_commands_is_in_order_with_unique_ids_and_keys() {
     let table = commands();
-    assert_eq!(table.len(), 24);
+    assert_eq!(table.len(), 29);
     assert_eq!(table.first().map(|command| command.id), Some("editor:toggle-bold"));
-    assert_eq!(table.last().map(|command| command.id), Some("editor:open-search-replace"));
+    assert_eq!(table.last().map(|command| command.id), Some("editor:unfold-all"));
     let mut ids: Vec<_> = table.iter().map(|command| command.id).collect();
     ids.sort_unstable();
     ids.dedup();
