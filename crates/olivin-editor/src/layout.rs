@@ -202,6 +202,12 @@ struct Paragraph {
     shaped: Option<Rc<Shaped>>,
 }
 
+/// A visual row or a source line currently replaced by a block.
+pub(crate) enum LineTarget {
+    Y(Pixels),
+    Offset(usize),
+}
+
 /// What the paragraphs of a frame are laid out with.
 struct Pass<'a> {
     syntax: &'a Syntax,
@@ -337,7 +343,8 @@ impl Layout {
             }
             let mut state = state.borrow_mut();
             state.code.advance(buffer);
-            rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden(), &mut state.code);
+            state.diagram.advance(buffer);
+            rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden(), &mut state);
         }
         let (refresh_embeds, focused_embed) = {
             let state = state.borrow();
@@ -375,18 +382,44 @@ impl Layout {
         let to = scroll + viewport.height + self.line_height;
         let live = pass.live();
         let drawn_mode = if pass.single_line { Mode::Source } else { pass.mode };
+        let mut diagrams = state.borrow().diagram.frame(drawn_mode);
+        let mut diagram_shift = px(0.);
+        let caret = Caret { cursor, selection };
         for paragraph in paragraphs.iter_mut() {
             let index = paragraph.index;
-            let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
+            let top = paragraph.top + diagram_shift;
+            let mut on_screen = top + paragraph.height > from && top < to;
+            let is_code = paragraph.owner == blocks::Owner::Code;
+            let diagram = if is_code {
+                paragraph.line.as_ref().and_then(|line| diagrams.own(&state, line, text, &caret, on_screen))
+            } else {
+                None
+            };
+            if let Some(own) = diagram.filter(|own| own.instead) {
+                diagram_shift += own.height - paragraph.height;
+                paragraph.own = Some(own);
+                paragraph.height = own.height;
+                paragraph.band = false;
+                paragraph.shaped = None;
+                continue;
+            }
+            if is_code && let Some(previous) = paragraph.own.take() {
+                let base = if previous.instead { paragraph.line_height } else { paragraph.height - previous.height };
+                let height = base + diagram.map_or(px(0.), |own| own.height);
+                diagram_shift += height - paragraph.height;
+                paragraph.height = height;
+                paragraph.band = true;
+                paragraph.own = diagram;
+                on_screen = top + height > from && top < to;
+            }
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
-            if !on_screen && !at_cursor && focused_embed != Some(paragraph.start) {
+            if !on_screen && !at_cursor && diagram.is_none() && focused_embed != Some(paragraph.start) {
                 // A shaped line pays for itself only while it is shown: the text
                 // system holds the whole shape of it. The height stays.
                 paragraph.shaped = None;
                 continue;
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
-            let caret = Caret { cursor, selection };
             let drawn = timed!(
                 "draw",
                 blocks::draw_with_code(pass.syntax, index, line, &caret, drawn_mode, Some(&state.borrow().code))
@@ -417,10 +450,13 @@ impl Layout {
                 mode: pass.mode,
                 caret,
             };
-            paragraph.own = timed!(
-                "own",
-                blocks::own(pass.syntax, text, &caret, &mut state.borrow_mut(), index, &space, text_system)
-            );
+            let previous_height = paragraph.height;
+            paragraph.own = diagram.or_else(|| {
+                timed!(
+                    "own",
+                    blocks::own(pass.syntax, text, &caret, &mut state.borrow_mut(), index, &space, text_system)
+                )
+            });
             let own = paragraph.own;
             let shape_width = pass.width - paragraph.inset - paragraph.right;
             let wrap = wrap_width(&pass, shape_width, paragraph.unwrapped);
@@ -472,6 +508,9 @@ impl Layout {
             if let Some(own) = own {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
+            }
+            if diagram.is_some() {
+                diagram_shift += paragraph.height - previous_height;
             }
         }
 
@@ -903,7 +942,7 @@ impl Layout {
             let mut index = start;
             if visible.first().is_some_and(|p| p.band) {
                 while let Some(previous) =
-                    index.checked_sub(1).filter(|&i| self.paragraphs.get(i).is_some_and(|p| p.band))
+                    index.checked_sub(1).filter(|&i| self.paragraphs.get(i).is_some_and(|p| p.band && p.own.is_none()))
                 {
                     index = previous;
                 }
@@ -914,15 +953,19 @@ impl Layout {
                     continue;
                 }
                 let first = index;
-                while self.paragraphs.get(index).is_some_and(|paragraph| paragraph.band) {
+                while let Some(paragraph) = self.paragraphs.get(index).filter(|paragraph| paragraph.band) {
                     index += 1;
+                    if paragraph.own.is_some() {
+                        break;
+                    }
                 }
                 let last = index.saturating_sub(1);
                 let (Some(first), Some(last)) = (self.paragraphs.get(first), self.paragraphs.get(last)) else {
                     continue;
                 };
                 let top = origin.y + first.top;
-                let height = last.top + last.height - first.top;
+                let below = last.own.filter(|own| !own.instead).map_or(px(0.), |own| own.height);
+                let height = last.top + last.height - first.top - below;
                 if top + height >= from && top <= to {
                     let band = Bounds::new(point(origin.x, top), size(self.width, height));
                     window.paint_quad(fill(band, style.surface).corner_radii(RADIUS_S));
@@ -931,6 +974,9 @@ impl Layout {
         });
 
         for paragraph in visible {
+            if paragraph.height == px(0.) {
+                continue;
+            }
             let top = origin.y + paragraph.top;
             // The block of the line paints of its own twice: under its text, and
             // over it. A line it draws instead of its text has no text to paint.
@@ -1094,10 +1140,10 @@ impl Layout {
         self.paragraph_at(offset).map_or(self.line_height, |paragraph| paragraph.line_height)
     }
 
-    /// The top of the line `direction` (-1 up, 1 down) from `offset`, in
-    /// document pixels. `None` when the move leaves the paragraph and there is
+    /// The target one line `direction` (-1 up, 1 down) from `offset`.
+    /// `None` when the move leaves the paragraph and there is
     /// no other: off the first line of the note, or off the last.
-    pub fn line_target(&self, offset: usize, direction: f32) -> Option<Pixels> {
+    pub(crate) fn line_target(&self, offset: usize, direction: f32) -> Option<LineTarget> {
         let index = self.paragraphs.iter().position(|paragraph| offset <= paragraph.end)?;
         let paragraph = self.paragraphs.get(index)?;
         let caret = self.caret(offset).y;
@@ -1106,16 +1152,33 @@ impl Layout {
         let half = paragraph.line_height * 0.5;
         if direction < 0. {
             if caret > paragraph.top + half {
-                return Some(caret - paragraph.line_height);
+                return Some(LineTarget::Y(caret - paragraph.line_height));
             }
             // The line above is the last line of the paragraph before.
             let previous = self.paragraphs.get(index.checked_sub(1)?)?;
-            return Some((previous.top + previous.height - previous.line_height).max(px(0.)));
+            if previous.owner == blocks::Owner::Code && previous.own.is_some_and(|own| own.instead) {
+                return Some(LineTarget::Offset(previous.start));
+            }
+            let space_below = previous
+                .own
+                .filter(|own| !own.instead && previous.owner == blocks::Owner::Code)
+                .map_or(px(0.), |own| own.height);
+            return Some(LineTarget::Y(
+                (previous.top + previous.height - space_below - previous.line_height).max(px(0.)),
+            ));
         }
-        if caret + paragraph.line_height < paragraph.top + paragraph.height - half {
-            return Some(caret + paragraph.line_height);
+        let space_below = paragraph
+            .own
+            .filter(|own| !own.instead && paragraph.owner == blocks::Owner::Code)
+            .map_or(px(0.), |own| own.height);
+        if caret + paragraph.line_height < paragraph.top + paragraph.height - space_below - half {
+            return Some(LineTarget::Y(caret + paragraph.line_height));
         }
-        Some(self.paragraphs.get(index.checked_add(1)?)?.top)
+        let next = self.paragraphs.get(index.checked_add(1)?)?;
+        if next.owner == blocks::Owner::Code && next.own.is_some_and(|own| own.instead) {
+            return Some(LineTarget::Offset(next.start));
+        }
+        Some(LineTarget::Y(next.top))
     }
 
     /// Whether the document is a one-line input field.
@@ -1218,24 +1281,27 @@ fn rebuild(
     text: &str,
     survivors: &[(usize, Rc<Shaped>)],
     hidden: &[Range<usize>],
-    code: &mut blocks::code::State,
+    state: &mut blocks::State,
 ) {
     let lines = paragraphs.len();
     let kept =
         |index: usize| survivors.binary_search_by_key(&index, |(at, _)| *at).ok().and_then(|at| survivors.get(at));
     // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
     paragraphs.clear();
-    code.begin();
+    state.code.begin();
+    state.diagram.begin();
     fold::each_visible_line(pass.syntax, text, hidden, |index, range| {
         let paragraph = paragraph(pass, text, index, range, kept(index));
         if !pass.single_line
             && let Some(line) = paragraph.line.as_ref().filter(|line| line.kind == LineKind::Fence)
         {
-            code.fence(pass.syntax, text, index, line);
+            state.code.fence(pass.syntax, text, index, line);
+            state.diagram.fence(pass.syntax, text, index, line);
         }
         paragraphs.push(paragraph);
     });
-    code.end(hidden);
+    state.code.end(hidden);
+    state.diagram.end(hidden);
     // Matching shaped lines by position only holds while no line was added or removed.
     if paragraphs.len() != lines {
         for paragraph in paragraphs.iter_mut() {
