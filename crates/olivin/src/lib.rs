@@ -17,6 +17,7 @@ pub mod live;
 pub mod outline;
 pub mod palette;
 pub mod picker;
+pub mod properties;
 pub mod root;
 pub mod search_panel;
 pub mod session;
@@ -45,6 +46,7 @@ pub fn init(cx: &mut App) {
     switcher::init(cx);
     search_panel::init(cx);
     settings_view::init(cx);
+    properties::init(cx);
 }
 
 #[cfg(test)]
@@ -53,6 +55,8 @@ mod commands_tests;
 mod move_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod properties_tests;
 #[cfg(test)]
 mod settings_view_tests;
 #[cfg(test)]

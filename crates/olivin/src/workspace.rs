@@ -43,6 +43,7 @@ use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
 use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteRow};
+use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
@@ -72,16 +73,19 @@ const DOCUMENT_MIN_WIDTH: f32 = 320.;
 const AUTOSAVE: Duration = Duration::from_secs(1);
 /// How long after the last change the outline of the note is worked out again.
 const OUTLINE_DELAY: Duration = Duration::from_millis(300);
+/// How long the properties tab waits for the next key before it reads the note again.
+const PROPERTIES_DELAY: Duration = Duration::from_millis(200);
 /// The height of the strip of tabs at the top of the right panel.
 const RIGHT_TAB_HEIGHT: f32 = 36.;
 /// The side of one tab in that strip.
 const RIGHT_TAB: f32 = 28.;
 /// The tabs of the right panel, in the order they are shown: the tab its icon
 /// stands for, the selector the tests click and the tooltip.
-const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 3] = [
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 4] = [
     (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
     (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
     (settings::RightTab::Tags, IconName::Tag, "right-tab-tags", "Tags"),
+    (settings::RightTab::Properties, IconName::Info, "right-tab-properties", "Properties"),
 ];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
@@ -210,6 +214,7 @@ pub struct Workspace {
     links: Entity<LinksPanel>,
     outline: Entity<Outline>,
     tags: Entity<TagsPanel>,
+    properties: Entity<PropertiesPanel>,
     /// The tab of the right panel on screen.
     right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
@@ -303,6 +308,9 @@ impl Workspace {
         let links = cx.new(LinksPanel::new);
         let outline = cx.new(Outline::new);
         let tags = cx.new(TagsPanel::new);
+        let properties = cx.new(PropertiesPanel::new);
+        cx.subscribe_in(&properties, window, |this, _, event: &PropertiesEvent, _, cx| this.write_property(event, cx))
+            .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
             let TagsEvent::Search(tag) = event;
             if this.search.is_none() {
@@ -366,6 +374,7 @@ impl Workspace {
             links,
             outline,
             tags,
+            properties,
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
@@ -511,6 +520,7 @@ impl Workspace {
         self.refresh(cx);
         self.set_links(cx);
         self.set_outline(cx);
+        self.set_properties(cx);
         self.show_embeds(index, cx);
         self.show_mentions(cx);
     }
@@ -542,6 +552,7 @@ impl Workspace {
                 self.refresh(cx);
                 self.set_links(cx);
                 self.set_outline(cx);
+                self.set_properties(cx);
                 self.show_mentions(cx);
             }
         }
@@ -580,6 +591,7 @@ impl Workspace {
         let generation = tab.save.changed();
         let target = tab.target.clone();
         let outlined = target.clone();
+        self.properties_later(target.clone(), generation, cx);
         self.refresh(cx);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(OUTLINE_DELAY).await;
@@ -664,6 +676,7 @@ impl Workspace {
             self.set_tags(cx);
         }
         self.set_outline(cx);
+        self.set_properties(cx);
         // A board shows notes: a save or a change on disk may have touched one.
         let canvases: Vec<usize> = self
             .tabs
@@ -881,6 +894,53 @@ impl Workspace {
         }
     }
 
+    /// Shows the properties of the active tab's note, or that there is no note.
+    fn set_properties(&mut self, cx: &mut Context<Self>) {
+        if !self.links_shown || self.right_tab != settings::RightTab::Properties {
+            return;
+        }
+        let (note, properties) = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
+                (Some(path.clone()), olivin_markdown::properties(view.read(cx).text()))
+            }
+            _ => (None, Vec::new()),
+        };
+        let panel = self.properties.clone();
+        panel.update(cx, |panel, cx| panel.set_properties(note, properties, cx));
+    }
+
+    /// Shows the properties again a moment after the last key, when their tab is shown.
+    fn properties_later(&mut self, target: Target, generation: u64, cx: &mut Context<Self>) {
+        if self.right_tab != settings::RightTab::Properties {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PROPERTIES_DELAY).await;
+            this.update(cx, |this, cx| {
+                if let Some(index) = this.index_of(&target)
+                    && this.tabs.get(index).is_some_and(|tab| tab.save.due(generation))
+                {
+                    this.set_properties(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Writes what the properties tab asks for into the open note, as one step of its undo.
+    fn write_property(&mut self, event: &PropertiesEvent, cx: &mut Context<Self>) {
+        let Some(Tab { kind: TabKind::Note(view), .. }) = self.active.and_then(|index| self.tabs.get(index)) else {
+            return;
+        };
+        let view = view.clone();
+        let text = view.read(cx).text().to_owned();
+        if let Some(edit) = crate::properties::edit_for(&text, event) {
+            view.update(cx, |editor, cx| editor.edit(&edit, cx));
+        }
+        self.set_properties(cx);
+    }
+
     /// Shows another tab of the right panel, and keeps the choice.
     fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
         if self.right_tab == tab {
@@ -889,6 +949,7 @@ impl Workspace {
         self.right_tab = tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.set_properties(cx);
         self.save_settings(cx);
         cx.notify();
     }
@@ -897,6 +958,7 @@ impl Workspace {
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
         self.set_tags(cx);
+        self.set_properties(cx);
         cx.notify();
     }
 
@@ -909,6 +971,7 @@ impl Workspace {
         self.right_tab = settings.right_tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.set_properties(cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
@@ -2037,6 +2100,7 @@ impl Workspace {
             settings::RightTab::Links => self.links.clone().into_any_element(),
             settings::RightTab::Outline => self.outline.clone().into_any_element(),
             settings::RightTab::Tags => self.tags.clone().into_any_element(),
+            settings::RightTab::Properties => self.properties.clone().into_any_element(),
         };
         div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
     }
@@ -2305,6 +2369,11 @@ impl Workspace {
     /// The tab of the right panel on screen.
     pub(crate) fn tags_for_test(&self) -> &Entity<TagsPanel> {
         &self.tags
+    }
+
+    #[cfg(test)]
+    pub(crate) fn properties_for_test(&self) -> &Entity<PropertiesPanel> {
+        &self.properties
     }
 
     #[cfg(test)]
