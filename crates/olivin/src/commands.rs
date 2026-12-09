@@ -76,6 +76,9 @@ commands! {
     InsertTemplate, "editor:insert-template", "Insert template", None;
     InsertDate, "editor:insert-date", "Insert current date", None;
     InsertTime, "editor:insert-time", "Insert current time", None;
+    ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
+    BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
+    BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;
 }
 
 pub fn all() -> &'static [Command] {

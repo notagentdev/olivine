@@ -1,0 +1,382 @@
+//! Headless tests of the bookmarks: the list, its file, the panel and its menu.
+
+use std::fs;
+
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use olivin_vault::VaultEvent;
+use serde_json::{Value, json};
+
+use crate::root::Launch;
+use crate::sidebar::SidebarEvent;
+use crate::ui_tests::{
+    Fixture, active_path, advance, apply, bounds, click, disk, opening, path, repaint, right_click, row_of, start,
+    status, workspace,
+};
+use crate::workspace::Workspace;
+
+const FILE: &str = ".olivin/bookmarks.json";
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+    notes: &[&str],
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let launch = Launch { open: notes.iter().map(|note| (*note).into()).collect(), ..opening(fixture) };
+    let (root, cx) = start(cx, fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    (ws, cx)
+}
+
+/// The rows of the panel: the name and whether it is drawn as gone.
+fn list(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<(String, bool)> {
+    cx.read(|app| ws.read(app).bookmarks_for_test(app))
+}
+
+fn names(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    list(cx, ws).into_iter().map(|(name, _)| name).collect()
+}
+
+fn file(fixture: &Fixture) -> Value {
+    serde_json::from_str(&disk(fixture, FILE)).expect("the bookmarks file is JSON")
+}
+
+fn items(fixture: &Fixture) -> Vec<Value> {
+    file(fixture)["items"].as_array().cloned().unwrap_or_default()
+}
+
+/// Runs a command from the palette.
+fn run(cx: &mut VisualTestContext, title: &str) {
+    cx.simulate_keystrokes("secondary-p");
+    cx.simulate_input(title);
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+}
+
+fn show(cx: &mut VisualTestContext) {
+    click(cx, "bookmarks-toggle");
+    repaint(cx);
+}
+
+fn menu(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<&'static str> {
+    cx.read(|app| ws.read(app).sidebar_for_test().read(app).menu_for_test())
+}
+
+fn seed(files: &[(&str, &str)], bookmarks: Value) -> Fixture {
+    let text = bookmarks.to_string();
+    let mut all = files.to_vec();
+    all.push((FILE, &text));
+    Fixture::new(&all)
+}
+
+#[gpui::test]
+fn the_active_tab_is_bookmarked_once(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    run(cx, "Bookmark the active tab");
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md"})]);
+    assert_eq!(status(cx, &ws), None);
+    show(cx);
+    bounds(cx, "bookmark-row-0");
+    assert_eq!(list(cx, &ws), [("a".to_owned(), false)]);
+
+    run(cx, "Bookmark the active tab");
+    assert_eq!(status(cx, &ws).as_deref(), Some("Already bookmarked"));
+    assert_eq!(items(&fixture).len(), 1);
+
+    // The button at the top of the panel does the same.
+    click(cx, "bookmarks-add");
+    repaint(cx);
+    assert_eq!(items(&fixture).len(), 1);
+}
+
+#[gpui::test]
+fn the_button_at_the_top_bookmarks_the_active_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx);
+    assert_eq!(list(cx, &ws), []);
+    bounds(cx, "no-bookmarks");
+    click(cx, "bookmarks-add");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["a"]);
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md"})]);
+}
+
+#[gpui::test]
+fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("notes/b.md", "two")]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+
+    right_click(cx, &row_of(cx, &ws, "a.md"));
+    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Bookmark"]);
+    click(cx, "menu-item-2");
+    repaint(cx);
+    right_click(cx, &row_of(cx, &ws, "notes"));
+    assert_eq!(menu(cx, &ws), ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]);
+    click(cx, "menu-item-4");
+    repaint(cx);
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md"}), json!({"type": "folder", "path": "notes"})]);
+    assert_eq!(names(cx, &ws), ["a", "notes"]);
+
+    right_click(cx, &row_of(cx, &ws, "a.md"));
+    assert_eq!(menu(cx, &ws).last(), Some(&"Remove bookmark"));
+    click(cx, "menu-item-2");
+    repaint(cx);
+    right_click(cx, &row_of(cx, &ws, "notes"));
+    assert_eq!(menu(cx, &ws).last(), Some(&"Remove bookmark"));
+    click(cx, "menu-item-4");
+    repaint(cx);
+    assert!(items(&fixture).is_empty());
+    assert!(names(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn the_current_search_is_bookmarked_and_a_click_runs_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "alpha"), ("b.md", "alpha too"), ("c.md", "nothing")]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+
+    // With no search there is nothing to bookmark.
+    run(cx, "Bookmark the current search");
+    assert!(items_missing(&fixture));
+
+    cx.simulate_keystrokes("secondary-shift-f");
+    repaint(cx);
+    cx.simulate_input("alpha");
+    repaint(cx);
+    run(cx, "Bookmark the current search");
+    assert_eq!(items(&fixture), [json!({"type": "search", "query": "alpha"})]);
+    assert_eq!(names(cx, &ws), ["alpha"]);
+
+    show(cx);
+    assert!(cx.read(|app| ws.read(app).search_for_test().is_none()));
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    let search = cx.read(|app| ws.read(app).search_for_test().cloned()).expect("the search panel is shown");
+    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), "alpha");
+    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("2 notes"));
+}
+
+fn items_missing(fixture: &Fixture) -> bool {
+    !fixture.root.join(FILE).exists()
+}
+
+#[gpui::test]
+fn a_click_opens_a_file_and_shows_a_folder_in_the_tree(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "one"), ("notes/b.md", "two")],
+        json!({"items": [{"type": "file", "path": "a.md"}, {"type": "folder", "path": "notes"}]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(names(cx, &ws), ["a", "notes"]);
+    show(cx);
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert!(cx.read(|app| ws.read(app).bookmarks_shown_for_test()), "the panel stays");
+
+    click(cx, "bookmark-row-1");
+    repaint(cx);
+    assert!(!cx.read(|app| ws.read(app).bookmarks_shown_for_test()));
+    let rows = cx.read(|app| ws.read(app).sidebar_for_test().read(app).rows_for_test());
+    assert_eq!(rows, ["notes", "notes/b.md", "a.md"]);
+    bounds(cx, "row-2");
+}
+
+#[gpui::test]
+fn a_bookmark_is_renamed_moved_and_removed_from_its_menu(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2"), ("c.md", "3")],
+        json!({"items": [{"type": "file", "path": "a.md"}, {"type": "file", "path": "b.md"}, {"type": "file", "path": "c.md"}]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+
+    right_click(cx, "bookmark-row-0");
+    for item in ["bookmark-menu-0", "bookmark-menu-1", "bookmark-menu-2", "bookmark-menu-3"] {
+        bounds(cx, item);
+    }
+    click(cx, "bookmark-menu-0");
+    repaint(cx);
+    cx.simulate_input("First");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["First", "b", "c"]);
+    assert_eq!(items(&fixture)[0], json!({"type": "file", "path": "a.md", "title": "First"}));
+
+    // An empty title gives the name of the file back; escape leaves the title alone.
+    right_click(cx, "bookmark-row-0");
+    click(cx, "bookmark-menu-0");
+    repaint(cx);
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["First", "b", "c"]);
+    right_click(cx, "bookmark-row-0");
+    click(cx, "bookmark-menu-0");
+    repaint(cx);
+    cx.simulate_keystrokes("backspace enter");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["a", "b", "c"]);
+    assert_eq!(items(&fixture)[0], json!({"type": "file", "path": "a.md"}));
+
+    right_click(cx, "bookmark-row-0");
+    click(cx, "bookmark-menu-2");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["b", "a", "c"]);
+    assert_eq!(items(&fixture)[1]["path"], "a.md");
+    right_click(cx, "bookmark-row-1");
+    click(cx, "bookmark-menu-1");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["a", "b", "c"]);
+    assert_eq!(items(&fixture)[0]["path"], "a.md");
+
+    right_click(cx, "bookmark-row-1");
+    click(cx, "bookmark-menu-3");
+    repaint(cx);
+    assert_eq!(names(cx, &ws), ["a", "c"]);
+    assert_eq!(items(&fixture).len(), 2);
+}
+
+#[gpui::test]
+fn bookmarks_follow_a_rename_a_move_and_a_delete_made_in_the_app(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "one"), ("notes/b.md", "two"), ("notes/sub/c.md", "three"), ("archive/d.md", "four")],
+        json!({"items": [
+            {"type": "file", "path": "a.md"},
+            {"type": "file", "path": "notes/b.md"},
+            {"type": "folder", "path": "notes/sub"},
+            {"type": "file", "path": "archive/d.md"},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+
+    // Renamed in the tree.
+    right_click(cx, &row_of(cx, &ws, "a.md"));
+    click(cx, "menu-item-0");
+    repaint(cx);
+    cx.simulate_input("z");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert_eq!(items(&fixture)[0]["path"], "z.md");
+
+    // A folder moved with what is in it.
+    let sidebar = cx.read(|app| ws.read(app).sidebar_for_test().clone());
+    sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::Move { from: path("notes"), into: Some(path("archive")) }));
+    repaint(cx);
+    let paths: Vec<String> =
+        items(&fixture).iter().map(|item| item["path"].as_str().unwrap_or_default().to_owned()).collect();
+    assert_eq!(paths, ["z.md", "archive/notes/b.md", "archive/notes/sub", "archive/d.md"]);
+    assert_eq!(list(cx, &ws).iter().filter(|(_, gone)| *gone).count(), 0);
+
+    // A delete removes the bookmark, and those below a folder.
+    right_click(cx, &row_of(cx, &ws, "z.md"));
+    click(cx, "menu-item-1");
+    repaint(cx);
+    assert_eq!(items(&fixture).len(), 3);
+    right_click(cx, &row_of(cx, &ws, "archive"));
+    click(cx, "menu-item-3");
+    repaint(cx);
+    assert!(items(&fixture).is_empty());
+    assert!(names(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn a_file_deleted_outside_the_app_is_drawn_as_gone_and_says_so(cx: &mut TestAppContext) {
+    let fixture = seed(&[("a.md", "one"), ("b.md", "two")], json!({"items": [{"type": "file", "path": "a.md"}]}));
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(list(cx, &ws), [("a".to_owned(), false)]);
+
+    fs::remove_file(fixture.root.join("a.md")).expect("remove the file");
+    apply(cx, &ws, vec![VaultEvent::Removed(path("a.md"))]);
+    advance(cx, 100);
+    assert_eq!(list(cx, &ws), [("a".to_owned(), true)]);
+    assert_eq!(items(&fixture).len(), 1);
+
+    show(cx);
+    click(cx, "bookmark-row-0");
+    repaint(cx);
+    assert_eq!(status(cx, &ws).as_deref(), Some("a.md is not in the vault any more"));
+    assert!(active_path(cx, &ws).is_none());
+}
+
+#[gpui::test]
+fn what_the_app_does_not_know_stays_and_a_broken_file_stays_until_a_bookmark_is_added(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "one"), ("b.md", "two")],
+        json!({"version": 3, "items": [
+            {"type": "file", "path": "a.md", "icon": "star"},
+            {"type": "group", "items": []},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &["b.md"]);
+    run(cx, "Bookmark the active tab");
+    assert_eq!(
+        file(&fixture),
+        json!({"version": 3, "items": [
+            {"type": "file", "path": "a.md", "icon": "star"},
+            {"type": "file", "path": "b.md"},
+            {"type": "group", "items": []},
+        ]})
+    );
+    assert_eq!(names(cx, &ws), ["a", "b"]);
+}
+
+#[gpui::test]
+fn a_file_that_is_no_json_is_no_bookmarks_and_is_not_overwritten_before_an_add(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), (FILE, "not json {")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx);
+    bounds(cx, "no-bookmarks");
+    assert_eq!(disk(&fixture, FILE), "not json {");
+    click(cx, "bookmarks-add");
+    repaint(cx);
+    assert_eq!(items(&fixture), [json!({"type": "file", "path": "a.md"})]);
+    assert_eq!(names(cx, &ws), ["a"]);
+}
+
+#[gpui::test]
+fn the_list_is_there_when_the_vault_is_opened_again_and_every_vault_has_its_own(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    {
+        let (_, cx) = open(cx, &fixture, &["a.md"]);
+        run(cx, "Bookmark the active tab");
+    }
+    let (ws, cx) = open(cx, &fixture, &[]);
+    assert_eq!(names(cx, &ws), ["a"]);
+
+    let other = Fixture::new(&[("x.md", "x")]);
+    let (ws, cx) = open(cx, &other, &[]);
+    assert!(names(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn the_third_toggle_switches_between_the_tree_the_search_and_the_bookmarks(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    bounds(cx, "row-0");
+
+    click(cx, "bookmarks-toggle");
+    repaint(cx);
+    bounds(cx, "no-bookmarks");
+    assert!(cx.read(|app| ws.read(app).bookmarks_shown_for_test()));
+
+    click(cx, "search-toggle");
+    repaint(cx);
+    bounds(cx, "search-field");
+    assert!(!cx.read(|app| ws.read(app).bookmarks_shown_for_test()));
+
+    click(cx, "bookmarks-toggle");
+    repaint(cx);
+    bounds(cx, "no-bookmarks");
+    assert!(cx.read(|app| ws.read(app).search_for_test().is_none()));
+    assert!(cx.read(|app| ws.read(app).bookmarks_shown_for_test()));
+
+    click(cx, "files-toggle");
+    repaint(cx);
+    bounds(cx, "row-0");
+    assert!(!cx.read(|app| ws.read(app).bookmarks_shown_for_test()));
+
+    run(cx, "Show bookmarks");
+    bounds(cx, "no-bookmarks");
+}

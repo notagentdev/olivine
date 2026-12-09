@@ -7,6 +7,8 @@
 
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "bookmarks.rs"]
+mod bookmarks;
 #[path = "daily.rs"]
 mod daily;
 #[path = "note_menu.rs"]
@@ -218,6 +220,9 @@ pub struct Workspace {
     outline: Entity<Outline>,
     tags: Entity<TagsPanel>,
     properties: Entity<PropertiesPanel>,
+    bookmarks: Entity<bookmarks::BookmarksPanel>,
+    /// Whether the bookmarks panel stands in for the file tree.
+    bookmarks_shown: bool,
     /// The tab of the right panel on screen.
     right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
@@ -313,6 +318,7 @@ impl Workspace {
         let outline = cx.new(Outline::new);
         let tags = cx.new(TagsPanel::new);
         let properties = cx.new(PropertiesPanel::new);
+        let bookmarks = bookmarks::panel(session.vault(), window, cx);
         cx.subscribe_in(&properties, window, |this, _, event: &PropertiesEvent, _, cx| this.write_property(event, cx))
             .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
@@ -379,6 +385,8 @@ impl Workspace {
             outline,
             tags,
             properties,
+            bookmarks,
+            bookmarks_shown: false,
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
@@ -416,6 +424,7 @@ impl Workspace {
             #[cfg(test)]
             embeds_trace: Vec::new(),
         };
+        workspace.sync_bookmarks(cx);
         if open_daily {
             workspace.daily_today(window, cx);
         }
@@ -676,6 +685,7 @@ impl Workspace {
             let entries = self.session.entries().to_vec();
             let sidebar = self.sidebar.clone();
             sidebar.update(cx, |sidebar, cx| sidebar.set_entries(entries, cx));
+            self.sync_bookmarks(cx);
         }
         if change.graph {
             self.set_graph(cx);
@@ -1047,6 +1057,8 @@ impl Workspace {
 
     /// Puts the file tree back in place of the search panel.
     fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.bookmarks_shown = false;
+        cx.notify();
         if self.search.is_some() {
             self.dismiss_search(window, cx);
         } else {
@@ -1165,15 +1177,30 @@ impl Workspace {
     fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let search_shown = self.search.is_some();
+        let bookmarks_shown = self.bookmarks_shown;
+        let files_shown = !search_shown && !bookmarks_shown;
         let links_shown = self.links_shown;
         let rest = |shown: bool| if shown { theme.accent_text } else { theme.text_muted };
         let hover = |shown: bool| if shown { theme.accent_text } else { theme.text };
-        let files =
-            chrome_icon_button("files-toggle", IconName::Files, &theme, rest(!search_shown), hover(!search_shown))
-                .on_click(cx.listener(|this, _, window, cx| this.show_files(window, cx)));
+        let files = chrome_icon_button("files-toggle", IconName::Files, &theme, rest(files_shown), hover(files_shown))
+            .on_click(cx.listener(|this, _, window, cx| this.show_files(window, cx)));
         let search =
             chrome_icon_button("search-toggle", IconName::Search, &theme, rest(search_shown), hover(search_shown))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
+        let bookmarks = chrome_icon_button(
+            "bookmarks-toggle",
+            IconName::Bookmark,
+            &theme,
+            rest(bookmarks_shown),
+            hover(bookmarks_shown),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            if this.bookmarks_shown {
+                this.show_files(window, cx);
+            } else {
+                this.show_bookmarks(window, cx);
+            }
+        }));
         let links = chrome_icon_button(
             "links-toggle",
             IconName::LayoutSidebarRight,
@@ -1203,7 +1230,8 @@ impl Workspace {
                     .w(px(RIBBON_WIDTH + self.sidebar_width))
                     .pl(px(FLOAT_GAP))
                     .child(files)
-                    .child(search),
+                    .child(search)
+                    .child(bookmarks),
                 "header-left",
             ))
             .child(div().flex().h_full().flex_1().min_w(px(0.)).child(tab_bar))
@@ -1525,6 +1553,7 @@ impl Workspace {
         })
         .detach();
         let handle = panel.read(cx).focus_handle(cx);
+        self.bookmarks_shown = false;
         self.search = Some(panel);
         window.focus(&handle);
         cx.notify();
@@ -1613,6 +1642,7 @@ impl Workspace {
             Ok(renamed) => renamed,
             Err(error) => return self.report(format!("cannot {action} {from}: {error}"), cx),
         };
+        self.bookmarks_follow(from, to, cx);
         // A tab that was on a moved file stays on it, caret and undo history included.
         for tab in &mut self.tabs {
             let Some(path) = tab.path().cloned() else { continue };
@@ -1647,6 +1677,7 @@ impl Workspace {
         match self.session.delete(path) {
             Ok(change) => {
                 let name = path.file_name().to_string();
+                self.bookmarks_forget(path, cx);
                 self.changed(change, cx);
                 self.report(format!("Moved {name} to the trash"), cx);
             }
@@ -1883,6 +1914,7 @@ impl Workspace {
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
+            SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
                     self.opened(path.clone(), cx, window);
@@ -2097,6 +2129,7 @@ impl Render for Workspace {
         // The search panel stands in place of the file tree while it is shown.
         let left: AnyElement = match self.search.clone() {
             Some(panel) => panel.into_any_element(),
+            None if self.bookmarks_shown => self.bookmarks.clone().into_any_element(),
             None => self.sidebar.clone().into_any_element(),
         };
         let modal = self
@@ -2149,6 +2182,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
             .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
             .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
             .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
                 if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
                 {
