@@ -166,7 +166,7 @@ impl State {
         let SpanKind::Image { target, .. } = &span.kind else { return None };
         let answer = answer_index(self, target)?;
         let height = self.note_height(answer, target, line.range.start)?;
-        let instead = mode == Mode::LivePreview && span.range == line.range && !caret.touches(&line.range);
+        let instead = crate::reading::formats(mode) && span.range == line.range && !caret.touches(&line.range);
         Some(Own { height: if instead { height } else { height + GAP }, instead })
     }
 
@@ -230,7 +230,7 @@ pub fn own(
     // A picture from the web is no link of the note: nothing resolves it.
     let web = is_web(target);
     let answer = if web { None } else { answer_of(state, target) };
-    if space.mode != Mode::LivePreview && !matches!(answer, Some((_, Embed::Note { .. }))) {
+    if !crate::reading::formats(space.mode) && !matches!(answer, Some((_, Embed::Note { .. }))) {
         state.placed.remove(&line.range.start);
         return None;
     }
@@ -259,7 +259,7 @@ pub fn own(
     };
     let name = box_name(space.style, text_system, &label, space.width - PAD * 2.);
     // An embed alone on its line is the whole line: it draws instead of its text.
-    let instead = space.mode == Mode::LivePreview && span.range == line.range && !space.caret.touches(&line.range);
+    let instead = crate::reading::formats(space.mode) && span.range == line.range && !space.caret.touches(&line.range);
     let height = if instead { size.height } else { size.height + GAP };
     let link = answer.map(|(link, _)| link.clone());
     let placed = Placed { kind, link, key: target.clone(), name, size };

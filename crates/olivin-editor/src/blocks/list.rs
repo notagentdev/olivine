@@ -14,9 +14,9 @@ use olivin_ui::{IconName, RADIUS_S, theme};
 
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
-use crate::Mode;
 use crate::display::Piece;
 use crate::inline::{Face, Tone};
+use crate::reading::{formats, on};
 
 /// How far the text of a level is pushed in.
 pub const INDENT: Pixels = px(24.);
@@ -134,7 +134,7 @@ impl Ticked {
     /// What a click on the box of the task of `line` does: ticks it, one edit
     /// and so one undo step. `None` when the click is for something else.
     pub fn click(&mut self, line: &Line, click: &Click) -> Option<Answer> {
-        if click.button != MouseButton::Left || click.modifiers.shift || click.mode != Mode::LivePreview {
+        if click.button != MouseButton::Left || click.modifiers.shift || !formats(click.mode) {
             return None;
         }
         let bounds = box_bounds(line, click.bounds)?;
@@ -402,7 +402,7 @@ pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painte
 /// Paints the box of the task of `line` in place of the characters it hides: a
 /// line of a quote or of a callout hands its own paint to this.
 pub fn paint_task(line: &Line, stage: Stage, painted: &mut Painted<'_>) {
-    if stage != Stage::Before || painted.mode != Mode::LivePreview {
+    if stage != Stage::Before || !formats(painted.mode) {
         return;
     }
     let Some(bounds) = box_bounds(line, painted.bounds) else {
@@ -465,16 +465,19 @@ pub fn rects(
 /// it, one undo step; a `secondary`-click on a footnote reference puts the
 /// caret at the start of the text of its definition.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
-    if click.button != MouseButton::Left || click.modifiers.shift || click.mode != Mode::LivePreview {
+    if click.button != MouseButton::Left || click.modifiers.shift || !formats(click.mode) {
         return Answer::Pass;
     }
-    if click.modifiers.secondary() {
+    // A plain click follows in the reading view.
+    if click.modifiers.secondary() || on(click.mode) {
         let refs = state.refs.get(&line.range.start);
         let reference = refs.and_then(|refs| refs.iter().find(|(range, _)| range.contains(&click.offset)));
-        let Some((_, target)) = reference else {
+        if let Some((_, target)) = reference {
+            return Answer::Edit(Edit::Select(*target..*target));
+        }
+        if click.modifiers.secondary() {
             return Answer::Pass;
-        };
-        return Answer::Edit(Edit::Select(*target..*target));
+        }
     }
     state.clicked.click(line, click).unwrap_or_default()
 }
