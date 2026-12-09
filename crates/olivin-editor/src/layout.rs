@@ -78,7 +78,11 @@ pub(crate) const MONOSPACE: &str = if cfg!(target_os = "macos") {
 /// The width of the text column in a view `width` wide: centred, at most
 /// `MAX_TEXT_WIDTH`, with `PADDING` free on both sides.
 pub fn text_width(view_width: f32) -> f32 {
-    (view_width - 2. * PADDING).clamp(0., MAX_TEXT_WIDTH)
+    scaled_text_width(view_width, 1.)
+}
+
+pub(crate) fn scaled_text_width(view_width: f32, scale: f32) -> f32 {
+    (view_width - 2. * PADDING).clamp(0., MAX_TEXT_WIDTH * scale)
 }
 
 /// The font size and the line height of a paragraph of `body` text: a heading
