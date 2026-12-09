@@ -23,6 +23,8 @@ mod layouts;
 pub(crate) mod note_menu;
 #[path = "preview.rs"]
 mod preview;
+#[path = "property_rename.rs"]
+mod property_rename;
 #[path = "slides.rs"]
 pub(crate) mod slides;
 #[path = "unique.rs"]
@@ -241,6 +243,7 @@ pub struct Workspace {
     sidebar: Entity<Sidebar>,
     groups: Groups,
     layouts: layouts::Layouts,
+    property_rename: property_rename::PropertyRename,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
@@ -368,6 +371,7 @@ impl Workspace {
                     panel.update(cx, |panel, cx| panel.set_query(query.clone(), cx));
                 }
             }
+            AllPropertiesEvent::Rename(key, notes) => this.rename_property_dialog(key, *notes, window, cx),
         })
         .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
@@ -413,7 +417,7 @@ impl Workspace {
         let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
         let this = cx.weak_entity();
         let live = match live::watch(session.vault(), cx, move |events, app| {
-            this.update(app, |workspace, cx| workspace.apply_events(events, cx)).ok();
+            this.update(app, |workspace, cx| workspace.apply_watched_events(events, cx)).ok();
         }) {
             Ok(live) => Some(live),
             Err(error) => {
@@ -428,6 +432,7 @@ impl Workspace {
             slides: None,
             folds: folds::Folds::load(session.vault().root()),
             layouts: layouts::Layouts::load(session.vault().root()),
+            property_rename: property_rename::PropertyRename::default(),
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -1512,7 +1517,8 @@ impl Workspace {
     fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
-        if self.palette.take().is_none() && switcher.is_none() && layouts.is_none() {
+        let property_rename = self.property_rename.dialog.take();
+        if self.palette.take().is_none() && switcher.is_none() && layouts.is_none() && property_rename.is_none() {
             return;
         }
         self.focus_active(window, cx);
@@ -2304,7 +2310,8 @@ impl Render for Workspace {
             .clone()
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
-            .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, cx));
@@ -2323,7 +2330,10 @@ impl Render for Workspace {
             .text_size(FONT_UI_SMALL)
             // The keys of the workspace are off while the settings are open.
             .when(
-                self.settings_view.is_none() && self.recovery.view.is_none() && self.layouts.picker.is_none(),
+                self.settings_view.is_none()
+                    && self.recovery.view.is_none()
+                    && self.layouts.picker.is_none()
+                    && self.property_rename.dialog.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {

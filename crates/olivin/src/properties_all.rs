@@ -5,8 +5,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, Focusable, Stateful, WeakEntity, deferred, div, prelude::*, px, relative,
-    uniform_list,
+    AnyElement, Context, Div, EventEmitter, Focusable, MouseButton, Pixels, Point, Stateful, WeakEntity, anchored,
+    deferred, div, prelude::*, px, relative, uniform_list,
 };
 use olivin_index::{PropertyCount, PropertyFact, PropertyKind, SearchIndex};
 use olivin_markdown::{PropertyValue, properties};
@@ -19,6 +19,7 @@ use crate::workspace::note_menu::{menu_item, menu_surface};
 pub(crate) enum AllPropertiesEvent {
     ModeChanged,
     Search(String),
+    Rename(String, u32),
 }
 
 impl EventEmitter<AllPropertiesEvent> for PropertiesPanel {}
@@ -35,6 +36,7 @@ pub(crate) struct AllProperties {
     pub(crate) shown: bool,
     sort: Sort,
     sort_menu: bool,
+    row_menu: Option<(Point<Pixels>, String, u32)>,
     revision: Option<u64>,
     rows: Rc<Vec<PropertyCount>>,
     #[cfg(test)]
@@ -114,6 +116,7 @@ impl AllProperties {
                                 window.focus(&panel.focus_handle(cx));
                                 panel.all.shown = show_all;
                                 panel.all.sort_menu = false;
+                                panel.all.row_menu = None;
                                 cx.emit(AllPropertiesEvent::ModeChanged);
                                 cx.notify();
                             }
@@ -168,6 +171,7 @@ impl AllProperties {
                 .into_any_element();
         }
         let rows = self.rows.clone();
+        let row_theme = theme.clone();
         let panel = cx.entity().downgrade();
         #[cfg(test)]
         let drawn = self.drawn.clone();
@@ -175,13 +179,33 @@ impl AllProperties {
             .child(
                 uniform_list("properties-all-rows", rows.len(), move |range: Range<usize>, _, _| {
                     let elements: Vec<_> =
-                        range.filter_map(|i| rows.get(i).map(|property| row(property, &panel, &theme))).collect();
+                        range.filter_map(|i| rows.get(i).map(|property| row(property, &panel, &row_theme))).collect();
                     #[cfg(test)]
                     drawn.set(drawn.get() + elements.len());
                     elements
                 })
                 .h_full(),
             )
+            .children(self.row_menu.as_ref().map(|(position, key, notes)| {
+                let (key, notes) = (key.clone(), *notes);
+                deferred(
+                    anchored().position(*position).snap_to_window().child(
+                        menu_surface(&theme)
+                            .w(px(184.))
+                            .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
+                                panel.all.row_menu = None;
+                                cx.notify();
+                            }))
+                            .child(menu_item("properties-all-rename".into(), "Rename…", theme.text, &theme).on_click(
+                                cx.listener(move |panel, _, _, cx| {
+                                    panel.all.row_menu = None;
+                                    cx.emit(AllPropertiesEvent::Rename(key.clone(), notes));
+                                    cx.notify();
+                                }),
+                            )),
+                    ),
+                )
+            }))
             .into_any_element()
     }
 
@@ -213,7 +237,9 @@ fn query(key: &str) -> String {
 
 fn row(property: &PropertyCount, panel: &WeakEntity<PropertiesPanel>, theme: &Theme) -> Stateful<Div> {
     let panel = panel.clone();
+    let menu_panel = panel.clone();
     let key = property.key.clone();
+    let (menu_key, notes) = (key.clone(), property.notes);
     let hover = theme.surface_hover;
     named(
         div().flex().items_center().gap_1().w_full().h(px(26.)).pl(px(8.)).pr(px(12.)).rounded(RADIUS_S),
@@ -226,5 +252,14 @@ fn row(property: &PropertyCount, panel: &WeakEntity<PropertiesPanel>, theme: &Th
     .child(div().flex_none().text_size(FONT_UI_SMALLER).text_color(theme.text_faint).child(property.notes.to_string()))
     .on_click(move |_, _, cx| {
         panel.update(cx, |_, cx| cx.emit(AllPropertiesEvent::Search(query(&key)))).ok();
+    })
+    .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+        cx.stop_propagation();
+        menu_panel
+            .update(cx, |panel, cx| {
+                panel.all.row_menu = Some((event.position, menu_key.clone(), notes));
+                cx.notify();
+            })
+            .ok();
     })
 }
