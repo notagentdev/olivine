@@ -1252,7 +1252,9 @@ impl Vault {
 - `create_new`: `AlreadyExists(path)` when a file or a folder has that path, and nothing is written then. No other
   process sees a part of the text, and of two callers that create the same path at the same moment exactly one
   succeeds: the file of the other is never replaced. It is how the app makes a daily note.
-- `templates(folder)` reads that folder and what is below it, not the whole vault.
+  A path that has a symlink among its parts is refused (`Io`, permission denied): it could leave the vault.
+- `templates(folder)` reads that folder and what is below it, not the whole vault. A folder that is missing, is
+  a file or is a symlink has no templates; `scan` still passes on every error of its walk.
 
 ### olivin (the app): file recovery
 
