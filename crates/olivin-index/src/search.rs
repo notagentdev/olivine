@@ -1,14 +1,16 @@
 //! Full-text search over the notes of a vault: which notes contain the words of
 //! a query, and where.
 
+use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use olivin_core::VaultPath;
 
 use crate::properties::PropertyIndex;
-use crate::query::{Query, fold};
+use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
 
 /// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
 /// and before it.
@@ -16,6 +18,42 @@ const CUT_AFTER: usize = 200;
 const CUT_BEFORE: usize = 60;
 /// At most this many lines of one note are reported.
 pub(crate) const MAX_LINES: usize = 5;
+
+/// The order the notes of a search come in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchSort {
+    /// Notes whose path contains every term first, then the higher count, then the smaller path.
+    #[default]
+    Relevance,
+    /// By file name, case ignored, then the path.
+    NameAscending,
+    /// By file name, case ignored, then the path, the last name first.
+    NameDescending,
+    /// The latest change first.
+    ModifiedNewest,
+    /// The latest change last.
+    ModifiedOldest,
+    /// The latest creation first.
+    CreatedNewest,
+    /// The latest creation last.
+    CreatedOldest,
+}
+
+/// How a search compares terms and orders its results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions {
+    /// Whether a term is matched with its case, unless `ignore-case:` holds it.
+    pub match_case: bool,
+    /// The order of the results.
+    pub sort: SearchSort,
+}
+
+/// When a note was changed and created, as the file system said.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTimes {
+    pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
+}
 
 /// One line of a note that contains a term of the query.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +81,14 @@ pub struct SearchResult {
     pub lines: Vec<LineHit>,
 }
 
+/// The notes a search returns, and whether its expressions ran out of their time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchOutcome {
+    pub results: Vec<SearchResult>,
+    /// The regular expressions of the query ran out of their time: notes may be missing.
+    pub cut_short: bool,
+}
+
 /// The text of every note, searchable by word.
 #[derive(Clone, Default)]
 pub struct SearchIndex {
@@ -51,6 +97,8 @@ pub struct SearchIndex {
     /// The tags of the notes that have them.
     tags: BTreeMap<VaultPath, Arc<Vec<String>>>,
     pub(crate) property_index: PropertyIndex,
+    /// The times of the notes that were given them.
+    times: BTreeMap<VaultPath, FileTimes>,
 }
 
 /// What the index keeps per note.
@@ -81,6 +129,13 @@ impl SearchIndex {
         self.notes.remove(path);
         self.tags.remove(path);
         self.property_index.remove(path);
+        self.times.remove(path);
+    }
+
+    /// Sets or replaces when a note was changed and created. Forgets it with
+    /// the note on [`SearchIndex::remove`].
+    pub fn set_times(&mut self, path: &VaultPath, times: FileTimes) {
+        self.times.insert(path.clone(), times);
     }
 
     /// Sets or replaces the tags of a note, as `parse` found them.
@@ -94,11 +149,19 @@ impl SearchIndex {
 
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
+        let budget = Budget::new();
         self.notes
             .iter()
             .filter(|(path, note)| {
                 let tags = self.tags.get(*path).map_or(&[][..], |tags| tags.as_slice());
-                query.matches_folded(&note.lower_path, Some(&note.lower), tags, self.property_index.for_note(path))
+                let viewed = Viewed::new(
+                    Some((path.as_str(), &note.lower_path)),
+                    Some((&note.text, &note.lower)),
+                    tags,
+                    self.property_index.for_note(path),
+                )
+                .within(&budget);
+                query.matches_viewed(&viewed)
             })
             .map(|(path, _)| path.clone())
             .collect()
@@ -110,83 +173,138 @@ impl SearchIndex {
     /// whose path contains every term come first, then the higher occurrence
     /// count, then the smaller path. An empty query matches nothing.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        let query = Query::parse(query);
+        self.search_with(query, SearchOptions::default(), limit).results
+    }
+
+    /// As [`SearchIndex::search`], comparing and ordering with `options`.
+    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
+        let query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
-            return Vec::new();
+            return SearchOutcome::default();
         }
+        let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
         // count; a note that matches by `path:`, `file:` or `tag:` only has none.
         let terms = query.text_terms();
+        // The file name is only worth reading for an order that uses it.
+        let by_name = matches!(options.sort, SearchSort::NameAscending | SearchSort::NameDescending);
 
-        // (name match, count, path) instead of a whole result: the lines are
-        // only worth building for the notes that are returned.
-        let mut found: Vec<(bool, u32, &VaultPath)> = Vec::new();
+        // A candidate instead of a whole result: the lines are only worth
+        // building for the notes that are returned.
+        let mut found: Vec<Candidate<'_>> = Vec::new();
         for (path, note) in &self.notes {
             let tags = self.tags.get(path).map_or(&[][..], |tags| tags.as_slice());
-            if !query.matches_folded(&note.lower_path, Some(&note.lower), tags, self.property_index.for_note(path)) {
+            let viewed = Viewed::new(
+                Some((path.as_str(), &note.lower_path)),
+                Some((&note.text, &note.lower)),
+                tags,
+                self.property_index.for_note(path),
+            )
+            .within(&budget);
+            if !query.matches_viewed(&viewed) {
                 continue;
             }
-            let name_match = terms.iter().all(|term| note.lower_path.contains(term.as_str()));
-            let count = terms.iter().fold(0u32, |count, term| {
-                let occurrences = note.lower.matches(term.as_str()).count();
-                count.saturating_add(u32::try_from(occurrences).unwrap_or(u32::MAX))
-            });
-            found.push((name_match, count, path));
+            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, &budget));
+            let count = terms
+                .iter()
+                .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)));
+            let name = if by_name { fold(name_of(path.as_str())) } else { String::new() };
+            let times = self.times.get(path).copied().unwrap_or_default();
+            found.push(Candidate { path, name, name_match, count, times });
         }
 
-        // Stable: equal pairs keep the path order of the map.
-        found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        // Stable: equal candidates keep the path order of the map.
+        found.sort_by(|a, b| compare(options.sort, a, b));
         found.truncate(limit);
-        found
+        let results = found
             .into_iter()
-            .map(|(name_match, count, path)| SearchResult {
-                path: path.clone(),
-                name_match,
-                count,
-                lines: self.notes.get(path).map_or_else(Vec::new, |note| hits(note, &terms)),
+            .map(|candidate| SearchResult {
+                path: candidate.path.clone(),
+                name_match: candidate.name_match,
+                count: candidate.count,
+                lines: self.notes.get(candidate.path).map_or_else(Vec::new, |note| hits(note, &terms, &budget)),
             })
-            .collect()
+            .collect();
+        SearchOutcome { results, cut_short: budget.cut_short() }
     }
 }
 
+/// A note the query matches, before its lines are built.
+struct Candidate<'a> {
+    path: &'a VaultPath,
+    /// The file name lower-cased, for an order by name.
+    name: String,
+    name_match: bool,
+    count: u32,
+    times: FileTimes,
+}
+
+/// The file name of `path`: its last segment.
+fn name_of(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// How `a` and `b` come in the order `sort`.
+fn compare(sort: SearchSort, a: &Candidate<'_>, b: &Candidate<'_>) -> Ordering {
+    match sort {
+        SearchSort::Relevance => b.name_match.cmp(&a.name_match).then_with(|| b.count.cmp(&a.count)),
+        SearchSort::NameAscending => a.name.cmp(&b.name).then_with(|| a.path.cmp(b.path)),
+        SearchSort::NameDescending => b.name.cmp(&a.name).then_with(|| a.path.cmp(b.path)),
+        SearchSort::ModifiedNewest => by_time(a.times.modified, b.times.modified, true, a.path, b.path),
+        SearchSort::ModifiedOldest => by_time(a.times.modified, b.times.modified, false, a.path, b.path),
+        SearchSort::CreatedNewest => by_time(a.times.created, b.times.created, true, a.path, b.path),
+        SearchSort::CreatedOldest => by_time(a.times.created, b.times.created, false, a.path, b.path),
+    }
+}
+
+/// Two times, newest or oldest first, a missing time after every time, equal
+/// times by path.
+fn by_time(
+    a: Option<SystemTime>,
+    b: Option<SystemTime>,
+    newest: bool,
+    path_a: &VaultPath,
+    path_b: &VaultPath,
+) -> Ordering {
+    let order = match (a, b) {
+        (Some(a), Some(b)) => {
+            if newest {
+                b.cmp(&a)
+            } else {
+                a.cmp(&b)
+            }
+        }
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    };
+    order.then_with(|| path_a.cmp(path_b))
+}
+
 /// The first lines of `note` that contain a term.
-fn hits(note: &Note, terms: &[String]) -> Vec<LineHit> {
+fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
     if terms.is_empty() {
         return Vec::new();
     }
     let mut hits = Vec::new();
-    let mut offset = 0;
-    for (line, raw) in note.text.split('\n').enumerate() {
-        let start = offset;
-        offset += raw.len() + 1;
-        let Some(lower) = note.lower.get(start..start + raw.len()) else {
+    for (index, range) in lines(&note.text).into_iter().enumerate() {
+        let offset = range.start;
+        let (Some(text), Some(lower)) = (note.text.get(range.clone()), note.lower.get(range)) else {
             continue;
         };
-        if !terms.iter().any(|term| lower.contains(term.as_str())) {
-            continue;
+        let mut ranges: Vec<Range<usize>> = Vec::new();
+        for term in terms {
+            term.push_ranges(text, lower, &mut ranges, budget);
         }
-        // A line break is `\n`, and `\r\n` on Windows; neither belongs to the text.
-        let text = raw.strip_suffix('\r').unwrap_or(raw);
-        let lower = lower.get(..text.len()).unwrap_or(lower);
-        if let Some(hit) = line_hit(u32::try_from(line).unwrap_or(u32::MAX), start, text, lower, terms) {
-            hits.push(hit);
-            if hits.len() >= MAX_LINES {
-                break;
-            }
+        let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, lower, ranges) else {
+            continue;
+        };
+        hits.push(hit);
+        if hits.len() >= MAX_LINES {
+            break;
         }
     }
     hits
-}
-
-/// One line of a note as a [`LineHit`], cut around the first match.
-fn line_hit(line: u32, offset: usize, text: &str, lower: &str, terms: &[String]) -> Option<LineHit> {
-    let mut ranges: Vec<Range<usize>> = Vec::new();
-    for term in terms {
-        for (start, found) in lower.match_indices(term.as_str()) {
-            ranges.push(start..start + found.len());
-        }
-    }
-    line_hit_from(line, offset, text, lower, ranges)
 }
 
 /// [`line_hit`] for byte ranges that are already found in `lower`.
@@ -231,6 +349,8 @@ mod tests {
     use super::*;
 
     use std::time::{Duration, Instant};
+
+    use crate::{PropertyFact, PropertyKind};
 
     fn path(text: &str) -> VaultPath {
         VaultPath::new(text).unwrap()
@@ -510,6 +630,237 @@ mod tests {
     }
 
     #[test]
+    fn regular_expressions_give_lines_and_a_count() {
+        let text = "plan for 2026-04-01 and 2026-04-02\ndate 2026-05-01\nno date here\n";
+        let index = index(&[("a.md", text), ("b.md", "nothing")]);
+        let results = index.search(r"/\d{4}-\d{2}-\d{2}/", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        let result = results.first().unwrap();
+        assert_eq!(result.count, 3);
+        assert_eq!(result.lines.len(), 2);
+        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [0, 1]);
+        assert_eq!(result.lines.first().map(|hit| hit.matches.len()), Some(2));
+        assert_eq!(result.lines.get(1).and_then(|hit| hit.matches.first()).cloned(), Some(5..15));
+        let first = result.lines.first().and_then(|hit| hit.matches.first()).cloned().unwrap();
+        assert_eq!(result.lines.first().and_then(|hit| hit.text.get(first)), Some("2026-04-01"));
+    }
+
+    #[test]
+    fn a_scope_counts_and_shows_only_its_own_lines_of_the_note() {
+        let text = "# First\nharbor here\n\n# Second\nnothing\n\n# Third\nharbor there\n";
+        let index = index(&[("a.md", text)]);
+        let results = index.search("section:harbor", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        let result = results.first().unwrap();
+        assert_eq!(result.count, 2);
+        assert_eq!(result.lines.iter().map(|hit| hit.line).collect::<Vec<_>>(), [1, 7]);
+        assert_eq!(result.lines.first().map(|hit| hit.text.as_str()), Some("harbor here"));
+        // A word next to a scope is still a term of the whole text.
+        assert_eq!(paths(&index.search("section:(second nothing)", 10)), ["a.md"]);
+        assert!(index.search("section:(second harbor)", 10).is_empty());
+    }
+
+    #[test]
+    fn a_property_term_has_no_lines_and_no_count() {
+        let mut index = index(&[("a.md", "harbor"), ("b.md", "harbor")]);
+        index.set_properties(
+            &path("a.md"),
+            vec![PropertyFact { key: "status".into(), kind: PropertyKind::Text, values: vec!["Draft".into()] }],
+        );
+        let results = index.search("[status:draft]", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        let result = results.first().unwrap();
+        assert_eq!(result.count, 0);
+        assert!(result.lines.is_empty());
+        // A property next to a word still shows that word.
+        let results = index.search("[status:draft] harbor", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| (result.count, result.lines.len())), Some((1, 1)));
+    }
+
+    #[test]
+    fn a_group_and_a_scope_give_lines() {
+        let index = index(&[("a.md", "- [ ] buy milk\n- [x] sell milk\n"), ("b.md", "milk")]);
+        let results = index.search("(buy OR sell)", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| result.count), Some(2));
+        assert_eq!(results.first().map(|result| result.lines.len()), Some(2));
+        let results = index.search("task-todo:milk", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        // The lines of a search are all the lines of the text that hold the term.
+        assert_eq!(results.first().map(|result| (result.count, result.lines.len())), Some((2, 2)));
+        assert_eq!(paths(&index.search("task-done:buy", 10)), Vec::<&str>::new());
+        assert_eq!(paths(&index.search("task-done:sell", 10)), ["a.md"]);
+        assert_eq!(paths(&index.search("task:buy", 10)), ["a.md"]);
+    }
+
+    #[test]
+    fn a_negated_term_gives_no_lines() {
+        let index = index(&[("a.md", "harbor quiet"), ("b.md", "harbor loud")]);
+        let results = index.search("harbor -loud", 10);
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| result.count), Some(1));
+        assert_eq!(results.first().map(|result| result.lines.len()), Some(1));
+        assert_eq!(paths(&index.search("harbor -loud", 10)), ["a.md"]);
+    }
+
+    fn time(seconds: u64) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(seconds)
+    }
+
+    fn sorted(index: &SearchIndex, sort: SearchSort, limit: usize) -> Vec<String> {
+        let options = SearchOptions { match_case: false, sort };
+        index
+            .search_with("harbor", options, limit)
+            .results
+            .iter()
+            .map(|result| result.path.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn every_order_comes_before_the_limit() {
+        let mut index = index(&[
+            ("b/Alpha.md", "harbor"),
+            ("a/zulu.md", "harbor"),
+            ("c/Mike.md", "harbor"),
+            ("d/bare.md", "harbor"),
+            ("e/none.md", "harbor"),
+        ]);
+        for (name, modified, created) in [
+            ("b/Alpha.md", Some(100), Some(50)),
+            ("a/zulu.md", Some(200), Some(100)),
+            ("c/Mike.md", Some(300), None),
+            ("d/bare.md", Some(100), None),
+            ("e/none.md", None, None),
+        ] {
+            index.set_times(&path(name), FileTimes { modified: modified.map(time), created: created.map(time) });
+        }
+        assert_eq!(
+            sorted(&index, SearchSort::Relevance, 10),
+            ["a/zulu.md", "b/Alpha.md", "c/Mike.md", "d/bare.md", "e/none.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::NameAscending, 10),
+            ["b/Alpha.md", "d/bare.md", "c/Mike.md", "e/none.md", "a/zulu.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::NameDescending, 10),
+            ["a/zulu.md", "e/none.md", "c/Mike.md", "d/bare.md", "b/Alpha.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::ModifiedNewest, 10),
+            ["c/Mike.md", "a/zulu.md", "b/Alpha.md", "d/bare.md", "e/none.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::ModifiedOldest, 10),
+            ["b/Alpha.md", "d/bare.md", "a/zulu.md", "c/Mike.md", "e/none.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::CreatedNewest, 10),
+            ["a/zulu.md", "b/Alpha.md", "c/Mike.md", "d/bare.md", "e/none.md"]
+        );
+        assert_eq!(
+            sorted(&index, SearchSort::CreatedOldest, 10),
+            ["b/Alpha.md", "a/zulu.md", "c/Mike.md", "d/bare.md", "e/none.md"]
+        );
+        // The order is made before `limit` cuts.
+        assert_eq!(sorted(&index, SearchSort::NameDescending, 1), ["a/zulu.md"]);
+        assert_eq!(sorted(&index, SearchSort::ModifiedNewest, 2), ["c/Mike.md", "a/zulu.md"]);
+        assert!(sorted(&index, SearchSort::ModifiedNewest, 0).is_empty());
+    }
+
+    #[test]
+    fn times_go_with_the_note() {
+        let mut index = index(&[("a.md", "harbor"), ("b.md", "harbor")]);
+        let old = FileTimes { modified: Some(time(1)), created: None };
+        index.set_times(&path("a.md"), FileTimes { modified: Some(time(100)), created: None });
+        index.set_times(&path("b.md"), old);
+        assert_eq!(sorted(&index, SearchSort::ModifiedNewest, 10), ["a.md", "b.md"]);
+        index.remove(&path("a.md"));
+        index.set(path("a.md"), "harbor");
+        // The time is gone with the note, so it comes after the one that has a time.
+        assert_eq!(sorted(&index, SearchSort::ModifiedNewest, 10), ["b.md", "a.md"]);
+        index.remove(&path("b.md"));
+        index.set(path("b.md"), "harbor");
+        assert_eq!(sorted(&index, SearchSort::ModifiedNewest, 10), ["a.md", "b.md"]);
+    }
+
+    #[test]
+    fn match_case_is_the_argument_and_the_operator() {
+        let index = index(&[("a.md", "Harbor and harbor"), ("b.md", "HARBOR only")]);
+        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance };
+        let results = index.search_with("harbor", options, 10).results;
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| result.count), Some(1));
+        assert_eq!(paths(&index.search_with("Harbor", options, 10).results), ["a.md"]);
+        assert_eq!(paths(&index.search_with("ignore-case:harbor", options, 10).results), ["a.md", "b.md"]);
+        let results = index.search_with("match-case:harbor", SearchOptions::default(), 10).results;
+        assert_eq!(paths(&results), ["a.md"]);
+        assert_eq!(results.first().map(|result| result.count), Some(1));
+        let hit = results.first().and_then(|result| result.lines.first()).cloned().unwrap();
+        assert_eq!(hit.text.get(hit.matches.first().cloned().unwrap_or_default()), Some("harbor"));
+    }
+
+    /// 300 notes of 2,000 bytes, hard for an expression that backtracks.
+    fn slow_notes() -> SearchIndex {
+        let mut index = SearchIndex::new();
+        let filler = "a".repeat(1990);
+        for number in 0..300 {
+            index.set(path(&format!("note{number}.md")), &format!("{filler}b\n"));
+        }
+        index
+    }
+
+    fn timed_search(index: &SearchIndex, query: &str) -> (Duration, SearchOutcome) {
+        let start = Instant::now();
+        let outcome = index.search_with(query, SearchOptions::default(), 50);
+        (start.elapsed(), outcome)
+    }
+
+    #[test]
+    fn an_expression_that_stays_in_its_time_is_not_cut_short() {
+        let index = slow_notes();
+        let (elapsed, outcome) = timed_search(&index, "/(a+)+$/");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(!outcome.cut_short);
+        assert!(outcome.results.is_empty());
+    }
+
+    #[test]
+    fn an_expression_that_runs_out_of_its_time_is_cut_short() {
+        let index = slow_notes();
+        for query in ["/((a+)\\2?)+$/", "/^(a|aa)+\\1$/", "/(?<!x)(a+)+c/", "content:/((a+)\\2?)+$/"] {
+            let (elapsed, outcome) = timed_search(&index, query);
+            assert!(elapsed < Duration::from_secs(1), "{query} took {elapsed:?}");
+            assert!(outcome.cut_short, "{query} was not cut short");
+            assert!(outcome.results.is_empty(), "{query} matched");
+        }
+    }
+
+    #[test]
+    fn matching_stops_its_expressions_after_their_time() {
+        let index = slow_notes();
+        let start = Instant::now();
+        let found = index.matching(&Query::parse("/((a+)\\2?)+$/"));
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_query_without_an_expression_is_never_cut_short() {
+        let index = index(&[("dated.md", "written 2026-02-03"), ("other.md", "nothing")]);
+        let words = index.search_with("harbor", SearchOptions::default(), 10);
+        assert!(!words.cut_short);
+        assert!(words.results.is_empty());
+        let dates = index.search_with("harbor OR /\\d{4}-\\d{2}-\\d{2}/", SearchOptions::default(), 10);
+        assert!(!dates.cut_short);
+        assert_eq!(paths(&dates.results), ["dated.md"]);
+        assert_eq!(dates.results.first().map(|result| result.count), Some(1));
+    }
+
+    #[test]
     #[ignore = "benchmark: clone and updates"]
     fn benchmark_clone_and_updates() {
         let notes = benchmark_notes(10_000);
@@ -785,5 +1136,76 @@ mod tests {
             // load moves the number.
             assert!(!found.is_empty(), "`{query}` matches nothing");
         }
+    }
+
+    /// The notes of [`benchmark_notes`] with a task to do, a task done and a
+    /// date, and a number as the property `key` of every fourth note.
+    fn benchmark_units_notes(count: usize) -> Vec<(VaultPath, String)> {
+        benchmark_notes(count)
+            .into_iter()
+            .enumerate()
+            .map(|(number, (path, mut text))| {
+                text.push_str(&format!("- [ ] x todo {number}\n- [x] done sketch 2026-04-0{}\n", number % 9 + 1));
+                (path, text)
+            })
+            .collect()
+    }
+
+    fn set_units_notes(index: &mut SearchIndex, notes: &[(VaultPath, String)]) {
+        for (number, (path, text)) in notes.iter().enumerate() {
+            index.set(path.clone(), text);
+            index.set_properties(
+                path,
+                vec![PropertyFact {
+                    key: "key".into(),
+                    kind: PropertyKind::Number,
+                    values: vec![format!("{}", number % 10)],
+                }],
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_section_over_ten_thousand_notes() {
+        let notes = benchmark_units_notes(10_000);
+        let mut index = SearchIndex::new();
+        set_units_notes(&mut index, &notes);
+        let (results, elapsed) = timed(|| index.search("section:(a b)", 50));
+        println!("search `section:(a b)` over 10,000 notes: {elapsed:?}, {} results", results.len());
+        assert!(!results.is_empty(), "the query matches nothing");
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_task_todo_over_ten_thousand_notes() {
+        let notes = benchmark_units_notes(10_000);
+        let mut index = SearchIndex::new();
+        set_units_notes(&mut index, &notes);
+        let (results, elapsed) = timed(|| index.search("task-todo:x", 50));
+        println!("search `task-todo:x` over 10,000 notes: {elapsed:?}, {} results", results.len());
+        assert_eq!(results.len(), 50, "the query matches a note of every ten thousand");
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_regular_expression_over_ten_thousand_notes() {
+        let notes = benchmark_units_notes(10_000);
+        let mut index = SearchIndex::new();
+        set_units_notes(&mut index, &notes);
+        let (results, elapsed) = timed(|| index.search(r"/\d{4}-\d{2}-\d{2}/", 50));
+        println!("search `/\\d{{4}}-\\d{{2}}-\\d{{2}}/` over 10,000 notes: {elapsed:?}, {} results", results.len());
+        assert_eq!(results.len(), 50, "every note has a date");
+    }
+
+    #[test]
+    #[ignore = "benchmark: prints the time and asserts the target"]
+    fn benchmark_property_over_ten_thousand_notes() {
+        let notes = benchmark_units_notes(10_000);
+        let mut index = SearchIndex::new();
+        set_units_notes(&mut index, &notes);
+        let (results, elapsed) = timed(|| index.search("[key:>5]", 50));
+        println!("search `[key:>5]` over 10,000 notes: {elapsed:?}, {} results", results.len());
+        assert_eq!(results.len(), 50, "four of every ten notes have a number above 5");
     }
 }

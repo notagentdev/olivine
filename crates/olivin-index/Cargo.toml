@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+fancy-regex = "0.16.2"
 olivin-core.workspace = true
 
 [dev-dependencies]

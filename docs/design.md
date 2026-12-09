@@ -531,3 +531,28 @@ with a description (c).
 triangle in the colour and with the alpha of its link, its tip at the rim of that node, 6 long and 5 wide in
 view pixels (c), both multiplied by the link thickness, at most by 3 (c). A link whose part between the two
 rims is shorter than 16 view pixels on screen has no arrowhead (c). The link ends at the base of its arrowhead.
+
+**Search panel: options.** A row of 28 below the field. At its left end the count line of today. At its right
+end three icon buttons (`icon_button`): "Match case" (`CaseSensitive`), the order (`SortPrecedence`), "More
+options" (`Ellipsis`). The icon of "Match case" is in `accent` while the switch is on (c). The two menus are the
+menu of a tab: the same panel, rows and sizes; a row that is on has `Check` at its left, the others the same
+room without an icon (c). A line of "Explain search term": `FONT_UI_SMALLER`, `text_muted`, 8 further in for
+every two spaces it begins with (c). A line of context: the look of a hit line, in `text_faint` (c). The line
+for a search that was cut short: `FONT_UI_SMALLER`, `text_muted` (c).
+
+**Tabs: pin and the empty tab.** A pinned tab shows `Pinned` in `text_muted` where the close button of a tab
+stands, at the same size; the tab is as wide as a tab that is not pinned (c). The button for a new tab is an
+`icon_button` with `Add` behind the last tab of a strip, with the tooltip "New tab". An empty tab: its
+document is `background`; in its middle "No file is open" at `FONT_UI_MEDIUM` in `text_muted`, and 16 below it
+the three rows, each 28 high and 260 wide: the name at the left in `accent`, the key of its command at the
+right as the command palette draws a key; a row under the pointer has `surface_hover` behind it (c).
+
+**Whiteboard: selecting and sizing.** The selection box: a fill of `accent` at 10 % alpha and a border of 1 in
+`accent` (c). The one selected card shows a square handle of 8 view pixels at each of its four corners: fill
+`background`, border 1 in `accent` (c); an edge has no mark, and the pointer over an edge or a corner has the
+shape of the direction it sizes in. A guide line of snapping: 1 pixel in `accent`, from the far edge of the
+moving box to the far edge of the card it snapped to (c).
+
+**Whiteboard: links.** A selected link is 3 wide and in `accent`, with its arrowheads (c). The handle at an end
+of a link: a circle of 10 view pixels, fill `background`, border 2 in `accent` (c). The field of a label: at the
+middle of the link, the look of the label patch, with a border of 1 in `accent`, at least 80 wide (c).
