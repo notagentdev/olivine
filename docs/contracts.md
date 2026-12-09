@@ -1145,7 +1145,8 @@ impl Snapshots {
 - They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
   vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
   vault.
-- `moved` lets the snapshots of a note follow a rename or a move, for a folder too. `prune` deletes what is older
+- `moved` lets the snapshots of a note follow a rename or a move, for a folder too. Where both paths have a snapshot
+  of the same second, the one of `to` stays. `prune` deletes what is older
   than `keep` and the folders that are empty then. A snapshot is written atomically; a file in the folder that is
   not a whole snapshot is ignored by `of` and removed by `prune`.
 - Any `VaultPath` works: 400 bytes long, with characters that a file name of Windows cannot hold in its parts, two
