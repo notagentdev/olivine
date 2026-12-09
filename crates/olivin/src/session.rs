@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
 use olivin_index::{FileFacts, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, SearchResult, match_names};
 use olivin_markdown::parse;
-use olivin_vault::{Entry, Vault, VaultError, VaultEvent};
+use olivin_vault::{Entry, Vault, VaultConfig, VaultError, VaultEvent};
 
 /// What an operation on a [`Session`] changed, so the UI can refresh only that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -70,6 +70,8 @@ struct NoteState {
 /// An open vault with everything the app knows about it.
 pub struct Session {
     vault: Vault,
+    /// What the vault says about itself: `<vault>/.olivin/config.json`.
+    config: VaultConfig,
     /// Every file and folder below the root, sorted by path.
     entries: Vec<Entry>,
     index: LinkIndex,
@@ -89,6 +91,7 @@ impl Session {
     /// file never stops a vault from opening.
     pub fn load(root: impl Into<PathBuf>) -> Result<(Self, Vec<String>), SessionError> {
         let vault = Vault::open(root)?;
+        let config = VaultConfig::load(&vault);
         let entries = vault.scan()?;
         let mut index = LinkIndex::new();
         for entry in &entries {
@@ -115,12 +118,26 @@ impl Session {
             }
         }
         let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
-        Ok((Self { vault, entries, index, notes, texts, files }, warnings))
+        Ok((Self { vault, config, entries, index, notes, texts, files }, warnings))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
     pub fn vault(&self) -> &Vault {
         &self.vault
+    }
+
+    /// The configuration of the vault: where attachments and new notes go, daily
+    /// notes, templates, file recovery.
+    pub fn config(&self) -> &VaultConfig {
+        &self.config
+    }
+
+    /// Writes `config` to the vault and holds it from now on. When the file
+    /// cannot be written the session keeps what it had.
+    pub fn set_config(&mut self, config: VaultConfig) -> Result<(), SessionError> {
+        config.save(&self.vault)?;
+        self.config = config;
+        Ok(())
     }
 
     /// Every file and folder below the root, sorted by path.
