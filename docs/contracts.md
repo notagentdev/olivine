@@ -2775,3 +2775,48 @@ impl Editor {
 - Not built: strict line breaks (a single line break is a line break in every mode, which is what such an
   app does with that setting off); "Smart lists" and "Indent using tabs" as switches; right-to-left text;
   folding switched off.
+
+### olivin (the app): the menus and the pickers of a board
+
+- Today (m): `Workspace::whiteboard_event` does nothing for `OpenUrl`, `Menu` and `PickFile`. So the buttons
+  "Add note from vault" and "Add media from vault", the right button on a board and a double click on a web
+  card do nothing. `show_file_texts` gives a board the text of every file card under the path of its file.
+- **`OpenUrl`:** an address that starts with "http://", "https://" or "mailto:" opens in the system
+  (`App::open_url`); any other gives the status line "Cannot open <address>" (c).
+- **The picker of a board** is the panel of the command palette (`Modal`): one line of text, and rows that the
+  text filters as it filters the commands. `enter` takes the marked row, `escape` and a click outside close
+  it and change nothing. It serves:
+
+  | Asked by | Prompt | Rows | `enter` |
+  |---|---|---|---|
+  | `PickFile` with `Note`; "Add note from vault" | "Add note to board…" | every note of the vault | `add_file_card_at` |
+  | `PickFile` with `Media`; "Add media from vault" | "Add media to board…" | every file of `FileKind::Other` | `add_file_card_at` |
+  | "Swap file" | "Swap file…" | every note and every other file | `set_card_file` |
+  | "Narrow to heading" | "Narrow to heading…" | the headings of the note of the card, in their order | `set_card_subpath` with "#" and the heading |
+  | "Add web page" | "Address of the web page…" | none | `add_web_card` with the text |
+  | "Edit address" | "Address of the web page…", the address in the line | none | `set_card_url` |
+  | "Convert to file" | "Name of the new note…", the first line of the card in the line | none | see below |
+  | the command "Jump to group" | "Jump to group…" | the groups of the board by their label, "Untitled group" without one (c) | `jump_to` |
+
+- **"Convert to file"** makes a note with that name in the folder of the board (c), with the text of the card
+  as its text, and calls `set_card_file`. A name that is empty, or that a file has, gives the status line of
+  the error; the card stays as it is.
+- **The menu of a board** has the look and the behaviour of the menu of a node of the graph. Its rows, with a
+  line between the parts:
+  - `Board(at)`: "Add card" (`add_card_at`), "Add note from vault", "Add media from vault", "Add web page",
+    "Create group" (`create_group`), each at the point `at`.
+  - `Cards`, by `selected_cards()`. One file card: "Open", "Swap file", "Narrow to heading" (a note), "Show
+    whole file" (a card with a subpath). One text card: "Edit" (`edit_card`), "Convert to file". One web card:
+    "Open in browser", "Edit address". One group: "Rename group" (`rename_group`). Then, for every selection:
+    "Duplicate", "Create group" (not for one group alone), "Zoom to selection", "Remove".
+  - `Link`: "Edit label"; "Remove label" (the link has one); "Nondirectional", "Unidirectional",
+    "Bidirectional" with a check mark at the one of `link_direction()`; "Remove".
+  - On a read-only board the menu has only "Open", "Open in browser" and "Zoom to selection". A menu without
+    a row is not opened.
+- **The text of a narrowed card.** For a file card with a subpath, `show_file_texts` gives the board the text
+  of that part under the path followed by the subpath ("Notes/Ideas.md#Plan"): what an embed of the same
+  heading or block shows (`embeds::part`). A part the note does not have gives the whole text (c).
+- The command `canvas:jump-to-group`, "Jump to group" (o); without a board in front, and on a board without a
+  group, the status line says "No group here" (c).
+- Not built: a file dragged from the tree onto a board; "Select all", undo, redo and paste in the menu of the
+  board; colours in the menu (the bar above the selection has them).
