@@ -2,9 +2,10 @@
 
 use gpui::{AppContext, Context, Focusable, Window};
 use olivin_core::VaultPath;
-use olivin_vault::{Date, Moment, daily_note_date, daily_note_path, fill, format, now};
+use olivin_vault::{Date, Moment, VaultError, daily_note_date, daily_note_path, fill, format, now};
 
 use super::{TabKind, Workspace};
+use crate::SessionError;
 
 #[cfg(test)]
 thread_local! {
@@ -45,7 +46,12 @@ impl Workspace {
                 .spawn(async move { olivin_vault::Vault::open(root).and_then(|vault| vault.templates(&folder)) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                if this.active_note().as_ref() != Some(&note) || this.palette.is_some() || this.switcher.is_some() {
+                if this.active_note().as_ref() != Some(&note)
+                    || this.palette.is_some()
+                    || this.switcher.is_some()
+                    || this.settings_view.is_some()
+                    || this.recovery.view.is_some()
+                {
                     return;
                 }
                 let paths = match result {
@@ -133,17 +139,12 @@ impl Workspace {
                         }
                     })
                     .unwrap_or_default();
-                // shortcut: another process can create the note between this check and the write; upgrade when exact create-new is available.
-                match path.to_fs(self.session.vault().root()).try_exists() {
-                    Ok(true) => return self.open_path(&path, window, cx),
-                    Err(error) => return self.report(format!("{path}: {error}"), cx),
-                    Ok(false) => {}
-                }
-                match self.session.save_note(&path, &text) {
+                match self.session.create_new(&path, &text) {
                     Ok(change) => {
                         self.changed(change, cx);
                         self.open_path(&path, window, cx);
                     }
+                    Err(SessionError::Vault(VaultError::AlreadyExists(_))) => self.open_path(&path, window, cx),
                     Err(error) => self.report(format!("{path}: {error}"), cx),
                 }
             }

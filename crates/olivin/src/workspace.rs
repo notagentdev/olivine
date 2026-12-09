@@ -56,6 +56,8 @@ use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 use crate::tags::{TagsEvent, TagsPanel};
 
+#[path = "folds.rs"]
+mod folds;
 mod passages;
 #[cfg(test)]
 mod passages_tests;
@@ -276,6 +278,8 @@ pub struct Workspace {
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
     recovery: recovery::Recovery,
+    /// The folds of the notes, kept with the vault.
+    folds: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -379,6 +383,7 @@ impl Workspace {
         let open_daily = session.config().daily.open_at_start;
         let mut workspace = Self {
             recovery: recovery::Recovery::new(session.vault().root(), cx),
+            folds: folds::Folds::load(session.vault().root()),
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -451,9 +456,13 @@ impl Workspace {
         let kind = match path.kind() {
             FileKind::Note => {
                 let mode = self.editor_mode;
+                let folds = self.folds.offsets(path, &text);
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(mode, cx);
+                    if !folds.is_empty() {
+                        editor.set_folds(&folds, cx);
+                    }
                     editor
                 }))
             }
@@ -481,6 +490,7 @@ impl Workspace {
 
     /// Writes every unsaved tab now.
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
+        self.flush_folds(cx);
         self.save_passages(cx);
         for index in 0..self.tabs.len() {
             if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
@@ -1655,6 +1665,7 @@ impl Workspace {
         };
         self.move_snapshots(from, to, cx);
         self.bookmarks_follow(from, to, cx);
+        self.folds_moved(from, to, cx);
         // A tab that was on a moved file stays on it, caret and undo history included.
         for tab in &mut self.tabs {
             let Some(path) = tab.path().cloned() else { continue };
@@ -1690,6 +1701,7 @@ impl Workspace {
             Ok(change) => {
                 let name = path.file_name().to_string();
                 self.bookmarks_forget(path, cx);
+                self.folds_removed(path, cx);
                 self.changed(change, cx);
                 self.report(format!("Moved {name} to the trash"), cx);
             }
@@ -2008,6 +2020,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.edited(index, cx),
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
+            EditorEvent::FoldsChanged => self.folds_changed(index, cx),
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
