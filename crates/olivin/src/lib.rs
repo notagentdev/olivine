@@ -31,6 +31,7 @@ pub(crate) mod graph_groups;
 pub(crate) mod history;
 mod modal;
 pub(crate) mod settings;
+pub(crate) mod settings_view;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
@@ -41,6 +42,7 @@ pub fn init(cx: &mut App) {
     keys::init(cx);
     switcher::init(cx);
     search_panel::init(cx);
+    settings_view::init(cx);
 }
 
 #[cfg(test)]
@@ -49,6 +51,8 @@ mod commands_tests;
 mod move_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod settings_view_tests;
 #[cfg(test)]
 mod ui_tests;
 
