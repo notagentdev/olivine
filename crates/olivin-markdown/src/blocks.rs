@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use olivin_core::Edit;
 
+use crate::syntax::continues_text;
 use crate::{Line, LineKind, Prefix, SpanKind, Syntax, syntax};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,7 +49,7 @@ fn end(text: &str, line: &Line) -> usize {
 
 fn line_id(text: &str, syntax: &Syntax, line: &Line) -> Option<String> {
     syntax.spans.get(line.spans.clone())?.iter().find_map(|span| {
-        if span.kind != SpanKind::BlockId || span.range.end != line.range.end {
+        if span.kind != SpanKind::BlockId || !text.get(span.range.end..line.range.end)?.trim().is_empty() {
             return None;
         }
         let id = text.get(span.range.clone())?.strip_prefix('^')?;
@@ -70,7 +71,7 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
     let mut active: Option<usize> = None;
     let mut blank = false;
     let mut in_fence = false;
-    for line in &syntax.lines {
+    for (line_index, line) in syntax.lines.iter().enumerate() {
         if line.kind == LineKind::Blank {
             blank = true;
             active = None;
@@ -85,7 +86,7 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
         let finish = end(text, line);
         let id = line_id(text, syntax, line);
         let raw = text.get(line.range.clone()).unwrap_or_default();
-        if blank && id.as_deref().is_some_and(|id| raw.trim() == format!("^{id}")) {
+        if blank && id.as_deref().is_some_and(|id| raw.trim().strip_prefix('^') == Some(id)) {
             if let Some(last) = out.last_mut() {
                 last.id = id;
                 last.whole.end = finish;
@@ -133,20 +134,22 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
             active = None;
         } else {
             items.truncate(item_prefixes.len());
-            for (depth, marker) in item_prefixes.iter().enumerate() {
-                if !marker.is_empty() {
-                    items.truncate(depth);
-                    let parent = items.last().copied().or_else(|| headings.last().copied());
-                    let index = push(&mut out, BlockKind::ListItem, line.range.start..finish, parent);
-                    if let Some(block) = out.get_mut(index) {
-                        block.id = id.clone();
+            if let Some(last) = item_prefixes.iter().rposition(|marker| !marker.is_empty()) {
+                for (depth, marker) in item_prefixes.iter().enumerate() {
+                    if !marker.is_empty() {
+                        items.truncate(depth);
+                        let parent = items.last().copied().or_else(|| headings.last().copied());
+                        // When markers share a line, only the innermost item owns its text.
+                        let own_end = if depth == last { finish } else { line.range.start };
+                        let index = push(&mut out, BlockKind::ListItem, line.range.start..own_end, parent);
+                        items.push(index);
+                        active = Some(index);
                     }
-                    items.push(index);
-                    active = Some(index);
                 }
-            }
-            let starts_item = item_prefixes.iter().any(|marker| !marker.is_empty());
-            if !starts_item {
+                if let Some(block) = active.and_then(|i| out.get_mut(i)) {
+                    block.id = id;
+                }
+            } else {
                 let kind = if line.prefix.iter().any(|p| matches!(p, Prefix::Quote { callout: Some(_), .. })) {
                     BlockKind::Callout
                 } else if line.prefix.iter().any(|p| matches!(p, Prefix::Quote { .. })) {
@@ -164,19 +167,23 @@ pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block> {
                         _ => BlockKind::Other,
                     }
                 };
-                let continues_item = !blank
-                    && kind == BlockKind::Paragraph
-                    && active == items.last().copied()
-                    && active.and_then(|i| out.get(i)).is_some_and(|b| b.kind == BlockKind::ListItem);
                 let continues = !blank
-                    && active
-                        .and_then(|i| out.get(i))
-                        .is_some_and(|b| b.kind == kind && !matches!(kind, BlockKind::Rule | BlockKind::Other));
-                if continues_item || continues {
+                    && active.and_then(|i| out.get(i)).is_some_and(|block| match block.kind {
+                        BlockKind::ListItem | BlockKind::Paragraph => {
+                            line_index.checked_sub(1).and_then(|i| syntax.lines.get(i)).is_some_and(|previous| {
+                                previous.kind == LineKind::Text
+                                    && continues_text(text, &previous.prefix, line.kind, &line.prefix, &line.range)
+                            })
+                        }
+                        _ => block.kind == kind && !matches!(kind, BlockKind::Rule | BlockKind::Other),
+                    });
+                if continues {
                     if let Some(block) = active.and_then(|i| out.get_mut(i)) {
                         block.own.end = finish;
                         block.whole.end = finish;
-                        block.id = id;
+                        if id.is_some() {
+                            block.id = id;
+                        }
                     }
                 } else {
                     let parent = items.last().copied().or_else(|| headings.last().copied());
@@ -296,6 +303,7 @@ pub fn crumbs_of(text: &str, parsed: &Syntax, blocks: &[Block], index: usize) ->
 
 pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit {
     if block.id.is_some()
+        || block.own.is_empty()
         || matches!(block.kind, BlockKind::FrontMatter | BlockKind::Rule | BlockKind::Heading(_) | BlockKind::Other)
     {
         return Edit { range: 0..0, text: String::new() };
