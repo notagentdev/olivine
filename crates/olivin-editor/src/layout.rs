@@ -27,6 +27,9 @@ use crate::buffer::Buffer;
 use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
 
+#[path = "fold.rs"]
+pub(crate) mod fold;
+
 /// Times the stage `name` of a frame around `body`: the bare body outside a
 /// test, where the counters of `timing` are not compiled at all.
 macro_rules! timed {
@@ -151,6 +154,7 @@ struct Shaped {
 
 /// One source paragraph: the text between two `\n`s.
 struct Paragraph {
+    index: usize,
     start: usize,
     /// Index of the `\n` that ends the paragraph, or the text length.
     end: usize,
@@ -204,9 +208,9 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    /// Whether every character is drawn: Source mode, and a one-line field.
+    /// Whether the markup is hidden: not in Source mode and not in a one-line field.
     fn live(&self) -> bool {
-        self.mode == Mode::LivePreview && !self.single_line
+        crate::reading::formats(self.mode) && !self.single_line
     }
 }
 
@@ -222,6 +226,7 @@ pub struct Layout {
     single_line: bool,
     mode: Mode,
     paragraphs: Vec<Paragraph>,
+    pub(crate) fold: fold::Folds,
     height: Pixels,
     tail_height: Pixels,
     hide_caret_markup: bool,
@@ -248,6 +253,7 @@ impl Layout {
             single_line: false,
             mode: Mode::default(),
             paragraphs: Vec::new(),
+            fold: fold::Folds::default(),
             height: px(0.),
             tail_height: px(0.),
             hide_caret_markup: false,
@@ -272,8 +278,9 @@ impl Layout {
         scroll: Pixels,
         mode: Mode,
     ) -> Pixels {
-        let cursor = if self.hide_caret_markup { usize::MAX } else { buffer.cursor() };
-        let selection = if self.hide_caret_markup { None } else { buffer.selection() };
+        let hidden = self.hide_caret_markup || crate::reading::on(mode);
+        let cursor = if hidden { usize::MAX } else { buffer.cursor() };
+        let selection = if hidden { None } else { buffer.selection() };
         let selection = selection.as_ref();
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
         // A switch of mode or of style draws every line differently: none of the
@@ -290,7 +297,7 @@ impl Layout {
         self.single_line = style.single_line;
         self.mode = mode;
 
-        let stale = self.version != buffer.version();
+        let stale = std::mem::take(&mut self.fold.dirty) || self.version != buffer.version();
         if stale {
             self.version = buffer.version();
         }
@@ -315,13 +322,13 @@ impl Layout {
             // not change, so a keystroke reshapes only the line it was typed on.
             let mut survivors: Vec<(usize, Rc<Shaped>)> = Vec::new();
             if !rewrap {
-                for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+                for paragraph in paragraphs.iter_mut() {
                     if let Some(shaped) = paragraph.shaped.take() {
-                        survivors.push((index, shaped));
+                        survivors.push((paragraph.index, shaped));
                     }
                 }
             }
-            rebuild(paragraphs, &pass, text, &survivors);
+            rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden());
         }
         let (refresh_embeds, focused_embed) = {
             let state = state.borrow();
@@ -359,7 +366,8 @@ impl Layout {
         let to = scroll + viewport.height + self.line_height;
         let live = pass.live();
         let drawn_mode = if pass.single_line { Mode::Source } else { pass.mode };
-        for (index, paragraph) in paragraphs.iter_mut().enumerate() {
+        for paragraph in paragraphs.iter_mut() {
+            let index = paragraph.index;
             let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             if !on_screen && !at_cursor && focused_embed != Some(paragraph.start) {
@@ -591,6 +599,11 @@ impl Layout {
             SpanKind::Link { url: Some(url) } if span.range.contains(&offset) => Some(url.clone()),
             _ => None,
         })
+    }
+
+    /// The Markdown of the note as it was last read.
+    pub(crate) fn syntax(&self) -> &Syntax {
+        self.syntax.syntax()
     }
 
     /// Where the caret for `offset` is, in document pixels.
@@ -995,6 +1008,7 @@ impl Layout {
                     blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::After, painted)
                 );
             }
+            self.paint_fold(paragraph, origin, window, cx);
         }
         #[cfg(test)]
         crate::timing::span("paint_text", &frame_start);
@@ -1186,18 +1200,21 @@ impl Layout {
 /// paragraphs that did not change. `survivors` is sorted by paragraph index, and
 /// paragraphs left out of it (the ones off screen, which keep no shape) are
 /// skipped, so a survivor is found by its index and not by its place.
-fn rebuild(paragraphs: &mut Vec<Paragraph>, pass: &Pass<'_>, text: &str, survivors: &[(usize, Rc<Shaped>)]) {
+fn rebuild(
+    paragraphs: &mut Vec<Paragraph>,
+    pass: &Pass<'_>,
+    text: &str,
+    survivors: &[(usize, Rc<Shaped>)],
+    hidden: &[Range<usize>],
+) {
     let lines = paragraphs.len();
     let kept =
         |index: usize| survivors.binary_search_by_key(&index, |(at, _)| *at).ok().and_then(|at| survivors.get(at));
     // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
     paragraphs.clear();
-    let mut start = 0;
-    for (index, line) in text.split('\n').enumerate() {
-        let end = start + line.len();
-        paragraphs.push(paragraph(pass, text, index, start..end, kept(index)));
-        start = end + 1;
-    }
+    fold::each_visible_line(pass.syntax, text, hidden, |index, range| {
+        paragraphs.push(paragraph(pass, text, index, range, kept(index)));
+    });
     // Matching shaped lines by position only holds while no line was added or removed.
     if paragraphs.len() != lines {
         for paragraph in paragraphs.iter_mut() {
@@ -1239,6 +1256,7 @@ fn paragraph(
         None => estimated_height(line, font_size, line_height, pass),
     };
     Paragraph {
+        index,
         start,
         end,
         text_end,

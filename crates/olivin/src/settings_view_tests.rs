@@ -365,7 +365,8 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
             "global-search:open",
             "graph:toggle-mode",
             "app:toggle-links-panel",
-            "app:toggle-theme"
+            "app:toggle-theme",
+            "editor:delete-line",
         ]
     );
 }

@@ -60,6 +60,11 @@ table! {
     ;;
     crate::find::OpenFind, "editor:open-search", "Search in the note", Some("secondary-f");
     crate::find::OpenReplace, "editor:open-search-replace", "Search and replace in the note", Some("secondary-h");
+    crate::fold::ToggleFold, "editor:toggle-fold", "Toggle fold on the current line", None;
+    crate::fold::FoldMore, "editor:fold-more", "Fold more", None;
+    crate::fold::FoldLess, "editor:fold-less", "Fold less", None;
+    crate::fold::FoldAll, "editor:fold-all", "Fold all headings and lists", None;
+    crate::fold::UnfoldAll, "editor:unfold-all", "Unfold all headings and lists", None;
 }
 
 /// Every command of the editor that a palette or a hotkey list can show, with its default key.
@@ -675,7 +680,7 @@ impl Cmd {
 impl Editor {
     /// Runs a command as one step of undo with one `Changed`; a one-line field has none.
     pub(crate) fn command(&mut self, command: Cmd, cx: &mut Context<Self>) {
-        if self.is_input() {
+        if self.is_input() || crate::reading::on(self.mode) {
             return;
         }
         let selection = self.buffer.selection().unwrap_or(self.buffer.cursor()..self.buffer.cursor());
@@ -727,6 +732,9 @@ impl Editor {
 
     /// From the caret to the word boundary `alt-left` or `alt-right` goes to; the selection when there is one.
     fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if crate::reading::on(self.mode) {
+            return;
+        }
         let changed = if self.buffer.has_selection() {
             self.buffer.delete_selection()
         } else {

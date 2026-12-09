@@ -2,14 +2,16 @@
 
 use std::{cell::RefCell, collections::BTreeMap};
 
-use gpui::{App, Global, Menu, MenuItem, WeakEntity};
+use gpui::{App, Global, KeyBinding, Menu, MenuItem, WeakEntity};
 
 use crate::{commands, root::Root};
 
 pub use commands::actions::*;
 
-/// The key context the workspace registers, and every key below asks for.
+/// The key context for app commands.
 pub const CONTEXT: &str = "Workspace";
+/// The key context set by `olivin_editor` for a note, not a single-line input.
+pub(crate) const EDITOR_CONTEXT: &str = "Editor";
 
 /// Binds the workspace keys, sets the menu bar and saves on quit. Called once,
 /// by `main.rs` and by the tests.
@@ -27,16 +29,30 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// The hotkeys the keymap has been given so far, so the next call adds only the difference.
-#[derive(Default)]
-struct HotkeysApplied(commands::Hotkeys);
+/// The configured hotkeys and bindings registered by all views during initialization.
+struct HotkeysApplied {
+    current: commands::Hotkeys,
+    defaults: Vec<KeyBinding>,
+}
 impl Global for HotkeysApplied {}
+
+pub(crate) fn hotkeys(cx: &App) -> &commands::Hotkeys {
+    static DEFAULTS: commands::Hotkeys = BTreeMap::new();
+    cx.try_global::<HotkeysApplied>().map_or(&DEFAULTS, |hotkeys| &hotkeys.current)
+}
 
 /// Rebinds the commands whose key differs from the last call (the first call: from the defaults).
 pub(crate) fn apply_hotkeys(hotkeys: &commands::Hotkeys, cx: &mut App) {
-    let bindings = commands::overrides(&cx.default_global::<HotkeysApplied>().0, hotkeys);
-    cx.set_global(HotkeysApplied(hotkeys.clone()));
-    if !bindings.is_empty() {
+    if cx.try_global::<HotkeysApplied>().is_none() {
+        let defaults = cx.key_bindings().borrow().bindings().cloned().collect();
+        cx.set_global(HotkeysApplied { current: BTreeMap::new(), defaults });
+    }
+    let applied = cx.global_mut::<HotkeysApplied>();
+    let bindings = commands::overrides(&applied.defaults, &applied.current, hotkeys);
+    applied.current.clone_from(hotkeys);
+    if let Some(bindings) = bindings {
+        // GPUI cannot remove individual bindings; NoAction would also mask otherwise valid shortcuts.
+        cx.clear_key_bindings();
         cx.bind_keys(bindings);
         set_menus(cx);
     }

@@ -5,8 +5,9 @@ use std::collections::BTreeSet;
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::{SuggestKind, SuggestRequest, Suggestion};
 use olivin_index::match_names;
+use olivin_markdown::{Block, block_by_id, id_edit};
 
-use crate::{Session, commands, palette};
+use crate::{Session, commands};
 
 struct Name {
     path: VaultPath,
@@ -15,16 +16,31 @@ struct Name {
     detail: String,
 }
 
+/// A listed block: its text, its index when its id is made for the row and not yet written, the row.
+struct BlockRow {
+    text: String,
+    fresh: Option<usize>,
+    row: Suggestion,
+}
+
 #[derive(Default)]
 pub(crate) struct Cache {
     names: Option<Vec<Name>>,
-    blocks: Option<(VaultPath, Vec<(String, Suggestion)>)>,
+    blocks: Option<(VaultPath, Vec<BlockRow>)>,
 }
 
 impl Cache {
     pub(crate) fn clear(&mut self) {
         self.names = None;
         self.blocks = None;
+    }
+
+    /// The block a taken row stands for, when its id is not in the note yet: its index in the blocks of the note
+    /// and its text as it was listed. The list ends with the taking.
+    pub(crate) fn take_block(&mut self, path: &VaultPath, id: &str) -> Option<(usize, String)> {
+        let (cached, rows) = self.blocks.take()?;
+        (cached == *path).then_some(())?;
+        rows.into_iter().find_map(|r| (r.row.insert == id).then_some(r.fresh).flatten().map(|i| (i, r.text)))
     }
 
     pub(crate) fn answer(
@@ -126,15 +142,27 @@ impl Cache {
                     self.blocks = None;
                     return Vec::new();
                 };
-                if self.blocks.as_ref().is_none_or(|(cached, _)| cached != path) {
+                // The first answer of a typing session (no query yet) reads the note as it is now.
+                if request.query.is_empty() || self.blocks.as_ref().is_none_or(|(cached, _)| cached != path) {
                     let rows = block_text(path).map_or_else(Vec::new, |text| {
-                        olivin_markdown::blocks(&text)
-                            .into_iter()
-                            .filter_map(|block| {
-                                let id = block.id?;
-                                let own = text.get(block.own)?;
+                        let blocks = olivin_markdown::blocks(&text);
+                        blocks
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, block)| {
+                                let own = text.get(block.own.clone())?;
                                 let line = own.lines().next()?.trim();
-                                let line = line.strip_suffix(&format!("^{id}")).unwrap_or(line).trim_end();
+                                // A block without an id is offered when it can take one; the id is written on taking.
+                                let fresh = block.id.is_none().then_some(i);
+                                if fresh.is_some() && id_edit(&text, block, "a").text.is_empty() {
+                                    return None;
+                                }
+                                let line = block
+                                    .id
+                                    .as_deref()
+                                    .and_then(|id| line.strip_suffix(&format!("^{id}")))
+                                    .unwrap_or(line)
+                                    .trim_end();
                                 let line = line
                                     .strip_prefix("- ")
                                     .or_else(|| line.strip_prefix("* "))
@@ -150,24 +178,25 @@ impl Cache {
                                     .or_else(|| line.strip_prefix("[x] "))
                                     .or_else(|| line.strip_prefix("[X] "))
                                     .unwrap_or(line);
-                                Some((
-                                    own.to_string(),
-                                    Suggestion {
+                                Some(BlockRow {
+                                    text: own.to_string(),
+                                    fresh,
+                                    row: Suggestion {
                                         label: line.chars().take(80).collect(),
-                                        detail: Some(format!("^{id}")),
-                                        insert: id,
+                                        detail: block.id.as_ref().map(|id| format!("^{id}")),
+                                        insert: block.id.clone().unwrap_or_else(|| fresh_id(&blocks)),
                                     },
-                                ))
+                                })
                             })
                             .collect()
                     });
                     self.blocks = Some((path.clone(), rows));
                 }
                 let Some((_, rows)) = &self.blocks else { return Vec::new() };
-                let labels: Vec<_> = rows.iter().map(|(text, _)| text.as_str()).collect();
+                let labels: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
                 match_names(&request.query, &labels, 50)
                     .into_iter()
-                    .filter_map(|m| rows.get(m.index).map(|(_, row)| row.clone()))
+                    .filter_map(|m| rows.get(m.index).map(|r| r.row.clone()))
                     .collect()
             }
             SuggestKind::Tag => {
@@ -186,19 +215,32 @@ impl Cache {
                     })
                     .collect()
             }
-            SuggestKind::Command => {
-                let commands: Vec<_> = commands::all().iter().filter(|c| c.id.starts_with("editor:")).collect();
-                let labels: Vec<_> = commands.iter().map(|c| c.title).collect();
-                match_names(&request.query, &labels, 50)
-                    .into_iter()
-                    .filter_map(|m| commands.get(m.index))
-                    .map(|command| Suggestion {
-                        label: command.title.to_string(),
-                        detail: command.key.map(|key| palette::key_chips(key).join(" ")),
-                        insert: command.id.to_string(),
-                    })
-                    .collect()
-            }
+            SuggestKind::Command => command_rows(&request.query, &commands::Hotkeys::new()),
+        }
+    }
+}
+
+pub(crate) fn command_rows(query: &str, hotkeys: &commands::Hotkeys) -> Vec<Suggestion> {
+    let commands: Vec<_> = commands::all().iter().filter(|c| commands::is_note_command(c.id)).collect();
+    let labels: Vec<_> = commands.iter().map(|c| c.title).collect();
+    match_names(query, &labels, labels.len())
+        .into_iter()
+        .filter_map(|m| commands.get(m.index))
+        .map(|command| Suggestion {
+            label: command.title.to_string(),
+            detail: commands::key_of(command, hotkeys),
+            insert: command.id.to_string(),
+        })
+        .collect()
+}
+
+/// An id of six characters of `a-z0-9` that no block of the note has.
+pub(crate) fn fresh_id(blocks: &[Block]) -> String {
+    loop {
+        let alphabet = b"abcdefghijklmnopqrstuvwxyz0123456789";
+        let id: String = (0..6).map(|_| fastrand::choice(alphabet).copied().map_or('a', char::from)).collect();
+        if block_by_id(blocks, &id).is_none() {
+            return id;
         }
     }
 }

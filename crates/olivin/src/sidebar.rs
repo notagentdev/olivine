@@ -3,17 +3,18 @@
 use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, time::Duration};
 
 use gpui::{
-    App, Bounds, BoxShadow, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollStrategy, SharedString,
-    Stateful, UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
+    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
 };
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::Editor;
-use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button, theme, tooltip};
+use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, icon_button, theme, tooltip};
 use olivin_vault::Entry;
 
 use crate::named;
 use crate::tree::{Row as TreeRow, Tree, inside};
+use crate::workspace::note_menu::{MENU_ITEM_HEIGHT, MENU_PADDING, MENU_WIDTH, menu_item, menu_surface};
 
 const ROW_HEIGHT: f32 = 26.0;
 /// The width one level of depth takes, and one guide line is drawn at.
@@ -28,10 +29,6 @@ const BUTTON_GAP: f32 = 4.0;
 const CHEVRON: f32 = 14.0;
 /// The text of a file's extension badge.
 const BADGE_TEXT: f32 = 10.0;
-/// Width of the context menu, the height of one of its items and its padding.
-const MENU_WIDTH: f32 = 170.0;
-const MENU_ITEM_HEIGHT: f32 = 28.0;
-const MENU_PADDING: f32 = 6.0;
 /// How far the pointer moves with the button down before a press is a drag.
 const DRAG_THRESHOLD: f64 = 4.0;
 /// How far right of and below the pointer the dragged name sits.
@@ -545,54 +542,17 @@ impl Sidebar {
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let menu = self.menu.as_ref()?;
         let theme = theme(cx).clone();
-        let hover = theme.surface_hover;
         let actions = menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open);
         let items = actions.into_iter().enumerate().map(|(index, action)| {
-            let label = action.label();
             // A destructive item says so before it is under the pointer.
             let text = if matches!(action, MenuAction::Delete(_)) { theme.error } else { theme.text };
-            named(
-                div()
-                    .h(px(MENU_ITEM_HEIGHT))
-                    .px(px(MENU_PADDING))
-                    .flex()
-                    .items_center()
-                    .rounded(RADIUS_S)
-                    .cursor_pointer(),
-                format!("menu-item-{index}"),
-            )
-            .text_color(text)
-            .hover(move |style| style.bg(hover))
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| this.choose(&action, window, cx)))
+            menu_item(format!("menu-item-{index}"), action.label(), text, &theme)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose(&action, window, cx)))
         });
-        let shadow = BoxShadow {
-            color: theme.shadow,
-            offset: point(px(0.0), px(4.0)),
-            blur_radius: px(12.0),
-            spread_radius: px(0.0),
-        };
-
         Some(
-            named(
-                div()
-                    .absolute()
-                    .left(menu.at.x)
-                    .top(menu.at.y)
-                    .w(px(MENU_WIDTH))
-                    .p(px(MENU_PADDING))
-                    .flex()
-                    .flex_col()
-                    .occlude()
-                    .bg(theme.surface)
-                    .border_1()
-                    .border_color(theme.border)
-                    .rounded(RADIUS_M)
-                    .shadow(vec![shadow]),
-                "sidebar-menu",
-            )
-            .on_mouse_down_out(cx.listener(Self::close_menu))
-            .children(items),
+            named(menu_surface(&theme).absolute().left(menu.at.x).top(menu.at.y), "sidebar-menu")
+                .on_mouse_down_out(cx.listener(Self::close_menu))
+                .children(items),
         )
     }
 }

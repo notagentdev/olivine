@@ -17,6 +17,7 @@ pub mod live;
 pub mod outline;
 pub mod palette;
 pub mod picker;
+pub mod properties;
 pub mod root;
 pub mod search_panel;
 pub mod session;
@@ -45,6 +46,7 @@ pub fn init(cx: &mut App) {
     switcher::init(cx);
     search_panel::init(cx);
     settings_view::init(cx);
+    properties::init(cx);
     workspace::recovery::init(cx);
 }
 
@@ -53,7 +55,11 @@ mod commands_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod note_menu_tests;
+#[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod properties_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
@@ -64,6 +70,8 @@ mod suggest_tests;
 mod tags_tests;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod unlinked_tests;
 
 /// An element with the id gpui tracks, and, where gpui was built with
 /// `test-support`, the selector a headless test finds it by (a no-op otherwise).

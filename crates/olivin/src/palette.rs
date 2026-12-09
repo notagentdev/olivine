@@ -8,6 +8,7 @@ use olivin_ui::{FONT_UI_SMALLER, RADIUS_S, Theme};
 
 use crate::modal::{self, Modal};
 use crate::switcher::{DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
+use crate::{commands, keys};
 
 pub struct PaletteRow {
     pub id: &'static str,
@@ -64,6 +65,30 @@ impl Render for Palette {
             }))
             .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(PaletteEvent::Dismiss)))
     }
+}
+
+pub(crate) fn rows(query: &str, recent: &[&'static str], cx: &App) -> Vec<PaletteRow> {
+    let commands = commands::all();
+    let hotkeys = keys::hotkeys(cx);
+    let row = |command: &commands::Command, positions| PaletteRow {
+        id: command.id,
+        title: command.title,
+        key: commands::key_of(command, hotkeys),
+        positions,
+    };
+    if query.trim().is_empty() {
+        return recent
+            .iter()
+            .filter_map(|id| commands::find(id))
+            .chain(commands.iter().filter(|command| !recent.contains(&command.id)))
+            .map(|command| row(command, Vec::new()))
+            .collect();
+    }
+    let titles: Vec<_> = commands.iter().map(|command| command.title).collect();
+    olivin_index::match_names(query, &titles, modal::MAX_ROWS)
+        .into_iter()
+        .filter_map(|found| commands.get(found.index).map(|command| row(command, found.positions)))
+        .collect()
 }
 
 fn run(row: &PaletteRow) -> PaletteEvent {
