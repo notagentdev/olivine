@@ -2,7 +2,9 @@
 //! path, text, tags and properties, alone or in groups, scopes, regular
 //! expressions and case rules.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::time::{Duration, Instant};
 
 use fancy_regex::{Regex, RegexBuilder};
 use olivin_core::VaultPath;
@@ -323,7 +325,7 @@ enum PropertyValue {
 
 impl PropertyQuery {
     fn matches(&self, viewed: &Viewed<'_>) -> bool {
-        viewed.properties.iter().any(|property| self.key.matches(property) && self.value.matches(property))
+        viewed.properties.iter().any(|property| self.key.matches(property) && self.value.matches(property, viewed))
     }
 
     fn summary(&self) -> String {
@@ -339,7 +341,7 @@ impl PropertyQuery {
 }
 
 impl PropertyValue {
-    fn matches(&self, property: &IndexedProperty) -> bool {
+    fn matches(&self, property: &IndexedProperty, viewed: &Viewed<'_>) -> bool {
         match self {
             PropertyValue::Any => true,
             PropertyValue::Null => property.values.iter().all(|value| value.trim().is_empty()),
@@ -349,11 +351,11 @@ impl PropertyValue {
             PropertyValue::Above(limit) => {
                 property.values.iter().any(|value| number(value).is_some_and(|number| number > *limit))
             }
-            PropertyValue::Terms(query) => {
-                property.values.iter().zip(property.lower_values.iter()).any(|(raw, lower)| {
-                    query.matches_viewed(&Viewed::new(None, Some((raw, lower)), &[], &[]).with_exact_phrases())
-                })
-            }
+            PropertyValue::Terms(query) => property
+                .values
+                .iter()
+                .zip(property.lower_values.iter())
+                .any(|(raw, lower)| query.matches_viewed(&viewed.value(raw, lower))),
         }
     }
 }
@@ -433,6 +435,8 @@ pub(crate) struct Viewed<'a> {
     properties: &'a [IndexedProperty],
     /// Whether a quoted part must equal a value of a property instead of being part of one.
     exact_phrases: bool,
+    /// The time the expressions of the query have, when a search measures it.
+    budget: Option<&'a Budget>,
 }
 
 impl<'a> Viewed<'a> {
@@ -450,7 +454,13 @@ impl<'a> Viewed<'a> {
             tags,
             properties,
             exact_phrases: false,
+            budget: None,
         }
+    }
+
+    /// The same file, with its expressions held to the time of `budget`.
+    pub(crate) fn within(self, budget: &'a Budget) -> Self {
+        Self { budget: Some(budget), ..self }
     }
 
     /// The file name: the last segment of the path.
@@ -483,8 +493,18 @@ impl<'a> Viewed<'a> {
         }
     }
 
-    fn with_exact_phrases(&self) -> Self {
-        Self { exact_phrases: true, ..*self }
+    /// A value of a property as a file: only that text, whose quoted parts must equal it.
+    fn value<'b>(&'b self, raw: &'b str, lower: &'b str) -> Viewed<'b> {
+        Viewed {
+            raw_path: None,
+            lower_path: None,
+            raw_text: Some(raw),
+            lower_text: Some(lower),
+            tags: &[],
+            properties: &[],
+            exact_phrases: true,
+            budget: self.budget,
+        }
     }
 
     /// Whether `needle`, lower-cased when `case_insensitive`, is in the path or the text.
@@ -495,9 +515,54 @@ impl<'a> Viewed<'a> {
     }
 
     /// Whether the expression matches the path or the text. An expression that
-    /// ends with an error, its limit of steps, is no match.
+    /// ends with an error, its limit of steps, is no match, and so is every
+    /// expression once the time of the search is used up.
     fn is_match(&self, re: &Regex) -> bool {
+        if self.budget.is_some_and(|budget| !budget.allows()) {
+            return false;
+        }
         [self.raw_path, self.raw_text].into_iter().flatten().any(|hay| re.is_match(hay).unwrap_or(false))
+    }
+}
+
+/// How long the regular expressions of one search have together.
+const EXPRESSION_TIME: Duration = Duration::from_millis(300);
+
+/// The time the regular expressions of one call of `search_with`, `search` or
+/// `matching` have together. A query without an expression never reads the clock.
+pub(crate) struct Budget {
+    deadline: Cell<Option<Instant>>,
+    cut_short: Cell<bool>,
+}
+
+impl Budget {
+    pub(crate) fn new() -> Self {
+        Self { deadline: Cell::new(None), cut_short: Cell::new(false) }
+    }
+
+    /// Whether an expression may run now. The first call starts the clock; a
+    /// call after the time is used up denies every expression that follows.
+    pub(crate) fn allows(&self) -> bool {
+        if self.cut_short.get() {
+            return false;
+        }
+        let now = Instant::now();
+        match self.deadline.get() {
+            None => {
+                self.deadline.set(Some(now + EXPRESSION_TIME));
+                true
+            }
+            Some(deadline) if now < deadline => true,
+            Some(_) => {
+                self.cut_short.set(true);
+                false
+            }
+        }
+    }
+
+    /// Whether an expression was denied its time.
+    pub(crate) fn cut_short(&self) -> bool {
+        self.cut_short.get()
     }
 }
 
@@ -516,26 +581,27 @@ pub(crate) enum TextTerm {
 
 impl TextTerm {
     /// Whether the term is in `path`, which is `lower` with its case.
-    pub(crate) fn in_path(&self, path: &str, lower: &str) -> bool {
+    pub(crate) fn in_path(&self, path: &str, lower: &str, budget: &Budget) -> bool {
         match self {
             TextTerm::Text { lower: needle, case_insensitive: true, .. } => lower.contains(needle.as_str()),
             TextTerm::Text { text: needle, .. } => path.contains(needle.as_str()),
-            TextTerm::Regex(re) => re.is_match(path).unwrap_or(false),
+            TextTerm::Regex(re) => budget.allows() && re.is_match(path).unwrap_or(false),
         }
     }
 
     /// How often the term occurs in the text.
-    pub(crate) fn count(&self, text: &str, lower: &str) -> u32 {
+    pub(crate) fn count(&self, text: &str, lower: &str, budget: &Budget) -> u32 {
         let found = match self {
             TextTerm::Text { lower: needle, case_insensitive: true, .. } => lower.matches(needle.as_str()).count(),
             TextTerm::Text { text: needle, .. } => text.matches(needle.as_str()).count(),
-            TextTerm::Regex(re) => re.find_iter(text).filter(|found| found.is_ok()).count(),
+            TextTerm::Regex(re) if budget.allows() => re.find_iter(text).filter(|found| found.is_ok()).count(),
+            TextTerm::Regex(_) => 0,
         };
         u32::try_from(found).unwrap_or(u32::MAX)
     }
 
     /// Adds the byte ranges of the term in `text` to `ranges`.
-    pub(crate) fn push_ranges(&self, text: &str, lower: &str, ranges: &mut Vec<Range<usize>>) {
+    pub(crate) fn push_ranges(&self, text: &str, lower: &str, ranges: &mut Vec<Range<usize>>, budget: &Budget) {
         match self {
             TextTerm::Text { lower: needle, case_insensitive: true, .. } => {
                 ranges.extend(lower.match_indices(needle.as_str()).map(|(start, found)| start..start + found.len()));
@@ -543,10 +609,11 @@ impl TextTerm {
             TextTerm::Text { text: needle, .. } => {
                 ranges.extend(text.match_indices(needle.as_str()).map(|(start, found)| start..start + found.len()));
             }
-            TextTerm::Regex(re) => {
+            TextTerm::Regex(re) if budget.allows() => {
                 ranges
                     .extend(re.find_iter(text).filter_map(|found| found.ok()).map(|found| found.start()..found.end()));
             }
+            TextTerm::Regex(_) => {}
         }
     }
 }

@@ -10,7 +10,7 @@ use std::time::SystemTime;
 use olivin_core::VaultPath;
 
 use crate::properties::PropertyIndex;
-use crate::query::{Query, TextTerm, Viewed, fold, lines};
+use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
 
 /// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
 /// and before it.
@@ -81,6 +81,14 @@ pub struct SearchResult {
     pub lines: Vec<LineHit>,
 }
 
+/// The notes a search returns, and whether its expressions ran out of their time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SearchOutcome {
+    pub results: Vec<SearchResult>,
+    /// The regular expressions of the query ran out of their time: notes may be missing.
+    pub cut_short: bool,
+}
+
 /// The text of every note, searchable by word.
 #[derive(Clone, Default)]
 pub struct SearchIndex {
@@ -141,6 +149,7 @@ impl SearchIndex {
 
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
+        let budget = Budget::new();
         self.notes
             .iter()
             .filter(|(path, note)| {
@@ -150,7 +159,8 @@ impl SearchIndex {
                     Some((&note.text, &note.lower)),
                     tags,
                     self.property_index.for_note(path),
-                );
+                )
+                .within(&budget);
                 query.matches_viewed(&viewed)
             })
             .map(|(path, _)| path.clone())
@@ -163,15 +173,16 @@ impl SearchIndex {
     /// whose path contains every term come first, then the higher occurrence
     /// count, then the smaller path. An empty query matches nothing.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        self.search_with(query, SearchOptions::default(), limit)
+        self.search_with(query, SearchOptions::default(), limit).results
     }
 
     /// As [`SearchIndex::search`], comparing and ordering with `options`.
-    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> Vec<SearchResult> {
+    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
         let query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
-            return Vec::new();
+            return SearchOutcome::default();
         }
+        let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
         // count; a note that matches by `path:`, `file:` or `tag:` only has none.
         let terms = query.text_terms();
@@ -188,13 +199,15 @@ impl SearchIndex {
                 Some((&note.text, &note.lower)),
                 tags,
                 self.property_index.for_note(path),
-            );
+            )
+            .within(&budget);
             if !query.matches_viewed(&viewed) {
                 continue;
             }
-            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path));
-            let count =
-                terms.iter().fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower)));
+            let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, &budget));
+            let count = terms
+                .iter()
+                .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)));
             let name = if by_name { fold(name_of(path.as_str())) } else { String::new() };
             let times = self.times.get(path).copied().unwrap_or_default();
             found.push(Candidate { path, name, name_match, count, times });
@@ -203,15 +216,16 @@ impl SearchIndex {
         // Stable: equal candidates keep the path order of the map.
         found.sort_by(|a, b| compare(options.sort, a, b));
         found.truncate(limit);
-        found
+        let results = found
             .into_iter()
             .map(|candidate| SearchResult {
                 path: candidate.path.clone(),
                 name_match: candidate.name_match,
                 count: candidate.count,
-                lines: self.notes.get(candidate.path).map_or_else(Vec::new, |note| hits(note, &terms)),
+                lines: self.notes.get(candidate.path).map_or_else(Vec::new, |note| hits(note, &terms, &budget)),
             })
-            .collect()
+            .collect();
+        SearchOutcome { results, cut_short: budget.cut_short() }
     }
 }
 
@@ -268,7 +282,7 @@ fn by_time(
 }
 
 /// The first lines of `note` that contain a term.
-fn hits(note: &Note, terms: &[TextTerm]) -> Vec<LineHit> {
+fn hits(note: &Note, terms: &[TextTerm], budget: &Budget) -> Vec<LineHit> {
     if terms.is_empty() {
         return Vec::new();
     }
@@ -280,7 +294,7 @@ fn hits(note: &Note, terms: &[TextTerm]) -> Vec<LineHit> {
         };
         let mut ranges: Vec<Range<usize>> = Vec::new();
         for term in terms {
-            term.push_ranges(text, lower, &mut ranges);
+            term.push_ranges(text, lower, &mut ranges, budget);
         }
         let Some(hit) = line_hit_from(u32::try_from(index).unwrap_or(u32::MAX), offset, text, lower, ranges) else {
             continue;
@@ -696,7 +710,12 @@ mod tests {
 
     fn sorted(index: &SearchIndex, sort: SearchSort, limit: usize) -> Vec<String> {
         let options = SearchOptions { match_case: false, sort };
-        index.search_with("harbor", options, limit).iter().map(|result| result.path.as_str().to_string()).collect()
+        index
+            .search_with("harbor", options, limit)
+            .results
+            .iter()
+            .map(|result| result.path.as_str().to_string())
+            .collect()
     }
 
     #[test]
@@ -771,16 +790,74 @@ mod tests {
     fn match_case_is_the_argument_and_the_operator() {
         let index = index(&[("a.md", "Harbor and harbor"), ("b.md", "HARBOR only")]);
         let options = SearchOptions { match_case: true, sort: SearchSort::Relevance };
-        let results = index.search_with("harbor", options, 10);
+        let results = index.search_with("harbor", options, 10).results;
         assert_eq!(paths(&results), ["a.md"]);
         assert_eq!(results.first().map(|result| result.count), Some(1));
-        assert_eq!(paths(&index.search_with("Harbor", options, 10)), ["a.md"]);
-        assert_eq!(paths(&index.search_with("ignore-case:harbor", options, 10)), ["a.md", "b.md"]);
-        let results = index.search_with("match-case:harbor", SearchOptions::default(), 10);
+        assert_eq!(paths(&index.search_with("Harbor", options, 10).results), ["a.md"]);
+        assert_eq!(paths(&index.search_with("ignore-case:harbor", options, 10).results), ["a.md", "b.md"]);
+        let results = index.search_with("match-case:harbor", SearchOptions::default(), 10).results;
         assert_eq!(paths(&results), ["a.md"]);
         assert_eq!(results.first().map(|result| result.count), Some(1));
         let hit = results.first().and_then(|result| result.lines.first()).cloned().unwrap();
         assert_eq!(hit.text.get(hit.matches.first().cloned().unwrap_or_default()), Some("harbor"));
+    }
+
+    /// 300 notes of 2,000 bytes, hard for an expression that backtracks.
+    fn slow_notes() -> SearchIndex {
+        let mut index = SearchIndex::new();
+        let filler = "a".repeat(1990);
+        for number in 0..300 {
+            index.set(path(&format!("note{number}.md")), &format!("{filler}b\n"));
+        }
+        index
+    }
+
+    fn timed_search(index: &SearchIndex, query: &str) -> (Duration, SearchOutcome) {
+        let start = Instant::now();
+        let outcome = index.search_with(query, SearchOptions::default(), 50);
+        (start.elapsed(), outcome)
+    }
+
+    #[test]
+    fn an_expression_that_stays_in_its_time_is_not_cut_short() {
+        let index = slow_notes();
+        let (elapsed, outcome) = timed_search(&index, "/(a+)+$/");
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(!outcome.cut_short);
+        assert!(outcome.results.is_empty());
+    }
+
+    #[test]
+    fn an_expression_that_runs_out_of_its_time_is_cut_short() {
+        let index = slow_notes();
+        for query in ["/((a+)\\2?)+$/", "/^(a|aa)+\\1$/", "/(?<!x)(a+)+c/", "content:/((a+)\\2?)+$/"] {
+            let (elapsed, outcome) = timed_search(&index, query);
+            assert!(elapsed < Duration::from_secs(1), "{query} took {elapsed:?}");
+            assert!(outcome.cut_short, "{query} was not cut short");
+            assert!(outcome.results.is_empty(), "{query} matched");
+        }
+    }
+
+    #[test]
+    fn matching_stops_its_expressions_after_their_time() {
+        let index = slow_notes();
+        let start = Instant::now();
+        let found = index.matching(&Query::parse("/((a+)\\2?)+$/"));
+        let elapsed = start.elapsed();
+        assert!(elapsed < Duration::from_secs(1), "took {elapsed:?}");
+        assert!(found.is_empty());
+    }
+
+    #[test]
+    fn a_query_without_an_expression_is_never_cut_short() {
+        let index = index(&[("dated.md", "written 2026-02-03"), ("other.md", "nothing")]);
+        let words = index.search_with("harbor", SearchOptions::default(), 10);
+        assert!(!words.cut_short);
+        assert!(words.results.is_empty());
+        let dates = index.search_with("harbor OR /\\d{4}-\\d{2}-\\d{2}/", SearchOptions::default(), 10);
+        assert!(!dates.cut_short);
+        assert_eq!(paths(&dates.results), ["dated.md"]);
+        assert_eq!(dates.results.first().map(|result| result.count), Some(1));
     }
 
     #[test]
