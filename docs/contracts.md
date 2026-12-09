@@ -1589,8 +1589,8 @@ impl SearchIndex {
   `olivin_markdown::properties`.
 - The "Properties" tab of the right panel has two parts, chosen by two buttons at its top: "File" (what the tab
   showed before) and "All". It starts with "File".
-- "All": one row for each property of the vault: the icon of its kind (the one the "File" part uses; a question
-  mark when the notes do not agree), its key, the count of its notes. A button at the top sorts by name or by
+- "All": one row for each property of the vault: the icon of its kind (`docs/design.md`, "All
+  properties"), its key, the count of its notes. A button at the top sorts by name or by
   count, the highest first.
 - A click on a row opens the search with `[key]` (in quotes when the key needs them), as a click on a tag does
   with `tag:`.

@@ -472,7 +472,9 @@ At the bottom left, 16 from both edges, the count "3 / 12" in `FONT_UI_SMALL`, `
 buttons "File" and "All" side by side with the look of the buttons of the find bar, the chosen one `control` with
 `text`, the other `text_muted`. In "All" a button of 22 at the right end of that row (`SortPrecedence`) opens the
 menu of the app with "Name (A to Z)" and "Count (highest first)", the chosen one with a check. A row is 26 high
-as a tag row: the icon of the kind (14, `text_faint`), the key in `text_muted`, and at the right end the count in
+as a tag row: the icon of the kind (14, `text_faint`: text `CaseSensitive`, list `ListUnordered`, number `ListOrdered`,
+checkbox `Checklist`, date and date with time `Calendar`, anything else `Code`, and `Question` when the notes do
+not agree), the key in `text_muted`, and at the right end the count in
 `FONT_UI_SMALLER`, `text_faint`. Under the pointer `surface_hover`. A vault without properties: "No properties"
 in `text_faint`, 12 from the edges (c).
 
