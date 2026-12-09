@@ -79,9 +79,17 @@ impl Limits {
             return Ok(());
         }
         // shortcut: the check only sees the host text, resolve and pin DNS answers if that boundary changes.
-        if host.trim_end_matches('.') == "localhost"
+        let name = host.trim_end_matches('.');
+        if name == "localhost"
+            || name.ends_with(".localhost")
             || ip.is_some_and(|ip| match ip {
-                IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified(),
+                IpAddr::V4(ip) => {
+                    ip.is_loopback()
+                        || ip.is_private()
+                        || ip.is_link_local()
+                        || ip.is_unspecified()
+                        || matches!(ip.octets(), [100, 64..=127, ..])
+                }
                 IpAddr::V6(ip) => {
                     ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local() || ip.is_unspecified()
                 }

@@ -98,6 +98,8 @@ fn allowed_hosts_and_schemes_are_checked_before_requesting() {
     for address in [
         "http://localhost/p",
         "http://LOCALHOST./p",
+        "http://sub.localhost/p.png",
+        "http://a.b.LOCALHOST./p.png",
         "http://127.0.0.1/p",
         "http://[::1]/p",
         "http://10.1.2.3/p",
@@ -105,6 +107,9 @@ fn allowed_hosts_and_schemes_are_checked_before_requesting() {
         "http://172.16.0.1/p",
         "http://169.254.1.1/p",
         "http://[::ffff:127.0.0.1]/p",
+        "http://100.64.0.1/p.png",
+        "http://100.127.255.255/p.png",
+        "http://[::ffff:100.64.0.1]/p.png",
         "http://[fe80::1]/p",
         "http://[fc00::1]/p",
         "https://user:pass@example.org/p.png",
@@ -113,7 +118,14 @@ fn allowed_hosts_and_schemes_are_checked_before_requesting() {
     ] {
         assert!(limits.address(address).is_err(), "accepted {address}");
     }
-    for address in ["https://example.org/p.png", "http://8.8.8.8/p.png"] {
+    for address in [
+        "https://example.org/p.png",
+        "http://8.8.8.8/p.png",
+        "http://100.63.255.255/p.png",
+        "http://100.128.0.1/p.png",
+        "http://notlocalhost/p.png",
+        "http://localhost.example.org/p.png",
+    ] {
         assert!(limits.address(address).is_ok(), "refused {address}");
     }
 }
