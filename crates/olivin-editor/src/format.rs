@@ -687,7 +687,7 @@ impl Editor {
         let Some(change) = command.apply(self.buffer.text(), &selection) else { return };
         let changed = self.buffer.replace_range(change.edit.range, &change.edit.text);
         self.buffer.select(change.select);
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     /// The handlers of the commands, for the root of the editor.
@@ -747,7 +747,7 @@ impl Editor {
             let to = self.buffer.cursor();
             self.buffer.replace_range(from.min(to)..from.max(to), "")
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     /// Copy without a selection: the line of the caret with its line end. `false` when there is nothing to do.
