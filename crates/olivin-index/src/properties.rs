@@ -34,16 +34,13 @@ pub struct PropertyCount {
 
 #[derive(PartialEq)]
 pub(crate) struct IndexedProperty {
-    key: String,
-    lower: String,
-    kind: PropertyKind,
-    values: Vec<String>,
-}
-
-impl IndexedProperty {
-    pub(crate) fn matches(&self, key: &str, value: Option<&str>) -> bool {
-        self.lower == key && value.is_none_or(|value| self.values.iter().any(|found| found.contains(value)))
-    }
+    pub(crate) key: String,
+    pub(crate) lower: String,
+    pub(crate) kind: PropertyKind,
+    /// The values as they were given.
+    pub(crate) values: Vec<String>,
+    /// The same values lower-cased.
+    pub(crate) lower_values: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -92,7 +89,8 @@ impl SearchIndex {
                 lower: fact.key.to_lowercase(),
                 key: fact.key,
                 kind: fact.kind,
-                values: fact.values.into_iter().map(|value| value.to_lowercase()).collect(),
+                lower_values: fact.values.iter().map(|value| value.to_lowercase()).collect(),
+                values: fact.values,
             })
             .collect();
         let index = &mut self.property_index;
