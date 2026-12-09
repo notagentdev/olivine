@@ -564,3 +564,21 @@ with the placeholder "Search files…", above the switches. Below the groups sta
 in `accent`; the thumb is a circle of 12 in `accent`; the tooltip of the row says the value with one decimal
 (c). "Restore default settings" is an `icon_button` (`Discard`) left of the close icon of the box, with that
 tooltip (o). The menu of a node is the menu of a tab: the same panel, rows and sizes.
+
+**Whiteboard: controls.** A panel of a control has the look of a group of controls: `surface`, a border of 1 in
+`border`, `RADIUS_M`, the same shadow, padding 4 (m). "Board settings" is one icon button of 32 (`Gear`) in a
+group of its own above the zoom group, apart by 8; "Reset zoom" is `ScreenNormal` (c). A row of a panel: 28 high,
+padding 8 at both sides, `FONT_UI_SMALL` in `text`, `surface_hover` behind the row under the pointer, `RADIUS_S`;
+a row that is on has `Check` at its right end in `accent` (c). The panel of "Board settings" opens at the left of
+its button, apart by 8, their tops in line (c). The bar at the bottom: three icon buttons of 40 in one panel:
+`Note` "Add a card", `FileText` "Add note from vault", `FileMedia` "Add media from vault" (o: "Canvas", "Add
+cards"). The bar of the selection: a panel with icon buttons of 28 in a row, apart by 2, each with its name as
+tooltip: `Trash` "Remove", `SymbolColor` "Set color", `Target` "Zoom to selection", `Edit` "Edit", `Layout`
+"Align", `ArrowSwap` "Line direction", `Edit` "Edit label", `ClearAll` "Remove label" (c). A panel of the bar
+opens below the bar, apart by 4, its left edge at the left edge of its button (c). A field of "Set color": a
+circle of 20; no colour: fill `background`, border 1 in `border`; a preset: fill `Theme::canvas_color`; the
+colour all selected things have has a ring of 2 in `accent` (c).
+
+**Whiteboard: groups and web cards.** A web card has the host of its address above its top left corner, as a
+file card has its name: `FONT_UI_SMALL`, `text_faint` (c). The field of the label of a group: the look of the
+field of the label of a link, at the place of the label of the group, in `FONT_UI_MEDIUM` (c).

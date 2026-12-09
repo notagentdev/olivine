@@ -2382,3 +2382,180 @@ impl WhiteboardView {
   prints the time).
 - Not built here: the controls and the menus for these functions (a later task); a link that starts and ends
   at the same card.
+
+## Stage 5, wave 8
+
+Marks as before: (o) what Obsidian's help says such an app does, with the page; (m) measured in the code of
+`main`; (c) chosen here.
+
+### olivin-whiteboard: the controls of the board and of the selection
+
+```rust
+/// What a right click asks the host to show a menu for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuTarget {
+    /// The empty board, at this board point.
+    Board(Vec2),
+    /// The selected cards: the click was on one of them.
+    Cards,
+    /// The one selected link: the click was on it.
+    Link,
+}
+
+/// What kind of file the host lets the user choose for a new card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PickKind { Note, Media }
+
+pub enum WhiteboardEvent {
+    // … `Changed` and `OpenFile` stay.
+    /// A right click: the host shows its menu at this place of the window.
+    Menu { target: MenuTarget, position: Point<Pixels> },
+    /// The host lets the user choose a file and adds it as a card with its middle at `at` (a board point).
+    PickFile { kind: PickKind, at: Vec2 },
+}
+
+impl WhiteboardView {
+    /// Removes the selected cards and links: what `delete` does.
+    pub fn remove_selection(&mut self, cx: &mut Context<Self>);
+    /// Shows the selection in the whole view: what `shift-2` does. Links count with their two cards.
+    pub fn zoom_to_selection(&mut self, cx: &mut Context<Self>);
+    /// Zoom 1 about the middle of the view.
+    pub fn reset_zoom(&mut self, cx: &mut Context<Self>);
+    /// Starts the edit of the text of the one selected text card.
+    pub fn edit_card(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// A new text card with its middle at this board point, selected, with its text in edit: what a double
+    /// click on the empty board does.
+    pub fn add_card_at(&mut self, at: Vec2, window: &mut Window, cx: &mut Context<Self>);
+}
+```
+
+- Today (m): the view draws two groups of buttons at the top right (`control_groups`: zoom in, fit, zoom
+  out; undo, redo) and one button at the bottom (`add_button`: a text card). `BoardSettings`, `arrange`,
+  `set_color`, `set_link_direction`, `edit_label`, `remove_label` and `follow_link` have no control. The right
+  button of the mouse does nothing.
+- **The controls of the board** (o: "Canvas", "Zoom the canvas", "Canvas settings"). The first group gets
+  "Reset zoom" between "Fit the board" and "Zoom out". Above the first group stands a group with one button,
+  "Board settings": it opens a panel with three rows, "Snap to grid", "Snap to objects" and "Read-only", each
+  with a check mark when it is on; a click on a row changes that setting (`set_settings`) and leaves the panel
+  open. A click outside the panel and `escape` close it.
+- **The bar at the bottom** has three buttons: "Add a card" (as today), "Add note from vault" and "Add media
+  from vault". The last two send `PickFile` with the board point at the middle of the view. On a read-only
+  board the bar is not drawn.
+- **The controls of the selection** (o: "Canvas", "Delete a card", "Align and arrange cards", "Change the
+  direction of a connection", "Add a label to a connection"). While something is selected, a bar of icon
+  buttons stands above the selection, in the middle of its width, 8 view pixels above it; when that is above
+  the view, it stands 8 below the selection (c). Its buttons, in this order, each only when its condition holds:
+  "Remove" (always); "Set color" (always); "Zoom to selection" (always); "Edit" (one text card and nothing
+  else); "Align" (two or more cards); "Line direction" (links and no card); "Edit label" (one link and nothing
+  else); "Remove label" (links and no card, and one of them has a label).
+  - "Set color" opens a panel with seven round fields: no colour, then the presets 1 to 6
+    (`Theme::canvas_color`). A click calls `set_color` and closes the panel. A colour of its own choice has no
+    control (c).
+  - "Align" opens a panel with thirteen rows, in the order of `Arrange`: "Align left", "Align center", "Align
+    right", "Align top", "Align middle", "Align bottom", "Arrange in a row", "Arrange in a column", "Arrange
+    in a grid", "Distribute horizontal spacing", "Distribute vertical spacing", "Justify horizontally",
+    "Justify vertically" (o). A click calls `arrange` and closes the panel.
+  - "Line direction" opens a panel with "Nondirectional", "Unidirectional", "Bidirectional" (o); the one all
+    selected links have is checked. A click calls `set_link_direction` and closes the panel.
+  - The bar is not drawn while a drag runs and while a text or a label is edited. On a read-only board it has
+    "Zoom to selection" only. A press on the bar or on a panel does not reach the board.
+- **The right button.** A press with the right button ends an edit that is open. On a card that is not
+  selected it selects that card alone; on a selected card it keeps the selection; both send `Menu` with
+  `Cards`. On a link (the rules of "Selecting a link") it selects that link alone and sends `Menu` with
+  `Link`. On the empty board, and on the body of a group that is not selected, it sends `Menu` with `Board`
+  and the board point, and the selection stays (c). The view draws no menu itself: the host does, as for the
+  nodes of the graph.
+- **Read-only and an open edit.** `set_settings` that turns `read_only` on first ends an open edit of a text
+  or of a label, as `escape` does, so that nothing is written after the board is read-only (m: a random run
+  found the text of an open edit written after the switch).
+- One panel is open at most; opening one closes the other. No control and no panel takes the focus of the
+  board away for longer than its click: the keys of the board work after it.
+- Not built here: the help panel of the shortcuts; the menus (the host: a later task); a button for a group
+  or a web card (the menu of the host).
+
+### olivin-whiteboard: groups, web cards and what the host does with a card
+
+```rust
+/// A selected card, as the host needs it for its menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CardInfo {
+    pub id: String,
+    pub kind: olivin_canvas::NodeType,
+    /// A file card: the file as written in the document, and the part of it the card is narrowed to.
+    pub file: Option<String>,
+    pub subpath: Option<String>,
+    /// A web card: its address.
+    pub url: Option<String>,
+    /// A text card: its text.
+    pub text: Option<String>,
+}
+
+pub enum WhiteboardEvent {
+    // …
+    /// The user asked for this address in the browser of the system.
+    OpenUrl(String),
+}
+
+impl WhiteboardView {
+    /// The selected cards, in the order of the document.
+    pub fn selected_cards(&self) -> Vec<CardInfo>;
+    /// A group around the selected cards, or an empty one with its middle at `at` when no card is selected.
+    pub fn create_group(&mut self, at: Vec2, window: &mut Window, cx: &mut Context<Self>);
+    /// Starts the edit of the label of the one selected group.
+    pub fn rename_group(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Every group: its id and its label, in the order of the document.
+    pub fn groups(&self) -> Vec<(String, String)>;
+    /// Selects this card alone and shows it in the whole view, as `zoom to selection` does.
+    pub fn jump_to(&mut self, id: &str, cx: &mut Context<Self>);
+    /// A file card for this file with its middle at `at`, selected.
+    pub fn add_file_card_at(&mut self, file: String, at: Vec2, cx: &mut Context<Self>);
+    /// A web card for this address with its middle at `at`, selected.
+    pub fn add_web_card(&mut self, url: &str, at: Vec2, cx: &mut Context<Self>);
+    /// Makes this card a file card of this file: a file card gets another file and loses its subpath
+    /// ("Swap file"), a text card loses its text ("Convert to file"). Its place, size, colour and links stay.
+    pub fn set_card_file(&mut self, id: &str, file: String, cx: &mut Context<Self>);
+    /// Narrows a file card to a heading ("#Heading") or a block ("#^id"); `None` shows the whole file.
+    pub fn set_card_subpath(&mut self, id: &str, subpath: Option<String>, cx: &mut Context<Self>);
+    /// Gives a web card another address.
+    pub fn set_card_url(&mut self, id: &str, url: &str, cx: &mut Context<Self>);
+    /// Copies the selected cards, 20 to the right and 20 down, with the links between two copied cards. The
+    /// copies are the selection.
+    pub fn duplicate_selection(&mut self, cx: &mut Context<Self>);
+}
+```
+
+- Today (m): `olivin_canvas::Node` has the fields of all four kinds (`NodeType::Text`, `File`, `Link`,
+  `Group`; `subpath`, `url`, `label`), and the view draws them: a web card as its address in the card, a group
+  with its label above its top left corner, a file card with its name above and the start of its text
+  (`set_file_texts`, by the path as written). Only text cards can be made (`add_card`) and file cards
+  (`add_file_card`, in the middle of the view). The label of a group cannot be edited. No card can be copied
+  but with `alt` and a drag.
+- **A group** (o: "Canvas", "Group cards"). `create_group` with cards selected: a group whose area is the box
+  of the selected cards with 20 more on every side; with no card selected: a group of 400 by 300 with its
+  middle at `at` (c). The new group lies behind every card (first in `nodes`), has no label, is the selection,
+  and its label is in edit. One step of undo.
+- **The label of a group.** A double click on the label of a group, and `rename_group`, open a field of one
+  line at the place of the label with the label in it. `enter`, `escape` and a click elsewhere end the edit
+  and keep the text (the rule of the label of a link); a text of only white space takes the label away. A
+  group without a label shows no label, and its field opens at the same place. One step of undo, and only
+  when the label changed.
+- **A web card** (o: "Canvas", "Add cards from web pages"). `add_web_card` makes a `NodeType::Link` card of
+  400 by 300 (c); an address without "://" gets "https://" in front (c); an empty address makes nothing. The
+  card shows the host of the address above its top left corner, as a file card shows its name, and the whole
+  address in the card (m: it does today). The page itself is not shown: gpui has no web view (m). A double
+  click on a web card, and a click with `secondary` on it, send `OpenUrl`. `set_card_url` follows the same
+  rules for the address.
+- **A file card.** `add_file_card_at` makes a card of the size `add_file_card` uses, with its middle at `at`.
+  A card with a subpath shows above it the name, " > " and the subpath without its "#" or "#^" (c). The text
+  of a narrowed card is asked from `set_file_texts` under the key of the file followed by the subpath
+  ("Notes/Ideas.md#Plan"); a card without a subpath uses the key of today.
+- `set_card_file` on a group or a web card changes nothing. `set_card_subpath` and `set_card_url` on a card
+  of another kind change nothing. An id that no card has changes nothing.
+- **A copy** (o: "Canvas", "Open the card menu", "Duplicate"). `duplicate_selection` gives every copy a new
+  id; a link is copied when both of its cards are copied, with its label, colour, sides and ends. A group is
+  copied as a card of its own: the cards inside it are copied only when they are selected too (c).
+- Each call that changes the document is one step of undo and sends `WhiteboardEvent::Changed`. A call that
+  changes nothing makes no step and sends nothing. On a read-only board none of them changes the document;
+  `jump_to`, `groups`, `selected_cards` and `OpenUrl` work.
+- Not built here: pictures and other media in a card (a later task); the background picture of a group; the
+  menus and the pickers (the host: a later task).
