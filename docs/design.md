@@ -415,3 +415,29 @@ makes the name a field, as renaming a file in the tree does (c).
   it folds the mentions of that note, and its name opens the note. Per mention, 16 further in: its crumbs in one
   line (`FONT_UI_SMALLER`, `text_faint`, the parts joined by " › "), then the passage, with a bar of 2 in `border`
   at its left, `accent` while it has the focus (c). 12 between mentions, 20 between notes.
+
+**Groups.** With more than one group, the tab part of the header is cut as the centre is: the strip of a group is
+above the group and as wide as it (o: "Tabs", "Split a tab group"). Between two groups lies a splitter with the
+look of the other splitters (1 px in `border`; 3 wide and `accent` under the pointer and while dragged; the
+column-resize cursor), from the bottom of the header to the status bar. No group gets narrower than 240; a double
+click makes the two groups equal (c).
+- The active tab of the group that has the focus is drawn as the active tab. The active tab of another group has
+  the background `background` and its text in `text_muted` (c).
+- Each group has its own view header.
+- An empty group: in its middle "No file is open" in `text_faint`, `FONT_UI_SMALL` (c).
+- The menu of a tab (right click), the menu of the app: "Split right", "Move to the group on the right", "Move to
+  the group on the left", "Close".
+
+**Page preview.** A popover: `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu; 440 wide and at
+most 320 high (c; o: "Page preview"). Its top left corner is 8 below the pointer; above the pointer when there is
+no room below; always 8 inside the window. A title row of 32 with a border below it: the name of the note in
+`text`, `FONT_UI_SMALL`, semibold, and the part the link names (`# Heading`, `^block`) after it in `text_muted`.
+Below it the note as the reading view draws it, padding 12, with its own scroll.
+
+**Pickers of the note composer.** The modal of the quick switcher with the same sizes. The foot line of the merge
+picker: "↵ at the end", "⇧↵ at the start", "esc to close"; of the extract picker also "⌘↵ to create" (keys
+written as the system writes them, as in the command palette). The question of a merge takes the place of the
+list: one row in `text`, `FONT_UI_SMALL`, and the foot line "↵ to merge", "esc to go back".
+
+**Unique notes in the settings.** A section "Unique notes" after "Templates", with three rows as the rows of
+"Daily notes": "Format", "Folder", "Template".
