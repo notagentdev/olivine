@@ -14,7 +14,7 @@ use crate::ui_tests::{
     titles, workspace,
 };
 use crate::workspace::Workspace;
-use crate::workspace::file_view::{self, FileView};
+use crate::workspace::file_view::{self, FileView, size_text};
 
 const LAST: &str = ".olivin/workspace.json";
 
@@ -259,4 +259,38 @@ fn the_commands_of_a_note_do_nothing_for_such_a_tab(cx: &mut TestAppContext) {
     assert_eq!(active_path(cx, &ws).as_deref(), Some("pic.png"));
     assert_eq!(picture(cx, &ws), Some((4., 2.)));
     assert!(!view(cx, &ws).read_with(cx, |view, _| view.is_loading()));
+}
+
+/// A picture of 64 by 64 in which no two pixels are alike, as the bytes of a PNG.
+fn noise() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let pixels = image::RgbaImage::from_fn(64, 64, |x, y| {
+        image::Rgba([(x * 4) as u8, (y * 4) as u8, (x * y) as u8 ^ (x + y) as u8, 255])
+    });
+    pixels.write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png).expect("encode a picture");
+    bytes
+}
+
+#[gpui::test]
+fn a_picture_that_cannot_be_decoded_is_another_file_until_it_is_whole(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let whole = noise();
+    put(&fixture, "cut.png", &whole[..whole.len() / 2]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx, &ws, "cut.png");
+    assert_eq!(picture(cx, &ws), None);
+    assert_eq!(view(cx, &ws).read_with(cx, |view, _| view.fault()), Some("Cannot show this picture"));
+    assert_eq!(view(cx, &ws).read_with(cx, |view, _| view.size_line()), size_text(whole.len() as u64 / 2));
+    put(&fixture, "cut.png", &whole);
+    apply(cx, &ws, vec![VaultEvent::Changed(path("cut.png"))]);
+    assert_eq!(picture(cx, &ws), Some((64., 64.)));
+}
+
+#[gpui::test]
+fn an_svg_is_a_picture_of_its_own_size(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    put(&fixture, "v.svg", br#"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10"></svg>"#);
+    let (ws, cx) = open(cx, &fixture, &["a.md"]);
+    show(cx, &ws, "v.svg");
+    assert_eq!(picture(cx, &ws), Some((30., 10.)));
 }

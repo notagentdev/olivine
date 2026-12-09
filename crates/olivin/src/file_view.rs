@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, Window, canvas, div, img, prelude::*, px,
+    App, Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, RenderImage, Subscription, Window,
+    canvas, div, img, prelude::*, px,
 };
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
@@ -58,7 +59,8 @@ pub(crate) fn size_text(bytes: u64) -> String {
 }
 
 struct Picture {
-    image: Arc<Image>,
+    /// Decoded once, off the main thread: a file that cannot be decoded is no picture.
+    image: Arc<RenderImage>,
     width: f32,
     height: f32,
 }
@@ -76,7 +78,7 @@ struct Loaded {
 }
 
 /// Reads `path` for the view. Runs off the main thread.
-fn load(root: &Path, path: &VaultPath) -> Loaded {
+fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>) -> Loaded {
     let page = |size, fault| Loaded { size, content: Content::Page(fault) };
     let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
     let size = metadata.len();
@@ -90,7 +92,7 @@ fn load(root: &Path, path: &VaultPath) -> Loaded {
         Ok(bytes) => bytes,
         Err(_) => return page(size, Some(CANNOT_READ)),
     };
-    match decode(bytes, path) {
+    match decode(bytes, path, decode_with) {
         Some(picture) => Loaded { size, content: Content::Picture(picture) },
         None => page(size, Some(CANNOT_SHOW)),
     }
@@ -98,7 +100,11 @@ fn load(root: &Path, path: &VaultPath) -> Loaded {
 
 /// The picture in `bytes` and its own size, unless it cannot be shown. The bytes say which format it is;
 /// only an SVG has no mark of its own.
-fn decode(bytes: Vec<u8>, path: &VaultPath) -> Option<Picture> {
+fn decode(
+    bytes: Vec<u8>,
+    path: &VaultPath,
+    decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
+) -> Option<Picture> {
     let (format, (width, height)) = match image::guess_format(&bytes) {
         Ok(format) => {
             let shown = match format {
@@ -121,7 +127,12 @@ fn decode(bytes: Vec<u8>, path: &VaultPath) -> Option<Picture> {
         Err(_) => return None,
     };
     let fits = width >= 1. && height >= 1. && f64::from(width) * f64::from(height) * 4. <= MAX_DECODED as f64;
-    fits.then(|| Picture { image: Arc::new(Image::from_bytes(format, bytes)), width, height })
+    if !fits {
+        return None;
+    }
+    let image = decode_with(Image::from_bytes(format, bytes))?;
+    let own = image.size(0);
+    Some(Picture { image, width: own.width.0 as f32, height: own.height.0 as f32 })
 }
 
 pub(crate) struct FileView {
@@ -135,12 +146,15 @@ pub(crate) struct FileView {
     tab: (f32, f32),
     /// Bumped by every read, so an answer nobody waits for is dropped.
     job: u64,
+    /// Takes the picture out of the caches of gpui when the view goes.
+    _release: Subscription,
     #[cfg(test)]
     opened: Vec<PathBuf>,
 }
 
 impl FileView {
     pub(crate) fn new(path: VaultPath, root: PathBuf, cx: &mut Context<Self>) -> Self {
+        let release = cx.on_release(|this, cx| this.drop_picture(cx));
         let mut view = Self {
             path,
             root,
@@ -149,6 +163,7 @@ impl FileView {
             own_size: false,
             tab: (0., 0.),
             job: 0,
+            _release: release,
             #[cfg(test)]
             opened: Vec::new(),
         };
@@ -161,10 +176,16 @@ impl FileView {
         self.job += 1;
         let job = self.job;
         let (root, path) = (self.root.clone(), self.path.clone());
+        // The renderer of gpui draws an SVG; its type cannot be named outside gpui.
+        let renderer = cx.svg_renderer();
         cx.spawn(async move |this, cx| {
-            let loaded = cx.background_executor().spawn(async move { load(&root, &path) }).await;
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load(&root, &path, move |image| image.to_image_data(renderer).ok()) })
+                .await;
             this.update(cx, |this, cx| {
                 if this.job == job {
+                    this.drop_picture(cx);
                     this.size = loaded.size;
                     this.content = loaded.content;
                     cx.notify();
@@ -173,6 +194,12 @@ impl FileView {
             .ok();
         })
         .detach();
+    }
+
+    fn drop_picture(&self, cx: &mut App) {
+        if let Content::Picture(picture) = &self.content {
+            cx.drop_image(picture.image.clone(), None);
+        }
     }
 
     /// The file was renamed or moved: it is shown under its new name.
@@ -205,7 +232,7 @@ impl FileView {
             .w(px(width))
             .h(px(height))
             .cursor_pointer()
-            .child(img(ImageSource::Image(picture.image.clone())).size_full().object_fit(ObjectFit::Fill))
+            .child(img(ImageSource::Render(picture.image.clone())).size_full().object_fit(ObjectFit::Fill))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.own_size = !this.own_size;
                 cx.notify();
