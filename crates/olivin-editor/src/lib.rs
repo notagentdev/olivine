@@ -28,6 +28,8 @@ mod random;
 mod reading;
 #[cfg(test)]
 mod reading_tests;
+#[cfg(test)]
+mod renumber_tests;
 pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
@@ -256,6 +258,8 @@ pub struct Editor {
     passages: passage::State,
     reading: reading::State,
     hover: hover::State,
+    /// Set while a key of the user changes the text: the lists it touched are numbered again.
+    renumber: bool,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -289,6 +293,7 @@ impl Editor {
             passages: passage::State::default(),
             reading: reading::State::default(),
             hover: hover::State::default(),
+            renumber: false,
         }
     }
 
@@ -374,6 +379,9 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        if changed && self.renumber {
+            self.numbers_again(cx);
+        }
         self.folds_after_edit(changed, cx);
         self.marked = None;
         self.column_x.reset();
@@ -419,7 +427,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_backward(),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
@@ -430,7 +438,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_forward(),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -602,7 +610,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\n"),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn shift_enter(&mut self, _: &ShiftEnter, _: &mut Window, cx: &mut Context<Self>) {
@@ -627,7 +635,7 @@ impl Editor {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\t"),
         };
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn shift_tab(&mut self, _: &ShiftTab, _: &mut Window, cx: &mut Context<Self>) {
@@ -638,7 +646,7 @@ impl Editor {
             return;
         };
         let changed = self.apply(edit);
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     /// What the block of the caret's line does with the keys (see `blocks`).
@@ -709,14 +717,16 @@ impl Editor {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
         let changed = self.buffer.delete_selection();
-        self.after_edit(changed, cx);
+        self.after_key(changed, cx);
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if reading::on(self.mode) {
             return;
         }
+        self.renumber = true;
         self.paste_from_clipboard(cx);
+        self.renumber = false;
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {

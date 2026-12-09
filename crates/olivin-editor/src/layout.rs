@@ -29,6 +29,8 @@ use crate::inline::{self, Face};
 
 #[path = "fold.rs"]
 pub(crate) mod fold;
+#[path = "renumber.rs"]
+pub(crate) mod renumber;
 
 /// Times the stage `name` of a frame around `body`: the bare body outside a
 /// test, where the counters of `timing` are not compiled at all.

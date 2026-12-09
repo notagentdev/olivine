@@ -30,6 +30,8 @@ pub struct Buffer {
     merging: bool,
     version: u64,
     pub(crate) last_splice: Option<crate::fold::Splice>,
+    /// The range the last change filled in the new text, and the text it replaced.
+    pub(crate) last_edit: Option<(Range<usize>, String)>,
 }
 
 impl Buffer {
@@ -43,6 +45,7 @@ impl Buffer {
             merging: false,
             version: 1,
             last_splice: None,
+            last_edit: None,
         }
     }
 
@@ -80,6 +83,7 @@ impl Buffer {
             return;
         }
         self.last_splice = crate::fold::Splice::reload(&self.text, &text);
+        self.last_edit = None;
         self.text = text;
         self.anchor = 0;
         self.head = 0;
@@ -164,6 +168,7 @@ impl Buffer {
         }
         self.record(merging);
         self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
+        self.last_edit = Some((start..start + text.len(), self.text.get(start..end).unwrap_or_default().to_owned()));
         self.text.replace_range(start..end, text);
         self.head = start + text.len();
         self.anchor = self.head;
@@ -180,6 +185,14 @@ impl Buffer {
 
     pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
         self.replace_with(range, text, false)
+    }
+
+    /// Replaces `range` as part of the undo step the last change made: no step of its own.
+    pub(crate) fn amend(&mut self, range: Range<usize>, text: &str) -> bool {
+        let merging = std::mem::replace(&mut self.merging, true);
+        let changed = self.replace_with(range, text, true);
+        self.merging = merging;
+        changed
     }
 
     /// Replaces `range` as part of an IME composition: the steps share one undo entry.
