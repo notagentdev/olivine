@@ -47,6 +47,7 @@ pub(crate) enum SettingsEvent {
     Close,
     EditorMode(Mode),
     MentionsInNote(bool),
+    PagePreview(bool),
     Theme(ThemeMode),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
@@ -58,6 +59,7 @@ pub(crate) enum SettingsEvent {
 pub(crate) struct Initial {
     pub editor_mode: Mode,
     pub mentions_in_note: bool,
+    pub page_preview: bool,
     pub theme: ThemeMode,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -286,6 +288,7 @@ pub(crate) struct SettingsView {
     section: Section,
     editor_mode: Mode,
     mentions_in_note: bool,
+    page_preview: bool,
     theme: ThemeMode,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -330,6 +333,7 @@ impl SettingsView {
             section: Section::Editor,
             editor_mode: initial.editor_mode,
             mentions_in_note: initial.mentions_in_note,
+            page_preview: initial.page_preview,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -454,6 +458,12 @@ impl SettingsView {
     fn toggle_mentions(&mut self, cx: &mut Context<Self>) {
         self.mentions_in_note = !self.mentions_in_note;
         cx.emit(SettingsEvent::MentionsInNote(self.mentions_in_note));
+        cx.notify();
+    }
+
+    fn toggle_page_preview(&mut self, cx: &mut Context<Self>) {
+        self.page_preview = !self.page_preview;
+        cx.emit(SettingsEvent::PagePreview(self.page_preview));
         cx.notify();
     }
 
@@ -669,6 +679,17 @@ impl SettingsView {
                             "settings-mentions",
                             self.mentions_in_note,
                             |this, cx| this.toggle_mentions(cx),
+                            cx,
+                        )
+                        .into_any_element(),
+                    ),
+                    row(
+                        "Page preview",
+                        "Show what a link leads to when the pointer rests on it (in Live Preview and Source with the secondary key down).",
+                        self.switch(
+                            "settings-page-preview",
+                            self.page_preview,
+                            |this, cx| this.toggle_page_preview(cx),
                             cx,
                         )
                         .into_any_element(),

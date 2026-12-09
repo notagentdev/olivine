@@ -179,6 +179,7 @@ impl Editor {
         if !self.passages.is_child() {
             self.scroll.set(top.max(px(0.)));
             self.reveal.set(false);
+            self.hover_again(cx);
             cx.notify();
         }
     }
