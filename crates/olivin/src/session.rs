@@ -168,6 +168,12 @@ impl Session {
         &self.texts
     }
 
+    /// The search index alone, for a search that runs off the main thread: the
+    /// graph's "Search files" field.
+    pub(crate) fn matching_index(&self) -> SearchIndex {
+        self.texts.clone()
+    }
+
     /// The files whose path, text or tags match `query`, sorted by path: the
     /// nodes of a graph group.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {

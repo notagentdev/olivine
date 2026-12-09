@@ -17,6 +17,8 @@ mod counts;
 mod daily;
 #[path = "empty_tab.rs"]
 mod empty_tab;
+#[path = "graph_menu.rs"]
+pub(crate) mod graph_menu;
 #[path = "groups.rs"]
 mod groups;
 #[path = "layouts.rs"]
@@ -41,7 +43,7 @@ mod unlinked;
 pub(crate) mod web_pictures;
 
 use std::borrow::Borrow;
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -65,7 +67,7 @@ use crate::Session;
 use crate::chrome_icon_button;
 use crate::footnotes::{self, Footnotes, FootnotesEvent};
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
-use crate::graph_groups::{self, GraphGroup};
+use crate::graph_groups::{self, GraphFile, GraphGroup, GraphSettings};
 use crate::history::History;
 use crate::keys;
 use crate::links::{LinksPanel, LinksPanelEvent};
@@ -95,13 +97,13 @@ pub(crate) mod recovery;
 mod tab_drag;
 
 /// The height of the window header that holds the tabs.
-const HEADER_HEIGHT: f32 = 40.;
+pub(crate) const HEADER_HEIGHT: f32 = 40.;
 /// The width of the ribbon of icons at the far left.
 const RIBBON_WIDTH: f32 = 44.;
 /// The height of the line above the document that holds the breadcrumb.
-const VIEW_HEADER_HEIGHT: f32 = 36.;
+pub(crate) const VIEW_HEADER_HEIGHT: f32 = 36.;
 /// How far a floating box keeps from the edge of the document.
-const FLOAT_GAP: f32 = 8.;
+pub(crate) const FLOAT_GAP: f32 = 8.;
 /// The width of a splitter: the border line between a panel and the document,
 /// with 4 on each side of it that also take the pointer.
 const SPLITTER_WIDTH: f32 = 9.;
@@ -113,6 +115,8 @@ const AUTOSAVE: Duration = Duration::from_secs(1);
 const OUTLINE_DELAY: Duration = Duration::from_millis(300);
 /// How long the properties tab waits for the next key before it reads the note again.
 const PROPERTIES_DELAY: Duration = Duration::from_millis(200);
+/// How long the graph waits after the last key in "Search files" before it is rebuilt.
+const GRAPH_SEARCH_DELAY: Duration = Duration::from_millis(200);
 /// The height of the strip of tabs at the top of the right panel.
 const RIGHT_TAB_HEIGHT: f32 = 36.;
 /// The side of one tab in that strip.
@@ -285,8 +289,18 @@ pub struct Workspace {
     tab_drag: tab_drag::TabDrag,
     /// Whether the links panel is shown.
     links_shown: bool,
-    /// The graph's filters.
-    graph_options: GraphOptions,
+    /// The graph's settings: its filters, the term of its search, what it shows
+    /// and how strongly it pulls.
+    graph_settings: GraphSettings,
+    /// The term the open graph was last rebuilt for, and the notes it matched.
+    graph_applied: String,
+    graph_matches: BTreeSet<String>,
+    /// Bumped by every key, so only the last search reaches the graph.
+    graph_search_job: u64,
+    /// The file of those settings, and whether a write is waiting.
+    graph_file: GraphFile,
+    /// The graph's node menu, while it is on screen.
+    graph_menu: Option<graph_menu::GraphMenu>,
     /// The whole vault, or the note in the centre and its surroundings.
     graph_mode: GraphMode,
     /// How far the local graph reaches.
@@ -300,8 +314,6 @@ pub struct Workspace {
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
-    /// The groups of the graph, kept with the vault.
-    graph_groups: Vec<GraphGroup>,
     /// What a click on the chrome (sidebar, tab bar, status bar) focuses, so
     /// the workspace keys also work with no note focused.
     chrome: FocusHandle,
@@ -359,6 +371,8 @@ struct GraphKey {
     depth: u32,
     options: GraphOptions,
     centre: Option<VaultPath>,
+    /// The term the graph was filtered with: new matches make a new graph.
+    term: String,
 }
 
 /// The graph view is opaque to the tests, so its last input is kept here.
@@ -367,11 +381,13 @@ struct GraphKey {
 struct GraphTrace {
     graph: Option<GraphData>,
     sets: usize,
+    writes: usize,
 }
 
 impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let graph_groups = graph_groups::load_from(&graph_groups::path(session.vault().root()));
+        let graph_file = GraphFile::load(session.vault().root());
+        let graph_settings = graph_file.settings();
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
         let groups = Groups::new(window, cx);
         let graph_bar = cx.new(GraphBar::new);
@@ -475,12 +491,16 @@ impl Workspace {
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
-            graph_options: GraphOptions::default(),
+            graph_settings,
+            graph_applied: String::new(),
+            graph_matches: BTreeSet::new(),
+            graph_search_job: 0,
+            graph_file,
+            graph_menu: None,
             graph_mode: GraphMode::Vault,
             graph_depth: 1,
             graph_centre: None,
             graph_key: None,
-            graph_groups,
             graph_counts: (0, 0),
             counts: Default::default(),
             chrome,
@@ -513,6 +533,11 @@ impl Workspace {
         };
         workspace.prune_snapshots(cx);
         workspace.sync_bookmarks(cx);
+        let term = workspace.graph_settings.term.clone();
+        if !term.is_empty() {
+            // The graph was left filtered: the notes of the term are worked out again.
+            workspace.graph_searched(term, cx);
+        }
         if open_daily {
             workspace.daily_today(window, cx);
         }
@@ -581,6 +606,7 @@ impl Workspace {
     /// Writes every unsaved tab now.
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
         self.flush_folds(cx);
+        self.flush_graph(cx);
         self.save_passages(cx);
         for index in self.dirty_documents() {
             self.save(index, cx);
@@ -608,10 +634,9 @@ impl Workspace {
                 .detach();
             }
             TabKind::Graph(view) => {
-                cx.subscribe_in(view, window, |this, _, event: &GraphViewEvent, window, cx| {
-                    if let GraphViewEvent::NodeActivated(id) = event {
-                        this.node_activated(id, window, cx);
-                    }
+                cx.subscribe_in(view, window, |this, _, event: &GraphViewEvent, window, cx| match event {
+                    GraphViewEvent::NodeActivated(id) => this.node_activated(id, window, cx),
+                    GraphViewEvent::NodeMenu { id, position } => this.open_graph_menu(id, *position, window, cx),
                 })
                 .detach();
             }
@@ -751,9 +776,8 @@ impl Workspace {
         }
         let centre = self.graph_centre.as_ref().map(|path| path.stem().to_string());
         let bar = self.graph_bar.clone();
-        let (options, mode, depth, groups) =
-            (self.graph_options, self.graph_mode, self.graph_depth, self.graph_groups.clone());
-        bar.update(cx, |bar, cx| bar.set_state(options, mode, depth, centre, groups, cx));
+        let (settings, mode, depth) = (self.graph_settings.clone(), self.graph_mode, self.graph_depth);
+        bar.update(cx, |bar, cx| bar.set_state(settings, mode, depth, centre, cx));
         if let Some(index) = self.index_of(&Target::Graph)
             && let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index)
         {
@@ -773,6 +797,7 @@ impl Workspace {
             sidebar.update(cx, |sidebar, cx| sidebar.set_board_open(board, cx));
         }
         self.refresh_graph(cx);
+        self.apply_graph_look(cx);
         self.sync_web_pictures(cx);
         cx.notify();
     }
@@ -848,6 +873,8 @@ impl Workspace {
         view.update(cx, |view, cx| {
             view.set_graph(graph, cx);
             view.set_groups(groups, cx);
+            view.set_display(self.graph_settings.display, cx);
+            view.set_forces(self.graph_settings.forces, cx);
         });
     }
 
@@ -864,8 +891,9 @@ impl Workspace {
         GraphKey {
             mode: self.graph_mode,
             depth: self.graph_depth,
-            options: self.graph_options,
+            options: self.graph_settings.options,
             centre: if self.graph_mode == GraphMode::Note { self.graph_centre.clone() } else { None },
+            term: self.graph_applied.clone(),
         }
     }
 
@@ -882,11 +910,116 @@ impl Workspace {
         matches!(self.active.and_then(|index| self.tabs.get(index)), Some(Tab { kind: TabKind::Graph(_), .. }))
     }
 
+    /// Gives the display and the forces to the graph view on screen.
+    fn apply_graph_look(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(&Target::Graph) else { return };
+        let Some(Tab { kind: TabKind::Graph(view), .. }) = self.tabs.get(index) else { return };
+        let view = view.clone();
+        let (display, forces) = (self.graph_settings.display, self.graph_settings.forces);
+        view.update(cx, |view, cx| {
+            view.set_display(display, cx);
+            view.set_forces(forces, cx);
+        });
+    }
+
+    /// Shows the notes `term` matches, and what they link to, 200 ms after the last
+    /// key: the search runs off the main thread, and only its last job is used.
+    fn graph_searched(&mut self, term: String, cx: &mut Context<Self>) {
+        let term = term.trim().to_owned();
+        self.graph_settings.term = term.clone();
+        self.graph_search_job += 1;
+        let job = self.graph_search_job;
+        self.graph_saved(cx);
+        if term.is_empty() {
+            self.graph_applied.clear();
+            self.graph_matches.clear();
+            self.refresh(cx);
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(GRAPH_SEARCH_DELAY).await;
+            let latest = this.update(cx, |this, _| {
+                (this.graph_search_job == job)
+                    .then(|| (this.session.matching_index(), this.graph_settings.term.clone()))
+            });
+            let Ok(Some((index, term))) = latest else { return };
+            let key = term.clone();
+            let notes = cx
+                .background_executor()
+                .spawn(async move {
+                    let query = Query::parse(&term);
+                    index.matching(&query).iter().map(|path| path.as_str().to_string()).collect::<BTreeSet<String>>()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.graph_search_job != job {
+                    return;
+                }
+                this.graph_applied = key;
+                this.graph_matches = notes;
+                this.refresh(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keeps the settings in the file of the vault; it is written a second after the
+    /// last change, off the main thread, so a moving slider writes once.
+    fn graph_saved(&mut self, cx: &mut Context<Self>) {
+        if !self.graph_file.set(&self.graph_settings) {
+            return;
+        }
+        let generation = self.graph_file.touch();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE).await;
+            let write = this
+                .update(cx, |this, _| this.graph_file.write().filter(|_| this.graph_file.generation() == generation));
+            let Ok(Some(write)) = write else { return };
+            let result = cx.background_executor().spawn(async move { write.run() }).await;
+            this.update(cx, |this, cx| this.graph_written(generation, result, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// A write of `generation` ended.
+    fn graph_written(&mut self, generation: u64, result: std::io::Result<()>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.graph_file.wrote(generation);
+                #[cfg(test)]
+                {
+                    self.graph_trace.writes += 1;
+                }
+            }
+            Err(error) => self.report(format!("cannot save the graph settings: {error}"), cx),
+        }
+    }
+
+    /// Writes the settings now, as the groups have always been written: the file is
+    /// small, and a group is changed once, not slid.
+    fn graph_saved_now(&mut self, cx: &mut Context<Self>) {
+        if !self.graph_file.set(&self.graph_settings) {
+            return;
+        }
+        let generation = self.graph_file.touch();
+        if let Some(write) = self.graph_file.write() {
+            self.graph_written(generation, write.run(), cx);
+        }
+    }
+
+    /// Writes what is waiting now: the app is leaving the vault.
+    fn flush_graph(&mut self, cx: &mut Context<Self>) {
+        let Some(write) = self.graph_file.write() else { return };
+        let generation = self.graph_file.generation();
+        self.graph_written(generation, write.run(), cx);
+    }
+
     /// What the bar asks for: new filters, a new mode, a new depth or a new group.
     fn graph_bar_event(&mut self, event: &GraphBarEvent, cx: &mut Context<Self>) {
         match event {
             GraphBarEvent::Toggle(switch) => {
-                let options = &mut self.graph_options;
+                let options = &mut self.graph_settings.options;
                 match switch {
                     GraphSwitch::Tags => options.tags = !options.tags,
                     GraphSwitch::Unresolved => options.unresolved = !options.unresolved,
@@ -896,42 +1029,58 @@ impl Workspace {
             }
             GraphBarEvent::Mode(mode) => self.graph_mode = *mode,
             GraphBarEvent::Depth(depth) => self.graph_depth = (*depth).clamp(1, graph_bar::DEPTH_MAX),
+            GraphBarEvent::Search(term) => return self.graph_searched(term.clone(), cx),
+            GraphBarEvent::Arrows(on) => self.graph_settings.display.arrows = *on,
+            GraphBarEvent::Value(knob, value) => {
+                let mut display = self.graph_settings.display;
+                let mut forces = self.graph_settings.forces;
+                knob.set(&mut display, &mut forces, *value);
+                self.graph_settings.display = display;
+                self.graph_settings.forces = forces;
+            }
+            GraphBarEvent::RestoreDefaults => {
+                self.graph_settings =
+                    GraphSettings { groups: self.graph_settings.groups.clone(), ..GraphSettings::default() };
+                // Every note comes back at once, without waiting for a search.
+                self.graph_search_job += 1;
+                self.graph_applied.clear();
+                self.graph_matches.clear();
+            }
             GraphBarEvent::NewGroup => {
                 let hue = Hue::ALL
                     .into_iter()
-                    .find(|hue| self.graph_groups.iter().all(|group| group.hue != *hue))
+                    .find(|hue| self.graph_settings.groups.iter().all(|group| group.hue != *hue))
                     .unwrap_or_else(graph_groups::first_hue);
-                self.graph_groups.push(GraphGroup { query: String::new(), hue });
+                self.graph_settings.groups.push(GraphGroup { query: String::new(), hue });
                 return self.groups_changed(cx);
             }
             GraphBarEvent::GroupTerm(index, term) => {
-                if let Some(group) = self.graph_groups.get_mut(*index) {
+                if let Some(group) = self.graph_settings.groups.get_mut(*index) {
                     group.query = term.clone();
                 }
                 return self.groups_changed(cx);
             }
             GraphBarEvent::GroupColor(index, hue) => {
-                if let Some(group) = self.graph_groups.get_mut(*index) {
+                if let Some(group) = self.graph_settings.groups.get_mut(*index) {
                     group.hue = *hue;
                 }
                 return self.groups_changed(cx);
             }
             GraphBarEvent::RemoveGroup(index) => {
-                if *index < self.graph_groups.len() {
-                    self.graph_groups.remove(*index);
+                if *index < self.graph_settings.groups.len() {
+                    self.graph_settings.groups.remove(*index);
                 }
                 return self.groups_changed(cx);
             }
         }
+        self.graph_saved(cx);
+        self.apply_graph_look(cx);
         self.refresh(cx);
     }
 
-    /// Keeps the groups on disk and in the graph, then refreshes the views.
+    /// Keeps the settings on disk and in the graph, then refreshes the views.
     fn groups_changed(&mut self, cx: &mut Context<Self>) {
-        let file = graph_groups::path(self.session.vault().root());
-        if let Err(error) = graph_groups::save_to(&file, &self.graph_groups) {
-            self.report(format!("cannot save the graph groups: {error}"), cx);
-        }
+        self.graph_saved_now(cx);
         self.set_groups(cx);
         self.refresh(cx);
     }
@@ -948,7 +1097,8 @@ impl Workspace {
     /// The nodes of every group, in the group's colour of the theme in use.
     fn group_nodes(&self, cx: &App) -> Vec<NodeGroup> {
         let theme = theme(cx);
-        self.graph_groups
+        self.graph_settings
+            .groups
             .iter()
             .map(|group| NodeGroup {
                 color: theme.hue(group.hue),
@@ -1974,12 +2124,15 @@ impl Workspace {
     fn graph_data(&self) -> GraphData {
         let start = Instant::now();
         let graph = match (self.graph_mode, self.graph_centre.as_ref()) {
-            (GraphMode::Vault, _) => self.session.graph(&self.graph_options),
+            (GraphMode::Vault, _) => self.session.graph(&self.graph_settings.options),
             (GraphMode::Note, Some(centre)) => {
-                self.session.index().local_graph(centre, self.graph_depth, &self.graph_options)
+                self.session.index().local_graph(centre, self.graph_depth, &self.graph_settings.options)
             }
             (GraphMode::Note, None) => GraphData::default(),
         };
+        // A term of "Search files" leaves the notes it matched and what they link to.
+        let graph =
+            if self.graph_applied.is_empty() { graph } else { graph_groups::keep_matching(graph, &self.graph_matches) };
         if std::env::var_os("OLIVIN_PERF").is_some() {
             eprintln!(
                 "olivin perf: graph in {:?}, {} nodes, {} edges",
@@ -2382,6 +2535,7 @@ impl Render for Workspace {
         let (header, ribbon, centre) =
             (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
         let tab_menu = self.tab_menu(cx);
+        let graph_menu = self.graph_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
             self.splitter(Splitter::Links, "splitter-right", cx),
@@ -2552,6 +2706,7 @@ impl Render for Workspace {
             )
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
             .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
+            .children(graph_menu)
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
@@ -2723,6 +2878,31 @@ impl Workspace {
 
     pub(crate) fn graph_bar_for_test(&self) -> &Entity<GraphBar> {
         &self.graph_bar
+    }
+
+    /// How many times graph.json was written.
+    pub(crate) fn graph_writes_for_test(&self) -> usize {
+        self.graph_trace.writes
+    }
+
+    /// The links of the graph the view was last given, as the ids they join.
+    pub(crate) fn graph_edges_for_test(&self) -> Vec<(String, String)> {
+        let Some(graph) = self.graph_trace.graph.as_ref() else { return Vec::new() };
+        graph
+            .edges
+            .iter()
+            .filter_map(|edge| {
+                let source = graph.nodes.get(edge.source as usize)?.id.clone();
+                let target = graph.nodes.get(edge.target as usize)?.id.clone();
+                Some((source, target))
+            })
+            .collect()
+    }
+
+    /// The rows of the menu of a node, while it is open.
+    pub(crate) fn graph_menu_rows_for_test(&self) -> Vec<&'static str> {
+        let Some(menu) = self.graph_menu.as_ref() else { return Vec::new() };
+        graph_menu::menu_rows(menu.id()).iter().map(|(label, _)| *label).collect()
     }
 
     /// The texts given to the whiteboard's file cards, when one is open.

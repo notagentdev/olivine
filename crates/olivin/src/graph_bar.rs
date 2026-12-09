@@ -5,22 +5,26 @@
 //! workspace decides what that means for the graph.
 
 use gpui::{
-    BoxShadow, Context, Div, ElementId, Entity, EventEmitter, IntoElement, Render, SharedString, Stateful,
-    Subscription, Window, div, point, prelude::*, px,
+    BoxShadow, Context, Div, ElementId, Entity, EventEmitter, InteractiveElement, IntoElement, MouseMoveEvent,
+    ParentElement, Render, ScrollHandle, SharedString, Stateful, Styled, Subscription, Window, div, point, prelude::*,
+    px,
 };
 use olivin_editor::{Editor, EditorEvent};
+use olivin_graph_view::{GraphDisplay, GraphForces};
 use olivin_index::GraphOptions;
-use olivin_ui::{FONT_UI_SMALL, Hue, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, Hue, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme, tooltip};
 
-use crate::graph_groups::GraphGroup;
+use crate::graph_groups::{GraphGroup, GraphSettings};
+use crate::graph_slider::{self, Knob};
 use crate::named;
+use crate::workspace::{FLOAT_GAP, HEADER_HEIGHT, VIEW_HEADER_HEIGHT};
 
 /// The width of the box, open.
 const WIDTH: f32 = 240.0;
 /// The height of a row, of the title row and of a switch row.
-const ROW_HEIGHT: f32 = 28.0;
+pub(crate) const ROW_HEIGHT: f32 = 28.0;
 /// How far the contents are kept from the edges of the box.
-const PADDING: f32 = 8.0;
+pub(crate) const PADDING: f32 = 8.0;
 /// The size of a toggle, and of its knob.
 const TOGGLE: (f32, f32) = (34.0, 18.0);
 const KNOB: f32 = 14.0;
@@ -28,8 +32,13 @@ const KNOB: f32 = 14.0;
 const DOT: f32 = 14.0;
 /// What a group's field says while it has no term.
 const GROUP_PLACEHOLDER: &str = "Search term…";
+/// What the field of the box says while it has no term.
+const SEARCH_PLACEHOLDER: &str = "Search files…";
 /// The deepest local graph the box offers.
 pub(crate) const DEPTH_MAX: u32 = 3;
+
+/// How much of the bottom of the document the status box keeps for itself.
+const STATUS_BOX: f32 = 32.0;
 
 /// One of the options a graph can be drawn with.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,7 +69,7 @@ pub enum GraphMode {
 }
 
 /// What the user picked in the box.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum GraphBarEvent {
     Toggle(GraphSwitch),
     Mode(GraphMode),
@@ -72,22 +81,39 @@ pub enum GraphBarEvent {
     /// Group `n` takes this hue.
     GroupColor(usize, Hue),
     RemoveGroup(usize),
+    /// What the box asks the graph to show by name.
+    Search(String),
+    /// The display draws its arrows, or not.
+    Arrows(bool),
+    /// The slider of `knob` was moved to this value.
+    Value(Knob, f32),
+    /// Every filter, the search term, the display and the forces went back to
+    /// their first values; the groups, the mode and the depth stay.
+    RestoreDefaults,
 }
 
 pub struct GraphBar {
-    options: GraphOptions,
+    /// What the graph is drawn with, as the workspace last decided it.
+    settings: GraphSettings,
     mode: GraphMode,
     depth: u32,
     /// The note in the centre, as its name; `None` when no note is open.
     centre: Option<String>,
     /// Whether the box of filters is unfolded.
     open: bool,
-    /// The groups the workspace keeps, in the order they are drawn.
-    groups: Vec<GraphGroup>,
+    /// The field at the top of the box: what the graph shows by name.
+    search: Entity<Editor>,
+    _search_changed: Subscription,
     /// One field per group, and the subscription that reports its typing.
     rows: Vec<GroupRow>,
     /// The group whose row of colours is unfolded.
     hues: Option<usize>,
+    /// Where the tracks of the sliders were last drawn, in window coordinates.
+    pub(crate) tracks: graph_slider::Tracks,
+    /// The slider the pointer is dragging, while one is.
+    pub(crate) dragging: Option<Knob>,
+    /// How far the box is scrolled, so its last row is reachable in a low window.
+    scroll: ScrollHandle,
 }
 
 struct GroupRow {
@@ -98,65 +124,85 @@ struct GroupRow {
 impl EventEmitter<GraphBarEvent> for GraphBar {}
 
 impl GraphBar {
-    pub fn new(_cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| Editor::single_line(String::new(), SEARCH_PLACEHOLDER, cx));
+        let changed = cx.subscribe(&search, |_, field, event: &EditorEvent, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                let text = field.read(cx).text().to_owned();
+                cx.emit(GraphBarEvent::Search(text));
+            }
+        });
         Self {
-            options: GraphOptions::default(),
+            settings: GraphSettings::default(),
             mode: GraphMode::Vault,
             depth: 1,
             centre: None,
             open: false,
-            groups: Vec::new(),
+            search,
+            _search_changed: changed,
             rows: Vec::new(),
             hues: None,
+            tracks: graph_slider::Tracks::default(),
+            dragging: None,
+            scroll: ScrollHandle::new(),
         }
     }
 
     /// Shows what the workspace last decided; nothing is redrawn when it is unchanged.
-    pub fn set_state(
+    pub(crate) fn set_state(
         &mut self,
-        options: GraphOptions,
+        settings: GraphSettings,
         mode: GraphMode,
         depth: u32,
         centre: Option<String>,
-        groups: Vec<GraphGroup>,
         cx: &mut Context<Self>,
     ) {
-        if self.options == options
-            && self.mode == mode
-            && self.depth == depth
-            && self.centre == centre
-            && self.groups == groups
-        {
+        if self.settings == settings && self.mode == mode && self.depth == depth && self.centre == centre {
             return;
         }
-        self.options = options;
         self.mode = mode;
         self.depth = depth;
         self.centre = centre;
-        self.set_groups(groups, cx);
+        let term = settings.term.clone();
+        self.set_groups(settings.groups.clone(), cx);
+        self.settings = settings;
+        if self.search.read(cx).text() != term {
+            self.search.clone().update(cx, |field, cx| field.set_text(term, cx));
+        }
         cx.notify();
+    }
+
+    /// The display the graph is drawn with.
+    pub(crate) fn display(&self) -> &GraphDisplay {
+        &self.settings.display
+    }
+
+    /// The forces the graph is drawn with.
+    pub(crate) fn forces(&self) -> &GraphForces {
+        &self.settings.forces
     }
 
     /// Takes the groups in; their fields are rebuilt only when a group appears or goes.
     fn set_groups(&mut self, groups: Vec<GraphGroup>, cx: &mut Context<Self>) {
-        let rebuild = self.groups.len() != groups.len();
-        self.groups = groups;
+        let rebuild = self.settings.groups.len() != groups.len();
+        self.settings.groups = groups;
         if rebuild {
             self.rows = self
+                .settings
                 .groups
                 .iter()
                 .enumerate()
                 .map(|(index, group)| group_row(index, group.query.clone(), cx))
                 .collect();
         } else {
-            for (row, group) in self.rows.iter().zip(&self.groups) {
+            for (row, group) in self.rows.iter().zip(&self.settings.groups) {
                 if row.field.read(cx).text() != group.query {
                     let query = group.query.clone();
                     row.field.clone().update(cx, |field, cx| field.set_text(query, cx));
                 }
             }
         }
-        if self.hues.is_some_and(|index| index >= self.groups.len()) {
+        if self.hues.is_some_and(|index| index >= self.settings.groups.len()) {
             self.hues = None;
         }
     }
@@ -171,6 +217,12 @@ impl GraphBar {
     #[cfg(test)]
     pub(crate) fn open_for_test(&self) -> bool {
         self.open
+    }
+
+    /// How deep the local graph is drawn.
+    #[cfg(test)]
+    pub(crate) fn depth_for_test(&self) -> u32 {
+        self.depth
     }
 }
 
@@ -218,6 +270,11 @@ fn row() -> Div {
     div().flex().flex_row().gap_1().h(px(ROW_HEIGHT)).px(px(PADDING))
 }
 
+/// A title row: the name of what comes under it.
+fn title(label: &'static str) -> Div {
+    div().flex().items_center().h(px(ROW_HEIGHT)).pl(px(PADDING)).child(div().flex_1().truncate().child(label))
+}
+
 /// A switch: `on` fills the track with the accent and puts the knob at its end.
 fn toggle(on: bool, theme: &Theme) -> Div {
     div()
@@ -237,9 +294,29 @@ fn toggle(on: bool, theme: &Theme) -> Div {
         }))
 }
 
+/// A row that reads as a switch: its name, then the toggle at the far end.
+fn switch_row(
+    key: &str,
+    label: &'static str,
+    on: bool,
+    theme: &Theme,
+    open: impl Fn(&mut Context<GraphBar>) + 'static,
+    cx: &mut Context<GraphBar>,
+) -> Stateful<Div> {
+    let hover = theme.surface_hover;
+    named(div().flex().items_center().gap_2().h(px(ROW_HEIGHT)).px(px(PADDING)), key.to_string())
+        .cursor_pointer()
+        .hover(move |this| this.bg(hover))
+        .on_click(cx.listener(move |_, _, _, cx| open(cx)))
+        .child(div().flex_1().truncate().child(label))
+        .child(toggle(on, theme))
+}
+
 impl Render for GraphBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
+        // The tracks are recorded again by every frame; a stale one would take a press.
+        self.tracks.borrow_mut().clear();
         if !self.open {
             // The corner: one button on a floating box, until it is opened.
             return icon_button("graph-controls", IconName::SettingsGear, cx)
@@ -261,12 +338,22 @@ impl Render for GraphBar {
                 .into_any_element();
         }
 
-        let mut box_ = div()
+        // shortcut: the box floats in the document under the header of the workspace and
+        // the line above the document, and the status box sits in its bottom corner;
+        // a window shrunk under all of them is not expected. The graph itself is the
+        // rest, and the box keeps 16 free of it.
+        let viewport = f32::from(window.viewport_size().height);
+        let available = viewport - HEADER_HEIGHT - VIEW_HEADER_HEIGHT - 2.0 * FLOAT_GAP - STATUS_BOX;
+        let scroll = self.scroll.clone();
+        let box_ = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .w(px(WIDTH))
+            .max_h(px(available.max(0.)))
             .overflow_hidden()
+            // A drag that leaves its track still sets the value: the box sees every move.
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.moved_pointer(event, cx)))
             .bg(theme.surface)
             .text_size(FONT_UI_SMALL)
             .text_color(theme.text)
@@ -287,6 +374,12 @@ impl Render for GraphBar {
                     .pl(px(PADDING))
                     .child(div().flex_1().truncate().child("Filters"))
                     .child(
+                        icon_button("graph-controls-restore", IconName::Discard, cx)
+                            .debug_selector(|| "graph-controls-restore".to_string())
+                            .tooltip(tooltip("Restore default settings"))
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(GraphBarEvent::RestoreDefaults))),
+                    )
+                    .child(
                         icon_button("graph-controls-close", IconName::Close, cx)
                             .debug_selector(|| "graph-controls-close".to_string())
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -296,22 +389,44 @@ impl Render for GraphBar {
                     ),
             );
 
-        let options = self.options;
+        let mut content = named(div().flex().flex_col().flex_1().min_h(px(0.)), "graph-controls-content")
+            .overflow_y_scroll()
+            .track_scroll(&scroll);
+
+        let search = self.search.clone();
+        content = content.child(
+            div().px(px(PADDING)).pb(px(4.)).child(
+                named(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(ROW_HEIGHT - 4.))
+                        .px(px(6.))
+                        .rounded(RADIUS_S)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border),
+                    "graph-search",
+                )
+                .child(search),
+            ),
+        );
+
+        let options = self.settings.options;
         for (switch, label, key) in [
             (GraphSwitch::Tags, "Tags", "graph-tags"),
             (GraphSwitch::Unresolved, "Unresolved", "graph-unresolved"),
             (GraphSwitch::Orphans, "Orphans", "graph-orphans"),
             (GraphSwitch::Attachments, "Attachments", "graph-attachments"),
         ] {
-            let hover = theme.surface_hover;
-            box_ = box_.child(
-                named(div().flex().items_center().gap_2().h(px(ROW_HEIGHT)).px(px(PADDING)), key)
-                    .cursor_pointer()
-                    .hover(move |this| this.bg(hover))
-                    .on_click(cx.listener(move |_, _, _, cx| cx.emit(GraphBarEvent::Toggle(switch))))
-                    .child(div().flex_1().truncate().child(label))
-                    .child(toggle(switch.on(&options), &theme)),
-            );
+            content = content.child(switch_row(
+                key,
+                label,
+                switch.on(&options),
+                &theme,
+                move |cx| cx.emit(GraphBarEvent::Toggle(switch)),
+                cx,
+            ));
         }
 
         let mut modes = row();
@@ -320,7 +435,7 @@ impl Render for GraphBar {
             let chosen = self.mode == mode;
             modes = modes.child(segment(key, label, chosen, &theme, move |cx| cx.emit(GraphBarEvent::Mode(mode)), cx));
         }
-        box_ = box_.child(modes);
+        content = content.child(modes);
         if self.mode == GraphMode::Note {
             let mut depths = row();
             for depth in 1..=DEPTH_MAX {
@@ -334,9 +449,9 @@ impl Render for GraphBar {
                     cx,
                 ));
             }
-            box_ = box_.child(depths);
+            content = content.child(depths);
             let label = self.centre.clone().unwrap_or_else(|| "No note".to_string());
-            box_ = box_.child(
+            content = content.child(
                 named(
                     div()
                         .h(px(ROW_HEIGHT))
@@ -350,15 +465,8 @@ impl Render for GraphBar {
                 .child(SharedString::from(label)),
             );
         }
-        box_ = box_.child(
-            div()
-                .flex()
-                .items_center()
-                .h(px(ROW_HEIGHT))
-                .pl(px(PADDING))
-                .child(div().flex_1().truncate().child("Groups")),
-        );
-        let groups = self.groups.clone();
+        content = content.child(title("Groups"));
+        let groups = self.settings.groups.clone();
         for (index, group) in groups.iter().enumerate() {
             let color = theme.hue(group.hue);
             let dot = named(
@@ -394,7 +502,7 @@ impl Render for GraphBar {
                     .debug_selector(move || key.clone())
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(GraphBarEvent::RemoveGroup(index)))),
             );
-            box_ = box_.child(line);
+            content = content.child(line);
             if self.hues == Some(index) {
                 let mut hues = div().flex().flex_row().gap_1().h(px(ROW_HEIGHT)).px(px(PADDING));
                 for hue in Hue::ALL {
@@ -415,11 +523,11 @@ impl Render for GraphBar {
                         })),
                     );
                 }
-                box_ = box_.child(hues);
+                content = content.child(hues);
             }
         }
         let hover = theme.control_hover;
-        box_ = box_.child(
+        content = content.child(
             div().px(px(PADDING)).pb(px(PADDING)).child(
                 named(
                     div()
@@ -437,7 +545,26 @@ impl Render for GraphBar {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(GraphBarEvent::NewGroup))),
             ),
         );
-        named(box_, "graph-controls-box").into_any_element()
+
+        content = content.child(title("Display"));
+        let arrows = self.settings.display.arrows;
+        content = content.child(switch_row(
+            "graph-arrows",
+            "Arrows",
+            arrows,
+            &theme,
+            move |cx| cx.emit(GraphBarEvent::Arrows(!arrows)),
+            cx,
+        ));
+        for knob in Knob::DISPLAY {
+            content = content.child(self.slider_row(knob, &theme, cx));
+        }
+        content = content.child(title("Forces"));
+        for knob in Knob::FORCES {
+            content = content.child(self.slider_row(knob, &theme, cx));
+        }
+
+        named(box_.child(content), "graph-controls-box").into_any_element()
     }
 }
 
@@ -539,6 +666,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_title_row_restores_the_first_values(cx: &mut TestAppContext) {
+        let (bar, cx) = open(cx);
+        let events = events(&bar, cx);
+        click(cx, "graph-controls");
+        draw(&bar, cx);
+
+        click(cx, "graph-controls-restore");
+        assert_eq!(events.borrow().last(), Some(&GraphBarEvent::RestoreDefaults));
+    }
+
+    #[gpui::test]
     fn the_centre_is_there_only_for_a_note(cx: &mut TestAppContext) {
         let (bar, cx) = open(cx);
         click(cx, "graph-controls");
@@ -547,7 +685,7 @@ mod tests {
         assert!(!drawn(cx, "graph-depth-1"), "and no depth");
 
         bar.update(cx, |bar, cx| {
-            bar.set_state(GraphOptions::default(), GraphMode::Note, 2, Some("alpha".to_owned()), Vec::new(), cx);
+            bar.set_state(GraphSettings::default(), GraphMode::Note, 2, Some("alpha".to_owned()), cx);
         });
         draw(&bar, cx);
         assert!(drawn(cx, "graph-centre"), "the note graph names its centre");
