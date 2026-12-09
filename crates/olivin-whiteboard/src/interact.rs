@@ -8,6 +8,7 @@ use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
+use crate::links::{self, LinkEnd};
 
 /// Side of the square resize handle, in view pixels.
 pub const HANDLE_SIZE: f32 = 10.0;
@@ -33,8 +34,12 @@ pub enum Target {
     Resize,
     /// A connection port on one side of the one selected node.
     Port(Side),
+    /// The handle at one end of a link.
+    LinkEnd(String, LinkEnd),
     /// A node, by id.
     Node(String),
+    /// A link, by id.
+    Link(String),
     /// Empty board.
     Background,
 }
@@ -49,6 +54,10 @@ pub enum Drag {
     Resize { grab: Vec2, id: String, origin: Vec2, size: Vec2, before: CanvasDoc },
     /// Dragging from a port draws an edge to the node it is released over.
     Connect { from: String, side: Side, start: Vec2, cursor: Vec2 },
+    /// Pressing a link selects it; the view owns which links that is.
+    Link(String),
+    /// Dragging the handle at one end of a link moves that end.
+    LinkEnd { id: String, end: LinkEnd, before: CanvasDoc },
 }
 
 /// The curve a connection drag is drawing: where it starts, the side it
@@ -71,7 +80,7 @@ pub fn handle(rect: Rect, size: f32) -> Rect {
 }
 
 /// What is under `point`. The resize handle and the ports win over the nodes,
-/// and both only exist for a lone selection.
+/// the ends of a link win over both, and a node wins over a link.
 pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> Target {
     if let Some(node) = single(selected).and_then(|id| doc.node(id)) {
         let rect = node.rect();
@@ -82,9 +91,15 @@ pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> T
             return Target::Port(side);
         }
     }
+    if let Some((id, end)) = links::handle_at(doc, point, zoom) {
+        return Target::LinkEnd(id, end);
+    }
     match doc.node_at(point) {
         Some(node) => Target::Node(node.id.clone()),
-        None => Target::Background,
+        None => match links::under(doc, point, zoom) {
+            Some(id) => Target::Link(id),
+            None => Target::Background,
+        },
     }
 }
 
@@ -130,6 +145,13 @@ pub fn press(
             let before = doc.clone();
             Some(Drag::Resize { grab: point, id: node.id.clone(), origin: rect.min, size: rect.size(), before })
         }
+        Target::LinkEnd(id, end) => Some(Drag::LinkEnd { id, end, before: doc.clone() }),
+        Target::Link(id) => {
+            if !shift {
+                selected.clear();
+            }
+            Some(Drag::Link(id))
+        }
     }
 }
 
@@ -160,6 +182,10 @@ pub fn release(
         Drag::Pan { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } => commit(history, doc, before),
         Drag::Connect { from, side, .. } => connect(doc, history, &from, side, camera.view_to_world(view, viewport)),
+        Drag::Link(_) => false,
+        Drag::LinkEnd { id, end, before } => {
+            links::move_end(doc, history, &id, end, before, camera.view_to_world(view, viewport))
+        }
     }
 }
 
@@ -287,7 +313,7 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
             doc.resize_node(id, Rect::from_origin_size(*origin, *size + delta));
         }
         Drag::Connect { cursor, .. } => *cursor = world,
-        Drag::Pan { .. } => {}
+        Drag::Pan { .. } | Drag::Link(_) | Drag::LinkEnd { .. } => {}
     }
 }
 

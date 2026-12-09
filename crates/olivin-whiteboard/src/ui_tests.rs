@@ -23,15 +23,15 @@ use super::*;
 const VIEW_WIDTH: f32 = 800.0;
 const VIEW_HEIGHT: f32 = 600.0;
 
-fn viewport() -> Vec2 {
+pub(crate) fn viewport() -> Vec2 {
     Vec2::new(VIEW_WIDTH, VIEW_HEIGHT)
 }
 
-fn close(a: Vec2, b: Vec2) -> bool {
+pub(crate) fn close(a: Vec2, b: Vec2) -> bool {
     (a - b).length() < 1e-3
 }
 
-fn same_camera(a: Camera, b: Camera) -> bool {
+pub(crate) fn same_camera(a: Camera, b: Camera) -> bool {
     close(a.center, b.center) && (a.zoom - b.zoom).abs() < 1e-3
 }
 
@@ -44,12 +44,12 @@ fn fit_of(rect: Rect) -> Camera {
 
 /// A camera that shows world (0, 0) at view (250, 250) and world (500, 300) at
 /// view (750, 550), at zoom 1.
-fn camera() -> Camera {
+pub(crate) fn camera() -> Camera {
     Camera { center: Vec2::new(150.0, 50.0), zoom: 1.0 }
 }
 
 /// Two 100 by 100 text cards at (0, 0) and (200, 0), by id.
-fn board() -> (CanvasDoc, String, String) {
+pub(crate) fn board() -> (CanvasDoc, String, String) {
     let mut doc = CanvasDoc::default();
     let one = doc.add_text_node(Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0)), "one");
     let two = doc.add_text_node(Rect::from_origin_size(Vec2::new(200.0, 0.0), Vec2::new(100.0, 100.0)), "two");
@@ -131,7 +131,7 @@ fn example_board() -> CanvasDoc {
 }
 
 /// A view of `doc` in its own window, with the keys the board answers to.
-fn open(doc: CanvasDoc, cx: &mut TestAppContext) -> (Entity<WhiteboardView>, &mut VisualTestContext) {
+pub(crate) fn open(doc: CanvasDoc, cx: &mut TestAppContext) -> (Entity<WhiteboardView>, &mut VisualTestContext) {
     cx.update(|app| {
         olivin_ui::init(app);
         olivin_editor::init(app);
@@ -143,7 +143,7 @@ fn open(doc: CanvasDoc, cx: &mut TestAppContext) -> (Entity<WhiteboardView>, &mu
 }
 
 /// Paints one frame, the view filling the window from its origin.
-fn paint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+pub(crate) fn paint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
     cx.draw(point(px(0.0), px(0.0)), size(px(VIEW_WIDTH), px(VIEW_HEIGHT)), |_, _| AnyView::from(view.clone()));
     // The window completes this frame on its next effect cycle. Finishing it
     // here keeps one mouse listener per element: a frame left dirty shares its
@@ -155,7 +155,7 @@ fn paint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
 /// Puts the camera where the test wants it, then draws the frame showing it. A
 /// board is otherwise fitted into the viewport by its first paint, and a shape
 /// cached for the old zoom would hide the new one.
-fn place(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
+pub(crate) fn place(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
     view.update(cx, |view, cx| {
         view.camera.set(Some(camera));
         view.text.borrow_mut().clear();
@@ -175,15 +175,15 @@ fn unfitted(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
     paint(view, cx);
 }
 
-fn camera_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Camera {
+pub(crate) fn camera_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Camera {
     view.read_with(cx, |view, _| view.camera())
 }
 
-fn board_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> CanvasDoc {
+pub(crate) fn board_of(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> CanvasDoc {
     view.read_with(cx, |view, _| view.doc.clone())
 }
 
-fn selected(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<String> {
+pub(crate) fn selected(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<String> {
     view.read_with(cx, |view, _| view.selected.clone())
 }
 
@@ -193,12 +193,12 @@ fn rect_of(view: &Entity<WhiteboardView>, cx: &TestAppContext, id: &str) -> Rect
 }
 
 /// Whether an undo and a redo step is available.
-fn steps(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> (bool, bool) {
+pub(crate) fn steps(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> (bool, bool) {
     view.read_with(cx, |view, _| (view.history.can_undo(), view.history.can_redo()))
 }
 
 /// The open edit: the card it writes and the text the editor holds.
-fn editing(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Option<(String, String)> {
+pub(crate) fn editing(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Option<(String, String)> {
     view.read_with(cx, |view, cx| {
         let editing = view.edit.as_ref()?;
         Some((editing.edit.id.clone(), editing.editor.read(cx).text().to_owned()))
@@ -217,7 +217,7 @@ fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> 
 }
 
 /// Every event the view emits from now on: "changed" or "open <path>".
-fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     let log = Rc::new(RefCell::new(Vec::new()));
     let sink = log.clone();
     cx.update(|app| {
@@ -233,22 +233,22 @@ fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<
 }
 
 /// A world point in window pixels.
-fn at(camera: Camera, world: Vec2) -> Point<Pixels> {
+pub(crate) fn at(camera: Camera, world: Vec2) -> Point<Pixels> {
     to_point(camera.world_to_view(world, viewport()))
 }
 
-fn click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(crate) fn click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_click(at, Modifiers::none());
     paint(view, cx);
 }
 
-fn shift_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(crate) fn shift_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_click(at, Modifiers::shift());
     paint(view, cx);
 }
 
 /// Presses at `from`, moves to `to` and releases there.
-fn drag(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+pub(crate) fn drag(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
     cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
@@ -257,7 +257,7 @@ fn drag(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, from: Point<P
 
 /// A double click as the platform sends it: one press and one release, both
 /// counted as the second click.
-fn double_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
+pub(crate) fn double_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_event(MouseDownEvent {
         position: at,
         modifiers: Modifiers::none(),
@@ -284,7 +284,7 @@ fn scroll(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<P
     paint(view, cx);
 }
 
-fn keys(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, keystrokes: &str) {
+pub(crate) fn keys(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, keystrokes: &str) {
     cx.simulate_keystrokes(keystrokes);
     paint(view, cx);
 }
@@ -580,11 +580,11 @@ fn draws_the_selection_and_while_dragging_a_connection(cx: &mut TestAppContext) 
         "the curve starts at the port it was dragged from and ends at the pointer"
     );
 
-    // Releasing over nothing drops the curve and changes no document.
+    // Releasing over nothing leaves a card there, linked from the port.
     cx.simulate_mouse_up(at(camera(), Vec2::new(500.0, 300.0)), MouseButton::Left, Modifiers::none());
     paint(&view, cx);
     assert!(view.read_with(cx, |view, _| view.drag.is_none()));
-    assert!(board_of(&view, cx).edges.is_empty());
+    assert_eq!(board_of(&view, cx).edges.len(), 1, "the curve became a link to the card left there");
 }
 
 #[gpui::test]
@@ -749,8 +749,8 @@ fn dragging_from_a_port_makes_an_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_connection_released_over_nothing_changes_nothing(cx: &mut TestAppContext) {
-    let (doc, _, _) = board();
+fn a_connection_released_over_nothing_leaves_a_card_there(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
     place(&view, cx, camera());
     click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
@@ -758,10 +758,26 @@ fn a_connection_released_over_nothing_changes_nothing(cx: &mut TestAppContext) {
     let before = board_of(&view, cx);
 
     drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(500.0, 300.0)));
-    assert!(board_of(&view, cx).edges.is_empty(), "a connection needs a card at its end");
-    assert_eq!(board_of(&view, cx), before);
-    assert!(events.borrow().is_empty(), "a drag that changes nothing reports nothing");
-    assert_eq!(steps(&view, cx), (true, false), "only the raised card is a step");
+    let board = board_of(&view, cx);
+    assert_eq!(board.nodes.len(), 3, "a card is left where the drag ended");
+    let Some(card) = board.nodes.last() else {
+        panic!("the new card is on top");
+    };
+    assert_eq!(card.rect().center(), Vec2::new(500.0, 300.0), "its middle is at the pointer");
+    assert_eq!(card.rect().size(), interact::NEW_CARD, "of the size a double click makes");
+    let Some(edge) = board.edges.first() else {
+        panic!("the new card is linked to the port");
+    };
+    assert_eq!((edge.from_node.as_str(), edge.to_node.as_str()), (one.as_str(), card.id.as_str()));
+    assert_eq!(edge.from_side, Some(Side::Right), "the link leaves from the port it was dragged from");
+    let id = card.id.clone();
+    assert_eq!(selected(&view, cx), vec![id.clone()], "the new card is the selection");
+    assert_eq!(editing(&view, cx), Some((id, String::new())), "and its text is open to be written");
+    assert_eq!(*events.borrow(), vec!["changed".to_owned()], "the new card and its link report one change");
+
+    keys(&view, cx, "escape");
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "one step takes away the card and its link");
 }
 
 #[gpui::test]
