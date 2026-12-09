@@ -191,7 +191,7 @@ fn rename_external_reload_and_delete_reach_both_tabs(cx: &mut TestAppContext) {
     command(cx, "Split right");
     let views = pair(cx, &ws);
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     input(cx, "renamed");
     keys(cx, "enter");
     groups(cx, &ws, (1, &[&["renamed"], &["renamed"]]));
@@ -204,7 +204,7 @@ fn rename_external_reload_and_delete_reach_both_tabs(cx: &mut TestAppContext) {
     apply(cx, &ws, vec![VaultEvent::Changed(path("renamed.md"))]);
     matching_text(cx, &views, Some("external"));
     right_click(cx, &row_of(cx, &ws, "renamed.md"));
-    click(cx, "menu-item-1");
+    click(cx, "menu-item-10");
     repaint(cx);
     assert!(tabs(cx, &ws).is_empty());
     assert_eq!(disk(&fixture, ".trash/renamed.md"), "external");
@@ -263,7 +263,7 @@ fn open_right_copies_plain_open_prefers_focused_and_move_collapses(cx: &mut Test
     let (ws, cx) = open(cx, &fixture, &["alpha.md"]);
     let left = active(cx, &ws);
     right_click(cx, &row_of(cx, &ws, "alpha.md"));
-    click(cx, "menu-item-4");
+    click(cx, "menu-item-1");
     repaint(cx);
     groups(cx, &ws, (1, &[&["alpha"], &["alpha"]]));
     let right = active(cx, &ws);

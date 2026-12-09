@@ -237,6 +237,14 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:new-tab",
         "bookmarks:bookmark-heading",
         "bookmarks:bookmark-block",
+        "file:copy-path",
+        "file:copy-full-path",
+        "file:reveal-in-navigation",
+        "file:show-in-system",
+        "file:open-default-app",
+        "file:delete",
+        "file:duplicate",
+        "file:move",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();

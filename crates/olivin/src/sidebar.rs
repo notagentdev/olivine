@@ -75,6 +75,17 @@ pub enum SidebarEvent {
         path: VaultPath,
         is_dir: bool,
     },
+    /// A file was asked for in a tab of its own.
+    OpenNewTab(VaultPath),
+    /// A copy of a file was asked for.
+    Duplicate(VaultPath),
+    /// A row was asked to be moved into another folder.
+    MoveTo(VaultPath),
+    /// A whiteboard was asked for in this folder, `None` for the vault root.
+    NewCanvasIn(Option<VaultPath>),
+    CopyPath(VaultPath),
+    OpenDefaultApp(VaultPath),
+    ShowInSystem(VaultPath),
 }
 
 /// One row on screen, owned so it can outlive the entries it was made from.
@@ -105,13 +116,24 @@ impl RowInfo {
 /// One entry of an open context menu, with what choosing it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
+    OpenNewTab(VaultPath),
     OpenRight(VaultPath),
     Rename(VaultPath),
     Delete(VaultPath),
     MergeNote(VaultPath),
     AddToBoard(VaultPath),
+    Duplicate(VaultPath),
+    /// Whether the row is a folder decides the label.
+    MoveTo {
+        path: VaultPath,
+        is_dir: bool,
+    },
+    CopyPath(VaultPath),
+    OpenDefaultApp(VaultPath),
+    ShowInSystem(VaultPath),
     NewNote(Option<VaultPath>),
     NewFolder(Option<VaultPath>),
+    NewCanvas(Option<VaultPath>),
     /// Whether the row is bookmarked already decides the label.
     Bookmark {
         path: VaultPath,
@@ -123,15 +145,24 @@ enum MenuAction {
 impl MenuAction {
     fn label(&self) -> &'static str {
         match self {
+            Self::OpenNewTab(_) => "Open in new tab",
             Self::OpenRight(_) => "Open to the right",
             Self::Rename(_) => "Rename",
             Self::Delete(_) => "Delete",
             Self::MergeNote(_) => "Merge entire file with…",
             Self::AddToBoard(_) => "Add to whiteboard",
+            Self::Duplicate(_) => "Make a copy",
+            Self::MoveTo { is_dir: true, .. } => "Move folder to…",
+            Self::MoveTo { is_dir: false, .. } => "Move file to…",
+            Self::CopyPath(_) => "Copy path",
+            Self::OpenDefaultApp(_) => "Open in default app",
+            Self::ShowInSystem(_) => "Show in system explorer",
             Self::NewNote(Some(_)) => "New note here",
             Self::NewNote(None) => "New note",
             Self::NewFolder(Some(_)) => "New folder here",
             Self::NewFolder(None) => "New folder",
+            Self::NewCanvas(Some(_)) => "New whiteboard here",
+            Self::NewCanvas(None) => "New whiteboard",
             Self::Bookmark { bookmarked: false, .. } => "Bookmark",
             Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
@@ -683,13 +714,20 @@ impl Sidebar {
     fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         match action {
+            MenuAction::OpenNewTab(path) => cx.emit(SidebarEvent::OpenNewTab(path.clone())),
             MenuAction::OpenRight(path) => cx.emit(SidebarEvent::OpenRight(path.clone())),
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
             MenuAction::Delete(path) => cx.emit(SidebarEvent::Delete(path.clone())),
             MenuAction::MergeNote(path) => cx.emit(SidebarEvent::MergeNote(path.clone())),
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
+            MenuAction::Duplicate(path) => cx.emit(SidebarEvent::Duplicate(path.clone())),
+            MenuAction::MoveTo { path, .. } => cx.emit(SidebarEvent::MoveTo(path.clone())),
+            MenuAction::CopyPath(path) => cx.emit(SidebarEvent::CopyPath(path.clone())),
+            MenuAction::OpenDefaultApp(path) => cx.emit(SidebarEvent::OpenDefaultApp(path.clone())),
+            MenuAction::ShowInSystem(path) => cx.emit(SidebarEvent::ShowInSystem(path.clone())),
             MenuAction::NewNote(path) => cx.emit(SidebarEvent::NewNoteIn(path.clone())),
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
+            MenuAction::NewCanvas(path) => cx.emit(SidebarEvent::NewCanvasIn(path.clone())),
             MenuAction::Bookmark { path, is_dir, .. } => {
                 cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
             }
@@ -827,31 +865,44 @@ fn menu_actions(
     board_open: bool,
     bookmarked: &HashSet<VaultPath>,
 ) -> Vec<MenuAction> {
-    let mut actions = match target {
-        None => vec![MenuAction::NewNote(None), MenuAction::NewFolder(None)],
-        Some((path, true)) => vec![
+    let Some((path, is_dir)) = target else {
+        return vec![MenuAction::NewNote(None), MenuAction::NewFolder(None)];
+    };
+    let bookmark =
+        |path: &VaultPath| MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) };
+    if is_dir {
+        return vec![
             MenuAction::NewNote(Some(path.clone())),
             MenuAction::NewFolder(Some(path.clone())),
+            MenuAction::NewCanvas(Some(path.clone())),
+            MenuAction::MoveTo { path: path.clone(), is_dir },
+            bookmark(path),
+            MenuAction::CopyPath(path.clone()),
+            MenuAction::ShowInSystem(path.clone()),
             MenuAction::Rename(path.clone()),
             MenuAction::Delete(path.clone()),
-        ],
-        Some((path, false)) => {
-            let mut actions = vec![MenuAction::Rename(path.clone()), MenuAction::Delete(path.clone())];
-            if board_open {
-                actions.push(MenuAction::AddToBoard(path.clone()));
-            }
-            actions
-        }
-    };
-    if let Some((path, is_dir)) = target {
-        actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
-        if !is_dir && path.kind() == FileKind::Note {
-            actions.push(MenuAction::MergeNote(path.clone()));
-        }
-        if !is_dir {
-            actions.push(MenuAction::OpenRight(path.clone()));
-        }
+        ];
     }
+    let mut actions = vec![
+        MenuAction::OpenNewTab(path.clone()),
+        MenuAction::OpenRight(path.clone()),
+        MenuAction::Duplicate(path.clone()),
+        MenuAction::MoveTo { path: path.clone(), is_dir },
+        bookmark(path),
+    ];
+    if path.kind() == FileKind::Note {
+        actions.push(MenuAction::MergeNote(path.clone()));
+    }
+    if board_open {
+        actions.push(MenuAction::AddToBoard(path.clone()));
+    }
+    actions.extend([
+        MenuAction::CopyPath(path.clone()),
+        MenuAction::OpenDefaultApp(path.clone()),
+        MenuAction::ShowInSystem(path.clone()),
+        MenuAction::Rename(path.clone()),
+        MenuAction::Delete(path.clone()),
+    ]);
     actions
 }
 
@@ -1287,15 +1338,50 @@ mod tests {
         assert_eq!(labels(None, false), ["New note", "New folder"]);
         assert_eq!(
             labels(Some((&folder, true)), false),
-            ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
+            [
+                "New note here",
+                "New folder here",
+                "New whiteboard here",
+                "Move folder to…",
+                "Bookmark",
+                "Copy path",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
         );
         assert_eq!(
             labels(Some((&file, false)), false),
-            ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]
+            [
+                "Open in new tab",
+                "Open to the right",
+                "Make a copy",
+                "Move file to…",
+                "Bookmark",
+                "Merge entire file with…",
+                "Copy path",
+                "Open in default app",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
         );
         assert_eq!(
             labels(Some((&file, false)), true),
-            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…", "Open to the right"]
+            [
+                "Open in new tab",
+                "Open to the right",
+                "Make a copy",
+                "Move file to…",
+                "Bookmark",
+                "Merge entire file with…",
+                "Add to whiteboard",
+                "Copy path",
+                "Open in default app",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
         );
         let marked = HashSet::from([file.clone()]);
         let actions = menu_actions(Some((&file, false)), false, &marked);
@@ -1423,6 +1509,13 @@ mod ui_tests {
             SidebarEvent::AddToBoard(path) => format!("add {} to the board", path.as_str()),
             SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
             SidebarEvent::ToggleBookmark { path, is_dir } => format!("bookmark {} {is_dir}", path.as_str()),
+            SidebarEvent::OpenNewTab(path) => format!("open {} in a new tab", path.as_str()),
+            SidebarEvent::Duplicate(path) => format!("copy {}", path.as_str()),
+            SidebarEvent::MoveTo(path) => format!("move {}", path.as_str()),
+            SidebarEvent::NewCanvasIn(path) => format!("new whiteboard in {}", place(path)),
+            SidebarEvent::CopyPath(path) => format!("copy path of {}", path.as_str()),
+            SidebarEvent::OpenDefaultApp(path) => format!("open {} by default", path.as_str()),
+            SidebarEvent::ShowInSystem(path) => format!("show {} in the system", path.as_str()),
         }
     }
 
@@ -1459,16 +1552,44 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]);
+        assert_eq!(
+            labels(&view, cx),
+            [
+                "Open in new tab",
+                "Open to the right",
+                "Make a copy",
+                "Move file to…",
+                "Bookmark",
+                "Merge entire file with…",
+                "Copy path",
+                "Open in default app",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
+        );
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
         assert_eq!(
             labels(&view, cx),
-            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…", "Open to the right"]
+            [
+                "Open in new tab",
+                "Open to the right",
+                "Make a copy",
+                "Move file to…",
+                "Bookmark",
+                "Merge entire file with…",
+                "Add to whiteboard",
+                "Copy path",
+                "Open in default app",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
         );
 
-        click(&view, cx, "menu-item-2");
+        click(&view, cx, "menu-item-6");
         assert!(!menu_open(&view, cx));
         assert_eq!(emitted(&log), ["add b.md to the board"]);
     }
@@ -1479,7 +1600,20 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-0");
-        assert_eq!(labels(&view, cx), ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]);
+        assert_eq!(
+            labels(&view, cx),
+            [
+                "New note here",
+                "New folder here",
+                "New whiteboard here",
+                "Move folder to…",
+                "Bookmark",
+                "Copy path",
+                "Show in system explorer",
+                "Rename",
+                "Delete",
+            ]
+        );
 
         click(&view, cx, "menu-item-0");
         assert!(!menu_open(&view, cx));
@@ -1575,7 +1709,7 @@ mod ui_tests {
         let log = events(&view, cx);
 
         click(&view, cx, "row-0");
-        open_the_field(&view, cx, "row-1", "menu-item-0");
+        open_the_field(&view, cx, "row-1", "menu-item-9");
         assert!(!menu_open(&view, cx));
         // The field holds the stem: the extension is not the user's to retype.
         assert_eq!(renaming(&view, cx).as_deref(), Some("a"));
@@ -1591,7 +1725,7 @@ mod ui_tests {
         let (view, cx) = open(cx);
         let log = events(&view, cx);
 
-        open_the_field(&view, cx, "row-0", "menu-item-2");
+        open_the_field(&view, cx, "row-0", "menu-item-7");
         // A folder name has no extension to leave out.
         assert_eq!(renaming(&view, cx).as_deref(), Some("notes"));
 
@@ -1605,12 +1739,12 @@ mod ui_tests {
         let (view, cx) = open(cx);
         let log = events(&view, cx);
 
-        open_the_field(&view, cx, "row-0", "menu-item-2");
+        open_the_field(&view, cx, "row-0", "menu-item-7");
         keys(&view, cx, "enter");
         assert_eq!(renaming(&view, cx), None);
 
         // A name of nothing but spaces is no name at all.
-        open_the_field(&view, cx, "row-0", "menu-item-2");
+        open_the_field(&view, cx, "row-0", "menu-item-7");
         keys(&view, cx, "backspace");
         type_text(&view, cx, "   ");
         keys(&view, cx, "enter");
@@ -1624,12 +1758,12 @@ mod ui_tests {
         let (view, cx) = open(cx);
         let log = events(&view, cx);
 
-        open_the_field(&view, cx, "row-0", "menu-item-2");
+        open_the_field(&view, cx, "row-0", "menu-item-7");
         type_text(&view, cx, "renamed");
         keys(&view, cx, "escape");
         assert_eq!(renaming(&view, cx), None);
 
-        open_the_field(&view, cx, "row-0", "menu-item-2");
+        open_the_field(&view, cx, "row-0", "menu-item-7");
         type_text(&view, cx, "renamed");
         click_at(&view, cx, point(px(WIDTH / 2.0), px(HEIGHT - 80.0)));
         assert_eq!(renaming(&view, cx), None);

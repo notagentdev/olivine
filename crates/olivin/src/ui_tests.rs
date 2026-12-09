@@ -1791,7 +1791,7 @@ fn renaming_a_note_moves_its_tabs_links_and_backlinks(cx: &mut TestAppContext) {
     click(cx, "tab-0-label");
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     cx.simulate_input("z");
     repaint(cx);
     cx.simulate_keystrokes("enter");
@@ -1825,7 +1825,7 @@ fn a_name_that_cannot_be_a_link_is_refused(cx: &mut TestAppContext) {
     repaint(cx);
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     cx.simulate_input("a#b");
     repaint(cx);
     cx.simulate_keystrokes("enter");
@@ -1853,7 +1853,7 @@ fn a_rename_saves_the_open_tabs_first(cx: &mut TestAppContext) {
     assert_eq!(disk(&fixture, "a.md"), "one");
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     cx.simulate_input("b");
     repaint(cx);
     cx.simulate_keystrokes("enter");
@@ -1872,7 +1872,7 @@ fn renaming_a_folder_moves_the_notes_open_inside_it(cx: &mut TestAppContext) {
     repaint(cx);
 
     right_click(cx, &row_of(cx, &workspace, "notes"));
-    click(cx, "menu-item-2");
+    click(cx, "menu-item-7");
     cx.simulate_input("drafts");
     repaint(cx);
     cx.simulate_keystrokes("enter");
@@ -1895,7 +1895,7 @@ fn deleting_a_note_closes_its_tab_and_trashes_the_file(cx: &mut TestAppContext) 
     repaint(cx);
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-1");
+    click(cx, "menu-item-10");
     repaint(cx);
 
     assert!(tabs(cx, &workspace).is_empty());
@@ -1917,7 +1917,7 @@ fn deleting_a_folder_closes_the_notes_open_inside_it(cx: &mut TestAppContext) {
     assert_eq!(titles(cx, &workspace), ["a", "b", "c"]);
 
     right_click(cx, &row_of(cx, &workspace, "notes"));
-    click(cx, "menu-item-3");
+    click(cx, "menu-item-8");
     repaint(cx);
 
     assert_eq!(titles(cx, &workspace), ["c"]);
@@ -1973,7 +1973,7 @@ fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppConte
     assert_eq!(nodes(cx, &workspace), Some(0));
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-2");
+    click(cx, "menu-item-6");
     repaint(cx);
     assert_eq!(nodes(cx, &workspace), Some(1));
     assert_eq!(board_texts(cx, &workspace).get("a.md").map(String::as_str), Some("one"));
@@ -1986,7 +1986,22 @@ fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppConte
     click(cx, "tab-0-label");
     repaint(cx);
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    assert_eq!(menu(cx, &workspace), ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]);
+    assert_eq!(
+        menu(cx, &workspace),
+        [
+            "Open in new tab",
+            "Open to the right",
+            "Make a copy",
+            "Move file to…",
+            "Bookmark",
+            "Merge entire file with…",
+            "Copy path",
+            "Open in default app",
+            "Show in system explorer",
+            "Rename",
+            "Delete",
+        ]
+    );
     assert_eq!(nodes(cx, &workspace), None);
 }
 
@@ -1999,7 +2014,7 @@ fn the_watcher_changes_nothing_right_after_a_rename_or_a_delete(cx: &mut TestApp
     repaint(cx);
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     cx.simulate_input("z");
     repaint(cx);
     cx.simulate_keystrokes("enter");
@@ -2018,7 +2033,7 @@ fn the_watcher_changes_nothing_right_after_a_rename_or_a_delete(cx: &mut TestApp
 
     // A delete, and the news of it.
     right_click(cx, &row_of(cx, &workspace, "b.md"));
-    click(cx, "menu-item-1");
+    click(cx, "menu-item-10");
     repaint(cx);
     assert_eq!(titles(cx, &workspace), ["z"]);
     assert_eq!(active(cx, &workspace), Some(0));

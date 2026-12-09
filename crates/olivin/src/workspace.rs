@@ -61,7 +61,7 @@ use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
-use olivin_vault::VaultEvent;
+use olivin_vault::{Trash, VaultEvent};
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
@@ -89,6 +89,8 @@ use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
+#[path = "file_actions.rs"]
+pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
 mod passages;
@@ -344,6 +346,13 @@ pub struct Workspace {
     palette: Option<Entity<Palette>>,
     palette_recent: Vec<&'static str>,
     note_menu: Option<note_menu::NoteMenu>,
+    /// The list of folders "Move file to…" offers, while it is on screen.
+    move_file: Option<Entity<file_actions::MoveFile>>,
+    /// The question a delete for good asks first, while it is on screen.
+    delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// What the commands asked the system to show or open, which a test window cannot.
+    #[cfg(test)]
+    system_requests: Vec<file_actions::SystemRequest>,
     /// The popover with what a hovered link leads to.
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
@@ -524,6 +533,10 @@ impl Workspace {
             palette: None,
             palette_recent: Vec::new(),
             note_menu: None,
+            move_file: None,
+            delete_file: None,
+            #[cfg(test)]
+            system_requests: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
@@ -1729,7 +1742,15 @@ impl Workspace {
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
         let property_rename = self.property_rename.dialog.take();
-        if self.palette.take().is_none() && switcher.is_none() && layouts.is_none() && property_rename.is_none() {
+        let move_file = self.move_file.take();
+        let delete_file = self.delete_file.take();
+        if self.palette.take().is_none()
+            && switcher.is_none()
+            && layouts.is_none()
+            && property_rename.is_none()
+            && move_file.is_none()
+            && delete_file.is_none()
+        {
             return;
         }
         self.focus_active(window, cx);
@@ -1816,6 +1837,7 @@ impl Workspace {
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
             theme: theme_mode(cx),
+            deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
         };
@@ -1846,6 +1868,11 @@ impl Workspace {
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
+            SettingsEvent::DeletedFiles(trash) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.deleted_files = *trash;
+                }
+            }
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {
                     self.report(format!("cannot save the vault settings: {error}"), cx);
@@ -1999,25 +2026,6 @@ impl Workspace {
         self.set_footnotes(cx);
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
-        }
-    }
-
-    /// Moves the file or folder `path` to the trash, closing the tabs it holds.
-    fn delete_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.save_before_leaving(cx) {
-            return;
-        }
-        self.close_path_tabs(path, window, cx);
-        self.closed.forget(path);
-        match self.session.delete(path) {
-            Ok(change) => {
-                let name = path.file_name().to_string();
-                self.bookmarks_forget(path, cx);
-                self.folds_removed(path, cx);
-                self.changed(change, cx);
-                self.report(format!("Moved {name} to the trash"), cx);
-            }
-            Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
         }
     }
 
@@ -2277,6 +2285,7 @@ impl Workspace {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
+            SidebarEvent::OpenNewTab(path) => self.open_path(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
@@ -2292,6 +2301,12 @@ impl Workspace {
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
             SidebarEvent::MergeNote(path) => self.pick_merge(path.clone(), window, cx),
+            SidebarEvent::Duplicate(path) => self.duplicate_file(path, window, cx),
+            SidebarEvent::MoveTo(path) => self.pick_move(path, window, cx),
+            SidebarEvent::CopyPath(path) => self.copy_path(path, false, cx),
+            SidebarEvent::OpenDefaultApp(path) => self.open_in_default_app(path, cx),
+            SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
+            SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -2546,7 +2561,9 @@ impl Render for Workspace {
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
-            .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) =
@@ -2570,7 +2587,9 @@ impl Render for Workspace {
                 self.settings_view.is_none()
                     && self.recovery.view.is_none()
                     && self.layouts.picker.is_none()
-                    && self.property_rename.dialog.is_none(),
+                    && self.property_rename.dialog.is_none()
+                    && self.move_file.is_none()
+                    && self.delete_file.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
@@ -2688,6 +2707,30 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
             .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
                 this.manage_layouts(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
+                this.copy_active_path(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
+                this.copy_active_path(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
+                this.reveal_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
+                this.show_active_in_system(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
+                this.open_active_in_default_app(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
+                this.delete_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
+                this.duplicate_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
+                this.move_active_file(window, cx);
             }))
             .child(header)
             .child(

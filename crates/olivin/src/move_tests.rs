@@ -333,7 +333,7 @@ fn a_row_being_renamed_does_not_start_a_drag(cx: &mut TestAppContext) {
     repaint(cx);
 
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     repaint(cx);
 
     // The row is a field now: a press on it starts no drag.

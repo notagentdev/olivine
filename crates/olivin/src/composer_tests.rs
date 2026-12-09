@@ -123,7 +123,7 @@ fn tree_can_merge_a_closed_note_by_clicking_a_target(cx: &mut TestAppContext) {
     cx.simulate_mouse_down(row, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(row, MouseButton::Right, Modifiers::none());
     repaint(cx);
-    click(cx, "menu-item-3");
+    click(cx, "menu-item-5");
     repaint(cx);
     assert_eq!(picker(cx, &workspace), Some((String::new(), 1)));
     click(cx, "switcher-row-0");

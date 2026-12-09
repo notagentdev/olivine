@@ -30,5 +30,5 @@ pub use registry::{KnownVault, VaultRegistry};
 pub use snapshots::{Snapshot, Snapshots};
 pub use synthetic::{GenSummary, generate_vault};
 pub use templates::fill;
-pub use vault::{Entry, Times, Vault};
+pub use vault::{Entry, Times, Trash, Vault};
 pub use watch::{VaultEvent, Watcher};
