@@ -12,7 +12,7 @@ use crate::Session;
 use crate::picker::{PickerEvent, VaultPicker, folder_name};
 use crate::settings;
 use crate::title_bar::{Platform, TitleBar};
-use crate::workspace::{HEADER_HEIGHT, Workspace, WorkspaceEvent};
+use crate::workspace::{Workspace, WorkspaceEvent};
 
 /// What the command line asked the app to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,28 +260,24 @@ impl Render for Root {
                 .bg(theme.background)
                 .text_color(theme.text)
                 .text_sm()
-                .pt(px(HEADER_HEIGHT))
                 .child(format!("Opening {name}…"))
                 .into_any_element(),
             Phase::Workspace(workspace) => return workspace.clone().into_any_element(),
         };
         let layout = self.title_bar.layout(window);
         div()
-            .relative()
+            .flex()
+            .flex_col()
             .size_full()
-            .child(content)
             .child(
                 self.title_bar
                     .strip()
-                    .absolute()
-                    .top_0()
-                    .left_0()
+                    .bg(theme.tab_strip)
                     .pl(px(layout.left_inset))
                     .child(self.title_bar.drag_area(div().flex_1().h_full()))
-                    .when(layout.captions, |strip| {
-                        strip.child(self.title_bar.captions(window, theme, theme.background))
-                    }),
+                    .when(layout.captions, |strip| strip.child(self.title_bar.captions(window, theme))),
             )
+            .child(div().flex_1().min_h(px(0.)).child(content))
             .into_any_element()
     }
 }

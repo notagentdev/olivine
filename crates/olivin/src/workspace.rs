@@ -1593,9 +1593,7 @@ impl Workspace {
                     .child(links)
                     .when_else(
                         title.captions,
-                        |right| {
-                            right.child(self.title_bar.captions(window, &theme, theme.tab_strip).ml(px(CAPTION_GAP)))
-                        },
+                        |right| right.child(self.title_bar.captions(window, &theme).ml(px(CAPTION_GAP))),
                         |right| right.pr(px(FLOAT_GAP)),
                     ),
             )

@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    Decorations, Div, Hsla, MouseButton, MouseMoveEvent, MouseUpEvent, Stateful, Window, WindowControlArea, canvas,
-    div, prelude::*, px,
+    Decorations, Div, MouseButton, MouseMoveEvent, MouseUpEvent, Stateful, Window, WindowControlArea, canvas, div,
+    prelude::*, px,
 };
 use olivin_ui::{IconName, Theme, icon};
 
@@ -159,23 +159,16 @@ impl TitleBar {
         )
     }
 
-    pub(crate) fn captions(&self, window: &Window, theme: &Theme, background: Hsla) -> Div {
+    pub(crate) fn captions(&self, window: &Window, theme: &Theme) -> Div {
         div()
             .flex()
             .flex_none()
-            .child(self.button("window-minimize", WindowControlArea::Min, window, theme, background))
-            .child(self.button("window-maximize", WindowControlArea::Max, window, theme, background))
-            .child(self.button("window-close", WindowControlArea::Close, window, theme, background))
+            .child(self.button("window-minimize", WindowControlArea::Min, window, theme))
+            .child(self.button("window-maximize", WindowControlArea::Max, window, theme))
+            .child(self.button("window-close", WindowControlArea::Close, window, theme))
     }
 
-    fn button(
-        &self,
-        id: &'static str,
-        area: WindowControlArea,
-        window: &Window,
-        theme: &Theme,
-        background: Hsla,
-    ) -> Stateful<Div> {
+    fn button(&self, id: &'static str, area: WindowControlArea, window: &Window, theme: &Theme) -> Stateful<Div> {
         let hover_bg = if area == WindowControlArea::Close { theme.error } else { theme.control_hover };
         let (muted, text) = (theme.text_muted, theme.text);
         let outline = |size| {
@@ -194,7 +187,7 @@ impl TitleBar {
                         .absolute()
                         .bottom_0()
                         .left_0()
-                        .bg(background)
+                        .bg(theme.tab_strip)
                         .group_hover(id, move |style| style.bg(hover_bg).border_color(text)),
                 )
                 .into_any_element(),
