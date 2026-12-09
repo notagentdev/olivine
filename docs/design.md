@@ -599,3 +599,9 @@ the graph `RepoForked` (c).
 of the tab, a column with 12 between its parts: the icon `File` at 48 in `text_faint`; the name in
 `FONT_UI_MEDIUM`, `text`; the size, and the line of a fault when there is one, in `FONT_UI_SMALL`, `text_muted`;
 the button "Open in default app" with the look of the buttons of the settings view (c).
+
+**Editor: line numbers and guides.** A line number: the font of code at `FONT_UI_SMALLER` times the scale of the
+text, `text_faint`, the line of the caret `text_muted`, right-aligned, 12 left of the column of the text (c). An
+indentation guide: 1 wide in `border`, at the x of the middle of the mark of its item (c). The triangle of a
+`<details>` line is the triangle of a folded heading (`TriangleRight` closed, `TriangleDown` open) in
+`text_faint`, and its line has `text_muted` (c).

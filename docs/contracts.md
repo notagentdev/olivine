@@ -2676,3 +2676,102 @@ impl Vault {
 - The panels of the right side show their empty states for such a tab. The commands that need a note do
   nothing for it.
 - Not built here: a viewer for PDF, sound and video; zoom steps with the wheel; `.avif`.
+
+### olivin-editor: line breaks, links and blocks of HTML
+
+- Today (m): `src/html.rs` gives a look to pairs of inline tags (`<b>`, `<mark>`, `<span style="color: …">` and
+  the others of "olivin-editor: HTML in the text"), draws `<img>` of a file of the vault and hides comments.
+  `<br>`, `<a>` and every line of a block of HTML (`LineKind::Html`) are drawn as the text they are.
+- **`<br>`** (also `<br/>` and `<br />`, in any case) in a paragraph, a heading, a list item, a quote or a
+  callout: in Reading, and in Live Preview while the caret is not in the line, the tag is not shown and the
+  text behind it starts on a new line of the same block, at the same inset (c). In a cell of a table it stays
+  text: a cell has one line (a later task).
+- **`<a href="H">T</a>`** is the Markdown link `[T](H)`: the same look, the same rule of when its tags are
+  hidden as `<b>` has, the same click (`OpenUrl` for an address of the web, `OpenLink` for a file of the
+  vault), the same entry in the links of the note (c). An `<a>` without `href`, and one with an `href` that
+  starts with `javascript:` or `data:`, stays text.
+- **A block of HTML** (o: "HTML content": no Markdown is read inside it, and a blank line ends it). When every
+  tag in the block is one of `<div>`, `<p>`, `<center>`, `<details>`, `<summary>`, `<h1>` to `<h6>`, `<hr>`,
+  `<br>`, `<a>` and the inline tags with a look, the block is drawn without its tags in Reading, and in Live
+  Preview while the caret is outside the block (c):
+  - A line that holds only tags takes no room. The text between the tags is drawn as the text of a paragraph,
+    with the looks of the inline tags.
+  - `<center>`, and `align="center"` on a `<div>`, a `<p>` or a heading, centre their lines; `align="right"`
+    puts them at the right.
+  - `<h1>` to `<h6>` have the look of a heading of that level. They are no headings of the note: not in the
+    outline, not a target of a link (c). `<hr>` is the rule that `---` draws.
+  - `<details>`: one line with a triangle and the text of its `<summary>` ("Details" without one); the rest of
+    the block is hidden until a click on that line opens it, and a second click hides it again. `<details
+    open>` starts open. The state is kept while the note is open and is not saved (c).
+  - With the caret in the block, and in Source mode, the block is its source, as today.
+- A block with any other tag (`<table>`, `<iframe>`, `<script>`, `<style>`, `<video>`, …) stays the text it
+  is. Nothing in a note is executed, and nothing is loaded from the web.
+- Speed: a line without `<` costs what it cost before. One character typed into 303,890 bytes stays within
+  10 % of the time before the change, measured three times in turn before and after
+  (`typing_one_character_in_a_big_note_is_fast`).
+- Not built: tables of HTML; `<br>` in a cell of a table; lists of HTML; CSS other than `color`.
+
+### olivin-editor: the options of the editor
+
+```rust
+/// What the user can switch on and off for the editor of a note.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EditorOptions {
+    pub readable_line_length: bool,
+    pub line_numbers: bool,
+    pub indentation_guides: bool,
+    pub pair_brackets: bool,
+    pub pair_markdown: bool,
+}
+
+impl Default for EditorOptions {
+    /// `true`, `false`, `true`, `true`, `true`: what the editor does today, plus the pairs.
+    fn default() -> Self;
+}
+
+impl Editor {
+    pub fn options(&self) -> EditorOptions;
+    pub fn set_options(&mut self, options: EditorOptions, cx: &mut Context<Self>);
+}
+```
+
+- Today (m): the column of the text is at most `MAX_TEXT_WIDTH` (700 at scale 1) wide, in the middle of the
+  editor. No line has a number. A list has no lines between its levels. A typed bracket is one character. The
+  settings view has no switch for any of this.
+- **Readable line length** (o: "Settings", "Editor"). Off: the column is as wide as the editor, less the room
+  at its sides that a narrow editor has today (c).
+- **Line numbers** (o: "Show line numbers in the gutter"). On: in Live Preview and in Source mode every line
+  of the note has its number (from 1, the lines of the source) at the left of the column, right-aligned in a
+  gutter that is as wide as the largest number of the note needs, plus 12 to the text (c). A line that wraps
+  has its number at its first row. Lines a fold hides have no number; the numbers below go on as in the
+  source. A block that is drawn as one thing (a table, a diagram, typeset math) has the number of its first
+  line. The line of the caret has its number in `text_muted`, the others in `text_faint`. Reading has no
+  numbers (c). The gutter is no place for the caret and takes no click.
+- **Indentation guides** (o: "Show vertical relationship lines between list items"). On: every list item that
+  has items below it at a deeper level has a line 1 wide from below its mark down to the last of them, in
+  Live Preview and in Reading (c).
+- **Pairs of brackets** (o: "Pair brackets and quotes automatically"). On: a typed `(`, `[`, `{`, `"` or `'`
+  with a selection puts the selection between it and its partner, and the selection stays selected. Without a
+  selection the partner is put behind the caret when the character behind the caret is white space, the end
+  of the line or a closing bracket; for `"` and `'` the character before the caret must also be no letter and
+  no digit (c). A typed closing character that is the next character moves the caret over it. `backspace`
+  between an empty pair takes both. Inside a code block and inside inline code nothing is paired (c).
+- **Pairs of Markdown** (o: "Pair symbols automatically for bold, italic, code, and more"). On: a typed `*`,
+  `_`, `` ` ``, `~`, `=`, `$` or `%` with a selection puts the selection between two of it. Without a
+  selection only `` ` `` gets its partner, by the rule of brackets (c): a lone `*` or `_` is more often a
+  mark of a list or a part of a word.
+- Every caret pairs as it would alone, and a typed character with its partner is one step of undo. Text that
+  comes from the clipboard, from a suggestion or from the host is never paired. A field of one line takes no
+  options (m: it is `Editor::single_line`).
+- **The app** (exception: the worker of this task adds it): the settings file gets `readable_line_length`,
+  `line_numbers`, `indentation_guides`, `pair_brackets`, `pair_markdown` with the first values above; the
+  settings view, "Editor", gets the switches "Readable line length", "Show line numbers", "Show indentation
+  guides", "Auto-pair brackets", "Auto-pair Markdown syntax" (o), each with one line of help; every editor
+  of a note tab gets the options when it opens and when a switch changes.
+- Speed: with the first values, one character typed into 303,890 bytes stays within 10 % of the time before
+  the change, measured three times in turn before and after
+  (`typing_one_character_in_a_big_note_is_fast`); with line numbers on it is under 2 ms (one ignored test
+  prints it).
+- Not built: strict line breaks (a single line break is a line break in every mode, which is what such an
+  app does with that setting off); "Smart lists" and "Indent using tabs" as switches; right-to-left text;
+  folding switched off.
