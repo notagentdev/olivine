@@ -62,7 +62,7 @@ pub(super) struct Groups {
     columns: Vec<Column>,
     focused: GroupId,
     next_id: usize,
-    menu: Option<(Target, Point<Pixels>)>,
+    menu: Option<(GroupId, Target, Point<Pixels>)>,
     scroll: ScrollHandle,
     reveal: bool,
     viewport: (f32, f32),
@@ -361,6 +361,7 @@ fn tab_menu_items(target: &Target) -> impl Iterator<Item = (&'static str, TabMen
 impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
         let groups = self.groups.ordered.iter().map(|group| GroupLayout {
+            id: Some(group.id),
             share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
             column: group.column,
             height: group.height,
@@ -377,7 +378,7 @@ impl Workspace {
         startup: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> bool {
+    ) -> Option<Vec<Option<GroupId>>> {
         let old_tabs = std::mem::take(&mut self.tabs);
         let old_active = self.active.take();
         let old_focus = self.groups.focused;
@@ -386,6 +387,7 @@ impl Workspace {
         let mut previous_column = None;
         let mut selected = None;
         let count = saved.len();
+        let mut ids = vec![None; count];
         let column_count = saved.last().map_or(0, |group| group.column + 1);
         for (index, group) in saved.into_iter().enumerate() {
             let id = GroupId(self.groups.next_id);
@@ -394,13 +396,19 @@ impl Workspace {
             let start = self.tabs.len();
             let mut active = None;
             for (local, target) in group.tabs.into_iter().enumerate() {
-                if self.index_of(&target).is_some() {
-                    continue;
-                }
-                let before = self.tabs.len();
-                self.show_target(target, window, cx);
-                if self.tabs.len() != before && group.active == Some(local) {
-                    active = Some(before - start);
+                let index = if let Some(index) = self.index_in_group(id, &target) {
+                    Some(index)
+                } else {
+                    let before = self.tabs.len();
+                    if let Some(source) = self.index_of(&target) {
+                        self.duplicate_note(source, id, window, cx);
+                    } else {
+                        self.show_target(target, window, cx);
+                    }
+                    (self.tabs.len() > before).then_some(before)
+                };
+                if group.active == Some(local) {
+                    active = index.map(|index| index - start);
                 }
             }
             if self.tabs.len() > start {
@@ -411,6 +419,9 @@ impl Workspace {
                 let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
                 built.active = active.or(Some(0));
                 ordered.push(built);
+                if let Some(slot) = ids.get_mut(index) {
+                    *slot = Some(id);
+                }
                 if index == focused {
                     selected = Some(id);
                 }
@@ -420,7 +431,7 @@ impl Workspace {
             self.tabs = old_tabs;
             self.active = old_active;
             self.groups.focused = old_focus;
-            return false;
+            return None;
         }
         let tabs = std::mem::replace(&mut self.tabs, old_tabs);
         for index in 0..self.tabs.len() {
@@ -442,9 +453,14 @@ impl Workspace {
             self.groups.focused = focused;
             self.groups.menu = None;
         } else {
-            self.groups = Groups::new(window, cx);
+            let id = GroupId(self.groups.next_id);
+            self.groups.ordered = vec![Group::new(id, 0, 1., window, cx)];
+            self.groups.columns = vec![Column::new(1.)];
+            self.groups.focused = id;
+            self.groups.next_id += 1;
+            self.groups.menu = None;
         }
-        true
+        Some(ids)
     }
 
     pub(super) fn tab_indexes(&self, group: GroupId) -> impl Iterator<Item = usize> + '_ {
@@ -534,18 +550,44 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(origin) = self.tabs.get(index).map(|tab| tab.group) else { return };
+        let Some(tab) = self.tabs.get(index) else { return };
+        let (origin, note) = (tab.group, matches!(tab.kind, TabKind::Note(_)));
         let neighbour = (!split).then(|| self.groups.neighbour(origin, direction, window)).flatten();
         let destination = neighbour.unwrap_or_else(|| self.groups.insert(origin, direction, window, cx));
-        if split && direction == Direction::Right && self.tab_indexes(origin).count() == 1 {
+        if split && note {
+            self.duplicate_note(index, destination, window, cx);
+        } else if split && direction == Direction::Right && self.tab_indexes(origin).count() == 1 {
             self.focus_group(destination, window, cx);
+        } else {
+            self.move_to_existing_group(index, destination, None, window, cx);
+        }
+    }
+
+    pub(super) fn move_to_existing_group(
+        &mut self,
+        index: usize,
+        destination: GroupId,
+        local: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let origin = tab.group;
+        if origin == destination {
+            return;
+        }
+        if let Some(existing) = self.index_in_group(destination, &tab.target) {
+            self.close(index, window, cx);
+            self.activate(existing - usize::from(index < existing), window, cx);
             return;
         }
         let mut tab = self.take_group_tab(index);
         tab.group = destination;
-        self.tabs.push(tab);
+        let insert = local.and_then(|local| self.tab_index(destination, local)).unwrap_or(self.tabs.len());
+        self.tabs.insert(insert, tab);
         self.groups.remove_empty(origin);
-        self.activate(self.tabs.len() - 1, window, cx);
+        self.activate(insert, window, cx);
+        self.layout_changed(cx);
     }
 
     fn tab_bar_event(&mut self, group: GroupId, event: TabBarEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -571,7 +613,7 @@ impl Workspace {
     fn open_tab_menu(&mut self, group: GroupId, event: &TabMenuEvent, window: &mut Window, cx: &mut Context<Self>) {
         let TabMenuEvent(local, point) = *event;
         if let Some(tab) = self.tab_index(group, local).and_then(|index| self.tabs.get(index)) {
-            self.groups.menu = Some((tab.target.clone(), point));
+            self.groups.menu = Some((group, tab.target.clone(), point));
             self.focus_active(window, cx);
             cx.notify();
         }
@@ -599,19 +641,20 @@ impl Workspace {
     }
 
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (target, position) = self.groups.menu.clone()?;
+        let (group, target, position) = self.groups.menu.clone()?;
         let theme = theme(cx).clone();
         let items = tab_menu_items(&target).enumerate().map(|(item, (label, action))| {
             let target = target.clone();
             menu_item(format!("tab-menu-item-{item}"), label, theme.text, &theme).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.dismiss_tab_menu(cx);
-                    let Some(index) = this.index_of(&target) else { return };
+                    let Some(index) = this.index_in_group(group, &target) else { return };
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
                         TabMenuAction::Present => {
                             let path = this.tabs.get(index).and_then(Tab::path).cloned();
+                            this.activate(index, window, cx);
                             this.start_slides(path, window, cx);
                         }
                         TabMenuAction::Close => this.close(index, window, cx),
@@ -894,7 +937,7 @@ impl Workspace {
         self.groups
             .menu
             .as_ref()
-            .map_or_else(Vec::new, |(target, _)| tab_menu_items(target).map(|(label, _)| label).collect())
+            .map_or_else(Vec::new, |(_, target, _)| tab_menu_items(target).map(|(label, _)| label).collect())
     }
 
     #[cfg(test)]

@@ -85,7 +85,7 @@ fn a_split_and_its_panels_come_back_and_quiet_frames_do_no_work(cx: &mut TestApp
     advance(view, 1);
     let expected = current(view, &ws);
     let groups = &expected["groups"];
-    assert_eq!(groups[0]["tabs"], json!(["a.md", "b.md"]));
+    assert_eq!(groups[0]["tabs"], json!(["a.md", "b.md", "c.md"]));
     assert_eq!(groups[1]["tabs"], json!(["c.md"]));
     assert_eq!(groups[0]["active"], 0);
     assert_eq!(groups[1]["active"], 0);
@@ -124,8 +124,9 @@ fn a_split_down_round_trips_in_last_and_named_layouts(cx: &mut TestAppContext) {
     let expected = current(view, &ws);
     let groups = expected["groups"].as_array().unwrap();
     assert_eq!(groups.len(), 3);
-    for (group, column, tab) in [(&groups[0], 0, "a.md"), (&groups[1], 0, "c.md"), (&groups[2], 1, "b.md")] {
-        assert_eq!(group["tabs"], json!([tab]));
+    let expected_tabs = [&["a.md", "b.md", "c.md"][..], &["c.md"], &["c.md"]];
+    for (group, (column, tabs)) in groups.iter().zip([0, 0, 1].into_iter().zip(expected_tabs)) {
+        assert_eq!(group["tabs"], json!(tabs));
         assert_eq!(group["column"], column);
     }
     assert_eq!(groups[0]["share"], groups[1]["share"]);

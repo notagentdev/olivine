@@ -3863,6 +3863,7 @@ dependencies = [
  "olivin-whiteboard",
  "serde_json",
  "tempfile",
+ "unicode-segmentation",
  "winresource",
 ]
 
