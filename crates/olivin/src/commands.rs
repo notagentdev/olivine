@@ -103,6 +103,8 @@ commands! {
     CloseAll, "workspace:close-all", "Close all tabs", None;
     ReopenTab, "workspace:reopen-tab", "Reopen closed tab", None;
     NewTab, "workspace:new-tab", "New tab", Some("secondary-t");
+    BookmarkHeading, "bookmarks:bookmark-heading", "Bookmark heading under cursor", None;
+    BookmarkBlock, "bookmarks:bookmark-block", "Bookmark block under cursor", None;
 }
 
 pub fn all() -> &'static [Command] {
