@@ -37,6 +37,23 @@ fn counts_follow_the_text_and_the_selection(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_note_opened_again_is_counted_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "alpha beta gamma delta")]);
+    let launch = Launch { open: vec!["note.md".to_string()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+    assert_eq!(entries(cx, &workspace), ["0 backlinks", "4 words", "22 characters"]);
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    std::fs::write(fixture.root.join("note.md"), "one two").unwrap();
+    let path = crate::ui_tests::path("note.md");
+    workspace.update_in(cx, |workspace, window, cx| workspace.open_path(&path, window, cx));
+    repaint(cx);
+    assert_eq!(entries(cx, &workspace), ["0 backlinks", "2 words", "7 characters"]);
+}
+
+#[gpui::test]
 fn a_frame_without_a_change_counts_nothing(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("note.md", "alpha beta gamma delta")]);
     let launch = Launch { open: vec!["note.md".to_string()], ..opening(&fixture) };

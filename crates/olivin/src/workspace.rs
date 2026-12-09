@@ -1155,7 +1155,7 @@ impl Workspace {
             TabKind::Note(view) => {
                 let backlinks = tab.path().map_or(0, |path| self.session.index().backlinks(path).len());
                 entries.push((format!("{backlinks} backlinks"), false));
-                let counts = self.counts.borrow_mut().entries(&tab.target, tab.save.edits, view.read(cx));
+                let counts = self.counts.borrow_mut().entries(view.entity_id(), tab.save.edits, view.read(cx));
                 entries.extend(counts.into_iter().map(|count| (count, false)));
             }
             TabKind::Canvas(view) => entries.push((format!("{} cards", view.read(cx).doc().nodes.len()), false)),

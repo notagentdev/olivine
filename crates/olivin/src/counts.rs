@@ -3,9 +3,8 @@
 
 use std::ops::Range;
 
+use gpui::EntityId;
 use olivin_editor::Editor;
-
-use super::Target;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Count {
@@ -25,33 +24,35 @@ fn count(text: &str) -> Count {
     Count { words: text.split_whitespace().count(), chars: text.chars().count() }
 }
 
-/// What was counted: the whole text for a tab and its count of edits, the selection for a range of it.
+/// What was counted: the whole text for one editor and its count of edits, the selection for a range of it.
 #[derive(Default)]
 pub(super) struct Counts {
-    whole: Option<(Target, u64, Count)>,
-    part: Option<(Target, u64, Range<usize>, Count)>,
+    whole: Option<(EntityId, u64, Count)>,
+    part: Option<(EntityId, u64, Range<usize>, Count)>,
 }
 
 impl Counts {
     /// The entries of the status bar for a note: words, then characters.
-    pub(super) fn entries(&mut self, target: &Target, edits: u64, editor: &Editor) -> [String; 2] {
+    pub(super) fn entries(&mut self, editor_id: EntityId, edits: u64, editor: &Editor) -> [String; 2] {
         let text = editor.text();
         let whole = match &self.whole {
-            Some((kept, kept_edits, count)) if kept == target && *kept_edits == edits => *count,
+            Some((kept, kept_edits, count)) if *kept == editor_id && *kept_edits == edits => *count,
             _ => {
                 let counted = count(text);
-                self.whole = Some((target.clone(), edits, counted));
+                self.whole = Some((editor_id, edits, counted));
                 counted
             }
         };
         let selection = editor.selection();
         let part = match &self.part {
-            Some((kept, kept_edits, range, count)) if kept == target && *kept_edits == edits && *range == selection => {
+            Some((kept, kept_edits, range, count))
+                if *kept == editor_id && *kept_edits == edits && *range == selection =>
+            {
                 Some(*count)
             }
             _ => text.get(selection.clone()).filter(|part| !part.is_empty()).map(|part| {
                 let counted = count(part);
-                self.part = Some((target.clone(), edits, selection, counted));
+                self.part = Some((editor_id, edits, selection, counted));
                 counted
             }),
         };
