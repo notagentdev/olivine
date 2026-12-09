@@ -236,6 +236,7 @@ pub struct Workspace {
     active_shown: Option<VaultPath>,
     /// Where the user has been, for back and forward.
     history: History<Target>,
+    suggestions: crate::suggest::Cache,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
     /// The settings file and the values the workspace loaded from it, when it may save.
@@ -369,6 +370,7 @@ impl Workspace {
             active: None,
             active_shown: None,
             history: History::new(),
+            suggestions: crate::suggest::Cache::default(),
             history_hold: false,
             settings: None,
             status,
@@ -623,6 +625,7 @@ impl Workspace {
 
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.suggestions.clear();
         if change.entries {
             let entries = self.session.entries().to_vec();
             let sidebar = self.sidebar.clone();
@@ -1833,6 +1836,29 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            EditorEvent::Suggest(Some(request)) => {
+                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
+                let rows = self.suggestions.answer(&self.session, &from, request, &recent, |path| {
+                    self.tabs
+                        .iter()
+                        .find(|tab| tab.path() == Some(path))
+                        .and_then(|tab| match &tab.kind {
+                            TabKind::Note(editor) => Some(editor.read(cx).text().to_string()),
+                            _ => None,
+                        })
+                        .or_else(|| self.session.read_note(path).ok())
+                });
+                view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            }
+            EditorEvent::Command(id) => {
+                if let Some(command) = commands::find(id) {
+                    self.palette_recent.retain(|recent| *recent != command.id);
+                    self.palette_recent.insert(0, command.id);
+                    self.palette_recent.truncate(RECENT_COMMANDS);
+                    window.dispatch_action((command.action)(), cx);
+                }
+            }
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
         }
