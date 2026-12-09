@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use olivin_core::VaultPath;
 
+use crate::properties::PropertyIndex;
 use crate::query::{Query, fold};
 
 /// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
@@ -49,6 +50,7 @@ pub struct SearchIndex {
     pub(crate) notes: BTreeMap<VaultPath, Note>,
     /// The tags of the notes that have them.
     tags: BTreeMap<VaultPath, Arc<Vec<String>>>,
+    pub(crate) property_index: PropertyIndex,
 }
 
 /// What the index keeps per note.
@@ -78,6 +80,7 @@ impl SearchIndex {
     pub fn remove(&mut self, path: &VaultPath) {
         self.notes.remove(path);
         self.tags.remove(path);
+        self.property_index.remove(path);
     }
 
     /// Sets or replaces the tags of a note, as `parse` found them.
@@ -95,7 +98,7 @@ impl SearchIndex {
             .iter()
             .filter(|(path, note)| {
                 let tags = self.tags.get(*path).map_or(&[][..], |tags| tags.as_slice());
-                query.matches_folded(&note.lower_path, Some(&note.lower), tags)
+                query.matches_folded(&note.lower_path, Some(&note.lower), tags, self.property_index.for_note(path))
             })
             .map(|(path, _)| path.clone())
             .collect()
@@ -120,7 +123,7 @@ impl SearchIndex {
         let mut found: Vec<(bool, u32, &VaultPath)> = Vec::new();
         for (path, note) in &self.notes {
             let tags = self.tags.get(path).map_or(&[][..], |tags| tags.as_slice());
-            if !query.matches_folded(&note.lower_path, Some(&note.lower), tags) {
+            if !query.matches_folded(&note.lower_path, Some(&note.lower), tags, self.property_index.for_note(path)) {
                 continue;
             }
             let name_match = terms.iter().all(|term| note.lower_path.contains(term.as_str()));
@@ -148,6 +151,9 @@ impl SearchIndex {
 
 /// The first lines of `note` that contain a term.
 fn hits(note: &Note, terms: &[String]) -> Vec<LineHit> {
+    if terms.is_empty() {
+        return Vec::new();
+    }
     let mut hits = Vec::new();
     let mut offset = 0;
     for (line, raw) in note.text.split('\n').enumerate() {

@@ -50,6 +50,7 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
+use crate::footnotes::{self, Footnotes, FootnotesEvent};
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
@@ -60,6 +61,7 @@ use crate::named;
 use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{self, Palette, PaletteEvent};
 use crate::properties::{PropertiesEvent, PropertiesPanel};
+use crate::properties_all::AllPropertiesEvent;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
@@ -101,11 +103,12 @@ const RIGHT_TAB_HEIGHT: f32 = 36.;
 const RIGHT_TAB: f32 = 28.;
 /// The tabs of the right panel, in the order they are shown: the tab its icon
 /// stands for, the selector the tests click and the tooltip.
-const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 4] = [
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 5] = [
     (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
     (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
     (settings::RightTab::Tags, IconName::Tag, "right-tab-tags", "Tags"),
     (settings::RightTab::Properties, IconName::Info, "right-tab-properties", "Properties"),
+    (settings::RightTab::Footnotes, IconName::References, "right-tab-footnotes", "Footnotes"),
 ];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
@@ -239,6 +242,7 @@ pub struct Workspace {
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
     outline: Entity<Outline>,
+    footnotes: Entity<Footnotes>,
     tags: Entity<TagsPanel>,
     properties: Entity<PropertiesPanel>,
     bookmarks: Entity<bookmarks::BookmarksPanel>,
@@ -345,11 +349,24 @@ impl Workspace {
         let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
         let outline = cx.new(Outline::new);
+        let footnotes = cx.new(Footnotes::new);
         let tags = cx.new(TagsPanel::new);
         let properties = cx.new(PropertiesPanel::new);
         let bookmarks = bookmarks::panel(session.vault(), window, cx);
         cx.subscribe_in(&properties, window, |this, _, event: &PropertiesEvent, _, cx| this.write_property(event, cx))
             .detach();
+        cx.subscribe_in(&properties, window, |this, _, event: &AllPropertiesEvent, window, cx| match event {
+            AllPropertiesEvent::ModeChanged => this.set_properties(cx),
+            AllPropertiesEvent::Search(query) => {
+                if this.search.is_none() {
+                    this.toggle_search(window, cx);
+                }
+                if let Some(panel) = this.search.clone() {
+                    panel.update(cx, |panel, cx| panel.set_query(query.clone(), cx));
+                }
+            }
+        })
+        .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
             let TagsEvent::Search(tag) = event;
             if this.search.is_none() {
@@ -372,6 +389,13 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
             let OutlineEvent::Jump(offset) = *event;
+            if let Some(path) = this.active_note() {
+                this.move_caret(&path, offset, window, cx);
+            }
+        })
+        .detach();
+        cx.subscribe_in(&footnotes, window, |this, _, event: &FootnotesEvent, window, cx| {
+            let FootnotesEvent::Jump(offset) = *event;
             if let Some(path) = this.active_note() {
                 this.move_caret(&path, offset, window, cx);
             }
@@ -408,6 +432,7 @@ impl Workspace {
             links,
             unlinked: unlinked::Unlinked::default(),
             outline,
+            footnotes,
             tags,
             properties,
             bookmarks,
@@ -631,6 +656,7 @@ impl Workspace {
                     && this.tabs.get(index).is_some_and(|tab| tab.save.due(generation))
                 {
                     this.set_outline(cx);
+                    this.set_footnotes(cx);
                 }
             })
             .ok();
@@ -703,6 +729,7 @@ impl Workspace {
             self.set_tags(cx);
         }
         self.set_outline(cx);
+        self.set_footnotes(cx);
         self.set_properties(cx);
         // A board shows notes: a save or a change on disk may have touched one.
         let canvases: Vec<usize> = self
@@ -915,6 +942,20 @@ impl Workspace {
         outline.update(cx, |outline, cx| outline.set_headings(note, headings, cx));
     }
 
+    /// Shows the footnotes of the active tab's note, or that there are none.
+    fn set_footnotes(&mut self, cx: &mut Context<Self>) {
+        // Only the footnotes tab shows them, and nothing else can change them.
+        if self.right_tab != settings::RightTab::Footnotes {
+            return;
+        }
+        let rows = match self.active.and_then(|index| self.tabs.get(index)) {
+            Some(Tab { kind: TabKind::Note(view), .. }) => footnotes::rows(view.read(cx).text()),
+            _ => Vec::new(),
+        };
+        let footnotes = self.footnotes.clone();
+        footnotes.update(cx, |footnotes, cx| footnotes.set_rows(rows, cx));
+    }
+
     fn set_tags(&mut self, cx: &mut Context<Self>) {
         if self.links_shown && self.right_tab == settings::RightTab::Tags {
             let tags = self.session.index().tags();
@@ -925,6 +966,15 @@ impl Workspace {
     /// Shows the properties of the active tab's note, or that there is no note.
     fn set_properties(&mut self, cx: &mut Context<Self>) {
         if !self.links_shown || self.right_tab != settings::RightTab::Properties {
+            return;
+        }
+        if self.properties.read(cx).all.shown {
+            let index = self.session.search_index();
+            self.properties.update(cx, |panel, cx| {
+                if panel.all.set_index(index) {
+                    cx.notify();
+                }
+            });
             return;
         }
         let (note, properties) = match self.active.and_then(|index| self.tabs.get(index)) {
@@ -939,7 +989,7 @@ impl Workspace {
 
     /// Shows the properties again a moment after the last key, when their tab is shown.
     fn properties_later(&mut self, target: Target, generation: u64, cx: &mut Context<Self>) {
-        if self.right_tab != settings::RightTab::Properties {
+        if self.right_tab != settings::RightTab::Properties || self.properties.read(cx).all.shown {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -976,6 +1026,7 @@ impl Workspace {
         }
         self.right_tab = tab;
         self.set_outline(cx);
+        self.set_footnotes(cx);
         self.set_tags(cx);
         self.refresh_unlinked(false, cx);
         self.set_properties(cx);
@@ -1000,6 +1051,7 @@ impl Workspace {
         self.links_width = settings.links_width;
         self.right_tab = settings.right_tab;
         self.set_outline(cx);
+        self.set_footnotes(cx);
         self.set_tags(cx);
         self.refresh_unlinked(false, cx);
         self.set_properties(cx);
@@ -1693,6 +1745,7 @@ impl Workspace {
         self.changed(renamed.change, cx);
         // A renamed note is the same note: its outline and its folds stay.
         self.set_outline(cx);
+        self.set_footnotes(cx);
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
         }
@@ -2203,6 +2256,7 @@ impl Workspace {
             settings::RightTab::Outline => self.outline.clone().into_any_element(),
             settings::RightTab::Tags => self.tags.clone().into_any_element(),
             settings::RightTab::Properties => self.properties.clone().into_any_element(),
+            settings::RightTab::Footnotes => self.footnotes.clone().into_any_element(),
         };
         div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
     }
@@ -2469,6 +2523,11 @@ impl Workspace {
     /// The outline panel.
     pub(crate) fn outline_for_test(&self) -> &Entity<Outline> {
         &self.outline
+    }
+
+    /// The footnotes panel.
+    pub(crate) fn footnotes_for_test(&self) -> &Entity<Footnotes> {
+        &self.footnotes
     }
 
     /// The tab of the right panel on screen.

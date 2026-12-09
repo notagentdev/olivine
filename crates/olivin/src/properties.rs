@@ -14,6 +14,7 @@ use olivin_markdown::{Property, PropertyValue, properties, remove_property, rena
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, icon, theme, tooltip};
 
 use crate::named;
+use crate::properties_all::AllProperties;
 
 /// The key context the panel registers, and every key below asks for.
 const CONTEXT: &str = "Properties";
@@ -127,6 +128,7 @@ impl Row {
 }
 
 pub struct PropertiesPanel {
+    pub(crate) all: AllProperties,
     focus: FocusHandle,
     note: Option<VaultPath>,
     rows: Vec<Row>,
@@ -189,6 +191,7 @@ impl PropertiesPanel {
             new_field: None,
             new_error: false,
             pending: None,
+            all: AllProperties::default(),
         }
     }
 
@@ -658,7 +661,9 @@ impl PropertiesPanel {
 
 impl Render for PropertiesPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.realize(window, cx);
+        if !self.all.shown {
+            self.realize(window, cx);
+        }
         let theme = theme(cx).clone();
         let root = div()
             .key_context(CONTEXT)
@@ -673,7 +678,11 @@ impl Render for PropertiesPanel {
             .on_action(cx.listener(|this, _: &Commit, window, cx| this.commit_focused(window, cx)))
             .on_action(cx.listener(|this, _: &Revert, window, cx| this.revert(window, cx)))
             .on_action(cx.listener(|this, _: &NextField, window, cx| this.move_focus(1, window, cx)))
-            .on_action(cx.listener(|this, _: &PreviousField, window, cx| this.move_focus(-1, window, cx)));
+            .on_action(cx.listener(|this, _: &PreviousField, window, cx| this.move_focus(-1, window, cx)))
+            .child(self.all.header(&theme, cx));
+        if self.all.shown {
+            return root.child(self.all.body(theme, cx));
+        }
         if self.note.is_none() {
             return root.child(
                 named(div().p(px(PADDING)), "properties-no-note").text_color(theme.text_faint).child("No note open"),

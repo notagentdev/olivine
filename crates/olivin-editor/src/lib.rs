@@ -2,6 +2,9 @@
 
 pub mod blocks;
 pub mod buffer;
+mod code_colours;
+#[cfg(test)]
+mod code_colours_tests;
 pub mod display;
 mod find;
 #[cfg(test)]
@@ -276,6 +279,7 @@ impl Focusable for Editor {
 
 impl Editor {
     pub fn new(text: String, cx: &mut Context<Self>) -> Self {
+        code_colours::attach(cx);
         let layout = Layout::new();
         let state = layout.state();
         Self {
@@ -413,6 +417,7 @@ impl Editor {
             self.numbers_again(cx);
         }
         self.folds_after_edit(changed, cx);
+        self.state.borrow_mut().code.advance(&self.buffer);
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -1036,6 +1041,7 @@ impl EntityInputHandler for Editor {
         let new_text = self.sanitised(new_text);
         let changed = self.buffer.compose(range, &new_text);
         self.folds_after_edit(changed, cx);
+        self.state.borrow_mut().code.advance(&self.buffer);
         // shortcut: the preedit caret sits after the marked text; the IME's own
         // selection inside the preedit is ignored.
         self.marked = if new_text.is_empty() { None } else { Some(start..start + new_text.len()) };
@@ -1078,6 +1084,7 @@ impl EntityInputHandler for Editor {
 
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        code_colours::sync(self, cx);
         let background = theme(cx).background;
         let nested = self.passages.is_child();
         let entity = cx.entity();
@@ -1218,6 +1225,7 @@ impl Render for Editor {
                             scroll,
                             editor.mode,
                         );
+                        code_colours::launch(editor, prepaint_entity.downgrade(), cx);
                         if nested {
                             prepaint_column.set(column);
                             return;
