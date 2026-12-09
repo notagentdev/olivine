@@ -119,6 +119,12 @@ impl SearchPanel {
         }
     }
 
+    /// Sets the query as if it had been typed into the field.
+    pub fn set_query(&mut self, text: String, cx: &mut Context<Self>) {
+        self.field.update(cx, |field, cx| field.set_text(text.clone(), cx));
+        cx.emit(SearchPanelEvent::Query(text));
+    }
+
     /// Shows the results of the last search, every note unfolded. The mark goes
     /// back to the first row and the list to its top.
     pub fn set_results(&mut self, results: Vec<SearchResult>, cx: &mut Context<Self>) {
@@ -130,6 +136,11 @@ impl SearchPanel {
         self.marked = (!self.visible.is_empty()).then_some(0);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn query_for_test(&self, cx: &App) -> String {
+        self.field.read(cx).text().to_owned()
     }
 
     /// The muted line above the list.
