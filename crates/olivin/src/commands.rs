@@ -1,16 +1,26 @@
-//! The workspace commands, their titles and the keys they start with.
+//! The app and editor commands, their titles and the keys they start with.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::LazyLock,
+};
 
 use gpui::{Action, AsKeystroke, DummyKeyboardMapper, KeyBinding, KeyBindingContextPredicate, NoAction};
+use olivin_editor::EditorCommand;
 
-use crate::keys::CONTEXT;
+use crate::keys::{CONTEXT, EDITOR_CONTEXT};
 
 pub struct Command {
     pub id: &'static str,
     pub title: &'static str,
     pub key: Option<&'static str>,
     pub action: fn() -> Box<dyn Action>,
+}
+
+impl From<&EditorCommand> for Command {
+    fn from(command: &EditorCommand) -> Self {
+        Self { id: command.id, title: command.title, key: command.key, action: command.action }
+    }
 }
 
 macro_rules! commands {
@@ -69,7 +79,24 @@ commands! {
 }
 
 pub fn all() -> &'static [Command] {
-    COMMANDS
+    static ALL: LazyLock<Vec<Command>> = LazyLock::new(|| {
+        let mut ids = BTreeSet::new();
+        COMMANDS
+            .iter()
+            .map(|command| Command { ..*command })
+            .chain(olivin_editor::commands().iter().map(Command::from))
+            .filter(|command| ids.insert(command.id))
+            .collect()
+    });
+    &ALL
+}
+
+fn editor_commands() -> impl Iterator<Item = &'static Command> {
+    all().iter().skip(COMMANDS.len())
+}
+
+pub(crate) fn is_note_command(id: &str) -> bool {
+    id.starts_with("editor:")
 }
 
 pub fn find(id: &str) -> Option<&'static Command> {
@@ -82,40 +109,51 @@ pub(crate) type Hotkeys = BTreeMap<String, Option<String>>;
 /// The key that runs `command`: the file's, unless it is no key, else the default.
 pub(crate) fn key_of(command: &Command, hotkeys: &Hotkeys) -> Option<String> {
     match hotkeys.get(command.id) {
-        Some(Some(key)) if binding(key, Box::new(NoAction)).is_some() => Some(key.clone()),
+        Some(Some(key)) if is_key(key) => Some(key.clone()),
         Some(None) => None,
         _ => command.key.map(str::to_string),
     }
 }
 
-/// The effective workspace binding of each command, with absent or invalid overrides using the default.
+/// The bindings owned by the app. The editor registers its own defaults.
 pub fn bindings(hotkeys: &BTreeMap<String, Option<String>>) -> Vec<KeyBinding> {
-    all().iter().filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)())).collect()
+    COMMANDS.iter().filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)(), CONTEXT)).collect()
 }
 
-/// What to add to the bindings of `old` to get those of `new`. Clear the old keys of the commands that
-/// changed before assigning any new ones, so keys can be swapped; a command that shared a cleared key is bound again.
-pub(crate) fn overrides(old: &Hotkeys, new: &Hotkeys) -> Vec<KeyBinding> {
-    let keys: Vec<_> = all().iter().map(|command| (command, key_of(command, old), key_of(command, new))).collect();
-    let cleared: Vec<&String> =
-        keys.iter().filter(|(_, old, new)| old != new).filter_map(|(_, old, _)| old.as_ref()).collect();
-    let mut bindings: Vec<KeyBinding> = cleared.iter().filter_map(|key| binding(key, Box::new(NoAction))).collect();
-    for (command, old, new) in &keys {
-        let Some(key) = new else { continue };
-        if old != new || cleared.contains(&key) {
-            bindings.extend(binding(key, (command.action)()));
-        }
+/// Replace configured actions, preserving the original order of all other GPUI bindings.
+pub(crate) fn overrides(defaults: &[KeyBinding], old: &Hotkeys, new: &Hotkeys) -> Option<Vec<KeyBinding>> {
+    if all().iter().all(|command| key_of(command, old) == key_of(command, new)) {
+        return None;
     }
-    bindings
+    let commands = COMMANDS
+        .iter()
+        .map(|command| (command, CONTEXT))
+        .chain(editor_commands().map(|command| (command, EDITOR_CONTEXT)));
+    let mut changed = Vec::new();
+    let mut replacements = Vec::new();
+    for (command, context) in commands {
+        let key = key_of(command, new);
+        if key.as_deref() == command.key {
+            continue;
+        }
+        changed.push(((command.action)(), KeyBindingContextPredicate::parse(context).ok()?));
+        replacements.extend(key.and_then(|key| binding(&key, (command.action)(), context)));
+    }
+    let retained = defaults.iter().filter(|binding| {
+        !changed.iter().any(|(action, context)| {
+            action.partial_eq(binding.action()) && binding.predicate().is_some_and(|predicate| *predicate == *context)
+        })
+    });
+    Some(retained.cloned().chain(replacements).collect())
 }
 
 /// Whether `key` is written the way the settings file writes keys, and gpui can bind it.
 pub(crate) fn is_key(key: &str) -> bool {
-    binding(key, Box::new(NoAction)).is_some()
+    binding(key, Box::new(NoAction), CONTEXT).is_some()
 }
 
-fn binding(key: &str, action: Box<dyn Action>) -> Option<KeyBinding> {
-    let context = KeyBindingContextPredicate::parse(CONTEXT).ok()?.into();
+fn binding(key: &str, action: Box<dyn Action>, context: &str) -> Option<KeyBinding> {
+    let context = KeyBindingContextPredicate::parse(context).ok()?.into();
     let binding = KeyBinding::load(key, action, Some(context), false, None, &DummyKeyboardMapper).ok()?;
     let strokes = binding.keystrokes();
     (!strokes.is_empty() && strokes.iter().all(|stroke| known_key(&stroke.as_keystroke().key))).then_some(binding)

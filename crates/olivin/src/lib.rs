@@ -54,6 +54,8 @@ mod commands_tests;
 #[cfg(test)]
 mod move_tests;
 #[cfg(test)]
+mod note_menu_tests;
+#[cfg(test)]
 mod outline_tests;
 #[cfg(test)]
 mod properties_tests;

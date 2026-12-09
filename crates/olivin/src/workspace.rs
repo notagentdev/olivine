@@ -9,6 +9,8 @@
 mod attachments;
 #[path = "daily.rs"]
 mod daily;
+#[path = "note_menu.rs"]
+pub(crate) mod note_menu;
 #[path = "unlinked.rs"]
 mod unlinked;
 
@@ -18,13 +20,12 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    KeybindingKeystroke, MouseButton, MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription,
-    Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Render, SharedString, Stateful, Subscription, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent, Mode};
+use olivin_editor::{Editor, EditorEvent, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
@@ -35,7 +36,6 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
-use crate::commands;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
@@ -44,7 +44,7 @@ use crate::links::{LinksPanel, LinksPanelEvent};
 use crate::live::{self, DiskChange, LiveVault};
 use crate::named;
 use crate::outline::{Outline, OutlineEvent};
-use crate::palette::{Palette, PaletteEvent, PaletteRow};
+use crate::palette::{self, Palette, PaletteEvent};
 use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
@@ -265,6 +265,7 @@ pub struct Workspace {
     switcher: Option<Entity<Switcher>>,
     palette: Option<Entity<Palette>>,
     palette_recent: Vec<&'static str>,
+    note_menu: Option<note_menu::NoteMenu>,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
     /// The search panel, while it stands in for the file tree.
@@ -403,6 +404,7 @@ impl Workspace {
             switcher: None,
             palette: None,
             palette_recent: Vec::new(),
+            note_menu: None,
             settings_view: None,
             search: None,
             search_query: String::new(),
@@ -1316,6 +1318,7 @@ impl Workspace {
                     .w(px(60.))
                     .flex_shrink_0()
                     .pr(px(FLOAT_GAP))
+                    .children(self.note_shown().then(|| self.note_menu_button(cx)))
                     .children(mode_button),
             )
             .into_any_element()
@@ -1441,48 +1444,16 @@ impl Workspace {
         match event {
             PaletteEvent::Query(text) => {
                 if let Some(palette) = self.palette.clone() {
-                    let rows = self.palette_rows(text, cx);
+                    let rows = palette::rows(text, &self.palette_recent, cx);
                     palette.update(cx, |palette, cx| palette.set_rows(rows, cx));
                 }
             }
             PaletteEvent::Run(id) => {
                 self.dismiss_modal(window, cx);
-                if let Some(command) = commands::find(id) {
-                    self.palette_recent.retain(|recent| *recent != command.id);
-                    self.palette_recent.insert(0, command.id);
-                    self.palette_recent.truncate(RECENT_COMMANDS);
-                    window.dispatch_action((command.action)(), cx);
-                }
+                self.run_command(id, window, cx);
             }
             PaletteEvent::Dismiss => self.dismiss_modal(window, cx),
         }
-    }
-
-    fn palette_rows(&self, query: &str, cx: &App) -> Vec<PaletteRow> {
-        let commands = commands::all();
-        let keymap = cx.key_bindings();
-        let keymap = keymap.as_ref().borrow();
-        let row = |command: &commands::Command, positions| {
-            let action = (command.action)();
-            let key = keymap.bindings_for_action(action.as_ref()).next_back().map(|binding| {
-                binding.keystrokes().iter().map(KeybindingKeystroke::unparse).collect::<Vec<_>>().join(" ")
-            });
-            PaletteRow { id: command.id, title: command.title, key, positions }
-        };
-        if query.trim().is_empty() {
-            return self
-                .palette_recent
-                .iter()
-                .filter_map(|id| commands::find(id))
-                .chain(commands.iter().filter(|command| !self.palette_recent.contains(&command.id)))
-                .map(|command| row(command, Vec::new()))
-                .collect();
-        }
-        let titles: Vec<_> = commands.iter().map(|command| command.title).collect();
-        olivin_index::match_names(query, &titles, crate::modal::MAX_ROWS)
-            .into_iter()
-            .filter_map(|found| commands.get(found.index).map(|command| row(command, found.positions)))
-            .collect()
     }
 
     /// Opens the settings over the workspace, or closes them when they are open.
@@ -2011,6 +1982,10 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            EditorEvent::Suggest(Some(request)) if request.kind == SuggestKind::Command => {
+                let rows = crate::suggest::command_rows(&request.query, keys::hotkeys(cx));
+                view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            }
             EditorEvent::Suggest(Some(request)) => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
@@ -2024,14 +1999,7 @@ impl Workspace {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 self.block_id_taken(&from, request, suggestion, cx);
             }
-            EditorEvent::Command(id) => {
-                if let Some(command) = commands::find(id) {
-                    self.palette_recent.retain(|recent| *recent != command.id);
-                    self.palette_recent.insert(0, command.id);
-                    self.palette_recent.truncate(RECENT_COMMANDS);
-                    window.dispatch_action((command.action)(), cx);
-                }
-            }
+            EditorEvent::Command(id) => self.run_command(id, window, cx),
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
         }

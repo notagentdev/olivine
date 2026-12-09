@@ -60,6 +60,11 @@ table! {
     ;;
     crate::find::OpenFind, "editor:open-search", "Search in the note", Some("secondary-f");
     crate::find::OpenReplace, "editor:open-search-replace", "Search and replace in the note", Some("secondary-h");
+    crate::fold::ToggleFold, "editor:toggle-fold", "Toggle fold on the current line", None;
+    crate::fold::FoldMore, "editor:fold-more", "Fold more", None;
+    crate::fold::FoldLess, "editor:fold-less", "Fold less", None;
+    crate::fold::FoldAll, "editor:fold-all", "Fold all headings and lists", None;
+    crate::fold::UnfoldAll, "editor:unfold-all", "Unfold all headings and lists", None;
 }
 
 /// Every command of the editor that a palette or a hotkey list can show, with its default key.
