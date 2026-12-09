@@ -170,3 +170,155 @@ fn benchmark_link_answers() {
     times.sort();
     println!("median cached answer: {:?}", times[7]);
 }
+
+const NOTE: &str = "---\nkey: value\n---\n\n# Title\n\nFirst para\n\n- item ^abc\n\n```\ncode\n```\n";
+
+#[test]
+fn blocks_without_an_id_are_listed_in_order_with_an_id_made_for_them() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "from.md", "");
+    write(dir.path(), "Note.md", "on disk");
+    let session = Session::load(dir.path()).unwrap().0;
+    let from = path("from.md");
+    let mut cache = Cache::default();
+    let request = SuggestRequest { kind: SuggestKind::Block { target: "Note".into() }, query: String::new() };
+    // The text of the note as the workspace has it, not the disk.
+    let rows = cache.answer(&session, &from, &request, &[], |_| Some(NOTE.to_string()));
+    let shown: Vec<_> = rows.iter().map(|row| (row.label.as_str(), row.detail.as_deref())).collect();
+    assert_eq!(shown, [("First para", None), ("item", Some("^abc")), ("```", None)]);
+    assert_eq!(rows[1].insert, "abc");
+    for row in [&rows[0], &rows[2]] {
+        assert_eq!(row.insert.len(), 6);
+        assert!(row.insert.bytes().all(|c| c.is_ascii_digit() || c.is_ascii_lowercase()));
+    }
+    assert_ne!(rows[0].insert, rows[2].insert);
+    // The row knows its block until it is taken, once.
+    let id = rows[0].insert.clone();
+    assert_eq!(cache.take_block(&path("Note.md"), &id).map(|(_, text)| text), Some("First para\n".into()));
+    assert_eq!(cache.take_block(&path("Note.md"), &id), None);
+    cache.answer(&session, &from, &request, &[], |_| Some(NOTE.to_string()));
+    assert_eq!(cache.take_block(&path("Note.md"), "abc"), None);
+}
+
+mod blocks_taken {
+    use gpui::{Entity, TestAppContext, VisualTestContext};
+    use olivin_editor::EditorEvent;
+    use olivin_markdown::parse;
+
+    use crate::root::Launch;
+    use crate::ui_tests::{Fixture, active_path, advance, disk, opening, repaint, start, status, text, workspace};
+    use crate::workspace::Workspace;
+
+    const SOURCE: &str = "First para\n\nLast para\n\n- item ^abc\n";
+
+    /// Opens `open` on a vault of `files` and types `typed` into the active note.
+    fn typing<'a>(
+        cx: &'a mut TestAppContext,
+        files: &[(&str, &str)],
+        open: &[&str],
+        typed: &str,
+    ) -> (Fixture, Entity<Workspace>, &'a mut VisualTestContext) {
+        let fixture = Fixture::new(files);
+        let launch = Launch { open: open.iter().map(|name| (*name).into()).collect(), ..opening(&fixture) };
+        let (root, cx) = start(cx, &fixture, launch);
+        let ws = workspace(cx, &root);
+        repaint(cx);
+        type_keys(cx, typed);
+        (fixture, ws, cx)
+    }
+
+    fn type_keys(cx: &mut VisualTestContext, typed: &str) {
+        for input in typed.chars() {
+            cx.simulate_input(&input.to_string());
+            repaint(cx);
+        }
+    }
+
+    fn press(cx: &mut VisualTestContext, keys: &str) {
+        cx.simulate_keystrokes(keys);
+        repaint(cx);
+    }
+
+    fn id_of(written: &str) -> String {
+        written.split("#^").nth(1).and_then(|rest| rest.get(..6)).unwrap_or_default().to_string()
+    }
+
+    #[gpui::test]
+    fn listing_and_escaping_write_nothing(cx: &mut TestAppContext) {
+        let (fixture, ws, cx) = typing(cx, &[("from.md", ""), ("Note.md", SOURCE)], &["from.md"], "[[Note#^");
+        assert_eq!(text(cx, &ws).as_deref(), Some("[[Note#^]]"));
+        press(cx, "escape");
+        advance(cx, 2000);
+        assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+        assert_eq!(text(cx, &ws).as_deref(), Some("[[Note#^]]"));
+    }
+
+    #[gpui::test]
+    fn a_closed_note_gets_the_id_after_the_delay_and_the_link_opens_at_the_block(cx: &mut TestAppContext) {
+        let (fixture, ws, cx) = typing(cx, &[("from.md", ""), ("Note.md", SOURCE)], &["from.md"], "[[Note#^");
+        press(cx, "enter");
+        let written = text(cx, &ws).unwrap();
+        let id = id_of(&written);
+        assert_eq!(written, format!("[[Note#^{id}]]"));
+        assert_eq!(id.len(), 6);
+        assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+        advance(cx, 1000);
+        assert_eq!(disk(&fixture, "Note.md"), SOURCE.replace("First para", &format!("First para ^{id}")));
+        let link = parse(&written).links.remove(0);
+        let editor = cx.read(|app| ws.read(app).note_for_test().unwrap().clone());
+        cx.update(|_, app| editor.update(app, |_, cx| cx.emit(EditorEvent::OpenLink(link))));
+        repaint(cx);
+        assert_eq!(active_path(cx, &ws).as_deref(), Some("Note.md"));
+        assert_eq!(cx.read(|app| ws.read(app).note_for_test().unwrap().read(app).cursor()), 0);
+    }
+
+    #[gpui::test]
+    fn an_open_note_gets_the_id_in_its_editor_with_one_undo(cx: &mut TestAppContext) {
+        let (fixture, ws, cx) =
+            typing(cx, &[("from.md", ""), ("Note.md", SOURCE)], &["Note.md", "from.md"], "[[Note#^");
+        press(cx, "down enter");
+        let id = id_of(&text(cx, &ws).unwrap());
+        ws.update_in(cx, |ws, window, cx| ws.open_path(&super::path("Note.md"), window, cx));
+        repaint(cx);
+        let expected = SOURCE.replace("Last para", &format!("Last para ^{id}"));
+        assert_eq!(text(cx, &ws), Some(expected));
+        press(cx, "secondary-z");
+        assert_eq!(text(cx, &ws).as_deref(), Some(SOURCE));
+        advance(cx, 2000);
+        assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+    }
+
+    #[gpui::test]
+    fn a_block_of_the_same_note_gets_the_id_and_undo_takes_it_away_before_the_link(cx: &mut TestAppContext) {
+        let (_fixture, ws, cx) = typing(cx, &[("from.md", "Para one\n\n")], &["from.md"], "");
+        press(cx, "secondary-down");
+        type_keys(cx, "[[#^");
+        press(cx, "enter");
+        let written = text(cx, &ws).unwrap();
+        let id = id_of(&written);
+        assert_eq!(written, format!("Para one ^{id}\n\n[[#^{id}]]"));
+        press(cx, "secondary-z");
+        assert_eq!(text(cx, &ws), Some(format!("Para one\n\n[[#^{id}]]")));
+        press(cx, "secondary-z");
+        assert_eq!(text(cx, &ws).as_deref(), Some("Para one\n\n[[#^]]"));
+    }
+
+    #[gpui::test]
+    fn a_block_that_is_gone_is_not_written(cx: &mut TestAppContext) {
+        let (fixture, ws, cx) = typing(cx, &[("from.md", ""), ("Note.md", SOURCE)], &["from.md"], "[[Note#^");
+        std::fs::write(fixture.root.join("Note.md"), "Different\n").unwrap();
+        press(cx, "enter");
+        advance(cx, 2000);
+        assert_eq!(disk(&fixture, "Note.md"), "Different\n");
+        assert!(status(cx, &ws).is_some_and(|line| line.contains("no block yet")));
+    }
+
+    #[gpui::test]
+    fn a_block_with_an_id_gets_no_second_one(cx: &mut TestAppContext) {
+        let (fixture, ws, cx) = typing(cx, &[("from.md", ""), ("Note.md", SOURCE)], &["from.md"], "[[Note#^");
+        press(cx, "down down enter");
+        advance(cx, 2000);
+        assert_eq!(text(cx, &ws).as_deref(), Some("[[Note#^abc]]"));
+        assert_eq!(disk(&fixture, "Note.md"), SOURCE);
+    }
+}

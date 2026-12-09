@@ -9,6 +9,8 @@
 mod attachments;
 #[path = "daily.rs"]
 mod daily;
+#[path = "unlinked.rs"]
+mod unlinked;
 
 use std::borrow::Borrow;
 use std::collections::HashMap;
@@ -208,6 +210,7 @@ pub struct Workspace {
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
+    unlinked: unlinked::Unlinked,
     outline: Entity<Outline>,
     tags: Entity<TagsPanel>,
     /// The tab of the right panel on screen.
@@ -320,8 +323,7 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&links, window, |this, _, event: &LinksPanelEvent, window, cx| {
-            let LinksPanelEvent::Open(path) = event;
-            this.open_path(path, window, cx);
+            this.links_event(event, window, cx);
         })
         .detach();
         cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
@@ -364,6 +366,7 @@ impl Workspace {
             tab_bar,
             graph_bar,
             links,
+            unlinked: unlinked::Unlinked::default(),
             outline,
             tags,
             right_tab: settings::RightTab::default(),
@@ -513,6 +516,7 @@ impl Workspace {
         self.set_outline(cx);
         self.show_embeds(index, cx);
         self.show_mentions(cx);
+        self.refresh_unlinked(false, cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +547,7 @@ impl Workspace {
                 self.set_links(cx);
                 self.set_outline(cx);
                 self.show_mentions(cx);
+                self.refresh_unlinked(false, cx);
             }
         }
     }
@@ -691,6 +696,7 @@ impl Workspace {
         self.refresh_search(cx);
         self.refresh(cx);
         self.show_mentions(cx);
+        self.refresh_unlinked(true, cx);
     }
 
     /// Rebuilds the graph of the open graph tab, timing it under `OLIVIN_PERF`.
@@ -889,6 +895,7 @@ impl Workspace {
         self.right_tab = tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         self.save_settings(cx);
         cx.notify();
     }
@@ -897,6 +904,7 @@ impl Workspace {
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         cx.notify();
     }
 
@@ -909,6 +917,7 @@ impl Workspace {
         self.right_tab = settings.right_tab;
         self.set_outline(cx);
         self.set_tags(cx);
+        self.refresh_unlinked(false, cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
@@ -1915,9 +1924,10 @@ impl Workspace {
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
-            // A link in a passage is followed from the note it is shown in, until its source is used.
+            // A link of a passage belongs to the note the passage shows.
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
-                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
+                let Some(from) = self.link_origin(index, view, source, cx) else { return };
                 match link_action(self.session.index(), &from, link) {
                     LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
                     LinkAction::Create(target) => {
@@ -1941,17 +1951,15 @@ impl Workspace {
             EditorEvent::Suggest(Some(request)) => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
-                let rows = self.suggestions.answer(&self.session, &from, request, &recent, |path| {
-                    self.tabs
-                        .iter()
-                        .find(|tab| tab.path() == Some(path))
-                        .and_then(|tab| match &tab.kind {
-                            TabKind::Note(editor) => Some(editor.read(cx).text().to_string()),
-                            _ => None,
-                        })
-                        .or_else(|| self.session.read_note(path).ok())
-                });
+                let mut suggestions = std::mem::take(&mut self.suggestions);
+                let rows =
+                    suggestions.answer(&self.session, &from, request, &recent, |path| self.note_text(path, cx).ok());
+                self.suggestions = suggestions;
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            }
+            EditorEvent::SuggestionTaken { request, suggestion } => {
+                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                self.block_id_taken(&from, request, suggestion, cx);
             }
             EditorEvent::Command(id) => {
                 if let Some(command) = commands::find(id) {
