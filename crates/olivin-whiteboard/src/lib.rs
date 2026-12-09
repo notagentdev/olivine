@@ -1844,6 +1844,7 @@ mod tests {
 mod arrange_tests;
 #[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
 mod controls_tests;
 #[cfg(test)]
 mod links_tests;
