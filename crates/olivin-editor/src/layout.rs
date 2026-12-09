@@ -204,9 +204,9 @@ struct Pass<'a> {
 }
 
 impl Pass<'_> {
-    /// Whether every character is drawn: Source mode, and a one-line field.
+    /// Whether the markup is hidden: not in Source mode and not in a one-line field.
     fn live(&self) -> bool {
-        self.mode == Mode::LivePreview && !self.single_line
+        crate::reading::formats(self.mode) && !self.single_line
     }
 }
 
@@ -272,8 +272,9 @@ impl Layout {
         scroll: Pixels,
         mode: Mode,
     ) -> Pixels {
-        let cursor = if self.hide_caret_markup { usize::MAX } else { buffer.cursor() };
-        let selection = if self.hide_caret_markup { None } else { buffer.selection() };
+        let hidden = self.hide_caret_markup || crate::reading::on(mode);
+        let cursor = if hidden { usize::MAX } else { buffer.cursor() };
+        let selection = if hidden { None } else { buffer.selection() };
         let selection = selection.as_ref();
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
         // A switch of mode or of style draws every line differently: none of the
@@ -591,6 +592,11 @@ impl Layout {
             SpanKind::Link { url: Some(url) } if span.range.contains(&offset) => Some(url.clone()),
             _ => None,
         })
+    }
+
+    /// The Markdown of the note as it was last read.
+    pub(crate) fn syntax(&self) -> &Syntax {
+        self.syntax.syntax()
     }
 
     /// Where the caret for `offset` is, in document pixels.

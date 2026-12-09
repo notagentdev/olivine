@@ -119,7 +119,7 @@ impl Editor {
     }
 
     pub(crate) fn drop_paths(&mut self, paths: Vec<PathBuf>, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if paths.is_empty() || self.is_input() || self.passages.is_child() {
+        if paths.is_empty() || self.is_input() || self.passages.is_child() || crate::reading::on(self.mode) {
             return;
         }
         let from = self.buffer.cursor();

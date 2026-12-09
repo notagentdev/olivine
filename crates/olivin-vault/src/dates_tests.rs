@@ -204,6 +204,25 @@ fn every_day_from_1970_to_2100_is_followed_by_the_next_one() {
 }
 
 #[test]
+fn moment_at_is_the_local_time_of_that_second() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    // Second 0 is 1970-01-01 in UTC, a day earlier or later only for a local offset.
+    let epoch = moment_at(0);
+    assert!(epoch.date.year == 1970 || epoch.date.year == 1969, "{epoch:?}");
+
+    // A fixed-width timestamp is in the order of its moments as text.
+    let before = format(&now(), "YYYY-MM-DD HH:mm:ss");
+    let seconds = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let after = format(&now(), "YYYY-MM-DD HH:mm:ss");
+    let at = format(&moment_at(seconds), "YYYY-MM-DD HH:mm:ss");
+    assert!(before <= at && at <= after, "{at} is not within {before} and {after}");
+
+    // An instant `chrono` cannot hold is second 0.
+    assert_eq!(moment_at(u64::MAX), epoch);
+}
+
+#[test]
 fn now_is_a_date_that_format_and_parse_take_round() {
     let now = now();
     let text = format(&now, "YYYY-MM-DD");
