@@ -8,6 +8,7 @@ use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
+use crate::links::{self, LinkEnd};
 use crate::select::{self, Handle};
 use crate::snap::{self, Guide};
 
@@ -35,8 +36,12 @@ pub enum Target {
     Resize(Handle),
     /// A connection port on one side of the one selected node.
     Port(Side),
+    /// The handle at one end of a link.
+    LinkEnd(String, LinkEnd),
     /// A node, by id.
     Node(String),
+    /// A link, by id.
+    Link(String),
     /// Empty board.
     Background,
 }
@@ -121,6 +126,10 @@ pub enum Drag {
     Resize { grab: Vec2, handle: Handle, id: String, start: Rect, snap: Snapping, options: Options, before: CanvasDoc },
     /// Dragging from a port draws an edge to the node it is released over.
     Connect { from: String, side: Side, start: Vec2, cursor: Vec2 },
+    /// Pressing a link selects it; the view owns which links that is.
+    Link(String),
+    /// Dragging the handle at one end of a link moves that end.
+    LinkEnd { id: String, end: LinkEnd, before: CanvasDoc },
 }
 
 /// The curve a connection drag is drawing: where it starts, the side it
@@ -188,8 +197,10 @@ pub fn pan(view: Vec2) -> Drag {
     Drag::Pan { last: view }
 }
 
-/// What is under `point`. The ports and the handles win over the nodes, and
-/// both only exist for a lone selection.
+/// What is under `point`. The ports and the handles of the one selected card
+/// win over the nodes, then the handle at an end of a link, then a card, then a
+/// link, then the empty board: a text, file or web card wins over a link, a
+/// group does not, so a link over the body of a group is the one taken.
 pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> Target {
     if let Some(node) = single(selected).and_then(|id| doc.node(id)) {
         let rect = node.rect();
@@ -201,9 +212,20 @@ pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> T
             return Target::Resize(handle);
         }
     }
+    if let Some((id, end)) = links::handle_at(doc, point, zoom) {
+        return Target::LinkEnd(id, end);
+    }
     match doc.node_at(point) {
+        // A group is the body of a board, not a card: a link over it wins.
+        Some(node) if node.kind == NodeType::Group => match links::under(doc, point, zoom) {
+            Some(id) => Target::Link(id),
+            None => Target::Node(node.id.clone()),
+        },
         Some(node) => Target::Node(node.id.clone()),
-        None => Target::Background,
+        None => match links::under(doc, point, zoom) {
+            Some(id) => Target::Link(id),
+            None => Target::Background,
+        },
     }
 }
 
@@ -264,6 +286,13 @@ pub fn press(
             let snap = Snapping::new(doc, camera, viewport, selected);
             Some(Drag::Resize { grab: point, handle, id, start, snap, options: Options::default(), before })
         }
+        Target::LinkEnd(id, end) => Some(Drag::LinkEnd { id, end, before: doc.clone() }),
+        Target::Link(id) => {
+            if !shift {
+                selected.clear();
+            }
+            Some(Drag::Link(id))
+        }
     }
 }
 
@@ -294,6 +323,10 @@ pub fn release(
         Drag::Pan { .. } | Drag::Select { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } => commit(history, doc, before),
         Drag::Connect { from, side, .. } => connect(doc, history, &from, side, camera.view_to_world(view, viewport)),
+        Drag::Link(_) => false,
+        Drag::LinkEnd { id, end, before } => {
+            links::move_end(doc, history, &id, end, before, camera.view_to_world(view, viewport))
+        }
     }
 }
 
@@ -432,7 +465,7 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
         }
         Drag::Connect { cursor, .. } => *cursor = world,
         Drag::Select { cursor, .. } => *cursor = world,
-        Drag::Pan { .. } => {}
+        Drag::Pan { .. } | Drag::Link(_) | Drag::LinkEnd { .. } => {}
     }
 }
 

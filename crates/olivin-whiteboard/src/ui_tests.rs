@@ -586,11 +586,11 @@ fn draws_the_selection_and_while_dragging_a_connection(cx: &mut TestAppContext) 
         "the curve starts at the port it was dragged from and ends at the pointer"
     );
 
-    // Releasing over nothing drops the curve and changes no document.
+    // Releasing over nothing leaves a card there, linked from the port.
     cx.simulate_mouse_up(at(camera(), Vec2::new(500.0, 300.0)), MouseButton::Left, Modifiers::none());
     paint(&view, cx);
     assert!(view.read_with(cx, |view, _| view.drag.is_none()));
-    assert!(board_of(&view, cx).edges.is_empty());
+    assert_eq!(board_of(&view, cx).edges.len(), 1, "the curve became a link to the card left there");
 }
 
 #[gpui::test]
@@ -765,8 +765,8 @@ fn dragging_from_a_port_makes_an_edge(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_connection_released_over_nothing_changes_nothing(cx: &mut TestAppContext) {
-    let (doc, _, _) = board();
+fn a_connection_released_over_nothing_leaves_a_card_there(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
     place(&view, cx, camera());
     click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
@@ -774,10 +774,26 @@ fn a_connection_released_over_nothing_changes_nothing(cx: &mut TestAppContext) {
     let before = board_of(&view, cx);
 
     drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(500.0, 300.0)));
-    assert!(board_of(&view, cx).edges.is_empty(), "a connection needs a card at its end");
-    assert_eq!(board_of(&view, cx), before);
-    assert!(events.borrow().is_empty(), "a drag that changes nothing reports nothing");
-    assert_eq!(steps(&view, cx), (true, false), "only the raised card is a step");
+    let board = board_of(&view, cx);
+    assert_eq!(board.nodes.len(), 3, "a card is left where the drag ended");
+    let Some(card) = board.nodes.last() else {
+        panic!("the new card is on top");
+    };
+    assert_eq!(card.rect().center(), Vec2::new(500.0, 300.0), "its middle is at the pointer");
+    assert_eq!(card.rect().size(), interact::NEW_CARD, "of the size a double click makes");
+    let Some(edge) = board.edges.first() else {
+        panic!("the new card is linked to the port");
+    };
+    assert_eq!((edge.from_node.as_str(), edge.to_node.as_str()), (one.as_str(), card.id.as_str()));
+    assert_eq!(edge.from_side, Some(Side::Right), "the link leaves from the port it was dragged from");
+    let id = card.id.clone();
+    assert_eq!(selected(&view, cx), vec![id.clone()], "the new card is the selection");
+    assert_eq!(editing(&view, cx), Some((id, String::new())), "and its text is open to be written");
+    assert_eq!(*events.borrow(), vec!["changed".to_owned()], "the new card and its link report one change");
+
+    keys(&view, cx, "escape");
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "one step takes away the card and its link");
 }
 
 #[gpui::test]

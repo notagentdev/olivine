@@ -7,6 +7,7 @@
 mod arrange;
 mod edge;
 mod interact;
+mod links;
 mod select;
 mod snap;
 
@@ -31,6 +32,7 @@ use olivin_ui::{
 };
 
 use interact::Preview;
+use links::LinkDirection;
 
 actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit, FitBoard, FitSelection, SelectAll]);
 
@@ -138,6 +140,12 @@ pub struct WhiteboardView {
     focus_handle: FocusHandle,
     /// The card whose text is being written, if any.
     edit: Option<Editing>,
+    /// The link whose label is being written, if any.
+    label_edit: Option<LabelEdit>,
+    /// The selected links, by id.
+    links: Vec<String>,
+    /// The link under the pointer, which shows its handles.
+    hover: Option<String>,
     settings: BoardSettings,
     /// Space held: a drag of the board moves the camera, and nothing snaps.
     space: bool,
@@ -148,6 +156,12 @@ pub struct WhiteboardView {
 /// An open edit: which text is being written where.
 struct Editing {
     edit: interact::Edit,
+    editor: Entity<Editor>,
+}
+
+/// A label being written: which link, and the field over it.
+struct LabelEdit {
+    edge: String,
     editor: Entity<Editor>,
 }
 
@@ -216,6 +230,9 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("delete", DeleteSelection, Some(CONTEXT)),
         KeyBinding::new("backspace", DeleteSelection, Some(CONTEXT)),
         KeyBinding::new("escape", EndEdit, Some(CONTEXT)),
+        // A label is one line, so `enter` ends it; the editor over a card holds
+        // `enter` itself, in a deeper context.
+        KeyBinding::new("enter", EndEdit, Some(CONTEXT)),
         KeyBinding::new("shift-1", FitBoard, Some(KEYS)),
         KeyBinding::new("shift-2", FitSelection, Some(KEYS)),
         KeyBinding::new("secondary-a", SelectAll, Some(KEYS)),
@@ -235,6 +252,9 @@ impl WhiteboardView {
             history: History::new(),
             focus_handle: cx.focus_handle(),
             edit: None,
+            label_edit: None,
+            links: Vec::new(),
+            hover: None,
             settings: BoardSettings::default(),
             space: false,
             cursor: CursorStyle::Arrow,
@@ -299,6 +319,9 @@ impl WhiteboardView {
         self.selected.clear();
         self.drag = None;
         self.edit = None;
+        self.label_edit = None;
+        self.links.clear();
+        self.hover = None;
         self.history = History::new();
         cx.notify();
     }
@@ -320,6 +343,80 @@ impl WhiteboardView {
         let viewport = self.viewport();
         interact::add_file_card(&mut self.doc, &mut self.selected, &mut self.history, camera, viewport, &file);
         cx.emit(WhiteboardEvent::Changed);
+        cx.notify();
+    }
+
+    /// The selected links, by id.
+    pub fn selected_links(&self) -> Vec<String> {
+        self.links.clone()
+    }
+
+    /// The direction all selected links have; `None` when they differ or when
+    /// no link is selected.
+    pub fn link_direction(&self) -> Option<LinkDirection> {
+        links::direction(&self.doc, &self.links)
+    }
+
+    /// Gives every selected link `direction`, as one undo step.
+    pub fn set_link_direction(&mut self, direction: LinkDirection, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if links::set_direction(&mut self.doc, &mut self.history, &self.links, direction) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Gives every selected card and link `color`: `None` takes the colour
+    /// away, `"1"` to `"6"` is a preset of the theme, `"#rrggbb"` a colour of
+    /// its own, and any other text changes nothing.
+    pub fn set_color(&mut self, color: Option<String>, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let changed = links::set_color(&mut self.doc, &mut self.history, &self.selected, &self.links, color);
+        if changed {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Starts the edit of the label of the one selected link.
+    pub fn edit_label(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [id] = self.links.as_slice() else {
+            return;
+        };
+        let id = id.clone();
+        self.begin_label_edit(id, window, cx);
+    }
+
+    /// Takes the label off every selected link, as one undo step.
+    pub fn remove_label(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if links::remove_labels(&mut self.doc, &mut self.history, &self.links) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Moves the camera to the card at the end of the one selected link that is
+    /// further from the middle of the view. The zoom stays, and nothing is
+    /// changed in the document.
+    pub fn follow_link(&mut self, cx: &mut Context<Self>) {
+        let [id] = self.links.as_slice() else {
+            return;
+        };
+        let viewport = self.viewport();
+        let mut camera = self.camera();
+        let center = camera.view_to_world(viewport / 2.0, viewport);
+        let Some(far) = links::far_end(&self.doc, id, center) else {
+            return;
+        };
+        camera.center = far;
+        self.camera.set(Some(camera));
         cx.notify();
     }
 
@@ -348,6 +445,18 @@ impl WhiteboardView {
         Some(Bounds { origin: to_point(box_.min), size: size(px(box_.width()), px(box_.height())) })
     }
 
+    /// Where the open label edit is drawn, relative to the view: over the
+    /// middle of its link, never narrower than a label field.
+    fn label_area(&self) -> Option<Bounds<Pixels>> {
+        let label = self.label_edit.as_ref()?;
+        let link = self.doc.edges.iter().find(|link| link.id == label.edge)?;
+        let middle = links::middle(&self.doc, &label.edge)?;
+        let extent = links::label_size(link.label.as_deref().unwrap_or_default());
+        let center = self.camera().world_to_view(middle, self.viewport());
+        let origin = point(px(center.x - extent.x / 2.0), px(center.y - extent.y / 2.0));
+        Some(Bounds { origin, size: size(px(extent.x), px(extent.y)) })
+    }
+
     /// Opens the editor over the card `edit` names and gives it the keys.
     fn begin_edit(&mut self, edit: interact::Edit, window: &mut Window, cx: &mut Context<Self>) {
         let editor = cx.new(|cx| {
@@ -364,9 +473,47 @@ impl WhiteboardView {
         cx.notify();
     }
 
+    /// Opens the one-line field over the middle of the link `id`, holding its
+    /// label.
+    fn begin_label_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let Some(link) = self.doc.edges.iter().find(|link| link.id == id) else {
+            return;
+        };
+        let label = link.label.clone().unwrap_or_default();
+        let editor = cx.new(|cx| {
+            let mut editor = Editor::single_line(label, "", cx);
+            // The field is opened to go on writing at its end.
+            editor.move_to_end(cx);
+            editor
+        });
+        window.focus(&editor.read(cx).focus_handle(cx));
+        window.prevent_default();
+        self.label_edit = Some(LabelEdit { edge: id, editor });
+        cx.notify();
+    }
+
+    /// Ends the open label edit, writing its text onto the link as one undo
+    /// step. Does nothing when no label is open.
+    fn end_label_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(label) = self.label_edit.take() else {
+            return;
+        };
+        let text = label.editor.read(cx).text().to_owned();
+        let changed = links::set_label(&mut self.doc, &mut self.history, &label.edge, &text);
+        window.focus(&self.focus_handle);
+        if changed {
+            cx.emit(WhiteboardEvent::Changed);
+        }
+        cx.notify();
+    }
+
     /// Ends the open edit, writing its text into the document. Does nothing
     /// when no edit is open.
     fn end_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_label_edit(window, cx);
         let Some(editing) = self.edit.take() else {
             return;
         };
@@ -385,10 +532,11 @@ impl WhiteboardView {
         }
         // A press in the box belongs to the editor; a press anywhere else
         // only ends the edit, and does nothing besides.
-        if self.edit.is_some() {
+        if self.edit.is_some() || self.label_edit.is_some() {
             let origin = self.bounds.borrow().origin;
             let there = point(event.position.x - origin.x, event.position.y - origin.y);
-            if !self.edit_area().is_some_and(|area| area.contains(&there)) {
+            let area = self.edit_area().or_else(|| self.label_area());
+            if !area.is_some_and(|area| area.contains(&there)) {
                 self.end_edit(window, cx);
             }
             return;
@@ -423,8 +571,20 @@ impl WhiteboardView {
                     }
                     return;
                 }
+                // A group is body, not a card: a double click on a link over it
+                // writes the label of the link.
+                Some(node) if node.kind == NodeType::Group && !locked => {
+                    if let Some(id) = links::under(&self.doc, world, camera.zoom) {
+                        self.begin_label_edit(id, window, cx);
+                    }
+                }
                 Some(_) => {}
                 None if !locked => {
+                    // A double click on a link writes its label.
+                    if let Some(id) = links::under(&self.doc, world, camera.zoom) {
+                        self.begin_label_edit(id, window, cx);
+                        return;
+                    }
                     let edit = interact::new_card(&mut self.doc, &mut self.selected, &mut self.history, world);
                     cx.emit(WhiteboardEvent::Changed);
                     self.begin_edit(edit, window, cx);
@@ -435,6 +595,7 @@ impl WhiteboardView {
         }
 
         let was = self.selected.clone();
+        let was_links = self.links.clone();
         let shift = event.modifiers.shift;
         // A read-only board still selects and still draws a box; it changes
         // nothing else, and a press on a handle starts no resize.
@@ -444,14 +605,28 @@ impl WhiteboardView {
                     select::card_press(&mut self.selected, &id, shift);
                     None
                 }
+                interact::Target::Link(id) => {
+                    if !shift {
+                        self.selected.clear();
+                    }
+                    Some(interact::Drag::Link(id))
+                }
                 interact::Target::Background => {
                     interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
                 }
-                interact::Target::Resize(_) | interact::Target::Port(_) => None,
+                interact::Target::Resize(_) | interact::Target::Port(_) | interact::Target::LinkEnd(..) => None,
             }
         } else {
             interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
         };
+        // A press on a link picks it; any other press lets the links go, and a
+        // box with shift keeps them.
+        match self.drag.as_ref() {
+            Some(interact::Drag::Link(id)) => links::select(&mut self.links, id, shift),
+            Some(interact::Drag::LinkEnd { .. }) => {}
+            Some(interact::Drag::Select { .. }) if shift => {}
+            _ => self.links.clear(),
+        }
         let options = self.options(event.modifiers);
         if let Some(drag) = self.drag.as_mut() {
             drag.options(options);
@@ -461,7 +636,7 @@ impl WhiteboardView {
                 drag.copy(&mut self.doc, &mut self.selected);
             }
         }
-        if self.drag.is_some() || self.selected != was {
+        if self.drag.is_some() || self.selected != was || self.links != was_links {
             cx.notify();
         }
     }
@@ -474,13 +649,26 @@ impl WhiteboardView {
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let view = self.view_at(event.position);
+        // The link under the pointer shows its handles; a link is not shown
+        // while a text is being written over the board.
+        let camera = self.camera();
+        let hover = if self.edit.is_some() || self.label_edit.is_some() {
+            None
+        } else {
+            let world = camera.view_to_world(view, self.viewport());
+            links::under(&self.doc, world, camera.zoom)
+        };
+        if hover != self.hover {
+            self.hover = hover;
+            cx.notify();
+        }
         let Some(mut drag) = self.drag.take() else {
             self.hover(event.position, cx);
             return;
         };
         drag.options(self.options(event.modifiers));
         let viewport = self.viewport();
-        let view = self.view_at(event.position);
         let mut camera = self.camera();
         interact::pointer(&mut self.doc, &mut camera, viewport, &mut drag, view);
         self.camera.set(Some(camera));
@@ -519,7 +707,7 @@ impl WhiteboardView {
         }
     }
 
-    fn on_mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(drag) = self.drag.take() else {
             return;
         };
@@ -535,10 +723,24 @@ impl WhiteboardView {
             }
             return;
         }
+        let world = camera.view_to_world(view, viewport);
+        // A port drag let go of on the empty board leaves a card there, linked
+        // to the port, ready to be written. A read-only board leaves none.
+        if !self.locked()
+            && let Some(edit) = links::drop_card(&mut self.doc, &mut self.history, &drag, world)
+        {
+            self.selected = vec![edit.id.clone()];
+            self.links.clear();
+            cx.emit(WhiteboardEvent::Changed);
+            self.begin_edit(edit, window, cx);
+            return;
+        }
         let preview = drag.preview().is_some();
         let guides = !drag.guides().is_empty();
         let changed = interact::release(&mut self.doc, &mut self.history, &mut camera, viewport, drag, view);
         self.camera.set(Some(camera));
+        // A link may be gone with the drag, or with a card it hung on.
+        self.links.retain(|id| self.doc.edges.iter().any(|link| &link.id == id));
         if changed {
             cx.emit(WhiteboardEvent::Changed);
         }
@@ -582,7 +784,7 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
-        if interact::delete(&mut self.doc, &mut self.selected, &mut self.history) {
+        if links::delete(&mut self.doc, &mut self.selected, &mut self.links, &mut self.history) {
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
         }
@@ -603,7 +805,9 @@ impl WhiteboardView {
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
-        if interact::select_all(&self.doc, &mut self.selected) {
+        let had_links = !self.links.is_empty();
+        self.links.clear();
+        if interact::select_all(&self.doc, &mut self.selected) || had_links {
             cx.notify();
         }
     }
@@ -614,6 +818,7 @@ impl WhiteboardView {
             return;
         }
         if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
+            self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
         }
@@ -625,6 +830,7 @@ impl WhiteboardView {
             return;
         }
         if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
+            self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
         }
@@ -763,6 +969,13 @@ impl Render for WhiteboardView {
             let node = self.doc.node(&editing.edit.id)?;
             Some((area, editing.editor.clone(), fill(&palette, node)))
         });
+        let label_links = self.links.clone();
+        let hover = self.hover.clone();
+        let editing_label = self.label_edit.as_ref().map(|label| label.edge.clone());
+        let label = self.label_area().and_then(|area| {
+            let label = self.label_edit.as_ref()?;
+            Some((area, label.editor.clone()))
+        });
 
         div()
             .key_context(CONTEXT)
@@ -807,6 +1020,9 @@ impl Render for WhiteboardView {
                             palette,
                             selected,
                             preview,
+                            links: label_links,
+                            hover,
+                            editing_label,
                             box_,
                             guides,
                             text: &mut cache,
@@ -833,6 +1049,23 @@ impl Render for WhiteboardView {
                     .border_2()
                     .border_color(accent)
                     .rounded(RADIUS_M)
+                    .overflow_hidden()
+                    .child(editor)
+            }))
+            .children(label.map(|(area, editor)| {
+                // The field of a label: the patch of a label, framed in the
+                // accent colour.
+                div()
+                    .absolute()
+                    .left(area.origin.x)
+                    .top(area.origin.y)
+                    .w(area.size.width)
+                    .h(area.size.height)
+                    .px(px(LABEL_PATCH))
+                    .bg(background)
+                    .border_1()
+                    .border_color(accent)
+                    .rounded(RADIUS_S)
                     .overflow_hidden()
                     .child(editor)
             }))
@@ -1011,6 +1244,12 @@ struct Board<'a> {
     palette: Theme,
     selected: Vec<String>,
     preview: Option<Preview>,
+    /// The selected links, by id.
+    links: Vec<String>,
+    /// The link under the pointer.
+    hover: Option<String>,
+    /// The link whose label is being written, and so not painted.
+    editing_label: Option<String>,
     /// The box the background drag is drawing, in world units.
     box_: Option<Rect>,
     /// The lines the move or size in progress snapped to.
@@ -1058,8 +1297,10 @@ impl Board<'_> {
             self.node(node, selected, window, cx);
         }
         self.selection(doc, window);
+        self.link_handles(doc, window);
         self.selecting(window);
         self.guide(window);
+        self.dragging(window);
         self.dragging(window);
     }
 
@@ -1082,11 +1323,17 @@ impl Board<'_> {
                 continue;
             };
             let curve = edge::curve(start, from_side, end, to_side);
-            let color = edge.color_rgb().map_or(self.palette.text_faint, |hex| rgb(hex).into());
+            let selected = self.links.contains(&edge.id);
+            let color = if selected {
+                self.palette.accent
+            } else {
+                edge.color_rgb().map_or(self.palette.text_faint, |hex| rgb(hex).into())
+            };
+            let width = if selected { links::SELECTED_WIDTH } else { EDGE_WIDTH };
 
             // shortcut: one tessellated path per edge; batch by colour when a
             // board has hundreds.
-            let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
+            let mut path = PathBuilder::stroke(px(width));
             path.move_to(self.at(curve.start));
             path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
             if let Ok(path) = path.build() {
@@ -1100,7 +1347,10 @@ impl Board<'_> {
                 self.arrow(curve.end, curve.end_direction(), size, color, window);
             }
             if let Some(label) = edge.label.clone() {
-                self.label(&label, curve.middle(), window, cx);
+                // The field of the edit stands there instead.
+                if self.editing_label.as_deref() != Some(edge.id.as_str()) {
+                    self.label(&label, curve.middle(), window, cx);
+                }
             }
         }
     }
@@ -1288,6 +1538,38 @@ impl Board<'_> {
         let fill = self.palette.accent.opacity(BOX_ALPHA);
         let quad = quad(self.area(box_), px(0.), fill, px(1.0), self.palette.accent, BorderStyle::default());
         window.paint_quad(quad);
+    }
+
+    /// The round handles at both ends of every selected link, and of the link
+    /// under the pointer.
+    fn link_handles(&self, doc: &CanvasDoc, window: &mut Window) {
+        let mut shown = self.links.clone();
+        if let Some(id) = self.hover.clone()
+            && !shown.contains(&id)
+        {
+            shown.push(id);
+        }
+        // Half of `HANDLE_SIZE` in board units, so the circle keeps its 10 view
+        // pixels at every zoom.
+        let radius = interact::HANDLE_SIZE / 2.0 / self.camera.zoom;
+        let around = Vec2::new(radius * 2.0, radius * 2.0);
+        for id in shown {
+            let Some(curve) = links::curve(doc, &id) else {
+                continue;
+            };
+            for end in [curve.start, curve.end] {
+                let area = self.area(Rect::from_center_size(end, around));
+                let quad = quad(
+                    area,
+                    px(radius * self.camera.zoom),
+                    self.palette.background,
+                    px(2.0),
+                    self.palette.accent,
+                    BorderStyle::default(),
+                );
+                window.paint_quad(quad);
+            }
+        }
     }
 
     /// The lines a move or a size snapped to.
@@ -1492,5 +1774,7 @@ mod tests {
 
 #[cfg(test)]
 mod arrange_tests;
+#[cfg(test)]
+mod links_tests;
 #[cfg(test)]
 mod ui_tests;
