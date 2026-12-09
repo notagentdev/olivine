@@ -26,6 +26,9 @@ pub mod switcher;
 pub mod tabs;
 pub mod tags;
 pub mod tree;
+pub mod tree_sort;
+#[cfg(test)]
+mod tree_sort_tests;
 pub mod workspace;
 
 pub(crate) mod embeds;
