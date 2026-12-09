@@ -1830,3 +1830,97 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
   nothing else in it grows with the size of the note, and nothing with the size of the vault.
 - Not built: a note twice in one group; a whiteboard or the graph twice; scroll places that follow each other
   (o: "Tabs", "Linked views"); a second window.
+
+### olivin-markdown: a code fence inside a quote
+
+Measured at the start of the wave: for a code block inside a quote or a callout (`> ```rust`, `> code`, `> ``` `)
+the opening fence is `LineKind::Fence` without an `Info` span, and the closing fence is `LineKind::Code`. A fence
+in a list item has both right.
+
+- The closing fence of a code block inside a quote or a callout is `LineKind::Fence`, and the block ends there:
+  the line after it is no `Code`.
+- The opening fence has its `Info` span when it names a language, at any depth of quotes and list items.
+- Nothing else of `Syntax` changes for a text without such a block; the incremental update (`SyntaxCache::update`)
+  gives what a parse of the whole text gives, as before.
+
+### olivin-editor: tables, embeds and code colours inside quotes, callouts and list items
+
+Before this wave a line inside a quote, a callout or a list item belongs to that container only: a table there
+is its source, an embed is its link, and a code block has no colours.
+
+- **A table** inside a quote, a callout or a list item is the grid a table at the top level is: edited in its
+  cells, with the same keys and the same menu. It stands in the room of its container: at the inset of the
+  container, with the bar of the quote or the box of the callout beside it as beside the lines of text. When the
+  grid writes its source again, every line keeps its prefix (the `>` of each depth, the indentation of the item)
+  byte for byte, and the text outside the table does not change.
+- **An embed** (`![[…]]`, `![alt](path)`, an `<img>` of a file) in a line of a quote, a callout or a list item
+  draws below its line as at the top level, at the inset of the container: a picture, the text of a note or of a
+  section (edited where it is shown, as at the top level), the box of another file.
+- **A code block** inside a quote, a callout or a list item has the colours of its language as at the top level.
+  The prefix of each line is not part of the code that is coloured.
+- A folded callout hides the tables, embeds and code blocks in it as it hides its text. A folded list item
+  likewise.
+- Any depth the syntax gives: a list in a quote, a quote in a list item, a callout in a callout.
+- Source mode shows the source, as everywhere. The reading view draws what Live Preview draws with the caret
+  nowhere.
+- Speed: a line without a container costs what it cost before. One character typed into 303,890 bytes stays
+  within 10 % of the time before the change, measured once.
+- Not changed by this job: a Mermaid diagram and a math block inside a container (the report says what each
+  does today). Not built: a table inside a table cell; an embed inside a table cell.
+
+### olivin-editor: pictures from the web
+
+```rust
+/// What the host found for a picture from the web.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebPicture {
+    /// The file that holds the picture, outside the vault.
+    File(std::path::PathBuf),
+    /// Why there is no picture: one short line for the box.
+    Failed(String),
+}
+
+impl Editor {
+    /// The addresses of the pictures from the web in the text (`http://`, `https://`), each once, in the order
+    /// of the text: of `![alt](address)`, of `![[address]]` and of `<img src="address">`.
+    pub fn web_pictures(&self) -> Vec<String>;
+    /// The answers of the host. An address without an answer is the box with the address, as before.
+    pub fn set_web_pictures(&mut self, answers: Vec<(String, WebPicture)>, cx: &mut Context<Self>);
+}
+```
+
+- `EditorEvent::EmbedsChanged` is sent after an edit that changes the list of `web_pictures`, as it is for the
+  embeds.
+- `WebPicture::File`: the picture is drawn as an embedded picture of a file is (the same sizes, `|300`,
+  `|300x200`, the `width` and `height` of an `<img>`). A click with `secondary` opens the address, as before.
+- `WebPicture::Failed`: the box with the address, and the reason below it in `error`.
+- The editor requests nothing and reads no address: it draws the file the host names.
+
+### olivin (the app): pictures from the web
+
+- A switch in the settings, "Load pictures from the web", off at first (c), kept in the settings of the app
+  (`settings.json`). Its description says that the server of a picture learns that the note was opened.
+- Off: nothing is requested, and a picture from the web is the box with its address, as before.
+- On: the app asks each editor it shows (a tab, a passage, the page preview) for its `web_pictures` and answers
+  them. An address is requested once in a session, when a note that shows it is first shown.
+- The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivin`; an address
+  with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; 20 s
+  for the whole answer; at most 20 MiB, refused while it arrives when it is more (c).
+- An address whose host is `localhost` or an IP address of the loopback, link-local or private ranges is not
+  requested, also as the target of a redirect (c). This goes by the text of the host: a name that resolves to
+  such an address is not found out (a known limit).
+- The bytes are kept only when they are a picture of a kind the editor draws for a file of the vault, found
+  from the bytes, not from the name or the type the server gives.
+- The file: one per address in the cache folder of the app, outside the vault
+  (`<cache dir>/olivin/web-pictures/`, the name made from a hash of the address), written through a temporary
+  file and a rename. A file of the cache is used for 7 days, then the picture is requested again when shown.
+  The folder holds at most 200 MiB: the files used longest ago go first (c).
+- A failure (no answer, a refusal, too big, no picture) gives `WebPicture::Failed` with one short line, and is
+  not tried again in the session.
+- Requests run off the main thread, at most 4 at a time (c). Nothing in a frame waits for one.
+- No test talks to the internet: the tests serve pictures from a server on the loopback that they start, with
+  the rule about such addresses switched off for the test only; the rule has tests of its own.
+- New crates: `zed-reqwest` 0.12.15-zed and `tokio` are in `Cargo.lock` through gpui; they come first. Every
+  crate the lock file gains is named in the report with its licence.
+- Not built: a picture from the web on a whiteboard; a button that loads one picture while the switch is off;
+  a view of the cache.
