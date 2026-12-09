@@ -51,6 +51,11 @@ impl<T: PartialEq> History<T> {
         self.places.get(next)
     }
 
+    /// Places at or before the current position, newest first.
+    pub(crate) fn recent(&self) -> impl Iterator<Item = &T> {
+        self.places.iter().take(self.at.map_or(0, |at| at.saturating_add(1))).rev()
+    }
+
     pub(crate) fn can_back(&self) -> bool {
         self.at.is_some_and(|at| at > 0)
     }
@@ -89,6 +94,18 @@ mod tests {
         history.push(place("d"));
         assert_eq!(history.forward(), None);
         assert_eq!(history.back(), Some(&place("b")));
+    }
+
+    #[test]
+    fn recent_excludes_places_ahead_of_current() {
+        let mut history = History::new();
+        assert_eq!(history.recent().count(), 0);
+        history.push(1);
+        history.push(2);
+        history.push(3);
+        assert_eq!(history.recent().copied().collect::<Vec<_>>(), [3, 2, 1]);
+        history.back();
+        assert_eq!(history.recent().copied().collect::<Vec<_>>(), [2, 1]);
     }
 
     #[test]

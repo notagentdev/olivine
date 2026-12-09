@@ -1057,6 +1057,27 @@ pub fn commands() -> &'static [EditorCommand];      // every command of the edit
   `alt-delete` delete the word before and after the caret.
 - A single-line editor has none of these but the two word deletes.
 
+### olivin-editor: what a host learns of a row that was taken and of a link in a passage
+
+```rust
+pub enum EditorEvent {
+    /* … */
+    /// A row of the suggestions was taken and written into the text: the request it answered and the row.
+    /// Emitted after `Changed`. Not for `Command` rows: those emit `Command`.
+    SuggestionTaken { request: SuggestRequest, suggestion: Suggestion },
+    /// A link inside a passage was followed. In place of `OpenLink`, which stays for the links of the note itself.
+    OpenLinkFrom { link: Link, from: PassageSource },
+}
+/// The passage an event came from: an embed, by the link that embeds it, or a mention, by its id.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PassageSource { Embed(Link), Mention(String) }
+```
+
+- The app resolves a link of `OpenLinkFrom` from the note the passage shows, not from the note it is shown in.
+- A picture whose file could not be read or decoded is tried again when `set_embeds` is called again for it, and a
+  picture whose file changed is drawn anew then: no failed load and no old picture is kept for the life of the
+  window.
+
 ### olivin-editor: folding
 
 A heading and a list item that has items below it can be folded from an arrow in the margin, shown under the
