@@ -1913,7 +1913,8 @@ impl Workspace {
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
-            EditorEvent::OpenLink(link) => {
+            // A link in a passage is followed from the note it is shown in, until its source is used.
+            EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 match link_action(self.session.index(), &from, link) {
                     LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
