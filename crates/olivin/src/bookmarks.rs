@@ -595,8 +595,11 @@ impl Workspace {
 
     /// "Bookmark the current search": the query of the search panel, while it has one.
     pub(super) fn bookmark_search(&mut self, cx: &mut Context<Self>) {
-        let query = self.search_query.trim().to_owned();
-        if self.search.is_none() || query.is_empty() {
+        let Some(panel) = self.search.clone() else {
+            return self.report("There is no search to bookmark", cx);
+        };
+        let query = panel.read(cx).query().trim().to_owned();
+        if query.is_empty() {
             return self.report("There is no search to bookmark", cx);
         }
         self.bookmark(Kind::Search(query), cx);

@@ -1,7 +1,9 @@
 use std::fs;
 use std::path::Path;
 
-use olivin_index::GraphOptions;
+use std::time::{Duration, UNIX_EPOCH};
+
+use olivin_index::{GraphOptions, SearchOptions, SearchSort};
 use tempfile::{TempDir, tempdir};
 
 use super::*;
@@ -14,6 +16,17 @@ fn write(root: &Path, relative: &str, text: &str) {
     let file = path(relative).to_fs(root);
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(file, text).unwrap();
+}
+
+/// Writes `seconds` since the epoch into the change time of a file.
+fn set_modified(root: &Path, relative: &str, seconds: u64) {
+    let file = path(relative).to_fs(root);
+    fs::File::options()
+        .write(true)
+        .open(file)
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(seconds))
+        .unwrap();
 }
 
 fn loaded(root: &Path) -> Session {
@@ -499,7 +512,7 @@ fn delete_moves_a_note_to_the_trash_and_forgets_it() {
     assert_eq!(change.paths, vec![path("notes"), path("notes/b.md"), path("notes/c.md")]);
     assert!(dir.path().join(".trash/notes/b.md").exists());
     assert_eq!(names(&session), vec!["a.md"]);
-    assert!(session.search("gamma", 10).is_empty());
+    assert!(session.search_index().search("gamma", 10).is_empty());
     assert!(session.find_files("b.md", 10).is_empty());
     // The link stays in the note and is now unresolved.
     assert_eq!(session.read_note(&path("a.md")).unwrap(), "[[b]]\n");
@@ -537,6 +550,34 @@ fn create_folder_takes_a_free_name() {
 }
 
 #[test]
+fn the_index_has_the_times_of_every_note_it_has_the_text_of() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "term\n");
+    write(dir.path(), "z.md", "term\n");
+    set_modified(dir.path(), "a.md", 10);
+    set_modified(dir.path(), "z.md", 20);
+    let mut session = loaded(dir.path());
+
+    fn by_time(session: &Session, sort: SearchSort) -> Vec<String> {
+        let options = SearchOptions { sort, ..SearchOptions::default() };
+        session
+            .search_index()
+            .search_with("term", options, 10)
+            .results
+            .iter()
+            .map(|result| result.path.as_str().to_string())
+            .collect()
+    }
+    // The order of the names is the order of relevance; the newer note comes first by change.
+    assert_eq!(by_time(&session, SearchSort::Relevance), vec!["a.md", "z.md"]);
+    assert_eq!(by_time(&session, SearchSort::ModifiedNewest), vec!["z.md", "a.md"]);
+
+    // A save gives the index the time the save wrote.
+    session.save_note(&path("a.md"), "term\n").unwrap();
+    assert_eq!(by_time(&session, SearchSort::ModifiedNewest), vec!["a.md", "z.md"]);
+}
+
+#[test]
 fn search_follows_the_notes() {
     let dir = tempdir().unwrap();
     write(dir.path(), "a.md", "alpha beta\n");
@@ -544,11 +585,11 @@ fn search_follows_the_notes() {
     let mut session = loaded(dir.path());
 
     fn found(session: &Session, query: &str) -> Vec<String> {
-        session.search(query, 10).into_iter().map(|result| result.path.as_str().to_string()).collect()
+        session.search_index().search(query, 10).into_iter().map(|result| result.path.as_str().to_string()).collect()
     }
     assert_eq!(found(&session, "beta"), vec!["a.md", "notes/b.md"]);
     assert_eq!(found(&session, "gamma"), vec!["notes/b.md"]);
-    assert_eq!(session.search("beta", 1).len(), 1);
+    assert_eq!(session.search_index().search("beta", 1).len(), 1);
     assert!(found(&session, "delta").is_empty());
     // A term in the path matches before the text does.
     assert_eq!(found(&session, "notes"), vec!["notes/b.md"]);
@@ -718,7 +759,7 @@ fn a_big_vault_loads_renames_and_searches_quickly() {
     // A word that is in the vault: the stem of one of its notes.
     let word = session.notes.keys().next().map(|path| path.stem().to_string()).unwrap_or_default();
     let started = Instant::now();
-    let hits = session.search(&word, 50).len();
+    let hits = session.search_index().search(&word, 50).len();
     let search = started.elapsed();
     assert!(hits > 0, "{word:?} is in the vault");
     let started = Instant::now();
