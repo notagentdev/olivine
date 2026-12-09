@@ -1,11 +1,11 @@
-//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds] [groups] [pan]`.
+//! A graph view under load: `cargo run -p olivin-graph-view --example stress -- <nodes> [seconds] [groups] [pan] [--arrows]`.
 //!
 //! Opens a window with a generated graph, prints what it draws when
 //! `OLIVIN_PERF` is set, and quits by itself. It does not take focus from the
 //! user. With `groups` the nodes are spread over that many groups of different
 //! colours; with `pan` it keeps the camera moving, so frames are drawn also
 //! once the layout rests. `--size <width>x<height>` sets the window, `--size
-//! max` the size of the display it opens on.
+//! max` the size of the display it opens on. `--arrows` shows link directions.
 
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ use gpui::{
     App, Application, Bounds, Hsla, Pixels, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use olivin_core::{Camera, GraphData, GraphEdge, GraphNode, NodeKind, Vec2};
-use olivin_graph_view::{GraphView, NodeGroup};
+use olivin_graph_view::{GraphDisplay, GraphView, NodeGroup};
 use olivin_ui::init;
 
 /// About four links per node; earlier nodes are picked more often, which gives
@@ -79,11 +79,12 @@ fn parse_size(text: &str) -> Option<Size<Pixels>> {
 
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
-    let at = argv.iter().position(|arg| arg == "--size");
-    let size_arg = at.and_then(|at| argv.get(at + 1).cloned());
-    if let Some(at) = at {
-        argv.drain(at..=at + 1);
-    }
+    let arrows = argv.iter().any(|arg| arg == "--arrows");
+    argv.retain(|arg| arg != "--arrows");
+    let size_arg = argv.iter().position(|arg| arg == "--size").and_then(|at| {
+        argv.remove(at);
+        (at < argv.len()).then(|| argv.remove(at))
+    });
     let mut args = argv.into_iter();
     let nodes: u32 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(2000);
     let seconds: u64 = args.next().and_then(|arg| arg.parse().ok()).unwrap_or(8);
@@ -120,6 +121,7 @@ fn main() {
             let view = cx.new(|cx| {
                 let mut view = GraphView::new(cx);
                 view.set_groups(groups, cx);
+                view.set_display(GraphDisplay { arrows, ..GraphDisplay::default() }, cx);
                 view.set_graph(graph, cx);
                 view
             });
