@@ -15,12 +15,16 @@ mod composer;
 mod counts;
 #[path = "daily.rs"]
 mod daily;
+#[path = "empty_tab.rs"]
+mod empty_tab;
 #[path = "groups.rs"]
 mod groups;
 #[path = "layouts.rs"]
 mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "pins.rs"]
+mod pins;
 #[path = "preview.rs"]
 mod preview;
 #[path = "property_rename.rs"]
@@ -78,6 +82,7 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
 use groups::{Direction, GroupId, Groups};
+use pins::Many;
 
 #[path = "folds.rs"]
 mod folds;
@@ -145,6 +150,8 @@ enum Target {
     File(VaultPath),
     /// The vault's graph.
     Graph,
+    /// A new tab that shows no file (`empty_tab.rs`).
+    Empty,
 }
 
 impl Target {
@@ -152,7 +159,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph => None,
+            Self::Graph | Self::Empty => None,
         }
     }
 }
@@ -162,6 +169,7 @@ enum TabKind {
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
+    Empty,
 }
 
 struct Tab {
@@ -169,6 +177,8 @@ struct Tab {
     target: Target,
     kind: TabKind,
     save: SaveState,
+    /// Stands in front of the tabs of its group that are not pinned (`pins.rs`).
+    pinned: bool,
     handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
@@ -190,7 +200,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) => None,
+            TabKind::Graph(_) | TabKind::Empty => None,
         }
     }
 }
@@ -308,6 +318,8 @@ pub struct Workspace {
     suggestions: crate::suggest::Cache,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
+    /// The tabs closed lately, for "Reopen closed tab".
+    closed: pins::ClosedTabs,
     /// The settings file and the values the workspace loaded from it, when it may save.
     settings: Option<(PathBuf, settings::Settings)>,
     web_pictures: web_pictures::Shown,
@@ -484,6 +496,7 @@ impl Workspace {
             history: History::new(),
             suggestions: crate::suggest::Cache::default(),
             history_hold: false,
+            closed: pins::ClosedTabs::default(),
             settings: None,
             web_pictures: web_pictures::Shown::default(),
             status,
@@ -606,17 +619,23 @@ impl Workspace {
                 })
                 .detach();
             }
+            TabKind::Empty => {}
         }
         let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
-        self.tabs.push(Tab {
-            group,
-            target,
-            kind,
-            save: save.unwrap_or_default(),
-            handled_changes: 0,
-            file_texts: HashMap::new(),
-        });
-        let index = self.tabs.len() - 1;
+        // A file opened over an empty tab takes its place.
+        let index = self.take_empty_tab(group, &target);
+        self.tabs.insert(
+            index,
+            Tab {
+                group,
+                target,
+                kind,
+                save: save.unwrap_or_default(),
+                pinned: false,
+                handled_changes: 0,
+                file_texts: HashMap::new(),
+            },
+        );
         self.show_file_texts(index, &[], cx);
         if !self.layouts.building {
             self.activate(index, window, cx);
@@ -1215,6 +1234,7 @@ impl Workspace {
     fn target_exists(&self, target: &Target) -> bool {
         match target {
             Target::Graph => true,
+            Target::Empty => false,
             Target::File(path) => self.session.entries().iter().any(|entry| !entry.is_dir && entry.path == *path),
         }
     }
@@ -1224,6 +1244,7 @@ impl Workspace {
         match target {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
+            Target::Empty => {}
         }
     }
 
@@ -1253,6 +1274,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
+            TabKind::Empty => {}
         }
         entries
     }
@@ -1527,7 +1549,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Empty, .. }) | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -1818,6 +1840,7 @@ impl Workspace {
             return;
         }
         self.close_path_tabs(path, window, cx);
+        self.closed.forget(path);
         match self.session.delete(path) {
             Ok(change) => {
                 let name = path.file_name().to_string();
@@ -1842,6 +1865,7 @@ impl Workspace {
 
     /// Puts the tabs in a new order: the active document stays active.
     fn move_tab(&mut self, group: GroupId, from: usize, to: usize, cx: &mut Context<Self>) {
+        let to = self.pin_border(group, from, to);
         if from == to {
             return;
         }
@@ -2012,7 +2036,7 @@ impl Workspace {
                 }
                 Err(error) => self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) => {}
+            TabKind::Graph(_) | TabKind::Empty => {}
         }
     }
 
@@ -2378,9 +2402,23 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
                 if let Some(index) = this.active {
-                    this.close(index, window, cx);
+                    this.close_tab(index, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
+            .on_action(cx.listener(|this, _: &keys::CloseOthers, window, cx| {
+                this.close_many_of_active(Many::Others, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
+                this.close_many_of_active(Many::ToTheRight, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)),
+            )
             .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
                 this.close_vault(cx);
             }))
@@ -2789,13 +2827,14 @@ fn title(target: &Target) -> String {
         Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
+        Target::Empty => "New tab".to_string(),
     }
 }
 
 /// The icon a tab shows before its title, when its kind has one.
 fn tab_icon(kind: &TabKind) -> Option<IconName> {
     match kind {
-        TabKind::Note(_) => None,
+        TabKind::Note(_) | TabKind::Empty => None,
         TabKind::Canvas(_) => Some(IconName::Layout),
         TabKind::Graph(_) => Some(IconName::RepoForked),
     }
@@ -2816,6 +2855,7 @@ enum Crumb {
 fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
+        Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::File(path) => path,
     };
     let segments: Vec<&str> = path.as_str().split('/').filter(|part| !part.is_empty()).collect();

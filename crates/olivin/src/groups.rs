@@ -23,6 +23,13 @@ pub(super) enum Direction {
     Down,
 }
 
+#[cfg(test)]
+impl GroupId {
+    pub(super) fn default_for_test() -> Self {
+        Self(0)
+    }
+}
+
 impl Direction {
     fn vertical(self) -> bool {
         matches!(self, Self::Up | Self::Down)
@@ -100,6 +107,11 @@ impl Groups {
 
     pub(super) fn focused(&self) -> GroupId {
         self.focused
+    }
+
+    /// Whether `id` is a group of the window.
+    pub(super) fn has(&self, id: GroupId) -> bool {
+        self.position(id).is_some()
     }
 
     pub(super) fn is_split(&self) -> bool {
@@ -340,33 +352,59 @@ fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
 enum TabMenuAction {
     Split(Direction),
     Move(Direction),
+    Pin,
     Present,
     Close,
+    CloseMany(Many),
 }
 
-const TAB_MENU_ITEMS: [(&str, TabMenuAction); 6] = [
+const TAB_MENU_ITEMS: [(&str, TabMenuAction); 10] = [
     ("Split right", TabMenuAction::Split(Direction::Right)),
     ("Split down", TabMenuAction::Split(Direction::Down)),
     ("Move to the group on the right", TabMenuAction::Move(Direction::Right)),
     ("Move to the group on the left", TabMenuAction::Move(Direction::Left)),
+    ("Pin", TabMenuAction::Pin),
     ("Start presentation", TabMenuAction::Present),
     ("Close", TabMenuAction::Close),
+    ("Close others", TabMenuAction::CloseMany(Many::Others)),
+    ("Close tabs to the right", TabMenuAction::CloseMany(Many::ToTheRight)),
+    ("Close all", TabMenuAction::CloseMany(Many::All)),
 ];
 
-fn tab_menu_items(target: &Target) -> impl Iterator<Item = (&'static str, TabMenuAction)> {
+/// The rows of the menu of a tab that shows `target`: an empty tab has no pin, no split and no presentation.
+fn tab_menu_items(target: &Target, pinned: bool) -> impl Iterator<Item = (&'static str, TabMenuAction)> {
     let note = matches!(target, Target::File(path) if path.kind() == FileKind::Note);
-    TAB_MENU_ITEMS.into_iter().filter(move |(_, action)| note || !matches!(action, TabMenuAction::Present))
+    let empty = *target == Target::Empty;
+    TAB_MENU_ITEMS
+        .into_iter()
+        .filter(move |(_, action)| match action {
+            TabMenuAction::Present => note,
+            TabMenuAction::Pin | TabMenuAction::Split(_) => !empty,
+            _ => true,
+        })
+        .map(move |(label, action)| (if pinned && label == "Pin" { "Unpin" } else { label }, action))
 }
 
 impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
-        let groups = self.groups.ordered.iter().map(|group| GroupLayout {
-            id: Some(group.id),
-            share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
-            column: group.column,
-            height: group.height,
-            tabs: self.tabs.iter().filter(|tab| tab.group == group.id).map(|tab| tab.target.clone()).collect(),
-            active: group.active,
+        let groups = self.groups.ordered.iter().map(|group| {
+            let tabs: Vec<_> = self.tabs.iter().filter(|tab| tab.group == group.id).collect();
+            // An empty tab is not in the layout: the active tab is counted among the others.
+            let real: Vec<_> = tabs.iter().filter(|tab| tab.target != Target::Empty).collect();
+            let before = |local: usize| tabs.iter().take(local).filter(|tab| tab.target != Target::Empty).count();
+            GroupLayout {
+                id: Some(group.id),
+                share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
+                column: group.column,
+                height: group.height,
+                pinned: real.iter().filter(|tab| tab.pinned).count(),
+                active: group
+                    .active
+                    .map(before)
+                    .map(|at| at.min(real.len().saturating_sub(1)))
+                    .filter(|_| !real.is_empty()),
+                tabs: real.iter().map(|tab| tab.target.clone()).collect(),
+            }
         });
         (groups.collect(), self.groups.position(self.groups.focused).unwrap_or_default())
     }
@@ -409,6 +447,11 @@ impl Workspace {
                 };
                 if group.active == Some(local) {
                     active = index.map(|index| index - start);
+                }
+                if local < group.pinned
+                    && let Some(tab) = index.and_then(|index| self.tabs.get_mut(index))
+                {
+                    tab.pinned = true;
                 }
             }
             if self.tabs.len() > start {
@@ -480,7 +523,8 @@ impl Workspace {
         self.sync_active_index();
         self.groups.reveal = true;
         if !self.history_hold
-            && let Some(tab) = self.active.and_then(|index| self.tabs.get(index))
+            && let Some(tab) =
+                self.active.and_then(|index| self.tabs.get(index)).filter(|tab| tab.target != Target::Empty)
         {
             self.history.push(tab.target.clone());
         }
@@ -516,7 +560,7 @@ impl Workspace {
             .unwrap_or_else(|| self.groups.insert(focused, Direction::Right, window, cx))
     }
 
-    fn focus_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         if group != self.groups.focused {
             self.groups.focus(group);
             self.update_active(window, cx);
@@ -583,7 +627,14 @@ impl Workspace {
         }
         let mut tab = self.take_group_tab(index);
         tab.group = destination;
-        let insert = local.and_then(|local| self.tab_index(destination, local)).unwrap_or(self.tabs.len());
+        // A pinned tab stays in front, and a tab that is not pinned behind the pinned tabs.
+        let place = pins::insert_place(
+            tab.pinned,
+            self.pinned_count(destination),
+            self.tab_indexes(destination).count(),
+            local,
+        );
+        let insert = self.tab_index(destination, place).unwrap_or(self.tabs.len());
         self.tabs.insert(insert, tab);
         self.groups.remove_empty(origin);
         self.activate(insert, window, cx);
@@ -630,14 +681,16 @@ impl Workspace {
             }
             TabBarEvent::Close(local) => {
                 if let Some(index) = self.tab_index(group, local) {
-                    self.close(index, window, cx);
+                    self.close_tab(index, window, cx);
+                }
+            }
+            TabBarEvent::Unpin(local) => {
+                if let Some(index) = self.tab_index(group, local) {
+                    self.set_pinned(index, false, cx);
                 }
             }
             TabBarEvent::Move { from, to } => self.move_tab(group, from, to, cx),
-            TabBarEvent::NewNote => {
-                self.focus_group(group, window, cx);
-                self.create_default_note(window, cx);
-            }
+            TabBarEvent::NewTab => self.new_tab(group, window, cx),
         }
     }
 
@@ -656,7 +709,12 @@ impl Workspace {
                 .tabs
                 .iter()
                 .filter(|tab| tab.group == group.id)
-                .map(|tab| TabLabel { title: title(&tab.target), dirty: tab.save.dirty, icon: tab_icon(&tab.kind) })
+                .map(|tab| TabLabel {
+                    title: title(&tab.target),
+                    dirty: tab.save.dirty,
+                    icon: tab_icon(&tab.kind),
+                    pinned: tab.pinned,
+                })
                 .collect();
             let position = self.groups.is_split().then_some(index);
             group.bar.update(cx, |bar, cx| {
@@ -674,7 +732,9 @@ impl Workspace {
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (group, target, position) = self.groups.menu.clone()?;
         let theme = theme(cx).clone();
-        let items = tab_menu_items(&target).enumerate().map(|(item, (label, action))| {
+        let pinned =
+            self.index_in_group(group, &target).and_then(|index| self.tabs.get(index)).is_some_and(|tab| tab.pinned);
+        let items = tab_menu_items(&target, pinned).enumerate().map(|(item, (label, action))| {
             let target = target.clone();
             menu_item(format!("tab-menu-item-{item}"), label, theme.text, &theme).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -688,7 +748,12 @@ impl Workspace {
                             this.activate(index, window, cx);
                             this.start_slides(path, window, cx);
                         }
-                        TabMenuAction::Close => this.close(index, window, cx),
+                        TabMenuAction::Pin => {
+                            let pinned = this.tabs.get(index).is_some_and(|tab| tab.pinned);
+                            this.set_pinned(index, !pinned, cx);
+                        }
+                        TabMenuAction::Close => this.close_tab(index, window, cx),
+                        TabMenuAction::CloseMany(many) => this.close_many(index, many, window, cx),
                     }
                 },
             ))
@@ -867,6 +932,7 @@ impl Workspace {
             TabKind::Note(view) => view.clone().into_any_element(),
             TabKind::Canvas(view) => view.clone().into_any_element(),
             TabKind::Graph(view) => view.clone().into_any_element(),
+            TabKind::Empty => self.empty_tab_document(cx),
         });
         let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
         let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
@@ -975,10 +1041,22 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn tab_menu_labels_for_test(&self) -> Vec<&'static str> {
-        self.groups
-            .menu
-            .as_ref()
-            .map_or_else(Vec::new, |(_, target, _)| tab_menu_items(target).map(|(label, _)| label).collect())
+        self.groups.menu.as_ref().map_or_else(Vec::new, |(group, target, _)| {
+            let pinned = self
+                .index_in_group(*group, target)
+                .and_then(|index| self.tabs.get(index))
+                .is_some_and(|tab| tab.pinned);
+            tab_menu_items(target, pinned).map(|(label, _)| label).collect()
+        })
+    }
+
+    /// The titles of the pinned tabs of each group.
+    #[cfg(test)]
+    pub(crate) fn pinned_for_test(&self) -> Vec<Vec<String>> {
+        let pinned = |group: &Group| {
+            self.tabs.iter().filter(|tab| tab.group == group.id && tab.pinned).map(|tab| title(&tab.target)).collect()
+        };
+        self.groups.ordered.iter().map(pinned).collect()
     }
 
     #[cfg(test)]
