@@ -1,0 +1,168 @@
+use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use olivin_vault::VaultRegistry;
+
+use crate::root::{Launch, Root};
+use crate::title_bar::{Layout, Platform, Request, TitleBar, layout};
+use crate::ui_tests::{Fixture, bounds, click, double_click, drag, opening, repaint, right_click, titles, workspace};
+
+const BUTTONS: [&str; 3] = ["window-minimize", "window-maximize", "window-close"];
+
+#[test]
+fn title_bar_policy() {
+    use Platform::{Linux, Mac, Windows};
+    for (platform, client, fullscreen, left_inset, captions) in [
+        (Mac, false, false, 80., false),
+        (Mac, false, true, 0., false),
+        (Windows, false, false, 0., true),
+        (Windows, false, true, 0., true),
+        (Linux, false, false, 0., false),
+        (Linux, false, true, 0., false),
+        (Linux, true, false, 0., true),
+        (Linux, true, true, 0., true),
+    ] {
+        assert_eq!(layout(platform, client, fullscreen), Layout { left_inset, captions });
+    }
+}
+
+fn start<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+    launch: Launch,
+    title_bar: TitleBar,
+) -> (Entity<Root>, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        olivin_ui::init(cx);
+        olivin_editor::init(cx);
+        olivin_whiteboard::init(cx);
+        crate::init(cx);
+    });
+    let registry = VaultRegistry::load_from(fixture.dir.path().join("vaults.json"));
+    let (root, cx) = cx.add_window_view(|window, cx| Root::with_title_bar(launch, registry, title_bar, window, cx));
+    cx.run_until_parked();
+    cx.simulate_resize(size(px(1200.), px(800.)));
+    repaint(cx);
+    (root, cx)
+}
+
+fn open(fixture: &Fixture) -> Launch {
+    Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(fixture) }
+}
+
+#[gpui::test]
+fn windows_captions_follow_the_links_toggle(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows));
+    let links = bounds(cx, "links-toggle");
+    assert!(links.top() >= px(0.) && links.bottom() <= px(40.));
+    assert!(links.left() >= px(0.) && links.right() < px(1200.));
+    assert_eq!(links.size, size(px(26.), px(26.)));
+    let mut x = links.right() + px(12.);
+    for selector in BUTTONS {
+        let caption = bounds(cx, selector);
+        assert_eq!(caption.left(), x);
+        assert_eq!(caption.top(), px(0.));
+        assert_eq!(caption.size, size(px(46.), px(40.)));
+        x = caption.right();
+    }
+    assert_eq!(x, px(1200.));
+
+    right_click(cx, "tab-1-label");
+    click(cx, "tab-menu-item-0");
+    repaint(cx);
+    assert!(bounds(cx, "group-1-strip").right() <= links.left());
+    assert_eq!(bounds(cx, "links-toggle"), links);
+    click(cx, "links-toggle");
+    repaint(cx);
+    assert!(bounds(cx, "group-1-strip").right() <= links.left());
+    assert_eq!(bounds(cx, "links-toggle"), links);
+}
+
+#[gpui::test]
+fn mac_traffic_lights_shift_the_content_except_in_fullscreen(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let title_bar = TitleBar::new(Platform::Mac);
+    let requests = title_bar.requests.clone();
+    let (_, cx) = start(cx, &fixture, open(&fixture), title_bar);
+    for selector in BUTTONS {
+        assert!(cx.debug_bounds(selector).is_none());
+    }
+    let files = bounds(cx, "files-toggle");
+    assert!(files.left() >= px(80.));
+    assert!(bounds(cx, "tab-0").left() >= bounds(cx, "header-left").right());
+
+    cx.update(|window, _| {
+        window.toggle_fullscreen();
+        window.refresh();
+    });
+    repaint(cx);
+    assert_eq!(bounds(cx, "files-toggle").left(), files.left() - px(80.));
+
+    cx.update(|window, _| {
+        window.toggle_fullscreen();
+        window.refresh();
+    });
+    repaint(cx);
+    assert_eq!(bounds(cx, "files-toggle"), files);
+
+    double_click(cx, "header-drag");
+    assert_eq!(&*requests.borrow(), &[Request::TitleBarDoubleClick]);
+}
+
+#[gpui::test]
+fn linux_captions_and_header_respond_without_stealing_tab_or_panel_input(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let mut title_bar = TitleBar::new(Platform::Linux);
+    title_bar.client_decorations = true;
+    let requests = title_bar.requests.clone();
+    let (root, cx) = start(cx, &fixture, open(&fixture), title_bar);
+    let ws = workspace(cx, &root);
+
+    click(cx, "window-maximize");
+    click(cx, "window-minimize");
+    assert_eq!(&*requests.borrow(), &[Request::Zoom, Request::Minimize]);
+    requests.borrow_mut().clear();
+
+    let free = bounds(cx, "header-drag").center();
+    let tab = bounds(cx, "tab-0-label").center();
+    drag(cx, free, tab);
+    assert_eq!(&*requests.borrow(), &[Request::Move]);
+    requests.borrow_mut().clear();
+
+    double_click(cx, "tab-filler");
+    assert_eq!(&*requests.borrow(), &[Request::Zoom]);
+    requests.borrow_mut().clear();
+
+    let filler = bounds(cx, "tab-filler").center();
+    drag(cx, tab, filler);
+    assert_eq!(titles(cx, &ws), ["b", "a"]);
+    assert!(requests.borrow().is_empty());
+
+    click(cx, "search-toggle");
+    assert!(ws.read_with(cx, |ws, _| ws.search_for_test().is_some()));
+    click(cx, "files-toggle");
+    assert!(ws.read_with(cx, |ws, _| ws.search_for_test().is_none()));
+}
+
+#[gpui::test]
+fn windows_captions_also_show_in_picker_and_loading(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, Launch::default(), TitleBar::new(Platform::Windows));
+    for selector in BUTTONS {
+        assert_eq!(bounds(cx, selector).size, size(px(46.), px(40.)));
+    }
+    root.update(cx, Root::loading_for_test);
+    repaint(cx);
+    for selector in BUTTONS {
+        assert_eq!(bounds(cx, selector).size, size(px(46.), px(40.)));
+    }
+}
+
+#[gpui::test]
+fn the_linux_close_button_closes_the_window(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let mut title_bar = TitleBar::new(Platform::Linux);
+    title_bar.client_decorations = true;
+    let (_, window) = start(cx, &fixture, Launch::default(), title_bar);
+    click(window, "window-close");
+    assert!(cx.read(|app| app.windows().is_empty()));
+}

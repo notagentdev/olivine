@@ -10,6 +10,7 @@ use gpui::{
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, icon};
 
+use crate::title_bar::TitleBar;
 use crate::{chrome_icon_button, named};
 
 /// The height of a tab, on the bottom edge of the window header.
@@ -68,6 +69,7 @@ pub struct TabBar {
     active: Option<usize>,
     focused: bool,
     group: Option<usize>,
+    title_bar: Option<TitleBar>,
     scroll: ScrollHandle,
     /// A press on a tab that may still become a drag.
     press: Option<Press>,
@@ -96,6 +98,7 @@ impl TabBar {
             active: None,
             focused: true,
             group: None,
+            title_bar: None,
             scroll: ScrollHandle::new(),
             press: None,
             rects: Rc::default(),
@@ -105,6 +108,13 @@ impl TabBar {
 
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>) {
         self.set_group_tabs(tabs, active, true, None, cx);
+    }
+
+    pub(crate) fn set_title_bar(&mut self, title_bar: Option<&TitleBar>, cx: &mut Context<Self>) {
+        if self.title_bar.is_some() != title_bar.is_some() {
+            self.title_bar = title_bar.cloned();
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_group_tabs(
@@ -354,7 +364,10 @@ impl Render for TabBar {
                     .h_full()
                     .overflow_x_scroll()
                     .track_scroll(&self.scroll)
-                    .children(tabs),
+                    .children(tabs)
+                    .children(self.title_bar.as_ref().map(|title_bar| {
+                        named(title_bar.drag_area(div().flex_1().min_w(px(0.)).h_full()), self.selector("tab-filler"))
+                    })),
             )
             .child(
                 div().flex().items_center().flex_none().px_1().pb(px(3.)).child(

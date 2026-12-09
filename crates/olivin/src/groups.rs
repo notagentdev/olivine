@@ -10,7 +10,6 @@ use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 const MIN_WIDTH: f32 = 240.;
 const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
-const LINKS_TOGGLE_SPACE: f32 = 36.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct GroupId(usize);
@@ -717,8 +716,12 @@ impl Workspace {
                 })
                 .collect();
             let position = self.groups.is_split().then_some(index);
+            let title_bar = (index == 0
+                || self.groups.ordered.get(index - 1).is_some_and(|previous| previous.column != group.column))
+            .then_some(&self.title_bar);
             group.bar.update(cx, |bar, cx| {
-                bar.set_group_tabs(labels, group.active, group.id == self.groups.focused, position, cx)
+                bar.set_title_bar(title_bar, cx);
+                bar.set_group_tabs(labels, group.active, group.id == self.groups.focused, position, cx);
             });
         }
     }
@@ -903,19 +906,24 @@ impl Workspace {
         }
     }
 
-    pub(super) fn group_strips(&self, widths: &[f32], cx: &mut Context<Self>) -> AnyElement {
-        let split = self.groups.is_split();
+    pub(super) fn group_strips(
+        &self,
+        widths: &[f32],
+        left_inset: f32,
+        right_inset: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let mut row = div().flex().h_full().flex_1().min_w(px(0.));
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(group) = column.first() else { continue };
             let last = group.column + 1 == widths.len();
+            let width = width - if index == 0 { left_inset } else { 0. } - if last { right_inset } else { 0. };
             let strip = self
                 .tab_drag
                 .strip_bounds(group.id, group.bar.clone(), div().flex().h_full())
-                .when(self.groups.has_columns(), |strip| strip.flex_none().w(px(*width)))
-                .when(!self.groups.has_columns(), |strip| strip.flex_1().min_w(px(0.)))
-                .when(split && !self.links_shown && last, |strip| strip.pr(px(LINKS_TOGGLE_SPACE)));
+                .when(self.groups.has_columns(), |strip| strip.flex_none().w(px(width.max(0.))))
+                .when(!self.groups.has_columns(), |strip| strip.flex_1().min_w(px(0.)));
             let strip = named(strip, format!("group-{index}-strip")).child(group.bar.clone());
             row = row.child(self.group_focus_listener(strip, group.id, cx));
             if !last {

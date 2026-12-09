@@ -335,7 +335,9 @@ fn a_known_vault_opens_from_the_picker(cx: &mut TestAppContext) {
 
     assert!(has_picker(cx, &root));
     assert_eq!(picker_error(cx, &root), None);
-    click(cx, &format!("vault {}", fixture.root.display()));
+    let vault = format!("vault {}", fixture.root.display());
+    assert!(bounds(cx, &vault).top() >= px(40.));
+    click(cx, &vault);
 
     assert!(has_workspace(cx, &root));
     assert_eq!(cx.window_title().as_deref(), Some("Olivin — vault"));

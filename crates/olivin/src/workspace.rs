@@ -70,7 +70,6 @@ use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
-use crate::chrome_icon_button;
 use crate::footnotes::{self, Footnotes, FootnotesEvent};
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphFile, GraphGroup, GraphSettings};
@@ -89,6 +88,8 @@ use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
+use crate::title_bar::{CAPTION_GAP, CAPTION_WIDTH, TitleBar};
+use crate::{CHROME_BUTTON_SIZE, chrome_icon_button};
 use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
@@ -269,6 +270,7 @@ struct SplitterDrag {
 
 /// An open vault on screen.
 pub struct Workspace {
+    title_bar: TitleBar,
     session: Session,
     passages: passages::Passages,
     sidebar: Entity<Sidebar>,
@@ -410,7 +412,13 @@ struct GraphTrace {
 }
 
 impl Workspace {
-    pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        session: Session,
+        warnings: Vec<String>,
+        title_bar: TitleBar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let graph_file = GraphFile::load(session.vault().root());
         let graph_settings = graph_file.settings();
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
@@ -491,6 +499,7 @@ impl Workspace {
 
         let open_daily = session.config().daily.open_at_start;
         let mut workspace = Self {
+            title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             slides: None,
             folds: folds::Folds::load(session.vault().root()),
@@ -1507,8 +1516,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The window header: the left panel's two icons, the tabs, the links toggle.
-    fn header(&self, widths: &[f32], cx: &mut Context<Self>) -> AnyElement {
+    /// The window header: panels, tabs and caption controls.
+    fn header(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let search_shown = self.search.is_some();
         let bookmarks_shown = self.bookmarks_shown;
@@ -1544,16 +1553,15 @@ impl Workspace {
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
         let split = self.groups.is_split();
+        let title = self.title_bar.layout(window);
+        let right_panel = if split && links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let right_content = CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
+        let right_width = right_panel.max(right_content);
+        let drag = |space| self.title_bar.drag_area(space);
 
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .flex_shrink_0()
-            .h(px(HEADER_HEIGHT))
-            .w_full()
+        self.title_bar
+            .strip()
             .bg(theme.tab_strip)
-            .when(split, |header| header.relative())
             .child(named(
                 div()
                     .flex()
@@ -1562,24 +1570,32 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(RIBBON_WIDTH + self.sidebar_width + if split { SPLITTER_WIDTH } else { 0. }))
-                    .pl(px(FLOAT_GAP))
+                    .w(px(RIBBON_WIDTH
+                        + self.sidebar_width
+                        + title.left_inset
+                        + if split { SPLITTER_WIDTH } else { 0. }))
+                    .pl(px(FLOAT_GAP + title.left_inset))
                     .child(files)
                     .child(search)
-                    .child(bookmarks),
+                    .child(bookmarks)
+                    .child(named(drag(div().flex_1().h_full()), "header-drag")),
                 "header-left",
             ))
-            .child(self.group_strips(widths, cx))
+            .child(self.group_strips(widths, title.left_inset, right_width - right_panel, cx))
             .child(
                 div()
                     .flex()
+                    .flex_none()
+                    .w(px(right_width))
+                    .h_full()
                     .items_center()
-                    .pr(px(FLOAT_GAP))
-                    .when(split && links_shown, |right| {
-                        right.flex_none().w(px(self.links_width + SPLITTER_WIDTH)).justify_end()
-                    })
-                    .when(split && !links_shown, |right| right.absolute().right_0())
-                    .child(links),
+                    .child(drag(div().flex_1().h_full()))
+                    .child(links)
+                    .when_else(
+                        title.captions,
+                        |right| right.child(self.title_bar.captions(window, &theme).ml(px(CAPTION_GAP))),
+                        |right| right.pr(px(FLOAT_GAP)),
+                    ),
             )
             .into_any_element()
     }
@@ -2633,7 +2649,7 @@ impl Render for Workspace {
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) =
-            (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
+            (self.header(&widths, window, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
         let tab_menu = self.tab_menu(cx);
         let graph_menu = self.graph_menu(cx);
         let board_menu = self.board_menu(cx);
