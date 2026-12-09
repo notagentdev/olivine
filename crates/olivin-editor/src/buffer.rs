@@ -29,11 +29,21 @@ pub struct Buffer {
     /// The last edit was a single typed character, so the next one joins it.
     merging: bool,
     version: u64,
+    pub(crate) last_splice: Option<crate::fold::Splice>,
 }
 
 impl Buffer {
     pub fn new(text: String) -> Self {
-        Self { text, anchor: 0, head: 0, undo: Vec::new(), redo: Vec::new(), merging: false, version: 1 }
+        Self {
+            text,
+            anchor: 0,
+            head: 0,
+            undo: Vec::new(),
+            redo: Vec::new(),
+            merging: false,
+            version: 1,
+            last_splice: None,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -69,6 +79,7 @@ impl Buffer {
         if text == self.text {
             return;
         }
+        self.last_splice = crate::fold::Splice::reload(&self.text, &text);
         self.text = text;
         self.anchor = 0;
         self.head = 0;
@@ -152,6 +163,7 @@ impl Buffer {
             return false;
         }
         self.record(merging);
+        self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
         self.text.replace_range(start..end, text);
         self.head = start + text.len();
         self.anchor = self.head;
@@ -343,6 +355,7 @@ impl Buffer {
     }
 
     fn restore(&mut self, snapshot: Snapshot) {
+        self.last_splice = crate::fold::Splice::between(&self.text, &snapshot.text);
         self.text = snapshot.text;
         self.anchor = self.clamp_offset(snapshot.anchor);
         self.head = self.clamp_offset(snapshot.head);
