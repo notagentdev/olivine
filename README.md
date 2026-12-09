@@ -27,7 +27,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Live Preview.** A note is edited as formatted text: the Markdown syntax is hidden and shows where the caret
   is. The file is always plain Markdown. Headings, strong text, emphasis, strikethrough, highlights, inline code,
   links shown by their text, tags, footnote references, escapes and entities; bullets in place of list markers,
-  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. A task is a
+  quotes with a bar, rules, code blocks, front matter and math blocks on a surface of their own. A code block
+  whose fence names a language has colours for its keywords, strings, comments and names. A task is a
   box that a click ticks. A callout (`> [!tip] Title`) is a box in the colour of its type with an icon; with
   `-` or `+` after the type it folds from the arrow at the right of its title. A click with Cmd/Ctrl on a
   footnote reference goes to its definition. Enter starts the next item of a list, the next task or the next
@@ -94,8 +95,8 @@ theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, 
 changed in the settings. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection.
 
-Not there yet: typeset math, Mermaid diagrams, rendered HTML and colours inside code blocks (all four are shown
-as their source); pictures from the web (a box with the address); tables and embeds inside
+Not there yet: typeset math, Mermaid diagrams and rendered HTML (all three are shown as their source); colours
+for a code block inside a quote, a callout or a list item; pictures from the web (a box with the address); tables and embeds inside
 quotes, callouts and list items (shown as source and as links); a split of the window downward; tabs that come
 back after a restart; a view of the footnotes; slides; the list of all properties of the vault; sync; plugins. Links inside `.canvas` files are not rewritten on a
 rename.
