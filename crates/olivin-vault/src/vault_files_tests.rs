@@ -163,6 +163,27 @@ fn templates_reads_only_its_folder_and_still_finds_every_note() {
     assert!(vault.templates(&path("loose.md")).unwrap().is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn templates_of_a_symlink_to_a_folder_is_empty() {
+    use std::os::unix::fs::symlink;
+    let (_dir, vault) = new_vault();
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("note.md"), "x").unwrap();
+    symlink(outside.path(), vault.root().join("link")).unwrap();
+
+    assert!(vault.templates(&path("link")).unwrap().is_empty());
+}
+
+#[test]
+fn scan_of_a_root_that_is_gone_is_an_error() {
+    let (dir, vault) = new_vault();
+    vault.write(&path("a.md"), "x").unwrap();
+    fs::remove_dir_all(dir.path()).unwrap();
+
+    assert!(matches!(vault.scan(), Err(VaultError::Io(_))));
+}
+
 #[test]
 fn create_new_writes_the_text_into_folders_it_makes() {
     let (_dir, vault) = new_vault();

@@ -63,7 +63,7 @@ impl Vault {
     /// Every file and folder below the root, sorted by path. Dot entries are
     /// skipped together with everything below them, and symlinks are not followed.
     pub fn scan(&self) -> Result<Vec<Entry>, VaultError> {
-        Ok(walk_folder(&self.root, &self.root)?)
+        Ok(walk_sorted(&self.root, &self.root)?)
     }
 
     pub fn times(&self, path: &VaultPath) -> Times {
@@ -165,7 +165,14 @@ impl Vault {
     /// The notes below `folder`, sorted by path. Empty when the folder is not there.
     /// Only that folder is read, not the whole vault.
     pub fn templates(&self, folder: &VaultPath) -> Result<Vec<VaultPath>, VaultError> {
-        Ok(walk_folder(&self.root, &folder.to_fs(&self.root))?
+        let folder = folder.to_fs(&self.root);
+        // No folder, no note: a missing folder, a file in its place or a symlink to
+        // one is "nothing there", not an error. A symlink is not a folder here and
+        // is never followed.
+        if !fs::symlink_metadata(&folder).is_ok_and(|metadata| metadata.is_dir()) {
+            return Ok(Vec::new());
+        }
+        Ok(walk_sorted(&self.root, &folder)?
             .into_iter()
             .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Note)
             .map(|entry| entry.path)
@@ -262,23 +269,11 @@ pub(crate) fn is_hidden(path: &VaultPath) -> bool {
     path.as_str().split('/').any(|segment| segment.starts_with('.'))
 }
 
-/// Every file and folder below one folder of the vault, sorted by path, as `scan`
-/// lists the whole vault. Empty when the folder is not there or is not a folder.
-fn walk_folder(root: &Path, folder: &Path) -> io::Result<Vec<Entry>> {
-    match fs::symlink_metadata(folder) {
-        // A symlink is never followed, and neither is a folder that is one.
-        Ok(metadata) if metadata.file_type().is_symlink() => return Ok(Vec::new()),
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    }
+/// Every file and folder below one folder, sorted by path, as `scan` lists the
+/// whole vault. Every error of the walk is passed on.
+fn walk_sorted(root: &Path, folder: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    if let Err(error) = walk(root, folder, &mut entries) {
-        if error.kind() == io::ErrorKind::NotFound || error.kind() == io::ErrorKind::NotADirectory {
-            return Ok(Vec::new());
-        }
-        return Err(error);
-    }
+    walk(root, folder, &mut entries)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(entries)
 }
