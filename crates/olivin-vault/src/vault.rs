@@ -27,6 +27,18 @@ pub struct Times {
     pub created: Option<SystemTime>,
 }
 
+/// Where a deleted file goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trash {
+    /// `.trash/` of the vault.
+    #[default]
+    Vault,
+    /// The trash of the system.
+    System,
+    /// Nowhere: the file is removed for good.
+    Permanent,
+}
+
 /// A folder of notes on disk: the only place in Olivin that touches a vault's files.
 #[derive(Debug)]
 pub struct Vault {
@@ -245,16 +257,30 @@ impl Vault {
     /// Moves a file or folder into `.trash/`, never deleting it for good. A name
     /// already in the trash gets a numeric suffix.
     pub fn delete(&self, path: &VaultPath) -> Result<(), VaultError> {
-        let trash = self.root.join(TRASH);
-        fs::create_dir_all(&trash)?;
-        let name = path.file_name();
-        let mut candidate = name.to_string();
-        let mut suffix = 1;
-        while trash.join(&candidate).try_exists()? {
-            candidate = suffixed(name, suffix);
-            suffix += 1;
+        self.delete_as(path, Trash::Vault)
+    }
+
+    /// Deletes a file or folder, to where `trash` says. A file that is not
+    /// there is an error of every trash.
+    pub fn delete_as(&self, path: &VaultPath, trash: Trash) -> Result<(), VaultError> {
+        let on_disk = path.to_fs(&self.root);
+        match trash {
+            Trash::Vault => {
+                let folder = self.root.join(TRASH);
+                fs::create_dir_all(&folder)?;
+                let name = path.file_name();
+                let mut candidate = name.to_string();
+                let mut suffix = 1;
+                while folder.join(&candidate).try_exists()? {
+                    candidate = suffixed(name, suffix);
+                    suffix += 1;
+                }
+                Ok(fs::rename(on_disk, folder.join(candidate))?)
+            }
+            Trash::System => trash::delete(&on_disk).map_err(|error| io::Error::other(error).into()),
+            Trash::Permanent if on_disk.is_dir() => Ok(fs::remove_dir_all(on_disk)?),
+            Trash::Permanent => Ok(fs::remove_file(on_disk)?),
         }
-        Ok(fs::rename(path.to_fs(&self.root), trash.join(candidate))?)
     }
 
     /// Reports changes below the root, on another thread.

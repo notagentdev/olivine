@@ -227,6 +227,19 @@ fn new_notes_go_where_the_setting_says(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn deleted_files_go_where_the_setting_says(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "files");
+    click_on(cx, "settings-deleted-system");
+    assert_eq!(saved(&setup)["deleted_files"], "system");
+    click_on(cx, "settings-deleted-permanent");
+    assert_eq!(saved(&setup)["deleted_files"], "permanent");
+    click_on(cx, "settings-deleted-vault");
+    assert_eq!(saved(&setup)["deleted_files"], "vault");
+}
+
+#[gpui::test]
 fn attachments_write_each_variant(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);
