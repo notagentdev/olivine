@@ -1764,3 +1764,69 @@ impl Snapshots {
     pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError>;
 }
 ```
+
+## Stage 5, wave 6
+
+Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivin.
+
+### olivin (the app): a tab dragged to another group
+
+- A tab that is dragged can leave its strip (o: "Tabs", "Arrange tabs" and "Split a tab group"). The drag starts as
+  today: the pointer moved further than the threshold with the button down.
+- **Over the strip of another group:** that strip shows the line of the place, as the tab's own strip does.
+  Released there: the tab moves into that group at that place, is its active tab, and that group has the focus.
+- **Over the document of a group** (the room below its strip): one of five zones is marked. The outer quarter at
+  the left, at the right, at the top and at the bottom are the edge zones; in a corner the edge wins that the
+  pointer is nearer to, measured in parts of the width and of the height. The rest is the middle.
+  - Released on the middle: the tab moves into that group as its last tab, is its active tab, and that group has
+    the focus.
+  - Released on an edge zone: a new group at that side of that group takes the tab and has the focus. Left and
+    right: a new column beside the column of that group, as "Split right" makes one. Top and bottom: a new group
+    in the column of that group, above or below it, with half of its height, as "Split down" makes one.
+- A tab that is the only tab of its group, released on a zone of its own group: nothing changes. A tab released
+  on the middle of its own group, or on its own place in its own strip: nothing changes.
+- The group a tab leaves closes when it is empty, as today. The moved tab keeps its view: text that is not saved,
+  the history of undo, the caret, the scroll place and the folds go with it, as with "Move tab to the group on the
+  right".
+- Released anywhere else (the sidebar, the right panel, the status bar, outside the window), or `escape` while a
+  tab is dragged: nothing changes.
+- While a tab is dragged, the documents do not answer the pointer: no page preview, no hover, no selection.
+- A graph and a whiteboard are dragged as a note is.
+- The layout that results is one the layout files keep and read as they are (columns of groups).
+- Not built: a tab dragged out of the window or into the sidebar or the right panel; a file dragged from the tree
+  into a group; a group dragged as a whole.
+
+### olivin (the app): a note in more than one group
+
+- A note can be open in a tab of more than one group. In one group it has at most one tab, as today. (In Obsidian
+  a split opens the same note in the new group, with a scroll place of its own: o: "Tabs", "Split a tab group";
+  forum.obsidian.md, "Separate scrolling for linked panes".)
+- "Split right" and "Split down" on the tab of a note: the note stays in its group and opens a second time in
+  the new group, in the same mode and at the same scroll place, and the new group has the focus. (Before this
+  wave the tab moved.) On a graph or a whiteboard they move the tab, as before, and the only tab of a group
+  gives an empty new group, as before.
+- "Move tab to the group …" moves a tab, as before. When the group it goes to has a tab of the same note, that
+  tab becomes the active one and the moved tab closes.
+- "Open to the right" (the tree, the quick switcher, a link with `secondary` and `alt`) opens the note in the
+  group at the right also when it is open in another group. A plain open (the tree, the quick switcher, a link,
+  the history) shows the tab of the note in the focused group when there is one; if not, the tab of another
+  group, and that group gets the focus, as today.
+- The tabs of one note show one text. A change made in one tab is in the other tabs before the next frame is
+  drawn, as a change at the place where it was made: the other tabs keep their scroll place, and a caret or a
+  selection behind the change moves with the text. After any order of typing, undo and redo in the tabs, their
+  texts are the same.
+- Each tab has its own caret, selection, scroll place, mode, find bar, folds and history of undo. An undo in a
+  tab takes back the last change that reached that tab, also when it was typed in another one (c). The folds
+  kept for the note (`.olivin/folds.json`) are those of the tab that changed its folds last.
+- The note is saved once. The mark of unsaved text shows on all its tabs and leaves all of them with the save.
+  Closing one of its tabs changes nothing in the others; the note is saved before its last tab closes, as today.
+- A rename, a move and a delete of the note reach all its tabs. A change of its file by another program reaches
+  all its tabs. What changes a note from outside its tab (a passage edited in an embed, a mention made a link,
+  the note composer, the rename of a property, a restored snapshot) changes it once, and all its tabs show it.
+- The right panel, the status bar and the history go by the active tab of the focused group, as today.
+- The layout files: a note may stand in the tabs of more than one group, and comes back so. A file that names a
+  note twice in one group gives one tab.
+- Speed: a key in a note that is open in two tabs costs the edit in each tab and one comparison of two texts;
+  nothing else in it grows with the size of the note, and nothing with the size of the vault.
+- Not built: a note twice in one group; a whiteboard or the graph twice; scroll places that follow each other
+  (o: "Tabs", "Linked views"); a second window.

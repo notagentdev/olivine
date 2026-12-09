@@ -508,3 +508,12 @@ The focused group is marked as today.
 **Rename a property.** The menu: the menu of a row in the file tree (sizes, colours), one item "Rename…", with no
 icon, as the items there. The modal: the modal of the quick switcher with the same sizes, the field with the name
 selected, no rows; the foot line: "↵ to rename in N notes" (c).
+
+**A tab dragged to another group** (o: "Tabs", "Arrange tabs"). Over a strip the line of the place shows, as
+today. Outside the strips the tab follows the pointer as the chip of the file tree's drag does: `surface_hover`,
+`RADIUS_S`, padding 2 and 8, its title in `text`, 12 right of and below the pointer (c). The zone of a document
+that would take the tab is filled with `selection` and has an outline of 1 in `accent` (c): an edge zone is the
+outer quarter of the document at that side, the middle zone the whole document.
+
+**A note in more than one group.** No look of its own: each tab of the note is a tab as the others, and each
+shows the mark of unsaved text (c).
