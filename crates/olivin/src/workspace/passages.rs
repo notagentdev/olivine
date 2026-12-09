@@ -8,7 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use std::time::{Duration, Instant};
 
-use gpui::{App, ClipboardItem, Context, Entity, Window};
+use gpui::{App, ClipboardItem, Context, Entity, EntityId, Window};
 use olivin_core::{Edit, FileKind, Link, VaultPath};
 use olivin_editor::{Editor, Mention, PassageSource, SuggestKind, SuggestRequest, Suggestion};
 use olivin_markdown::{BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs_of, id_edit, parse, syntax};
@@ -25,7 +25,7 @@ pub(super) struct Passages {
     pending: HashMap<VaultPath, Pending>,
     sequence: u64,
     recent_embed: Option<RecentEmbed>,
-    embed_links: HashMap<VaultPath, Vec<Link>>,
+    embed_links: HashMap<EntityId, Vec<Link>>,
     missing: HashSet<PassageKey>,
     mentions_disabled: bool,
     mention_job: u64,
@@ -107,7 +107,7 @@ impl Workspace {
         self.refresh_web_pictures(view, cx);
         let links = view.read(cx).embeds();
         if !force
-            && self.passages.embed_links.get(path).is_some_and(|previous| {
+            && self.passages.embed_links.get(&view.entity_id()).is_some_and(|previous| {
                 previous.len() == links.len()
                     && previous.iter().zip(&links).all(|(a, b)| a.target == b.target && a.heading == b.heading)
             })
@@ -115,16 +115,18 @@ impl Workspace {
             return;
         }
         let embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
-        self.passages.embed_links.insert(path.clone(), links);
+        self.passages.embed_links.insert(view.entity_id(), links);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
         view.clone().update(cx, |view, cx| view.set_embeds(embeds, cx));
     }
 
     pub(super) fn forget_passage_tab(&mut self, index: usize) {
-        if let Some(path) = self.tabs.get(index).and_then(Tab::path) {
-            self.passages.embed_links.remove(path);
-            self.passages.missing.retain(|key| !matches!(key, PassageKey::Embed { host, .. } if host == path));
+        if let Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) = self.tabs.get(index) {
+            self.passages.embed_links.remove(&view.entity_id());
+            if !self.has_other_copy(index) {
+                self.passages.missing.retain(|key| !matches!(key, PassageKey::Embed { host, .. } if host == path));
+            }
         }
     }
 
@@ -207,10 +209,15 @@ impl Workspace {
         if source.get(edit.range.clone())? == edit.text {
             return None;
         }
-        if let Some(view) = self.open_editor(path).cloned() {
+        if let Some(index) = self.index_of(&Target::File(path.clone()))
+            && let Some(Tab { kind: TabKind::Note(view), .. }) = self.tabs.get(index)
+        {
+            let view = view.clone();
             if view.read(cx).text() != source || !view.update(cx, |view, cx| view.edit(edit, cx)) {
                 return None;
             }
+            // Some callers save immediately, before the editor's queued Changed event.
+            self.note_changed_before_event(index, &view, cx);
         } else {
             self.queue_passage_save(path, &source, edit, cx);
         }

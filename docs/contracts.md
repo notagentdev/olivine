@@ -1863,6 +1863,10 @@ is its source, an embed is its link, and a code block has no colours.
 - Any depth the syntax gives: a list in a quote, a quote in a list item, a callout in a callout.
 - Source mode shows the source, as everywhere. The reading view draws what Live Preview draws with the caret
   nowhere.
+- In Source mode a table is lines of text, at the top level and in a container: typed text, a deletion,
+  `enter`, `tab` and `shift-tab` do what they do in any line, and no other byte of the table changes.
+  (Measured before the wave: one character typed into a cell in Source mode rewrote the delimiter line,
+  `| - | - |` to `| --- | --- |`.)
 - Speed: a line without a container costs what it cost before. One character typed into 303,890 bytes stays
   within 10 % of the time before the change, measured once.
 - Not changed by this job: a Mermaid diagram and a math block inside a container (the report says what each
@@ -1924,3 +1928,148 @@ impl Editor {
   crate the lock file gains is named in the report with its licence.
 - Not built: a picture from the web on a whiteboard; a button that loads one picture while the switch is off;
   a view of the cache.
+
+### olivin-index: all the search terms
+
+Before this wave a search term knows words, quoted parts, `file:`, `path:`, `content:`, `tag:`, `line:`, `OR`,
+`-` and a property in square brackets. This section adds the rest of what the help of Obsidian lists for its
+search (o: "Search").
+
+```rust
+// query.rs
+impl Query {
+    /// As `parse`. With `match_case` a term is matched with its case, unless `ignore-case:` holds it.
+    pub fn parse_with(text: &str, match_case: bool) -> Query;
+    /// What the query looks for in plain words: one line per term, a term inside a group or an operator
+    /// two spaces further in than the line of that group or operator.
+    pub fn explain(&self) -> Vec<String>;
+}
+
+// search.rs
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SearchSort {
+    #[default]
+    Relevance,
+    NameAscending,
+    NameDescending,
+    ModifiedNewest,
+    ModifiedOldest,
+    CreatedNewest,
+    CreatedOldest,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions { pub match_case: bool, pub sort: SearchSort }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FileTimes { pub modified: Option<std::time::SystemTime>, pub created: Option<std::time::SystemTime> }
+
+impl SearchIndex {
+    pub fn set_times(&mut self, path: &VaultPath, times: FileTimes);   // gone with the note on `remove`
+    pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> Vec<SearchResult>;
+}
+```
+
+- `Query::parse(text)` is `parse_with(text, false)`, and `search(query, limit)` is `search_with` with the
+  default options. What both give for a term of before this wave does not change.
+- **Groups.** Terms in parentheses are one term: `meeting (work OR meetup) personal`. `-(work meetup)` matches
+  a file that does not match the group. Inside a group the rules of the top level hold. `OR` binds weaker than
+  terms side by side, as before. A parenthesis that is not closed, or a closing one alone, is part of a word:
+  `parse_with` never fails.
+- **Quotes.** In a quoted part `\"` is a quote and `\\` is a backslash.
+- **Case.** `match-case:x` matches its value with its case, `ignore-case:x` without, also against the argument
+  `match_case`. The value is a word, a quoted part or a group, and the rule holds for every term in it.
+- **Scopes.** `line:`, `block:`, `section:`, `task:`, `task-todo:` and `task-done:` take a word, a quoted part
+  or a group as their value. The file matches when the value, read as a query of words, quoted parts, regular
+  expressions, groups, `OR` and `-`, matches inside one line, one block, one section or one task of the text.
+  - A *section* is a heading line and the lines up to the next heading line; the lines before the first heading
+    line are a section. A heading line has at most three spaces, then one to six `#`, then a space or its end.
+    A line inside a fenced code block (a line that begins with three backticks or three tildes opens it, the
+    next such line closes it) is no heading line (c). Headings underlined with `=` or `-` are not read (c).
+  - A *block* is a run of lines without an empty line between them. A heading line is a block of its own. A
+    line that begins a list item (after spaces and `>` marks: `-`, `*` or `+` and a space, or digits, then `.`
+    or `)` and a space) begins a block. A fenced code block is one block, with its empty lines (c).
+  - A *task* is a block that begins a list item whose text begins with `[`, one character, `]` and a space.
+    `task-todo:` wants a space as that character, `task-done:` any other (c).
+- **Regular expressions.** A term `/…/`, alone or as the value of `file:`, `path:`, `content:`, `line:`,
+  `block:`, `section:`, the task operators, the case operators, or inside a group that is such a value. `\/`
+  is a slash inside it. Read with the crate `fancy-regex` 0.16.2, which is in `Cargo.lock` already: it knows
+  look-around and back-references, as the expressions of JavaScript that Obsidian uses do (c). Case is ignored
+  unless the case rule says otherwise. An expression that cannot be compiled is a word with its slashes. A
+  search of an expression that ends with an error (the limit of steps of the crate) is no match in that text.
+- **Properties.** `[key:null]`: the property is there and has no value. `[key:<5]` and `[key:>5]`: one value
+  of the property is a number below or above the number. The value may be a quoted part (a value of the
+  property equals it, by the case rule (c)), a regular expression, or terms with `OR`, `-` and parentheses:
+  `[status:Draft OR Published]`. The key may be a quoted part or a regular expression. A plain `[key:value]`
+  matches as before: a value contains the text.
+- **Lines of a result.** The words, the quoted parts and the matches of regular expressions that are not
+  negated, also those inside `content:`, the scopes and the case operators, give the `lines`, their marked
+  `matches` and the `count` of a `SearchResult`, as words did before.
+- **Order.** `Relevance` is the order of before. By name: the file name without its folders, case ignored,
+  then the path. By time: `ModifiedNewest` and `CreatedNewest` put the newest first, the other two the oldest;
+  a note without that time comes last; equal times go by path. The order is made before `limit` cuts.
+- **Speed.** A query with none of the new forms costs what it cost before: the ignored benchmarks of the crate,
+  run once before the first change and once after the last, stay within 10 %. The text of a note is cut into
+  lines, blocks, sections or tasks only for a query that has such a term. An expression is compiled once for a
+  query, not once for a note. New ignored benchmarks over 10,000 notes of 2,000 bytes give the times of
+  `section:(a b)`, `task-todo:x`, `/\d{4}-\d{2}-\d{2}/` and `[key:>5]`; the report has them.
+- Not built here: the search panel of the app (the case button, the order, "Explain search term", "Copy search
+  results": a later task of the app); search results embedded in a note (a `query` code block); Bases.
+
+### olivin-graph-view: display, forces, keys and the menu of a node
+
+```rust
+/// How nodes, links and labels are drawn. `Default` is the look of before this wave.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphDisplay {
+    /// An arrowhead at the end of every link that is drawn, at the node the link points to.
+    pub arrows: bool,
+    /// Moves the zoom at which the labels appear: -3.0 to 3.0, 0.0 at first.
+    pub text_fade: f32,
+    /// Multiplies the radius of every node: 0.1 to 5.0, 1.0 at first.
+    pub node_size: f32,
+    /// Multiplies the width of every link: 0.1 to 5.0, 1.0 at first.
+    pub link_thickness: f32,
+}
+
+/// The forces of the layout, each as a factor of its value of before this wave: 0.0 to 4.0, 1.0 at first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphForces { pub center: f32, pub repel: f32, pub link: f32, pub distance: f32 }
+
+impl GraphView {
+    pub fn display(&self) -> GraphDisplay;
+    pub fn set_display(&mut self, display: GraphDisplay, cx: &mut Context<Self>);
+    pub fn forces(&self) -> GraphForces;
+    pub fn set_forces(&mut self, forces: GraphForces, cx: &mut Context<Self>);
+}
+
+pub enum GraphViewEvent {
+    NodeActivated(String),
+    /// The user asked for the menu of a node: its id, and the place of the pointer in the window.
+    NodeMenu { id: String, position: Point<Pixels> },
+}
+```
+
+- The names and what each setting does are those of Obsidian's graph (o: "Graph view", "Display", "Forces").
+  The ranges and the factors are ours (c). A value out of its range, or one that is not a number, is taken as
+  the nearest end of the range, or as the first value.
+- `text_fade`: the two zooms between which a label fades in (0.9 and 1.5 before this wave) are both divided
+  by 2 to the power of `text_fade`: with 1.0 the labels are there at half the zoom, with -1.0 at twice the
+  zoom.
+- `node_size`: the radius a node is drawn with and hit with. The smallest radius on screen stays.
+- `link_thickness`: the width of a link on screen. `arrows`: `docs/design.md`, "Graph: arrows".
+- `set_forces`: `center` multiplies `LayoutParams::center_strength`, `repel` `repulsion`, `link`
+  `link_strength` (the product is at most 1.0, the range of that field), `distance` `link_distance`, each of
+  `LayoutParams::default()`. The layout takes the new values and moves again from where the nodes are (as a
+  node dragged by the user makes it move); no node jumps. The values stay when `set_graph` brings a new
+  graph. At every end of the four ranges the positions stay finite numbers.
+- `set_display` and `set_forces` with the values the view has already do nothing: no frame, no restart.
+- Keys, while the view has the focus: `+` or `=` zooms in and `-` zooms out about the middle of the view, by
+  the factor 1.2 (c); the arrow keys move the picture by 50 pixels (c); with `shift`, four times as far and a
+  factor of 1.2 to the power of 4 (c). A key counts as the user taking the camera over, as `set_camera` does.
+- A right click on a node sends `NodeMenu`. A right click elsewhere does nothing. The view shows no menu
+  itself: the app does.
+- Speed: with the settings of before this wave a frame costs what it cost before. With arrows on, the view
+  still stays within one display refresh while the picture moves, for 10,000 nodes: it may draw the arrowheads
+  of fewer links, by a rule that does not change from frame to frame. Measured with the example `stress`,
+  before and after, both in the report.
+- Not built here: the controls for these settings and the menu of a node (the app: a later task); "Search
+  files" as a filter of the graph (the app); the time-lapse animation.

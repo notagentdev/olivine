@@ -30,6 +30,7 @@ serde_json.workspace = true
 sha2 = "0.11"
 tempfile = "3"
 tokio = { version = "1", features = ["net", "rt", "time"] }
+unicode-segmentation = "1.13.3"
 usvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]

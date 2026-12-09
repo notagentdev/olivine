@@ -86,11 +86,15 @@ mod property_rename_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
+mod same_note_tests;
+#[cfg(test)]
 mod settings_view_tests;
 #[cfg(test)]
 mod slides_tests;
 #[cfg(test)]
 mod suggest_tests;
+#[cfg(test)]
+mod tab_drag_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]
