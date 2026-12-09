@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*};
+use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
 use olivin_ui::theme;
 use olivin_vault::VaultRegistry;
@@ -11,7 +11,8 @@ use olivin_vault::VaultRegistry;
 use crate::Session;
 use crate::picker::{PickerEvent, VaultPicker, folder_name};
 use crate::settings;
-use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::title_bar::{Platform, TitleBar};
+use crate::workspace::{HEADER_HEIGHT, Workspace, WorkspaceEvent};
 
 /// What the command line asked the app to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -54,6 +55,7 @@ enum Phase {
 /// The window's root view.
 pub struct Root {
     phase: Phase,
+    title_bar: TitleBar,
     registry: VaultRegistry,
     /// The file the theme mode lives in, when this window may write it.
     settings: Option<PathBuf>,
@@ -78,11 +80,22 @@ impl Root {
     /// [`Root::new`] with the list of known vaults read from somewhere else:
     /// a test points it at a temporary file instead of the user's own list.
     pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_title_bar(launch, registry, TitleBar::new(Platform::current()), window, cx)
+    }
+
+    pub(crate) fn with_title_bar(
+        launch: Launch,
+        registry: VaultRegistry,
+        title_bar: TitleBar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         // The phase below is replaced at once, by `open` or by `show_picker`.
         let appearance = cx.observe_window_appearance(window, |_: &mut Self, window, cx| {
             olivin_ui::system_appearance_changed(window.appearance(), cx)
         });
-        let mut root = Self { phase: Phase::Loading(String::new()), registry, settings: None, _appearance: appearance };
+        let mut root =
+            Self { phase: Phase::Loading(String::new()), title_bar, registry, settings: None, _appearance: appearance };
         let this = cx.weak_entity();
         crate::keys::remember_root(this.clone());
         window.on_window_should_close(cx, move |_, cx| {
@@ -165,7 +178,7 @@ impl Root {
         if let Err(error) = self.registry.touch(&path) {
             warnings.push(format!("olivin: cannot remember the vault: {error}"));
         }
-        let workspace = cx.new(|cx| Workspace::new(session, warnings, window, cx));
+        let workspace = cx.new(|cx| Workspace::new(session, warnings, self.title_bar.clone(), window, cx));
         cx.subscribe_in(&workspace, window, |this, _, event: &WorkspaceEvent, window, cx| match event {
             WorkspaceEvent::CloseVault => this.close_vault(window, cx),
         })
@@ -199,6 +212,13 @@ impl Root {
         self.show_picker(None, window, cx);
     }
 
+    pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
+        if let Some(root) = window.root::<Self>().flatten() {
+            root.update(cx, Self::save_all);
+        }
+        window.remove_window();
+    }
+
     /// Writes every unsaved tab before the vault or the window closes.
     pub(crate) fn save_all(&mut self, cx: &mut Context<Self>) {
         if let Phase::Workspace(workspace) = &self.phase {
@@ -210,6 +230,11 @@ impl Root {
 
 #[cfg(test)]
 impl Root {
+    pub(crate) fn loading_for_test(&mut self, cx: &mut Context<Self>) {
+        self.phase = Phase::Loading("vault".to_string());
+        cx.notify();
+    }
+
     pub(crate) fn workspace_for_test(&self) -> Option<&Entity<Workspace>> {
         match &self.phase {
             Phase::Workspace(workspace) => Some(workspace),
@@ -226,19 +251,38 @@ impl Root {
 }
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme(cx).clone();
-        match &self.phase {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme(cx);
+        let content = match &self.phase {
             Phase::Picker(picker) => picker.clone().into_any_element(),
             Phase::Loading(name) => div()
                 .size_full()
                 .bg(theme.background)
                 .text_color(theme.text)
                 .text_sm()
+                .pt(px(HEADER_HEIGHT))
                 .child(format!("Opening {name}…"))
                 .into_any_element(),
-            Phase::Workspace(workspace) => workspace.clone().into_any_element(),
-        }
+            Phase::Workspace(workspace) => return workspace.clone().into_any_element(),
+        };
+        let layout = self.title_bar.layout(window);
+        div()
+            .relative()
+            .size_full()
+            .child(content)
+            .child(
+                self.title_bar
+                    .strip()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .pl(px(layout.left_inset))
+                    .child(self.title_bar.drag_area(div().flex_1().h_full()))
+                    .when(layout.captions, |strip| {
+                        strip.child(self.title_bar.captions(window, theme, theme.background))
+                    }),
+            )
+            .into_any_element()
     }
 }
 

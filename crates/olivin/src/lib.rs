@@ -28,6 +28,9 @@ pub mod sidebar;
 pub mod switcher;
 pub mod tabs;
 pub mod tags;
+mod title_bar;
+#[cfg(test)]
+mod title_bar_tests;
 pub mod tree;
 pub mod tree_sort;
 #[cfg(test)]
@@ -125,6 +128,8 @@ pub(crate) fn named(element: Div, key: impl Into<String>) -> Stateful<Div> {
     element.id(SharedString::from(id)).debug_selector(move || selector)
 }
 
+pub(crate) const CHROME_BUTTON_SIZE: f32 = 26.;
+
 /// An icon button of the window frame: no background until it is hovered, and
 /// an icon that lifts from `color` to `hover`.
 pub(crate) fn chrome_icon_button(
@@ -142,7 +147,7 @@ pub(crate) fn chrome_icon_button(
             .items_center()
             .justify_center()
             .flex_none()
-            .size(px(26.))
+            .size(px(CHROME_BUTTON_SIZE))
             .rounded(RADIUS_S)
             .hover(move |style| style.bg(surface_hover)),
         id,
