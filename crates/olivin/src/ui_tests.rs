@@ -773,8 +773,9 @@ fn the_links_panel_hides_and_shows(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("secondary-shift-l");
     repaint(cx);
     assert!(!links_shown(cx, &workspace));
-    assert!(cx.debug_bounds(selector("backlinks-count")).is_none(), "the panel is gone");
-    assert!(document_width(cx) > narrow, "the document takes the room");
+    // gpui never clears its debug bounds, so the bounds of the panel's count stay known after
+    // the panel is gone (docs/gpui.md, "Headless UI tests", 16). The room it gave up is the proof.
+    assert!(document_width(cx) > narrow, "the panel is gone and the document takes the room");
 
     cx.simulate_keystrokes("secondary-shift-l");
     repaint(cx);
