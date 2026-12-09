@@ -382,7 +382,7 @@ height. The arrows are drawn in Live Preview and in Source mode, not in a field 
 **Reading view** (o: "Views and editing mode"). The note as Live Preview draws it with the caret nowhere: no line
 shows its markup, there is no caret, and nothing can be typed. The pointer is an arrow over text and a hand over a
 link, a tag and a task box. Selected text has `selection` behind it. The button of the view header shows
-`BookOpen` in this mode and goes Live Preview, Source, Reading, Live Preview (c).
+`Eye` in this mode and goes Live Preview, Source, Reading, Live Preview (c).
 
 **Passages.** A part of another note inside a note.
 - An embedded note keeps its box (see "Elements": embedded note). The text in it is edited where it is: the caret
