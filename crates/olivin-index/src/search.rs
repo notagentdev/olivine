@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use olivin_core::VaultPath;
 
@@ -42,12 +43,12 @@ pub struct SearchResult {
 }
 
 /// The text of every note, searchable by word.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SearchIndex {
     /// Sorted, so equal matches come out in path order.
-    pub(crate) notes: BTreeMap<VaultPath, Note>,
+    pub(crate) notes: BTreeMap<VaultPath, Arc<Note>>,
     /// The tags of the notes that have them.
-    tags: BTreeMap<VaultPath, Vec<String>>,
+    tags: BTreeMap<VaultPath, Arc<Vec<String>>>,
 }
 
 /// What the index keeps per note.
@@ -69,7 +70,7 @@ impl SearchIndex {
     /// Sets or replaces the text of a note.
     pub fn set(&mut self, path: VaultPath, text: &str) {
         let index = Note { lower: fold(text), text: text.to_string(), lower_path: fold(path.as_str()) };
-        self.notes.insert(path, index);
+        self.notes.insert(path, Arc::new(index));
     }
 
     /// Forgets a note.
@@ -83,7 +84,7 @@ impl SearchIndex {
         if tags.is_empty() {
             self.tags.remove(path);
         } else {
-            self.tags.insert(path.clone(), tags);
+            self.tags.insert(path.clone(), Arc::new(tags));
         }
     }
 
@@ -92,7 +93,7 @@ impl SearchIndex {
         self.notes
             .iter()
             .filter(|(path, note)| {
-                let tags = self.tags.get(*path).map_or(&[][..], Vec::as_slice);
+                let tags = self.tags.get(*path).map_or(&[][..], |tags| tags.as_slice());
                 query.matches_folded(&note.lower_path, Some(&note.lower), tags)
             })
             .map(|(path, _)| path.clone())
@@ -117,7 +118,7 @@ impl SearchIndex {
         // only worth building for the notes that are returned.
         let mut found: Vec<(bool, u32, &VaultPath)> = Vec::new();
         for (path, note) in &self.notes {
-            let tags = self.tags.get(path).map_or(&[][..], Vec::as_slice);
+            let tags = self.tags.get(path).map_or(&[][..], |tags| tags.as_slice());
             if !query.matches_folded(&note.lower_path, Some(&note.lower), tags) {
                 continue;
             }
@@ -436,6 +437,110 @@ mod tests {
         assert_eq!(hit.matches.first(), Some(&(10..16)));
         assert_eq!(hit.matches.len(), 1);
         assert_eq!(text.get(10..16), Some("Wolken"));
+    }
+
+    #[test]
+    fn clone_is_an_independent_snapshot() {
+        fn send_sync<T: Send + Sync>() {}
+        send_sync::<SearchIndex>();
+        let mut original = index(&[("a.md", "alpha Harbor"), ("b.md", "beta Harbor"), ("c.md", "gamma")]);
+        original.set_tags(&path("a.md"), vec!["old".into()]);
+        let mut snapshot = original.clone();
+        assert!(Arc::ptr_eq(original.notes.get(&path("a.md")).unwrap(), snapshot.notes.get(&path("a.md")).unwrap()));
+        for query in ["alpha", "beta", "tag:old"] {
+            assert_eq!(original.search(query, 10), snapshot.search(query, 10));
+            assert_eq!(original.matching(&Query::parse(query)), snapshot.matching(&Query::parse(query)));
+        }
+        for name in ["alpha", "Harbor", "gamma"] {
+            assert_eq!(
+                original.unlinked_mentions(&[name], &path("target.md"), 10),
+                snapshot.unlinked_mentions(&[name], &path("target.md"), 10)
+            );
+        }
+        original.set(path("a.md"), "delta");
+        original.remove(&path("b.md"));
+        original.set_tags(&path("a.md"), vec!["new".into()]);
+        assert_eq!(paths(&snapshot.search("alpha", 10)), ["a.md"]);
+        assert_eq!(paths(&snapshot.search("beta", 10)), ["b.md"]);
+        assert_eq!(matching(&snapshot, "tag:old"), ["a.md"]);
+        assert!(original.search("alpha OR beta", 10).is_empty());
+        assert_eq!(paths(&original.search("delta", 10)), ["a.md"]);
+        assert_eq!(matching(&original, "tag:new"), ["a.md"]);
+        assert_eq!(paths(&snapshot.unlinked_mentions(&["Harbor"], &path("target.md"), 10)), ["a.md", "b.md"]);
+        assert!(original.unlinked_mentions(&["Harbor"], &path("target.md"), 10).is_empty());
+        snapshot.set(path("a.md"), "epsilon");
+        snapshot.remove(&path("c.md"));
+        snapshot.set_tags(&path("a.md"), vec!["snapshot".into()]);
+        assert_eq!(paths(&original.search("delta", 10)), ["a.md"]);
+        assert_eq!(paths(&original.search("gamma", 10)), ["c.md"]);
+        assert_eq!(matching(&original, "tag:new"), ["a.md"]);
+        assert_eq!(paths(&snapshot.search("epsilon", 10)), ["a.md"]);
+        assert!(snapshot.search("gamma", 10).is_empty());
+        assert_eq!(matching(&snapshot, "tag:snapshot"), ["a.md"]);
+        assert_eq!(paths(&original.unlinked_mentions(&["gamma"], &path("target.md"), 10)), ["c.md"]);
+        assert!(snapshot.unlinked_mentions(&["gamma"], &path("target.md"), 10).is_empty());
+    }
+
+    #[test]
+    fn snapshot_can_search_on_another_thread_during_changes() {
+        let mut original = index(&[("a.md", "alpha")]);
+        let snapshot = original.clone();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let other_barrier = Arc::clone(&barrier);
+        let thread = std::thread::spawn(move || {
+            other_barrier.wait();
+            snapshot.search("alpha", 10)
+        });
+        barrier.wait();
+        original.set(path("a.md"), "beta");
+        assert_eq!(paths(&thread.join().unwrap()), ["a.md"]);
+        assert!(original.search("alpha", 10).is_empty());
+        assert_eq!(paths(&original.search("beta", 10)), ["a.md"]);
+    }
+
+    #[test]
+    #[ignore = "benchmark: clone and updates"]
+    fn benchmark_clone_and_updates() {
+        let notes = benchmark_notes(10_000);
+        let mut index = SearchIndex::new();
+        for (path, text) in &notes {
+            index.set(path.clone(), text);
+            index.set_tags(path, vec!["bench".into()]);
+        }
+        let (snapshot, elapsed) = timed(|| index.clone());
+        println!("clone 10,000 tagged notes: {elapsed:?}");
+        assert!(elapsed < Duration::from_millis(2), "clone took {elapsed:?}");
+        drop(snapshot);
+        let (_, without) = timed(|| {
+            for (path, text) in notes.iter().take(1000) {
+                index.set(path.clone(), text);
+            }
+        });
+        let snapshot = index.clone();
+        let (_, with) = timed(|| {
+            for (path, text) in notes.iter().take(1000) {
+                index.set(path.clone(), text);
+            }
+        });
+        println!("1,000 sets without clone: {without:?}; with clone: {with:?}");
+        let (_, remove) = timed(|| {
+            for (path, _) in notes.iter().take(1000) {
+                index.remove(path);
+            }
+        });
+        println!("1,000 removes with clone: {remove:?}");
+        assert_eq!(snapshot.matching(&Query::parse("tag:bench")).len(), 10_000);
+        drop(snapshot);
+        for (path, text) in notes.iter().take(1000) {
+            index.set(path.clone(), text);
+            index.set_tags(path, vec!["bench".into()]);
+        }
+        let (_, remove_without) = timed(|| {
+            for (path, _) in notes.iter().take(1000) {
+                index.remove(path);
+            }
+        });
+        println!("1,000 removes without clone: {remove_without:?}");
     }
 
     // ------------------------------------------------------------ benchmarks
