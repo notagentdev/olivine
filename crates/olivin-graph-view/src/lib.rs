@@ -16,20 +16,17 @@ use std::{
 };
 
 use gpui::{
-    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, TextRun, Window, canvas, div, point,
-    prelude::*, px,
+    App, Bounds, Context, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Path, Pixels, Point, ScrollWheelEvent, ShapedLine, SharedString, TextRun, Window,
+    canvas, div, point, prelude::*, px,
 };
 use olivin_core::{Camera, GraphData, NodeKind, Rect, Vec2};
 use olivin_layout::{LayoutHandle, LayoutParams, Simulation, Snapshot};
 use olivin_ui::{Appearance, Theme, theme, to_point, to_vec2};
 
-const EDGE_WIDTH: f32 = 1.0;
 /// Alpha of a node, link or label that is not part of the hovered
 /// neighbourhood.
 const DIM: f32 = 0.2;
-/// Nodes stay grabbable-looking even when zoomed far out.
-const MIN_SCREEN_RADIUS: f32 = 0.75;
 const LABEL_FONT_SIZE: f32 = 11.0;
 /// Vertices of the unit circle node marks are cut from.
 const CIRCLE_POINTS: usize = 24;
@@ -49,6 +46,55 @@ const QUIET_TIME: std::time::Duration = std::time::Duration::from_millis(150);
 pub enum GraphViewEvent {
     /// The user opened a node; carries [`olivin_core::GraphNode::id`].
     NodeActivated(String),
+    /// A right click on a node: its id and the pointer's position in the window.
+    NodeMenu { id: String, position: Point<Pixels> },
+}
+
+/// How nodes, links and labels are drawn. `Default` is the original look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphDisplay {
+    /// Show which node each link points to.
+    pub arrows: bool,
+    /// Shift when labels fade in: -3.0 to 3.0, 0.0 at first.
+    pub text_fade: f32,
+    /// Node radius multiplier: 0.1 to 5.0, 1.0 at first.
+    pub node_size: f32,
+    /// Link width multiplier: 0.1 to 5.0, 1.0 at first.
+    pub link_thickness: f32,
+}
+
+impl Default for GraphDisplay {
+    fn default() -> Self {
+        Self { arrows: false, text_fade: 0.0, node_size: 1.0, link_thickness: 1.0 }
+    }
+}
+
+/// Layout force multipliers: each runs from 0.0 to 4.0, with 1.0 at first.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GraphForces {
+    pub center: f32,
+    pub repel: f32,
+    pub link: f32,
+    pub distance: f32,
+}
+
+impl Default for GraphForces {
+    fn default() -> Self {
+        Self { center: 1.0, repel: 1.0, link: 1.0, distance: 1.0 }
+    }
+}
+
+impl GraphForces {
+    fn layout_params(self) -> LayoutParams {
+        let defaults = LayoutParams::default();
+        LayoutParams {
+            center_strength: defaults.center_strength * self.center,
+            repulsion: defaults.repulsion * self.repel,
+            link_strength: (defaults.link_strength * self.link).min(1.0),
+            link_distance: defaults.link_distance * self.distance,
+            ..defaults
+        }
+    }
 }
 
 /// A colour for the nodes it names. A node in several groups takes the first
@@ -246,6 +292,10 @@ impl Scene {
 pub struct GraphView {
     scene: Rc<Scene>,
     layout: Option<LayoutHandle>,
+    /// Keep animating if the layout thread has yet to publish the force change.
+    pending_forces: Option<u64>,
+    display: GraphDisplay,
+    forces: GraphForces,
     camera: Camera,
     focus_handle: FocusHandle,
     /// Written by the paint closure, read by the event handlers.
@@ -292,6 +342,9 @@ impl GraphView {
         Self {
             scene: Rc::new(Scene::empty()),
             layout: None,
+            pending_forces: None,
+            display: GraphDisplay::default(),
+            forces: GraphForces::default(),
             camera: Camera::default(),
             focus_handle: cx.focus_handle(),
             bounds: Rc::new(Cell::new(None)),
@@ -336,7 +389,7 @@ impl GraphView {
         // New nodes start near the notes they link to instead of on a spiral.
         plain::seed_positions(&mut positions, &edges);
 
-        let simulation = Simulation::with_positions(positions, &edges, LayoutParams::default());
+        let simulation = Simulation::with_positions(positions, &edges, self.forces.layout_params());
         match &self.layout {
             Some(handle) => handle.replace(simulation),
             None => {
@@ -357,6 +410,51 @@ impl GraphView {
         self.near = Rc::new(Vec::new());
         self.drag = None;
         self.resolve_highlighted();
+        cx.notify();
+    }
+
+    pub fn display(&self) -> GraphDisplay {
+        self.display
+    }
+
+    /// Applies display settings; values outside their ranges are clamped.
+    pub fn set_display(&mut self, display: GraphDisplay, cx: &mut Context<Self>) {
+        let defaults = GraphDisplay::default();
+        let display = GraphDisplay {
+            arrows: display.arrows,
+            text_fade: plain::setting(display.text_fade, -3.0, 3.0, defaults.text_fade),
+            node_size: plain::setting(display.node_size, 0.1, 5.0, defaults.node_size),
+            link_thickness: plain::setting(display.link_thickness, 0.1, 5.0, defaults.link_thickness),
+        };
+        if self.display != display {
+            self.display = display;
+            cx.notify();
+        }
+    }
+
+    pub fn forces(&self) -> GraphForces {
+        self.forces
+    }
+
+    /// Warms the existing layout with new forces, without replacing it.
+    pub fn set_forces(&mut self, forces: GraphForces, cx: &mut Context<Self>) {
+        let factor = |value| plain::setting(value, 0.0, 4.0, 1.0);
+        let forces = GraphForces {
+            center: factor(forces.center),
+            repel: factor(forces.repel),
+            link: factor(forces.link),
+            distance: factor(forces.distance),
+        };
+        if self.forces == forces {
+            return;
+        }
+        self.forces = forces;
+        if let Some(layout) = &self.layout {
+            layout.set_params(forces.layout_params());
+            // A step already in progress may still publish a settled snapshot.
+            let snapshot = layout.snapshot();
+            self.pending_forces = Some(snapshot.generation + if snapshot.settled { 1 } else { 2 });
+        }
         cx.notify();
     }
 
@@ -458,12 +556,24 @@ impl GraphView {
     /// Whether another frame has to follow this one: the layout is still
     /// moving, the camera follows it, or a drag is in progress.
     fn animating(&self, snapshot: Option<&Snapshot>) -> bool {
-        self.drag.is_some() || self.fitting || self.camera_moving || snapshot.is_some_and(|snapshot| !snapshot.settled)
+        self.drag.is_some()
+            || self.fitting
+            || self.camera_moving
+            || self.pending_forces.is_some()
+            || snapshot.is_some_and(|snapshot| !snapshot.settled)
     }
 
     fn hit(&self, view: Vec2, viewport: Vec2) -> Option<u32> {
         let snapshot = self.layout.as_ref()?.snapshot();
-        plain::hit_test(&snapshot.positions, &self.scene.radii, self.camera, viewport, view, plain::HIT_TOLERANCE)
+        plain::hit_test(
+            &snapshot.positions,
+            &self.scene.radii,
+            self.camera,
+            viewport,
+            view,
+            plain::HIT_TOLERANCE,
+            self.display.node_size,
+        )
     }
 
     fn set_hover(&mut self, hovered: Option<u32>, cx: &mut Context<Self>) {
@@ -508,6 +618,35 @@ impl GraphView {
             None => Some(Drag::Pan { last: view }),
         };
         cx.notify();
+    }
+
+    fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Right {
+            return;
+        }
+        // A right click must not transfer focus, including on empty space.
+        window.prevent_default();
+        if let Some(view) = self.view_position(event.position)
+            && let Some(node) = self.hit(view, self.viewport())
+            && let Some(id) = self.scene.ids.get(node as usize)
+        {
+            cx.emit(GraphViewEvent::NodeMenu { id: id.clone(), position: event.position });
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let modifiers = key.modifiers;
+        if !self.focus_handle.is_focused(window) || modifiers.number_of_modifiers() > u8::from(modifiers.shift) {
+            return;
+        }
+        // GPUI can remove shift from a keystroke that produced a symbol like `+`.
+        let shift = modifiers.shift || window.modifiers().shift;
+        let key = if shift && key.key == "_" { "-" } else { &key.key };
+        if let Some(camera) = plain::key_camera(self.camera, self.viewport(), key, shift) {
+            self.set_camera(camera, cx);
+            cx.stop_propagation();
+        }
     }
 
     fn on_mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -594,6 +733,7 @@ struct Paint {
     near: Rc<Vec<bool>>,
     hovered: Option<u32>,
     highlighted: Option<u32>,
+    display: GraphDisplay,
     camera: Camera,
     snapshot: Option<Arc<Snapshot>>,
     /// The dragged node and the world position the cursor holds it at.
@@ -641,6 +781,11 @@ impl Paint {
         is_near(&self.near, node) || self.highlighted == Some(node)
     }
 
+    #[inline]
+    fn radius(&self, node: usize) -> f32 {
+        plain::scaled_radius(&self.scene.radii, node, self.display.node_size)
+    }
+
     fn draw_graph(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let start = Instant::now();
         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
@@ -657,18 +802,29 @@ impl Paint {
         // While the picture moves, only the best edges of the graph are drawn
         // when more are in view than one frame can afford; hovering and the
         // marked node keep all of theirs. At rest `None`: every edge.
-        let chosen = match &self.snapshot {
+        let (link_budget, mut heads_left) = if self.full_detail {
+            (0, if self.display.arrows { usize::MAX } else { 0 })
+        } else {
+            plain::moving_budgets(viewport, self.display.arrows)
+        };
+        let ranked = !self.full_detail && heads_left > 0;
+        let mut chosen = match &self.snapshot {
             Some(snapshot) if !self.full_detail => plain::select_edges(
                 &self.scene.edge_rank,
                 &self.scene.edges,
                 &snapshot.positions,
                 world,
-                plain::edge_budget(viewport),
+                link_budget,
                 |node| self.keeps_edges_of(node),
             ),
             _ => None,
         };
+        // Only heads need rank order; preserve document order otherwise.
+        if !ranked && let Some(chosen) = &mut chosen {
+            chosen.sort_unstable();
+        }
         let budgeted = chosen.is_some();
+        let all_slots = if ranked { &self.scene.edge_rank } else { &self.scene.slots };
 
         // All edges of one colour go into one path as plain triangles: one
         // draw call, no tessellator, no 65k-vertex limit (see `docs/gpui.md`).
@@ -676,7 +832,11 @@ impl Paint {
         let mut normal: Option<Path<Pixels>> = None;
         let mut focused: Option<Path<Pixels>> = None;
         let mut edges_drawn = 0;
-        for &slot in chosen.as_deref().unwrap_or(&self.scene.slots) {
+        #[cfg(test)]
+        let (mut edge_slots, mut arrow_slots) = (Vec::new(), Vec::new());
+        let width = self.display.link_thickness;
+        let half_width = plain::half_edge_width(width);
+        for &slot in chosen.as_deref().unwrap_or(all_slots) {
             let Some(&(source, target)) = self.scene.edges.get(slot as usize) else {
                 continue;
             };
@@ -696,13 +856,37 @@ impl Paint {
                 continue;
             }
             edges_drawn += 1;
-            let across = Vec2::new(-along.y, along.x) * (EDGE_WIDTH * 0.5 / length);
-            let corners = [to_point(a + across), to_point(a - across), to_point(b - across), to_point(b + across)];
+            #[cfg(test)]
+            edge_slots.push(slot);
+            let head = if heads_left > 0 {
+                plain::arrow_head(
+                    a,
+                    b,
+                    length,
+                    plain::screen_radius(self.radius(source as usize), camera.zoom),
+                    plain::screen_radius(self.radius(target as usize), camera.zoom),
+                    width,
+                )
+            } else {
+                None
+            };
+            let end = head.as_ref().map_or(b, |head| head.base);
+            let across = Vec2::new(-along.y, along.x) * (half_width / length);
+            let corners = [to_point(a + across), to_point(a - across), to_point(end - across), to_point(end + across)];
             let path = if is_near_edge(&self.near, source, target) {
                 focused.get_or_insert_with(|| Path::new(corners[0]))
             } else {
                 normal.get_or_insert_with(|| Path::new(corners[0]))
             };
+            if let Some(head) = head {
+                heads_left -= 1;
+                path.push_triangle((to_point(head.tip), to_point(head.corner_a), to_point(head.corner_b)), solid);
+                #[cfg(test)]
+                arrow_slots.push(slot);
+                if !head.has_shaft {
+                    continue;
+                }
+            }
             path.push_triangle((corners[0], corners[1], corners[2]), solid);
             path.push_triangle((corners[0], corners[2], corners[3]), solid);
         }
@@ -724,11 +908,11 @@ impl Paint {
             let Some(position) = self.position(index) else {
                 continue;
             };
-            let radius = self.scene.radii.get(node).copied().unwrap_or(plain::MIN_RADIUS);
+            let radius = self.radius(node);
             if !plain::node_visible(position, radius, world) {
                 continue;
             }
-            let screen_radius = (radius * camera.zoom).max(MIN_SCREEN_RADIUS);
+            let screen_radius = plain::screen_radius(radius, camera.zoom);
             let center = to_view(position);
             let group = self.group_colors.get(node).copied().flatten();
             let color = if self.highlighted == Some(index) {
@@ -768,6 +952,10 @@ impl Paint {
             labels: millis(labels_start.elapsed()),
             nodes_drawn,
             edges_drawn,
+            #[cfg(test)]
+            edge_slots,
+            #[cfg(test)]
+            arrow_slots,
         });
     }
 
@@ -822,7 +1010,7 @@ impl Paint {
         let viewport = Vec2::new(bounds.size.width.into(), bounds.size.height.into());
         let origin = to_vec2(bounds.origin);
         let center = self.camera.world_to_view(position, viewport) + origin;
-        let radius = self.scene.radii.get(node as usize).copied().unwrap_or(plain::MIN_RADIUS) * self.camera.zoom;
+        let radius = self.radius(node as usize) * self.camera.zoom;
         let width: f32 = line.width.into();
         let at = point(px(center.x - width * 0.5), px(center.y + radius + LABEL_GAP));
         let _ = line.paint(at, px(LABEL_LINE_HEIGHT), window, cx);
@@ -836,6 +1024,10 @@ struct Frame {
     labels: f64,
     nodes_drawn: u32,
     edges_drawn: u32,
+    #[cfg(test)]
+    edge_slots: Vec<u32>,
+    #[cfg(test)]
+    arrow_slots: Vec<u32>,
 }
 
 /// Frame statistics, printed once per second while `OLIVIN_PERF` is set.
@@ -855,6 +1047,10 @@ struct Meter {
     interval_max: f64,
     nodes: u32,
     edges: u32,
+    #[cfg(test)]
+    edge_slots: Vec<u32>,
+    #[cfg(test)]
+    arrow_slots: Vec<u32>,
 }
 
 static PERF: LazyLock<bool> = LazyLock::new(|| std::env::var_os("OLIVIN_PERF").is_some());
@@ -934,6 +1130,10 @@ impl Meter {
             interval_max: 0.0,
             nodes: 0,
             edges: 0,
+            #[cfg(test)]
+            edge_slots: Vec::new(),
+            #[cfg(test)]
+            arrow_slots: Vec::new(),
         }
     }
 
@@ -955,6 +1155,11 @@ impl Meter {
         self.paint_max = self.paint_max.max(frame.edges + frame.nodes + frame.labels);
         self.nodes = frame.nodes_drawn;
         self.edges = frame.edges_drawn;
+        #[cfg(test)]
+        {
+            self.edge_slots = frame.edge_slots;
+            self.arrow_slots = frame.arrow_slots;
+        }
         self.report();
     }
 
@@ -1025,6 +1230,11 @@ impl Render for GraphView {
             self.colors_for = Some(appearance);
         }
         let snapshot = self.layout.as_ref().map(LayoutHandle::snapshot);
+        if let Some(generation) = self.pending_forces
+            && snapshot.as_ref().is_some_and(|snapshot| snapshot.generation >= generation)
+        {
+            self.pending_forces = None;
+        }
 
         // Glide towards the fit of the growing layout; ends for good when the
         // layout settles, and the user ends it by taking the camera over.
@@ -1050,7 +1260,7 @@ impl Render for GraphView {
             window.request_animation_frame();
         }
 
-        let opacity = plain::label_opacity(self.camera.zoom);
+        let opacity = plain::faded_label_opacity(self.camera.zoom, self.display.text_fade);
         let grab = self.drag.and_then(|drag| match drag {
             Drag::Node { node, grab, .. } => Some((node, grab)),
             Drag::Pan { .. } => None,
@@ -1060,6 +1270,7 @@ impl Render for GraphView {
             near: self.near.clone(),
             hovered: self.hovered,
             highlighted: self.highlighted,
+            display: self.display,
             camera: self.camera,
             snapshot,
             grab,
@@ -1101,7 +1312,9 @@ impl Render for GraphView {
             .size_full()
             .overflow_hidden()
             .bg(background)
+            .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .capture_any_mouse_down(cx.listener(Self::on_right_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up_out))
@@ -1114,6 +1327,23 @@ impl Render for GraphView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_combination_of_force_extremes_keeps_positions_finite() {
+        let edges: Vec<_> = (1..200).flat_map(|node| [(node, node - 1), (node, node / 5)]).collect();
+        for mask in 0..16u8 {
+            let factor = |bit: u32| if mask & (1 << bit) == 0 { 0.0 } else { 4.0 };
+            let forces = GraphForces { center: factor(0), repel: factor(1), link: factor(2), distance: factor(3) };
+            let mut simulation = Simulation::new(200, &edges, forces.layout_params());
+            for step in 0..300 {
+                simulation.step();
+                assert!(
+                    simulation.positions().iter().all(|p| p.x.is_finite() && p.y.is_finite()),
+                    "{forces:?}, step {step}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn circle_marks_close_their_ring_and_refine_with_radius() {
@@ -1275,7 +1505,8 @@ mod ui_tests {
     use std::time::Duration;
 
     use gpui::{
-        AnyView, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, size,
+        AnyView, Entity, Modifiers, ModifiersChangedEvent, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
+        VisualTestContext, size,
     };
     use olivin_core::{GraphEdge, GraphNode};
 
@@ -1447,12 +1678,230 @@ mod ui_tests {
         let sink = log.clone();
         cx.update(|app| {
             app.subscribe(view, move |_, event: &GraphViewEvent, _| {
-                let GraphViewEvent::NodeActivated(id) = event;
-                sink.borrow_mut().push(id.clone());
+                if let GraphViewEvent::NodeActivated(id) = event {
+                    sink.borrow_mut().push(id.clone());
+                }
             })
             .detach();
         });
         log
+    }
+
+    #[gpui::test]
+    fn settings_start_at_the_original_values_and_sanitize_every_field(cx: &mut TestAppContext) {
+        let view = cx.new(GraphView::new);
+        assert_eq!(
+            view.read_with(cx, |view, _| view.display()),
+            GraphDisplay { arrows: false, text_fade: 0.0, node_size: 1.0, link_thickness: 1.0 }
+        );
+        assert_eq!(
+            view.read_with(cx, |view, _| view.forces()),
+            GraphForces { center: 1.0, repel: 1.0, link: 1.0, distance: 1.0 }
+        );
+        for (input, fade, size, force) in
+            [(f32::NEG_INFINITY, -3.0, 0.1, 0.0), (100.0, 3.0, 5.0, 4.0), (f32::NAN, 0.0, 1.0, 1.0)]
+        {
+            view.update(cx, |view, cx| {
+                view.set_display(
+                    GraphDisplay { arrows: true, text_fade: input, node_size: input, link_thickness: input },
+                    cx,
+                );
+                view.set_forces(GraphForces { center: input, repel: input, link: input, distance: input }, cx);
+                assert_eq!(
+                    view.display(),
+                    GraphDisplay { arrows: true, text_fade: fade, node_size: size, link_thickness: size }
+                );
+                assert_eq!(view.forces(), GraphForces { center: force, repel: force, link: force, distance: force });
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn repeating_the_settings_neither_notifies_nor_wakes_the_layout(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        let before = snapshot(&view, cx);
+        let notified = Rc::new(Cell::new(false));
+        let sink = notified.clone();
+        let _subscription = cx.update(|_, app| app.observe(&view, move |_, _| sink.set(true)));
+        view.update(cx, |view, cx| {
+            view.set_display(view.display(), cx);
+            view.set_forces(view.forces(), cx);
+        });
+        assert!(!notified.get());
+        assert!(!animating(&view, cx));
+        assert_eq!(snapshot(&view, cx), before);
+    }
+
+    #[gpui::test]
+    fn force_change_reheats_in_place_with_the_requested_params(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        let mut expected = Simulation::new(3, &[(0, 1)], LayoutParams { alpha_decay: 1.0, ..LayoutParams::default() });
+        expected.step();
+        view.update(cx, |view, _| view.layout = Some(LayoutHandle::spawn(expected.clone()).unwrap()));
+        let before = snapshot(&view, cx);
+        let forces = GraphForces { center: 2.0, repel: 0.5, link: 4.0, distance: 3.0 };
+        view.update(cx, |view, cx| view.set_forces(forces, cx));
+        let immediate = snapshot(&view, cx);
+        assert!(animating(&view, cx));
+        let after = wait_for(&view, cx, |snapshot| snapshot.generation > before.generation);
+        assert!(!after.settled);
+        assert_ne!(after.positions, before.positions);
+
+        // The layout thread may already have published steps by the time the setter returns.
+        expected.set_params(LayoutParams {
+            center_strength: 0.06,
+            repulsion: 60.0,
+            link_strength: 1.0,
+            link_distance: 120.0,
+            ..LayoutParams::default()
+        });
+        expected.reheat(0.3);
+        for generation in 0..=after.generation {
+            if generation == immediate.generation {
+                assert_eq!(immediate.positions, expected.positions(), "no jump on changing forces");
+            }
+            if generation == after.generation {
+                assert_eq!(after.positions, expected.positions(), "steps use all four new values");
+            }
+            expected.step();
+        }
+    }
+
+    #[gpui::test]
+    fn forces_stay_applied_when_a_different_graph_arrives(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        let forces = GraphForces { center: 0.0, repel: 0.0, link: 0.0, distance: 0.0 };
+        let replacement = GraphData { nodes: vec![graph_node("other.md", NodeKind::Note, 0)], edges: vec![] };
+        view.update(cx, |view, cx| {
+            view.set_forces(forces, cx);
+            view.set_graph(replacement, cx);
+            assert_eq!(view.forces(), forces);
+        });
+        let first = wait_for(&view, cx, |snapshot| snapshot.positions.len() == 1);
+        let later = wait_for(&view, cx, |snapshot| snapshot.generation >= first.generation + 3);
+        assert_eq!(later.positions, Simulation::new(1, &[], LayoutParams::default()).positions());
+    }
+
+    #[gpui::test]
+    fn larger_nodes_are_clickable_outside_the_original_reach(cx: &mut TestAppContext) {
+        let graph = GraphData { nodes: vec![graph_node("only.md", NodeKind::Note, 0)], edges: vec![] };
+        let (view, cx) = open(graph, cx);
+        settle(&view, cx);
+        view.update(cx, |view, cx| view.set_camera(Camera { center: Vec2::ZERO, zoom: 6.0 }, cx));
+        let log = activations(&view, cx);
+        paint(&view, cx);
+        let stock_radius = plain::node_radius(0) * 6.0;
+        let at = to_point(to_vec2(node_at(&view, cx, 0)) + Vec2::new(1.5 * stock_radius, 0.0));
+        cx.simulate_click(at, Modifiers::none());
+        assert!(log.borrow().is_empty());
+
+        view.update(cx, |view, cx| view.set_display(GraphDisplay { node_size: 2.0, ..view.display() }, cx));
+        paint(&view, cx);
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(&*log.borrow(), &["only.md"]);
+    }
+
+    #[gpui::test]
+    fn the_edge_batch_draws_heads_only_when_enabled(cx: &mut TestAppContext) {
+        let mut graph = triangle();
+        graph.edges.push(edge(1, 2));
+        let (view, cx) = open(graph, cx);
+        settle(&view, cx);
+        for (arrows, expected) in [(false, 0), (true, 2), (false, 0)] {
+            view.update(cx, |view, cx| view.set_display(GraphDisplay { arrows, ..view.display() }, cx));
+            paint(&view, cx);
+            paint(&view, cx);
+            view.read_with(cx, |view, _| {
+                let meter = view.meter.borrow();
+                assert_eq!(meter.edges, 2);
+                assert_eq!(meter.arrow_slots.len(), expected);
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn right_click_requests_a_node_menu_but_not_for_the_background(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        let menu = Rc::new(RefCell::new(Vec::new()));
+        let sink = menu.clone();
+        let _subscription = cx.update(|_, app| {
+            app.subscribe(&view, move |_, event, _| {
+                if let GraphViewEvent::NodeMenu { id, position } = event {
+                    sink.borrow_mut().push((id.clone(), *position));
+                }
+            })
+        });
+        let log = activations(&view, cx);
+        settle(&view, cx);
+        paint(&view, cx);
+        paint(&view, cx);
+        cx.update(|window, _| window.refresh());
+        let empty = background(&view, cx);
+        cx.simulate_mouse_down(empty, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(empty, MouseButton::Right, Modifiers::none());
+        assert!(menu.borrow().is_empty());
+        cx.update(|window, app| assert!(!view.read(app).focus_handle.is_focused(window)));
+
+        let at = node_at(&view, cx, 0);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        assert_eq!(&*menu.borrow(), &[("a.md".to_owned(), at)]);
+        assert!(log.borrow().is_empty());
+        assert!(drag(&view, cx).is_none());
+        cx.simulate_click(at, Modifiers::none());
+        assert_eq!(&*log.borrow(), &["a.md"]);
+        assert_eq!(menu.borrow().len(), 1);
+    }
+
+    #[gpui::test]
+    fn focused_graph_handles_both_speeds_of_pan_and_zoom(cx: &mut TestAppContext) {
+        let (view, cx) = open(GraphData::default(), cx);
+        let base = Camera { center: Vec2::new(17.0, -23.0), zoom: 2.0 };
+        view.update(cx, |view, cx| view.set_camera(base, cx));
+        paint(&view, cx);
+        cx.simulate_keystrokes("+ left shift-down");
+        assert_eq!(camera(&view, cx), base, "unfocused graph ignores keys");
+
+        cx.update(|window, app| window.focus(&view.read(app).focus_handle));
+        for (key, dx, dy, zoom_direction) in [
+            ("left", -1.0, 0.0, 0),
+            ("right", 1.0, 0.0, 0),
+            ("up", 0.0, -1.0, 0),
+            ("down", 0.0, 1.0, 0),
+            ("+", 0.0, 0.0, 1),
+            ("=", 0.0, 0.0, 1),
+            ("-", 0.0, 0.0, -1),
+        ] {
+            for (shift, speed) in [(false, 1), (true, 4)] {
+                view.update(cx, |view, cx| view.set_camera(base, cx));
+                paint(&view, cx);
+                view.update(cx, |view, _| view.fitting = true);
+                let keystroke = if shift { format!("shift-{key}") } else { key.to_owned() };
+                cx.simulate_keystrokes(&keystroke);
+                let after = camera(&view, cx);
+                let expected_center = base.center - Vec2::new(dx, dy) * (50.0 * speed as f32 / base.zoom);
+                assert!(close(after.center, expected_center), "{keystroke}: {after:?}");
+                assert!(
+                    (after.zoom - base.zoom * 1.2_f32.powi(zoom_direction * speed)).abs() < 1e-5,
+                    "{keystroke}: {after:?}"
+                );
+                assert!(!view.read_with(cx, |view, _| view.fitting), "{keystroke} stops following");
+            }
+        }
+
+        // Native GPUI events can normalize shifted symbols and lose shift in the keystroke.
+        for (key, power) in [("+", 4), ("_", -4)] {
+            view.update(cx, |view, cx| view.set_camera(base, cx));
+            paint(&view, cx);
+            cx.simulate_event(ModifiersChangedEvent {
+                modifiers: Modifiers { shift: true, ..Modifiers::none() },
+                capslock: Default::default(),
+            });
+            cx.simulate_keystrokes(key);
+            assert!((camera(&view, cx).zoom - base.zoom * 1.2_f32.powi(power)).abs() < 1e-5);
+        }
     }
 
     #[gpui::test]
@@ -2031,6 +2480,61 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn moving_arrows_keep_the_links_and_give_heads_to_the_best_first(cx: &mut TestAppContext) {
+        // A low-ranked link first in document order, then more long links than fit the moving budget.
+        const SIDE: u32 = 150;
+        let nodes = (0..2 * SIDE + 2)
+            .map(|node| graph_node(&format!("node-{node}.md"), NodeKind::Note, if node < 2 * SIDE { SIDE } else { 1 }))
+            .collect();
+        let mut graph = GraphData { nodes, edges: vec![edge(2 * SIDE, 2 * SIDE + 1)] };
+        for source in 0..SIDE {
+            graph.edges.extend((SIDE..2 * SIDE).map(|target| edge(source, target)));
+        }
+        let initial = [-200.0, 200.0]
+            .into_iter()
+            .flat_map(|x| (0..SIDE).map(move |y| Some(Vec2::new(x, y as f32 - 75.0))))
+            .chain([Some(Vec2::new(-200.0, 200.0)), Some(Vec2::new(200.0, 200.0))])
+            .collect();
+        let total = graph.edges.len();
+        let (view, cx) = open(graph, cx);
+        view.update(cx, |view, cx| {
+            let params = LayoutParams { alpha_decay: 1.0, ..LayoutParams::default() };
+            let mut simulation = Simulation::with_positions(initial, &view.scene.edges, params);
+            simulation.step();
+            view.layout = Some(LayoutHandle::spawn(simulation).unwrap());
+            view.set_camera(Camera::default(), cx);
+            view.set_highlighted(Some(format!("node-{}.md", 2 * SIDE)), cx);
+        });
+        assert!(animating(&view, cx));
+        paint(&view, cx);
+        let stock = view.read_with(cx, |view, _| view.meter.borrow().edge_slots.clone());
+        let (links, heads) = plain::moving_budgets(viewport(), true);
+        assert_eq!(stock.len(), links + 1, "the highlighted link exceeds the link budget, not the head budget");
+
+        view.update(cx, |view, cx| view.set_display(GraphDisplay { arrows: true, ..view.display() }, cx));
+        for _ in 0..2 {
+            paint(&view, cx);
+            view.read_with(cx, |view, _| {
+                let meter = view.meter.borrow();
+                let mut drawn = meter.edge_slots.clone();
+                drawn.sort_unstable();
+                assert_eq!(drawn, stock);
+                assert_eq!(meter.arrow_slots, view.scene.edge_rank[..heads]);
+            });
+        }
+
+        cx.executor().advance_clock(QUIET_TIME * 2);
+        cx.run_until_parked();
+        assert!(!animating(&view, cx));
+        paint(&view, cx);
+        view.read_with(cx, |view, _| {
+            let meter = view.meter.borrow();
+            assert_eq!(meter.edge_slots.len(), total);
+            assert_eq!(meter.arrow_slots, meter.edge_slots);
+        });
+    }
+
+    #[gpui::test]
     fn the_picture_counts_as_moving_until_the_input_is_quiet(cx: &mut TestAppContext) {
         let (view, cx) = open(triangle(), cx);
         settle(&view, cx);
@@ -2056,12 +2560,16 @@ mod ui_tests {
 
     /// What one frame costs on a vault-sized graph. Run with
     /// `cargo test -p olivin-graph-view -- --ignored --nocapture`.
+    /// Set `OLIVIN_STRESS_ARROWS=1` to include arrowheads.
     #[gpui::test]
     #[ignore = "measures frames; run it on purpose"]
     fn stress_frame_measurement(cx: &mut TestAppContext) {
         let (view, cx) = open(stress_graph(10_000), cx);
         settle(&view, cx);
         fit(&view, cx);
+        if std::env::var_os("OLIVIN_STRESS_ARROWS").is_some() {
+            view.update(cx, |view, cx| view.set_display(GraphDisplay { arrows: true, ..view.display() }, cx));
+        }
         let nodes = view.read_with(cx, |view, _| view.scene.len());
         let edges = view.read_with(cx, |view, _| view.scene.edges.len());
 
