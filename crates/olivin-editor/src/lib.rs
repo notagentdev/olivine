@@ -3,10 +3,19 @@
 pub mod blocks;
 pub mod buffer;
 pub mod display;
+mod find;
+#[cfg(test)]
+mod find_tests;
 pub mod inline;
 pub mod layout;
+mod passage;
+#[cfg(test)]
+mod passage_tests;
 #[cfg(test)]
 mod random;
+pub mod suggest;
+#[cfg(test)]
+mod suggest_tests;
 #[cfg(test)]
 mod timing;
 
@@ -25,9 +34,11 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, PADDING, Style, Viewport, text_width};
+use crate::layout::{Column, Layout, PADDING, Style, text_width};
 
 pub use blocks::embed::Embed;
+pub use passage::Mention;
+pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
 actions!(
     editor,
@@ -76,6 +87,9 @@ actions!(
 pub fn init(cx: &mut App) {
     let mut keys = bindings("Editor");
     keys.extend(bindings("Input"));
+    keys.extend(find::bindings());
+    keys.extend(suggest::bindings());
+    keys.extend(passage::bindings());
     cx.bind_keys(keys);
 }
 
@@ -148,6 +162,20 @@ pub enum EditorEvent {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit only, never
     /// when the text was set.
     EmbedsChanged,
+    Suggest(Option<SuggestRequest>),
+    Command(String),
+    /// A passage in an embedded note, section, or block changed.
+    EmbedEdited {
+        link: Link,
+        text: String,
+    },
+    /// A passage in the linked mentions changed.
+    MentionEdited {
+        id: String,
+        text: String,
+    },
+    /// The user opened the note of a linked-mentions group.
+    OpenMention(String),
 }
 
 /// How much of the Markdown source the editor draws.
@@ -181,6 +209,10 @@ pub struct Editor {
     column_x: Column,
     selecting: bool,
     mode: Mode,
+    /// The find bar, once it was opened.
+    find: Option<find::State>,
+    suggest: suggest::State,
+    passages: passage::State,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -209,6 +241,9 @@ impl Editor {
             column_x: Column::default(),
             selecting: false,
             mode: Mode::LivePreview,
+            find: None,
+            suggest: suggest::State::default(),
+            passages: passage::State::default(),
         }
     }
 
@@ -238,6 +273,7 @@ impl Editor {
             return;
         }
         self.mode = mode;
+        self.set_passage_modes(mode, cx);
         self.column_x.reset();
         self.reveal.set(true);
         cx.notify();
@@ -252,9 +288,11 @@ impl Editor {
         self.buffer.set_text(text);
         // The blocks keep what they drew of the text that is gone no longer.
         *self.state.borrow_mut() = blocks::State::default();
+        self.state.borrow_mut().embed.set_nested(self.passages.is_child());
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
+        self.update_suggestions(cx);
         cx.notify();
     }
 
@@ -290,6 +328,7 @@ impl Editor {
             cx.emit(EditorEvent::Changed);
             self.embeds_changed(cx);
         }
+        self.update_suggestions(cx);
         cx.notify();
     }
 
@@ -300,6 +339,7 @@ impl Editor {
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
+        self.update_suggestions(cx);
         cx.notify();
     }
 
@@ -314,6 +354,9 @@ impl Editor {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_backspace(cx) {
+            return;
+        }
         let changed = match self.keys().backspace {
             Some(edit) => self.apply(edit),
             None => self.buffer.delete_backward(),
@@ -426,6 +469,9 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_move(-1, cx) {
+            return;
+        }
         self.move_vertical(-1., false, cx);
     }
 
@@ -434,6 +480,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_move(1, cx) {
+            return;
+        }
         self.move_vertical(1., false, cx);
     }
 
@@ -463,10 +512,14 @@ impl Editor {
         // The caret may be clamped on a short line; the run keeps aiming for `x`.
         self.marked = None;
         self.reveal.set(true);
+        self.update_suggestions(cx);
         cx.notify();
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_take(cx) {
+            return;
+        }
         // A block that owns a container says what its next line starts with.
         let changed = match self.keys().enter {
             Some(edit) => self.apply(edit),
@@ -484,6 +537,9 @@ impl Editor {
     }
 
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+        if self.suggest_take(cx) {
+            return;
+        }
         let changed = match self.keys().tab {
             Some(edit) => self.apply(edit),
             None => self.insert_raw("\t"),
@@ -568,6 +624,9 @@ impl Editor {
     }
 
     fn wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.passages.is_child() {
+            return;
+        }
         let delta = event.delta.pixel_delta(window.line_height());
         self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
         self.reveal.set(false);
@@ -578,6 +637,7 @@ impl Editor {
         if event.button != MouseButton::Left {
             return;
         }
+        self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
         if self.clicked(event, cx) {
             return;
@@ -617,6 +677,7 @@ impl Editor {
         if event.button != MouseButton::Right {
             return;
         }
+        self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
         self.clicked(event, cx);
     }
@@ -662,6 +723,9 @@ impl Editor {
     /// Inserts `text` in place of the selection, or at the caret. The block of
     /// the line may claim it (see `blocks`, place 3).
     fn insert(&mut self, text: &str) -> bool {
+        if self.suggest_pair(text) {
+            return true;
+        }
         let text = self.sanitised(text);
         let selection = self.buffer.selection().unwrap_or_else(|| {
             let caret = self.buffer.cursor();
@@ -707,7 +771,7 @@ impl Editor {
 
     /// The top left corner of the text, in window pixels.
     fn text_origin(&self, column: Bounds<Pixels>) -> Point<Pixels> {
-        point(column.left() - self.scroll_x.get(), column.top() + px(PADDING) - self.scroll.get())
+        point(column.left() - self.scroll_x.get(), column.top() + self.passages.padding() - self.scroll.get())
     }
 
     /// The text offset under a point in window pixels.
@@ -820,6 +884,7 @@ impl EntityInputHandler for Editor {
             self.embeds_changed(cx);
         }
         self.reveal.set(true);
+        self.update_suggestions(cx);
         cx.notify();
     }
 
@@ -852,8 +917,9 @@ impl EntityInputHandler for Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let background = theme(cx).background;
+        let nested = self.passages.is_child();
         let entity = cx.entity();
         let prepaint_entity = entity.clone();
         let paint_entity = entity.clone();
@@ -866,15 +932,24 @@ impl Render for Editor {
         let prepaint_scroll_x = self.scroll_x.clone();
         let paint_scroll_x = self.scroll_x.clone();
         let prepaint_reveal = self.reveal.clone();
+        let suggest_bounds = self.suggest.bounds.clone();
         let paint_focus = self.focus_handle.clone();
-        let context = if self.is_input() { "Input" } else { "Editor" };
+        let context = if nested {
+            "Passage"
+        } else if self.is_input() {
+            "Input"
+        } else {
+            "Editor"
+        };
 
-        div()
+        let bar = self.find_bar(window, cx);
+        Self::find_actions(div(), cx)
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
             .size_full()
-            .bg(background)
+            .when(!nested, |view| view.bg(background))
+            .on_action(cx.listener(Self::escape_passage))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -908,21 +983,27 @@ impl Render for Editor {
             .on_action(cx.listener(Self::shift_enter))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::shift_tab))
+            .on_action(cx.listener(Self::suggest_escape))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .children(self.suggest_element(cx))
             .child(
                 canvas(
                     move |bounds, window, cx| {
+                        suggest_bounds.set(bounds);
                         let text_style = window.text_style();
                         let editor = prepaint_entity.read(cx);
                         let single_line = editor.input.is_some();
                         // A note stands in a centred column; a field fills the room it has.
-                        let width =
-                            if single_line { bounds.size.width } else { px(text_width(f32::from(bounds.size.width))) };
+                        let width = if single_line || nested {
+                            bounds.size.width
+                        } else {
+                            px(text_width(f32::from(bounds.size.width)))
+                        };
                         let left = bounds.left() + (bounds.size.width - width) / 2.;
                         let column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
                         prepaint_column.set(column);
@@ -947,17 +1028,25 @@ impl Render for Editor {
                             hues: colors.palette,
                             single_line,
                         };
-                        let viewport = Viewport { width, height: bounds.size.height };
+                        let (viewport, scroll) = editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
                         let cursor = editor.buffer.cursor();
                         let mut layout = prepaint_layout.borrow_mut();
+                        layout.set_passage_layout(
+                            editor.passages.height(),
+                            nested && !editor.focus_handle.is_focused(window),
+                        );
+                        editor.state.borrow_mut().embed.update_focus(window);
                         let mut prepared = layout.prepare(
                             &editor.buffer,
                             window.text_system(),
                             &style,
                             &viewport,
-                            prepaint_scroll.get(),
+                            scroll,
                             editor.mode,
                         );
+                        if nested {
+                            return;
+                        }
                         if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
                             let line_height = layout.line_height_at(cursor);
@@ -1002,7 +1091,8 @@ impl Render for Editor {
                         window.handle_input(&paint_focus, ElementInputHandler::new(column, paint_entity.clone()), cx);
 
                         let colors = theme(cx);
-                        let (selection_colour, caret_colour) = (colors.selection, colors.text);
+                        let (selection_colour, caret_colour, highlight) =
+                            (colors.selection, colors.text, colors.highlight);
                         let (selection, cursor, placeholder) = {
                             let editor = paint_entity.read(cx);
                             let empty = editor.buffer.text().is_empty();
@@ -1011,18 +1101,23 @@ impl Render for Editor {
                         };
                         let origin = point(
                             column.left() - paint_scroll_x.get(),
-                            column.top() + px(PADDING) - paint_scroll.get(),
+                            column.top() + if nested { px(0.) } else { px(PADDING) } - paint_scroll.get(),
                         );
                         let layout = paint_layout.borrow();
                         if let Some(placeholder) = placeholder {
                             layout.paint_placeholder(&placeholder, origin, window, cx);
+                        }
+                        let matches =
+                            paint_entity.read(cx).find_rects(&layout, origin, paint_scroll.get(), bounds.size.height);
+                        for rect in matches {
+                            window.paint_quad(fill(rect, highlight));
                         }
                         if let Some(range) = selection {
                             for rect in layout.selection_rects(range, origin) {
                                 window.paint_quad(fill(rect, selection_colour));
                             }
                         }
-                        layout.paint_text(origin, bounds.size.height, window, cx);
+                        layout.paint_text(origin, bounds.intersect(&window.content_mask().bounds), window, cx);
                         if paint_focus.is_focused(window) {
                             let caret = layout.caret(cursor);
                             let rect = Bounds::new(
@@ -1035,7 +1130,9 @@ impl Render for Editor {
                 )
                 .size_full(),
             )
+            .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx))
+            .children(bar)
     }
 }
 

@@ -93,5 +93,31 @@ impl<'a> Tree<'a> {
     }
 }
 
+/// Whether `path` is `folder` itself or lies inside it.
+pub(crate) fn inside(path: &VaultPath, folder: &VaultPath) -> bool {
+    path == folder || path.as_str().starts_with(&format!("{}/", folder.as_str()))
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+
+    fn path(text: &str) -> VaultPath {
+        let Some(path) = VaultPath::new(text) else { panic!("bad test path {text:?}") };
+        path
+    }
+
+    #[test]
+    fn inside_covers_a_folder_and_its_contents() {
+        let a = path("a");
+        assert!(inside(&path("a"), &a));
+        assert!(inside(&path("a/b.md"), &a));
+        assert!(inside(&path("a/b/c.md"), &a));
+        assert!(!inside(&path("ab"), &a));
+        assert!(!inside(&path("ab/c.md"), &a));
+        assert!(!inside(&path("c/a.md"), &a));
+    }
+}
+
 #[cfg(test)]
 mod tests;

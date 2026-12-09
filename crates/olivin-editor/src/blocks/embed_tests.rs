@@ -229,9 +229,10 @@ fn a_click_on_the_name_of_an_embedded_note_opens_it(cx: &mut TestAppContext) {
     click_box(&view, cx, 0, box_height - px(16.0));
     assert_eq!(opened(&log), Some("Note".to_owned()));
 
-    // The text of the box is no link: a click there is the editor's own.
+    // Clicking the editable body, unlike the title, does not open the note.
     log.borrow_mut().clear();
-    click_box(&view, cx, 0, px(4.0));
+    let (body, _) = view.read_with(cx, |editor, _| editor.embed_passage(0)).expect("editable body");
+    cx.simulate_click(body.center(), Modifiers::none());
     assert_eq!(opened(&log), None);
     assert_eq!(opened_url(&log), None);
 }

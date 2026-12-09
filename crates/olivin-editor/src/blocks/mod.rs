@@ -78,8 +78,10 @@
 //!    line drawn as its text wants.
 //! 8. [`click`] and [`element`]: what a left or right click on the line does
 //!    (it gets the point, the bounds of the line and of `own`, the button and
-//!    the modifiers), and the one element over the editor the block draws, a
-//!    menu. A click answers [`Answer::Pass`] (the editor handles it as today),
+//!    the modifiers), and an element the block draws. Inline elements are
+//!    laid out in the spaces from `own`, after the editor's canvas is laid out;
+//!    they can coexist with the single floating menu, painted above them.
+//!    A click answers [`Answer::Pass`] (the editor handles it as today),
 //!    [`Answer::Repaint`] (the block changed its state), an [`Edit`] or an
 //!    `EditorEvent`; the element gets the editor's own context, so its
 //!    listeners reach the editor. Default: pass, and no element.
@@ -658,21 +660,24 @@ pub(crate) fn click(owner: Owner, line: &Line, state: &mut State, click: &Click)
     }
 }
 
-/// The one element a block draws over the text, a menu (place 8). The first
-/// block that answers wins; the listeners of the element reach the editor.
-pub fn element(state: &mut State, cx: &mut Context<Editor>) -> Option<AnyElement> {
-    const BLOCKS: usize = 7;
+/// The inline layer and the first floating menu a block supplies (place 8).
+pub fn element(state: &mut State, cx: &mut Context<Editor>) -> impl Iterator<Item = AnyElement> {
+    let inline = embed::element(&mut state.embed, cx);
+    inline.into_iter().chain(menu(state, cx))
+}
+
+fn menu(state: &mut State, cx: &mut Context<Editor>) -> Option<AnyElement> {
+    const BLOCKS: usize = 6;
     for index in 0..=BLOCKS {
         let element = match index {
             0 => callout::element(&mut state.callout, cx),
             1 => code::element(&mut state.code, cx),
-            2 => embed::element(&mut state.embed, cx),
-            3 => list::element(&mut state.list, cx),
-            4 => quote::element(&mut state.quote, cx),
-            5 => rule::element(&mut state.rule, cx),
-            6 => table::element(&mut state.table, cx),
+            2 => list::element(&mut state.list, cx),
+            3 => quote::element(&mut state.quote, cx),
+            4 => rule::element(&mut state.rule, cx),
+            5 => table::element(&mut state.table, cx),
             #[cfg(test)]
-            7 => probe::element(&mut state.probe, cx),
+            6 => probe::element(&mut state.probe, cx),
             _ => None,
         };
         if let Some(element) = element {

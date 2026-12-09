@@ -1025,19 +1025,42 @@ pub struct Attachment { pub name: String, pub bytes: Vec<u8> }   // a picture fr
 
 ### olivin-editor: commands for formatting and for lists
 
-Actions with the keys of Obsidian's "Editing shortcuts" page, each also a command of the app's table:
-bold (`secondary-b`), italic (`secondary-i`), a link (`secondary-k`), a comment (`secondary-/`), a task box on and
-off (`secondary-l`), strikethrough, highlight and inline code (no default key), heading 1 to 6 and no heading,
-bullet list, numbered list, quote; a line up and down (`alt-up`, `alt-down`), which for a list item moves the item
-with the items below it and stays inside its list; a line deleted (`secondary-shift-k`), a line duplicated.
+```rust
+// format.rs
+pub struct EditorCommand { pub id: &'static str, pub title: &'static str, pub key: Option<&'static str>, pub action: fn() -> Box<dyn Action> }
+pub fn commands() -> &'static [EditorCommand];      // every command of the editor that a palette or a hotkey list can show
+```
 
-- Toggling: with a selection the marks go round it, or come off when it has them; without one they go round the
-  word at the caret, or as an empty pair with the caret inside.
-- Folding: a heading and a list item that has items below it can be folded from an arrow in the margin, shown
-  under the pointer and always when folded, and with `secondary-alt-left` and `secondary-alt-right` ("Folding").
-  What is folded is hidden, not changed. `Editor::folds() -> Vec<usize>` (the offsets of the folded lines) and
-  `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps the folds of a note in
-  `<vault>/.olivin/folds.json`, never in the note.
+| Command (`id`) | Default key | What it does |
+|---|---|---|
+| `editor:toggle-bold`, `-italics`, `-strikethrough`, `-highlight`, `-code`, `-comments` | `secondary-b`, `secondary-i`, none, none, none, `secondary-/` | Puts `**`, `*`, `~~`, `==`, `` ` ``, `%%` round the selection, or takes them off when they are there. |
+| `editor:insert-link` | `secondary-k` | `[selection]()` with the caret between the parentheses; for a selected URL `[](url)` with the caret between the brackets. |
+| `editor:toggle-checklist-status` | `secondary-l` | Per line: no list item → `- [ ] line`; an item without a box gets one; `[ ]` → `[x]` → `[ ]`. |
+| `editor:set-heading-1` … `-6`, `editor:remove-heading` | none | Per line: that heading level in place of the one it has; the same level again takes it off. |
+| `editor:toggle-bullet-list`, `-numbered-list`, `-blockquote` | none | Per line: the marker on or off; a numbered list counts on from the line above. |
+| `editor:swap-line-up`, `-down` | `alt-up`, `alt-down` | Moves the lines of the selection one line; a list item moves with the items below it, past its neighbour with the items below that. |
+| `editor:delete-line`, `editor:duplicate-line` | `secondary-shift-k`, none | The lines the selection touches. |
+| `editor:open-search`, `editor:open-search-replace` | `secondary-f`, `secondary-h` | The find bar. |
+
+- The keys `secondary-b` and `secondary-shift-k` are on Obsidian's help page "Editing shortcuts"; the other keys
+  and all ids are chosen here. Every key can be changed by the app (wave 3: the editor's commands in the app's
+  table).
+- Toggling a mark: with a selection the marks go round it, or come off when the selection has them directly
+  inside or directly outside; without one they go round the word at the caret, or as an empty pair with the
+  caret inside. Italic and bold do not confuse each other: `**word**` made italic is `***word***`. A selection
+  over several lines gets one pair per line that is not blank.
+- Each command is one step of undo and emits `Changed` once. The selection afterwards covers the same text.
+- Copy and cut without a selection take the line of the caret with its line end. `alt-backspace` and
+  `alt-delete` delete the word before and after the caret.
+- A single-line editor has none of these but the two word deletes.
+
+### olivin-editor: folding
+
+A heading and a list item that has items below it can be folded from an arrow in the margin, shown under the
+pointer and always when folded (o: "Folding"). What is folded is hidden, not changed. `Editor::folds() ->
+Vec<usize>` (the offsets of the folded lines) and `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps
+the folds of a note in `<vault>/.olivin/folds.json`, never in the note. Keys: none by default
+(`secondary-alt-left` and `secondary-alt-right` change the tab in the app).
 
 ### olivin-editor: reading view
 
@@ -1104,3 +1127,51 @@ Right panel tabs Tags (`LinkIndex::tags` as a tree with counts; a click searches
 (the properties of the open note as a form, written back with `set_property` through `Editor::edit`; add, remove
 and rename a property). The links tab gets a third section "Unlinked mentions" (`unlinked_mentions` for the name
 and the aliases of the note), each with a button that makes the mention a link.
+
+### olivin-vault: file times and snapshots
+
+```rust
+// vault.rs
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times { pub modified: Option<SystemTime>, pub created: Option<SystemTime> }
+impl Vault {
+    pub fn times(&self, path: &VaultPath) -> Times;      // what the file system says; `None` where it says nothing
+}
+
+// config.rs: one more part of `VaultConfig`, `"recovery"` in `<vault>/.olivin/config.json`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovery { pub on: bool, pub every_minutes: u32, pub keep_days: u32 }   // default: true, 5, 7
+pub struct VaultConfig { /* … */ pub recovery: Recovery }
+
+// snapshots.rs: whole copies of notes taken while the user works, for "file recovery".
+pub struct Snapshots { /* the folder */ }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot { pub path: VaultPath, pub taken: u64, pub bytes: u64 }       // `taken`: seconds since the Unix epoch
+impl Snapshots {
+    pub fn open(dir: impl Into<PathBuf>) -> Self;                                  // touches nothing on disk
+    pub fn take(&self, path: &VaultPath, text: &str, now: u64, every: u64) -> Result<bool, VaultError>;
+    pub fn of(&self, path: &VaultPath) -> Result<Vec<Snapshot>, VaultError>;       // newest first
+    pub fn notes(&self) -> Result<Vec<VaultPath>, VaultError>;                     // every path that has a snapshot, sorted
+    pub fn text(&self, snapshot: &Snapshot) -> Result<String, VaultError>;
+    pub fn moved(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError>;
+    pub fn prune(&self, now: u64, keep: u64) -> Result<usize, VaultError>;         // how many it deleted
+    pub fn clear(&self) -> Result<(), VaultError>;
+}
+```
+
+- `times` is for sorting the file tree by time, which costs one question to the file system per file: the scan
+  does not ask it, and `Entry` stays as it is. The app asks off the main thread, and only when the tree is sorted
+  by a time.
+- Snapshots follow Obsidian's "File recovery": whole copies, at least `every` seconds apart per note, kept for
+  `keep` seconds. `take` writes a copy when the newest one of that path is older than `every` seconds (or there is
+  none) and has another text, and says whether it wrote one. Only notes and whiteboards (`.md`, `.canvas`).
+- They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
+  vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
+  vault.
+- `moved` lets the snapshots of a note follow a rename or a move, for a folder too. Where both paths have a snapshot
+  of the same second, the one of `to` stays. `prune` deletes what is older
+  than `keep` and the folders that are empty then. A snapshot is written atomically; a file in the folder that is
+  not a whole snapshot is ignored by `of` and removed by `prune`.
+- Any `VaultPath` works: 400 bytes long, with characters that a file name of Windows cannot hold in its parts, two
+  paths that differ only in case. How a path becomes file names is not part of the contract, but `notes` gives
+  the paths back exactly.
