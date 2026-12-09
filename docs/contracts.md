@@ -1016,7 +1016,8 @@ pub struct Attachment { pub name: String, pub bytes: Vec<u8> }   // a picture fr
 ```
 
 - `edit` applies an `olivin_core::Edit` as one step of undo, keeps the caret at the same text (moved by what the
-  edit added or removed before it), emits `Changed`, and is `false` (nothing done) when the range does not fit.
+  edit added or removed before it), emits `Changed`, and is `false` (nothing done) when the range does not fit:
+  its two ends must be grapheme boundaries of the text, which is stricter than `Edit::apply`, or the edit is empty.
   `insert` replaces the selection, as typing does.
 - `Pasted`: the clipboard held a picture and no text. `Dropped`: files from outside the app were dropped on the
   text; the caret is put where they were dropped. The app writes the files into the vault and calls `insert` with

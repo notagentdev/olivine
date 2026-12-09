@@ -64,7 +64,8 @@ fn set_embeds(view: &Entity<Editor>, cx: &mut TestAppContext, embeds: Vec<(Link,
 /// before the size is known: draw again, with a short real wait, for a bounded
 /// time.
 fn wait_for_height(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usize, want: Pixels) -> Pixels {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    // Generous: the decode shares the machine with whatever else builds and tests on it.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         cx.run_until_parked();
         paint(view, cx);
@@ -74,7 +75,7 @@ fn wait_for_height(view: &Entity<Editor>, cx: &mut VisualTestContext, index: usi
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "the picture of paragraph {index} is still {got} tall after 5 s, not {want}"
+            "the picture of paragraph {index} is still {got} tall after 60 s, not {want}"
         );
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
