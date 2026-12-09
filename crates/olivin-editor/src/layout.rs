@@ -1590,6 +1590,13 @@ impl Layout {
         self.paragraphs.get(index).map(|paragraph| paragraph.font_size)
     }
 
+    /// Whether the paragraph at `index` draws the triangle of a `<details>`, and
+    /// whether the details is open.
+    #[cfg(test)]
+    pub fn paragraph_details(&self, index: usize) -> Option<bool> {
+        self.paragraphs.get(index).and_then(|paragraph| paragraph.details.as_ref()).map(|details| details.open.get())
+    }
+
     /// Where the lines of the paragraph at `index` stand.
     #[cfg(test)]
     pub fn paragraph_align(&self, index: usize) -> Option<TextAlign> {

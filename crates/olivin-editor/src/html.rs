@@ -656,18 +656,19 @@ pub(crate) fn add_links(syntax: &Syntax, text: &str, starts: &[usize], links: &m
 /// The link an `<a href>` at byte `at` of the note is: the Markdown link
 /// `[T](H)`, as a click opens it.
 pub(crate) fn link_at(text: &str, at: usize) -> Option<Link> {
-    let mut open: Option<(usize, String)> = None;
+    let mut open: Option<(usize, usize, String)> = None;
     let mut found = None;
     each_tag(text, |offset, tag| {
         if !tag.name.eq_ignore_ascii_case("a") {
             return None;
         }
         if !tag.closing {
-            open = tag.href().map(|href| (offset + tag.len, href));
+            open = tag.href().map(|href| (offset, offset + tag.len, href));
             return None;
         }
-        let (content, target) = open.take()?;
-        if content <= at && at < offset {
+        let (start, content, target) = open.take()?;
+        // A click on either tag opens the link, as a click on `[T](H)` does.
+        if start <= at && at < offset {
             found = Some(Link {
                 kind: LinkKind::Markdown,
                 target,
