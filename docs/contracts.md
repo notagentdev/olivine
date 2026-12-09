@@ -2085,3 +2085,222 @@ pub enum GraphViewEvent {
   before and after, both in the report.
 - Not built here: the controls for these settings and the menu of a node (the app: a later task); "Search
   files" as a filter of the graph (the app); the time-lapse animation.
+
+## Stage 5, wave 7
+
+Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivin, m = measured on `main`.
+
+### olivin-editor: an escaped pipe in a cell of a table
+
+- Measured (m): in the row `| a\|b | c |` of a table that is shown as a grid, the caret that walks with the right
+  arrow stops at the columns 2, 3, 4, 5, 6, 9, 10. Column 4 is between `\` and `|`. A character typed there
+  gives `| a\x|b | c |`, `backspace` there gives `| a|b | c |`: the row has one cell more and the table breaks.
+- In a table that is shown as a grid, `\|` in a cell is one character. The caret does not stop between its two
+  bytes: not with an arrow key (with and without `shift`), not with a move by word, not with a click or a drag,
+  not when the editor is given a selection (`set_selection`, a match of the find row). An end of a selection
+  that would be there is behind the pipe (c).
+- `backspace` behind it and `delete` in front of it take both bytes. Typed and pasted text never goes between
+  the two bytes.
+- The same holds for a table inside a quote, a callout and a list item. In Source mode a table is lines of text:
+  `\` and `|` are two characters there, as before.
+- Speed: one character typed into a note of 300,000 bytes costs what it cost before (the benchmark of the crate,
+  within 10 %).
+
+### olivin (the app): the search panel uses all the terms
+
+- Today (m): the panel has its field and its results. `Session::search` calls `SearchIndex::search` on the main
+  thread for every key (`workspace.rs`, `SearchPanelEvent::Query`). The index of wave 6 can do more
+  (`search_with`, `SearchOptions`, `SearchOutcome`, `Query::explain`, `set_times`), and one search can take
+  long: `section:(a b)` over 10,000 notes 75 ms, a slow regular expression 315 ms.
+- **Off the main thread.** A search runs on a background thread with a copy of the index (m: the copy of an
+  index of 10,000 notes costs 1.3 ms). The panel shows the results it has until the answer is there. Only the
+  answer to the newest request (the text and the options) is shown; an older answer is dropped. A request that
+  has no answer after 200 ms shows "Searching…" in the count line (c). A change of a note while the panel shows
+  results starts the search again, as today.
+- **The options row** stands below the field (o: "Search": "Change case sensitivity", "Change result sort
+  order", "Copy search results", "Configure search settings"; the look: `docs/design.md`, "Search panel:
+  options"):
+  - "Match case", a switch. On: `SearchOptions::match_case`.
+  - The order, a menu of the seven values of `SearchSort` in their order: "Relevance" (c: the order of today,
+    the first value), "File name (A to Z)", "File name (Z to A)", "Modified time (new to old)", "Modified time
+    (old to new)", "Created time (new to old)", "Created time (old to new)". The value in use has a check mark.
+  - "More options", a menu: "Explain search term", "Collapse results", "Show more context" (three switches, each
+    with a check mark when it is on) and "Copy search results".
+- **The times of a note.** The session gives the index the times of a note (`Vault::times`,
+  `SearchIndex::set_times`) wherever it gives it the text of that note: when the vault is read, when a note is
+  saved, when a file changes on disk, when a file is renamed.
+- **Explain search term:** the lines of `Query::explain()` stand between the options row and the results, one
+  row per line; the two spaces a line begins with per depth are an inset.
+- **Collapse results:** only the rows of the notes with their counts, no line of a note.
+- **Show more context:** a hit shows its line and, in fainter text, the line before it and the line behind it
+  in the note (c), each cut to 200 bytes on a character boundary; an empty line is not shown. For this,
+  `SearchIndex` of `olivin-index` gets `pub fn text(&self, path: &VaultPath) -> Option<Arc<str>>`: the text of a
+  note as it was given to `set`.
+- **Cut short:** when `SearchOutcome::cut_short` is true, a line below the count line says "The search took too
+  long: some notes may be missing." (c).
+- **Copy search results:** puts one line per note of the results on the clipboard, in their order:
+  `- [[<the path without ".md">]]` and a line break (c). A file that is no note keeps its whole path. The notice
+  "Copied <n> results" follows.
+- "Match case", the order and the three switches are kept in the settings file and are there after the next
+  start (c). A settings file without them gives: off, "Relevance", off, off, off.
+- Not built: the results of a search in a note (the `query` code block); a history of searches.
+
+### olivin (the app): pinned tabs, closing many tabs, a closed tab again, a new tab
+
+- Today (m): the menu of a tab has "Split right", "Split down", the two moves, "Start presentation" and "Close"
+  (`groups.rs`, `TAB_MENU_ITEMS`). The commands "Close tab" (`secondary-w`), "Next tab", "Previous tab" and "Go
+  to tab 1" to "Go to tab 9" are there. Every tab shows a file or the graph (`workspace.rs`, `Target`).
+- **Pin** (o: "Tabs", "Pin a tab"). The menu of a tab has "Pin", for a pinned tab "Unpin". The command "Toggle
+  pin of the tab" (`workspace:toggle-pin`, no key) does it for the active tab. A pinned tab:
+  - shows the icon `Pinned` where its close button was; a click on the icon unpins it;
+  - stands in front of every tab of its group that is not pinned. Pinning moves it behind the last pinned tab
+    of its group; unpinning moves it there too, where it is the first tab that is not pinned. A drag or a move
+    that would put a tab on the wrong side of that border puts it at the border (c). A pinned tab that goes to
+    another group is pinned there;
+  - is not closed by "Close", "Close tab", a click with the middle button, or one of the three commands below.
+    It is closed when its file is deleted and when its vault closes;
+  - keeps its pin in the layout file and in a saved layout. A file without the field reads as not pinned.
+  When a note is open in two groups, each of its tabs has its own pin.
+- **Closing many.** The menu of a tab has "Close others", "Close tabs to the right" and "Close all", below
+  "Close". The commands "Close other tabs", "Close tabs to the right" and "Close all tabs" (no keys) do the same
+  for the active tab. Each closes tabs of that one group, each as "Close" closes a tab, and leaves the pinned
+  tabs. "Close all" on the last group of the window leaves what "Close" on its last tab leaves.
+- **A closed tab again.** The command "Reopen closed tab" (`workspace:reopen-tab`; no key at first, because
+  `secondary-shift-t` is the theme (m)). The workspace remembers the last 20 tabs that were closed in this
+  session (c): what each showed, its group and its place in the strip. The command opens the newest one again:
+  in its group at its place when that group is still there, else as the last tab of the active group. An entry
+  whose file is gone, or that is open again in that group, is skipped and the next one is taken. Closing the
+  vault forgets the list. A tab that closed because its file was deleted is not remembered.
+- **A new tab** (o: "Tabs", "Open a new tab"). The command "New tab" (`workspace:new-tab`, `secondary-t`) and a
+  button `Add` behind the last tab of every strip open an empty tab in that group (the look: `docs/design.md`,
+  "Tabs: pin and the empty tab"). Its title is "New tab". Its document says "No file is open" and has three
+  rows that are buttons: "Create new note", "Go to file" and "Close", each with the key of its command. A file
+  that is opened while an empty tab is the active tab of the group it opens in takes the place of that tab.
+  An empty tab closes as any tab. It has no "Pin", no "Split right", no "Split down" and no "Start
+  presentation" in its menu; it is not in the history of back and forward, not in the list of closed tabs and
+  not in the layout file (c).
+- Not built: stacked tabs; a tab in a window of its own; a file dragged from the tree into a group.
+
+### olivin-whiteboard: selecting, moving and sizing cards
+
+```rust
+/// How the board behaves. `Default`: both snaps on, `read_only` off (c).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BoardSettings { pub snap_to_grid: bool, pub snap_to_objects: bool, pub read_only: bool }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrange {
+    AlignLeft, AlignCenter, AlignRight, AlignTop, AlignMiddle, AlignBottom,
+    Row, Column, Grid,
+    DistributeHorizontal, DistributeVertical,
+    JustifyHorizontal, JustifyVertical,
+}
+
+impl WhiteboardView {
+    pub fn settings(&self) -> BoardSettings;
+    pub fn set_settings(&mut self, settings: BoardSettings, cx: &mut Context<Self>);
+    /// Moves or sizes the selected cards. One step of undo.
+    pub fn arrange(&mut self, how: Arrange, cx: &mut Context<Self>);
+}
+```
+
+- Today (m, `src/interact.rs`): a press on a card selects it, with `shift` it is added or removed; a drag on a
+  card moves the selection; a drag on the empty board moves the camera; the one selected card has one handle at
+  its bottom right corner; the wheel moves the camera and zooms with `secondary`.
+- **A drag on the empty board draws a selection box** (o: "Canvas", "Select cards"). When the button comes up,
+  every card the box touches is selected; with `shift` held they are added to the selection of before. A press
+  on the empty board without a drag clears the selection, as today.
+- **The camera** (o: "Pan the canvas", "Zoom the canvas") moves with a drag of the middle button, with a drag of
+  the left button while `space` is held, and with the wheel as today. The wheel zooms with `secondary`, as
+  today, and with `space` held.
+- **Moving** (o: "Arrange cards"). With `alt` held when the drag starts, the drag moves a copy of the selection:
+  the copies have new ids, a link between two copied cards is copied with them, the originals stay where they
+  are, and the copies are the selection. With `shift` held, the selection moves along one axis only: the one in
+  which the pointer is further from where the drag started.
+- **Sizing** (o: "Resize a card"). The one selected card has eight handles: its four edges and its four corners.
+  A drag on an edge moves that edge, a drag on a corner moves the two edges of it; the opposite edges stay. The
+  smallest size is the one of today. With `shift` held the card keeps the ratio of width to height it had when
+  the drag started.
+- **Snapping** (o: "Canvas settings") while cards are moved or sized:
+  - `snap_to_grid`: the edges that move take multiples of 20 board units, the step of the dots.
+  - `snap_to_objects`: when an edge or the middle of the box that moves is nearer than 8 view pixels to an edge
+    or the middle of a card that does not move and is in the view, it takes that coordinate, and a guide line
+    shows there (the look: `docs/design.md`, "Whiteboard: selecting and sizing"). On an axis where a card is
+    found, the card wins over the grid.
+  - `space` held during the move or the sizing: no snapping.
+- **`read_only`:** no input changes the document: no move, no sizing, no new card, no new link, no edit of a
+  text, no delete, no undo and no redo, no `arrange`. Selecting, the camera and opening a file card work.
+- **`arrange`** (o: "Align and arrange cards") needs two selected cards or more, the two "distribute" values
+  three; else nothing changes. "The box" is the smallest rectangle around the selected cards before the change.
+  - `AlignLeft`, `AlignCenter`, `AlignRight`: every card has its left edge, its middle or its right edge at that
+    of the box. `AlignTop`, `AlignMiddle`, `AlignBottom`: the same for top, middle and bottom.
+  - `Row`: the cards in the order of their left edges, side by side from the left edge of the box, 20 apart
+    (c), their tops at the top of the box. `Column`: in the order of their top edges, one below the other from
+    the top of the box, 20 apart, their left edges at the left of the box. `Grid`: in the order of their top
+    edges and then their left edges, in rows of ⌈√n⌉ cards; a cell is as wide as the widest and as high as the
+    highest card; cells are 20 apart; the first cell is at the top left corner of the box (c).
+  - `DistributeHorizontal`: the card at the far left and the one at the far right stay; the others, in the order
+    of their left edges, stand so that the gaps between neighbours are equal. `DistributeVertical`: the same
+    from top to bottom.
+  - `JustifyHorizontal`: every card gets the left edge and the width of the box. `JustifyVertical`: the top and
+    the height.
+  - A group that is selected moves as `CanvasDoc::move_nodes` moves it: with the cards inside it. Every
+    coordinate is a whole board unit.
+- Every change of the document is one step of undo and sends `WhiteboardEvent::Changed`, as today.
+- Not built here: the controls for `arrange` and the settings, the menus (a later task); links (the next
+  section).
+
+### olivin-whiteboard: links between cards
+
+```rust
+/// Where a link has arrowheads (o: "Nondirectional", "Unidirectional", "Bidirectional").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkDirection { None, Forward, Both }
+
+impl WhiteboardView {
+    /// The ids of the selected links.
+    pub fn selected_links(&self) -> Vec<String>;
+    /// The direction all selected links have; `None` when they differ or no link is selected.
+    pub fn link_direction(&self) -> Option<LinkDirection>;
+    pub fn set_link_direction(&mut self, direction: LinkDirection, cx: &mut Context<Self>);
+    /// Gives every selected card and link this colour: `None` takes the colour away, "1" to "6" is a preset,
+    /// "#rrggbb" a colour of its own. Any other text changes nothing.
+    pub fn set_color(&mut self, color: Option<String>, cx: &mut Context<Self>);
+    /// Starts the edit of the label of the one selected link.
+    pub fn edit_label(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// Takes the label of every selected link away.
+    pub fn remove_label(&mut self, cx: &mut Context<Self>);
+    /// Moves the camera to the card at the end of the one selected link that is further from the middle of
+    /// the view. The zoom stays.
+    pub fn follow_link(&mut self, cx: &mut Context<Self>);
+}
+```
+
+- Today (m): a drag from a port of the one selected card to another card makes a link (`interact.rs`,
+  `connect`); released on the empty board it makes nothing. A link cannot be selected, changed or removed but
+  with a card of it. The fields of `olivin_canvas::Edge` are public (`from_side`, `to_side`, `from_end`,
+  `to_end`, `color`, `label`), and an arrowhead is drawn at every end that is `End::Arrow`.
+- **Selecting a link** (o: "Canvas", "Connect cards"). A click nearer than 6 view pixels to the curve of a link,
+  or on its label, selects that link and clears the selection of before; with `shift` the link is added or
+  removed. A card under the pointer wins over a link. `delete` and `backspace` remove the selected links with
+  the selected cards, as one step of undo. "Select all" and a selection box select cards, not links (c).
+- **The two ends.** A link that is selected, or that the pointer is over, shows a round handle at each end. A
+  drag on a handle moves that end: released over another card, the link ends at that card, at the side that is
+  nearest to the pointer; released on the empty board, the link is removed; released over the card of its
+  other end, nothing changes (c).
+- **A card from a link.** A drag from a port that is released on the empty board makes a text card there, of
+  the size a double click makes, with its middle at the pointer; the link goes to it, it is the selection, and
+  its text is being edited. One step of undo takes the card and the link away.
+- **The label** (o: "Add a label to a connection"). A double click on a link, and `edit_label`, open a field at
+  the middle of the link with the label in it. `enter`, `escape` and a click elsewhere end the edit and keep
+  the text; a text of only white space takes the label away.
+- **Direction:** `None` writes `fromEnd` "none" and `toEnd` "none"; `Forward` writes `fromEnd` "none" and
+  `toEnd` "arrow"; `Both` writes "arrow" for both. Reading: an end without a value is what
+  `Edge::start_end` and `Edge::finish_end` say.
+- Each of `set_link_direction`, `set_color`, `remove_label`, an end of a label edit that changed the text, and
+  a drag of an end is one step of undo and sends `WhiteboardEvent::Changed`. A call that changes nothing makes
+  no step and sends nothing.
+- Speed: finding the link under the pointer on a board of 2,000 links takes less than 1 ms (an ignored test
+  prints the time).
+- Not built here: the controls and the menus for these functions (a later task); a link that starts and ends
+  at the same card.
