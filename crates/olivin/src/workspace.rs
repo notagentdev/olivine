@@ -2449,6 +2449,8 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
+            // The browser of the system is the host's to open, and it does not yet.
+            WhiteboardEvent::OpenUrl(_) => {}
         }
     }
 

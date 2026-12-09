@@ -127,8 +127,13 @@ pub fn middle(doc: &CanvasDoc, id: &str) -> Option<Vec2> {
 
 /// The size of the label patch of `label`, in view pixels.
 pub fn label_size(label: &str) -> Vec2 {
-    let text = label.chars().count() as f32 * LABEL_SIZE * CHAR_SHARE;
-    Vec2::new((text + LABEL_PATCH * 2.0).max(LABEL_FIELD), LABEL_SIZE * LINE_HEIGHT)
+    label_size_at(label, LABEL_SIZE)
+}
+
+/// The size of the field of `label` written in `font_size`, in view pixels.
+pub fn label_size_at(label: &str, font_size: f32) -> Vec2 {
+    let text = label.chars().count() as f32 * font_size * CHAR_SHARE;
+    Vec2::new((text + LABEL_PATCH * 2.0).max(LABEL_FIELD), font_size * LINE_HEIGHT)
 }
 
 /// The box the label of a link takes around its middle, in world units at
@@ -390,7 +395,7 @@ fn segment(a: Vec2, b: Vec2, point: Vec2) -> f32 {
 
 /// Records the state before a change, unless there was no change. True when
 /// the document changed.
-fn record(history: &mut History, doc: &CanvasDoc, before: CanvasDoc) -> bool {
+pub(crate) fn record(history: &mut History, doc: &CanvasDoc, before: CanvasDoc) -> bool {
     if *doc == before {
         return false;
     }
