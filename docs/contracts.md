@@ -1025,19 +1025,42 @@ pub struct Attachment { pub name: String, pub bytes: Vec<u8> }   // a picture fr
 
 ### olivin-editor: commands for formatting and for lists
 
-Actions with the keys of Obsidian's "Editing shortcuts" page, each also a command of the app's table:
-bold (`secondary-b`), italic (`secondary-i`), a link (`secondary-k`), a comment (`secondary-/`), a task box on and
-off (`secondary-l`), strikethrough, highlight and inline code (no default key), heading 1 to 6 and no heading,
-bullet list, numbered list, quote; a line up and down (`alt-up`, `alt-down`), which for a list item moves the item
-with the items below it and stays inside its list; a line deleted (`secondary-shift-k`), a line duplicated.
+```rust
+// format.rs
+pub struct EditorCommand { pub id: &'static str, pub title: &'static str, pub key: Option<&'static str>, pub action: fn() -> Box<dyn Action> }
+pub fn commands() -> &'static [EditorCommand];      // every command of the editor that a palette or a hotkey list can show
+```
 
-- Toggling: with a selection the marks go round it, or come off when it has them; without one they go round the
-  word at the caret, or as an empty pair with the caret inside.
-- Folding: a heading and a list item that has items below it can be folded from an arrow in the margin, shown
-  under the pointer and always when folded, and with `secondary-alt-left` and `secondary-alt-right` ("Folding").
-  What is folded is hidden, not changed. `Editor::folds() -> Vec<usize>` (the offsets of the folded lines) and
-  `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps the folds of a note in
-  `<vault>/.olivin/folds.json`, never in the note.
+| Command (`id`) | Default key | What it does |
+|---|---|---|
+| `editor:toggle-bold`, `-italics`, `-strikethrough`, `-highlight`, `-code`, `-comments` | `secondary-b`, `secondary-i`, none, none, none, `secondary-/` | Puts `**`, `*`, `~~`, `==`, `` ` ``, `%%` round the selection, or takes them off when they are there. |
+| `editor:insert-link` | `secondary-k` | `[selection]()` with the caret between the parentheses; for a selected URL `[](url)` with the caret between the brackets. |
+| `editor:toggle-checklist-status` | `secondary-l` | Per line: no list item → `- [ ] line`; an item without a box gets one; `[ ]` → `[x]` → `[ ]`. |
+| `editor:set-heading-1` … `-6`, `editor:remove-heading` | none | Per line: that heading level in place of the one it has; the same level again takes it off. |
+| `editor:toggle-bullet-list`, `-numbered-list`, `-blockquote` | none | Per line: the marker on or off; a numbered list counts on from the line above. |
+| `editor:swap-line-up`, `-down` | `alt-up`, `alt-down` | Moves the lines of the selection one line; a list item moves with the items below it, past its neighbour with the items below that. |
+| `editor:delete-line`, `editor:duplicate-line` | `secondary-shift-k`, none | The lines the selection touches. |
+| `editor:open-search`, `editor:open-search-replace` | `secondary-f`, `secondary-h` | The find bar. |
+
+- The keys `secondary-b` and `secondary-shift-k` are on Obsidian's help page "Editing shortcuts"; the other keys
+  and all ids are chosen here. Every key can be changed by the app (wave 3: the editor's commands in the app's
+  table).
+- Toggling a mark: with a selection the marks go round it, or come off when the selection has them directly
+  inside or directly outside; without one they go round the word at the caret, or as an empty pair with the
+  caret inside. Italic and bold do not confuse each other: `**word**` made italic is `***word***`. A selection
+  over several lines gets one pair per line that is not blank.
+- Each command is one step of undo and emits `Changed` once. The selection afterwards covers the same text.
+- Copy and cut without a selection take the line of the caret with its line end. `alt-backspace` and
+  `alt-delete` delete the word before and after the caret.
+- A single-line editor has none of these but the two word deletes.
+
+### olivin-editor: folding
+
+A heading and a list item that has items below it can be folded from an arrow in the margin, shown under the
+pointer and always when folded (o: "Folding"). What is folded is hidden, not changed. `Editor::folds() ->
+Vec<usize>` (the offsets of the folded lines) and `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps
+the folds of a note in `<vault>/.olivin/folds.json`, never in the note. Keys: none by default
+(`secondary-alt-left` and `secondary-alt-right` change the tab in the app).
 
 ### olivin-editor: reading view
 
