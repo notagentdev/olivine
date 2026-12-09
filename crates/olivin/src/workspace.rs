@@ -58,6 +58,7 @@ use crate::named;
 use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{self, Palette, PaletteEvent};
 use crate::properties::{PropertiesEvent, PropertiesPanel};
+use crate::properties_all::AllPropertiesEvent;
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
@@ -347,6 +348,18 @@ impl Workspace {
         let bookmarks = bookmarks::panel(session.vault(), window, cx);
         cx.subscribe_in(&properties, window, |this, _, event: &PropertiesEvent, _, cx| this.write_property(event, cx))
             .detach();
+        cx.subscribe_in(&properties, window, |this, _, event: &AllPropertiesEvent, window, cx| match event {
+            AllPropertiesEvent::ModeChanged => this.set_properties(cx),
+            AllPropertiesEvent::Search(query) => {
+                if this.search.is_none() {
+                    this.toggle_search(window, cx);
+                }
+                if let Some(panel) = this.search.clone() {
+                    panel.update(cx, |panel, cx| panel.set_query(query.clone(), cx));
+                }
+            }
+        })
+        .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
             let TagsEvent::Search(tag) = event;
             if this.search.is_none() {
@@ -923,6 +936,15 @@ impl Workspace {
         if !self.links_shown || self.right_tab != settings::RightTab::Properties {
             return;
         }
+        if self.properties.read(cx).all.shown {
+            let index = self.session.search_index();
+            self.properties.update(cx, |panel, cx| {
+                if panel.all.set_index(index) {
+                    cx.notify();
+                }
+            });
+            return;
+        }
         let (note, properties) = match self.active.and_then(|index| self.tabs.get(index)) {
             Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
                 (Some(path.clone()), olivin_markdown::properties(view.read(cx).text()))
@@ -935,7 +957,7 @@ impl Workspace {
 
     /// Shows the properties again a moment after the last key, when their tab is shown.
     fn properties_later(&mut self, target: Target, generation: u64, cx: &mut Context<Self>) {
-        if self.right_tab != settings::RightTab::Properties {
+        if self.right_tab != settings::RightTab::Properties || self.properties.read(cx).all.shown {
             return;
         }
         cx.spawn(async move |this, cx| {

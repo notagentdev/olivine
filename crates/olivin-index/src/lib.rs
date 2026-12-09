@@ -15,12 +15,16 @@ mod edits;
 mod local;
 mod mentions;
 mod names;
+mod properties;
+#[cfg(test)]
+mod properties_tests;
 mod query;
 mod search;
 mod tags;
 
 pub use edits::LinkEdit;
 pub use names::{NameMatch, match_names};
+pub use properties::{PropertyCount, PropertyFact, PropertyKind};
 pub use query::{FileFacts, Query};
 pub use search::{LineHit, SearchIndex, SearchResult};
 pub use tags::TagCount;
