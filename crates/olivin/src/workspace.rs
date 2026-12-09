@@ -7,6 +7,10 @@
 
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "board_menu.rs"]
+pub(crate) mod board_menu;
+#[path = "board_picker.rs"]
+pub(crate) mod board_picker;
 #[path = "bookmarks.rs"]
 mod bookmarks;
 #[path = "composer.rs"]
@@ -351,9 +355,16 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// The menu of the board in front, while it is on screen.
+    board_menu: Option<board_menu::BoardMenu>,
+    /// The picker of the board in front, while it is on screen.
+    board_picker: Option<Entity<board_picker::BoardPicker>>,
     /// What the commands asked the system to show or open, which a test window cannot.
     #[cfg(test)]
     system_requests: Vec<file_actions::SystemRequest>,
+    /// The addresses the board asked to open, which a test window cannot.
+    #[cfg(test)]
+    board_urls: Vec<String>,
     /// The popover with what a hovered link leads to.
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
@@ -537,8 +548,12 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            board_menu: None,
+            board_picker: None,
             #[cfg(test)]
             system_requests: Vec::new(),
+            #[cfg(test)]
+            board_urls: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
@@ -1758,12 +1773,14 @@ impl Workspace {
         let property_rename = self.property_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
+        let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
             && switcher.is_none()
             && layouts.is_none()
             && property_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
+            && board_picker.is_none()
         {
             return;
         }
@@ -2244,13 +2261,28 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else { return };
         let TabKind::Canvas(view) = &tab.kind else { return };
         let view = view.clone();
-        let files = card_files(view.read(cx).doc());
+        let parts = card_parts(view.read(cx).doc());
+        // Every key the board looks a text up by: each file, and each narrowing of it.
+        let mut keys: Vec<String> = Vec::new();
+        let mut files: Vec<String> = Vec::new();
+        for (file, subpath) in &parts {
+            if !files.contains(file) {
+                files.push(file.clone());
+            }
+            for key in [file.clone(), part_key(file, subpath.as_deref())] {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+        }
         let session = &self.session;
         let Some(tab) = self.tabs.get_mut(index) else { return };
         // A card that is gone takes its text with it, so a card added back is read again.
         let cached = tab.file_texts.len();
-        tab.file_texts.retain(|file, _| files.contains(file));
+        tab.file_texts.retain(|key, _| keys.contains(key));
         let mut changed = tab.file_texts.len() != cached;
+        // The files whose whole text the board was given again, so their parts are worked out anew.
+        let mut reread: Vec<String> = Vec::new();
         for file in &files {
             if tab.file_texts.contains_key(file) && !again.iter().any(|path| path.as_str() == file) {
                 continue;
@@ -2258,6 +2290,7 @@ impl Workspace {
             let text = VaultPath::new(file)
                 .filter(|path| path.kind() == FileKind::Note)
                 .and_then(|path| session.read_note(&path).ok());
+            reread.push(file.clone());
             match text {
                 Some(text) => {
                     if tab.file_texts.get(file) != Some(&text) {
@@ -2268,11 +2301,27 @@ impl Workspace {
                 None => changed |= tab.file_texts.remove(file).is_some(),
             }
         }
+        // A narrowed card shows one part of the note: a missing part shows the whole note.
+        for (file, subpath) in &parts {
+            let Some(subpath) = subpath.as_deref() else { continue };
+            let key = part_key(file, Some(subpath));
+            if tab.file_texts.contains_key(&key) && !reread.contains(file) {
+                continue;
+            }
+            let Some(whole) = tab.file_texts.get(file).cloned() else { continue };
+            let text = crate::embeds::part(&whole, Some(subpath.trim().trim_start_matches('#')))
+                .and_then(|part| part.shown(&whole))
+                .unwrap_or(whole);
+            if tab.file_texts.get(&key) != Some(&text) {
+                tab.file_texts.insert(key, text);
+                changed = true;
+            }
+        }
         if !changed {
             return;
         }
         let texts: HashMap<String, String> =
-            files.iter().filter_map(|file| tab.file_texts.get(file).map(|text| (file.clone(), text.clone()))).collect();
+            keys.iter().filter_map(|key| tab.file_texts.get(key).map(|text| (key.clone(), text.clone()))).collect();
         view.update(cx, |view, cx| view.set_file_texts(texts, cx));
     }
 
@@ -2493,10 +2542,10 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
-            // The browser of the system is the host's to open, and it does not yet.
-            WhiteboardEvent::OpenUrl(_) => {}
-            // The host does not serve the menu or the file picker yet.
-            WhiteboardEvent::Menu { .. } | WhiteboardEvent::PickFile { .. } => {}
+            // The browser of the system is the host's to open.
+            WhiteboardEvent::OpenUrl(address) => self.open_board_address(address, cx),
+            WhiteboardEvent::Menu { target, position } => self.open_board_menu(target.clone(), *position, window, cx),
+            WhiteboardEvent::PickFile { kind, at } => self.pick_board_file(*kind, *at, window, cx),
         }
     }
 
@@ -2579,6 +2628,7 @@ impl Render for Workspace {
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
@@ -2586,6 +2636,7 @@ impl Render for Workspace {
             (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
         let tab_menu = self.tab_menu(cx);
         let graph_menu = self.graph_menu(cx);
+        let board_menu = self.board_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
             self.splitter(Splitter::Links, "splitter-right", cx),
@@ -2605,7 +2656,8 @@ impl Render for Workspace {
                     && self.layouts.picker.is_none()
                     && self.property_rename.dialog.is_none()
                     && self.move_file.is_none()
-                    && self.delete_file.is_none(),
+                    && self.delete_file.is_none()
+                    && self.board_picker.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
@@ -2748,6 +2800,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
                 this.move_active_file(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
+                this.jump_to_group(window, cx);
+            }))
             .child(header)
             .child(
                 div()
@@ -2785,6 +2840,7 @@ impl Render for Workspace {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
             .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
             .children(graph_menu)
+            .children(board_menu)
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
@@ -3164,20 +3220,31 @@ fn ribbon_button(id: &str, name: IconName, what: impl Into<SharedString> + 'stat
     chrome_icon_button(id, name, theme, theme.text_muted, theme.text).tooltip(olivin_ui::tooltip(what))
 }
 
-/// The files a whiteboard shows on file cards, without repeats, in document order.
-fn card_files(doc: &CanvasDoc) -> Vec<String> {
-    let mut files: Vec<String> = Vec::new();
+/// The files a whiteboard shows on file cards, and how far each card is
+/// narrowed, without repeats, in document order.
+fn card_parts(doc: &CanvasDoc) -> Vec<(String, Option<String>)> {
+    let mut parts: Vec<(String, Option<String>)> = Vec::new();
     for node in &doc.nodes {
         if node.kind != NodeType::File {
             continue;
         }
-        if let Some(file) = &node.file
-            && !files.contains(file)
-        {
-            files.push(file.clone());
+        let Some(file) = &node.file else { continue };
+        let subpath = node.subpath.as_ref().map(|subpath| subpath.trim()).filter(|subpath| !subpath.is_empty());
+        let part = (file.clone(), subpath.map(str::to_string));
+        if !parts.contains(&part) {
+            parts.push(part);
         }
     }
-    files
+    parts
+}
+
+/// The key a whiteboard looks a card's text up by: the file, and the heading
+/// or block the card is narrowed to.
+fn part_key(file: &str, subpath: Option<&str>) -> String {
+    match subpath {
+        Some(subpath) => format!("{file}{subpath}"),
+        None => file.to_string(),
+    }
 }
 
 /// What activating a graph node does.

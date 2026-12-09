@@ -245,6 +245,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:delete",
         "file:duplicate",
         "file:move",
+        "canvas:jump-to-group",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();

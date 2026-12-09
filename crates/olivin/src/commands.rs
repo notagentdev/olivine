@@ -113,6 +113,7 @@ commands! {
     DeleteFile, "file:delete", "Delete current file", None;
     Duplicate, "file:duplicate", "Make a copy of the current file", None;
     MoveFile, "file:move", "Move current file to another folder", None;
+    JumpToGroup, "canvas:jump-to-group", "Jump to group", None;
 }
 
 pub fn all() -> &'static [Command] {

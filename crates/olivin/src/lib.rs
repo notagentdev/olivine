@@ -57,6 +57,8 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod board_tests;
+#[cfg(test)]
 mod bookmarks_tests;
 #[cfg(test)]
 mod commands_tests;
