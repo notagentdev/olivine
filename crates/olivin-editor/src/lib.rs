@@ -328,7 +328,9 @@ impl Editor {
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         let version = self.buffer.version();
         self.buffer.set_text(text);
-        self.folds_after_edit(self.buffer.version() != version, cx);
+        if self.buffer.version() != version {
+            self.folds_after_edit(true, cx);
+        }
         // The blocks keep what they drew of the text that is gone no longer.
         *self.state.borrow_mut() = blocks::State::default();
         self.state.borrow_mut().embed.set_nested(self.passages.is_child());

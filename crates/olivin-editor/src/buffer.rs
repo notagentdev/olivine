@@ -79,7 +79,7 @@ impl Buffer {
         if text == self.text {
             return;
         }
-        self.last_splice = None;
+        self.last_splice = crate::fold::Splice::reload(&self.text, &text);
         self.text = text;
         self.anchor = 0;
         self.head = 0;

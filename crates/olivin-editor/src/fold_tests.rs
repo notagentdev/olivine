@@ -220,6 +220,42 @@ fn folds_follow_edits_above_and_on_the_heading(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reloading_a_note_keeps_unchanged_folds_and_only_reports_moved_or_removed_ones(cx: &mut TestAppContext) {
+    let (view, cx) = open(HEADINGS, cx);
+    set(&view, cx, &[0]);
+    let log = events(&view, cx);
+    let appended = format!("{HEADINGS}\nmore💡");
+    view.update(cx, |v, cx| v.set_text(appended.clone(), cx));
+    assert_eq!(folds(&view, cx), [0]);
+    assert!(log.borrow().is_empty());
+
+    let prefix = "# Before\n";
+    let prefixed = format!("{prefix}{appended}");
+    let c = prefixed.find("# C").unwrap();
+    view.update(cx, |v, cx| v.set_text(prefixed.clone(), cx));
+    assert_eq!(folds(&view, cx), [prefix.len()]);
+    assert_eq!(log.take(), [EditorEvent::FoldsChanged]);
+    view.update(cx, |v, cx| v.set_text(appended, cx));
+    assert_eq!(folds(&view, cx), [0]);
+    assert_eq!(log.take(), [EditorEvent::FoldsChanged]);
+
+    view.update(cx, |v, cx| v.set_text(prefixed.clone(), cx));
+    assert_eq!(log.take(), [EditorEvent::FoldsChanged]);
+    set(&view, cx, &[prefix.len(), c]);
+    let changed = prefixed.replace("beta", "Beta");
+    view.update(cx, |v, cx| v.set_text(changed.clone(), cx));
+    assert_eq!(folds(&view, cx), [c]);
+    assert_eq!(log.take(), [EditorEvent::FoldsChanged]);
+    view.update(cx, |v, cx| v.set_text(changed.clone(), cx));
+    assert_eq!(folds(&view, cx), [c]);
+    assert!(log.borrow().is_empty());
+
+    view.update(cx, |v, cx| v.set_text(changed.replace("# C", "# Cd"), cx));
+    assert!(folds(&view, cx).is_empty());
+    assert_eq!(log.take(), [EditorEvent::FoldsChanged]);
+}
+
+#[gpui::test]
 fn find_host_edits_and_undo_inside_a_fold_reveal_it(cx: &mut TestAppContext) {
     let (view, cx) = open(HEADINGS, cx);
     set(&view, cx, &[0]);

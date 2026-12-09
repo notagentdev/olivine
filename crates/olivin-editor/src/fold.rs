@@ -36,6 +36,7 @@ pub(crate) struct Splice {
     end: usize,
     plain: bool,
     append_line: bool,
+    reload: bool,
 }
 
 impl Splice {
@@ -51,7 +52,28 @@ impl Splice {
             && previous == Some(&b'\n')
             && replacement.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
             && replacement.bytes().all(word_text);
-        Self { end: old.start + replacement.len(), old, plain, append_line }
+        Self { end: old.start + replacement.len(), old, plain, append_line, reload: false }
+    }
+
+    pub(crate) fn reload(old: &str, new: &str) -> Option<Self> {
+        let mut splice = Self::between(old, new)?;
+        let start = splice.old.start;
+        if splice.old.is_empty() || start == splice.end {
+            // Prefer a whole-line splice when adjacent lines share a prefix.
+            let line_start = old.get(..start)?.rfind('\n').map_or(0, |lf| lf + 1);
+            let prefix = old.get(line_start..start)?;
+            let old_end = splice.old.end - prefix.len();
+            let new_end = splice.end - prefix.len();
+            if let (Some(removed), Some(inserted)) = (old.get(line_start..old_end), new.get(line_start..new_end))
+                && (removed.ends_with('\n') || inserted.ends_with('\n'))
+                && old.get(old_end..splice.old.end) == Some(prefix)
+                && new.get(new_end..splice.end) == Some(prefix)
+            {
+                splice = Self::new(old, line_start..old_end, inserted);
+            }
+        }
+        splice.reload = true;
+        Some(splice)
     }
 
     pub(crate) fn between(old: &str, new: &str) -> Option<Self> {
@@ -78,6 +100,17 @@ impl Splice {
         } else {
             self.old.start
         }
+    }
+
+    fn changes_reloaded_heading(&self, fold: &Fold, text: &str) -> bool {
+        if !self.reload || self.old.start >= fold.hidden.start {
+            return false;
+        }
+        if self.old.is_empty() && self.old.start == fold.start {
+            // Whole lines inserted before the heading leave its text alone.
+            return text.get(..self.end).is_some_and(|before| !before.ends_with('\n'));
+        }
+        self.old.end > fold.start
     }
 
     fn touches(&self, hidden: &Range<usize>) -> bool {
@@ -341,7 +374,9 @@ impl Editor {
             .active
             .iter()
             .filter(|fold| {
-                !(splice.touches(&fold.hidden) || splice.old.start <= fold.start && splice.old.end >= fold.hidden.start)
+                !(splice.touches(&fold.hidden)
+                    || splice.changes_reloaded_heading(fold, self.text())
+                    || splice.old.start <= fold.start && splice.old.end >= fold.hidden.start)
             })
             .cloned()
             .collect();
