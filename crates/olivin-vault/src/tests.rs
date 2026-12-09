@@ -8,6 +8,7 @@ use olivin_core::VaultPath;
 use tempfile::{TempDir, tempdir};
 
 use super::*;
+use crate::vault::Trash;
 
 fn new_vault() -> (TempDir, Vault) {
     let dir = tempdir().unwrap();
@@ -152,6 +153,34 @@ fn delete_moves_into_the_trash() {
     vault.write(&path("box/inner.md"), "inner").unwrap();
     vault.delete(&path("box")).unwrap();
     assert!(vault.root().join(".trash").join("box").join("inner.md").exists());
+}
+
+#[test]
+fn delete_as_permanent_removes_the_file_and_the_folder_for_good() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("a.md"), "first").unwrap();
+    vault.delete_as(&path("a.md"), Trash::Permanent).unwrap();
+    assert!(!vault.root().join("a.md").exists());
+
+    vault.write(&path("box/inner.md"), "inner").unwrap();
+    vault.delete_as(&path("box"), Trash::Permanent).unwrap();
+    assert!(!vault.root().join("box").exists());
+    assert!(vault.scan().unwrap().is_empty());
+    assert!(!vault.root().join(".trash").exists());
+}
+
+#[test]
+fn delete_as_vault_moves_a_folder_into_the_trash() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("box/inner.md"), "inner").unwrap();
+    vault.delete_as(&path("box"), Trash::Vault).unwrap();
+    assert!(vault.root().join(".trash").join("box").join("inner.md").exists());
+}
+
+#[test]
+fn a_file_that_is_not_there_cannot_go_to_the_system_trash() {
+    let (_dir, vault) = new_vault();
+    assert!(vault.delete_as(&path("missing.md"), Trash::System).is_err());
 }
 
 fn watcher(vault: &Vault) -> (Watcher, Receiver<VaultEvent>) {
