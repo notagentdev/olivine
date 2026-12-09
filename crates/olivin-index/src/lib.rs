@@ -19,6 +19,8 @@ mod properties;
 #[cfg(test)]
 mod properties_tests;
 mod query;
+#[cfg(test)]
+mod query_tests;
 mod search;
 mod tags;
 
@@ -26,7 +28,7 @@ pub use edits::LinkEdit;
 pub use names::{NameMatch, match_names};
 pub use properties::{PropertyCount, PropertyFact, PropertyKind};
 pub use query::{FileFacts, Query};
-pub use search::{LineHit, SearchIndex, SearchResult};
+pub use search::{FileTimes, LineHit, SearchIndex, SearchOptions, SearchResult, SearchSort};
 pub use tags::TagCount;
 
 /// What [`LinkIndex::graph`] includes.

@@ -3923,6 +3923,7 @@ dependencies = [
 name = "olivin-index"
 version = "0.1.0"
 dependencies = [
+ "fancy-regex",
  "olivin-core",
  "olivin-markdown",
 ]
