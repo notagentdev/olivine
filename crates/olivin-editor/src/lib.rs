@@ -9,6 +9,9 @@ mod find_tests;
 pub mod format;
 #[cfg(test)]
 mod format_tests;
+mod host;
+#[cfg(test)]
+mod host_tests;
 pub mod inline;
 pub mod layout;
 mod passage;
@@ -41,6 +44,7 @@ use crate::layout::{Column, Layout, PADDING, Style, text_width};
 
 pub use blocks::embed::Embed;
 pub use format::{EditorCommand, commands};
+pub use host::Attachment;
 pub use passage::Mention;
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
@@ -157,6 +161,10 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
 pub enum EditorEvent {
     /// The text was edited.
     Changed,
+    /// An image was pasted, except in single-line editors and passages.
+    Pasted(Attachment),
+    /// Files were dropped, except in single-line editors and passages.
+    Dropped(Vec<std::path::PathBuf>),
     /// The user asked to save (`secondary-s`).
     SaveRequested,
     /// The user `secondary`-clicked a link. The editor does not resolve it.
@@ -621,11 +629,7 @@ impl Editor {
     }
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
-            return;
-        };
-        let changed = self.insert(&text);
-        self.after_edit(changed, cx);
+        self.paste_from_clipboard(cx);
     }
 
     fn save(&mut self, _: &Save, _: &mut Window, cx: &mut Context<Self>) {
@@ -731,7 +735,7 @@ impl Editor {
 
     /// Inserts `text` in place of the selection, or at the caret. The block of
     /// the line may claim it (see `blocks`, place 3).
-    fn insert(&mut self, text: &str) -> bool {
+    fn insert_typed(&mut self, text: &str) -> bool {
         if self.suggest_pair(text) {
             return true;
         }
@@ -848,7 +852,7 @@ impl EntityInputHandler for Editor {
     ) {
         if range_utf16.is_none() && self.marked.is_none() {
             // Text typed at the caret: the block of the line may claim it.
-            let changed = self.insert(new_text);
+            let changed = self.insert_typed(new_text);
             self.after_edit(changed, cx);
             return;
         }
@@ -993,6 +997,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::shift_tab))
             .on_action(cx.listener(Self::suggest_escape))
+            .on_drop(cx.listener(Self::drop_external))
             .on_scroll_wheel(cx.listener(Self::wheel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_mouse_down))
@@ -1509,6 +1514,24 @@ mod ui_tests {
             view.layout.borrow().selection_rects(0..document.len(), point(px(0.0), px(0.0))).len()
         });
         assert!(lines > 1, "the selection paints one rect per visible paragraph: {lines}");
+    }
+
+    #[gpui::test]
+    fn a_scrolled_frame_paints_the_paragraphs_in_its_viewport(cx: &mut TestAppContext) {
+        let (view, cx) = open(&paragraphs(200), cx);
+        let row_height = line_height(&view, cx);
+        view.update(cx, |view, _| view.scroll.set(row_height * 90.));
+        crate::timing::take();
+        paint(&view, cx);
+
+        let frames = crate::timing::count("paint_text");
+        let painted = crate::timing::count("text");
+        let fits = (HEIGHT / f32::from(row_height)) as u64;
+        assert!(frames > 0);
+        assert!(
+            ((fits - 1) * frames..=(fits + 2) * frames).contains(&painted),
+            "painted {painted} paragraphs in {frames} frames"
+        );
     }
 
     #[gpui::test]

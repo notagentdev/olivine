@@ -327,6 +327,34 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
 - Outline: a row is 26 high as a file row, `text_muted`, 16 further in for each level below the highest level in
   the note; a heading that has headings below it has a chevron before it and folds them (m). Under the pointer
   `surface_hover`. A note without headings: "No headings" in `text_faint`, 12 from the edges.
+- Tags (o: "Tags view"): the third tab, icon `Tag`. A row is 26 high as an outline row: a chevron before a tag that
+  has tags below it (it folds them), the name of the tag with its `#` in `text_muted`, the last part only for a
+  nested tag, and at the right end, 12 from the edge, the count of its notes in `FONT_UI_SMALLER`, `text_faint`.
+  16 further in per level. Sorted by name. Under the pointer `surface_hover`. A vault without tags: "No tags" in
+  `text_faint`, 12 from the edges.
+- Links, a third section "Unlinked mentions" below "Linked mentions" and "Outgoing links", with the same heading row
+  (it folds, and it starts folded) and the count behind it (o: "Backlinks", "Unlinked mentions"). A row: the name
+  of the note as a file row, and below it, 24 in, the line of the mention in `FONT_UI_SMALLER`, `text_muted`, the
+  mention itself in `text`, semibold, as the search panel draws a match. While the vault is read: "Searching…" in
+  `text_faint`.
+
+**Settings.** A modal over `scrim`, in the middle of the window: 860 wide and 600 high, never nearer than 32 to an
+edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu (c; o: "Settings").
+- At the left a column of 200 with a border at its right: the sections as rows of 30, padding 12, `FONT_UI_SMALL`;
+  the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer.
+- At the right the open section, padding 24, it scrolls: its name in `FONT_UI_MEDIUM`, semibold, 16 above the first
+  row; a close icon (`Close`) at the top right of the modal.
+- One setting per row, at least 44 high, a line of 1 in `border` between rows: at the left its name in `text`,
+  `FONT_UI_SMALL`, and below it one line that says what it does in `text_muted`, `FONT_UI_SMALLER`; at the right
+  its control.
+- Controls: a switch (the switch of the graph filters); a choice between a few values as plain buttons in a row
+  (the look of the buttons of the find bar; the chosen one `accent_text` on `control`); a text field (the field
+  of the search panel, 220 wide).
+- Hotkeys: a field "Filter" at the top of the section; per command a row of 32: its title, and at the right its
+  key as chips (as the command palette draws them), "Not set" in `text_faint` when it has none. A click on the
+  chips makes them "Press a key…" in `accent_text` until the next key press; a cross (`Close`, a button of 22)
+  after the chips gives the default back and shows only when the key is not the default. A key that two commands
+  have is drawn in `error` in both rows.
 
 **File tree: drag and drop.** A row that is dragged follows the pointer as a chip: `surface_hover`, `RADIUS_S`,
 padding 2 and 8, its name in `text`, 12 right of and below the pointer (c). The folder it would go into has an

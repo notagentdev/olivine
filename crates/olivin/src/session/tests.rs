@@ -731,3 +731,16 @@ fn a_big_vault_loads_renames_and_searches_quickly() {
          rename a folder of 500 {folder:?}, search {search:?} ({hits} hits), find_files {find:?} ({names} hits)"
     );
 }
+
+#[test]
+fn the_configuration_of_the_vault_is_loaded_and_a_new_one_is_kept() {
+    let dir = sample_vault();
+    let mut session = loaded(dir.path());
+    assert!(!session.config().daily.open_at_start);
+
+    let mut config = session.config().clone();
+    config.daily.open_at_start = true;
+    session.set_config(config).expect("the configuration is written");
+    assert!(session.config().daily.open_at_start);
+    assert!(loaded(dir.path()).config().daily.open_at_start);
+}

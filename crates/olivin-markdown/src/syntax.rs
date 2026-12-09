@@ -638,7 +638,8 @@ impl Plan {
             .lines
             .iter()
             .enumerate()
-            .take_while(|(_, line)| line.range.start <= change.prefix)
+            // An edit to the seam line can also change the previous line's block id.
+            .take_while(|(index, line)| *index == 0 || line.range.start < seam_start)
             .filter(|(index, _)| cut_at(&cached.lines, *index))
             .map(|(index, _)| index)
             .last()?;
@@ -1076,7 +1077,6 @@ struct Builder<'a> {
     /// Where a line's own text starts, after its prefixes.
     content: Vec<usize>,
     claimed: Vec<bool>,
-    paragraph_end: Vec<bool>,
     prefixes: Vec<Vec<Prefix>>,
     containers: Vec<Container>,
     open: Vec<usize>,
@@ -1102,7 +1102,6 @@ impl<'a> Builder<'a> {
             atx: vec![None; count],
             content: vec![0; count],
             claimed: vec![false; count],
-            paragraph_end: vec![false; count],
             prefixes: Vec::new(),
             containers: Vec::new(),
             open: Vec::new(),
@@ -1231,13 +1230,6 @@ impl<'a> Builder<'a> {
                     TagEnd::TableRow => self.table_row_end(),
                     TagEnd::TableCell => self.cell_end(&range),
                     TagEnd::Table => self.table_end(&range),
-                    TagEnd::Paragraph => {
-                        if let Some(slot) =
-                            last_line_of(&self.lines, &range).and_then(|line| self.paragraph_end.get_mut(line))
-                        {
-                            *slot = true;
-                        }
-                    }
                     TagEnd::Emphasis => self.delimited(&range, SpanKind::Emphasis),
                     TagEnd::Strong => self.delimited(&range, SpanKind::Strong),
                     TagEnd::Strikethrough => self.delimited(&range, SpanKind::Strikethrough),
@@ -1711,6 +1703,16 @@ impl<'a> Builder<'a> {
         }
     }
 
+    fn ends_text(&self, index: usize) -> bool {
+        let next = index + 1;
+        let (Some(prefix), Some(next_prefix), Some(Some(kind)), Some(range)) =
+            (self.prefixes.get(index), self.prefixes.get(next), self.kinds.get(next), self.lines.get(next))
+        else {
+            return true;
+        };
+        !continues_text(self.text, prefix, *kind, next_prefix, range)
+    }
+
     fn scan_line(&mut self, index: usize, blocked: &[Range<usize>]) {
         let Some(kind) = self.kinds.get(index).copied().flatten() else { return };
         if matches!(
@@ -1752,17 +1754,6 @@ impl<'a> Builder<'a> {
             },
             None => from,
         };
-        let item_depth = self
-            .prefixes
-            .get(index)
-            .map_or(0, |prefixes| prefixes.iter().filter(|prefix| matches!(prefix, Prefix::Item { .. })).count());
-        let item_ends = item_depth > 0
-            && self.prefixes.get(index + 1).is_none_or(|prefixes| {
-                prefixes.iter().filter(|prefix| matches!(prefix, Prefix::Item { .. })).count() < item_depth
-                    || prefixes.iter().any(|prefix| matches!(prefix, Prefix::Item { marker, .. } if !marker.is_empty()))
-            });
-        let paragraph_end = self.paragraph_end.get(index).copied().unwrap_or(false) || item_ends;
-        let heading = matches!(kind, LineKind::Heading(_));
         while pos < end {
             let Some(next) = next_mark(text, pos, end) else { break };
             let skip = blocked.partition_point(|range| range.end <= next);
@@ -1802,13 +1793,15 @@ impl<'a> Builder<'a> {
                     }
                     None => pos += 1,
                 },
-                '^' if paragraph_end || heading => match block_id(text, pos, end, from) {
-                    Some(at) => {
-                        self.span(pos..at, SpanKind::BlockId);
-                        pos = at;
+                '^' if matches!(kind, LineKind::Heading(_)) || (kind == LineKind::Text && self.ends_text(index)) => {
+                    match block_id(text, pos, end, from) {
+                        Some(at) => {
+                            self.span(pos..at, SpanKind::BlockId);
+                            pos = at;
+                        }
+                        None => pos += 1,
                     }
-                    None => pos += 1,
-                },
+                }
                 '\\' => match rest.chars().nth(1) {
                     Some(next) if next.is_ascii_punctuation() => {
                         self.span(pos..pos + 1, SpanKind::Markup);
@@ -1917,6 +1910,31 @@ impl<'a> Builder<'a> {
 }
 
 // ---------------------------------------------------------------- spans, one line at a time
+
+/// An adjacent text line belongs to the same block only if it stays in the same containers.
+pub(crate) fn continues_text(
+    text: &str,
+    previous: &[Prefix],
+    kind: LineKind,
+    prefix: &[Prefix],
+    range: &Range<usize>,
+) -> bool {
+    kind == LineKind::Text
+        && previous.len() == prefix.len()
+        && previous.iter().zip(prefix).all(|(old, new)| match (old, new) {
+            (Prefix::Quote { .. }, Prefix::Quote { .. }) => true,
+            (Prefix::Item { .. }, Prefix::Item { marker, .. })
+            | (Prefix::Footnote { .. }, Prefix::Footnote { marker }) => marker.is_empty(),
+            _ => false,
+        })
+        && prefix.last().is_none_or(|prefix| {
+            let marker = match prefix {
+                Prefix::Quote { marker, .. } | Prefix::Item { marker, .. } | Prefix::Footnote { marker } => marker,
+            };
+            // A line with only a quote marker does not continue a paragraph.
+            text.get(marker.end..range.end).is_some_and(|rest| !rest.trim().is_empty())
+        })
+}
 
 /// The kinds of span a scan of a line may not enter.
 fn blocks(kind: &SpanKind) -> bool {

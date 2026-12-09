@@ -1,0 +1,188 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{AnyView, ClipboardItem, Entity, Image, ImageFormat, TestAppContext, VisualTestContext, point, px, size};
+use olivin_core::Edit;
+
+use crate::{Editor, EditorEvent, init};
+
+fn paint(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    cx.draw(point(px(0.), px(0.)), size(px(800.), px(600.)), |_, _| AnyView::from(view.clone()));
+}
+
+fn open<'a>(text: &str, cx: &'a mut TestAppContext) -> (Entity<Editor>, &'a mut VisualTestContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text.to_owned(), cx));
+    cx.simulate_resize(size(px(800.), px(600.)));
+    paint(&view, cx);
+    (view, cx)
+}
+
+fn events(view: &Entity<Editor>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<EditorEvent>>> {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, app| {
+        app.subscribe(view, move |_, event: &EditorEvent, _| sink.borrow_mut().push(event.clone())).detach()
+    });
+    events
+}
+
+#[gpui::test]
+fn host_edits_preserve_selection_and_undo(cx: &mut TestAppContext) {
+    let (view, cx) = open("aébcdef", cx);
+    let log = events(&view, cx);
+    view.update(cx, |v, _| v.buffer.select(3..5));
+    view.update(cx, |v, cx| assert!(v.edit(&Edit { range: 0..1, text: "123".into() }, cx)));
+    assert_eq!(view.read_with(cx, |v, _| (v.cursor(), v.selection())), (7, 5..7));
+    assert_eq!(log.borrow().iter().filter(|e| **e == EditorEvent::Changed).count(), 1);
+    view.update(cx, |v, cx| {
+        assert!(!v.edit(&Edit { range: 500..501, text: "x".into() }, cx));
+        assert!(!v.edit(&Edit { range: 0..0, text: String::new() }, cx));
+        assert!(v.buffer.undo());
+        cx.notify();
+    });
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "aébcdef");
+    paint(&view, cx);
+}
+
+#[gpui::test]
+fn insert_replaces_selection_and_keeps_line_endings(cx: &mut TestAppContext) {
+    let (view, cx) = open("hello", cx);
+    view.update(cx, |v, cx| {
+        v.buffer.select(1..4);
+        v.insert("x\r\ny", cx);
+    });
+    assert_eq!(view.read_with(cx, |v, _| (v.text().to_owned(), v.cursor())), ("hx\r\nyo".into(), 5));
+    view.update(cx, |v, _| assert!(v.buffer.undo()));
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "hello");
+    paint(&view, cx);
+}
+
+#[gpui::test]
+fn clipboard_image_and_drop_are_events(cx: &mut TestAppContext) {
+    let (view, cx) = open("one\ntwo\nthree", cx);
+    let log = events(&view, cx);
+    let handle = view.read_with(cx, |v, _| v.focus_handle.clone());
+    cx.update(|window, app| {
+        window.focus(&handle);
+        app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, vec![1, 2, 3])));
+    });
+    paint(&view, cx);
+    cx.simulate_keystrokes("secondary-v");
+    paint(&view, cx);
+    assert!(
+        matches!(log.borrow().first(), Some(EditorEvent::Pasted(a)) if a.name == "Pasted image.png" && a.bytes == [1,2,3])
+    );
+    let paths = vec!["one.png".into(), "two.png".into()];
+    view.update(cx, |v, cx| {
+        let origin = v.text_origin(v.column.get());
+        let y = v.layout.borrow().caret(8).y;
+        v.drop_paths(paths, point(origin.x, origin.y + y), cx);
+    });
+    assert!(matches!(log.borrow().last(), Some(EditorEvent::Dropped(paths)) if paths.len() == 2));
+    assert!(view.read_with(cx, |v, _| v.cursor()) >= 8);
+    paint(&view, cx);
+}
+
+#[gpui::test]
+fn scroll_is_restored_and_edit_above_keeps_visible_line(cx: &mut TestAppContext) {
+    let source = (0..2000).map(|i| format!("line {i}\n")).collect::<String>();
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(|_, cx| {
+        let mut v = Editor::new(source, cx);
+        v.set_scroll_top(12000., cx);
+        v
+    });
+    cx.simulate_resize(size(px(800.), px(600.)));
+    paint(&view, cx);
+    let first = |v: &Editor| {
+        let offset = v.layout.borrow().index_for_point(point(px(0.), v.scroll.get()));
+        v.text().get(offset..).unwrap_or_default().lines().next().unwrap_or_default().to_owned()
+    };
+    let before = view.read_with(cx, |v, _| first(v));
+    assert!(view.read_with(cx, |v, _| v.scroll_top()) > 10000.);
+    view.update(cx, |v, cx| assert!(v.edit(&Edit { range: 0..0, text: "new line\n".repeat(50) }, cx)));
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| first(v)), before);
+    view.update(cx, |v, cx| v.set_scroll_top(1_000_000., cx));
+    paint(&view, cx);
+    assert!(view.read_with(cx, |v, _| v.scroll_top()) < 1_000_000.);
+}
+
+#[gpui::test]
+fn selection_reports_byte_offsets_after_keys(cx: &mut TestAppContext) {
+    let (view, cx) = open("éabc", cx);
+    let handle = view.read_with(cx, |v, _| v.focus_handle.clone());
+    cx.update(|window, _| window.focus(&handle));
+    paint(&view, cx);
+    cx.simulate_keystrokes("shift-right shift-right shift-right");
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| (v.cursor(), v.selection())), (4, 0..4));
+    cx.simulate_keystrokes("secondary-a");
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.selection()), 0..5);
+}
+
+#[gpui::test]
+fn single_line_and_passage_do_not_emit_attachments(cx: &mut TestAppContext) {
+    let (host, cx) = open("![[Note]]", cx);
+    host.update(cx, |v, cx| {
+        let link = v.embeds().remove(0);
+        v.set_embeds(vec![(link, crate::Embed::Note { name: "Note".into(), text: "body".into() })], cx);
+    });
+    paint(&host, cx);
+    paint(&host, cx);
+    let child = host.read_with(cx, |v, _| v.embed_passage(0)).unwrap().1;
+    let (input, _) = cx.add_window_view(|_, cx| Editor::single_line("".into(), "", cx));
+    let child_events = events(&child, cx);
+    let input_events = events(&input, cx);
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, vec![1]))));
+    for editor in [&child, &input] {
+        editor.update(cx, |v, cx| {
+            v.paste_from_clipboard(cx);
+            v.drop_paths(vec!["a.png".into()], point(px(0.), px(0.)), cx);
+        });
+    }
+    assert!(child_events.borrow().is_empty());
+    assert!(input_events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn edits_around_caret_and_input_without_focus(cx: &mut TestAppContext) {
+    let (view, cx) = open("abcdef", cx);
+    view.update(cx, |v, cx| {
+        v.move_to(3, cx);
+        assert!(v.edit(&Edit { range: 4..6, text: "Z".into() }, cx));
+        assert_eq!(v.cursor(), 3);
+        assert!(v.edit(&Edit { range: 1..4, text: "XY".into() }, cx));
+        assert_eq!(v.cursor(), 3);
+        let len = v.text().len();
+        assert!(v.edit(&Edit { range: 0..len, text: "new".into() }, cx));
+        assert_eq!(v.cursor(), 3);
+    });
+    let (input, _) = cx.add_window_view(|_, cx| Editor::single_line("hello".into(), "", cx));
+    input.update(cx, |v, cx| {
+        assert!(v.edit(&Edit { range: 0..1, text: "H".into() }, cx));
+        assert_eq!(v.text(), "Hello");
+    });
+    paint(&view, cx);
+}
+
+#[gpui::test]
+fn text_clipboard_takes_precedence_and_empty_drop_does_nothing(cx: &mut TestAppContext) {
+    let (view, cx) = open("a", cx);
+    let log = events(&view, cx);
+    let handle = view.read_with(cx, |v, _| v.focus_handle.clone());
+    cx.update(|window, app| {
+        window.focus(&handle);
+        app.write_to_clipboard(ClipboardItem::new_string("hello".into()));
+    });
+    paint(&view, cx);
+    cx.simulate_keystrokes("secondary-v");
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "helloa");
+    let count = log.borrow().len();
+    view.update(cx, |v, cx| v.drop_paths(Vec::new(), point(px(200.), px(200.)), cx));
+    assert_eq!(log.borrow().len(), count);
+    assert!(!log.borrow().iter().any(|e| matches!(e, EditorEvent::Pasted(_))));
+}

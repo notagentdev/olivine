@@ -1,0 +1,113 @@
+use crate::Snapshots;
+use olivin_core::VaultPath;
+use std::fs;
+use std::time::Instant;
+use tempfile::tempdir;
+
+fn path(s: &str) -> VaultPath {
+    VaultPath::new(s).unwrap()
+}
+
+#[test]
+fn taking_and_listing() {
+    let dir = tempdir().unwrap();
+    let snapshots = Snapshots::open(dir.path());
+    let note = path("a.md");
+    assert!(snapshots.take(&note, "é\r\n", 100, 300).unwrap());
+    assert!(!snapshots.take(&note, "new", 110, 300).unwrap());
+    assert!(snapshots.take(&note, "new", 401, 300).unwrap());
+    assert!(!snapshots.take(&note, "new", 1401, 300).unwrap());
+    let list = snapshots.of(&note).unwrap();
+    assert_eq!(list.iter().map(|s| (s.taken, s.bytes)).collect::<Vec<_>>(), vec![(401, 3), (100, 4)]);
+    assert_eq!(snapshots.text(&list[1]).unwrap(), "é\r\n");
+    assert_eq!(snapshots.text(&list[0]).unwrap(), "new");
+    assert!(!snapshots.take(&path("a.png"), "x", 0, 0).unwrap());
+    assert!(snapshots.take(&path("a.canvas"), "x", 0, 0).unwrap());
+    assert!(snapshots.take(&note, "replace", 401, 0).unwrap());
+    assert_eq!(snapshots.text(&snapshots.of(&note).unwrap()[0]).unwrap(), "replace");
+}
+
+#[test]
+fn paths_and_collision() {
+    let dir = tempdir().unwrap();
+    let snapshots = Snapshots::open(dir.path());
+    let long = format!("{}.md", "a".repeat(400));
+    let names = [long.as_str(), "a:/?*\"<>| /x.md", "Notes/A.md", "notes/a.md"];
+    for name in names {
+        assert!(snapshots.take(&path(name), name, 1, 0).unwrap());
+    }
+    let mut expected: Vec<_> = names.into_iter().map(path).collect();
+    expected.sort();
+    assert_eq!(snapshots.notes().unwrap(), expected);
+    for name in names {
+        assert_eq!(snapshots.text(&snapshots.of(&path(name)).unwrap()[0]).unwrap(), name);
+    }
+    let collision_dir = tempdir().unwrap();
+    let collision = Snapshots::with_hash(collision_dir.path(), |_| 1);
+    for name in ["first.md", "second.md"] {
+        collision.take(&path(name), name, 1, 0).unwrap();
+    }
+    for name in ["first.md", "second.md"] {
+        assert_eq!(collision.text(&collision.of(&path(name)).unwrap()[0]).unwrap(), name);
+    }
+    assert_eq!(collision.notes().unwrap(), vec![path("first.md"), path("second.md")]);
+}
+
+#[test]
+fn moves_and_pruning() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::open(dir.path());
+    for (n, t) in [("folder/a.md", 1), ("folder/sub/b.md", 2), ("folder/c.md", 3), ("dest/a.md", 4)] {
+        s.take(&path(n), n, t, 0).unwrap();
+    }
+    s.take(&path("dest/a.md"), "destination", 1, 0).unwrap();
+    s.moved(&path("folder"), &path("dest")).unwrap();
+    assert_eq!(s.text(&s.of(&path("dest/a.md")).unwrap()[1]).unwrap(), "destination");
+    assert_eq!(s.of(&path("dest/a.md")).unwrap().len(), 2);
+    assert!(s.of(&path("folder/a.md")).unwrap().is_empty());
+    assert_eq!(s.of(&path("dest/sub/b.md")).unwrap().len(), 1);
+    s.moved(&path("dest/c.md"), &path("renamed.md")).unwrap();
+    assert_eq!(s.of(&path("renamed.md")).unwrap().len(), 1);
+    let bucket = fs::read_dir(dir.path()).unwrap().next().unwrap().unwrap().path();
+    let folder = fs::read_dir(bucket).unwrap().next().unwrap().unwrap().path();
+    fs::write(folder.join(".crash.tmp"), "x").unwrap();
+    fs::write(folder.join("bad.snapshot"), "x").unwrap();
+    let total: usize = s.notes().unwrap().iter().map(|note| s.of(note).unwrap().len()).sum();
+    assert_eq!(total, 4);
+    assert_eq!(s.prune(604_803, 604_800).unwrap(), 2);
+    assert!(!folder.join(".crash.tmp").exists());
+    assert!(!folder.join("bad.snapshot").exists());
+    s.clear().unwrap();
+    assert!(s.notes().unwrap().is_empty());
+    assert!(s.of(&path("none.md")).unwrap().is_empty());
+    assert_eq!(s.prune(1, 1).unwrap(), 0);
+    s.clear().unwrap();
+}
+
+#[test]
+#[ignore]
+fn benchmark_take_not_due() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::open(dir.path());
+    for n in 0..2000 {
+        let note = path(&format!("{n}.md"));
+        s.take(&note, "x", 1, 0).unwrap();
+        let bucket = fs::read_dir(dir.path())
+            .unwrap()
+            .find_map(|e| {
+                let p = e.unwrap().path().join("0");
+                (fs::read_to_string(p.join("path")).ok().as_deref() == Some(note.as_str())).then_some(p)
+            })
+            .unwrap();
+        for i in 2..=50 {
+            fs::write(bucket.join(format!("{i}.snapshot")), "x").unwrap();
+        }
+    }
+    let note = path("0.md");
+    let text = "x".repeat(20_000);
+    let start = Instant::now();
+    for _ in 0..100 {
+        assert!(!s.take(&note, &text, 51, 300).unwrap());
+    }
+    eprintln!("take not due: {:?} per call", start.elapsed() / 100);
+}
