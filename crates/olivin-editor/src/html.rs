@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui::{
     App, Bounds, Pixels, Point, ShapedLine, SharedString, Size, TextAlign, TextRun, Window, WindowTextSystem,
@@ -513,6 +514,12 @@ struct Row {
     parts: Vec<ShapedLine>,
 }
 
+impl Row {
+    fn baseline_offset(&self) -> Pixels {
+        self.parts.iter().map(|part| (part.ascent - part.descent) / 2.).fold(px(0.), Pixels::max)
+    }
+}
+
 const SMALL: f32 = 0.8;
 
 impl Mixed {
@@ -520,10 +527,24 @@ impl Mixed {
         text: &SharedString,
         runs: &[TextRun],
         small: &[bool],
+        objects: &[(usize, Pixels)],
         font_size: Pixels,
         wrap: Option<Pixels>,
         system: &WindowTextSystem,
     ) -> Self {
+        let shape = |start, text: &str, size, runs: &[TextRun]| {
+            let mut line = system.shape_line(SharedString::new(text), size, runs, None);
+            if objects.is_empty() {
+                return line;
+            }
+            let from = objects.partition_point(|(at, _)| *at < start);
+            let to = objects.partition_point(|(at, _)| *at < start + text.len());
+            if let Some(objects) = objects.get(from..to).filter(|objects| !objects.is_empty()) {
+                let layout = crate::math::fit_advances(&line, objects.iter().map(|(at, width)| (at - start, *width)));
+                *line = Arc::new(layout);
+            }
+            line
+        };
         let mut start = 0;
         let mut groups = Vec::new();
         let mut runs = runs;
@@ -533,7 +554,7 @@ impl Mixed {
             let end = start + group.iter().map(|run| run.len).sum::<usize>();
             let Some(slice) = text.get(start..end) else { break };
             let size = if sizes.first() == Some(&true) { font_size * SMALL } else { font_size };
-            let line = system.shape_line(SharedString::new(slice), size, group, None);
+            let line = shape(start, slice, size, group);
             groups.push((start, line, group));
             start = end;
         }
@@ -596,7 +617,7 @@ impl Mixed {
                         })
                         .collect();
                     let slice = text.get(from..to).unwrap_or_default();
-                    system.shape_line(SharedString::new(slice), line.font_size, &runs, None)
+                    shape(from, slice, line.font_size, &runs)
                 };
                 row.width += line.width;
                 row.parts.push(line);
@@ -650,6 +671,39 @@ impl TextLine {
         None
     }
 
+    /// Unlike caret positions, an object on a wrap boundary belongs to the new row.
+    pub(crate) fn object_baseline(&self, index: usize, height: Pixels) -> Option<Point<Pixels>> {
+        match self {
+            Self::Plain(line) => {
+                let layout = &line.unwrapped_layout;
+                let (row, left) = line
+                    .wrap_boundaries
+                    .iter()
+                    .filter_map(|boundary| layout.runs.get(boundary.run_ix)?.glyphs.get(boundary.glyph_ix))
+                    .take_while(|glyph| glyph.index <= index)
+                    .enumerate()
+                    .last()
+                    .map_or((0, px(0.)), |(row, glyph)| (row + 1, glyph.position.x));
+                let baseline = (height + layout.ascent - layout.descent) / 2.;
+                Some(point(layout.x_for_index(index) - left, height * row as f32 + baseline))
+            }
+            Self::Mixed(line) => {
+                let (number, row) = line.rows.iter().enumerate().rfind(|(_, row)| row.start <= index)?;
+                let mut at = row.start;
+                let mut x = px(0.);
+                for part in &row.parts {
+                    if index < at + part.len() {
+                        let y = height * (number as f32 + 0.5) + row.baseline_offset();
+                        return Some(point(x + part.x_for_index(index - at), y));
+                    }
+                    at += part.len();
+                    x += part.width;
+                }
+                None
+            }
+        }
+    }
+
     pub(crate) fn closest_index_for_position(&self, position: Point<Pixels>, height: Pixels) -> Result<usize, usize> {
         let Self::Mixed(line) = self else {
             return match self {
@@ -688,7 +742,7 @@ impl TextLine {
         for (index, row) in line.rows.iter().enumerate() {
             let mut x = origin.x;
             let y = origin.y + height * index as f32;
-            let baseline = row.parts.iter().map(|part| (part.ascent - part.descent) / 2.).fold(px(0.), Pixels::max);
+            let baseline = row.baseline_offset();
             for part in &row.parts {
                 part.paint(point(x, y + baseline - (part.ascent - part.descent) / 2.), height, window, cx)?;
                 x += part.width;

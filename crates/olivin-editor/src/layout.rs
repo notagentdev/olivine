@@ -26,6 +26,7 @@ use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
 use crate::buffer::Buffer;
 use crate::display::{Display, Piece};
 use crate::inline::{self, Face};
+use crate::math::{self, SpanPicture};
 
 #[path = "fold.rs"]
 pub(crate) mod fold;
@@ -103,6 +104,7 @@ pub struct Style {
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
+    pub error: Hsla,
     /// Quotes and front matter.
     pub muted: Hsla,
     /// The markup characters and list markers.
@@ -151,6 +153,7 @@ struct Shaped {
     /// The faces and the font size it was shaped with: a face bakes a font and a
     /// colour into the runs, so a line whose faces changed is shaped again.
     faces: Vec<(Range<usize>, Face)>,
+    object_widths: Vec<Pixels>,
     font_size: Pixels,
     /// The colours of the runs it was shaped with, so a test can see that a shape
     /// taken in another style was not kept.
@@ -199,7 +202,20 @@ struct Paragraph {
     line: Option<Line>,
     /// What the block draws of its own, below the text or instead of it.
     own: Option<blocks::Own>,
+    math_row: Option<Box<blocks::math::Row>>,
+    formulas: Vec<SpanPicture>,
     shaped: Option<Rc<Shaped>>,
+}
+
+impl Paragraph {
+    fn text_height(&self) -> Pixels {
+        self.height
+            - self.own.filter(|own| !own.instead && self.owner == blocks::Owner::Code).map_or(px(0.), |own| own.height)
+    }
+
+    fn hidden_math(&self) -> bool {
+        self.math_row.as_ref().is_some_and(|row| row.hidden())
+    }
 }
 
 /// A visual row or a source line currently replaced by a block.
@@ -398,38 +414,53 @@ impl Layout {
             self.html.update(buffer);
         }
         let drawn_mode = if pass.single_line { Mode::Source } else { pass.mode };
+        let mut math_frame = if live {
+            let top = paragraphs.get(paragraphs.partition_point(|p| p.top + p.height <= from)).map(|p| p.index);
+            blocks::math::Frame::begin(&mut state.borrow_mut().math, buffer.version(), syntax, top, cursor)
+        } else {
+            state.borrow_mut().math.begin(buffer.version());
+            blocks::math::Frame::default()
+        };
         let mut diagrams = state.borrow().diagram.frame(drawn_mode);
-        let mut diagram_shift = px(0.);
         let caret = Caret { cursor, selection };
+        let mut height_shift = px(0.);
         for paragraph in paragraphs.iter_mut() {
             let index = paragraph.index;
-            let top = paragraph.top + diagram_shift;
+            let top = paragraph.top + height_shift;
             let mut on_screen = top + paragraph.height > from && top < to;
             let is_code = paragraph.owner == blocks::Owner::Code;
-            let diagram = if is_code {
+            let math_kind =
+                is_code && live && paragraph.line.as_ref().is_some_and(|line| blocks::math::is_math(line.kind));
+            let diagram_code = is_code && !math_kind;
+            let diagram = if diagram_code {
                 paragraph.line.as_ref().and_then(|line| diagrams.own(&state, line, text, &caret, on_screen))
             } else {
                 None
             };
             if let Some(own) = diagram.filter(|own| own.instead) {
-                diagram_shift += own.height - paragraph.height;
+                height_shift += own.height - paragraph.height;
                 paragraph.own = Some(own);
                 paragraph.height = own.height;
                 paragraph.band = false;
                 paragraph.shaped = None;
                 continue;
             }
-            if is_code && let Some(previous) = paragraph.own.take() {
+            if diagram_code && let Some(previous) = paragraph.own.take() {
                 let base = if previous.instead { paragraph.line_height } else { paragraph.height - previous.height };
                 let height = base + diagram.map_or(px(0.), |own| own.height);
-                diagram_shift += height - paragraph.height;
+                height_shift += height - paragraph.height;
                 paragraph.height = height;
                 paragraph.band = true;
                 paragraph.own = diagram;
                 on_screen = top + height > from && top < to;
             }
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
-            if !on_screen && !at_cursor && diagram.is_none() && focused_embed != Some(paragraph.start) {
+            let needed = on_screen
+                || at_cursor
+                || diagram.is_some()
+                || focused_embed == Some(paragraph.start)
+                || (math_kind && math_frame.needs_row(index, paragraph.math_row.as_deref(), &caret));
+            if !needed {
                 // A shaped line pays for itself only while it is shown: the text
                 // system holds the whole shape of it. The height stays.
                 paragraph.shaped = None;
@@ -437,7 +468,7 @@ impl Layout {
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let html = (!pass.single_line).then(|| self.html.line(pass.syntax, index, text, line)).flatten();
-            let drawn = timed!("draw", {
+            let mut drawn = timed!("draw", {
                 let state = state.borrow();
                 blocks::draw_with_code(
                     pass.syntax,
@@ -449,6 +480,27 @@ impl Layout {
                     html.map(|html| (html, &state.embed)),
                 )
             });
+            let space = blocks::Space {
+                style: pass.style,
+                width: pass.width,
+                font_size: paragraph.font_size,
+                line_height: paragraph.line_height,
+                mode: pass.mode,
+                caret,
+            };
+            let old_height = paragraph.height;
+            let had_formulas = !paragraph.formulas.is_empty();
+            paragraph.math_row = math_kind.then(|| {
+                Box::new(math_frame.row(&mut state.borrow_mut().math, syntax, index, text, &space, &mut drawn))
+            });
+            paragraph.formulas = if live
+                && !math_kind
+                && let Some(syntax_line) = &paragraph.line
+            {
+                math::spans(&mut state.borrow_mut().math, syntax, syntax_line, text, &space, &mut drawn, text_system)
+            } else {
+                Vec::new()
+            };
             let pieces = pieces_of(&drawn, paragraph.start);
             if !pass.single_line {
                 // A field draws its text plain: no colour and no background of the
@@ -464,34 +516,30 @@ impl Layout {
                 paragraph.right = drawn.right;
                 paragraph.bars = drawn.bars;
                 paragraph.unwrapped = drawn.unwrapped;
+                paragraph.band = drawn.band;
             }
-            // What the block draws of its own is asked before the shape: a line
-            // drawn instead of its text is not shaped at all.
-            let space = blocks::Space {
-                style: pass.style,
-                width: pass.width,
-                font_size: paragraph.font_size,
-                line_height: paragraph.line_height,
-                mode: pass.mode,
-                caret,
-            };
-            let previous_height = paragraph.height;
-            paragraph.own = diagram.or_else(|| {
-                timed!("own", {
-                    let mut state = state.borrow_mut();
-                    let own =
-                        html.and_then(|html| html.own(paragraph.line.as_ref()?, &mut state.embed, &space, text_system));
-                    if let Some(line) = paragraph.line.as_ref().filter(|_| html.is_some()) {
-                        paragraph.owner = if own.is_some_and(|(_, image)| image) {
-                            blocks::Owner::Embed
-                        } else {
-                            blocks::owner_of(pass.syntax, line)
-                        };
-                    }
-                    own.map(|(own, _)| own)
-                        .or_else(|| blocks::own(pass.syntax, text, &caret, &mut state, index, &space, text_system))
+            // Math rows own their space even when showing only source. Otherwise
+            // ask the diagram, HTML and the remaining block painters, in order.
+            paragraph.own = if let Some(row) = &paragraph.math_row {
+                row.own
+            } else {
+                diagram.or_else(|| {
+                    timed!("own", {
+                        let mut state = state.borrow_mut();
+                        let own = html
+                            .and_then(|html| html.own(paragraph.line.as_ref()?, &mut state.embed, &space, text_system));
+                        if let Some(line) = paragraph.line.as_ref().filter(|_| html.is_some()) {
+                            paragraph.owner = if own.is_some_and(|(_, image)| image) {
+                                blocks::Owner::Embed
+                            } else {
+                                blocks::owner_of(pass.syntax, line)
+                            };
+                        }
+                        own.map(|(own, _)| own)
+                            .or_else(|| blocks::own(pass.syntax, text, &caret, &mut state, index, &space, text_system))
+                    })
                 })
-            });
+            };
             let own = paragraph.own;
             let shape_width = pass.width - paragraph.inset - paragraph.right;
             let wrap = wrap_width(&pass, shape_width, paragraph.unwrapped);
@@ -502,6 +550,11 @@ impl Layout {
                     shaped.wrap_width == wrap
                         && shaped.font_size == paragraph.font_size
                         && shaped.faces == paragraph.faces
+                        && shaped
+                            .object_widths
+                            .iter()
+                            .copied()
+                            .eq(paragraph.formulas.iter().map(|span| span.picture.width))
                         && shaped.display.drawn_from(line, &pieces)
                 });
             if let Some(own) = own
@@ -509,6 +562,9 @@ impl Layout {
             {
                 paragraph.shaped = None;
                 paragraph.height = own.height;
+                if math_kind {
+                    height_shift += paragraph.height - old_height;
+                }
                 continue;
             }
             if !keeps {
@@ -525,8 +581,8 @@ impl Layout {
                             display,
                             &paragraph.faces,
                             paragraph.font_size,
-                            shape_width,
-                            paragraph.unwrapped,
+                            wrap,
+                            &paragraph.formulas,
                             text_system,
                         )
                     )
@@ -544,8 +600,8 @@ impl Layout {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
             }
-            if diagram.is_some() {
-                diagram_shift += paragraph.height - previous_height;
+            if math_kind || had_formulas || !paragraph.formulas.is_empty() || diagram.is_some() {
+                height_shift += paragraph.height - old_height;
             }
         }
 
@@ -632,6 +688,32 @@ impl Layout {
         else {
             return blocks::Answer::Pass;
         };
+        if button == MouseButton::Left && !modifiers.shift && self.drawn_mode() != Mode::Reading {
+            if let Some(row) = &paragraph.math_row
+                && let Some(own) = paragraph.own
+                && row
+                    .bounds(Bounds::new(
+                        point(px(0.), paragraph.top + paragraph.height - own.height),
+                        size(self.width, own.height),
+                    ))
+                    .is_some_and(|bounds| bounds.contains(&position))
+            {
+                return blocks::Answer::Edit(blocks::Edit::Select(row.first_line..row.first_line));
+            }
+            if let Some(shaped) = &paragraph.shaped
+                && let Some(span) = math::hit_span(
+                    &paragraph.formulas,
+                    &shaped.line,
+                    &shaped.display,
+                    paragraph.line_height,
+                    point(paragraph.inset, paragraph.top),
+                    position,
+                )
+            {
+                let offset = paragraph.start + span.range.start;
+                return blocks::Answer::Edit(blocks::Edit::Select(offset..offset));
+            }
+        }
         let Some(line) = &paragraph.line else {
             return blocks::Answer::Pass;
         };
@@ -731,6 +813,11 @@ impl Layout {
         let Some(paragraph) = paragraph else {
             return 0;
         };
+        if let Some(row) = &paragraph.math_row
+            && row.hidden()
+        {
+            return row.first_line;
+        }
         if let Some(own) = paragraph.own
             && own.instead
             && let Some(line) = &paragraph.line
@@ -746,7 +833,7 @@ impl Layout {
             return paragraph.start;
         };
         // Keep the point on the paragraph: below it, gpui reports the start of the paragraph.
-        let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.height - px(1.)).max(px(0.)));
+        let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.text_height() - px(1.)).max(px(0.)));
         let x = position.x - paragraph.inset;
         let local = match shaped.line.closest_index_for_position(point(x, y), paragraph.line_height) {
             Ok(index) | Err(index) => index,
@@ -1038,6 +1125,19 @@ impl Layout {
                                 let rect = Bounds::new(point(origin.x, y), size(self.width, px(quote::BAR)));
                                 window.paint_quad(fill(rect, style.border));
                             }
+                            Patch::Math => {
+                                if let Some(span) = paragraph.formulas.iter().find(|span| span.range == *range)
+                                    && let Some(bounds) = math::span_bounds(
+                                        span,
+                                        &shaped.line,
+                                        &shaped.display,
+                                        paragraph.line_height,
+                                        point(origin.x + paragraph.inset, top),
+                                    )
+                                {
+                                    span.picture.paint(bounds.origin, window);
+                                }
+                            }
                             Patch::Code | Patch::Tag | Patch::Highlight => {
                                 let (colour, radius) = match patch {
                                     Patch::Tag => (style.accent.opacity(TAG_ALPHA), paragraph.line_height / 2.),
@@ -1092,6 +1192,11 @@ impl Layout {
                     "blocks",
                     blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::After, painted)
                 );
+            }
+            if let Some(row) = &paragraph.math_row
+                && let Some(own) = own
+            {
+                row.paint(own, style, window, cx);
             }
             self.paint_fold(paragraph, origin, window, cx);
         }
@@ -1182,30 +1287,36 @@ impl Layout {
                 return Some(LineTarget::Y(caret - paragraph.line_height));
             }
             // The line above is the last line of the paragraph before.
-            let previous = self.paragraphs.get(index.checked_sub(1)?)?;
+            let previous =
+                self.paragraphs.get(..index)?.iter().rev().find(|p| !p.hidden_math() || p.height > px(0.))?;
+            if previous.hidden_math() {
+                return Some(LineTarget::Y(previous.top));
+            }
             if previous.owner == blocks::Owner::Code && previous.own.is_some_and(|own| own.instead) {
                 return Some(LineTarget::Offset(previous.start));
             }
-            let space_below = previous
-                .own
-                .filter(|own| !own.instead && previous.owner == blocks::Owner::Code)
-                .map_or(px(0.), |own| own.height);
-            return Some(LineTarget::Y(
-                (previous.top + previous.height - space_below - previous.line_height).max(px(0.)),
-            ));
+            return Some(LineTarget::Y((previous.top + previous.text_height() - previous.line_height).max(px(0.))));
         }
-        let space_below = paragraph
-            .own
-            .filter(|own| !own.instead && paragraph.owner == blocks::Owner::Code)
-            .map_or(px(0.), |own| own.height);
-        if caret + paragraph.line_height < paragraph.top + paragraph.height - space_below - half {
+        if caret + paragraph.line_height < paragraph.top + paragraph.text_height() - half {
             return Some(LineTarget::Y(caret + paragraph.line_height));
         }
-        let next = self.paragraphs.get(index.checked_add(1)?)?;
-        if next.owner == blocks::Owner::Code && next.own.is_some_and(|own| own.instead) {
+        let next =
+            self.paragraphs.get(index.checked_add(1)?..)?.iter().find(|p| !p.hidden_math() || p.height > px(0.))?;
+        if !next.hidden_math() && next.owner == blocks::Owner::Code && next.own.is_some_and(|own| own.instead) {
             return Some(LineTarget::Offset(next.start));
         }
         Some(LineTarget::Y(next.top))
+    }
+
+    pub(crate) fn vertical_index(&self, position: Point<Pixels>, direction: f32) -> usize {
+        let index = self.paragraphs.partition_point(|p| p.top + p.height <= position.y);
+        if let Some(paragraph) = self.paragraphs.get(index)
+            && let Some(row) = &paragraph.math_row
+            && row.hidden()
+        {
+            return if direction < 0. { row.last_line } else { row.first_line };
+        }
+        self.index_for_point(position)
     }
 
     /// Whether the document is a one-line input field.
@@ -1236,6 +1347,41 @@ impl Layout {
     pub fn paragraph_text(&self, index: usize) -> Option<&str> {
         let paragraph = self.paragraphs.get(index)?;
         Some(paragraph.shaped.as_ref()?.display.text())
+    }
+
+    #[cfg(test)]
+    pub fn math_block_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let paragraph = self.paragraphs.get(index)?;
+        let own = paragraph.own?;
+        paragraph.math_row.as_ref()?.bounds(Bounds::new(
+            point(px(0.), paragraph.top + paragraph.height - own.height),
+            size(self.width, own.height),
+        ))
+    }
+
+    #[cfg(test)]
+    pub fn math_span_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        let paragraph = self.paragraphs.get(index)?;
+        let shaped = paragraph.shaped.as_ref()?;
+        math::span_bounds(
+            paragraph.formulas.first()?,
+            &shaped.line,
+            &shaped.display,
+            paragraph.line_height,
+            point(paragraph.inset, paragraph.top),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn math_error(&self, index: usize) -> Option<&str> {
+        self.paragraphs.get(index)?.math_row.as_ref()?.error()
+    }
+
+    #[cfg(test)]
+    pub fn math_error_font_size(&self, index: usize, window: &Window) -> Option<Pixels> {
+        let row = self.paragraphs.get(index)?.math_row.as_ref()?;
+        let line = row.error_line(self.style.as_ref()?, window.text_system())?;
+        Some(line.unwrapped_layout.font_size)
     }
 
     /// How many paragraphs keep a shape between frames.
@@ -1402,6 +1548,8 @@ fn paragraph(
         owner: syntax.map_or(blocks::Owner::Nothing, |line| blocks::owner_of(pass.syntax, line)),
         line: syntax.cloned(),
         own: None,
+        math_row: None,
+        formulas: Vec::new(),
         shaped: known,
     }
 }
@@ -1426,8 +1574,8 @@ fn shape(
     display: Display,
     faces: &[(Range<usize>, Face)],
     font_size: Pixels,
-    width: Pixels,
-    unwrapped: bool,
+    wrap_width: Option<Pixels>,
+    formulas: &[SpanPicture],
     text_system: &WindowTextSystem,
 ) -> Option<Shaped> {
     let text: SharedString = SharedString::new(display.text());
@@ -1436,22 +1584,27 @@ fn shape(
     let faces_of_runs = timed!("runs", inline::runs(&drawn, text.len()));
     let runs: Vec<TextRun> =
         faces_of_runs.iter().map(|(range, face)| inline::text_run(pass.style, range.len(), *face)).collect();
-    let wrap_width = wrap_width(pass, width, unwrapped);
     let len = text.len();
+    let objects: Vec<_> =
+        formulas.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).collect();
     let (line, boundaries) = if faces_of_runs.iter().any(|(_, face)| face.small) {
         let small: Vec<_> = faces_of_runs.iter().map(|(_, face)| face.small).collect();
-        let line = crate::html::Mixed::new(&text, &runs, &small, font_size, wrap_width, text_system);
+        let line = crate::html::Mixed::new(&text, &runs, &small, &objects, font_size, wrap_width, text_system);
         let boundaries = line.boundaries(len);
         (crate::html::TextLine::Mixed(line), boundaries)
     } else {
-        let lines = match text_system.shape_text(text, font_size, &runs, wrap_width, None) {
+        let initial_wrap = if formulas.is_empty() { wrap_width } else { None };
+        let lines = match text_system.shape_text(text, font_size, &runs, initial_wrap, None) {
             Ok(lines) => lines,
             Err(error) => {
                 eprintln!("olivin-editor: cannot shape a paragraph: {error}");
                 return None;
             }
         };
-        let line = lines.into_iter().next()?;
+        let mut line = lines.into_iter().next()?;
+        if !objects.is_empty() {
+            math::fit_objects(&mut line, display.text(), &objects, wrap_width);
+        }
         let boundaries = wrap_boundaries(&line, len);
         (crate::html::TextLine::Plain(Box::new(line)), boundaries)
     };
@@ -1463,6 +1616,7 @@ fn shape(
         boundaries,
         wrap_width,
         faces: faces.to_vec(),
+        object_widths: objects.into_iter().map(|(_, width)| width).collect(),
         font_size,
         #[cfg(test)]
         colours,

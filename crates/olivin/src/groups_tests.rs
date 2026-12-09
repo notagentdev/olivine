@@ -54,7 +54,7 @@ fn split_moves_the_active_tab_and_its_panels(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "three small words"), ("b.md", "one"), ("c.md", "[[b]]")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split right");
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 1, &[&["a", "b"], &["b"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
     assert_eq!(backlinks(cx, &ws), ["c"]);
     assert_eq!(ws.read_with(cx, |ws, cx| ws.status_entries_for_test(cx)), ["1 backlinks", "1 words", "3 characters"]);
@@ -63,17 +63,18 @@ fn split_moves_the_active_tab_and_its_panels(cx: &mut TestAppContext) {
 #[gpui::test]
 fn an_empty_split_takes_the_next_file_or_closes_on_blur(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let (ws, cx) = open(cx, &fixture, &["a"]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    keys(cx, "secondary-g");
     command(cx, "Split right");
-    groups(cx, &ws, 1, &[&["a"], &[]]);
+    groups(cx, &ws, 1, &[&["Graph"], &[]]);
     bounds(cx, "group-empty");
     click(cx, "group-0-tab-0-label");
     repaint(cx);
-    groups(cx, &ws, 0, &[&["a"]]);
+    groups(cx, &ws, 0, &[&["Graph"]]);
 
     command(cx, "Split right");
     open_row(cx, &ws, "b.md");
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 1, &[&["Graph"], &["b"]]);
 }
 
 #[gpui::test]
@@ -134,10 +135,10 @@ fn tab_navigation_stays_in_the_focused_group(cx: &mut TestAppContext) {
     keys(cx, "secondary-2");
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
     keys(cx, "secondary-alt-right");
-    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("c.md"));
     keys(cx, "secondary-alt-left");
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
-    groups(cx, &ws, 0, &[&["a", "b"], &["c"]]);
+    groups(cx, &ws, 0, &[&["a", "b", "c"], &["c"]]);
 }
 
 #[gpui::test]
@@ -158,11 +159,11 @@ fn tab_menu_splits_and_closes(cx: &mut TestAppContext) {
     );
     click(cx, "tab-menu-item-0");
     repaint(cx);
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 1, &[&["a", "b"], &["b"]]);
     right_click(cx, "group-1-tab-0-label");
     click(cx, "tab-menu-item-5");
     repaint(cx);
-    groups(cx, &ws, 0, &[&["a"]]);
+    groups(cx, &ws, 0, &[&["a", "b"]]);
 }
 
 #[gpui::test]
@@ -208,6 +209,8 @@ fn clicking_a_document_focuses_its_editor_and_both_notes_save(cx: &mut TestAppCo
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split right");
+    click(cx, "group-0-tab-0-label");
+    command(cx, "Focus the group on the right");
     keys(cx, "secondary-a");
     cx.simulate_input("right edit");
     repaint(cx);
@@ -216,7 +219,7 @@ fn clicking_a_document_focuses_its_editor_and_both_notes_save(cx: &mut TestAppCo
     cx.simulate_input("left edit");
     repaint(cx);
     assert_eq!(text(cx, &ws).as_deref(), Some("left edit"));
-    groups(cx, &ws, 0, &[&["a"], &["b"]]);
+    groups(cx, &ws, 0, &[&["a", "b"], &["b"]]);
     advance(cx, 1600);
     assert_eq!(disk(&fixture, "a.md"), "left edit");
     assert_eq!(disk(&fixture, "b.md"), "right edit");
@@ -225,7 +228,7 @@ fn clicking_a_document_focuses_its_editor_and_both_notes_save(cx: &mut TestAppCo
     click(cx, "menu-item-0");
     cx.simulate_input("renamed");
     keys(cx, "enter");
-    groups(cx, &ws, 0, &[&["a"], &["renamed"]]);
+    groups(cx, &ws, 0, &[&["a", "renamed"], &["renamed"]]);
     assert_eq!(disk(&fixture, "renamed.md"), "right edit");
 }
 
@@ -235,10 +238,10 @@ fn history_follows_the_note_back_and_forward_between_groups(cx: &mut TestAppCont
     let (ws, cx) = open(cx, &fixture, &["a", "b"]);
     command(cx, "Split right");
     keys(cx, "secondary-[");
-    groups(cx, &ws, 0, &[&["a"], &["b"]]);
+    groups(cx, &ws, 0, &[&["a", "b"], &["b"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
     keys(cx, "secondary-]");
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 0, &[&["a", "b"], &["b"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
 }
 
@@ -250,7 +253,7 @@ fn a_split_down_from_the_tab_menu_stacks_groups_in_one_column(cx: &mut TestAppCo
     right_click(cx, "tab-1-label");
     click(cx, "tab-menu-item-1");
     repaint(cx);
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 1, &[&["a", "b"], &["b"]]);
     let upper = bounds(cx, "group-0-pane");
     let lower = bounds(cx, "group-1-pane");
     let splitter = bounds(cx, "group-row-splitter-0");
@@ -269,16 +272,16 @@ fn a_split_down_from_the_tab_menu_stacks_groups_in_one_column(cx: &mut TestAppCo
 
     open_row(cx, &ws, "c.md");
     command(cx, "Split right");
-    groups(cx, &ws, 2, &[&["a"], &["b"], &["c"]]);
+    groups(cx, &ws, 2, &[&["a", "b"], &["b", "c"], &["c"]]);
     let right = bounds(cx, "group-2-pane");
     assert_eq!(right.size.height, centre.size.height);
     assert_eq!(right.top(), upper.top());
     assert!(right.left() > bounds(cx, "group-1-pane").right());
     keys(cx, "secondary-w");
-    groups(cx, &ws, 1, &[&["a"], &["b"]]);
+    groups(cx, &ws, 1, &[&["a", "b"], &["b", "c"]]);
     assert_eq!(bounds(cx, "group-1-pane").size.width, centre.size.width);
-    keys(cx, "secondary-w");
-    groups(cx, &ws, 0, &[&["a"]]);
+    keys(cx, "secondary-w secondary-w");
+    groups(cx, &ws, 0, &[&["a", "b"]]);
     assert_eq!(bounds(cx, "group-0-pane"), centre);
 }
 
@@ -309,7 +312,7 @@ fn a_split_divides_only_its_source_row_when_there_is_room(cx: &mut TestAppContex
     let lower = bounds(cx, "group-1-pane");
     open_row(cx, &ws, "c.md");
     command(cx, "Split down");
-    groups(cx, &ws, 2, &[&["a"], &["b"], &["c"]]);
+    groups(cx, &ws, 2, &[&["a", "b"], &["b", "c"], &["c"]]);
     assert_eq!(bounds(cx, "group-0-pane"), upper);
     let middle = bounds(cx, "group-1-pane");
     let bottom = bounds(cx, "group-2-pane");
@@ -329,7 +332,7 @@ fn focusing_a_group_in_a_short_window_keeps_it_visible_and_at_least_120_high(cx:
     assert_eq!(lower.size.height, px(120.));
     assert_eq!(lower.bottom(), px(230.));
     command(cx, "Focus the group above");
-    groups(cx, &ws, 0, &[&["a"], &["b"]]);
+    groups(cx, &ws, 0, &[&["a", "b"], &["b"]]);
     let upper = bounds(cx, "group-0-pane");
     assert_eq!(upper.size.height, px(120.));
     assert_eq!(upper.top(), px(40.));
@@ -375,15 +378,16 @@ fn horizontal_focus_and_open_to_the_right_follow_the_height_of_the_current_group
     click(cx, "group-0-tab-1-label");
     repaint(cx);
     command(cx, "Split down");
-    groups(cx, &ws, 1, &[&["a"], &["b"], &["c"], &["d"]]);
+    let split = &[&["a", "b", "c"][..], &["b"], &["c", "d"], &["d"]];
+    groups(cx, &ws, 1, split);
     command(cx, "Focus the group above");
     command(cx, "Focus the group on the right");
-    groups(cx, &ws, 2, &[&["a"], &["b"], &["c"], &["d"]]);
+    groups(cx, &ws, 2, split);
     command(cx, "Focus the group below");
     command(cx, "Focus the group on the left");
-    groups(cx, &ws, 1, &[&["a"], &["b"], &["c"], &["d"]]);
+    groups(cx, &ws, 1, split);
     open_row_right(cx, &ws, "e.md");
-    groups(cx, &ws, 3, &[&["a"], &["b"], &["c"], &["d", "e"]]);
+    groups(cx, &ws, 3, &[&["a", "b", "c"], &["b"], &["c", "d"], &["d", "e"]]);
 }
 
 #[gpui::test]
@@ -399,12 +403,12 @@ fn a_lower_document_takes_focus_and_the_switcher_reuses_its_open_tabs(cx: &mut T
     cx.simulate_input("charlie");
     repaint(cx);
     keys(cx, "enter");
-    groups(cx, &ws, 1, &[&["a"], &["bravo", "charlie"]]);
+    groups(cx, &ws, 1, &[&["a", "bravo"], &["bravo", "charlie"]]);
     command(cx, "Focus the group above");
     keys(cx, "secondary-o");
     cx.simulate_input("bravo");
     repaint(cx);
     keys(cx, "enter");
-    groups(cx, &ws, 1, &[&["a"], &["bravo", "charlie"]]);
+    groups(cx, &ws, 0, &[&["a", "bravo"], &["bravo", "charlie"]]);
     assert_eq!(active_path(cx, &ws).as_deref(), Some("bravo.md"));
 }

@@ -14,8 +14,8 @@ open target/debug/Olivin.app
 
 `bundle.sh` builds the app in the dev profile and writes `target/debug/Olivin.app`: the program in
 `Contents/MacOS/olivin`, `Info.plist` (`org.olivin.Olivin`, the icon file `Olivin`), and
-`assets/app-icon/Olivin.icns` in `Contents/Resources/`. The bundle carries the icon of the app in the Dock
-and in the Finder.
+`assets/app-icon/Olivin.icns` and `packaging/THIRD-PARTY-NOTICES.md` in `Contents/Resources/`. The bundle
+carries the icon of the app in the Dock and in the Finder.
 
 A program that runs outside a bundle (a `cargo run`) gets the generic icon: gpui 0.2.2 has no call that sets
 the Dock icon of a running program, and there is no way to set it without `unsafe` code, which this workspace
@@ -44,6 +44,13 @@ Nothing to run: `crates/olivin/build.rs` puts `assets/app-icon/olivin.ico` into 
 [`winresource`](https://crates.io/crates/winresource), which needs `rc.exe` (MSVC) or `windres.exe`
 (the GNU toolchain) on the machine that builds. On every other target the script only records what it
 watches. An Explorer icon cache can keep an old icon for a while after a rebuild.
+
+## Notices
+
+`packaging/THIRD-PARTY-NOTICES.md` has the notices of what other projects give to the program: the font of the
+typeset math, the syntax definitions of the code colours, the renderer of the diagrams. The macOS bundle
+carries it. On Linux and Windows nothing is packaged, so nothing carries it there yet. The licence texts of
+the Rust crates in `Cargo.lock` are not collected: a package that goes to other people must add them.
 
 ## What has not been run
 

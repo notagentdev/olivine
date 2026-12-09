@@ -517,3 +517,17 @@ outer quarter of the document at that side, the middle zone the whole document.
 
 **A note in more than one group.** No look of its own: each tab of the note is a tab as the others, and each
 shows the mark of unsaved text (c).
+
+**Tables, embeds and code blocks inside a quote, a callout or a list item.** Each is drawn as at the top level,
+moved to the inset of its container and as wide as the room that is left; the bar of a quote and the box of a
+callout run beside and around them as beside lines of text (c).
+
+**Pictures from the web.** A loaded picture is an embedded picture. One that failed: the box of today with the
+address in `text_muted`, and below it the reason in `error` at `FONT_UI_SMALLER` (c). The switch in the settings
+stands with the settings of files and links, with one line of description below its name, as the other switches
+with a description (c).
+
+**Graph: arrows.** With arrows on, a link that is drawn has an arrowhead at the node it points to: a filled
+triangle in the colour and with the alpha of its link, its tip at the rim of that node, 6 long and 5 wide in
+view pixels (c), both multiplied by the link thickness, at most by 3 (c). A link whose part between the two
+rims is shorter than 16 view pixels on screen has no arrowhead (c). The link ends at the base of its arrowhead.
