@@ -280,6 +280,9 @@ pub struct Editor {
     drawn_carets: RefCell<Vec<Bounds<Pixels>>>,
     #[cfg(test)]
     drawn_selections: RefCell<Vec<Bounds<Pixels>>>,
+    /// The origin the placeholder was painted at, per frame.
+    #[cfg(test)]
+    drawn_placeholder: RefCell<Vec<Point<Pixels>>>,
     mode: Mode,
     options: EditorOptions,
     scale: f32,
@@ -325,6 +328,8 @@ impl Editor {
             drawn_carets: RefCell::default(),
             #[cfg(test)]
             drawn_selections: RefCell::default(),
+            #[cfg(test)]
+            drawn_placeholder: RefCell::default(),
             mode: Mode::LivePreview,
             options: EditorOptions::default(),
             scale: 1.,
@@ -1052,9 +1057,25 @@ impl Editor {
         Cow::Owned(one_line)
     }
 
+    /// The room above the first line of the text, in window pixels: none in a
+    /// child, half of what is left of the height of the field after one line in
+    /// a one-line field, `PADDING` in a note.
+    fn top_space(&self, height: Pixels) -> Pixels {
+        if self.passages.is_child() {
+            px(0.)
+        } else if self.is_input() {
+            ((height - self.layout.borrow().line_height()) / 2.).max(px(0.))
+        } else {
+            self.passages.padding()
+        }
+    }
+
     /// The top left corner of the text, in window pixels.
     fn text_origin(&self, column: Bounds<Pixels>) -> Point<Pixels> {
-        point(column.left() - self.scroll_x.get(), column.top() + self.passages.padding() - self.scroll.get())
+        point(
+            column.left() - self.scroll_x.get(),
+            column.top() + self.top_space(column.size.height) - self.scroll.get(),
+        )
     }
 
     /// The text offset under a point in window pixels.
@@ -1403,13 +1424,15 @@ impl Render for Editor {
                         }
                         if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
-                            let line_height = layout.line_height_at(cursor);
                             let margin = px(PADDING);
-                            let caret = layout.caret(cursor).y;
-                            let wanted = if caret - prepared < margin {
-                                caret - margin
-                            } else if caret + line_height + margin > prepared + viewport.height {
-                                caret + line_height + margin - viewport.height
+                            let caret_y = layout.caret(cursor).y;
+                            // A one-line field has one line: there is nothing to scroll up or down.
+                            let wanted = if layout.single_line() {
+                                prepared
+                            } else if caret_y - prepared < margin {
+                                caret_y - margin
+                            } else if caret_y + layout.line_height_at(cursor) + margin > prepared + viewport.height {
+                                caret_y + layout.line_height_at(cursor) + margin - viewport.height
                             } else {
                                 prepared
                             };
@@ -1445,7 +1468,7 @@ impl Render for Editor {
                         }
                         blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
                         prepaint_column.set(column);
-                        prepaint_scroll.set(prepared);
+                        prepaint_scroll.set(if layout.single_line() { px(0.) } else { prepared });
                     },
                     move |bounds, (), window, cx| {
                         let column = paint_column.get();
@@ -1461,13 +1484,16 @@ impl Render for Editor {
                         {
                             editor.drawn_selections.borrow_mut().clear();
                             editor.drawn_carets.borrow_mut().clear();
+                            editor.drawn_placeholder.borrow_mut().clear();
                         }
                         let origin = point(
                             column.left() - paint_scroll_x.get(),
-                            column.top() + if nested { px(0.) } else { px(PADDING) } - paint_scroll.get(),
+                            column.top() + editor.top_space(column.size.height) - paint_scroll.get(),
                         );
                         let layout = paint_layout.borrow();
                         if let Some(placeholder) = placeholder {
+                            #[cfg(test)]
+                            editor.drawn_placeholder.borrow_mut().push(origin);
                             layout.paint_placeholder(&placeholder, origin, window, cx);
                         }
                         let matches =
@@ -1640,12 +1666,9 @@ mod ui_tests {
     /// A point inside the glyph at `offset`, for clicking there.
     pub(crate) fn point_at(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> Point<Pixels> {
         view.read_with(cx, |view, _| {
-            let column = view.column.get();
+            let origin = view.text_origin(view.column.get());
             let caret = view.layout.borrow().caret(offset);
-            point(
-                column.left() - view.scroll_x.get() + caret.x + px(2.0),
-                column.top() + px(PADDING) - view.scroll.get() + caret.y + px(3.0),
-            )
+            point(origin.x + caret.x + px(2.0), origin.y + caret.y + px(3.0))
         })
     }
 
@@ -3059,6 +3082,190 @@ mod ui_tests {
         );
         assert_eq!(text(&editor, cx), "abc", "and nothing typed a line break");
         assert_eq!(caret(&editor, cx), 0);
+    }
+
+    // ------------------------------------------------ the place of the line in the field
+
+    /// A view that hosts a one-line field in a box of a fixed height, below the
+    /// top of the window, built like the row of a group in the graph controls
+    /// (`crates/olivin/src/graph_bar.rs`).
+    struct Boxed {
+        editor: Entity<Editor>,
+        /// The height the host gives the field.
+        height: f32,
+    }
+
+    impl Render for Boxed {
+        fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().pt(px(100.0)).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(self.height))
+                    .px(px(6.0))
+                    .id("field-box")
+                    .debug_selector(|| "field-box".to_owned())
+                    .child(self.editor.clone()),
+            )
+        }
+    }
+
+    /// Draws one frame of the host view.
+    fn paint_host(host: &Entity<Boxed>, cx: &mut VisualTestContext) {
+        cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(host.clone()));
+    }
+
+    /// A focused one-line field in a box `height` high, drawn once.
+    fn open_boxed<'a>(
+        text: &str,
+        height: f32,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<Boxed>, Entity<Editor>, &'a mut VisualTestContext) {
+        cx.update(init);
+        let text = text.to_owned();
+        let (host, cx) = cx
+            .add_window_view(|_, cx| Boxed { editor: cx.new(|cx| Editor::single_line(text, "Type here", cx)), height });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        let field = host.read_with(cx, |host, _| host.editor.clone());
+        let handle = field.read_with(cx, |field, _| field.focus_handle.clone());
+        cx.update(|window, _| window.focus(&handle));
+        paint_host(&host, cx);
+        (host, field, cx)
+    }
+
+    /// The bounds of the box the host gives the field.
+    fn box_bounds(cx: &mut VisualTestContext) -> Bounds<Pixels> {
+        cx.debug_bounds("field-box").expect("the box is in the frame")
+    }
+
+    /// Where the text of the field starts, in window pixels.
+    fn field_origin(field: &Entity<Editor>, cx: &mut TestAppContext) -> Point<Pixels> {
+        field.read_with(cx, |field, _| field.text_origin(field.column.get()))
+    }
+
+    /// The x of the caret for `offset`, in window pixels.
+    fn field_caret_x(field: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) -> Pixels {
+        field.read_with(cx, |field, _| field.text_origin(field.column.get()).x + field.layout.borrow().caret(offset).x)
+    }
+
+    /// The bounds the caret was painted in, in the last frame.
+    fn drawn_caret(field: &Entity<Editor>, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        let carets = field.read_with(cx, |field, _| field.drawn_carets.borrow().clone());
+        assert_eq!(carets.len(), 1, "one caret: {carets:?}");
+        *carets.first().expect("the focused field painted a caret")
+    }
+
+    #[gpui::test]
+    fn a_one_line_field_stands_in_the_middle_of_the_box_its_host_gives_it(cx: &mut TestAppContext) {
+        for height in [24.0, 40.0] {
+            let (host, field, cx) = open_boxed("abcdef", height, cx);
+            paint_host(&host, cx);
+            let bounds = box_bounds(cx);
+            assert_eq!(bounds.size.height, px(height), "the field gets the height of the box");
+
+            let caret = drawn_caret(&field, cx);
+            assert!(
+                caret.top() >= bounds.top() && caret.bottom() <= bounds.bottom(),
+                "the caret lies inside the box: {caret:?} in {bounds:?}"
+            );
+            let off = (caret.center().y - bounds.center().y).abs();
+            assert!(
+                off <= px(1.0),
+                "the middle of the line is the middle of the box: {caret:?} in {bounds:?}, off by {off:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_box_one_line_high_or_lower_leaves_no_room_above_the_line(cx: &mut TestAppContext) {
+        // Exactly one line high: there is nothing to centre the line in.
+        let (host, field, cx) = open_boxed("abcdef", 24.0, cx);
+        paint_host(&host, cx);
+        let bounds = box_bounds(cx);
+        assert_eq!(bounds.size.height, line_height(&field, cx), "the box is exactly one line high");
+        assert_eq!(field_origin(&field, cx).y, bounds.top(), "no room above the line");
+
+        // Lower than one line: the room is 0, not below 0.
+        let (host, field, cx) = open_boxed("abcdef", 8.0, cx);
+        paint_host(&host, cx);
+        let bounds = box_bounds(cx);
+        assert!(bounds.size.height < line_height(&field, cx), "the box is lower than one line");
+        assert_eq!(field_origin(&field, cx).y, bounds.top(), "the room above the line is 0, not below 0");
+    }
+
+    #[gpui::test]
+    fn an_empty_one_line_field_paints_its_placeholder_where_its_text_starts(cx: &mut TestAppContext) {
+        let (host, field, cx) = open_boxed("", 40.0, cx);
+        paint_host(&host, cx);
+        let origin = field_origin(&field, cx);
+        let painted = field.read_with(cx, |field, _| field.drawn_placeholder.borrow().clone());
+        assert_eq!(painted.len(), 1, "the placeholder was painted once: {painted:?}");
+        assert_eq!(painted.first().copied(), Some(origin), "the placeholder starts where the text does");
+
+        let bounds = box_bounds(cx);
+        assert!(
+            origin.y >= bounds.top() && origin.y < bounds.bottom(),
+            "the placeholder is in the box: {origin:?} in {bounds:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn a_click_and_a_drag_in_a_one_line_field_land_where_they_are_drawn(cx: &mut TestAppContext) {
+        let (host, field, cx) = open_boxed("abcdef", 40.0, cx);
+        paint_host(&host, cx);
+        let bounds = box_bounds(cx);
+        let middle = bounds.center().y;
+
+        // The middle of the box, a pixel into the third character.
+        let third = point(field_caret_x(&field, cx, 2) + px(1.0), middle);
+        cx.simulate_click(third, Modifiers::none());
+        paint_host(&host, cx);
+        let at = caret(&field, cx);
+        assert!(at == 2 || at == 3, "the click landed in the third character, not at {at}");
+
+        // A drag along the line selects text inside the box.
+        let (start, end) = (point(field_caret_x(&field, cx, 0), middle), point(field_caret_x(&field, cx, 4), middle));
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+        paint_host(&host, cx);
+        assert_eq!(selection(&field, cx), Some(0..4), "the drag selected `abcd`");
+
+        let rects = field.read_with(cx, |field, _| field.drawn_selections.borrow().clone());
+        assert!(!rects.is_empty(), "the selection was painted");
+        for rect in rects {
+            assert!(
+                rect.top() >= bounds.top() && rect.bottom() <= bounds.bottom(),
+                "the selection lies inside the box: {rect:?} in {bounds:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_long_one_line_field_scrolls_sideways_but_never_up_or_down(cx: &mut TestAppContext) {
+        let (host, field, cx) = open_boxed("", 40.0, cx);
+        paint_host(&host, cx);
+
+        let typed = "x".repeat(200);
+        cx.simulate_input(&typed);
+        paint_host(&host, cx);
+        assert_eq!(text(&field, cx), typed);
+        assert_eq!(scroll(&field, cx), px(0.0), "a field does not scroll up or down");
+        assert!(scroll_x(&field, cx) > px(0.0), "it scrolls sideways to keep the caret in view");
+
+        for keys in ["home", "end"] {
+            paint_host(&host, cx);
+            cx.simulate_keystrokes(keys);
+            paint_host(&host, cx);
+            assert_eq!(scroll(&field, cx), px(0.0), "no vertical scroll after {keys}");
+
+            let bounds = box_bounds(cx);
+            let caret = drawn_caret(&field, cx);
+            assert!(
+                caret.top() >= bounds.top() && caret.bottom() <= bounds.bottom(),
+                "the caret lies inside the box after {keys}: {caret:?} in {bounds:?}"
+            );
+        }
     }
 
     // ------------------------------------------------------------ moving and selecting
