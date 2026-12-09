@@ -5,6 +5,7 @@
 //! never every frame.
 
 mod arrange;
+mod controls;
 mod edge;
 mod interact;
 mod links;
@@ -12,24 +13,22 @@ mod select;
 mod snap;
 
 pub use arrange::Arrange;
+pub use controls::{MenuTarget, PickKind};
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
 use gpui::{
-    App, BorderStyle, Bounds, BoxShadow, ClickEvent, ContentMask, Context, CursorStyle, Div, Entity, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent,
-    SharedString, Stateful, TextAlign, TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad,
-    rgb, size, transparent_black,
+    App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign, TextRun, Window,
+    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
 use olivin_editor::Editor;
-use olivin_ui::{
-    FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon_button, theme, to_point, to_vec2, tooltip,
-};
+use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme, to_point, to_vec2};
 
 use interact::Preview;
 use links::LinkDirection;
@@ -83,12 +82,6 @@ const DOT_GAP: f32 = 24.0;
 const MAX_DOTS: f32 = 8000.0;
 /// What one press on a zoom button multiplies the zoom by.
 const ZOOM_STEP: f32 = 1.25;
-/// How far the floating controls stand from the view's edges, in view pixels.
-const CONTROLS_MARGIN: f32 = 8.0;
-/// Side of the icon button that adds a card, in view pixels.
-const ADD_BUTTON: f32 = 40.0;
-/// Side of the icon buttons of a floating group, in view pixels.
-const GROUP_BUTTON: f32 = 32.0;
 /// Card colour left visible around the editor, in view pixels.
 const EDIT_FRAME: f32 = 4.0;
 /// Shaped texts kept for reuse; a small board fits many times over.
@@ -121,6 +114,13 @@ pub enum WhiteboardEvent {
     /// The user opened a file card; carries the vault path as written in the
     /// document.
     OpenFile(String),
+
+    /// The user pressed the right button: the host shows the menu of what was
+    /// pressed, at `position` in the view.
+    Menu { target: MenuTarget, position: Point<Pixels> },
+    /// The user asked for a file of the vault; a card of it goes with its
+    /// middle at `at`, in board units.
+    PickFile { kind: PickKind, at: Vec2 },
 }
 
 pub struct WhiteboardView {
@@ -147,6 +147,8 @@ pub struct WhiteboardView {
     /// The link under the pointer, which shows its handles.
     hover: Option<String>,
     settings: BoardSettings,
+    /// The panel of a control that stands open, if any.
+    panel: Option<controls::Panel>,
     /// Space held: a drag of the board moves the camera, and nothing snaps.
     space: bool,
     /// The cursor the pointer asks for, by what it is over.
@@ -256,6 +258,7 @@ impl WhiteboardView {
             links: Vec::new(),
             hover: None,
             settings: BoardSettings::default(),
+            panel: None,
             space: false,
             cursor: CursorStyle::Arrow,
         }
@@ -277,7 +280,11 @@ impl WhiteboardView {
         if self.settings == settings {
             return;
         }
+        let read_only = settings.read_only && !self.settings.read_only;
         self.settings = settings;
+        if read_only && (self.edit.is_some() || self.label_edit.is_some()) {
+            self.drop_edit(cx);
+        }
         cx.notify();
     }
 
@@ -322,6 +329,7 @@ impl WhiteboardView {
         self.label_edit = None;
         self.links.clear();
         self.hover = None;
+        self.panel = None;
         self.history = History::new();
         cx.notify();
     }
@@ -530,6 +538,7 @@ impl WhiteboardView {
         if event.button != MouseButton::Left {
             return;
         }
+        self.panel = None;
         // A press in the box belongs to the editor; a press anywhere else
         // only ends the edit, and does nothing besides.
         if self.edit.is_some() || self.label_edit.is_some() {
@@ -777,17 +786,12 @@ impl WhiteboardView {
     }
 
     fn escape(&mut self, _: &EndEdit, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel = None;
         self.end_edit(window, cx);
     }
 
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        if links::delete(&mut self.doc, &mut self.selected, &mut self.links, &mut self.history) {
-            cx.emit(WhiteboardEvent::Changed);
-            cx.notify();
-        }
+        self.remove_selection(cx);
     }
 
     fn fit_board(&mut self, _: &FitBoard, _: &mut Window, cx: &mut Context<Self>) {
@@ -795,13 +799,7 @@ impl WhiteboardView {
     }
 
     fn fit_selection(&mut self, _: &FitSelection, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(world) = interact::selection_bounds(&self.doc, &self.selected) else {
-            return;
-        };
-        let mut camera = self.camera();
-        camera.fit(world, self.viewport(), FIT_PADDING);
-        self.camera.set(Some(camera));
-        cx.notify();
+        self.zoom_to_selection(cx);
     }
 
     fn select_all(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
@@ -813,7 +811,7 @@ impl WhiteboardView {
     }
 
     /// Takes one step back, as the undo key does.
-    fn undo_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn undo_now(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -825,7 +823,7 @@ impl WhiteboardView {
     }
 
     /// Puts back one step, as the redo key does.
-    fn redo_now(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn redo_now(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -837,113 +835,18 @@ impl WhiteboardView {
     }
 
     /// Shows the whole board, as the fit key does.
-    fn fit_all(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn fit_all(&mut self, cx: &mut Context<Self>) {
         self.camera.set(Some(fit(&self.doc, self.viewport())));
         cx.notify();
     }
 
     /// Zooms about the middle of the view, which stays where it is.
-    fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_by(&mut self, factor: f32, cx: &mut Context<Self>) {
         let viewport = self.viewport();
         let mut camera = self.camera();
         camera.zoom_about(viewport / 2.0, viewport, factor);
         self.camera.set(Some(camera));
         cx.notify();
-    }
-
-    fn zoom_in(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.zoom_by(ZOOM_STEP, cx);
-    }
-
-    fn zoom_out(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.zoom_by(1.0 / ZOOM_STEP, cx);
-    }
-
-    fn fit_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.fit_all(cx);
-    }
-
-    fn undo_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.undo_now(cx);
-    }
-
-    fn redo_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.redo_now(cx);
-    }
-
-    /// Adds a card in the middle of what the view shows, and opens it to be
-    /// written.
-    fn add_card(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
-            return;
-        }
-        self.end_edit(window, cx);
-        let viewport = self.viewport();
-        let world = self.camera().view_to_world(viewport / 2.0, viewport);
-        let edit = interact::new_card(&mut self.doc, &mut self.selected, &mut self.history, world);
-        cx.emit(WhiteboardEvent::Changed);
-        cx.notify();
-        self.begin_edit(edit, window, cx);
-    }
-
-    /// The two groups of buttons in the top right corner: zoom and fit, then
-    /// undo and redo.
-    fn control_groups(&self, palette: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let panel = || {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p(px(4.0))
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
-                .rounded(RADIUS_M)
-                .shadow(vec![BoxShadow {
-                    color: palette.shadow,
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                }])
-        };
-        let side = GROUP_BUTTON;
-        div()
-            .absolute()
-            .top(px(CONTROLS_MARGIN))
-            .right(px(CONTROLS_MARGIN))
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                panel()
-                    .child(control("board-zoom-in", IconName::ZoomIn, "Zoom in", side, cx, Self::zoom_in))
-                    .child(control("board-fit", IconName::ScreenFull, "Fit the board", side, cx, Self::fit_click))
-                    .child(control("board-zoom-out", IconName::ZoomOut, "Zoom out", side, cx, Self::zoom_out)),
-            )
-            .child(
-                panel()
-                    .child(control("board-undo", IconName::Discard, "Undo", side, cx, Self::undo_click))
-                    .child(control("board-redo", IconName::Redo, "Redo", side, cx, Self::redo_click)),
-            )
-    }
-
-    /// The one button at the bottom, which adds a card to the middle.
-    fn add_button(&self, palette: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().absolute().bottom(px(12.0)).left_0().right_0().flex().justify_center().child(
-            div()
-                .p(px(4.0))
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
-                .rounded(RADIUS_M)
-                .shadow(vec![BoxShadow {
-                    color: palette.shadow,
-                    offset: point(px(0.0), px(2.0)),
-                    blur_radius: px(8.0),
-                    spread_radius: px(0.0),
-                }])
-                .child(control("board-add-card", IconName::Note, "Add a card", ADD_BUTTON, cx, Self::add_card)),
-        )
     }
 }
 
@@ -964,6 +867,7 @@ impl Render for WhiteboardView {
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
         let add = self.add_button(&palette, cx);
+        let selection = self.selection_controls(&palette, cx);
         let editing = self.edit_area().and_then(|area| {
             let editing = self.edit.as_ref()?;
             let node = self.doc.node(&editing.edit.id)?;
@@ -990,6 +894,7 @@ impl Render for WhiteboardView {
             .on_action(cx.listener(Self::fit_selection))
             .on_action(cx.listener(Self::select_all))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_menu))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_middle))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
@@ -1034,7 +939,8 @@ impl Render for WhiteboardView {
                 .size_full(),
             )
             .child(groups)
-            .child(add)
+            .children(add)
+            .children(selection)
             .children(editing.map(|(area, editor, color)| {
                 // The editor paints its own background, so the card colour and
                 // the accent frame are what is left around it.
@@ -1070,25 +976,6 @@ impl Render for WhiteboardView {
                     .child(editor)
             }))
     }
-}
-
-/// One icon button of a floating group: `side` square, debug-named, with a
-/// tooltip, and a press that stops at the button instead of reaching the
-/// board behind it.
-fn control(
-    id: &'static str,
-    name: IconName,
-    tip: &'static str,
-    side: f32,
-    cx: &mut Context<WhiteboardView>,
-    on_click: fn(&mut WhiteboardView, &ClickEvent, &mut Window, &mut Context<WhiteboardView>),
-) -> Stateful<Div> {
-    icon_button(id, name, cx)
-        .size(px(side))
-        .debug_selector(move || id.to_owned())
-        .tooltip(tooltip(tip))
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(cx.listener(on_click))
 }
 
 /// The cursor of a handle: the direction it sizes the selection in.
@@ -1774,6 +1661,8 @@ mod tests {
 
 #[cfg(test)]
 mod arrange_tests;
+#[cfg(test)]
+mod controls_tests;
 #[cfg(test)]
 mod links_tests;
 #[cfg(test)]

@@ -216,7 +216,8 @@ pub(crate) fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body
     shaped(view, cx).into_iter().find(|(text, _)| text == body).map(|(_, size)| size)
 }
 
-/// Every event the view emits from now on: "changed" or "open <path>".
+/// Every event the view emits from now on: "changed", "open <path>",
+/// "menu <target> <x> <y>" or "pick <kind> <x> <y>".
 pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     let log = Rc::new(RefCell::new(Vec::new()));
     let sink = log.clone();
@@ -225,6 +226,14 @@ pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> 
             sink.borrow_mut().push(match event {
                 WhiteboardEvent::Changed => "changed".to_owned(),
                 WhiteboardEvent::OpenFile(file) => format!("open {file}"),
+                WhiteboardEvent::Menu { target, position } => match target {
+                    MenuTarget::Board(at) => {
+                        format!("menu board {} {} at {} {}", at.x, at.y, f32::from(position.x), f32::from(position.y))
+                    }
+                    MenuTarget::Cards => format!("menu cards at {} {}", f32::from(position.x), f32::from(position.y)),
+                    MenuTarget::Link => format!("menu link at {} {}", f32::from(position.x), f32::from(position.y)),
+                },
+                WhiteboardEvent::PickFile { kind, at } => format!("pick {kind:?} {} {}", at.x, at.y),
             });
         })
         .detach();
@@ -1386,12 +1395,12 @@ fn the_board_keys_belong_to_the_editor_while_a_card_is_edited(cx: &mut TestAppCo
 }
 
 /// The bounds of the floating control with the given debug name.
-fn control_bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
+pub(crate) fn control_bounds(cx: &mut VisualTestContext, name: &'static str) -> Bounds<Pixels> {
     cx.debug_bounds(name).unwrap_or_else(|| panic!("no control named {name}"))
 }
 
 /// Clicks the floating control with the given debug name, then repaints.
-fn press_control(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, name: &'static str) {
+pub(crate) fn press_control(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, name: &'static str) {
     let center = control_bounds(cx, name).center();
     cx.simulate_click(center, Modifiers::none());
     paint(view, cx);

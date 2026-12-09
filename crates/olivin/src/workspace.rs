@@ -2449,6 +2449,8 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
+            // The host does not serve the menu or the file picker yet.
+            WhiteboardEvent::Menu { .. } | WhiteboardEvent::PickFile { .. } => {}
         }
     }
 
