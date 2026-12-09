@@ -384,6 +384,16 @@ shows its markup, there is no caret, and nothing can be typed. The pointer is an
 link, a tag and a task box. Selected text has `selection` behind it. The button of the view header shows
 `Eye` in this mode and goes Live Preview, Source, Reading, Live Preview (c).
 
+**File recovery** (o: "File recovery"). A modal with the size, the scrim and the close button of the settings.
+Three columns with a border of 1 in `border` between them. Left, 240 wide: a field (the look of the field of the
+search panel, 8 from the edges), below it the notes that have snapshots as file rows of 28, the chosen one
+`surface_hover`. Middle, 200 wide: the snapshots of the chosen note as rows of 28, the date and the time
+("2026-12-09 14:05") in `text`, the size behind it in `text_faint` ("12 KB"), the chosen one `surface_hover`.
+Right: the text of the chosen snapshot in the monospace font, `FONT_UI_SMALL`, `text`, 16 from the edges, it
+scrolls; below it a row of 44 with a border at its top and, at its right end, the plain buttons "Copy" and
+"Restore" (the look of the buttons of the find bar, 8 apart, 12 from the edge). No snapshots: "No snapshots yet"
+in `text_faint` in the middle of the modal (c).
+
 **Passages.** A part of another note inside a note.
 - An embedded note keeps its box (see "Elements": embedded note). The text in it is edited where it is: the caret
   and the selection are drawn there, and the box of the passage that has the focus has its border in `accent` (c).

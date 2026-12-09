@@ -1235,3 +1235,64 @@ impl Snapshots {
 - Any `VaultPath` works: 400 bytes long, with characters that a file name of Windows cannot hold in its parts, two
   paths that differ only in case. How a path becomes file names is not part of the contract, but `notes` gives
   the paths back exactly.
+
+### olivin-vault: a new file at an exact path, a time as a moment, templates
+
+```rust
+// dates.rs
+/// The local time of this computer at `seconds` since the Unix epoch.
+pub fn moment_at(seconds: u64) -> Moment;
+// vault.rs
+impl Vault {
+    /// Writes `text` to a file that is not there yet, with the folders its path needs.
+    pub fn create_new(&self, path: &VaultPath, text: &str) -> Result<(), VaultError>;
+}
+```
+
+- `create_new`: `AlreadyExists(path)` when a file or a folder has that path, and nothing is written then. No other
+  process sees a part of the text, and of two callers that create the same path at the same moment exactly one
+  succeeds: the file of the other is never replaced. It is how the app makes a daily note.
+- `templates(folder)` reads that folder and what is below it, not the whole vault.
+
+### olivin (the app): file recovery
+
+- The snapshots of a vault are in `<data folder>/olivin/snapshots/<name>` (`dirs::data_dir()`; `<name>` is made
+  from the absolute path of the vault's root so that two vaults never share one). Nothing of it is in the vault.
+- While `config.recovery.on`: after the app wrote a note or a whiteboard (a save, the autosave, a passage written
+  back), `Snapshots::take(path, text, now, every_minutes * 60)`. Once after a vault is opened: `prune(now,
+  keep_days * 86,400)`. After the app renamed or moved a file or a folder: `moved(from, to)`. All of it off the
+  main thread; an error is one line in the status bar and never stops a save.
+- "Open file recovery" (`app:file-recovery`, no key) and the button "View" of the settings' section File
+  recovery open the view: the notes that have snapshots (a field filters them by name), the snapshots of the
+  chosen note with their local date and time (`moment_at`) and their size, newest first, and the text of the
+  chosen snapshot, not editable. "Copy" puts that text on the clipboard. "Restore" makes it the text of the note:
+  in the open tab of the note as one step of undo (`Editor::edit`), else in the file, which is made again when it
+  is gone; the text the note had is kept first as a snapshot of its own (`take` with `every` 0).
+- The button "Clear" of the settings' section asks once more ("Clear all snapshots?") and then calls `clear`.
+- Not built: showing the changes between two snapshots.
+
+### olivin (the app): unlinked mentions
+
+- The third section of the links tab, as `docs/design.md` says. Its content is `SearchIndex::unlinked_mentions`
+  for the title of the open note and its aliases (`LinkIndex::aliases`), asked on a clone of the index in a
+  background task, and only while the section is unfolded and the links tab is shown. A result for a note that
+  is no longer the open one is dropped.
+- A click on the name of a row opens that note; a click on a line opens it with the caret at the mention.
+- Each line has a button "Link". It makes the first mention of that line a link: `[[target]]` when the text of
+  the mention is the link text of the open note for that note (`LinkIndex::link_text`), else `[[target|text]]`,
+  so what the reader sees does not change. The edit goes into the open tab of that note (`Editor::edit`, one
+  step of undo), else into its file. The app checks that the text at that place still is the mention before it
+  writes; when it is not, nothing is written and the status bar says so. The line then leaves the list.
+
+### olivin (the app): the editor's commands in the table, and the menu of a note
+
+- `commands::all()` gives the commands of the app and then those of the editor (`olivin_editor::commands()`)
+  as one list with one type; the ids of the editor's commands are the editor's. The palette, the hotkeys of the
+  settings view and the slash commands of a note read that list and show for every command the key it has now
+  (the user's key, else the default).
+- An editor command run from the palette or from a menu goes to the note of the active tab; without one it does
+  nothing. A key the user gives to an editor command works in the notes, and the default key of that command
+  stops working; `null` takes the key away.
+- The view header of a note gets a button (`Ellipsis`, before the button of the mode) that opens the menu of the
+  note: "Copy link to block", "Copy embed of block", "Insert template", "Find in note", "Rename file". Each
+  runs its command. It has the look of the menu of the file tree.
