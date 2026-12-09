@@ -75,7 +75,7 @@ use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{self, Palette, PaletteEvent};
 use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::properties_all::AllPropertiesEvent;
-use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
@@ -130,8 +130,6 @@ const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 5] = [
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
 const RECENT_COMMANDS: usize = 5;
-/// How much a search finds at most.
-const SEARCH_LIMIT: usize = 200;
 /// How many files the quick switcher is offered at most.
 const SWITCHER_LIMIT: usize = 50;
 
@@ -340,8 +338,6 @@ pub struct Workspace {
     folds: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
-    /// The last search, so a save or a change on disk renews its results.
-    search_query: String,
     /// Whether the sidebar was last told a whiteboard is open.
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
@@ -507,7 +503,6 @@ impl Workspace {
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
-            search_query: String::new(),
             board_open: false,
             _live: live,
             _theme: recolour,
@@ -1715,11 +1710,12 @@ impl Workspace {
         if self.search.is_some() {
             return self.dismiss_search(window, cx);
         }
-        let panel = cx.new(SearchPanel::new);
+        let panel = cx.new(|cx| SearchPanel::new(self.search_preferences(), cx));
         cx.subscribe_in(&panel, window, |this, _, event: &SearchPanelEvent, window, cx| {
             this.search_event(event, window, cx);
         })
         .detach();
+        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
         let handle = panel.read(cx).focus_handle(cx);
         self.bookmarks_shown = false;
         self.search = Some(panel);
@@ -1732,27 +1728,42 @@ impl Workspace {
         if self.search.take().is_none() {
             return;
         }
-        self.search_query.clear();
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn search_event(&mut self, event: &SearchPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SearchPanelEvent::Query(text) => {
-                self.search_query = text.clone();
-                let results = self.session.search(text, SEARCH_LIMIT);
-                if let Some(panel) = self.search.clone() {
-                    panel.update(cx, |panel, cx| panel.set_results(results, cx));
-                }
-            }
             SearchPanelEvent::Open { path, offset } => {
                 let (path, offset) = (path.clone(), *offset);
                 self.open_path(&path, window, cx);
                 self.move_caret(&path, offset, window, cx);
             }
+            // The settings file keeps the switches and the order for the next search.
+            SearchPanelEvent::Preferences(preferences) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.search_match_case = preferences.match_case;
+                    settings.search_sort = preferences.sort;
+                    settings.search_explain = preferences.explain;
+                    settings.search_collapse = preferences.collapse;
+                    settings.search_more_context = preferences.more_context;
+                }
+                self.save_settings(cx);
+            }
+            SearchPanelEvent::Notice(text) => self.report(text.clone(), cx),
             SearchPanelEvent::Dismiss => self.dismiss_search(window, cx),
         }
+    }
+
+    /// The search switches and order the settings file holds.
+    fn search_preferences(&self) -> SearchPreferences {
+        self.settings.as_ref().map_or_else(SearchPreferences::default, |(_, settings)| SearchPreferences {
+            match_case: settings.search_match_case,
+            sort: settings.search_sort,
+            explain: settings.search_explain,
+            collapse: settings.search_collapse,
+            more_context: settings.search_more_context,
+        })
     }
 
     /// Puts the caret of the open note at `offset`, and gives the note the keys.
@@ -1765,14 +1776,10 @@ impl Workspace {
         window.focus(&handle);
     }
 
-    /// Renews the results of a search that is on screen after its text changed on disk.
+    /// Has the panel search the index again after its text changed on disk.
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.search.clone() else { return };
-        if self.search_query.trim().is_empty() {
-            return;
-        }
-        let results = self.session.search(&self.search_query, SEARCH_LIMIT);
-        panel.update(cx, |panel, cx| panel.set_results(results, cx));
+        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
     }
 
     /// Renames the file or folder `from` to `name`, and keeps the links to it.
@@ -2751,9 +2758,9 @@ impl Workspace {
         self.search.as_ref()
     }
 
-    /// The text the search panel last asked about.
-    pub(crate) fn search_query_for_test(&self) -> &str {
-        &self.search_query
+    /// The text the search panel holds, while it is on screen.
+    pub(crate) fn search_query_for_test(&self, cx: &App) -> String {
+        self.search.as_ref().map(|panel| panel.read(cx).query().to_owned()).unwrap_or_default()
     }
 
     /// The whiteboard view, whichever tab it is in.
