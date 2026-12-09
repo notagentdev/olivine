@@ -2183,6 +2183,41 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
   not in the layout file (c).
 - Not built: stacked tabs; a tab in a window of its own; a file dragged from the tree into a group.
 
+### olivin (the app): the controls of the graph
+
+- Today (m): the box of the graph (`src/graph_bar.rs`) has four switches, the choice between the vault and the
+  open note with its depth, and the groups. `<vault>/.olivin/graph.json` keeps the groups and nothing else
+  (`src/graph_groups.rs`). `GraphView` has `set_display`, `set_forces` and sends `GraphViewEvent::NodeMenu`,
+  which the workspace does not answer.
+- **"Search files"** (o: "Graph view", "Filters"): a field, the first row of the filters. With a term in it the
+  graph shows only the notes the term matches (`Query::parse`, `SearchIndex::matching`) and the links between
+  them; a tag, an attachment and a target that is not there are shown when their switch is on and a note that
+  is shown has a link to them. An empty field shows every note. The graph is built again 200 ms after the last
+  key (c).
+- **"Display"** (o: "Graph view", "Display"), a title row and four rows: "Arrows" (a switch), "Text fade
+  threshold" (a slider, -3.0 to 3.0), "Node size" (0.1 to 5.0), "Link thickness" (0.1 to 5.0): the fields of
+  `GraphDisplay`.
+- **"Forces"** (o: "Graph view", "Forces"), a title row and four sliders, each 0.0 to 4.0: "Center force",
+  "Repel force", "Link force", "Link distance": the fields of `GraphForces`.
+- **A slider:** a press on its track and a drag set the value, in steps of 0.1 (c); with the pointer over it,
+  the wheel does nothing; a double click gives it its first value (c). The graph takes every value at once,
+  while the thumb moves.
+- **"Restore default settings":** an icon button in the title row of the box. The four switches, the field
+  "Search files", the display and the forces get their first values. The groups, the choice between vault and
+  note and the depth stay (c).
+- **Kept with the vault:** the four switches, the term of "Search files", the display and the forces are in
+  `graph.json` beside the groups (`"filters"`, `"display"`, `"forces"`), written as the groups are written
+  today and not more often than once a second while a slider moves (c). The file keeps the keys it does not
+  know. A file without them, or with a value that is no number, gives the first values.
+- **The menu of a node:** for `NodeMenu { id, position }` the menu of the app opens at `position`.
+  - A note, a whiteboard or another file: "Open" (what a click on the node does), "Open to the right" (in the
+    group at the right, as a click on a link with `secondary` and `alt`), "Reveal in file tree", "Copy path"
+    (the path in the vault, to the clipboard).
+  - A tag: "Search for this tag": the search panel opens with `tag:#<the tag>`.
+  - A target that is not there: "Create note": what a click on that node does today.
+- The box is never higher than the graph less 16; when its rows need more, it scrolls (c).
+- Not built: the time-lapse; the switches of a local graph for incoming, outgoing and neighbour links.
+
 ### olivin-whiteboard: selecting, moving and sizing cards
 
 ```rust
