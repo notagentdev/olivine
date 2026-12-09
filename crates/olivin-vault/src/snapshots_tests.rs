@@ -28,6 +28,20 @@ fn taking_and_listing() {
 }
 
 #[test]
+fn forced_copy_keeps_distinct_text_in_the_same_second() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let note = path("a.md");
+    assert!(store.take(&note, "older", 100, 300).unwrap());
+    assert!(store.take_forced(&note, "before edit", 100).unwrap());
+    assert!(!store.take_forced(&note, "before edit", 100).unwrap());
+    let copies = store.of(&note).unwrap();
+    assert_eq!(copies.iter().map(|copy| copy.taken).collect::<Vec<_>>(), [101, 100]);
+    assert_eq!(store.text(&copies[0]).unwrap(), "before edit");
+    assert_eq!(store.text(&copies[1]).unwrap(), "older");
+}
+
+#[test]
 fn paths_and_collision() {
     let dir = tempdir().unwrap();
     let snapshots = Snapshots::open(dir.path());

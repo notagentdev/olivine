@@ -104,6 +104,14 @@ impl Recovery {
         }
     }
 
+    pub(super) fn before_bulk_edit<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Snapshots, u64) -> T + Send + 'static,
+    ) -> Option<Receiver<Result<T, VaultError>>> {
+        let now = self.now();
+        Some(self.queue.as_ref()?.run(move |store| Ok(work(store, now))))
+    }
+
     fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.now {

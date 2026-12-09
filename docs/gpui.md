@@ -50,6 +50,8 @@ gpui changes between versions. What is written here was checked against the 0.2.
 
 **A window that is not visible draws no frames.** gpui stops its display link while the window is fully covered or on another desktop, and starts it again when it shows. A run that prints no `olivin perf:` line had a hidden window; it is not a measurement and not a bug. The first frame is still painted, so a panic in a paint path shows either way.
 
+**SVG text to a picture.** `App::svg_renderer()` and `SvgRenderer::render_pixmap` are `pub`, but their module is private and `gpui.rs` does not export it (`use svg_renderer::*;`), so another crate cannot name `SvgSize` and cannot call them. Render the SVG with `resvg` 0.45.1, the version `Cargo.lock` holds through gpui, and build the `RenderImage` from the pixmap as `src/elements/img.rs` of gpui does. `img()` takes SVG bytes and draws them in colour, when an element can be used.
+
 ## Headless UI tests
 
 gpui has a test platform: a window that exists only in memory, with simulated mouse and keyboard and a clock the test moves by hand. It is behind the feature `test-support`. `crates/olivin-graph-view/src/lib.rs` (`mod ui_tests`) is the worked example; copy from it. What was learned there:

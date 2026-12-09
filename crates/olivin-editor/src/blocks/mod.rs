@@ -91,6 +91,7 @@
 
 pub mod callout;
 pub mod code;
+pub(crate) mod diagram;
 pub mod embed;
 pub mod list;
 #[cfg(test)]
@@ -369,6 +370,7 @@ pub(crate) fn draw_with_code(
 pub struct State {
     pub callout: callout::State,
     pub code: code::State,
+    pub(crate) diagram: diagram::State,
     pub embed: embed::State,
     pub list: list::State,
     pub quote: quote::State,
@@ -577,7 +579,10 @@ pub fn own(
 pub(crate) fn paint(owner: Owner, line: &Line, state: &mut State, stage: Stage, painted: &mut Painted<'_>) {
     match owner {
         Owner::Callout => callout::paint(line, &mut state.callout, stage, painted),
-        Owner::Code => code::paint(line, &mut state.code, stage, painted),
+        Owner::Code => {
+            code::paint(line, &mut state.code, stage, painted);
+            diagram::paint(line, &state.diagram, stage, painted);
+        }
         Owner::Embed => embed::paint(line, &mut state.embed, stage, painted),
         Owner::List => list::paint(line, &mut state.list, stage, painted),
         Owner::Quote => quote::paint(line, &mut state.quote, stage, painted),
@@ -623,7 +628,8 @@ pub(crate) fn offset_at(
 ) -> Option<usize> {
     match owner {
         Owner::Callout => callout::offset_at(line, &mut state.callout, space, point),
-        Owner::Code => code::offset_at(line, &mut state.code, space, point),
+        Owner::Code => diagram::offset_at(line, &state.diagram, space.width, point)
+            .or_else(|| code::offset_at(line, &mut state.code, space, point)),
         Owner::Embed => embed::offset_at(line, &mut state.embed, space, point),
         Owner::List => list::offset_at(line, &mut state.list, space, point),
         Owner::Quote => quote::offset_at(line, &mut state.quote, space, point),
