@@ -10,6 +10,7 @@ use olivin_ui::Theme;
 use olivin_ui::{IconName, RADIUS_S, icon};
 
 pub mod commands;
+pub mod footnotes;
 pub mod graph_bar;
 pub mod keys;
 pub mod links;
@@ -18,6 +19,7 @@ pub mod outline;
 pub mod palette;
 pub mod picker;
 pub mod properties;
+mod properties_all;
 pub mod root;
 pub mod search_panel;
 pub mod session;
@@ -62,6 +64,8 @@ mod composer_tests;
 #[cfg(test)]
 mod folds_tests;
 #[cfg(test)]
+mod footnotes_tests;
+#[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
 mod layouts_tests;
@@ -74,11 +78,15 @@ mod outline_tests;
 #[cfg(test)]
 mod preview_tests;
 #[cfg(test)]
+mod properties_all_tests;
+#[cfg(test)]
 mod properties_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod settings_view_tests;
+#[cfg(test)]
+mod slides_tests;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]

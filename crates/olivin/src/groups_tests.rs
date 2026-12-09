@@ -147,13 +147,19 @@ fn tab_menu_splits_and_closes(cx: &mut TestAppContext) {
     right_click(cx, "tab-1-label");
     assert_eq!(
         ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test()),
-        ["Split right", "Move to the group on the right", "Move to the group on the left", "Close"]
+        [
+            "Split right",
+            "Move to the group on the right",
+            "Move to the group on the left",
+            "Start presentation",
+            "Close"
+        ]
     );
     click(cx, "tab-menu-item-0");
     repaint(cx);
     groups(cx, &ws, 1, &[&["a"], &["b"]]);
     right_click(cx, "group-1-tab-0-label");
-    click(cx, "tab-menu-item-3");
+    click(cx, "tab-menu-item-4");
     repaint(cx);
     groups(cx, &ws, 0, &[&["a"]]);
 }

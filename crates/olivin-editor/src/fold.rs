@@ -117,6 +117,10 @@ impl Splice {
         self.old.start < hidden.end
             && if self.old.is_empty() { self.old.start >= hidden.start } else { self.old.end > hidden.start }
     }
+
+    pub(crate) fn change(&self) -> (&Range<usize>, usize) {
+        (&self.old, self.end - self.old.start)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

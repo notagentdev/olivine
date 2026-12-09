@@ -78,7 +78,11 @@ pub(crate) const MONOSPACE: &str = if cfg!(target_os = "macos") {
 /// The width of the text column in a view `width` wide: centred, at most
 /// `MAX_TEXT_WIDTH`, with `PADDING` free on both sides.
 pub fn text_width(view_width: f32) -> f32 {
-    (view_width - 2. * PADDING).clamp(0., MAX_TEXT_WIDTH)
+    scaled_text_width(view_width, 1.)
+}
+
+pub(crate) fn scaled_text_width(view_width: f32, scale: f32) -> f32 {
+    (view_width - 2. * PADDING).clamp(0., MAX_TEXT_WIDTH * scale)
 }
 
 /// The font size and the line height of a paragraph of `body` text: a heading
@@ -319,7 +323,8 @@ impl Layout {
             single_line: self.single_line,
             mode: self.mode,
         };
-        if rewrap || stale {
+        let code_ready = state.borrow_mut().code.became_ready();
+        if rewrap || stale || code_ready {
             // The paragraphs keep their shaped lines when the text around them did
             // not change, so a keystroke reshapes only the line it was typed on.
             let mut survivors: Vec<(usize, Rc<Shaped>)> = Vec::new();
@@ -330,7 +335,9 @@ impl Layout {
                     }
                 }
             }
-            rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden());
+            let mut state = state.borrow_mut();
+            state.code.advance(buffer);
+            rebuild(paragraphs, &pass, text, &survivors, self.fold.hidden(), &mut state.code);
         }
         let (refresh_embeds, focused_embed) = {
             let state = state.borrow();
@@ -360,7 +367,7 @@ impl Layout {
             }
             (refresh, embed.focused())
         };
-        if rewrap || stale || refresh_embeds {
+        if rewrap || stale || code_ready || refresh_embeds {
             top_up(paragraphs);
         }
 
@@ -380,7 +387,10 @@ impl Layout {
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let caret = Caret { cursor, selection };
-            let drawn = timed!("draw", blocks::draw(pass.syntax, index, line, &caret, drawn_mode));
+            let drawn = timed!(
+                "draw",
+                blocks::draw_with_code(pass.syntax, index, line, &caret, drawn_mode, Some(&state.borrow().code))
+            );
             let pieces = pieces_of(&drawn, paragraph.start);
             if !pass.single_line {
                 // A field draws its text plain: no colour and no background of the
@@ -1208,15 +1218,24 @@ fn rebuild(
     text: &str,
     survivors: &[(usize, Rc<Shaped>)],
     hidden: &[Range<usize>],
+    code: &mut blocks::code::State,
 ) {
     let lines = paragraphs.len();
     let kept =
         |index: usize| survivors.binary_search_by_key(&index, |(at, _)| *at).ok().and_then(|at| survivors.get(at));
     // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
     paragraphs.clear();
+    code.begin();
     fold::each_visible_line(pass.syntax, text, hidden, |index, range| {
-        paragraphs.push(paragraph(pass, text, index, range, kept(index)));
+        let paragraph = paragraph(pass, text, index, range, kept(index));
+        if !pass.single_line
+            && let Some(line) = paragraph.line.as_ref().filter(|line| line.kind == LineKind::Fence)
+        {
+            code.fence(pass.syntax, text, index, line);
+        }
+        paragraphs.push(paragraph);
     });
+    code.end(hidden);
     // Matching shaped lines by position only holds while no line was added or removed.
     if paragraphs.len() != lines {
         for paragraph in paragraphs.iter_mut() {

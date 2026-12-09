@@ -149,15 +149,22 @@ impl Groups {
 enum TabMenuAction {
     Split,
     Move(bool),
+    Present,
     Close,
 }
 
-const TAB_MENU_ITEMS: [(&str, TabMenuAction); 4] = [
+const TAB_MENU_ITEMS: [(&str, TabMenuAction); 5] = [
     ("Split right", TabMenuAction::Split),
     ("Move to the group on the right", TabMenuAction::Move(true)),
     ("Move to the group on the left", TabMenuAction::Move(false)),
+    ("Start presentation", TabMenuAction::Present),
     ("Close", TabMenuAction::Close),
 ];
+
+fn tab_menu_items(target: &Target) -> impl Iterator<Item = (&'static str, TabMenuAction)> {
+    let note = matches!(target, Target::File(path) if path.kind() == FileKind::Note);
+    TAB_MENU_ITEMS.into_iter().filter(move |(_, action)| note || !matches!(action, TabMenuAction::Present))
+}
 
 impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
@@ -262,6 +269,7 @@ impl Workspace {
         self.refresh(cx);
         self.set_links(cx);
         self.set_outline(cx);
+        self.set_footnotes(cx);
         self.set_properties(cx);
         if let Some(index) = self.active {
             self.show_embeds(index, cx);
@@ -384,7 +392,7 @@ impl Workspace {
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (target, position) = self.groups.menu.clone()?;
         let theme = theme(cx).clone();
-        let items = TAB_MENU_ITEMS.into_iter().enumerate().map(|(item, (label, action))| {
+        let items = tab_menu_items(&target).enumerate().map(|(item, (label, action))| {
             let target = target.clone();
             menu_item(format!("tab-menu-item-{item}"), label, theme.text, &theme).on_click(cx.listener(
                 move |this, _, window, cx| {
@@ -393,6 +401,10 @@ impl Workspace {
                     match action {
                         TabMenuAction::Split => this.move_to_group(index, true, true, window, cx),
                         TabMenuAction::Move(right) => this.move_to_group(index, right, false, window, cx),
+                        TabMenuAction::Present => {
+                            let path = this.tabs.get(index).and_then(Tab::path).cloned();
+                            this.start_slides(path, window, cx);
+                        }
                         TabMenuAction::Close => this.close(index, window, cx),
                     }
                 },
@@ -566,7 +578,10 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn tab_menu_labels_for_test(&self) -> Vec<&'static str> {
-        self.groups.menu.as_ref().map_or_else(Vec::new, |_| TAB_MENU_ITEMS.map(|(label, _)| label).to_vec())
+        self.groups
+            .menu
+            .as_ref()
+            .map_or_else(Vec::new, |(target, _)| tab_menu_items(target).map(|(label, _)| label).collect())
     }
 
     #[cfg(test)]
