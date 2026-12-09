@@ -251,7 +251,7 @@ pub(crate) fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -
     (sidebar.round() as i32, links.round() as i32)
 }
 
-fn double_click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn double_click(cx: &mut VisualTestContext, key: &str) {
     let position = bounds(cx, key).center();
     for click_count in 1..=2 {
         cx.simulate_event(MouseDownEvent {
@@ -271,7 +271,7 @@ fn double_click(cx: &mut VisualTestContext, key: &str) {
 }
 
 /// Hands the workspace the events the file watcher would report.
-fn apply(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, events: Vec<VaultEvent>) {
+pub(crate) fn apply(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, events: Vec<VaultEvent>) {
     cx.update(|_, app| {
         workspace.update(app, |workspace, cx| workspace.apply_events_for_test(events, cx));
     });
@@ -1985,7 +1985,7 @@ fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppConte
     click(cx, "tab-0-label");
     repaint(cx);
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    assert_eq!(menu(cx, &workspace), ["Rename", "Delete"]);
+    assert_eq!(menu(cx, &workspace), ["Rename", "Delete", "Bookmark"]);
     assert_eq!(nodes(cx, &workspace), None);
 }
 

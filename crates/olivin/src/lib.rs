@@ -50,8 +50,11 @@ pub fn init(cx: &mut App) {
     search_panel::init(cx);
     settings_view::init(cx);
     properties::init(cx);
+    workspace::recovery::init(cx);
 }
 
+#[cfg(test)]
+mod bookmarks_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
@@ -62,6 +65,8 @@ mod note_menu_tests;
 mod outline_tests;
 #[cfg(test)]
 mod properties_tests;
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod settings_view_tests;
 #[cfg(test)]
