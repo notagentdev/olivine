@@ -35,6 +35,8 @@ pub const NEW_NODE_OFFSET: f32 = 14.0;
 /// edges in view has the rest dropped, best first (see [`select_edges`]). A
 /// view larger than [`BUDGET_REFERENCE`] gets less (see [`edge_budget`]).
 pub const EDGE_BUDGET: usize = 20_000;
+/// Most arrowheads in a moving frame at the reference size.
+const ARROW_BUDGET: usize = 10_000;
 /// The largest view that is drawn with the whole [`EDGE_BUDGET`], measured on
 /// a 120 Hz display: a view this size or smaller holds the refresh.
 pub const BUDGET_REFERENCE: Vec2 = Vec2::new(1600.0, 1000.0);
@@ -66,9 +68,11 @@ pub fn setting(value: f32, min: f32, max: f32, default: f32) -> f32 {
     if value.is_nan() { default } else { value.clamp(min, max) }
 }
 
-/// The same rank is used with arrows; leave frame time for the added geometry and fill.
-pub fn moving_edge_budget(viewport: Vec2, arrows: bool) -> usize {
-    edge_budget(viewport) / if arrows { 2 } else { 1 }
+/// Arrowheads have a budget of their own, scaled like the links they sit on.
+pub fn moving_budgets(viewport: Vec2, arrows: bool) -> (usize, usize) {
+    let links = edge_budget(viewport);
+    let heads = if arrows { links * ARROW_BUDGET / EDGE_BUDGET } else { 0 };
+    (links, heads)
 }
 
 /// A node's drawn radius in world units; hubs stand out.
@@ -212,7 +216,7 @@ pub fn edge_rank(edges: &[(u32, u32)], node_count: usize) -> Vec<u32> {
     rank
 }
 
-/// The edges to draw this frame, as slots into `edges` in slot order, or
+/// The edges to draw this frame, as slots into `edges` in rank order, or
 /// `None` when every edge in view fits the budget and all of them are drawn.
 ///
 /// `rank` is [`edge_rank`]: edges are taken best first, so the ones dropped
@@ -246,11 +250,7 @@ pub fn select_edges(
             dropped = true;
         }
     }
-    if !dropped {
-        return None;
-    }
-    chosen.sort_unstable();
-    Some(chosen)
+    dropped.then_some(chosen)
 }
 
 /// Node indices by label priority: highest degree first, then document order.
@@ -468,8 +468,6 @@ mod tests {
         assert_eq!(edge_budget(Vec2::new(320.0, 200.0)), EDGE_BUDGET);
         assert_eq!(edge_budget(Vec2::ZERO), EDGE_BUDGET, "an empty view does not divide by zero");
         assert_eq!(edge_budget(BUDGET_REFERENCE), EDGE_BUDGET);
-        assert_eq!(moving_edge_budget(BUDGET_REFERENCE, false), EDGE_BUDGET);
-        assert_eq!(moving_edge_budget(BUDGET_REFERENCE, true), EDGE_BUDGET / 2);
         let big = edge_budget(Vec2::new(2624.0, 1696.0));
         assert!(big < EDGE_BUDGET && big > MIN_EDGE_BUDGET, "a big view is drawn with fewer edges: {big}");
         // Never rises as a view grows, and never reaches zero.
@@ -483,6 +481,19 @@ mod tests {
                 assert!(budget >= MIN_EDGE_BUDGET);
                 previous = budget;
             }
+        }
+    }
+
+    #[test]
+    fn heads_scale_with_the_view_without_changing_the_link_budget() {
+        for (viewport, links, heads) in [
+            (Vec2::new(320.0, 200.0), EDGE_BUDGET, ARROW_BUDGET),
+            (BUDGET_REFERENCE, EDGE_BUDGET, ARROW_BUDGET),
+            (BUDGET_REFERENCE * 2.0, EDGE_BUDGET / 2, ARROW_BUDGET / 2),
+            (BUDGET_REFERENCE * 20.0, MIN_EDGE_BUDGET, ARROW_BUDGET / 10),
+        ] {
+            assert_eq!(moving_budgets(viewport, false), (links, 0));
+            assert_eq!(moving_budgets(viewport, true), (links, heads));
         }
     }
 
@@ -584,13 +595,12 @@ mod tests {
     #[test]
     fn a_big_frame_takes_the_budget_best_first_and_the_same_edges_next_time() {
         let world = Rect::new(Vec2::new(-50.0, -50.0), Vec2::new(50.0, 50.0));
-        // A hub at the origin with three leaves; 1–2 is the edge of two
-        // middling nodes, so it ranks last.
-        let edges = [(0, 1), (0, 2), (0, 3), (1, 2)];
+        // Edges from hub 0 to nodes 1 and 2 rank above its edge to leaf 3.
+        let edges = [(0, 3), (0, 1), (0, 2), (1, 2)];
         let positions = [Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0), Vec2::new(-10.0, 0.0)];
         let rank = edge_rank(&edges, positions.len());
         let chosen = select_edges(&rank, &edges, &positions, world, 3, |_| false);
-        assert_eq!(chosen, Some(vec![0, 1, 2]));
+        assert_eq!(chosen, Some(vec![1, 2, 0]));
         assert_eq!(select_edges(&rank, &edges, &positions, world, 3, |_| false), chosen);
     }
 

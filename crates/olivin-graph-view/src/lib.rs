@@ -802,18 +802,29 @@ impl Paint {
         // While the picture moves, only the best edges of the graph are drawn
         // when more are in view than one frame can afford; hovering and the
         // marked node keep all of theirs. At rest `None`: every edge.
-        let chosen = match &self.snapshot {
+        let (link_budget, mut heads_left) = if self.full_detail {
+            (0, if self.display.arrows { usize::MAX } else { 0 })
+        } else {
+            plain::moving_budgets(viewport, self.display.arrows)
+        };
+        let ranked = !self.full_detail && heads_left > 0;
+        let mut chosen = match &self.snapshot {
             Some(snapshot) if !self.full_detail => plain::select_edges(
                 &self.scene.edge_rank,
                 &self.scene.edges,
                 &snapshot.positions,
                 world,
-                plain::moving_edge_budget(viewport, self.display.arrows),
+                link_budget,
                 |node| self.keeps_edges_of(node),
             ),
             _ => None,
         };
+        // Only heads need rank order; preserve document order otherwise.
+        if !ranked && let Some(chosen) = &mut chosen {
+            chosen.sort_unstable();
+        }
         let budgeted = chosen.is_some();
+        let all_slots = if ranked { &self.scene.edge_rank } else { &self.scene.slots };
 
         // All edges of one colour go into one path as plain triangles: one
         // draw call, no tessellator, no 65k-vertex limit (see `docs/gpui.md`).
@@ -822,10 +833,10 @@ impl Paint {
         let mut focused: Option<Path<Pixels>> = None;
         let mut edges_drawn = 0;
         #[cfg(test)]
-        let mut arrows_drawn = 0;
+        let (mut edge_slots, mut arrow_slots) = (Vec::new(), Vec::new());
         let width = self.display.link_thickness;
         let half_width = plain::half_edge_width(width);
-        for &slot in chosen.as_deref().unwrap_or(&self.scene.slots) {
+        for &slot in chosen.as_deref().unwrap_or(all_slots) {
             let Some(&(source, target)) = self.scene.edges.get(slot as usize) else {
                 continue;
             };
@@ -845,7 +856,9 @@ impl Paint {
                 continue;
             }
             edges_drawn += 1;
-            let head = if self.display.arrows {
+            #[cfg(test)]
+            edge_slots.push(slot);
+            let head = if heads_left > 0 {
                 plain::arrow_head(
                     a,
                     b,
@@ -866,11 +879,10 @@ impl Paint {
                 normal.get_or_insert_with(|| Path::new(corners[0]))
             };
             if let Some(head) = head {
+                heads_left -= 1;
                 path.push_triangle((to_point(head.tip), to_point(head.corner_a), to_point(head.corner_b)), solid);
                 #[cfg(test)]
-                {
-                    arrows_drawn += 1;
-                }
+                arrow_slots.push(slot);
                 if !head.has_shaft {
                     continue;
                 }
@@ -941,7 +953,9 @@ impl Paint {
             nodes_drawn,
             edges_drawn,
             #[cfg(test)]
-            arrows_drawn,
+            edge_slots,
+            #[cfg(test)]
+            arrow_slots,
         });
     }
 
@@ -1011,7 +1025,9 @@ struct Frame {
     nodes_drawn: u32,
     edges_drawn: u32,
     #[cfg(test)]
-    arrows_drawn: u32,
+    edge_slots: Vec<u32>,
+    #[cfg(test)]
+    arrow_slots: Vec<u32>,
 }
 
 /// Frame statistics, printed once per second while `OLIVIN_PERF` is set.
@@ -1032,7 +1048,9 @@ struct Meter {
     nodes: u32,
     edges: u32,
     #[cfg(test)]
-    arrows: u32,
+    edge_slots: Vec<u32>,
+    #[cfg(test)]
+    arrow_slots: Vec<u32>,
 }
 
 static PERF: LazyLock<bool> = LazyLock::new(|| std::env::var_os("OLIVIN_PERF").is_some());
@@ -1113,7 +1131,9 @@ impl Meter {
             nodes: 0,
             edges: 0,
             #[cfg(test)]
-            arrows: 0,
+            edge_slots: Vec::new(),
+            #[cfg(test)]
+            arrow_slots: Vec::new(),
         }
     }
 
@@ -1137,7 +1157,8 @@ impl Meter {
         self.edges = frame.edges_drawn;
         #[cfg(test)]
         {
-            self.arrows = frame.arrows_drawn;
+            self.edge_slots = frame.edge_slots;
+            self.arrow_slots = frame.arrow_slots;
         }
         self.report();
     }
@@ -1795,7 +1816,7 @@ mod ui_tests {
             view.read_with(cx, |view, _| {
                 let meter = view.meter.borrow();
                 assert_eq!(meter.edges, 2);
-                assert_eq!(meter.arrows, expected);
+                assert_eq!(meter.arrow_slots.len(), expected);
             });
         }
     }
@@ -2459,6 +2480,61 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn moving_arrows_keep_the_links_and_give_heads_to_the_best_first(cx: &mut TestAppContext) {
+        // A low-ranked link first in document order, then more long links than fit the moving budget.
+        const SIDE: u32 = 150;
+        let nodes = (0..2 * SIDE + 2)
+            .map(|node| graph_node(&format!("node-{node}.md"), NodeKind::Note, if node < 2 * SIDE { SIDE } else { 1 }))
+            .collect();
+        let mut graph = GraphData { nodes, edges: vec![edge(2 * SIDE, 2 * SIDE + 1)] };
+        for source in 0..SIDE {
+            graph.edges.extend((SIDE..2 * SIDE).map(|target| edge(source, target)));
+        }
+        let initial = [-200.0, 200.0]
+            .into_iter()
+            .flat_map(|x| (0..SIDE).map(move |y| Some(Vec2::new(x, y as f32 - 75.0))))
+            .chain([Some(Vec2::new(-200.0, 200.0)), Some(Vec2::new(200.0, 200.0))])
+            .collect();
+        let total = graph.edges.len();
+        let (view, cx) = open(graph, cx);
+        view.update(cx, |view, cx| {
+            let params = LayoutParams { alpha_decay: 1.0, ..LayoutParams::default() };
+            let mut simulation = Simulation::with_positions(initial, &view.scene.edges, params);
+            simulation.step();
+            view.layout = Some(LayoutHandle::spawn(simulation).unwrap());
+            view.set_camera(Camera::default(), cx);
+            view.set_highlighted(Some(format!("node-{}.md", 2 * SIDE)), cx);
+        });
+        assert!(animating(&view, cx));
+        paint(&view, cx);
+        let stock = view.read_with(cx, |view, _| view.meter.borrow().edge_slots.clone());
+        let (links, heads) = plain::moving_budgets(viewport(), true);
+        assert_eq!(stock.len(), links + 1, "the highlighted link exceeds the link budget, not the head budget");
+
+        view.update(cx, |view, cx| view.set_display(GraphDisplay { arrows: true, ..view.display() }, cx));
+        for _ in 0..2 {
+            paint(&view, cx);
+            view.read_with(cx, |view, _| {
+                let meter = view.meter.borrow();
+                let mut drawn = meter.edge_slots.clone();
+                drawn.sort_unstable();
+                assert_eq!(drawn, stock);
+                assert_eq!(meter.arrow_slots, view.scene.edge_rank[..heads]);
+            });
+        }
+
+        cx.executor().advance_clock(QUIET_TIME * 2);
+        cx.run_until_parked();
+        assert!(!animating(&view, cx));
+        paint(&view, cx);
+        view.read_with(cx, |view, _| {
+            let meter = view.meter.borrow();
+            assert_eq!(meter.edge_slots.len(), total);
+            assert_eq!(meter.arrow_slots, meter.edge_slots);
+        });
+    }
+
+    #[gpui::test]
     fn the_picture_counts_as_moving_until_the_input_is_quiet(cx: &mut TestAppContext) {
         let (view, cx) = open(triangle(), cx);
         settle(&view, cx);
@@ -2484,12 +2560,16 @@ mod ui_tests {
 
     /// What one frame costs on a vault-sized graph. Run with
     /// `cargo test -p olivin-graph-view -- --ignored --nocapture`.
+    /// Set `OLIVIN_STRESS_ARROWS=1` to include arrowheads.
     #[gpui::test]
     #[ignore = "measures frames; run it on purpose"]
     fn stress_frame_measurement(cx: &mut TestAppContext) {
         let (view, cx) = open(stress_graph(10_000), cx);
         settle(&view, cx);
         fit(&view, cx);
+        if std::env::var_os("OLIVIN_STRESS_ARROWS").is_some() {
+            view.update(cx, |view, cx| view.set_display(GraphDisplay { arrows: true, ..view.display() }, cx));
+        }
         let nodes = view.read_with(cx, |view, _| view.scene.len());
         let edges = view.read_with(cx, |view, _| view.scene.edges.len());
 
