@@ -1,7 +1,9 @@
 //! A display-only subset of the HTML already identified by the Markdown syntax.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{
@@ -15,11 +17,14 @@ use crate::Mode;
 use crate::blocks::{Caret, Drawn, Own, Patch, Space, content_start, embed};
 use crate::buffer::Buffer;
 use crate::display::Piece;
+use crate::html_block;
 use crate::inline::{Face, Tone};
 
 /// The profile of a supported pair, independent of how its spelling was cased.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Name {
+pub(crate) enum Name {
+    /// The `<a href>` of a link: its face is the face of a Markdown link.
+    A,
     B,
     Strong,
     I,
@@ -39,8 +44,9 @@ enum Name {
 }
 
 impl Name {
-    fn read(name: &str) -> Option<Self> {
+    pub(crate) fn read(name: &str) -> Option<Self> {
         Some(match name {
+            "a" => Self::A,
             "b" => Self::B,
             "strong" => Self::Strong,
             "i" => Self::I,
@@ -61,10 +67,14 @@ impl Name {
         })
     }
 
-    fn look(self, tone: Tone) -> (Face, Option<Patch>) {
+    pub(crate) fn look(self, tone: Tone) -> (Face, Option<Patch>) {
         let mut face = Face::tone(tone);
         let mut patch = None;
         match self {
+            Self::A => {
+                face.underline = true;
+                face.tone = Tone::Accent;
+            }
             Self::B | Self::Strong => face.bold = true,
             Self::I | Self::Em => face.italic = true,
             Self::U => face.underline = true,
@@ -84,6 +94,8 @@ impl Name {
 enum Tag {
     Start(Name, Tone),
     End(Name),
+    /// A `<br>`, `<br/>` or `<br />`: the text behind it starts a new row.
+    Break,
     Image(SpanKind),
     Comment,
 }
@@ -114,27 +126,42 @@ fn tag(text: &str) -> Option<Tag> {
             height: dimension("height"),
         }));
     }
+    if name == "br" {
+        return Some(Tag::Break);
+    }
     if closed {
         return None;
     }
+    if name == "a" {
+        // An address a click may follow; any other `<a>` stays the text it is.
+        let href = get("href")?.trim();
+        let lower = href.to_ascii_lowercase();
+        if href.is_empty() || lower.starts_with("javascript:") || lower.starts_with("data:") {
+            return None;
+        }
+        return Some(Tag::Start(Name::A, Tone::Accent));
+    }
     let name = Name::read(&name)?;
     let colour = match name {
-        Name::Span => get("style").and_then(|style| {
-            style
-                .split(';')
-                .filter_map(|property| property.split_once(':'))
-                .rev()
-                .find(|(key, _)| key.trim().eq_ignore_ascii_case("color"))
-                .map(|(_, value)| value)
-        }),
+        Name::Span => get("style").and_then(style_colour),
         Name::Font => get("color"),
         _ => None,
     };
     Some(Tag::Start(name, colour.and_then(rgb).map_or(Tone::Body, Tone::Rgb)))
 }
 
+/// The colour a `style` attribute writes, when it writes one.
+pub(crate) fn style_colour(style: &str) -> Option<&str> {
+    style
+        .split(';')
+        .filter_map(|property| property.split_once(':'))
+        .rev()
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case("color"))
+        .map(|(_, value)| value)
+}
+
 /// Restrict the fallback for raw HTML lines to a single valid tag.
-fn attributes(mut rest: &str) -> Option<(Vec<(&str, &str)>, bool)> {
+pub(crate) fn attributes(mut rest: &str) -> Option<(Vec<(&str, &str)>, bool)> {
     let mut attrs = Vec::new();
     while !rest.is_empty() {
         if rest == "/" {
@@ -173,7 +200,7 @@ fn attributes(mut rest: &str) -> Option<(Vec<(&str, &str)>, bool)> {
     Some((attrs, false))
 }
 
-fn rgb(colour: &str) -> Option<u32> {
+pub(crate) fn rgb(colour: &str) -> Option<u32> {
     let colour = colour.trim();
     if let Some(hex) = colour.strip_prefix('#') {
         if !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -210,6 +237,12 @@ fn rgb(colour: &str) -> Option<u32> {
 #[derive(Default)]
 pub(crate) struct Cache {
     lines: HashMap<usize, Parsed>,
+    /// The blocks of HTML read so far, by the index of their first line: a block
+    /// is read as a whole, because a tag may span its lines.
+    blocks: HashMap<usize, Rc<html_block::Block>>,
+    /// Whether the `<details>` of a block is open, by the index of its first line:
+    /// kept while the note is open, and not saved.
+    opens: HashMap<usize, Rc<Cell<bool>>>,
     open_comments: Offsets,
     close_comments: Offsets,
     #[cfg(test)]
@@ -224,17 +257,32 @@ struct Pair {
 }
 
 pub(crate) struct Parsed {
+    /// The index of the line, so a block of HTML finds its plan.
+    index: usize,
     text: String,
     spans: Vec<Range<usize>>,
     raw: bool,
     block_comment: Option<Range<usize>>,
     pairs: Vec<Pair>,
+    /// The `<br>`s of the line: the text behind each starts a new row.
+    breaks: Vec<Range<usize>>,
     comments: Vec<Range<usize>>,
     images: Vec<Span>,
+    /// The block of HTML the line is in, when it is one.
+    block: Option<Rc<html_block::Block>>,
 }
 
 fn html_spans<'a>(syntax: &'a Syntax, line: &'a Line) -> impl Iterator<Item = &'a Span> + Clone {
     syntax.spans.get(line.spans.clone()).unwrap_or_default().iter().filter(|span| span.kind == SpanKind::Html)
+}
+
+/// Whether two cached blocks are the same block, not a reading of it that changed.
+fn same(one: Option<&Rc<html_block::Block>>, other: Option<&Rc<html_block::Block>>) -> bool {
+    match (one, other) {
+        (Some(one), Some(other)) => Rc::ptr_eq(one, other),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl Cache {
@@ -280,17 +328,19 @@ impl Cache {
         let mut spans = html_spans(syntax, line).map(relative).peekable();
         let block_comment =
             (line.kind == LineKind::Html || spans.peek().is_some()).then(|| self.comment(syntax, line, note)).flatten();
-        if !raw && block_comment.is_none() && spans.peek().is_none() {
+        let block = self.block(syntax, index, note);
+        if !raw && block_comment.is_none() && spans.peek().is_none() && block.is_none() {
             self.lines.remove(&index);
             return None;
         }
-        let cached = self.lines.entry(index).or_insert_with(|| Parsed::new("", Vec::new(), false, None));
+        let cached = self.lines.entry(index).or_insert_with(|| Parsed::new(index, "", Vec::new(), false, None, None));
         if cached.raw != raw
             || cached.block_comment != block_comment
             || cached.text != text
             || !cached.spans.iter().cloned().eq(spans.clone())
+            || !same(cached.block.as_ref(), block.as_ref())
         {
-            *cached = Parsed::new(text, spans.collect(), raw, block_comment);
+            *cached = Parsed::new(index, text, spans.collect(), raw, block_comment, block);
             cached.read(syntax, line, note);
             #[cfg(test)]
             {
@@ -299,18 +349,57 @@ impl Cache {
         }
         Some(cached)
     }
+
+    /// The block of HTML the line at `index` is in, read again when a line of it
+    /// moved or changed.
+    fn block(&mut self, syntax: &Syntax, index: usize, note: &str) -> Option<Rc<html_block::Block>> {
+        if syntax.lines.get(index)?.kind != LineKind::Html {
+            return None;
+        }
+        let mut start = index;
+        while let Some(above) = start.checked_sub(1).and_then(|above| syntax.lines.get(above)) {
+            if above.kind != LineKind::Html {
+                break;
+            }
+            start -= 1;
+        }
+        let mut end = index;
+        while syntax.lines.get(end).is_some_and(|line| line.kind == LineKind::Html) {
+            end += 1;
+        }
+        if let Some(block) = self.blocks.get(&start).filter(|block| !block.stale(syntax, note, end)) {
+            return Some(block.clone());
+        }
+        let open = self.opens.get(&start).cloned();
+        let block = Rc::new(html_block::Block::read(syntax, note, start, open)?);
+        if let Some(details) = &block.details {
+            self.opens.insert(start, details.open.clone());
+        }
+        self.blocks.insert(start, block.clone());
+        Some(block)
+    }
 }
 
 impl Parsed {
-    fn new(text: &str, spans: Vec<Range<usize>>, raw: bool, block_comment: Option<Range<usize>>) -> Self {
+    fn new(
+        index: usize,
+        text: &str,
+        spans: Vec<Range<usize>>,
+        raw: bool,
+        block_comment: Option<Range<usize>>,
+        block: Option<Rc<html_block::Block>>,
+    ) -> Self {
         Self {
             text: text.to_owned(),
             spans,
             raw,
             pairs: Vec::new(),
+            breaks: Vec::new(),
             comments: block_comment.iter().cloned().collect(),
             block_comment,
             images: Vec::new(),
+            block,
+            index,
         }
     }
 
@@ -330,6 +419,7 @@ impl Parsed {
                     }
                 }
                 Tag::Comment => self.comments.push(range.start..range.end.min(self.text.len())),
+                Tag::Break if range.end <= self.text.len() => self.breaks.push(range.clone()),
                 Tag::Image(kind) if span.range.start >= line.range.start && range.end <= self.text.len() => {
                     self.images.push(Span { range: range.clone(), kind })
                 }
@@ -352,26 +442,72 @@ impl Parsed {
         let absolute = |range: &Range<usize>| base + range.start..base + range.end;
         let hide = |range| Piece { range, shown: None };
         if crate::reading::formats(mode) {
-            for pair in &self.pairs {
-                let content = base + pair.start.end..base + pair.end.start;
-                drawn.faces.push((content.clone(), pair.face));
-                if let Some(patch) = pair.patch {
-                    drawn.patches.push((content, patch));
+            if let Some(block) = self.block.as_ref().filter(|block| block.drawn(mode, caret)) {
+                self.draw_block(drawn, block, line);
+            } else {
+                for pair in &self.pairs {
+                    let content = base + pair.start.end..base + pair.end.start;
+                    drawn.faces.push((content.clone(), pair.face));
+                    if let Some(patch) = pair.patch {
+                        drawn.patches.push((content, patch));
+                    }
+                    if !caret.touches(&(base + pair.start.start..base + pair.end.end)) {
+                        drawn.pieces.extend([hide(absolute(&pair.start)), hide(absolute(&pair.end))]);
+                    }
                 }
-                if !caret.touches(&(base + pair.start.start..base + pair.end.end)) {
-                    drawn.pieces.extend([hide(absolute(&pair.start)), hide(absolute(&pair.end))]);
+                if let Some(image) = self.image(embeds) {
+                    let range = absolute(&image.range);
+                    if !caret.touches(&range) {
+                        drawn.pieces.push(hide(range));
+                    }
                 }
-            }
-            if let Some(image) = self.image(embeds) {
-                let range = absolute(&image.range);
-                if !caret.touches(&range) {
-                    drawn.pieces.push(hide(range));
+                // A cell of a table has one line: a break in it stays the text it is.
+                let table =
+                    matches!(line.kind, LineKind::TableHead(_) | LineKind::TableDelimiter(_) | LineKind::TableRow(_));
+                if !table && !self.breaks.is_empty() && !caret.touches(&line.range) {
+                    for range in &self.breaks {
+                        drawn.pieces.push(hide(absolute(range)));
+                        drawn.breaks.push(absolute(range));
+                    }
                 }
             }
         }
         if crate::reading::on(mode) {
             drawn.pieces.extend(self.comments.iter().map(|range| hide(absolute(range))));
         }
+    }
+
+    /// The line as its block draws it: without its tags, with a row for every
+    /// `<br>`, and with the space a closed `<details>` takes.
+    fn draw_block(&self, drawn: &mut Drawn, block: &html_block::Block, line: &Line) {
+        if block.folded(self.index) {
+            drawn.pieces.push(Piece { range: line.range.clone(), shown: None });
+            return;
+        }
+        let Some(plan) = block.plan(self.index) else { return };
+        drawn.pieces.extend(plan.hidden.iter().map(|range| Piece { range: range.clone(), shown: None }));
+        if let Some((range, shown)) = &plan.shown {
+            drawn.pieces.push(Piece { range: range.clone(), shown: Some((*shown).to_owned()) });
+        }
+        drawn.breaks.extend(plan.breaks.iter().cloned());
+        drawn.faces.extend(plan.faces.iter().cloned());
+        drawn.patches.extend(plan.patches.iter().cloned());
+        drawn.align = plan.align;
+        drawn.grade = plan.grade;
+        if plan.rule {
+            drawn.patches.push((line.range.clone(), Patch::Rule));
+        }
+    }
+
+    /// Whether the line is drawn as part of a block of HTML, without its tags.
+    pub(crate) fn block_drawn(&self, mode: Mode, caret: &Caret<'_>) -> bool {
+        self.block.as_ref().is_some_and(|block| block.drawn(mode, caret))
+    }
+
+    /// The `<details>` the line draws the triangle of, and its state.
+    pub(crate) fn details(&self, mode: Mode, caret: &Caret<'_>) -> Option<Rc<html_block::Details>> {
+        let block = self.block.as_ref().filter(|block| block.drawn(mode, caret))?;
+        block.triangle(self.index)
     }
 
     pub(crate) fn own(
@@ -391,6 +527,13 @@ impl Parsed {
             })
         {
             return Some((Own { height: px(0.), instead: true }, false));
+        }
+        if let Some(block) = self.block.as_ref().filter(|block| block.drawn(space.mode, &space.caret)) {
+            // A line of only tags takes no room, and so does every line a closed
+            // `<details>` holds. The rest keeps its text, and asks for no space.
+            let empty =
+                block.folded(self.index) || block.plan(self.index).is_some_and(|plan| !plan.has_text && !plan.rule);
+            return Some((Own { height: px(0.), instead: empty }, false));
         }
         let image = self.image(state)?;
         let base = line.range.start;
@@ -510,6 +653,59 @@ pub(crate) fn add_links(syntax: &Syntax, text: &str, starts: &[usize], links: &m
     links.retain(|link| seen.insert((link.kind, link.target.clone(), link.heading.clone())));
 }
 
+/// The link an `<a href>` at byte `at` of the note is: the Markdown link
+/// `[T](H)`, as a click opens it.
+pub(crate) fn link_at(text: &str, at: usize) -> Option<Link> {
+    let mut open: Option<(usize, usize, String)> = None;
+    let mut found = None;
+    each_tag(text, |offset, tag| {
+        if !tag.name.eq_ignore_ascii_case("a") {
+            return None;
+        }
+        if !tag.closing {
+            open = tag.href().map(|href| (offset, offset + tag.len, href));
+            return None;
+        }
+        let (start, content, target) = open.take()?;
+        // A click on either tag opens the link, as a click on `[T](H)` does.
+        if start <= at && at < offset {
+            found = Some(Link {
+                kind: LinkKind::Markdown,
+                target,
+                heading: None,
+                alias: None,
+                embed: false,
+                range: content..offset,
+            });
+            return Some(());
+        }
+        None
+    });
+    found
+}
+
+/// The address of the web the `<a href>` at byte `at` of the note opens.
+pub(crate) fn url_at(text: &str, at: usize) -> Option<String> {
+    link_at(text, at).map(|link| link.target).filter(|target| embed::is_web(target))
+}
+
+/// Every tag of `text`, with the byte it starts at, until `visit` answers.
+fn each_tag<T>(text: &str, mut visit: impl FnMut(usize, html_block::Tagged<'_>) -> Option<T>) -> Option<T> {
+    let mut at = 0;
+    while let Some(found) = text.get(at..).and_then(|rest| rest.find('<')) {
+        let offset = at + found;
+        let Some(tag) = text.get(offset..).and_then(html_block::token) else {
+            at = offset + 1;
+            continue;
+        };
+        at = offset + tag.len;
+        if let Some(value) = visit(offset, tag) {
+            return Some(value);
+        }
+    }
+    None
+}
+
 /// GPUI shapes one font size per line. Only lines with small HTML text need
 /// separate shapes; they share the ordinary line height and baseline.
 #[derive(Clone)]
@@ -538,16 +734,22 @@ impl Row {
 
 const SMALL: f32 = 0.8;
 
+/// What a line of mixed sizes is shaped with, besides its text.
+pub(crate) struct Shaping<'a> {
+    pub(crate) runs: &'a [TextRun],
+    /// Whether the run is drawn smaller.
+    pub(crate) small: &'a [bool],
+    /// The pictures of the line, where they stand and how wide they are.
+    pub(crate) objects: &'a [(usize, Pixels)],
+    /// Where a row starts whatever the width, one for every `<br>`.
+    pub(crate) breaks: &'a [usize],
+    pub(crate) font_size: Pixels,
+    pub(crate) wrap: Option<Pixels>,
+}
+
 impl Mixed {
-    pub(crate) fn new(
-        text: &SharedString,
-        runs: &[TextRun],
-        small: &[bool],
-        objects: &[(usize, Pixels)],
-        font_size: Pixels,
-        wrap: Option<Pixels>,
-        system: &WindowTextSystem,
-    ) -> Self {
+    pub(crate) fn new(text: &SharedString, shaping: &Shaping<'_>, system: &WindowTextSystem) -> Self {
+        let Shaping { runs, small, objects, breaks, font_size, wrap } = *shaping;
         let shape = |start, text: &str, size, runs: &[TextRun]| {
             let mut line = system.shape_line(SharedString::new(text), size, runs, None);
             if objects.is_empty() {
@@ -606,6 +808,10 @@ impl Mixed {
                 space = whitespace;
             }
         }
+        // shortcut: two `<br>`s in a row make one break, not a blank row between them.
+        cuts.extend(breaks.iter().copied().filter(|at| *at > 0 && *at < text.len()));
+        cuts.sort_unstable();
+        cuts.dedup();
         cuts.push(text.len());
         let mut groups = groups.into_iter().peekable();
         let mut rows = Vec::new();
@@ -755,8 +961,13 @@ impl TextLine {
                 _ => Ok(()),
             };
         };
+        let width = bounds.map(|bounds| bounds.size.width);
         for (index, row) in line.rows.iter().enumerate() {
-            let mut x = origin.x;
+            let mut x = match (align, width) {
+                (TextAlign::Center, Some(width)) => origin.x + (width - row.width) / 2.,
+                (TextAlign::Right, Some(width)) => origin.x + width - row.width,
+                _ => origin.x,
+            };
             let y = origin.y + height * index as f32;
             let baseline = row.baseline_offset();
             for part in &row.parts {
