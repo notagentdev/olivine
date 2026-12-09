@@ -102,14 +102,23 @@ impl Snapshots {
         if path.kind() == FileKind::Other {
             return Ok(false);
         }
-        if let Some(folder) = self.folder(path, false)?
-            && let Some(latest) = self.list(path, &folder)?.first()
-        {
-            if now.saturating_sub(latest.taken) < every {
-                return Ok(false);
-            }
-            if fs::read(folder.join(format!("{}.snapshot", latest.taken)))? == text.as_bytes() {
-                return Ok(false);
+        if let Some(folder) = self.folder(path, false)? {
+            let mut candidates: Vec<_> = entries(&folder)?
+                .into_iter()
+                .filter_map(|entry| {
+                    let taken = entry.file_name().to_str()?.strip_suffix(".snapshot")?.parse::<u64>().ok()?;
+                    Some((taken, entry))
+                })
+                .collect();
+            candidates.sort_by_key(|(taken, _)| std::cmp::Reverse(*taken));
+            for (taken, entry) in candidates {
+                if !entry.file_type()?.is_file() {
+                    continue;
+                }
+                if now.saturating_sub(taken) < every || fs::read(entry.path())? == text.as_bytes() {
+                    return Ok(false);
+                }
+                break;
             }
         }
         let folder = self.folder(path, true)?.ok_or_else(|| io::Error::other("snapshot folder missing"))?;
