@@ -9,10 +9,11 @@ use olivin_core::VaultPath;
 use olivin_ui::Theme;
 
 use crate::FileMatch;
-use crate::modal::{self, Modal, parts, split};
+use crate::modal::{self, Modal, ModalChrome, parts, split};
+use crate::palette::key_chips;
 
 // The palette uses the same keys, without CreateFromText.
-actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, CreateFromText, DismissSwitcher]);
+actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, CreateFromText, CreateExtracted, DismissSwitcher]);
 
 /// The key context the panel registers, and every key below asks for.
 pub const CONTEXT: &str = "Switcher";
@@ -30,9 +31,24 @@ pub enum SwitcherEvent {
     Dismiss,
 }
 
-/// One row: a file, as the runs of its name and folder with the matches marked.
+#[derive(Clone, Copy)]
+pub(crate) enum Place {
+    Start,
+    End,
+}
+
+pub(crate) struct ChosenNote(pub VaultPath, pub Place);
+
+enum Form {
+    Quick,
+    Templates,
+    Merge(VaultPath),
+    Extract,
+}
+
+/// One row: a file with its matches marked, or the option to create a note.
 struct RowData {
-    path: VaultPath,
+    action: SwitcherEvent,
     /// The file name without `.md`, in runs of (text, matched).
     name: Vec<(String, bool)>,
     /// The folder above it, in runs of (text, matched); empty at the root.
@@ -42,10 +58,12 @@ struct RowData {
 /// A quick way to a note by name, or to a new one.
 pub struct Switcher {
     modal: Modal<RowData>,
-    create: bool,
+    form: Form,
+    confirmation: Option<(VaultPath, Place)>,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
+impl EventEmitter<ChosenNote> for Switcher {}
 
 impl Focusable for Switcher {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -55,16 +73,40 @@ impl Focusable for Switcher {
 
 impl Switcher {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { modal: Modal::new("Find or create a note…", SwitcherEvent::Query, cx), create: true }
+        Self::with_form(Form::Quick, "Find or create a note…".into(), String::new(), cx)
     }
 
     pub(crate) fn templates(cx: &mut Context<Self>) -> Self {
-        Self { modal: Modal::new("Insert template…", SwitcherEvent::Query, cx), create: false }
+        Self::with_form(Form::Templates, "Insert template…".into(), String::new(), cx)
+    }
+
+    pub(crate) fn merge(source: VaultPath, cx: &mut Context<Self>) -> Self {
+        let prompt = format!("Merge {} into…", source.stem());
+        Self::with_form(Form::Merge(source), prompt, String::new(), cx)
+    }
+
+    pub(crate) fn extract(initial: String, cx: &mut Context<Self>) -> Self {
+        Self::with_form(Form::Extract, "Extract to…".into(), initial, cx)
+    }
+
+    fn with_form(form: Form, prompt: String, initial: String, cx: &mut Context<Self>) -> Self {
+        Self { modal: Modal::with_text(initial, prompt, SwitcherEvent::Query, cx), form, confirmation: None }
     }
 
     /// Shows `matches`, most wanted first, the first row marked.
     pub fn set_matches(&mut self, matches: Vec<FileMatch>, cx: &mut Context<Self>) {
-        self.modal.set_rows(matches.iter().take(modal::MAX_ROWS).map(row_data).collect(), cx);
+        let create = matches!(self.form, Form::Extract).then(|| self.query(cx)).filter(|name| !name.trim().is_empty());
+        let limit = modal::MAX_ROWS - usize::from(create.is_some());
+        let mut rows: Vec<_> = matches.iter().take(limit).map(row_data).collect();
+        if let Some(name) = create {
+            let name = name.trim().to_owned();
+            rows.push(RowData {
+                name: vec![(format!("Create {name}"), false)],
+                folder: Vec::new(),
+                action: SwitcherEvent::Create(name),
+            });
+        }
+        self.modal.set_rows(rows, cx);
     }
 
     /// The text in the field.
@@ -78,19 +120,59 @@ impl Switcher {
         self.modal.rows().len()
     }
 
-    fn open_marked(&mut self, _: &OpenMarked, _: &mut Window, cx: &mut Context<Self>) {
-        match self.modal.selected() {
-            Some(row) => cx.emit(open(row)),
-            None => self.create(cx),
+    pub(crate) fn choose_note(&mut self, path: VaultPath, place: Place, cx: &mut Context<Self>) {
+        if matches!(self.form, Form::Merge(_)) {
+            self.confirmation = Some((path, place));
+            cx.notify();
+        } else {
+            cx.emit(ChosenNote(path, place));
         }
     }
 
-    /// Emits `Create` for the field's text, unless it is blank.
+    fn choose_marked(&mut self, place: Place, cx: &mut Context<Self>) {
+        if let Some(action) = self.modal.selected().map(open) {
+            match action {
+                SwitcherEvent::Open(path) if matches!(self.form, Form::Merge(_) | Form::Extract) => {
+                    self.choose_note(path, place, cx);
+                }
+                _ => cx.emit(action),
+            }
+        } else if matches!(self.form, Form::Quick) {
+            self.create(cx);
+        }
+    }
+
     fn create(&mut self, cx: &mut Context<Self>) {
-        let name = self.query(cx).trim().to_string();
-        if self.create && !name.is_empty() {
+        let name = self.query(cx).trim().to_owned();
+        if !name.is_empty() {
             cx.emit(SwitcherEvent::Create(name));
         }
+    }
+
+    fn navigate(&mut self, next: bool, cx: &mut Context<Self>) {
+        if self.confirmation.is_none() {
+            self.modal.navigate(next, cx);
+        }
+    }
+
+    fn chrome(&self) -> ModalChrome {
+        let question = match (&self.form, &self.confirmation) {
+            (Form::Merge(source), Some((target, _))) => {
+                let source = source.stem();
+                Some(format!("Merge {source} into {}? {source} goes to the trash.", target.stem()))
+            }
+            _ => None,
+        };
+        let mut footer = if question.is_some() {
+            vec!["↵ to merge".into(), "esc to go back".into()]
+        } else {
+            vec!["↵ at the end".into(), "⇧↵ at the start".into(), "esc to close".into()]
+        };
+        if matches!(self.form, Form::Extract) {
+            let key = key_chips("secondary-enter").join(if cfg!(target_os = "macos") { "" } else { "+" });
+            footer.insert(2, format!("{key} to create"));
+        }
+        ModalChrome { name: "switcher", footer, question }
     }
 }
 
@@ -101,6 +183,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("up", SelectPrevious, Some(CONTEXT)),
         KeyBinding::new("enter", OpenMarked, Some(CONTEXT)),
         KeyBinding::new("shift-enter", CreateFromText, Some(CONTEXT)),
+        KeyBinding::new("secondary-enter", CreateExtracted, Some(CONTEXT)),
         KeyBinding::new("escape", DismissSwitcher, Some(CONTEXT)),
     ]);
 }
@@ -125,11 +208,15 @@ fn row_data(file: &FileMatch) -> RowData {
             None => {}
         }
     }
-    RowData { path: file.path.clone(), name: split(name, &name_marks), folder: split(&folder, &folder_marks) }
+    RowData {
+        action: SwitcherEvent::Open(file.path.clone()),
+        name: split(name, &name_marks),
+        folder: split(&folder, &folder_marks),
+    }
 }
 
 fn open(row: &RowData) -> SwitcherEvent {
-    SwitcherEvent::Open(row.path.clone())
+    row.action.clone()
 }
 
 fn content(line: Stateful<Div>, row: &RowData, colors: &Theme) -> Stateful<Div> {
@@ -141,13 +228,38 @@ fn content(line: Stateful<Div>, row: &RowData, colors: &Theme) -> Stateful<Div> 
 impl Render for Switcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.modal.first_query(SwitcherEvent::Query, cx);
-        self.modal
-            .render("switcher", "↵ to open", open, content, window, cx)
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.modal.navigate(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.modal.navigate(false, cx)))
-            .on_action(cx.listener(Self::open_marked))
-            .when(self.create, |panel| panel.on_action(cx.listener(|this, _: &CreateFromText, _, cx| this.create(cx))))
-            .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(SwitcherEvent::Dismiss)))
+        let panel = if matches!(self.form, Form::Quick | Form::Templates) {
+            self.modal.render("switcher", "↵ to open", open, content, window, cx)
+        } else {
+            self.modal.render_with(self.chrome(), open, content, window, cx)
+        };
+        panel
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.navigate(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.navigate(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenMarked, _, cx| {
+                if let Some((path, place)) = this.confirmation.take() {
+                    cx.emit(ChosenNote(path, place));
+                } else {
+                    this.choose_marked(Place::End, cx);
+                }
+            }))
+            .when(!matches!(self.form, Form::Templates), |panel| {
+                panel.on_action(cx.listener(|this, _: &CreateFromText, _, cx| match this.form {
+                    Form::Quick => this.create(cx),
+                    _ if this.confirmation.is_none() => this.choose_marked(Place::Start, cx),
+                    _ => {}
+                }))
+            })
+            .when(matches!(self.form, Form::Extract), |panel| {
+                panel.on_action(cx.listener(|this, _: &CreateExtracted, _, cx| this.create(cx)))
+            })
+            .on_action(cx.listener(|this, _: &DismissSwitcher, _, cx| {
+                if this.confirmation.take().is_some() {
+                    cx.notify();
+                } else {
+                    cx.emit(SwitcherEvent::Dismiss);
+                }
+            }))
     }
 }
 

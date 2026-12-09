@@ -58,6 +58,8 @@ mod bookmarks_tests;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod composer_tests;
+#[cfg(test)]
 mod folds_tests;
 #[cfg(test)]
 mod move_tests;

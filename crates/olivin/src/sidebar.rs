@@ -58,6 +58,7 @@ pub enum SidebarEvent {
         name: String,
     },
     Delete(VaultPath),
+    MergeNote(VaultPath),
     /// A note was asked for in this folder, `None` for the vault root.
     NewNoteIn(Option<VaultPath>),
     /// A folder was asked for in this folder, `None` for the vault root.
@@ -105,6 +106,7 @@ impl RowInfo {
 enum MenuAction {
     Rename(VaultPath),
     Delete(VaultPath),
+    MergeNote(VaultPath),
     AddToBoard(VaultPath),
     NewNote(Option<VaultPath>),
     NewFolder(Option<VaultPath>),
@@ -121,6 +123,7 @@ impl MenuAction {
         match self {
             Self::Rename(_) => "Rename",
             Self::Delete(_) => "Delete",
+            Self::MergeNote(_) => "Merge entire file with…",
             Self::AddToBoard(_) => "Add to whiteboard",
             Self::NewNote(Some(_)) => "New note here",
             Self::NewNote(None) => "New note",
@@ -679,6 +682,7 @@ impl Sidebar {
         match action {
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
             MenuAction::Delete(path) => cx.emit(SidebarEvent::Delete(path.clone())),
+            MenuAction::MergeNote(path) => cx.emit(SidebarEvent::MergeNote(path.clone())),
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
             MenuAction::NewNote(path) => cx.emit(SidebarEvent::NewNoteIn(path.clone())),
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
@@ -837,6 +841,9 @@ fn menu_actions(
     };
     if let Some((path, is_dir)) = target {
         actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
+        if !is_dir && path.kind() == FileKind::Note {
+            actions.push(MenuAction::MergeNote(path.clone()));
+        }
     }
     actions
 }
@@ -1275,11 +1282,14 @@ mod tests {
             labels(Some((&folder, true)), false),
             ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
         );
-        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark"]);
-        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark", "Merge entire file with…"]);
+        assert_eq!(
+            labels(Some((&file, false)), true),
+            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…"]
+        );
         let marked = HashSet::from([file.clone()]);
         let actions = menu_actions(Some((&file, false)), false, &marked);
-        assert_eq!(actions.last().map(MenuAction::label), Some("Remove bookmark"));
+        assert!(actions.iter().any(|action| action.label() == "Remove bookmark"));
     }
 }
 
@@ -1396,6 +1406,7 @@ mod ui_tests {
             SidebarEvent::CloseVault => "close vault".to_owned(),
             SidebarEvent::Rename { from, name } => format!("rename {} to {name}", from.as_str()),
             SidebarEvent::Delete(path) => format!("delete {}", path.as_str()),
+            SidebarEvent::MergeNote(path) => format!("merge {}", path.as_str()),
             SidebarEvent::NewNoteIn(path) => format!("new note in {}", place(path)),
             SidebarEvent::NewFolderIn(path) => format!("new folder in {}", place(path)),
             SidebarEvent::AddToBoard(path) => format!("add {} to the board", path.as_str()),
@@ -1437,11 +1448,11 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark", "Merge entire file with…"]);
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…"]);
 
         click(&view, cx, "menu-item-2");
         assert!(!menu_open(&view, cx));

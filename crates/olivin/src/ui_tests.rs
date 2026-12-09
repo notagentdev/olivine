@@ -1985,7 +1985,7 @@ fn adding_a_note_to_the_whiteboard_makes_a_card_that_saves(cx: &mut TestAppConte
     click(cx, "tab-0-label");
     repaint(cx);
     right_click(cx, &row_of(cx, &workspace, "a.md"));
-    assert_eq!(menu(cx, &workspace), ["Rename", "Delete", "Bookmark"]);
+    assert_eq!(menu(cx, &workspace), ["Rename", "Delete", "Bookmark", "Merge entire file with…"]);
     assert_eq!(nodes(cx, &workspace), None);
 }
 
