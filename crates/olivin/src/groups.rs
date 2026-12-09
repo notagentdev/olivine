@@ -8,33 +8,68 @@ use super::*;
 use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 
 const MIN_WIDTH: f32 = 240.;
+const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
 const LINKS_TOGGLE_SPACE: f32 = 36.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct GroupId(usize);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Direction {
+    fn vertical(self) -> bool {
+        matches!(self, Self::Up | Self::Down)
+    }
+
+    fn next(self, index: usize) -> Option<usize> {
+        match self {
+            Self::Right | Self::Down => Some(index + 1),
+            Self::Left | Self::Up => index.checked_sub(1),
+        }
+    }
+}
+
 struct Group {
     id: GroupId,
     bar: Entity<TabBar>,
     /// A position in this group's tabs, not an index into the workspace list.
     active: Option<usize>,
-    /// Weight in the space left after each group has its minimum width.
+    column: usize,
+    height: f32,
+}
+
+struct Column {
+    /// Weight in the space left after each column has its minimum width.
     share: f32,
+    scroll: ScrollHandle,
+}
+
+impl Column {
+    fn new(share: f32) -> Self {
+        Self { share, scroll: ScrollHandle::new() }
+    }
 }
 
 pub(super) struct Groups {
     ordered: Vec<Group>,
+    columns: Vec<Column>,
     focused: GroupId,
     next_id: usize,
     menu: Option<(Target, Point<Pixels>)>,
     scroll: ScrollHandle,
     reveal: bool,
-    viewport: f32,
+    viewport: (f32, f32),
 }
 
 impl Group {
-    fn new(id: GroupId, share: f32, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    fn new(id: GroupId, column: usize, height: f32, window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let bar = cx.new(TabBar::new);
         cx.subscribe_in(&bar, window, move |workspace, _, event, window, cx| {
             workspace.tab_bar_event(id, *event, window, cx);
@@ -44,7 +79,7 @@ impl Group {
             workspace.open_tab_menu(id, event, window, cx);
         })
         .detach();
-        Self { id, bar, active: None, share }
+        Self { id, bar, active: None, column, height }
     }
 }
 
@@ -52,13 +87,14 @@ impl Groups {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
         let focused = GroupId(0);
         Self {
-            ordered: vec![Group::new(focused, 1., window, cx)],
+            ordered: vec![Group::new(focused, 0, 1., window, cx)],
+            columns: vec![Column::new(1.)],
             focused,
             next_id: 1,
             menu: None,
             scroll: ScrollHandle::new(),
             reveal: false,
-            viewport: 0.,
+            viewport: (0., 0.),
         }
     }
 
@@ -70,8 +106,12 @@ impl Groups {
         self.ordered.len() > 1
     }
 
+    fn has_columns(&self) -> bool {
+        self.columns.len() > 1
+    }
+
     pub(super) fn minimum_width(&self) -> f32 {
-        let count = self.ordered.len();
+        let count = self.columns.len();
         MIN_WIDTH * count as f32 + SPLITTER_WIDTH * count.saturating_sub(1) as f32
     }
 
@@ -89,36 +129,142 @@ impl Groups {
         }
     }
 
-    fn neighbour(&self, id: GroupId, right: bool) -> Option<GroupId> {
-        let index = self.position(id)?;
-        let next = if right { index + 1 } else { index.checked_sub(1)? };
-        self.ordered.get(next).map(|group| group.id)
+    fn column_range(&self, column: usize) -> std::ops::Range<usize> {
+        self.ordered.partition_point(|group| group.column < column)
+            ..self.ordered.partition_point(|group| group.column <= column)
     }
 
-    fn insert(&mut self, beside: GroupId, right: bool, window: &mut Window, cx: &mut Context<Workspace>) -> GroupId {
+    fn column(&self, column: usize) -> &[Group] {
+        self.ordered.get(self.column_range(column)).unwrap_or_default()
+    }
+
+    fn vertical_neighbour(&self, index: usize, column: usize, direction: Direction) -> Option<&Group> {
+        self.ordered.get(direction.next(index)?).filter(|group| group.column == column)
+    }
+
+    fn neighbour(&self, id: GroupId, direction: Direction, window: &Window) -> Option<GroupId> {
+        let index = self.position(id)?;
+        let column = self.ordered.get(index)?.column;
+        if direction.vertical() {
+            return Some(self.vertical_neighbour(index, column, direction)?.id);
+        }
+        let adjacent_column = direction.next(column)?;
+        let adjacent = self.column(adjacent_column);
+        if adjacent.len() <= 1 {
+            return Some(adjacent.first()?.id);
+        }
+        let origin = self.column(column);
+        let height = centre_height(window);
+        let mut y = f32::from(self.columns.get(column)?.scroll.offset().y);
+        for (group, size) in origin.iter().zip(group_heights(origin, height)) {
+            if group.id == id {
+                y += size / 2.;
+                break;
+            }
+            y += size + SPLITTER_WIDTH;
+        }
+        let mut bottom = f32::from(self.columns.get(adjacent_column)?.scroll.offset().y) - SPLITTER_WIDTH / 2.;
+        for (group, size) in adjacent.iter().zip(group_heights(adjacent, height)) {
+            bottom += size + SPLITTER_WIDTH;
+            if y <= bottom {
+                return Some(group.id);
+            }
+        }
+        Some(adjacent.last()?.id)
+    }
+
+    fn insert(
+        &mut self,
+        beside: GroupId,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> GroupId {
         let Some(index) = self.position(beside) else { return self.focused };
-        let Some(group) = self.ordered.get_mut(index) else { return self.focused };
-        group.share /= 2.;
+        let Some(group) = self.ordered.get(index) else { return self.focused };
+        let column = group.column;
+        let (index, column, height) = if direction.vertical() {
+            let height = self.split_row(column, index, centre_height(window));
+            (index + usize::from(direction == Direction::Down), column, height)
+        } else {
+            let Some(source) = self.columns.get_mut(column) else { return self.focused };
+            source.share /= 2.;
+            let width = source.share;
+            let new_column = column + usize::from(direction == Direction::Right);
+            let index = self.column_range(new_column).start;
+            self.columns.insert(new_column, Column::new(width));
+            for group in self.ordered.iter_mut().skip(index) {
+                group.column += 1;
+            }
+            (index, new_column, 1.)
+        };
         let id = GroupId(self.next_id);
         self.next_id += 1;
-        let new = Group::new(id, group.share, window, cx);
-        self.ordered.insert(index + usize::from(right), new);
+        self.ordered.insert(index, Group::new(id, column, height, window, cx));
         id
     }
 
+    fn split_row(&mut self, column: usize, index: usize, viewport: f32) -> f32 {
+        let range = self.column_range(column);
+        let local = index - range.start;
+        let mut heights = group_heights(self.column(column), viewport);
+        if let Some(height) = heights.get_mut(local)
+            && *height >= 2. * MIN_HEIGHT + SPLITTER_WIDTH
+        {
+            let half = (*height - SPLITTER_WIDTH) / 2.;
+            *height = half;
+            let room = heights.iter().sum::<f32>() + half;
+            self.set_row_heights(column, heights, room);
+            return half / room;
+        }
+        self.ordered.get_mut(index).map_or(0.5, |group| {
+            group.height /= 2.;
+            group.height
+        })
+    }
+
+    fn set_row_heights(&mut self, column: usize, heights: Vec<f32>, room: f32) {
+        let range = self.column_range(column);
+        if let Some(groups) = self.ordered.get_mut(range) {
+            for (group, height) in groups.iter_mut().zip(heights) {
+                group.height = height / room;
+            }
+        }
+    }
+
     pub(super) fn remove_empty(&mut self, id: GroupId) {
-        if self.active(id).is_some() {
+        if self.ordered.len() == 1 || self.active(id).is_some() {
             return;
         }
-        let neighbour = self.neighbour(id, true).or_else(|| self.neighbour(id, false));
-        if let (Some(index), Some(neighbour)) = (self.position(id), neighbour) {
-            let removed = self.ordered.remove(index);
-            if let Some(group) = self.ordered.iter_mut().find(|group| group.id == neighbour) {
-                group.share += removed.share;
+        let Some(index) = self.position(id) else { return };
+        let Some(group) = self.ordered.get(index) else { return };
+        let column = group.column;
+        let vertical = self
+            .vertical_neighbour(index, column, Direction::Down)
+            .or_else(|| self.vertical_neighbour(index, column, Direction::Up));
+        let Some(next) =
+            vertical.or_else(|| self.ordered.get(index + 1)).or_else(|| self.ordered.get(index.checked_sub(1)?))
+        else {
+            return;
+        };
+        let (next_id, next_column) = (next.id, next.column);
+        let removed = self.ordered.remove(index);
+        if next_column == column {
+            if let Some(group) = self.ordered.iter_mut().find(|group| group.id == next_id) {
+                group.height = (group.height + removed.height).min(1.);
             }
-            if self.focused == id {
-                self.focused = neighbour;
+        } else {
+            let width = self.columns.get(column).map_or(0., |column| column.share);
+            if let Some(next) = self.columns.get_mut(next_column) {
+                next.share = (next.share + width).min(1.);
             }
+            self.columns.remove(column);
+            for group in self.ordered.iter_mut().filter(|group| group.column > column) {
+                group.column -= 1;
+            }
+        }
+        if self.focused == id {
+            self.focused = next_id;
         }
     }
 
@@ -129,34 +275,80 @@ impl Groups {
         }
     }
 
-    fn resize_pair(&mut self, left: GroupId, fraction: f32) -> bool {
-        let Some(index) = self.position(left) else { return false };
-        let (before, after) = self.ordered.split_at_mut(index + 1);
-        if let (Some(left), Some(right)) = (before.last_mut(), after.first_mut()) {
-            let total = left.share + right.share;
-            let share = total * fraction;
-            if share != left.share {
-                left.share = share;
-                right.share = total - share;
-                return true;
-            }
+    fn resize_columns(&mut self, column: usize, fraction: f32) -> bool {
+        let Some((left, after)) = self.columns.get_mut(column..).and_then(|columns| columns.split_first_mut()) else {
+            return false;
+        };
+        let Some(right) = after.first_mut() else { return false };
+        let total = left.share + right.share;
+        let share = total * fraction;
+        if share == left.share {
+            return false;
         }
-        false
+        left.share = share;
+        right.share = total - share;
+        true
+    }
+}
+
+fn centre_height(window: &Window) -> f32 {
+    (f32::from(window.viewport_size().height) - HEADER_HEIGHT).max(0.)
+}
+
+fn minimum_column_height(count: usize) -> f32 {
+    MIN_HEIGHT * count as f32 + SPLITTER_WIDTH * count.saturating_sub(1) as f32
+}
+
+fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
+    let room = height - SPLITTER_WIDTH * column.len().saturating_sub(1) as f32;
+    if room <= MIN_HEIGHT * column.len() as f32 {
+        return vec![MIN_HEIGHT; column.len()];
+    }
+    if column.len() == 1 {
+        return vec![room];
+    }
+    let mut weights: Vec<_> = column.iter().map(|group| group.height).collect();
+    weights.sort_unstable_by(f32::total_cmp);
+    let mut available = room;
+    let mut total: f32 = weights.iter().sum();
+    // Reserve room for groups at the minimum before dividing the rest proportionally.
+    for weight in weights {
+        if total <= 0. {
+            return vec![room / column.len() as f32; column.len()];
+        }
+        if weight * available >= MIN_HEIGHT * total {
+            break;
+        }
+        available -= MIN_HEIGHT;
+        total -= weight;
+    }
+    column.iter().map(|group| (available * group.height / total).max(MIN_HEIGHT)).collect()
+}
+
+fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
+    let total: f32 = items.iter_mut().map(|item| *weight(item)).sum();
+    if (total - 1.).abs() > f32::EPSILON {
+        let equal = 1. / items.len() as f32;
+        for item in items {
+            let weight = weight(item);
+            *weight = if total > 0. { *weight / total } else { equal };
+        }
     }
 }
 
 #[derive(Clone, Copy)]
 enum TabMenuAction {
-    Split,
-    Move(bool),
+    Split(Direction),
+    Move(Direction),
     Present,
     Close,
 }
 
-const TAB_MENU_ITEMS: [(&str, TabMenuAction); 5] = [
-    ("Split right", TabMenuAction::Split),
-    ("Move to the group on the right", TabMenuAction::Move(true)),
-    ("Move to the group on the left", TabMenuAction::Move(false)),
+const TAB_MENU_ITEMS: [(&str, TabMenuAction); 6] = [
+    ("Split right", TabMenuAction::Split(Direction::Right)),
+    ("Split down", TabMenuAction::Split(Direction::Down)),
+    ("Move to the group on the right", TabMenuAction::Move(Direction::Right)),
+    ("Move to the group on the left", TabMenuAction::Move(Direction::Left)),
     ("Start presentation", TabMenuAction::Present),
     ("Close", TabMenuAction::Close),
 ];
@@ -169,7 +361,9 @@ fn tab_menu_items(target: &Target) -> impl Iterator<Item = (&'static str, TabMen
 impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
         let groups = self.groups.ordered.iter().map(|group| GroupLayout {
-            share: group.share,
+            share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
+            column: group.column,
+            height: group.height,
             tabs: self.tabs.iter().filter(|tab| tab.group == group.id).map(|tab| tab.target.clone()).collect(),
             active: group.active,
         });
@@ -188,8 +382,11 @@ impl Workspace {
         let old_active = self.active.take();
         let old_focus = self.groups.focused;
         let mut ordered = Vec::new();
+        let mut columns = Vec::new();
+        let mut previous_column = None;
         let mut selected = None;
         let count = saved.len();
+        let column_count = saved.last().map_or(0, |group| group.column + 1);
         for (index, group) in saved.into_iter().enumerate() {
             let id = GroupId(self.groups.next_id);
             self.groups.next_id += 1;
@@ -207,7 +404,11 @@ impl Workspace {
                 }
             }
             if self.tabs.len() > start {
-                let mut built = Group::new(id, group.share, window, cx);
+                if previous_column != Some(group.column) {
+                    previous_column = Some(group.column);
+                    columns.push(Column::new(group.share));
+                }
+                let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
                 built.active = active.or(Some(0));
                 ordered.push(built);
                 if index == focused {
@@ -228,14 +429,16 @@ impl Workspace {
         self.tabs = tabs;
         if let Some(first) = ordered.first() {
             let focused = selected.unwrap_or(first.id);
+            if columns.len() != column_count {
+                normalize(&mut columns, |column| &mut column.share);
+            }
             if ordered.len() != count {
-                let total: f32 = ordered.iter().map(|group| group.share).sum();
-                let equal = 1. / ordered.len() as f32;
-                for group in &mut ordered {
-                    group.share = if total > 0. { group.share / total } else { equal };
+                for column in ordered.chunk_by_mut(|a, b| a.column == b.column) {
+                    normalize(column, |group| &mut group.height);
                 }
             }
             self.groups.ordered = ordered;
+            self.groups.columns = columns;
             self.groups.focused = focused;
             self.groups.menu = None;
         } else {
@@ -292,7 +495,9 @@ impl Workspace {
         if !right {
             return focused;
         }
-        self.groups.neighbour(focused, true).unwrap_or_else(|| self.groups.insert(focused, true, window, cx))
+        self.groups
+            .neighbour(focused, Direction::Right, window)
+            .unwrap_or_else(|| self.groups.insert(focused, Direction::Right, window, cx))
     }
 
     fn focus_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
@@ -303,32 +508,36 @@ impl Workspace {
         }
     }
 
-    pub(super) fn focus_neighbour(&mut self, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(next) = self.groups.neighbour(self.groups.focused, right) {
+    pub(super) fn focus_neighbour(&mut self, direction: Direction, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(next) = self.groups.neighbour(self.groups.focused, direction, window) {
             self.focus_group(next, window, cx);
         }
     }
 
     pub(super) fn move_active_to_group(
         &mut self,
-        right: bool,
+        direction: Direction,
         split: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(index) = self.active {
-            self.move_to_group(index, right, split, window, cx);
+            self.move_to_group(index, direction, split, window, cx);
         }
     }
 
-    fn move_to_group(&mut self, index: usize, right: bool, split: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn move_to_group(
+        &mut self,
+        index: usize,
+        direction: Direction,
+        split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(origin) = self.tabs.get(index).map(|tab| tab.group) else { return };
-        let destination = if split {
-            self.groups.insert(origin, true, window, cx)
-        } else {
-            self.groups.neighbour(origin, right).unwrap_or_else(|| self.groups.insert(origin, right, window, cx))
-        };
-        if split && self.tab_indexes(origin).count() == 1 {
+        let neighbour = (!split).then(|| self.groups.neighbour(origin, direction, window)).flatten();
+        let destination = neighbour.unwrap_or_else(|| self.groups.insert(origin, direction, window, cx));
+        if split && direction == Direction::Right && self.tab_indexes(origin).count() == 1 {
             self.focus_group(destination, window, cx);
             return;
         }
@@ -399,8 +608,8 @@ impl Workspace {
                     this.dismiss_tab_menu(cx);
                     let Some(index) = this.index_of(&target) else { return };
                     match action {
-                        TabMenuAction::Split => this.move_to_group(index, true, true, window, cx),
-                        TabMenuAction::Move(right) => this.move_to_group(index, right, false, window, cx),
+                        TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
+                        TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
                         TabMenuAction::Present => {
                             let path = this.tabs.get(index).and_then(Tab::path).cloned();
                             this.start_slides(path, window, cx);
@@ -430,27 +639,43 @@ impl Workspace {
 
     fn group_widths(&self, window: &Window) -> Vec<f32> {
         let extra = (self.centre_width(window) - self.groups.minimum_width()).max(0.);
-        self.groups.ordered.iter().map(|group| MIN_WIDTH + extra * group.share).collect()
+        self.groups.columns.iter().map(|column| MIN_WIDTH + extra * column.share).collect()
     }
 
     pub(super) fn layout_groups(&mut self, window: &Window) -> Vec<f32> {
         let widths = self.group_widths(window);
-        let viewport = self.centre_width(window);
-        let resized = std::mem::replace(&mut self.groups.viewport, viewport) != viewport;
+        let (width, height) = (self.centre_width(window), centre_height(window));
+        let resized = std::mem::replace(&mut self.groups.viewport, (width, height)) != (width, height);
         if (std::mem::take(&mut self.groups.reveal) || resized)
-            && let Some(index) = self.groups.position(self.groups.focused)
-            && let Some(width) = widths.get(index)
+            && let Some(group) = self.groups.ordered.iter().find(|group| group.id == self.groups.focused)
+            && let Some(column_width) = widths.get(group.column)
         {
-            let start = widths.iter().take(index).sum::<f32>() + SPLITTER_WIDTH * index as f32;
-            let end = (start + width - viewport).clamp(0., start);
+            let start = widths.iter().take(group.column).sum::<f32>() + SPLITTER_WIDTH * group.column as f32;
+            let end = (start + column_width - width).clamp(0., start);
             let position = -f32::from(self.groups.scroll.offset().x);
             self.groups.scroll.set_offset(gpui::point(px(-position.clamp(end, start)), px(0.)));
+            self.reveal_group_row(group, height);
         }
         widths
     }
 
+    fn reveal_group_row(&self, group: &Group, height: f32) {
+        let groups = self.groups.column(group.column);
+        let Some(column) = self.groups.columns.get(group.column) else { return };
+        if minimum_column_height(groups.len()) <= height {
+            column.scroll.set_offset(gpui::point(px(0.), px(0.)));
+            return;
+        }
+        let Some(local) = groups.iter().position(|row| row.id == group.id) else { return };
+        let start = (MIN_HEIGHT + SPLITTER_WIDTH) * local as f32;
+        let end = (start + MIN_HEIGHT - height).clamp(0., start);
+        let position = -f32::from(column.scroll.offset().y);
+        column.scroll.set_offset(gpui::point(px(0.), px(-position.clamp(end, start))));
+    }
+
     pub(super) fn group_width(&self, id: GroupId, window: &Window) -> Option<f32> {
-        self.group_widths(window).get(self.groups.position(id)?).copied()
+        let column = self.groups.ordered.get(self.groups.position(id)?)?.column;
+        self.group_widths(window).get(column).copied()
     }
 
     pub(super) fn drag_group_splitter(
@@ -460,10 +685,13 @@ impl Workspace {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(right) = self.groups.neighbour(left, true) else { return };
-        if let (Some(a), Some(b)) = (self.group_width(left, window), self.group_width(right, window)) {
+        let Some(column) = self.groups.ordered.iter().find(|group| group.id == left).map(|group| group.column) else {
+            return;
+        };
+        let widths = self.group_widths(window);
+        if let (Some(a), Some(b)) = (widths.get(column), widths.get(column + 1)) {
             let extra = a + b - 2. * MIN_WIDTH;
-            if extra > 0. && self.groups.resize_pair(left, ((requested - MIN_WIDTH) / extra).clamp(0., 1.)) {
+            if extra > 0. && self.groups.resize_columns(column, ((requested - MIN_WIDTH) / extra).clamp(0., 1.)) {
                 self.layout_changed(cx);
                 cx.notify();
             }
@@ -471,13 +699,53 @@ impl Workspace {
     }
 
     pub(super) fn equal_group_splitter(&mut self, left: GroupId, cx: &mut Context<Self>) {
-        if self.groups.resize_pair(left, 0.5) {
+        if let Some(column) = self.groups.ordered.iter().find(|group| group.id == left).map(|group| group.column)
+            && self.groups.resize_columns(column, 0.5)
+        {
             self.layout_changed(cx);
         }
         cx.notify();
     }
 
-    fn group_focus_listener(&self, panel: Div, id: GroupId, cx: &Context<Self>) -> Div {
+    pub(super) fn group_height(&self, id: GroupId, window: &Window) -> Option<f32> {
+        let column = self.groups.ordered.get(self.groups.position(id)?)?.column;
+        let groups = self.groups.column(column);
+        let index = groups.iter().position(|group| group.id == id)?;
+        group_heights(groups, centre_height(window)).get(index).copied()
+    }
+
+    pub(super) fn resize_group_rows(
+        &mut self,
+        upper: GroupId,
+        requested: Option<f32>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.groups.position(upper) else { return };
+        let Some(group) = self.groups.ordered.get(index) else { return };
+        let column = group.column;
+        if self.groups.vertical_neighbour(index, column, Direction::Down).is_none() {
+            return;
+        }
+        let groups = self.groups.column(column);
+        let Some(local) = groups.iter().position(|group| group.id == upper) else { return };
+        let mut heights = group_heights(groups, centre_height(window));
+        let total: f32 = heights.iter().sum();
+        let (before, after) = heights.split_at_mut(local + 1);
+        let (Some(a), Some(b)) = (before.last_mut(), after.first_mut()) else { return };
+        let pair = *a + *b;
+        let next = requested.unwrap_or(pair / 2.).clamp(MIN_HEIGHT, pair - MIN_HEIGHT);
+        if *a == next {
+            return;
+        }
+        *a = next;
+        *b = pair - next;
+        self.groups.set_row_heights(column, heights, total);
+        self.layout_changed(cx);
+        cx.notify();
+    }
+
+    fn group_focus_listener(&self, panel: gpui::Stateful<Div>, id: GroupId, cx: &Context<Self>) -> gpui::Stateful<Div> {
         panel.when(self.groups.is_split(), |panel| {
             panel.capture_any_mouse_down(cx.listener(move |this, _, window, cx| {
                 this.focus_group(id, window, cx);
@@ -486,7 +754,7 @@ impl Workspace {
     }
 
     fn scroll_group_row(&self, row: Div, id: &'static str) -> AnyElement {
-        if self.groups.is_split() {
+        if self.groups.has_columns() {
             // The strips and documents must scroll by the same amount.
             let mut row = row.id(id).overflow_x_scroll().track_scroll(&self.groups.scroll);
             row.style().restrict_scroll_to_axis = Some(true);
@@ -499,71 +767,116 @@ impl Workspace {
     pub(super) fn group_strips(&self, widths: &[f32], cx: &mut Context<Self>) -> AnyElement {
         let split = self.groups.is_split();
         let mut row = div().flex().h_full().flex_1().min_w(px(0.));
-        for (index, (group, width)) in self.groups.ordered.iter().zip(widths).enumerate() {
-            let strip = div()
-                .flex()
-                .h_full()
-                .when(split, |strip| strip.flex_none().w(px(*width)))
-                .when(!split, |strip| strip.flex_1().min_w(px(0.)))
-                .when(split && !self.links_shown && index + 1 == self.groups.ordered.len(), |strip| {
-                    strip.pr(px(LINKS_TOGGLE_SPACE))
-                })
+        let mut index = 0;
+        for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
+            let Some(group) = column.first() else { continue };
+            let last = group.column + 1 == widths.len();
+            let strip = named(div().flex().h_full(), format!("group-{index}-strip"))
+                .when(self.groups.has_columns(), |strip| strip.flex_none().w(px(*width)))
+                .when(!self.groups.has_columns(), |strip| strip.flex_1().min_w(px(0.)))
+                .when(split && !self.links_shown && last, |strip| strip.pr(px(LINKS_TOGGLE_SPACE)))
                 .child(group.bar.clone());
             row = row.child(self.group_focus_listener(strip, group.id, cx));
-            if index + 1 < self.groups.ordered.len() {
+            if !last {
                 row = row.child(div().flex_none().w(px(SPLITTER_WIDTH)));
             }
+            index += column.len();
         }
         self.scroll_group_row(row, "group-strips")
     }
 
-    pub(super) fn group_documents(&self, widths: &[f32], cx: &mut Context<Self>) -> Div {
-        let split = self.groups.is_split();
-        let mut row = div().flex().flex_1().min_w(px(0.)).h_full();
-        for (index, (group, width)) in self.groups.ordered.iter().zip(widths).enumerate() {
-            let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
-            let document = tab.map(|tab| match &tab.kind {
-                TabKind::Note(view) => view.clone().into_any_element(),
-                TabKind::Canvas(view) => view.clone().into_any_element(),
-                TabKind::Graph(view) => view.clone().into_any_element(),
+    fn group_document(&self, group: &Group, index: usize, lower: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
+        let document = tab.map(|tab| match &tab.kind {
+            TabKind::Note(view) => view.clone().into_any_element(),
+            TabKind::Canvas(view) => view.clone().into_any_element(),
+            TabKind::Graph(view) => view.clone().into_any_element(),
+        });
+        let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
+        let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
+        let body = div()
+            .flex_1()
+            .relative()
+            .overflow_hidden()
+            .child(named(div().size_full(), selector).children(document).when(tab.is_none(), |body| {
+                body.flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(theme(cx).text_faint)
+                    .child(named(div().child("No file is open"), "group-empty"))
+            }))
+            .when(graph, |body| {
+                body.child(
+                    div()
+                        .absolute()
+                        .top(px(FLOAT_GAP))
+                        .right(px(FLOAT_GAP))
+                        .occlude()
+                        .track_focus(&self.chrome)
+                        .child(self.graph_bar.clone()),
+                )
             });
-            let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
-            let selector = if split { format!("group-{index}-document") } else { "document".to_string() };
-            let body = div()
-                .flex_1()
-                .relative()
-                .overflow_hidden()
-                .child(named(div().size_full(), selector).children(document).when(tab.is_none(), |body| {
-                    body.flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme(cx).text_faint)
-                        .child(named(div().child("No file is open"), "group-empty"))
-                }))
-                .when(graph, |body| {
-                    body.child(
-                        div()
-                            .absolute()
-                            .top(px(FLOAT_GAP))
-                            .right(px(FLOAT_GAP))
-                            .occlude()
-                            .track_focus(&self.chrome)
-                            .child(self.graph_bar.clone()),
-                    )
-                });
-            let column = div()
+        let pane = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .id(("group", group.id.0))
+            .debug_selector(move || format!("group-{index}-pane"))
+            .when(lower, |pane| {
+                let theme = theme(cx);
+                pane.child(
+                    named(div().flex().flex_none().h(px(HEADER_HEIGHT)), format!("group-{index}-strip"))
+                        .bg(theme.surface)
+                        .border_t_1()
+                        .border_color(theme.border)
+                        .child(group.bar.clone()),
+                )
+            })
+            .child(self.view_header(tab, group.id == self.groups.focused, cx))
+            .child(body);
+        self.group_focus_listener(pane, group.id, cx)
+    }
+
+    pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
+        let mut row = div().flex().flex_1().min_w(px(0.)).h_full();
+        let mut index = 0;
+        let height = centre_height(window);
+        for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
+            let Some(first) = column.first() else { continue };
+            let stacked = column.len() > 1;
+            let stack = div()
                 .flex()
                 .flex_col()
                 .h_full()
                 .overflow_hidden()
-                .when(split, |column| column.flex_none().w(px(*width)))
-                .when(!split, |column| column.flex_1().min_w(px(0.)))
-                .child(self.view_header(tab, group.id == self.groups.focused, cx))
-                .child(body);
-            let column = self.group_focus_listener(column, group.id, cx);
-            row = if split { row.child(column.id(("group", group.id.0))) } else { row.child(column) };
-            if index + 1 < self.groups.ordered.len() {
-                row = row.child(self.splitter(Splitter::Group(group.id), format!("group-splitter-{index}"), cx));
+                .when(self.groups.has_columns(), |stack| stack.flex_none().w(px(*width)))
+                .when(!self.groups.has_columns(), |stack| stack.flex_1().min_w(px(0.)));
+            let mut stack = stack.id(("column", first.id.0));
+            if height < minimum_column_height(column.len())
+                && let Some(column) = self.groups.columns.get(first.column)
+            {
+                stack = stack.overflow_y_scroll().track_scroll(&column.scroll);
+                stack.style().restrict_scroll_to_axis = Some(true);
+            }
+            for (local, (group, h)) in column.iter().zip(group_heights(column, height)).enumerate() {
+                let pane = self
+                    .group_document(group, index, local > 0, cx)
+                    .when(stacked, |pane| pane.flex_none().h(px(h)))
+                    .when(!stacked, |pane| pane.h_full().min_h(px(MIN_HEIGHT)));
+                stack = stack.child(pane);
+                if local + 1 < column.len() {
+                    stack = stack.child(self.splitter(
+                        Splitter::GroupRow(group.id),
+                        format!("group-row-splitter-{index}"),
+                        cx,
+                    ));
+                }
+                index += 1;
+            }
+            row = row.child(stack);
+            if first.column + 1 < widths.len() {
+                let column = first.column;
+                row = row.child(self.splitter(Splitter::Group(first.id), format!("group-splitter-{column}"), cx));
             }
         }
         div()

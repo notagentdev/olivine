@@ -70,7 +70,7 @@ use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
-use groups::{GroupId, Groups};
+use groups::{Direction, GroupId, Groups};
 
 #[path = "folds.rs"]
 mod folds;
@@ -224,6 +224,7 @@ enum Splitter {
     Sidebar,
     Links,
     Group(GroupId),
+    GroupRow(GroupId),
 }
 
 /// A splitter being dragged: where the pointer and the panel started.
@@ -1335,6 +1336,10 @@ impl Workspace {
         let theme = theme(cx).clone();
         let (accent, border) = (theme.accent, theme.border);
         let dragging = self.splitter_drag.is_some_and(|drag| drag.panel == panel);
+        let row = matches!(panel, Splitter::GroupRow(_));
+        let bar = move |line: Div, thickness| {
+            if row { line.h(px(thickness)).w_full() } else { line.w(px(thickness)).h_full() }
+        };
         let group = SharedString::from(format!("{name}-line"));
 
         named(
@@ -1343,29 +1348,27 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .flex_none()
-                .w(px(SPLITTER_WIDTH))
-                .h_full()
-                .cursor(gpui::CursorStyle::ResizeLeftRight)
+                .map(|line| bar(line, SPLITTER_WIDTH))
+                .cursor(if row { gpui::CursorStyle::ResizeUpDown } else { gpui::CursorStyle::ResizeLeftRight })
                 .group(group.clone()),
             name,
         )
         .child(
-            div()
-                .w(px(1.))
-                .h_full()
+            bar(div(), 1.)
                 .bg(border)
-                .group_hover(group, move |line| line.w(px(3.)).bg(accent))
-                .when(dragging, move |line| line.w(px(3.)).bg(accent)),
+                .group_hover(group, move |line| if row { line.h(px(3.)) } else { line.w(px(3.)) }.bg(accent))
+                .when(dragging, move |line| bar(line, 3.).bg(accent)),
         )
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, window, _| {
-                this.begin_splitter_drag(panel, f32::from(event.position.x), window);
+                let position = if row { event.position.y } else { event.position.x };
+                this.begin_splitter_drag(panel, f32::from(position), window);
             }),
         )
-        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+        .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             if event.click_count() == 2 {
-                this.reset_splitter(panel, cx);
+                this.reset_splitter(panel, window, cx);
             }
         }))
         .into_any_element()
@@ -1822,14 +1825,20 @@ impl Workspace {
             Splitter::Sidebar => self.sidebar_width,
             Splitter::Links => self.links_width,
             Splitter::Group(id) => self.group_width(id, window).unwrap_or_default(),
+            Splitter::GroupRow(id) => self.group_height(id, window).unwrap_or_default(),
         };
         self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
     }
 
     /// Moves the dragged splitter to `x`: the panel between its own limits and
     /// the least width the document keeps.
-    fn drag_splitter(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
+    fn drag_splitter(&mut self, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.splitter_drag else { return };
+        if let Splitter::GroupRow(upper) = drag.panel {
+            self.resize_group_rows(upper, Some(drag.start_width + f32::from(position.y) - drag.start_x), window, cx);
+            return;
+        }
+        let x = f32::from(position.x);
         if let Splitter::Group(left) = drag.panel {
             self.drag_group_splitter(left, drag.start_width + x - drag.start_x, window, cx);
             return;
@@ -1842,14 +1851,14 @@ impl Workspace {
                 (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
             }
             Splitter::Links => (drag.start_x - x, self.sidebar_width + SPLITTER_WIDTH),
-            Splitter::Group(_) => return,
+            Splitter::Group(_) | Splitter::GroupRow(_) => return,
         };
         let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         let current = match drag.panel {
             Splitter::Sidebar => &mut self.sidebar_width,
             Splitter::Links => &mut self.links_width,
-            Splitter::Group(_) => return,
+            Splitter::Group(_) | Splitter::GroupRow(_) => return,
         };
         if std::mem::replace(current, width) != width {
             self.layout_changed(cx);
@@ -1860,7 +1869,7 @@ impl Workspace {
     /// Ends a splitter drag: the widths stay in the settings file.
     fn end_splitter_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.splitter_drag.take() {
-            if !matches!(drag.panel, Splitter::Group(_)) {
+            if matches!(drag.panel, Splitter::Sidebar | Splitter::Links) {
                 self.save_settings(cx);
             }
             cx.notify();
@@ -1868,11 +1877,12 @@ impl Workspace {
     }
 
     /// A double click on a splitter: the panel goes back to its default width.
-    fn reset_splitter(&mut self, panel: Splitter, cx: &mut Context<Self>) {
+    fn reset_splitter(&mut self, panel: Splitter, window: &Window, cx: &mut Context<Self>) {
         let (current, width) = match panel {
             Splitter::Sidebar => (&mut self.sidebar_width, settings::SIDEBAR_WIDTH),
             Splitter::Links => (&mut self.links_width, settings::LINKS_WIDTH),
             Splitter::Group(left) => return self.equal_group_splitter(left, cx),
+            Splitter::GroupRow(upper) => return self.resize_group_rows(upper, None, window, cx),
         };
         if std::mem::replace(current, width) != width {
             self.layout_changed(cx);
@@ -2307,7 +2317,8 @@ impl Render for Workspace {
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
-        let (header, ribbon, centre) = (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, cx));
+        let (header, ribbon, centre) =
+            (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
         let tab_menu = self.tab_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
@@ -2368,21 +2379,36 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
             .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
-            .on_action(
-                cx.listener(|this, _: &keys::SplitRight, window, cx| this.move_active_to_group(true, true, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
+                this.move_active_to_group(Direction::Right, true, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
-                this.move_active_to_group(true, false, window, cx)
+                this.move_active_to_group(Direction::Right, false, window, cx)
             }))
             .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
-                this.move_active_to_group(false, false, window, cx)
+                this.move_active_to_group(Direction::Left, false, window, cx)
             }))
-            .on_action(
-                cx.listener(|this, _: &keys::FocusGroupRight, window, cx| this.focus_neighbour(true, window, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| this.focus_neighbour(false, window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &keys::FocusGroupRight, window, cx| {
+                this.focus_neighbour(Direction::Right, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| {
+                this.focus_neighbour(Direction::Left, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::SplitDown, window, cx| {
+                this.move_active_to_group(Direction::Down, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::MoveTabDown, window, cx| {
+                this.move_active_to_group(Direction::Down, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::MoveTabUp, window, cx| {
+                this.move_active_to_group(Direction::Up, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::FocusGroupBelow, window, cx| {
+                this.focus_neighbour(Direction::Down, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::FocusGroupAbove, window, cx| {
+                this.focus_neighbour(Direction::Up, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
@@ -2432,7 +2458,7 @@ impl Render for Workspace {
             )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
                 if this.splitter_drag.is_some() {
-                    this.drag_splitter(f32::from(event.position.x), window, cx);
+                    this.drag_splitter(event.position, window, cx);
                 }
             }))
             .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
