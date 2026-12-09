@@ -235,6 +235,8 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:close-all",
         "workspace:reopen-tab",
         "workspace:new-tab",
+        "bookmarks:bookmark-heading",
+        "bookmarks:bookmark-block",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();

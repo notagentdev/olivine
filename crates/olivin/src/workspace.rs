@@ -2614,6 +2614,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
             .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
