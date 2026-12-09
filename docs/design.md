@@ -599,3 +599,14 @@ the graph `RepoForked` (c).
 of the tab, a column with 12 between its parts: the icon `File` at 48 in `text_faint`; the name in
 `FONT_UI_MEDIUM`, `text`; the size, and the line of a fault when there is one, in `FONT_UI_SMALL`, `text_muted`;
 the button "Open in default app" with the look of the buttons of the settings view (c).
+
+**Editor: line numbers and guides.** A line number: the font of code at `FONT_UI_SMALLER` times the scale of the
+text, `text_faint`, the line of the caret `text_muted`, right-aligned, 12 left of the column of the text (c). An
+indentation guide: 1 wide in `border`, at the x of the middle of the mark of its item (c). The triangle of a
+`<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
+`text_faint`, and its line has `text_muted` (c).
+
+**Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
+`menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
+direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
+command palette, unchanged.
