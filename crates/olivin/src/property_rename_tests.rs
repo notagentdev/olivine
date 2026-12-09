@@ -109,8 +109,8 @@ fn renames_only_the_key_and_refreshes_properties_and_search(cx: &mut TestAppCont
     click(cx, "properties-all-row-state");
     repaint(cx);
     let search = cx.read(|app| ws.read(app).search_for_test().cloned()).unwrap();
-    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), "[state]");
-    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("5 notes"));
+    assert_eq!(cx.read(|app| search.read(app).query().to_owned()), "[state]");
+    assert_eq!(cx.read(|app| search.read(app).count_for_test()).as_deref(), Some("5 notes"));
 }
 
 #[gpui::test]

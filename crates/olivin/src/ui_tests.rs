@@ -1066,15 +1066,15 @@ fn menu(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<&'static str>
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test())
 }
 
-/// The text the search panel last asked about.
+/// The text the search panel holds.
 fn search_query(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
-    cx.read(|app| workspace.read(app).search_query_for_test().to_string())
+    cx.read(|app| workspace.read(app).search_query_for_test(app))
 }
 
 /// What the search panel says above its rows, when it is shown.
 fn search_count(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     let panel = cx.read(|app| workspace.read(app).search_for_test().cloned())?;
-    cx.read(|app| panel.read(app).count_for_test(app))
+    cx.read(|app| panel.read(app).count_for_test())
 }
 
 #[gpui::test]
@@ -2244,18 +2244,18 @@ fn the_editor_mode_button_is_only_there_for_a_note(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_button_after_the_tabs_makes_a_new_note(cx: &mut TestAppContext) {
+fn the_button_after_the_tabs_makes_a_new_tab(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let launch = Launch { open: vec!["a.md".to_string()], ..opening(&fixture) };
     let (root, cx) = start(cx, &fixture, launch);
     let workspace = workspace(cx, &root);
     repaint(cx);
 
-    click(cx, "new-note");
+    click(cx, "new-tab");
     repaint(cx);
-    assert_eq!(titles(cx, &workspace), ["a", "Untitled"]);
+    assert_eq!(titles(cx, &workspace), ["a", "New tab"]);
     assert_eq!(active(cx, &workspace), Some(1));
-    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Untitled.md"));
+    assert_eq!(active_path(cx, &workspace), None);
 }
 
 #[gpui::test]
@@ -2540,7 +2540,7 @@ fn dragging_a_tab_moves_it_and_keeps_the_open_note(cx: &mut TestAppContext) {
 
     // Dragged past the last tab, the tab goes after it; the note stays open.
     let from = bounds(cx, "tab-0-label").center();
-    let after = point(bounds(cx, "new-note").origin.x - px(20.), from.y);
+    let after = point(bounds(cx, "new-tab").origin.x - px(20.), from.y);
     drag(cx, from, after);
 
     assert_eq!(titles(cx, &workspace), ["b", "c", "a"]);

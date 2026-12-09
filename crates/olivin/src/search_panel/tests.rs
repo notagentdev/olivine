@@ -6,21 +6,26 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{AnyView, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, point, px, size};
-use olivin_index::{LineHit, SearchResult};
+use olivin_index::{LineHit, SearchIndex, SearchOutcome, SearchResult, SearchSort};
 
 use super::*;
 
 const WIDTH: f32 = 500.0;
 const HEIGHT: f32 = 500.0;
 
-/// A panel in its own window, bound and drawn once.
+/// A panel in its own window, with every switch off, bound and drawn once.
 fn open(cx: &mut TestAppContext) -> (Entity<SearchPanel>, &mut VisualTestContext) {
+    open_with(cx, SearchPreferences::default())
+}
+
+/// A panel with these switches in its own window, bound and drawn once.
+fn open_with(cx: &mut TestAppContext, preferences: SearchPreferences) -> (Entity<SearchPanel>, &mut VisualTestContext) {
     cx.update(|cx| {
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         super::init(cx);
     });
-    let (panel, cx) = cx.add_window_view(|_, cx| SearchPanel::new(cx));
+    let (panel, cx) = cx.add_window_view(|_, cx| SearchPanel::new(preferences, cx));
     cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
     draw(&panel, cx);
     (panel, cx)
@@ -37,8 +42,22 @@ fn repaint(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+/// Shows these results at once, as a search that did not run out of time would.
 fn set(panel: &Entity<SearchPanel>, cx: &mut TestAppContext, results: Vec<SearchResult>) {
-    panel.update(cx, |panel, cx| panel.set_results(results, cx));
+    set_outcome(panel, cx, SearchOutcome { results, cut_short: false });
+}
+
+fn set_outcome(panel: &Entity<SearchPanel>, cx: &mut TestAppContext, outcome: SearchOutcome) {
+    panel.update(cx, |panel, cx| panel.set_outcome_for_test(outcome, cx));
+}
+
+/// An index of these `(path, text)` notes, for a search that runs through it.
+fn indexed(notes: &[(&str, &str)]) -> SearchIndex {
+    let mut index = SearchIndex::default();
+    for (rel, text) in notes {
+        index.set(path(rel), text);
+    }
+    index
 }
 
 fn path(rel: &str) -> VaultPath {
@@ -55,7 +74,11 @@ fn one(range: Range<usize>) -> Vec<Range<usize>> {
 }
 
 fn hit(text: &str, offset: usize, matches: Vec<Range<usize>>) -> LineHit {
-    LineHit { line: 0, offset, text: text.to_owned(), matches }
+    line_hit(0, text, offset, matches)
+}
+
+fn line_hit(line: u32, text: &str, offset: usize, matches: Vec<Range<usize>>) -> LineHit {
+    LineHit { line, offset, text: text.to_owned(), matches }
 }
 
 fn rows(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Rc<Vec<Row>> {
@@ -71,8 +94,15 @@ fn marked(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Option<usize> {
     panel.read_with(cx, |panel, _| panel.marked)
 }
 
+fn first_note(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> String {
+    match rows(panel, cx).first().map(|row| &row.kind) {
+        Some(RowKind::Note { name, .. }) => name.clone(),
+        _ => panic!("the first row of a search that found a note is that note"),
+    }
+}
+
 fn count(panel: &Entity<SearchPanel>, cx: &TestAppContext) -> Option<String> {
-    panel.read_with(cx, |panel, cx| panel.count_for_test(cx))
+    panel.read_with(cx, |panel, _| panel.count_for_test())
 }
 
 /// How far down the list is scrolled: negative, as gpui keeps it.
@@ -110,6 +140,12 @@ fn drawn(cx: &mut VisualTestContext, key: &str) -> bool {
     cx.debug_bounds(selector).is_some()
 }
 
+/// How tall the element `key` is drawn.
+fn height(cx: &mut VisualTestContext, key: &str) -> Pixels {
+    let selector: &'static str = Box::leak(key.to_string().into_boxed_str());
+    cx.debug_bounds(selector).unwrap_or_else(|| panic!("no element called {key:?}")).size.height
+}
+
 /// The text of `parts`, joined back to what the row shows.
 fn joined(parts: &[(SharedString, bool)]) -> String {
     parts.iter().map(|(text, _)| text.to_string()).collect()
@@ -135,7 +171,7 @@ fn rows_are_a_note_row_then_its_matching_lines(cx: &mut TestAppContext) {
             assert_eq!(folder, "notes");
             assert_eq!(*count, 2);
         }
-        RowKind::Line { .. } => panic!("the first row of a note is the note itself"),
+        RowKind::Line { .. } | RowKind::Context { .. } => panic!("the first row of a note is the note itself"),
     }
     assert_eq!(rows.first().expect("a row").offset, 0);
     for (index, offset, text) in [(1, 0, "alpha one"), (2, 40, "two alpha")] {
@@ -143,7 +179,7 @@ fn rows_are_a_note_row_then_its_matching_lines(cx: &mut TestAppContext) {
         assert_eq!(row.offset, offset, "a line row opens where its line starts");
         match &row.kind {
             RowKind::Line { parts } => assert_eq!(joined(parts), text),
-            RowKind::Note { .. } => panic!("a line hit is a line row"),
+            RowKind::Note { .. } | RowKind::Context { .. } => panic!("a line hit is a line row"),
         }
     }
     match &rows.get(3).expect("a row").kind {
@@ -151,7 +187,7 @@ fn rows_are_a_note_row_then_its_matching_lines(cx: &mut TestAppContext) {
             assert_eq!(name, "beta", "a note without a line hit still has its row");
             assert_eq!(*count, 0);
         }
-        RowKind::Line { .. } => panic!("a note with no lines is a note row"),
+        RowKind::Line { .. } | RowKind::Context { .. } => panic!("a note with no lines is a note row"),
     }
 }
 
@@ -193,10 +229,12 @@ fn the_count_line_says_how_many_notes(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     assert_eq!(count(&panel, cx), None, "a blank text shows no count");
 
-    set(&panel, cx, vec![note("a.md", 1, vec![])]);
     focus(&panel, cx);
     cx.simulate_input("a");
     repaint(cx);
+    assert_eq!(count(&panel, cx), Some("No results".to_owned()), "there is no index to search yet");
+
+    set(&panel, cx, vec![note("a.md", 1, vec![])]);
     assert_eq!(count(&panel, cx), Some("1 note".to_owned()));
 
     set(&panel, cx, vec![note("a.md", 1, vec![]), note("b.md", 2, vec![])]);
@@ -207,25 +245,185 @@ fn the_count_line_says_how_many_notes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn typing_tells_the_workspace_what_to_search(cx: &mut TestAppContext) {
+fn the_options_row_holds_the_count_and_three_buttons(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
-    let events = events(&panel, cx);
+    draw(&panel, cx);
+    for key in ["search-options", "search-count", "search-match-case", "search-sort", "search-more"] {
+        assert!(drawn(cx, key), "the options row draws {key:?}");
+    }
+    assert_eq!(height(cx, "search-options"), px(OPTIONS_HEIGHT), "the row is 28 pixels high");
+}
+
+#[gpui::test]
+fn a_slow_search_says_so_until_the_answer_arrives(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "alpha")]), cx));
+    panel.update(cx, |panel, _| panel.delay_next_search_for_test(Duration::from_millis(400)));
     focus(&panel, cx);
 
     cx.simulate_input("a");
     repaint(cx);
+    assert_eq!(count(&panel, cx), Some("No results".to_owned()), "the answer is not in yet");
+
+    cx.executor().advance_clock(SEARCHING_AFTER);
+    repaint(cx);
+    assert_eq!(count(&panel, cx), Some("Searching…".to_owned()), "a search over 200 ms says it is running");
+
+    cx.executor().advance_clock(Duration::from_millis(300));
+    repaint(cx);
+    assert_eq!(count(&panel, cx), Some("1 note".to_owned()), "the answer takes the wait away");
+}
+
+#[gpui::test]
+fn the_newest_answer_is_the_only_one_shown(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "alpha"), ("b.md", "beta")]), cx));
+    panel.update(cx, |panel, _| panel.delay_next_search_for_test(Duration::from_millis(300)));
+    focus(&panel, cx);
+
     cx.simulate_input("b");
     repaint(cx);
+    panel.update(cx, |panel, cx| panel.set_query("alpha".to_owned(), cx));
+    repaint(cx);
+    assert_eq!(first_note(&panel, cx), "a", "the newest answer is shown at once");
 
-    let queries: Vec<String> = events
-        .borrow()
+    cx.executor().advance_clock(Duration::from_millis(400));
+    repaint(cx);
+    assert_eq!(first_note(&panel, cx), "a", "the late answer to the old request is dropped");
+}
+
+#[gpui::test]
+fn the_match_case_button_toggles_the_case_and_searches_again(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let events = events(&panel, cx);
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("a.md", "alpha one")]), cx));
+    focus(&panel, cx);
+    cx.simulate_input("ALPHA");
+    repaint(cx);
+    draw(&panel, cx);
+    assert_eq!(count(&panel, cx), Some("1 note".to_owned()), "the case is ignored at first");
+
+    click(cx, "search-match-case");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SearchPanelEvent::Preferences(SearchPreferences { match_case: true, ..Default::default() })),
+        "the switch is on and the workspace keeps it"
+    );
+    assert_eq!(count(&panel, cx), Some("No results".to_owned()), "the search ran again with the case on");
+}
+
+#[gpui::test]
+fn the_order_menu_lists_every_order_and_checks_the_one_in_use(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let events = events(&panel, cx);
+    draw(&panel, cx);
+
+    click(cx, "search-sort");
+    draw(&panel, cx);
+    for key in ["relevance", "name", "name-desc", "modified", "modified-asc", "created", "created-asc"] {
+        assert!(drawn(cx, &format!("search-sort-{key}")), "the menu lists {key}");
+    }
+
+    click(cx, "search-sort-name");
+    assert!(panel.read_with(cx, |panel, _| panel.menu.is_none()), "choosing an order closes the menu");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SearchPanelEvent::Preferences(SearchPreferences {
+            sort: SearchSort::NameAscending,
+            ..Default::default()
+        })),
+        "the order is the one that was clicked"
+    );
+}
+
+#[gpui::test]
+fn the_more_menu_collapses_the_lines_and_explains_the_terms(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let events = events(&panel, cx);
+    panel.update(cx, |panel, cx| panel.set_index(indexed(&[("notes/alpha.md", "alpha one\ntwo alpha")]), cx));
+    focus(&panel, cx);
+    cx.simulate_input("alpha");
+    repaint(cx);
+    draw(&panel, cx);
+    assert_eq!(shown(&panel, cx), 3, "a note row and one row per matching line");
+
+    click(cx, "search-more");
+    draw(&panel, cx);
+    assert!(drawn(cx, "search-more-copy"), "the menu holds the copy of the results");
+
+    click(cx, "search-more-collapse");
+    assert_eq!(shown(&panel, cx), 1, "the matching lines are hidden, the note rows not");
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SearchPanelEvent::Preferences(SearchPreferences { collapse: true, ..Default::default() }))
+    );
+
+    click(cx, "search-more");
+    draw(&panel, cx);
+    click(cx, "search-more-explain");
+    draw(&panel, cx);
+    assert!(drawn(cx, "search-explain-0"), "the terms are explained above the results");
+    assert!(
+        !panel.read_with(cx, |panel, _| panel.explanation_for_test().is_empty()),
+        "the explanation has a line per term"
+    );
+}
+
+#[gpui::test]
+fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
+    let (panel, cx) = open_with(cx, SearchPreferences { more_context: true, ..Default::default() });
+    let long = "y".repeat(300);
+    let mut index = indexed(&[("a.md", "before\nalpha here\nafter\n")]);
+    index.set(path("b.md"), &format!("{long}\nalpha\n\n"));
+    panel.update(cx, |panel, cx| panel.set_index(index, cx));
+    focus(&panel, cx);
+    cx.simulate_input("alpha");
+    repaint(cx);
+
+    let rows = rows(&panel, cx);
+    let contexts: Vec<String> = rows
         .iter()
-        .filter_map(|event| match event {
-            SearchPanelEvent::Query(text) => Some(text.clone()),
-            _ => None,
+        .filter_map(|row| match &row.kind {
+            RowKind::Context { text } => Some(text.to_string()),
+            RowKind::Note { .. } | RowKind::Line { .. } => None,
         })
         .collect();
-    assert_eq!(queries, ["a", "ab"], "every change of the field is a query");
+    assert_eq!(contexts.len(), 3, "the line before and behind a hit, and a blank one is left out");
+    assert_eq!(contexts.first().map(String::as_str), Some("before"));
+    assert_eq!(contexts.get(1).map(String::as_str), Some("after"));
+    assert_eq!(contexts.get(2).map(|text| text.len()), Some(CONTEXT_BYTES), "a long line of context is cut");
+}
+
+#[gpui::test]
+fn copy_puts_one_link_per_note_on_the_clipboard(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let events = events(&panel, cx);
+    set(&panel, cx, vec![note("notes/alpha.md", 0, vec![]), note("board/beta.canvas", 0, vec![])]);
+    draw(&panel, cx);
+
+    click(cx, "search-more");
+    draw(&panel, cx);
+    click(cx, "search-more-copy");
+
+    assert_eq!(
+        events.borrow().last(),
+        Some(&SearchPanelEvent::Notice("Copied 2 results".to_owned())),
+        "the workspace is told what was copied"
+    );
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("- [[notes/alpha]]\n- [[board/beta.canvas]]\n"),
+        "a note keeps its folder and loses its .md, a canvas keeps its whole path"
+    );
+}
+
+#[gpui::test]
+fn a_search_that_ran_out_of_time_says_so(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    set_outcome(&panel, cx, SearchOutcome { results: vec![note("a.md", 1, vec![])], cut_short: true });
+    draw(&panel, cx);
+
+    assert!(drawn(cx, "search-cut-short"), "the panel warns that notes may be missing");
 }
 
 #[gpui::test]
