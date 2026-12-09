@@ -31,6 +31,7 @@ pub(crate) mod graph_groups;
 pub(crate) mod history;
 mod modal;
 pub(crate) mod settings;
+mod suggest;
 
 pub use session::{Change, FileMatch, Renamed, Session, SessionError};
 pub use tree::{Row, Tree};
@@ -49,6 +50,8 @@ mod commands_tests;
 mod move_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod suggest_tests;
 #[cfg(test)]
 mod ui_tests;
 
