@@ -59,6 +59,8 @@ fn active_index(len: usize, active: Option<usize>) -> Option<usize> {
 pub struct TabBar {
     tabs: Vec<TabLabel>,
     active: Option<usize>,
+    focused: bool,
+    group: Option<usize>,
     scroll: ScrollHandle,
     /// A press on a tab that may still become a drag.
     press: Option<Press>,
@@ -73,37 +75,58 @@ struct Press {
     place: Option<usize>,
 }
 
+pub(crate) struct TabMenuEvent(pub usize, pub Point<gpui::Pixels>);
+
 impl EventEmitter<TabBarEvent> for TabBar {}
+impl EventEmitter<TabMenuEvent> for TabBar {}
 
 impl TabBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
-        Self { tabs: Vec::new(), active: None, scroll: ScrollHandle::new(), press: None }
+        Self { tabs: Vec::new(), active: None, focused: true, group: None, scroll: ScrollHandle::new(), press: None }
     }
 
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>) {
+        self.set_group_tabs(tabs, active, true, None, cx);
+    }
+
+    pub(crate) fn set_group_tabs(
+        &mut self,
+        tabs: Vec<TabLabel>,
+        active: Option<usize>,
+        focused: bool,
+        group: Option<usize>,
+        cx: &mut Context<Self>,
+    ) {
         let active = active_index(tabs.len(), active);
-        if self.tabs == tabs && self.active == active {
+        let changed = self.tabs != tabs || self.active != active;
+        if !changed && self.focused == focused && self.group == group {
             return;
         }
         self.tabs = tabs;
         self.active = active;
-        if let Some(index) = active {
+        self.focused = focused;
+        self.group = group;
+        if changed && let Some(index) = active {
             self.scroll.scroll_to_item(index);
         }
         cx.notify();
     }
 
+    fn selector(&self, name: &str) -> String {
+        self.group.map_or_else(|| name.to_string(), |group| format!("group-{group}-{name}"))
+    }
+
     fn tab(&self, index: usize, label: &TabLabel, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let is_active = self.active == Some(index);
-        let (text, muted, faint) = if is_active {
+        let (text, muted, faint) = if is_active && self.focused {
             (theme.text, theme.text, theme.text)
         } else {
             (theme.text_muted, theme.text_muted, theme.text_faint)
         };
         let (surface_hover, radius) = (theme.surface_hover, if is_active { RADIUS_M } else { RADIUS_S });
         let dot = if label.dirty { theme.accent } else { transparent_black() };
-        let group = format!("tab-{index}");
+        let group = self.selector(&format!("tab-{index}"));
 
         let tab = named(
             div()
@@ -119,7 +142,7 @@ impl TabBar {
                 .pl(px(PADDING_LEFT))
                 .pr(px(PADDING_RIGHT))
                 .cursor_pointer(),
-            format!("tab-{index}"),
+            group.clone(),
         )
         .text_size(FONT_UI_SMALL);
         let tab = if is_active {
@@ -130,14 +153,20 @@ impl TabBar {
 
         let tab_icon = label.icon.map(|name| icon(name).text_color(faint));
 
-        tab.on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+        tab.on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |_, event: &MouseDownEvent, _, cx| {
+                cx.emit(TabMenuEvent(index, event.position));
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
             this.dragged(event, index, cx);
         }))
         .child(
             // Everything but the close button: one click target per tab.
             named(
                 div().flex().flex_row().items_center().gap_1().flex_1().min_w(px(0.)).h_full().cursor_pointer(),
-                format!("tab-{index}-label"),
+                format!("{group}-label"),
             )
             .children(tab_icon)
             .child(div().flex_1().min_w(px(0.)).truncate().child(SharedString::from(label.title.clone())))
@@ -150,7 +179,7 @@ impl TabBar {
             ),
         )
         .child(
-            named(div().flex().items_center().flex_none().rounded_sm().cursor_pointer(), format!("tab-{index}-close"))
+            named(div().flex().items_center().flex_none().rounded_sm().cursor_pointer(), format!("{group}-close"))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.emit(TabBarEvent::Close(index));
                 }))
@@ -269,13 +298,14 @@ impl Render for TabBar {
                     .track_scroll(&self.scroll)
                     .children(tabs),
             )
-            .child(div().flex().items_center().flex_none().px_1().pb(px(3.)).child(
-                chrome_icon_button("new-note", IconName::Add, &theme, theme.text_muted, theme.text).on_click(
-                    cx.listener(|_, _, _, cx| {
-                        cx.emit(TabBarEvent::NewNote);
-                    }),
+            .child(
+                div().flex().items_center().flex_none().px_1().pb(px(3.)).child(
+                    chrome_icon_button(self.selector("new-note"), IconName::Add, &theme, theme.text_muted, theme.text)
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(TabBarEvent::NewNote);
+                        })),
                 ),
-            ))
+            )
     }
 }
 

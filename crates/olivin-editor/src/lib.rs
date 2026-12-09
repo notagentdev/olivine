@@ -15,6 +15,9 @@ mod format_tests;
 mod host;
 #[cfg(test)]
 mod host_tests;
+mod hover;
+#[cfg(test)]
+mod hover_tests;
 pub mod inline;
 pub mod layout;
 mod passage;
@@ -53,6 +56,7 @@ use crate::layout::{Column, Layout, PADDING, Style, text_width};
 pub use blocks::embed::Embed;
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
+pub use hover::HoveredLink;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
@@ -211,6 +215,8 @@ pub enum EditorEvent {
     },
     /// The user opened the note of a linked-mentions group.
     OpenMention(String),
+    /// The internal link under the pointer changed: `None` when there is none.
+    LinkHovered(Option<HoveredLink>),
 }
 
 /// How much of the Markdown source the editor draws.
@@ -251,6 +257,7 @@ pub struct Editor {
     suggest: suggest::State,
     passages: passage::State,
     reading: reading::State,
+    hover: hover::State,
     /// Set while a key of the user changes the text: the lists it touched are numbered again.
     renumber: bool,
 }
@@ -285,6 +292,7 @@ impl Editor {
             suggest: suggest::State::default(),
             passages: passage::State::default(),
             reading: reading::State::default(),
+            hover: hover::State::default(),
             renumber: false,
         }
     }
@@ -732,10 +740,12 @@ impl Editor {
         let delta = event.delta.pixel_delta(window.line_height());
         self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
         self.reveal.set(false);
+        self.hover_again(cx);
         cx.notify();
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.hover_end(cx);
         if event.button != MouseButton::Left {
             return;
         }
@@ -821,6 +831,7 @@ impl Editor {
     }
 
     fn mouse_move(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.hover_move(event, cx);
         self.reading_hover(event.position, cx);
         self.fold_hover(event.position, cx);
         if !self.selecting {
@@ -1063,6 +1074,7 @@ impl Render for Editor {
 
         let bar = self.find_bar(window, cx);
         Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
+            .id(("editor", cx.entity_id()))
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
@@ -1112,6 +1124,12 @@ impl Render for Editor {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_move(cx.listener(Self::mouse_move))
+            .on_hover(cx.listener(|editor, hovered: &bool, _, cx| {
+                if !hovered {
+                    editor.hover_end(cx);
+                }
+            }))
+            .on_modifiers_changed(cx.listener(Self::hover_modifiers))
             .children(self.suggest_element(cx))
             .child(
                 canvas(

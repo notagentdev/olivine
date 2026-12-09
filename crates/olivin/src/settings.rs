@@ -60,6 +60,8 @@ pub(crate) struct Settings {
     pub tree_sort: TreeSort,
     /// Whether a note shows the blocks that link to it below its text.
     pub mentions_in_note: bool,
+    /// Whether a link shows what it leads to when the pointer rests on it.
+    pub page_preview: bool,
     pub hotkeys: BTreeMap<String, Option<String>>,
 }
 
@@ -73,6 +75,7 @@ impl Default for Settings {
             right_tab: RightTab::default(),
             tree_sort: TreeSort::default(),
             mentions_in_note: true,
+            page_preview: true,
             hotkeys: BTreeMap::new(),
         }
     }
@@ -108,6 +111,7 @@ pub(crate) fn load_from(file: &Path) -> Settings {
             .and_then(TreeSort::from_name)
             .unwrap_or_default(),
         mentions_in_note: json.get("mentions_in_note").and_then(serde_json::Value::as_bool).unwrap_or(true),
+        page_preview: json.get("page_preview").and_then(serde_json::Value::as_bool).unwrap_or(true),
         hotkeys: json
             .get("hotkeys")
             .and_then(serde_json::Value::as_object)
@@ -152,6 +156,7 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "right_tab": settings.right_tab.as_str(),
         "tree_sort": settings.tree_sort.as_str(),
         "mentions_in_note": settings.mentions_in_note,
+        "page_preview": settings.page_preview,
         "hotkeys": settings.hotkeys,
     });
     std::fs::write(file, format!("{json:#}\n"))
@@ -171,6 +176,16 @@ mod tests {
     fn written(file: &Path, text: &str) {
         std::fs::create_dir_all(file.parent().expect("the file's folder")).expect("the settings folder");
         std::fs::write(file, text).expect("the file is written");
+    }
+
+    #[test]
+    fn the_page_preview_is_on_until_the_file_says_no() {
+        let (_dir, file) = temporary();
+        assert!(load_from(&file).page_preview);
+        save_to(&file, &Settings { page_preview: false, ..Settings::default() }).expect("the settings are written");
+        assert!(!load_from(&file).page_preview);
+        written(&file, "{\"page_preview\": \"no\"}");
+        assert!(load_from(&file).page_preview);
     }
 
     #[test]

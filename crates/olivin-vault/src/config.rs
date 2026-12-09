@@ -38,6 +38,19 @@ impl Default for DailyNotes {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct UniqueNotes {
+    pub format: String,
+    pub folder: Option<VaultPath>,
+    pub template: Option<VaultPath>,
+}
+
+impl Default for UniqueNotes {
+    fn default() -> Self {
+        Self { format: "YYYYMMDDHHmm".into(), folder: None, template: None }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct Templates {
     pub folder: Option<VaultPath>,
     pub date_format: String,
@@ -72,6 +85,7 @@ pub struct VaultConfig {
     pub daily: DailyNotes,
     pub templates: Templates,
     pub recovery: Recovery,
+    pub unique: UniqueNotes,
     rest: Value,
 }
 
@@ -82,6 +96,7 @@ impl PartialEq for VaultConfig {
             && self.daily == other.daily
             && self.templates == other.templates
             && self.recovery == other.recovery
+            && self.unique == other.unique
     }
 }
 
@@ -96,7 +111,7 @@ impl VaultConfig {
         let section = |name: &str| json.get(name).cloned().unwrap_or_default();
         let (attachments, new_notes, daily, templates) =
             (section("attachments"), section("new_notes"), section("daily"), section("templates"));
-        let recovery = section("recovery");
+        let (recovery, unique) = (section("recovery"), section("unique"));
         let default = Self::default();
         Self {
             attachments: place(&attachments, "vault", &["folder", "same-folder", "subfolder"])
@@ -129,6 +144,11 @@ impl VaultConfig {
                 on: recovery.get("on").and_then(Value::as_bool).unwrap_or(default.recovery.on),
                 every_minutes: positive(&recovery, "every_minutes").unwrap_or(default.recovery.every_minutes),
                 keep_days: positive(&recovery, "keep_days").unwrap_or(default.recovery.keep_days),
+            },
+            unique: UniqueNotes {
+                format: text(&unique, "format").unwrap_or(default.unique.format),
+                folder: path(&unique, "folder"),
+                template: path(&unique, "template"),
             },
             rest: json,
         }
@@ -184,6 +204,14 @@ impl VaultConfig {
                 ("on", Some(json!(self.recovery.on))),
                 ("every_minutes", Some(json!(self.recovery.every_minutes))),
                 ("keep_days", Some(json!(self.recovery.keep_days))),
+            ],
+        );
+        set(
+            "unique",
+            vec![
+                ("format", Some(json!(self.unique.format))),
+                ("folder", optional(&self.unique.folder)),
+                ("template", optional(&self.unique.template)),
             ],
         );
         let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
