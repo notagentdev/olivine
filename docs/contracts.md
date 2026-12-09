@@ -1627,3 +1627,122 @@ impl SearchIndex {
 - A `workspaces.json` that is not `{"layouts": {…}}` is left alone until the user saves a layout with a name. The
   write that replaces it first moves the old file to `workspaces.broken.json` beside it.
 - Nothing of this reads or writes a file in a frame.
+
+## Stage 5, wave 5
+
+Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property renamed in every note.
+
+### olivin-editor: typeset math
+
+- A math block is the lines from a `$$` line to the next `$$` line (`LineKind::MathEdge`, `LineKind::Math`). A math
+  span is `$…$` in a line, or `$$…$$` in one line (`SpanKind::Math`). The syntax decides what is math; the editor
+  adds no rule of its own.
+- Source mode shows the source, as today. Reading shows every formula typeset. Live Preview shows a formula
+  typeset while the caret and the selection are outside its source. With the caret in a span, the span is its
+  source. With the caret in a block, the block is its source and the typeset formula stands below its last line.
+- A block is typeset in display style and stands in the middle of the column. A span is typeset in text style and
+  stands in its line on the baseline of the text; a line is as high as its highest formula needs. The size follows
+  the size of the text of the line (a heading, `Editor::set_scale`). A block wider than the column is scaled down
+  to the column.
+- The colour is `text` of the theme, in both themes, also after a switch.
+- A formula the typesetter cannot read keeps its source, drawn in `error`. For a block the message of the
+  typesetter stands below it in `error`, in one line cut at the column.
+- A click on a typeset formula puts the caret into its source: at the start of the span, or at the start of the
+  first line of the formula of a block. The arrow keys walk into the source as they walk into the source of a table.
+- The typesetter is the crate `latex-rust` (MIT or Apache-2.0). Its font, STIX Two Math (SIL Open Font License 1.1),
+  is part of the crate: a package of the app carries its `NOTICE`. A formula becomes paths, so no font of the
+  system is needed and the three platforms draw the same.
+- Cost. A formula is typeset when its source is seen first; its picture is made again when the size or the colour
+  changed. Both are kept, by the source of the formula. Only the formulas of the lines the layout asks for are
+  typeset. The work runs on the background executor, all formulas of one frame in one task, and ends with one
+  repaint; until then a formula seen first is drawn as its source. A frame with no change typesets nothing. A key
+  outside a formula typesets nothing. A key in a formula typesets that formula once.
+- Not built: numbers of equations over the note (`\label`, `\ref`, `\tag`), a macro kept from one formula to the
+  next (`\newcommand`), chemistry (`mhchem`), a copy of a formula as a picture.
+
+### olivin-editor: Mermaid diagrams
+
+- A diagram is a fenced code block whose language is `mermaid`, in any case.
+- Source mode shows the code. Reading shows the diagram in place of the block. Live Preview shows the diagram in
+  place of the block while the caret and the selection are outside it, and the code, as every code block, while
+  the caret is in it.
+- The diagram has its natural size at the scale of the editor, and at most the width of the column: a wider one
+  is scaled down with its proportions kept. It stands in the middle of the column.
+- The colours come from the theme, through the options the renderer has: the diagram has no background of its
+  own, and its text and its lines are readable on the note in both themes. It is made again after a switch.
+- Code the renderer cannot read: the code is shown, and below it one line with the message in `error`.
+- A click on a diagram puts the caret at the start of the first line of the code. The arrow keys walk into the
+  code as they walk into the source of a table.
+- The renderer is the crate `mermaid-rs-renderer` without its default features (MIT). The text of a diagram is
+  drawn with the fonts of the system.
+- Cost. A diagram is rendered when its code is seen first, and made again when the code, the width of the column,
+  the scale or the theme changed. It is kept with its block. The work runs on the background executor and ends
+  with one repaint; until then the block is drawn as code (the first time) or as the diagram it had. A frame with
+  no change renders nothing. A key outside the block renders nothing. A block of more than 1,000 lines stays code.
+- Not built: links and clicks inside a diagram, pan and zoom of a diagram, export of a diagram.
+
+### olivin-editor: HTML in the text
+
+- **Tags with a look.** A start tag and its end tag in one paragraph give the text between them a look: `<b>` and
+  `<strong>` bold; `<i>` and `<em>` italic; `<u>` underlined; `<s>`, `<del>` and `<strike>` struck through;
+  `<mark>` as `==highlight==`; `<code>` and `<kbd>` as inline code; `<sub>`, `<sup>` and `<small>` at 0.8 of the
+  size; `<span style="color: C">` and `<font color="C">` in the colour C (`#rgb`, `#rrggbb`, or one of the 16
+  basic colour names of HTML). Tags can be nested. The names of tags and attributes are read in any case. A start
+  tag with no end tag in its paragraph changes nothing.
+- Reading hides these tags. Live Preview hides them while the caret is outside the element, as it hides the marks
+  of bold text; with the caret in the element the tags are shown, faint. Source mode shows them faint, as today.
+- `<!-- … -->` is hidden in Reading, and faint in Live Preview and in Source mode.
+- `<img src="S">` whose `S` names a file of the vault is drawn as the embedded picture `![[S]]` is, alone on its
+  line or in a paragraph. With `width="W"` it is W wide; with `height="H"` it is H high; with one of them the
+  proportions are kept; it is never wider than the column. An `S` on the web is the box that a picture from the
+  web is today.
+- Every other tag, and every attribute not named here, stays text as it is written. Nothing in a note is
+  executed, and nothing is loaded from the web.
+- Cost: from the spans the syntax gives for a line, when the line is drawn. A line that did not change keeps its
+  look between frames, as every line does.
+- Not built: `<br>`, blocks (`<div>`, `<details>`, `<table>`, `<center>`), `<a>`, `<iframe>`, `<video>`,
+  `<audio>`, CSS other than `color`.
+
+### olivin (the app): a split downward
+
+- The centre of the window is a row of columns. A column is a stack of groups, one below the other. "Split right"
+  makes a new column at the right of the column of the group, as today. `workspace:split-down`, "Split down" (the
+  command palette, and the menu of a tab after "Split right"), makes a new group below the group, in its column,
+  and moves the tab into it. A group with no tab left is removed; a column with no group left is removed.
+- The groups of a column share its height. A new group takes half of the height of the group it was split from.
+  The border between two groups of a column is dragged as the border between two columns is, and a double click
+  gives both the same height. No group is lower than 120.
+- `workspace:focus-group-below`, "Focus the group below", and `workspace:focus-group-above`, "Focus the group
+  above"; `workspace:move-tab-down`, "Move tab to the group below", and `workspace:move-tab-up`, "Move tab to the
+  group above". "below" and "above" are in the column of the group. "left" and "right" go to the neighbour
+  column, to its group at the same height or the nearest one. A move with no group there makes one, as "Move tab
+  to the group on the right" does.
+- Everything that names a group today holds for every group: the active tab of each, the focus, the status bar,
+  the right panel, a file open in one tab of the window only, "Open to the right".
+- The layout files. In `workspace.json` and `workspaces.json` a group gets `"column"` (the index of its column
+  from 0; the groups of a column in their order from top to bottom) and `"height"` (its share of the height of
+  its column). `"share"` stays the share of the width, the same for the groups of one column. A file without
+  `"column"` is read as today: every group is a column. Unknown keys are kept, as today.
+- Not built: a tab dragged to another group, a note in two groups, a column inside a group.
+
+### olivin (the app): a property renamed in every note
+
+- In the "All" part of the "Properties" tab a right click on a row opens a menu with one item, "Rename…". It
+  opens a modal with a field that holds the name of the property; the foot line says in how many notes the
+  property is. `enter` with another name renames; `escape` closes.
+- The rename: in the front matter of every note that has the property, its key gets the new name
+  (`olivin_markdown::rename_property`). Its value, the order of the properties and every other byte of the note
+  stay. Keys are compared without case, as the index compares them. A note that already has a property with the
+  new name is left as it is.
+- Before: every note with unsaved text is saved, as before a file is renamed. A note that cannot be saved stops
+  the rename with nothing written.
+- How: off the main thread, in one task. Each note is read from the disk, changed and written through the vault
+  (atomically, as every write of a note). The text it had goes to the file recovery as a snapshot first. A note
+  that cannot be read or written is left as it is, and the work goes on. While the task runs the status line says
+  "Renaming property…" and a second rename is refused.
+- After: the session takes in the changed notes as it takes in changes from the disk (links, search, graph,
+  properties), open tabs show the new text, and the status line says `Renamed "<from>" to "<to>" in N notes`,
+  with `; M notes left as they are` when notes were left.
+- Nothing else is written: no note without the property, no file that is not a note.
+- Not built: a rename of a value, a change of the kind of a property, an undo of the whole rename in one step
+  (the file recovery has the text of every changed note).

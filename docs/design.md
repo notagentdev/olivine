@@ -483,3 +483,28 @@ in `text_faint`, 12 from the edges (c).
 (`Close`, tooltip "Delete layout"). When the field holds a name that no row has, the first row is "Save the
 layout as "<name>"" with the icon `Save`. The foot line: "↵ to load · ⌘↵ to save over it" with the key names of
 the platform, as the other pickers write theirs. No layouts and an empty field: "No layouts" in `text_faint` (c). A layout that this version cannot read has a row like the others (c).
+
+**Math** (o: "Advanced formatting syntax", "Math"). A typeset block: in the middle of the column, 8 above and 8
+below it, no surface of its own (the surface of a math block is for its source). A typeset span: in the line, on
+the baseline. Both in `text`. A source the typesetter cannot read: its text in `error`; the message below a block
+in `error` at the size of a code block's label (c). While the caret is in a block: the source on its surface as
+today, and the typeset formula below it with 8 above (c).
+
+**Diagrams** (o: "Advanced formatting syntax", "Diagram"). In the middle of the column, 8 above and 8 below, no
+surface, no border. Text: `text`. Lines and arrows: `text_muted`. The fill of a node: `surface`. The border of a
+node: `border`. Where the renderer has no option for one of these, its nearest option gets the colour (c). The
+message of a diagram that cannot be read: below the code, in `error`, at the size of a code block's label (c).
+
+**HTML in the text.** `<kbd>` and `<code>`: the look of inline code. `<mark>`: the look of a highlight. `<sub>`,
+`<sup>`, `<small>`: 0.8 of the size of the line, on the baseline (c: the layout does not raise or lower text). A
+colour of `<span>` or `<font>` is taken as written, in both themes. A hidden comment takes no room.
+
+**A split downward** (o: "Tabs", "Split your editor"). The groups at the top of their columns keep their strips
+of tabs in the header of the window, as today. A group below another has its strip at its own top: as high as
+the tab part of the header, on `surface`, with a line of 1 in `border` above it (c). The border between two
+groups of a column: the splitter of the columns, turned by 90 degrees, with the cursor for a vertical resize.
+The focused group is marked as today.
+
+**Rename a property.** The menu: the menu of a row in the file tree (sizes, colours), one item "Rename…", with no
+icon, as the items there. The modal: the modal of the quick switcher with the same sizes, the field with the name
+selected, no rows; the foot line: "↵ to rename in N notes" (c).
