@@ -177,6 +177,9 @@ impl Root {
         self.phase = Phase::Workspace(workspace.clone());
         cx.notify();
 
+        if launch.as_ref().is_none_or(|launch| launch.open.is_empty()) {
+            workspace.update(cx, |workspace, cx| workspace.restore_layout(window, cx));
+        }
         let Some(launch) = launch else { return };
         let app: &mut App = cx;
         for target in launch.open {
