@@ -29,7 +29,6 @@ use crate::Change;
 use crate::Session;
 use crate::chrome_icon_button;
 use crate::commands;
-use crate::embeds;
 use crate::graph_bar::{self, GraphBar, GraphBarEvent, GraphMode, GraphSwitch};
 use crate::graph_groups::{self, GraphGroup};
 use crate::history::History;
@@ -46,6 +45,10 @@ use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 use crate::tags::{TagsEvent, TagsPanel};
+
+mod passages;
+#[cfg(test)]
+mod passages_tests;
 
 /// The height of the window header that holds the tabs.
 const HEADER_HEIGHT: f32 = 40.;
@@ -195,6 +198,7 @@ struct SplitterDrag {
 /// An open vault on screen.
 pub struct Workspace {
     session: Session,
+    passages: passages::Passages,
     sidebar: Entity<Sidebar>,
     tab_bar: Entity<TabBar>,
     graph_bar: Entity<GraphBar>,
@@ -349,6 +353,7 @@ impl Workspace {
 
         Self {
             session,
+            passages: passages::Passages::default(),
             sidebar,
             tab_bar,
             graph_bar,
@@ -398,7 +403,10 @@ impl Workspace {
         if let Some(index) = position(&self.tabs, &Target::File(path.clone())) {
             return self.activate(index, window, cx);
         }
-        let text = match self.session.vault().read(path) {
+        if !self.check_passage_source(path, cx) {
+            return;
+        }
+        let text = match self.note_text(path, cx) {
             Ok(text) => text,
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
@@ -418,6 +426,7 @@ impl Workspace {
             FileKind::Other => return self.report(format!("{path} is not a note or a whiteboard"), cx),
         };
         self.push_tab(Target::File(path.clone()), kind, window, cx);
+        self.take_passage_edits(path, cx);
     }
 
     /// Shows the graph, or activates it when it is already open.
@@ -434,6 +443,7 @@ impl Workspace {
 
     /// Writes every unsaved tab now.
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
+        self.save_passages(cx);
         for index in 0..self.tabs.len() {
             if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
                 self.save(index, cx);
@@ -471,7 +481,6 @@ impl Workspace {
         self.tabs.push(Tab { target, kind, save: SaveState::default(), file_texts: HashMap::new() });
         let index = self.tabs.len() - 1;
         self.show_file_texts(index, &[], cx);
-        self.show_embeds(index, cx);
         self.refresh(cx);
         self.activate(index, window, cx);
     }
@@ -492,6 +501,8 @@ impl Workspace {
         self.refresh(cx);
         self.set_links(cx);
         self.set_outline(cx);
+        self.show_embeds(index, cx);
+        self.show_mentions(cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -507,6 +518,7 @@ impl Workspace {
         }
         let len = self.tabs.len();
         let was_active = self.active == Some(index);
+        self.forget_passage_tab(index);
         self.tabs.remove(index);
         self.active = active_after_close(len, self.active, index);
         match self.active {
@@ -520,6 +532,7 @@ impl Workspace {
                 self.refresh(cx);
                 self.set_links(cx);
                 self.set_outline(cx);
+                self.show_mentions(cx);
             }
         }
     }
@@ -667,6 +680,7 @@ impl Workspace {
         }
         self.refresh_search(cx);
         self.refresh(cx);
+        self.show_mentions(cx);
     }
 
     /// Rebuilds the graph of the open graph tab, timing it under `OLIVIN_PERF`.
@@ -889,6 +903,7 @@ impl Workspace {
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
         self.settings = Some((file, settings));
+        self.show_mentions(cx);
         cx.notify();
     }
 
@@ -1426,11 +1441,7 @@ impl Workspace {
         match event {
             SettingsEvent::Close => return self.close_settings(window, cx),
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
-            SettingsEvent::MentionsInNote(on) => {
-                if let Some((_, settings)) = &mut self.settings {
-                    settings.mentions_in_note = *on;
-                }
-            }
+            SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {
@@ -1540,7 +1551,9 @@ impl Workspace {
     /// their history, and the links that point at it. `action` names the change in
     /// what the app says when it cannot be made.
     fn relocate(&mut self, from: &VaultPath, to: &VaultPath, action: &str, cx: &mut Context<Self>) {
-        self.save_all(cx);
+        if !self.save_before_leaving(cx) {
+            return;
+        }
         let renamed = match self.session.rename(from, to) {
             Ok(renamed) => renamed,
             Err(error) => return self.report(format!("cannot {action} {from}: {error}"), cx),
@@ -1567,7 +1580,9 @@ impl Workspace {
 
     /// Moves the file or folder `path` to the trash, closing the tabs it holds.
     fn delete_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        self.save_all(cx);
+        if !self.save_before_leaving(cx) {
+            return;
+        }
         for index in (0..self.tabs.len()).rev() {
             let gone = self.tabs.get(index).and_then(Tab::path).is_some_and(|tab| below(tab, path));
             if gone {
@@ -1787,16 +1802,7 @@ impl Workspace {
     /// Gives the editor of a note whatever its embeds show now: the picture on
     /// disk, the text of another note, or the name of another file.
     fn show_embeds(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(index) else { return };
-        let Some(path) = tab.path().cloned() else { return };
-        let TabKind::Note(view) = &tab.kind else { return };
-        let view = view.clone();
-        let embeds = embeds::resolve(&self.session, &path, view.read(cx).embeds());
-        #[cfg(test)]
-        {
-            self.embeds_trace = embeds.clone();
-        }
-        view.update(cx, |view, cx| view.set_embeds(embeds, cx));
+        self.refresh_embeds(index, true, cx);
     }
 
     /// A file that was open is gone: keep it, marked unsaved, and say so.
@@ -1815,8 +1821,9 @@ impl Workspace {
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
             SidebarEvent::CloseVault => {
-                self.save_all(cx);
-                cx.emit(WorkspaceEvent::CloseVault);
+                if self.save_before_leaving(cx) {
+                    cx.emit(WorkspaceEvent::CloseVault);
+                }
             }
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
@@ -1891,12 +1898,15 @@ impl Workspace {
         };
         match event {
             EditorEvent::Changed => self.edited(index, cx),
-            EditorEvent::SaveRequested => self.save(index, cx),
-            EditorEvent::EmbedsChanged => self.show_embeds(index, cx),
+            EditorEvent::SaveRequested => self.save_from_editor(index, cx),
+            EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
+            EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
+            EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
+            EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
             EditorEvent::OpenLink(link) => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 match link_action(self.session.index(), &from, link) {
-                    LinkAction::Open(path) => self.open_path(&path, window, cx),
+                    LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
                     LinkAction::Create(target) => self.create_named(from.parent().as_ref(), &target, window, cx),
                     LinkAction::Nothing => {}
                 }
@@ -2059,8 +2069,9 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
-                this.save_all(cx);
-                cx.emit(WorkspaceEvent::CloseVault);
+                if this.save_before_leaving(cx) {
+                    cx.emit(WorkspaceEvent::CloseVault);
+                }
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
@@ -2092,6 +2103,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
+            .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
+            .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
             .child(header)
             .child(
                 div()
@@ -2528,7 +2542,7 @@ enum LinkAction {
 fn link_action(index: &LinkIndex, from: &VaultPath, link: &Link) -> LinkAction {
     let target = link.target.trim();
     if target.is_empty() {
-        return LinkAction::Nothing;
+        return if link.heading.is_some() { LinkAction::Open(from.clone()) } else { LinkAction::Nothing };
     }
     match index.resolve(target, from) {
         Some(path) => LinkAction::Open(path.clone()),

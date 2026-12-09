@@ -22,6 +22,7 @@ olivin-editor.workspace = true
 gpui.workspace = true
 async-channel = "2"
 dirs = "6"
+fastrand = "2"
 serde_json.workspace = true
 
 [dev-dependencies]
