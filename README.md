@@ -58,9 +58,12 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   Live Preview and Source mode with Cmd/Ctrl held.
 - **Finding.** Cmd/Ctrl-O opens a note by typing part of its name, or creates it. Cmd/Ctrl-Shift-F searches the
   text of all notes and jumps to the line; a term can use `file:`, `path:`, `content:`, `tag:`, `line:`, `OR`
-  and `-` as in Obsidian's search. The panel at the right has four tabs: the notes that link to the open note, the files
+  and `-` as in Obsidian's search, and `[key]` or `[key:value]` for a property (a text in brackets is searched
+  in quotes: `"[x]"`). The panel at the right has five tabs: the notes that link to the open note, the files
   it links to and the notes that name it without a link (one click makes the mention a link); the outline of
-  its headings; the tags of the vault with their counts; and the properties of the note as a form.
+  its headings; the tags of the vault with their counts; the properties of the note as a form, or all
+  properties of the vault with their kinds and counts; and the footnotes of the note, with the ones that have
+  no definition or no reference.
 - **Commands and settings.** Cmd/Ctrl-P opens the command palette with every command of the app and the editor.
   Cmd/Ctrl-, opens the settings: the default mode of the editor, where new notes and attachments go, the theme,
   daily notes, templates, unique notes, file recovery, and the key of every command, which can be changed there.
@@ -74,6 +77,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Note composer.** A note is merged into another one: its links are rewritten, its text and its properties are
   added, and it goes to the trash only after the other note is saved. The selection, or the section of a
   heading, is moved into another note or a new one, with a link left in its place.
+- **Slides.** "Start presentation" shows a note as slides over the whole window: the text is cut at every
+  line of hyphens (`---`), the arrow keys step through the slides and Esc ends the presentation.
 - **File recovery.** The app keeps snapshots of the notes it writes, outside the vault; a view lists them by
   note and time and restores one as a step of undo.
 - **Knowledge graph.** Notes, unresolved links and tags as a force-directed graph: pan, zoom about the cursor,
@@ -98,7 +103,7 @@ Shift-2 the selection.
 Not there yet: typeset math, Mermaid diagrams and rendered HTML (all three are shown as their source); colours
 for a code block inside a quote, a callout or a list item; pictures from the web (a box with the address); tables and embeds inside
 quotes, callouts and list items (shown as source and as links); a split of the window downward; tabs that come
-back after a restart; a view of the footnotes; slides; the list of all properties of the vault; sync; plugins. Links inside `.canvas` files are not rewritten on a
+back after a restart; a rename of a property in every note; sync; plugins. Links inside `.canvas` files are not rewritten on a
 rename.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
