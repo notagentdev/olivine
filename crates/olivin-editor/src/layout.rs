@@ -304,6 +304,13 @@ impl Layout {
         }
     }
 
+    pub(crate) fn web_picture_sources(&mut self, text: &str, markdown: &[usize], html: &[usize]) -> Vec<String> {
+        if markdown.is_empty() && html.is_empty() {
+            return Vec::new();
+        }
+        blocks::embed::web_sources(self.syntax.update(text), text, markdown, html)
+    }
+
     #[cfg(test)]
     pub(crate) fn html_repairs(&self) -> usize {
         self.html.repairs

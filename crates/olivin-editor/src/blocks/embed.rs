@@ -22,7 +22,7 @@ use gpui::{
 };
 use olivin_core::Link;
 use olivin_markdown::syntax::{Line, Span, SpanKind, Syntax};
-use olivin_ui::{FONT_UI_SMALL, RADIUS_S};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S};
 
 use super::{Answer, Caret, Click, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
@@ -59,10 +59,23 @@ pub enum Embed {
     File { name: String },
 }
 
+/// What the host found for a picture from the web.
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebPicture {
+    /// The file that holds the picture, outside the vault.
+    File(PathBuf),
+    /// Why there is no picture: one short line for the box.
+    Failed(String),
+}
+
 /// What a line of this kind keeps between frames.
 #[derive(Default)]
 pub struct State {
     html_images: crate::html::Images,
+    markdown_images: crate::html::Offsets,
+    web_sources: Vec<String>,
+    web_version: u64,
+    web_answers: HashMap<String, WebPicture>,
     /// The answer of the host for every embed of the text, with the link it answers.
     embeds: Vec<(Link, Embed)>,
     /// The target an image span draws, as written, to the place in `embeds` of
@@ -94,6 +107,7 @@ struct Placed {
     key: String,
     /// The text of the box, shaped.
     name: WrappedLine,
+    reason: Option<WrappedLine>,
     size: Size<Pixels>,
 }
 
@@ -104,8 +118,8 @@ enum Kind {
     Missing,
     /// A picture on disk.
     Picture(PathBuf),
-    /// A picture from the web, which no host resolves.
-    Web(String),
+    /// A picture from the web, with a file if the host found one.
+    Web(Option<PathBuf>),
     /// An embedded note.
     Note,
     /// Another file.
@@ -239,15 +253,21 @@ pub(crate) fn own_span(
     let SpanKind::Image { target, width, height } = &span.kind else {
         return None;
     };
-    // A picture from the web is no link of the note: nothing resolves it.
     let web = is_web(target);
+    let web_answer = state.web_answers.get(target);
     let answer = if web { None } else { answer_of(state, target) };
     if !crate::reading::formats(space.mode) && !matches!(answer, Some((_, Embed::Note { .. }))) {
         state.placed.remove(&line.range.start);
         return None;
     }
     let (kind, label) = match answer {
-        _ if web => (Kind::Web(target.clone()), target.clone()),
+        _ if web => {
+            let path = match web_answer {
+                Some(WebPicture::File(path)) => Some(path.clone()),
+                _ => None,
+            };
+            (Kind::Web(path), target.clone())
+        }
         Some((_, embed)) => {
             let kind = match embed {
                 Embed::Image(path) => Kind::Picture(path.clone()),
@@ -258,23 +278,30 @@ pub(crate) fn own_span(
         }
         None => (Kind::Missing, last_segment(target).to_owned()),
     };
+    let inner_width = space.width - PAD * 2.;
+    let reason = match web_answer {
+        Some(WebPicture::Failed(reason)) => {
+            Some(box_line(space.style, text_system, reason, inner_width, FONT_UI_SMALLER, Tone::Error))
+        }
+        _ => None,
+    };
     let size = match (&kind, answer) {
         (Kind::Note, _) => {
             size(space.width, state.note_height(answer_index(state, target)?, target, line.range.start)?)
         }
-        (Kind::Picture(path), _) => {
+        (Kind::Picture(path) | Kind::Web(Some(path)), _) => {
             let intrinsic = state.pictures.get(path).copied().flatten();
             picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, space.width)
                 .unwrap_or_else(|| size(space.width, BOX))
         }
-        _ => size(space.width, BOX),
+        _ => size(space.width, if reason.is_some() { BOX + LINE } else { BOX }),
     };
-    let name = box_name(space.style, text_system, &label, space.width - PAD * 2.);
+    let name = box_line(space.style, text_system, &label, inner_width, FONT_UI_SMALL, Tone::Muted);
     // An embed alone on its line is the whole line: it draws instead of its text.
     let instead = crate::reading::formats(space.mode) && span.range == line.range && !space.caret.touches(&line.range);
     let height = if instead { size.height } else { size.height + GAP };
     let link = answer.map(|(link, _)| link.clone());
-    let placed = Placed { kind, link, key: target.clone(), name, size };
+    let placed = Placed { kind, link, key: target.clone(), name, reason, size };
     state.placed.insert(line.range.start, placed);
     Some(Own { height, instead })
 }
@@ -293,7 +320,7 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     };
     let bounds = placed.bounds(own);
     match &placed.kind {
-        Kind::Picture(path) => paint_picture(state, painted, &placed, path, bounds),
+        Kind::Picture(path) | Kind::Web(Some(path)) => paint_picture(state, painted, &placed, path, bounds),
         Kind::Note => paint_note(painted, &placed, bounds, state.focused == Some(line.range.start)),
         _ => paint_box(painted, &placed, bounds),
     }
@@ -325,7 +352,7 @@ pub fn rects(
 /// the name of an embedded note opens it, a click on a picture from the web
 /// opens the URL, and any other click is the editor's own.
 pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
-    if click.button != MouseButton::Left || click.modifiers.secondary() {
+    if click.button != MouseButton::Left {
         return Answer::Pass;
     }
     let Some(own) = click.own else {
@@ -340,7 +367,10 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     }
     let open = |link: Option<Link>| link.map_or(Answer::Pass, |link| Answer::Event(EditorEvent::OpenLink(link)));
     match &placed.kind {
-        Kind::Web(url) => Answer::Event(EditorEvent::OpenUrl(url.clone())),
+        Kind::Web(path) if path.is_none() || click.modifiers.secondary() => {
+            Answer::Event(EditorEvent::OpenUrl(placed.key.clone()))
+        }
+        _ if click.modifiers.secondary() => Answer::Pass,
         Kind::File => open(placed.link.clone()),
         Kind::Note if placed.name_band(bounds).contains(&click.point) => open(placed.link.clone()),
         _ => Answer::Pass,
@@ -452,6 +482,55 @@ impl Editor {
         links
     }
 
+    /// The addresses of Markdown, wiki and HTML pictures, in text order, each once.
+    pub fn web_pictures(&self) -> Vec<String> {
+        if self.input.is_some() || self.passages.is_child() {
+            return Vec::new();
+        }
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        let version = self.buffer.version();
+        if state.web_version != version {
+            let markdown = state.markdown_images.starts(&self.buffer, b"![");
+            let html = state.html_images.starts(&self.buffer);
+            state.web_sources = self.layout.borrow_mut().web_picture_sources(self.text(), markdown, html);
+            state.web_version = version;
+        }
+        state.web_sources.clone()
+    }
+
+    pub(crate) fn reset_blocks(&mut self) {
+        let mut state = self.state.borrow_mut();
+        let web_answers = std::mem::take(&mut state.embed.web_answers);
+        *state = super::State::default();
+        state.embed.web_answers = web_answers;
+        state.embed.set_nested(self.passages.is_child());
+        drop(state);
+        self.web_pictures();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn web_box_for_test(&self) -> Option<(String, Option<String>, Size<Pixels>)> {
+        let state = self.state.borrow();
+        let placed = state.embed.placed.values().find(|placed| matches!(placed.kind, Kind::Web(_)))?;
+        Some((placed.name.text.to_string(), placed.reason.as_ref().map(|line| line.text.to_string()), placed.size))
+    }
+
+    /// The host's answers. A picture without an answer remains a box with its address.
+    pub fn set_web_pictures(&mut self, answers: Vec<(String, WebPicture)>, cx: &mut Context<Self>) {
+        if self.input.is_some() || self.passages.is_child() {
+            return;
+        }
+        let answers = answers.into_iter().collect();
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        if state.web_answers != answers {
+            state.web_answers = answers;
+            state.revision = state.revision.wrapping_add(1);
+            cx.notify();
+        }
+    }
+
     /// What the host resolved the embeds of the text to: [`Editor::embeds`], each
     /// with the picture, note or file it names. A link the host left out is
     /// drawn as missing, and so is every embed before the first call.
@@ -517,8 +596,10 @@ impl Editor {
             return;
         }
         let links = self.embeds();
+        let previous_web = self.state.borrow().embed.web_sources.clone();
+        let web = self.web_pictures();
         let mut state = self.state.borrow_mut();
-        if state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
+        if previous_web == web && state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
             return;
         }
         state.embed.links = Some(links);
@@ -527,6 +608,25 @@ impl Editor {
         drop(state);
         cx.emit(EditorEvent::EmbedsChanged);
     }
+}
+
+pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html: &[usize]) -> Vec<String> {
+    let markdown = markdown.iter().filter_map(|&at| {
+        let (_, line) = crate::html::line_at(syntax, at)?;
+        let span = syntax.spans.get(line.spans.clone())?.iter().find(|span| span.range.start == at)?;
+        match &span.kind {
+            SpanKind::Image { target, .. } if is_web(target) => Some((at, target.clone())),
+            _ => None,
+        }
+    });
+    let html = html.iter().filter_map(|&at| {
+        let (_, target) = crate::html::image_link(syntax, text, at)?;
+        is_web(&target).then_some((at, target))
+    });
+    let mut sources: Vec<_> = markdown.chain(html).collect();
+    sources.sort_unstable_by_key(|(at, _)| *at);
+    let mut seen = HashSet::new();
+    sources.into_iter().filter_map(|(_, target)| seen.insert(target.clone()).then_some(target)).collect()
 }
 
 /// The embeds of `text`, in the order it appears, each one once.
@@ -633,12 +733,18 @@ fn picture(
     Some(size(width, drawn.height * (width / drawn.width)))
 }
 
-/// The box of an embedded note: its name, shaped for the width of the column.
-fn box_name(style: &Style, text_system: &WindowTextSystem, name: &str, width: Pixels) -> WrappedLine {
-    let run = inline::text_run(style, name.len(), Face::tone(Tone::Muted));
+fn box_line(
+    style: &Style,
+    text_system: &WindowTextSystem,
+    text: &str,
+    width: Pixels,
+    font_size: Pixels,
+    tone: Tone,
+) -> WrappedLine {
+    let run = inline::text_run(style, text.len(), Face::tone(tone));
     let width = width.max(px(0.));
     let mut lines =
-        text_system.shape_text(name.to_owned().into(), FONT_UI_SMALL, &[run], Some(width), Some(1)).unwrap_or_default();
+        text_system.shape_text(text.to_owned().into(), font_size, &[run], Some(width), Some(1)).unwrap_or_default();
     lines.pop().unwrap_or_default()
 }
 
@@ -701,8 +807,11 @@ fn paint_box(painted: &mut Painted<'_>, placed: &Placed, bounds: Bounds<Pixels>)
     let left = bounds.left() + PAD;
     let clip =
         Bounds::new(point(left, bounds.top()), size((bounds.size.width - PAD * 2.).max(px(0.)), bounds.size.height));
-    let origin = point(left, bounds.top() + (bounds.size.height - LINE) * 0.5);
-    let _ = placed.name.paint(origin, LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
+    let top = bounds.top() + if placed.reason.is_some() { PAD } else { (bounds.size.height - LINE) * 0.5 };
+    let _ = placed.name.paint(point(left, top), LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
+    if let Some(reason) = &placed.reason {
+        let _ = reason.paint(point(left, top + LINE), LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
+    }
 }
 
 #[cfg(test)]

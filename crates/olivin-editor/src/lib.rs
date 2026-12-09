@@ -64,7 +64,7 @@ use olivin_ui::{FONT_TEXT, theme};
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
 use crate::layout::{Column, Layout, PADDING, Style, scaled_text_width};
 
-pub use blocks::embed::Embed;
+pub use blocks::embed::{Embed, WebPicture};
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
@@ -288,7 +288,7 @@ impl Editor {
         code_colours::attach(cx);
         let layout = Layout::new();
         let state = layout.state();
-        Self {
+        let editor = Self {
             buffer: Buffer::new(text),
             focus_handle: cx.focus_handle(),
             layout: Rc::new(RefCell::new(layout)),
@@ -310,7 +310,9 @@ impl Editor {
             reading: reading::State::default(),
             hover: hover::State::default(),
             renumber: false,
-        }
+        };
+        editor.web_pictures();
+        editor
     }
 
     /// A one-line input field: no wrapping, no styles, `placeholder` shown muted
@@ -385,8 +387,7 @@ impl Editor {
             self.folds_after_edit(true, cx);
         }
         // The blocks keep what they drew of the text that is gone no longer.
-        *self.state.borrow_mut() = blocks::State::default();
-        self.state.borrow_mut().embed.set_nested(self.passages.is_child());
+        self.reset_blocks();
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -1339,6 +1340,9 @@ impl Render for Editor {
             .children(bar)
     }
 }
+
+#[cfg(test)]
+mod web_tests;
 
 /// Headless tests on gpui's test platform: a real window, so the view lays
 /// out, hit-tests, paints and handles mouse and keyboard input for real. No

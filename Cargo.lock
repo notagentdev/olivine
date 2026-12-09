@@ -3860,6 +3860,7 @@ dependencies = [
  "dirs 6.0.0",
  "fastrand 2.5.0",
  "gpui",
+ "image",
  "olivin-canvas",
  "olivin-core",
  "olivin-editor",
@@ -3870,9 +3871,14 @@ dependencies = [
  "olivin-ui",
  "olivin-vault",
  "olivin-whiteboard",
+ "roxmltree 0.20.0",
  "serde_json",
+ "sha2 0.11.3",
  "tempfile",
+ "tokio",
+ "usvg",
  "winresource",
+ "zed-reqwest",
 ]
 
 [[package]]
