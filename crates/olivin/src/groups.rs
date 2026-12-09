@@ -548,6 +548,49 @@ impl Workspace {
         self.activate(self.tabs.len() - 1, window, cx);
     }
 
+    /// Puts the tab at `index` into `destination` at `place`: the place it takes there.
+    pub(super) fn move_tab_into(
+        &mut self,
+        index: usize,
+        destination: GroupId,
+        place: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.tabs.get(index).map(|tab| tab.group) else { return };
+        if origin == destination {
+            return;
+        }
+        let mut tab = self.take_group_tab(index);
+        tab.group = destination;
+        let at = self
+            .tab_indexes(destination)
+            .nth(place)
+            .or_else(|| self.tab_indexes(destination).last().map(|last| last + 1))
+            .unwrap_or(self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.groups.remove_empty(origin);
+        self.activate(at, window, cx);
+    }
+
+    /// Puts the tab at `index` into a new group beside `beside`.
+    pub(super) fn move_tab_to_new(
+        &mut self,
+        index: usize,
+        beside: GroupId,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(origin) = self.tabs.get(index).map(|tab| tab.group) else { return };
+        let destination = self.groups.insert(beside, direction, window, cx);
+        let mut tab = self.take_group_tab(index);
+        tab.group = destination;
+        self.tabs.push(tab);
+        self.groups.remove_empty(origin);
+        self.activate(self.tabs.len() - 1, window, cx);
+    }
+
     fn tab_bar_event(&mut self, group: GroupId, event: TabBarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TabBarEvent::Activate(local) => {
@@ -771,11 +814,13 @@ impl Workspace {
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(group) = column.first() else { continue };
             let last = group.column + 1 == widths.len();
-            let strip = named(div().flex().h_full(), format!("group-{index}-strip"))
+            let strip = self
+                .tab_drag
+                .strip_bounds(group.id, group.bar.clone(), div().flex().h_full())
                 .when(self.groups.has_columns(), |strip| strip.flex_none().w(px(*width)))
                 .when(!self.groups.has_columns(), |strip| strip.flex_1().min_w(px(0.)))
-                .when(split && !self.links_shown && last, |strip| strip.pr(px(LINKS_TOGGLE_SPACE)))
-                .child(group.bar.clone());
+                .when(split && !self.links_shown && last, |strip| strip.pr(px(LINKS_TOGGLE_SPACE)));
+            let strip = named(strip, format!("group-{index}-strip")).child(group.bar.clone());
             row = row.child(self.group_focus_listener(strip, group.id, cx));
             if !last {
                 row = row.child(div().flex_none().w(px(SPLITTER_WIDTH)));
@@ -794,10 +839,9 @@ impl Workspace {
         });
         let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
         let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
-        let body = div()
-            .flex_1()
-            .relative()
-            .overflow_hidden()
+        let body = self
+            .tab_drag
+            .document_bounds(group.id, div().flex_1().relative().overflow_hidden())
             .child(named(div().size_full(), selector).children(document).when(tab.is_none(), |body| {
                 body.flex()
                     .items_center()
@@ -815,6 +859,10 @@ impl Workspace {
                         .track_focus(&self.chrome)
                         .child(self.graph_bar.clone()),
                 )
+            })
+            .when(self.tab_drag.dragging() || self.tab_drag.pressed(cx), |body| {
+                // While a tab is dragged the document answers no pointer: no preview, no hover.
+                body.child(named(div().absolute().size_full().occlude(), "tab-drag-cover"))
             });
         let pane = div()
             .flex()
@@ -824,8 +872,13 @@ impl Workspace {
             .debug_selector(move || format!("group-{index}-pane"))
             .when(lower, |pane| {
                 let theme = theme(cx);
+                let strip = self.tab_drag.strip_bounds(
+                    group.id,
+                    group.bar.clone(),
+                    div().flex().flex_none().h(px(HEADER_HEIGHT)),
+                );
                 pane.child(
-                    named(div().flex().flex_none().h(px(HEADER_HEIGHT)), format!("group-{index}-strip"))
+                    named(strip, format!("group-{index}-strip"))
                         .bg(theme.surface)
                         .border_t_1()
                         .border_color(theme.border)
