@@ -19,6 +19,8 @@ pub(super) struct GroupLayout {
     pub height: f32,
     pub tabs: Vec<Target>,
     pub active: Option<usize>,
+    /// How many of the first tabs are pinned; a file without the field has none.
+    pub pinned: usize,
 }
 
 struct Layout {
@@ -63,6 +65,7 @@ impl GroupLayout {
             Value::Null if tabs.is_empty() => None,
             value => Some(index(value).filter(|at| *at < tabs.len())?),
         };
+        let pinned = value.get("pinned").and_then(index).unwrap_or_default().min(tabs.len());
         ((0. ..=1.).contains(&share) && (0. ..=1.).contains(&height)).then_some(Self {
             id: None,
             share,
@@ -70,6 +73,7 @@ impl GroupLayout {
             height,
             tabs,
             active,
+            pinned,
         })
     }
 }
@@ -138,6 +142,11 @@ impl Layout {
             value.insert("column".into(), json!(group.column));
             value.insert("height".into(), json!(group.height));
             value.insert("active".into(), json!(group.active));
+            if group.pinned > 0 {
+                value.insert("pinned".into(), json!(group.pinned));
+            } else {
+                value.remove("pinned");
+            }
             Value::Object(value)
         });
         layout.insert("groups".into(), Value::Array(groups.collect()));
