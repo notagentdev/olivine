@@ -1910,9 +1910,10 @@ impl Editor {
 - The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivin`; an address
   with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; 20 s
   for the whole answer; at most 20 MiB, refused while it arrives when it is more (c).
-- An address whose host is `localhost` or an IP address of the loopback, link-local or private ranges is not
-  requested, also as the target of a redirect (c). This goes by the text of the host: a name that resolves to
-  such an address is not found out (a known limit).
+- An address whose host is `localhost`, a name that ends with `.localhost`, or an IP address of the loopback,
+  link-local, private or shared (`100.64.0.0/10`) ranges is not requested, also as the target of a redirect
+  (c). This goes by the text of the host: another name that resolves to such an address is not found out (a
+  known limit).
 - The bytes are kept only when they are a picture of a kind the editor draws for a file of the vault, found
   from the bytes, not from the name or the type the server gives.
 - The file: one per address in the cache folder of the app, outside the vault

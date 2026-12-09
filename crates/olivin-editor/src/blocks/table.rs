@@ -43,6 +43,10 @@ const BORDER: Pixels = px(1.);
 const CELL_PADDING: Pixels = px(6.);
 /// The space left and right of the text of a cell.
 const CELL_INSET: Pixels = px(10.);
+#[cfg(test)]
+pub(super) fn first_cell_x() -> Pixels {
+    BORDER + CELL_INSET
+}
 /// How narrow a column may get before the table stops shrinking it.
 const MIN_COLUMN: Pixels = px(48.);
 /// How many grids are kept: a table leaves the screen, its grid stays a while.
@@ -92,10 +96,14 @@ impl State {
         space: &Space<'_>,
         text_system: &WindowTextSystem,
     ) -> Option<&Grid> {
-        let key = Key::of(syntax, text, caret, index, space)?;
+        let Some(source) = table_source::read_editable(syntax, index, text) else {
+            self.grids.retain(|grid| grid.index != index);
+            return None;
+        };
+        let key = Key::of(syntax, text, caret, &source, space)?;
         let known = self.grids.iter().any(|grid| grid.index == index && grid.key == key);
         if !known {
-            let grid = Grid::build(syntax, text, index, key, space, text_system)?;
+            let grid = Grid::build(syntax, text, index, source, key, space, text_system)?;
             match self.grids.iter().position(|grid| grid.index == index) {
                 Some(position) => {
                     if let Some(slot) = self.grids.get_mut(position) {
@@ -132,8 +140,7 @@ struct Key {
 }
 
 impl Key {
-    fn of(syntax: &Syntax, text: &str, caret: &Caret<'_>, index: usize, space: &Space<'_>) -> Option<Key> {
-        let source = table_source::read(syntax, index)?;
+    fn of(syntax: &Syntax, text: &str, caret: &Caret<'_>, source: &Source, space: &Space<'_>) -> Option<Key> {
         let style = space.style;
         let pieces = source
             .rows
@@ -141,7 +148,7 @@ impl Key {
             .map(|row| syntax.lines.get(row.index).map(|line| inline::pieces(syntax, line, caret)))
             .collect::<Option<Vec<_>>>()?;
         Some(Key {
-            written: text.get(source.range)?.to_owned(),
+            written: text.get(source.range.clone())?.to_owned(),
             note: text.len(),
             pieces,
             width: space.width,
@@ -183,11 +190,11 @@ impl Grid {
         syntax: &Syntax,
         text: &str,
         index: usize,
+        source: Source,
         key: Key,
         space: &Space<'_>,
         text_system: &WindowTextSystem,
     ) -> Option<Grid> {
-        let source = table_source::read(syntax, index)?;
         let cells = table_source::cells(text, &source)?;
         let columns = source.columns();
         if columns == 0 || cells.rows.len() != source.rows.len() {
@@ -492,7 +499,7 @@ pub fn keys(
     let Some(index) = table_index(line.kind) else {
         return keys;
     };
-    let Some(source) = table_source::read(syntax, index) else {
+    let Some(source) = table_source::read_editable(syntax, index, text) else {
         return keys;
     };
     if source.in_delimiter(offset) {
@@ -553,7 +560,7 @@ pub fn typed(
     selection: Range<usize>,
 ) -> Option<Edit> {
     let index = table_index(line.kind)?;
-    let source = table_source::read(syntax, index)?;
+    let source = table_source::read_editable(syntax, index, text)?;
     let (row, column) = source.cell_at(selection.start)?;
     if source.cell_at(selection.end)? != (row, column) {
         return None;
@@ -572,7 +579,7 @@ pub fn typed(
 /// its first and last cell, which is a line of the note like any other.
 pub fn allowed(line: &Line, state: &mut State, from: usize, to: usize) -> Option<usize> {
     // A table drawn as its source lines takes the caret anywhere on them.
-    if !line.prefix.is_empty() || matches!(line.kind, LineKind::TableDelimiter(_)) {
+    if matches!(line.kind, LineKind::TableDelimiter(_)) {
         return None;
     }
     let grid = state.grids.iter().find(|grid| grid.holds(&line.range))?;
@@ -608,11 +615,12 @@ pub fn own(
     space: &Space<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Own> {
-    if !crate::reading::formats(space.mode) || space.style.single_line || !line.prefix.is_empty() {
+    if !crate::reading::formats(space.mode) || space.style.single_line {
         return None;
     }
     let index = table_index(line.kind)?;
-    let grid = state.grid(syntax, text, caret, index, space, text_system)?;
+    let space = Space { width: super::room(line, space.width), ..*space };
+    let grid = state.grid(syntax, text, caret, index, &space, text_system)?;
     if grid.source.in_delimiter(caret.cursor) {
         return None;
     }
@@ -631,7 +639,9 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     let Some((grid, Slot::Row(row))) = state.grid_at(line) else {
         return;
     };
-    let bounds = painted.own.unwrap_or(painted.bounds);
+    let Some(mut bounds) = painted.own else { return };
+    bounds.origin.x += super::container_inset(line);
+    bounds.size.width = grid.key.width;
     let style = painted.style;
     let border = style.border;
     if row == 0 {
@@ -689,11 +699,14 @@ pub fn caret(line: &Line, state: &mut State, _space: &Space<'_>, offset: usize) 
         return None;
     }
     let cell = grid.source.cell(row, column)?.clone();
-    caret_in(grid, row, column, &cell, offset)
+    let mut point = caret_in(grid, row, column, &cell, offset)?;
+    point.x += super::container_inset(line);
+    Some(point)
 }
 
 /// The offset at `point` on a line of a table: in the cell it falls in.
-pub fn offset_at(line: &Line, state: &mut State, _space: &Space<'_>, point: Point<Pixels>) -> Option<usize> {
+pub fn offset_at(line: &Line, state: &mut State, _space: &Space<'_>, mut point: Point<Pixels>) -> Option<usize> {
+    point.x -= super::container_inset(line);
     let (grid, Slot::Row(row)) = state.grid_at(line)? else {
         return None;
     };
@@ -735,7 +748,7 @@ pub fn rects(line: &Line, state: &mut State, _space: &Space<'_>, range: &Range<u
         };
         let align = grid.align(column);
         let width = grid.text_width(column);
-        let x = grid.text_x(column);
+        let x = super::container_inset(line) + grid.text_x(column);
         for line_index in 0..=shaped.wrap_boundaries().len() {
             let line_start = if line_index == 0 { 0 } else { boundary_index(shaped, line_index - 1)? };
             let line_end = boundary_index(shaped, line_index).unwrap_or(shaped.len());
@@ -772,10 +785,15 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     let Some((grid, Slot::Row(row))) = state.grid_at(line) else {
         return Answer::Pass;
     };
-    let Some(column) = grid.column_at(click.point.x) else {
+    let Some(bounds) = click.own else { return Answer::Pass };
+    let x = click.point.x - bounds.left() - super::container_inset(line);
+    if x < px(0.) || x > grid.key.width {
+        return Answer::Pass;
+    }
+    let Some(column) = grid.column_at(x) else {
         return Answer::Pass;
     };
-    state.menu = Some(Menu { index, row, column, offset: point(click.point.x, click.point.y - click.bounds.top()) });
+    state.menu = Some(Menu { index, row, column, offset: point(x, click.point.y - click.bounds.top()) });
     state.menu_at = None;
     Answer::Repaint
 }
@@ -879,7 +897,7 @@ fn menu_item(editor: &mut Editor, menu: Menu, item: Item, cx: &mut Context<Edito
     editor.state.borrow_mut().table.menu = None;
     let text = editor.buffer.text().to_owned();
     let syntax = olivin_markdown::syntax(&text);
-    let Some(source) = table_source::read(&syntax, menu.index) else {
+    let Some(source) = table_source::read_editable(&syntax, menu.index, &text) else {
         cx.notify();
         return;
     };
@@ -1227,9 +1245,8 @@ mod tests {
     fn a_table_in_a_quote_shows_its_source_lines(cx: &mut TestAppContext) {
         let (view, cx) = open("> | a | b |\n> | --- | --- |", cx);
         focus(&view, cx);
-        // A prefix on every line keeps the source lines: a grid would hide it.
-        assert_eq!(shaped(&view, cx, 0).as_deref(), Some("> | a | b |"));
-        assert!(heights(&view, cx).iter().all(|height| *height > px(0.)));
+        assert_eq!(shaped(&view, cx, 0), None);
+        assert_eq!(heights(&view, cx).get(1), Some(&px(0.)));
     }
 
     /// The text drawn in the cell of a drawn table.

@@ -13,7 +13,7 @@
 
 use std::ops::Range;
 
-use olivin_markdown::syntax::{Alignment, Syntax};
+use olivin_markdown::syntax::{Alignment, Prefix, Syntax};
 
 /// One line of a table with the text of its cells.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +36,7 @@ pub struct Source {
     /// The head first, then each body row; the delimiter is not a row.
     pub rows: Vec<Row>,
     pub alignments: Vec<Alignment>,
+    prefix: Range<usize>,
 }
 
 impl Source {
@@ -123,7 +124,39 @@ pub fn read(syntax: &Syntax, index: usize) -> Option<Source> {
         rows.push(Row { index, line, cells: cells.clone() });
     }
     let end = rows.last().map_or(head.end, |row| row.line.end);
-    Some(Source { range: head.start..end, delimiter, rows, alignments: table.alignments.clone() })
+    Some(Source {
+        range: head.start..end,
+        delimiter,
+        rows,
+        alignments: table.alignments.clone(),
+        prefix: head.start..head.start,
+    })
+}
+
+/// The grid can only rewrite a table whose rows all have the same literal container prefix.
+pub fn read_editable(syntax: &Syntax, index: usize, text: &str) -> Option<Source> {
+    let mut source = read(syntax, index)?;
+    let lines = syntax.lines.get(syntax.tables.get(index)?.lines.clone())?;
+    let head = lines.first()?;
+    if head.prefix.is_empty() {
+        return Some(source);
+    }
+    let prefix = head.range.start..super::content_start(head);
+    let written = text.get(prefix.clone())?;
+    if lines.iter().any(|line| {
+        text.get(line.range.start..super::content_start(line)) != Some(written)
+            || line.prefix.len() != head.prefix.len()
+            || line.prefix.iter().zip(&head.prefix).any(|(actual, expected)| {
+                !matches!((actual, expected),
+                    (Prefix::Quote { marker, callout: a }, Prefix::Quote { callout: b, .. })
+                        if !marker.is_empty() && a == b)
+                    && !matches!((actual, expected), (Prefix::Item { .. }, Prefix::Item { .. }))
+            })
+    }) {
+        return None;
+    }
+    source.prefix = prefix;
+    Some(source)
 }
 
 /// The text of a table's cells, read out of the note.
@@ -132,6 +165,7 @@ pub struct Cells {
     /// The head first, then each body row.
     pub rows: Vec<Vec<String>>,
     pub alignments: Vec<Alignment>,
+    prefix: String,
 }
 
 /// Reads the text of every cell of `source` out of `text`.
@@ -144,7 +178,7 @@ pub fn cells(text: &str, source: &Source) -> Option<Cells> {
         }
         rows.push(line);
     }
-    Some(Cells { rows, alignments: source.alignments.clone() })
+    Some(Cells { rows, alignments: source.alignments.clone(), prefix: text.get(source.prefix.clone())?.to_owned() })
 }
 
 /// A table written back to the note: the text, and where its cells are in it.
@@ -170,9 +204,11 @@ pub fn render(cells: &Cells) -> Rendered {
     let mut rendered = Rendered::default();
     for (row, texts) in cells.rows.iter().enumerate() {
         if row == 1 {
+            written.push_str(&cells.prefix);
             write_delimiter(&mut written, &cells.alignments, columns);
         }
         let mut ranges = Vec::with_capacity(columns);
+        written.push_str(&cells.prefix);
         written.push('|');
         for column in 0..columns {
             written.push(' ');
@@ -390,7 +426,8 @@ mod tests {
         let (text, source) = source();
         let grid = cells(&text, &source).expect("cells");
         assert_eq!(delete_row(&grid, 0).text.lines().count(), 3);
-        let one_row = Cells { rows: vec![vec!["a".to_owned()]], alignments: vec![Alignment::None] };
+        let one_row =
+            Cells { rows: vec![vec!["a".to_owned()]], alignments: vec![Alignment::None], prefix: String::new() };
         assert_eq!(delete_row(&one_row, 0), Rendered::default());
         assert_eq!(delete_column(&one_row, 0), Rendered::default());
     }

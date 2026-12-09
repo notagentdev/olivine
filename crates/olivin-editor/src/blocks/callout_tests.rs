@@ -98,7 +98,7 @@ fn boxes(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<(usize, Callout,
             .callout
             .boxes
             .iter()
-            .map(|(start, boxed)| (*start, boxed.callout, boxed.top, boxed.bottom))
+            .flat_map(|(start, boxes)| boxes.iter().map(|boxed| (*start, boxed.callout, boxed.top, boxed.bottom)))
             .collect()
     })
 }

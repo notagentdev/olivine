@@ -64,26 +64,21 @@ pub fn item(drawn: &mut Drawn, line: &Line, prefix: &Prefix, left: Pixels, caret
 /// Where the task box of a line is, from the left of the text, and its task:
 /// the first task of the line.
 fn task_of(line: &Line) -> Option<(Pixels, &Task)> {
-    let (mut quotes, mut items) = (0, 0);
+    let mut left = px(0.);
     for prefix in &line.prefix {
-        match prefix {
-            olivin_markdown::syntax::Prefix::Quote { .. } => quotes += 1,
-            olivin_markdown::syntax::Prefix::Item { task, .. } => {
-                if let Some(task) = task {
-                    return Some((px(16. * quotes as f32 + 24. * items as f32), task));
-                }
-                items += 1;
-            }
-            _ => {}
+        if let Prefix::Item { task: Some(task), .. } = prefix {
+            return Some((left, task));
         }
+        left += super::prefix_inset(prefix);
     }
     None
 }
 
 /// The bounds of the box of a line, inside the bounds of the line.
-fn box_bounds(line: &Line, bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+fn box_bounds(line: &Line, bounds: Bounds<Pixels>, own: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
     let (left, _) = task_of(line)?;
-    let top = bounds.top() + (bounds.size.height - BOX) / 2.;
+    let text_height = own.map_or(bounds.size.height, |own| own.top() - bounds.top());
+    let top = bounds.top() + (text_height.max(BOX) - BOX) / 2.;
     Some(Bounds::new(point(bounds.left() + left, top), size(BOX, BOX)))
 }
 
@@ -137,7 +132,7 @@ impl Ticked {
         if click.button != MouseButton::Left || click.modifiers.shift || !formats(click.mode) {
             return None;
         }
-        let bounds = box_bounds(line, click.bounds)?;
+        let bounds = box_bounds(line, click.bounds, click.own)?;
         let (_, task) = task_of(line)?;
         if !bounds.contains(&click.point) {
             return None;
@@ -399,13 +394,21 @@ pub fn paint(line: &Line, _state: &mut State, stage: Stage, painted: &mut Painte
     paint_task(line, stage, painted);
 }
 
-/// Paints the box of the task of `line` in place of the characters it hides: a
-/// line of a quote or of a callout hands its own paint to this.
+pub(crate) fn paint_dots(dots: &[Pixels], line_height: Pixels, painted: &mut Painted<'_>) {
+    let dot = px(DOT);
+    for left in dots {
+        let y = painted.bounds.top() + (line_height - dot) / 2.;
+        let rect = Bounds::new(point(painted.bounds.left() + *left, y), size(dot, dot));
+        painted.window.paint_quad(fill(rect, painted.style.faint).corner_radii(dot / 2.));
+    }
+}
+
+/// Paints the box of the task of `line` in place of the characters it hides.
 pub fn paint_task(line: &Line, stage: Stage, painted: &mut Painted<'_>) {
     if stage != Stage::Before || !formats(painted.mode) {
         return;
     }
-    let Some(bounds) = box_bounds(line, painted.bounds) else {
+    let Some(bounds) = box_bounds(line, painted.bounds, painted.own) else {
         return;
     };
     let Some((_, task)) = task_of(line) else {

@@ -423,11 +423,28 @@ impl Layout {
         };
         let mut diagrams = state.borrow().diagram.frame(drawn_mode);
         let caret = Caret { cursor, selection };
+        state.borrow_mut().callout.begin(buffer);
         let mut height_shift = px(0.);
         for paragraph in paragraphs.iter_mut() {
             let index = paragraph.index;
             let top = paragraph.top + height_shift;
-            let mut on_screen = top + paragraph.height > from && top < to;
+            let container = paragraph.line.as_ref().filter(|line| live && !line.prefix.is_empty());
+            let height = if container.is_some() && paragraph.height == px(0.) {
+                paragraph.line_height
+            } else {
+                paragraph.height
+            };
+            let mut on_screen = top + height > from && top < to;
+            if let Some(line) = container
+                && blocks::callout::hides(syntax, index, line, &mut state.borrow_mut().callout, &caret)
+            {
+                height_shift -= paragraph.height;
+                paragraph.height = px(0.);
+                paragraph.own = None;
+                paragraph.band = false;
+                paragraph.shaped = None;
+                continue;
+            }
             let is_code = paragraph.owner == blocks::Owner::Code;
             let math_kind =
                 is_code && live && paragraph.line.as_ref().is_some_and(|line| blocks::math::is_math(line.kind));
@@ -465,6 +482,9 @@ impl Layout {
                 // system holds the whole shape of it. The height stays.
                 paragraph.shaped = None;
                 continue;
+            }
+            if let Some(line) = container {
+                blocks::callout::prepare(syntax, index, line, &mut state.borrow_mut().callout);
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let html = (!pass.single_line).then(|| self.html.line(pass.syntax, index, text, line)).flatten();
@@ -516,7 +536,7 @@ impl Layout {
                 paragraph.right = drawn.right;
                 paragraph.bars = drawn.bars;
                 paragraph.unwrapped = drawn.unwrapped;
-                paragraph.band = drawn.band;
+                paragraph.band = drawn.band && !container.is_some_and(blocks::code::has_container_band);
             }
             // Math rows own their space even when showing only source. Otherwise
             // ask the diagram, HTML and the remaining block painters, in order.
@@ -562,7 +582,7 @@ impl Layout {
             {
                 paragraph.shaped = None;
                 paragraph.height = own.height;
-                if math_kind {
+                if math_kind || container.is_some() {
                     height_shift += paragraph.height - old_height;
                 }
                 continue;
@@ -600,7 +620,7 @@ impl Layout {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
             }
-            if math_kind || had_formulas || !paragraph.formulas.is_empty() || diagram.is_some() {
+            if math_kind || had_formulas || !paragraph.formulas.is_empty() || diagram.is_some() || container.is_some() {
                 height_shift += paragraph.height - old_height;
             }
         }
@@ -662,24 +682,27 @@ impl Layout {
     /// one (see `blocks`, place 3).
     pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
         let state = self.state.clone();
+        let mode = self.drawn_mode();
         let syntax = self.syntax.update(text);
-        blocks::keys(syntax, text, &mut state.borrow_mut(), offset, selection)
+        blocks::keys(syntax, text, &mut state.borrow_mut(), offset, selection, mode)
     }
 
     /// What the block of the line under the selection does with `typed` text, if
     /// it claims it (see `blocks`, place 3).
     pub fn typed(&mut self, text: &str, typed: &str, selection: Range<usize>) -> Option<blocks::Edit> {
         let state = self.state.clone();
+        let mode = self.drawn_mode();
         let syntax = self.syntax.update(text);
-        blocks::typed(syntax, text, &mut state.borrow_mut(), typed, selection)
+        blocks::typed(syntax, text, &mut state.borrow_mut(), typed, selection, mode)
     }
 
     /// Where the caret may go, from `from` to `to`, if a block claims the move
     /// (see `blocks`, place 4).
     pub fn allowed(&mut self, text: &str, from: usize, to: usize) -> usize {
         let state = self.state.clone();
+        let mode = self.drawn_mode();
         let syntax = self.syntax.update(text);
-        blocks::allowed(syntax, &mut state.borrow_mut(), from, to)
+        blocks::allowed(syntax, &mut state.borrow_mut(), from, to, mode)
     }
 
     /// What a click at `position` does, in document pixels (see `blocks`, place 8).
@@ -1105,17 +1128,10 @@ impl Layout {
                     "blocks",
                     blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::Before, painted)
                 );
+                list::paint_dots(&paragraph.dots, paragraph.line_height, painted);
             }
             let rows = visible_rows(paragraph, from - origin.y, to - origin.y);
             if let Some(shaped) = &paragraph.shaped {
-                // The bars of a quote sit on the left edge of the column, one per level.
-                timed!("bars", {
-                    for bar in 0..paragraph.bars {
-                        let x = origin.x + quote::INDENT * bar as f32;
-                        let rect = Bounds::new(point(x, top), size(px(quote::BAR), paragraph.height));
-                        window.paint_quad(fill(rect, style.accent));
-                    }
-                });
                 timed!("patches", {
                     for (range, patch) in &paragraph.patches {
                         match patch {
@@ -1161,12 +1177,6 @@ impl Layout {
                         }
                     }
                 });
-                let dot = px(list::DOT);
-                for left in &paragraph.dots {
-                    let y = top + (paragraph.line_height - dot) / 2.;
-                    let rect = Bounds::new(point(origin.x + *left, y), size(dot, dot));
-                    window.paint_quad(fill(rect, style.faint).corner_radii(dot / 2.));
-                }
                 if paragraph.strip
                     && let Some(label) = &paragraph.label
                 {
@@ -1479,7 +1489,9 @@ fn rebuild(
             && let Some(line) = paragraph.line.as_ref().filter(|line| line.kind == LineKind::Fence)
         {
             state.code.fence(pass.syntax, text, index, line);
-            state.diagram.fence(pass.syntax, text, index, line);
+            if blocks::code::offers_diagram(line) {
+                state.diagram.fence(pass.syntax, text, index, line);
+            }
         }
         paragraphs.push(paragraph);
     });
