@@ -663,7 +663,7 @@ fn a_bookmark_in_a_group_follows_a_rename_and_goes_with_a_deletion(cx: &mut Test
     assert_eq!(names(cx, &ws), ["G", "Note > One", "b > Two"]);
 
     right_click(cx, &row_of(cx, &ws, "Note.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     repaint(cx);
     cx.simulate_input("Other");
     cx.simulate_keystrokes("enter");
@@ -672,7 +672,7 @@ fn a_bookmark_in_a_group_follows_a_rename_and_goes_with_a_deletion(cx: &mut Test
     assert_eq!(names(cx, &ws), ["G", "Other > One", "b > Two"]);
 
     right_click(cx, &row_of(cx, &ws, "b.md"));
-    click(cx, "menu-item-1");
+    click(cx, "menu-item-10");
     repaint(cx);
     assert_eq!(items(&fixture)[0]["items"], json!([{"type": "file", "path": "Other.md", "subpath": "#One"}]));
     assert_eq!(names(cx, &ws), ["G", "Other > One"]);
