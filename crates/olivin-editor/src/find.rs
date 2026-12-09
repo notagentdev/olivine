@@ -205,18 +205,8 @@ impl Editor {
         let first = state.matches.partition_point(|found| found.start < state.origin);
         let found = state.matches.get(first).or(state.matches.first()).cloned();
         if let Some(found) = found {
-            self.select_match(found, cx);
+            self.set_selection(found, cx);
         }
-    }
-
-    /// Makes `found` the selection, scrolled into view. The focus stays where it is.
-    fn select_match(&mut self, found: Range<usize>, cx: &mut Context<Self>) {
-        self.buffer.select(found);
-        self.reveal_folds(cx);
-        self.marked = None;
-        self.column_x.reset();
-        self.reveal.set(true);
-        cx.notify();
     }
 
     /// The next (or previous) match from the selection, round the end of the note.
@@ -233,7 +223,7 @@ impl Editor {
             at.checked_sub(1).and_then(|at| state.matches.get(at)).or(state.matches.last())
         };
         if let Some(found) = found.cloned() {
-            self.select_match(found, cx);
+            self.set_selection(found, cx);
         }
     }
 

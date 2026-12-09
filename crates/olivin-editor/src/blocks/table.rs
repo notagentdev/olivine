@@ -271,6 +271,13 @@ impl Grid {
         self.source.delimiter == *line || self.source.rows.iter().any(|row| row.line == *line)
     }
 
+    /// Whether `offset` of the note is between the two bytes of an escaped pipe
+    /// of a cell, the one place in the grid the caret may not stand.
+    fn between_escape(&self, offset: usize) -> bool {
+        let Some(local) = offset.checked_sub(self.source.range.start) else { return false };
+        table_source::between_escape(&self.key.written, local)
+    }
+
     fn slot(&self, line: &Line) -> Option<Slot> {
         if self.source.delimiter == line.range {
             return Some(Slot::Delimiter);
@@ -546,6 +553,17 @@ pub fn keys(
     if selection.is_none() && offset == cell.end {
         keys.delete = Some(Edit::Select(offset..offset));
     }
+    // An escaped pipe is one character of a cell: `backspace` behind it and
+    // `delete` in front of it take both of its bytes.
+    if selection.is_none() {
+        if text.get(offset.saturating_sub(2)..offset) == Some("\\|") {
+            keys.backspace = Some(Edit::DeleteBefore(2));
+        }
+        if text.get(offset..offset.saturating_add(2)) == Some("\\|") {
+            keys.delete =
+                Some(Edit::Replace { range: offset..offset + 2, text: String::new(), select: offset..offset });
+        }
+    }
     keys
 }
 
@@ -585,8 +603,13 @@ pub fn allowed(line: &Line, state: &mut State, from: usize, to: usize) -> Option
     let grid = state.grids.iter().find(|grid| grid.holds(&line.range))?;
     let source = &grid.source;
     // The caret in the delimiter line asks for the source of the whole table.
-    if source.in_delimiter(from) || source.cell_at(to).is_some() {
+    if source.in_delimiter(from) {
         return None;
+    }
+    if source.cell_at(to).is_some() {
+        // `\|` is one character of a cell: the caret never stands between its two
+        // bytes, going behind the pipe forwards and in front of the `\` back.
+        return grid.between_escape(to).then(|| if to >= from { to + 1 } else { to - 1 });
     }
     let first = source.rows.first()?.cells.first()?.clone();
     let last = source.rows.last()?.cells.last()?.clone();
@@ -938,6 +961,8 @@ mod tests {
     use olivin_markdown::syntax::syntax;
 
     const TABLE: &str = "| a | b |\n| --- | :-: |\n| 1 | 2 |\n| 3 | 4 |";
+    /// A cell that holds an escaped pipe: `\|` at the offsets 3 and 4.
+    const ESCAPED: &str = "| a\\|b | c |\n| --- | --- |\n| 1 | 2 |";
 
     fn source(text: &str) -> (Syntax, Source) {
         let syntax = syntax(text);
@@ -1023,6 +1048,32 @@ mod tests {
         let pressed = keys(&syntax, text, head, &mut state, cell.start + 1, None);
         assert_eq!(pressed.backspace, None);
         assert_eq!(pressed.delete, None);
+    }
+
+    #[test]
+    fn the_two_bytes_of_an_escaped_pipe_go_in_one_key() {
+        let text = "| a\\|b | c |\n| --- | --- |";
+        let syntax = olivin_markdown::syntax::syntax(text);
+        let source = table_source::read(&syntax, 0).expect("a table");
+        let mut state = State::default();
+        let head = syntax.lines.first().expect("a line");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        assert_eq!(cell, 2..6);
+        // Behind the pipe, `backspace` takes the `\` and the `|` both.
+        let pressed = keys(&syntax, text, head, &mut state, cell.start + 3, None);
+        assert_eq!(pressed.backspace, Some(Edit::DeleteBefore(2)));
+        assert_eq!(pressed.delete, None);
+        // In front of it, `delete` does.
+        let pressed = keys(&syntax, text, head, &mut state, cell.start + 1, None);
+        assert_eq!(
+            pressed.delete,
+            Some(Edit::Replace {
+                range: cell.start + 1..cell.start + 3,
+                text: String::new(),
+                select: cell.start + 1..cell.start + 1
+            })
+        );
+        assert_eq!(pressed.backspace, None);
     }
 
     #[test]
@@ -1239,6 +1290,119 @@ mod tests {
         assert_eq!(shaped(&view, cx, 0).as_deref(), Some("| a | b |"));
         assert_eq!(shaped(&view, cx, 1).as_deref(), Some("| --- | :-: |"));
         assert!(heights(&view, cx).iter().all(|height| *height > px(0.)));
+    }
+
+    #[gpui::test]
+    fn the_caret_never_stops_between_the_two_bytes_of_an_escaped_pipe(cx: &mut TestAppContext) {
+        let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        let escape = cell.start + 1;
+        let between = escape + 1;
+        let behind = escape + 2;
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        // Right from the `\` jumps the `|`, left from behind it jumps back.
+        move_caret(&view, cx, escape);
+        press(&view, cx, "right");
+        assert_eq!(caret(&view, cx), behind);
+        move_caret(&view, cx, behind);
+        press(&view, cx, "left");
+        assert_eq!(caret(&view, cx), escape);
+        // With `shift` the selection covers the two bytes as one character.
+        move_caret(&view, cx, escape);
+        press(&view, cx, "shift-right");
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(escape..behind));
+        press(&view, cx, "shift-left");
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), None);
+        assert_eq!(caret(&view, cx), escape);
+        // No arrow, and no move by word, stops there either way.
+        for key in ["right", "alt-right", "alt-left", "left"] {
+            let (view, cx) = open(ESCAPED, cx);
+            focus(&view, cx);
+            move_caret(&view, cx, cell.start);
+            for _ in 0..6 {
+                press(&view, cx, key);
+                assert_ne!(caret(&view, cx), between, "{key} stopped between the two bytes");
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_click_or_a_drag_never_lands_between_the_two_bytes_of_an_escaped_pipe(cx: &mut TestAppContext) {
+        let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        // The point of the caret between the two bytes is a click in the cell.
+        let at = point_at(&view, cx, cell.start + 2);
+        cx.simulate_click(at, Modifiers::none());
+        assert_ne!(caret(&view, cx), cell.start + 2, "the click landed between the two bytes");
+        assert!(cell.contains(&caret(&view, cx)));
+        // A drag is a click that keeps going: it never ends between the two bytes.
+        let far = point(at.x - px(4.), at.y);
+        cx.simulate_mouse_move(far, MouseButton::Left, Modifiers::none());
+        assert_ne!(caret(&view, cx), cell.start + 2, "the drag ended between the two bytes");
+        cx.simulate_mouse_up(far, MouseButton::Left, Modifiers::none());
+    }
+
+    #[gpui::test]
+    fn a_selection_given_to_the_editor_ends_behind_an_escaped_pipe(cx: &mut TestAppContext) {
+        let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        // An end that would be between the two bytes goes behind the pipe.
+        view.update(cx, |view, cx| view.set_selection(cell.start..cell.start + 2, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.start..cell.start + 3));
+        view.update(cx, |view, cx| view.set_selection(cell.start + 2..cell.start + 4, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.start + 3..cell.start + 4));
+        // A selection that asks for nothing in the escape is left as it is.
+        view.update(cx, |view, cx| view.set_selection(cell.start..cell.end, cx));
+        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.clone()));
+    }
+
+    #[gpui::test]
+    fn the_keys_of_an_escaped_pipe_take_its_two_bytes(cx: &mut TestAppContext) {
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        // `backspace` behind the pipe leaves the cell, not an empty one.
+        move_caret(&view, cx, 5);
+        press(&view, cx, "backspace");
+        assert_eq!(text(&view, cx), ESCAPED.replace("a\\|b", "ab"));
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        // `delete` in front of it does the same.
+        move_caret(&view, cx, 3);
+        press(&view, cx, "delete");
+        assert_eq!(text(&view, cx), ESCAPED.replace("a\\|b", "ab"));
+        assert_eq!(table_source::read(&syntax(&text(&view, cx)), 0).map(|source| source.columns()), Some(2));
+    }
+
+    #[gpui::test]
+    fn typing_around_an_escaped_pipe_keeps_the_cell_in_one_piece(cx: &mut TestAppContext) {
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 5);
+        press(&view, cx, "x");
+        assert_eq!(text(&view, cx), ESCAPED.replace("a\\|b", "a\\|xb"));
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 3);
+        press(&view, cx, "x");
+        assert_eq!(text(&view, cx), ESCAPED.replace("a\\|b", "ax\\|b"));
+    }
+
+    #[gpui::test]
+    fn source_mode_keeps_the_two_bytes_of_an_escaped_pipe_apart(cx: &mut TestAppContext) {
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        view.update(cx, |view, cx| view.set_mode(crate::Mode::Source, cx));
+        paint(&view, cx);
+        let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        move_caret(&view, cx, cell.start + 2);
+        press(&view, cx, "left");
+        assert_eq!(caret(&view, cx), cell.start + 1);
     }
 
     #[gpui::test]
