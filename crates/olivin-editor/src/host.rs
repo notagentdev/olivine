@@ -26,8 +26,14 @@ impl Editor {
         self.buffer.selection().unwrap_or(self.cursor()..self.cursor())
     }
 
+    /// Every selection in text order, including empty selections at carets.
+    pub fn selections(&self) -> Vec<Range<usize>> {
+        self.buffer.selections()
+    }
+
     /// Applies a host edit as one undo step without revealing the caret.
     pub fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) -> bool {
+        let collapsed = self.buffer.collapse();
         let range = edit.range.clone();
         let source = self.buffer.text();
         if edit.is_empty()
@@ -36,6 +42,9 @@ impl Editor {
             || self.buffer.clamp_offset(range.start) != range.start
             || self.buffer.clamp_offset(range.end) != range.end
         {
+            if collapsed {
+                self.after_move(cx);
+            }
             return false;
         }
         let anchor = self.buffer.anchor();
@@ -71,6 +80,7 @@ impl Editor {
 
     /// Replaces the selection with text as one undo step.
     pub fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.buffer.collapse();
         let changed = self.buffer.replace_range(self.selection(), text);
         self.after_edit(changed, cx);
     }
@@ -90,7 +100,16 @@ impl Editor {
     pub(crate) fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(text) = item.text() {
-            let changed = self.insert_typed(&text);
+            let changed = if self.buffer.multiple() {
+                let lines: Vec<_> = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
+                if lines.len() == self.buffer.carets().count() {
+                    self.insert_many(|rank| lines.get(rank).copied().unwrap_or_default())
+                } else {
+                    self.insert_many(|_| &text)
+                }
+            } else {
+                self.insert_typed(&text)
+            };
             self.after_edit(changed, cx);
         } else if !self.is_input() && !self.passages.is_child() {
             for entry in item.into_entries() {
@@ -122,6 +141,7 @@ impl Editor {
         if paths.is_empty() || self.is_input() || self.passages.is_child() || crate::reading::on(self.mode) {
             return;
         }
+        self.buffer.collapse();
         let from = self.buffer.cursor();
         self.buffer.move_to(self.offset_for(position), false);
         self.moved(from, cx);
