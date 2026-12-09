@@ -65,6 +65,8 @@ mod suggest_tests;
 mod tags_tests;
 #[cfg(test)]
 mod ui_tests;
+#[cfg(test)]
+mod unlinked_tests;
 
 /// An element with the id gpui tracks, and, where gpui was built with
 /// `test-support`, the selector a headless test finds it by (a no-op otherwise).

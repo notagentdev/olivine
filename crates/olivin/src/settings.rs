@@ -88,6 +88,7 @@ pub(crate) fn load_from(file: &Path) -> Settings {
         theme: json.get("theme").and_then(|theme| theme.as_str()).and_then(ThemeMode::from_name).unwrap_or_default(),
         editor_mode: match json.get("editor_mode").and_then(serde_json::Value::as_str) {
             Some("source") => Mode::Source,
+            Some("reading") => Mode::Reading,
             _ => Mode::default(),
         },
         sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
@@ -117,6 +118,7 @@ fn editor_mode_name(mode: Mode) -> &'static str {
     match mode {
         Mode::LivePreview => "live",
         Mode::Source => "source",
+        Mode::Reading => "reading",
     }
 }
 
@@ -195,7 +197,7 @@ mod tests {
     #[test]
     fn an_unknown_editor_mode_is_live_preview() {
         let (_dir, file) = temporary();
-        written(&file, "{\"editor_mode\": \"reading\"}");
+        written(&file, "{\"editor_mode\": \"sideways\"}");
         assert_eq!(load_from(&file).editor_mode, Mode::LivePreview);
     }
 

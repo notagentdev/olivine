@@ -675,7 +675,7 @@ impl Cmd {
 impl Editor {
     /// Runs a command as one step of undo with one `Changed`; a one-line field has none.
     pub(crate) fn command(&mut self, command: Cmd, cx: &mut Context<Self>) {
-        if self.is_input() {
+        if self.is_input() || crate::reading::on(self.mode) {
             return;
         }
         let selection = self.buffer.selection().unwrap_or(self.buffer.cursor()..self.buffer.cursor());
@@ -727,6 +727,9 @@ impl Editor {
 
     /// From the caret to the word boundary `alt-left` or `alt-right` goes to; the selection when there is one.
     fn delete_word(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if crate::reading::on(self.mode) {
+            return;
+        }
         let changed = if self.buffer.has_selection() {
             self.buffer.delete_selection()
         } else {

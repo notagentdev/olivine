@@ -2,7 +2,7 @@ use std::fs;
 
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px};
 use olivin_editor::layout::text_width;
-use olivin_editor::{EditorEvent, Embed, Mention};
+use olivin_editor::{EditorEvent, Embed, Mention, PassageSource};
 use olivin_markdown::parse;
 
 use super::Workspace;
@@ -359,4 +359,82 @@ fn mentions_of_five_hundred_notes(cx: &mut TestAppContext) {
     assert_eq!(mentions(cx, &ws).len(), 500);
     let (total, main) = cx.read(|app| ws.read(app).mentions_timing_for_test()).unwrap();
     println!("500 mentions / 10,000 notes: {total:?} request to set_mentions, {main:?} on the main thread");
+}
+
+#[gpui::test]
+fn a_link_in_a_passage_is_followed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", "- item ^id [[Other]]\n"), ("Other.md", "other")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let link = parse("[[Other]]").links.remove(0);
+    let from = PassageSource::Embed(parse(HOST).links.remove(0));
+    emit(cx, &ws, EditorEvent::OpenLinkFrom { link, from });
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Other.md"));
+}
+
+const SOURCES: [(&str, &str); 4] = [
+    ("hosts/Host.md", "![[Source]]\n"),
+    ("hosts/Other.md", "host other"),
+    ("sources/Source.md", "[[Other]] and [[Missing]]\n"),
+    ("sources/Other.md", "source other"),
+];
+
+fn embed_source(cx: &mut VisualTestContext, ws: &Entity<Workspace>, link: &str) {
+    let link = parse(link).links.remove(0);
+    let from = PassageSource::Embed(parse("![[Source]]").links.remove(0));
+    emit(cx, ws, EditorEvent::OpenLinkFrom { link, from });
+}
+
+#[gpui::test]
+fn a_link_of_an_embed_belongs_to_the_note_it_shows(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&SOURCES);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["hosts/Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    embed_source(cx, &ws, "[[Other]]");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("sources/Other.md"));
+}
+
+#[gpui::test]
+fn a_link_of_a_mention_belongs_to_the_note_of_the_mention(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("hosts/Host.md", "Host"),
+        ("hosts/Other.md", "host other"),
+        ("sources/Source.md", "[[Host]] [[Other]]\n"),
+        ("sources/Other.md", "source other"),
+    ]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["hosts/Host.md"]));
+    let ws = workspace(cx, &root);
+    let id = mentions(cx, &ws)[0].id.clone();
+    let link = parse("[[Other]]").links.remove(0);
+    emit(cx, &ws, EditorEvent::OpenLinkFrom { link, from: PassageSource::Mention(id) });
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("sources/Other.md"));
+}
+
+#[gpui::test]
+fn a_missing_link_of_an_embed_makes_the_note_where_the_settings_say(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&SOURCES);
+    let vault = olivin_vault::Vault::open(&fixture.root).unwrap();
+    let mut config = olivin_vault::VaultConfig::default();
+    config.new_notes = olivin_vault::NewNotePlace::Folder(olivin_core::VaultPath::new("Inbox").unwrap());
+    config.save(&vault).unwrap();
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["hosts/Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    embed_source(cx, &ws, "[[Missing]]");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Inbox/Missing.md"));
+}
+
+#[gpui::test]
+fn a_link_of_a_removed_embed_is_followed_from_the_host(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&SOURCES);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["hosts/Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    press(cx, "secondary-a");
+    press(cx, "backspace");
+    assert_eq!(text(cx, &ws).as_deref(), Some(""));
+    embed_source(cx, &ws, "[[Other]]");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("hosts/Other.md"));
 }
