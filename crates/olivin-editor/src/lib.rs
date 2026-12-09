@@ -25,6 +25,9 @@ mod hover;
 #[cfg(test)]
 mod hover_tests;
 mod html;
+mod html_block;
+#[cfg(test)]
+mod html_block_tests;
 #[cfg(test)]
 mod html_tests;
 pub mod inline;
@@ -3311,8 +3314,9 @@ mod ui_tests {
     // ------------------------------------------------- the places a block plugs in
 
     /// A note whose first line the test-only block owns: an HTML line, then a
-    /// blank line, then plain body text from offset 8.
-    const PROBE_NOTE: &str = "<div>x\n\nbody";
+    /// blank line, then plain body text from offset 8. The line holds a tag no
+    /// block of HTML may be drawn without, so the test-only block keeps it.
+    const PROBE_NOTE: &str = "<table>x\n\nbody";
 
     /// What the test-only block kept between frames.
     fn probe<T>(
@@ -3393,7 +3397,7 @@ mod ui_tests {
             focus(&view, cx);
             move_caret(&view, cx, 2);
             press(&view, cx, key);
-            assert_eq!(text(&view, cx), format!("<d{inserted}iv>x\n\nbody"), "for {key}");
+            assert_eq!(text(&view, cx), format!("<t{inserted}able>x\n\nbody"), "for {key}");
             assert_eq!(caret(&view, cx), 2 + inserted.len(), "for {key}");
         }
 
@@ -3403,7 +3407,7 @@ mod ui_tests {
         move_caret(&view, cx, 2);
         cx.simulate_input("A");
         paint(&view, cx);
-        assert_eq!(text(&view, cx), "<d<typed A>iv>x\n\nbody");
+        assert_eq!(text(&view, cx), "<t<typed A>able>x\n\nbody");
     }
 
     /// Place 4: the block answers where a caret move may land.
@@ -3510,7 +3514,7 @@ mod ui_tests {
         assert!(cx.debug_bounds("probe-menu").is_some(), "the block's element is drawn over the text");
 
         // A click the block leaves alone is the editor's, as before.
-        let body = "<div>x\n\n".len();
+        let body = "<table>x\n\n".len();
         click(&view, cx, body, Modifiers::none());
         assert_eq!(caret(&view, cx), body, "the editor moved the caret");
         assert!(log.borrow().is_empty(), "and said nothing");
