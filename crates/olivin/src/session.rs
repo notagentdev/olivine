@@ -16,6 +16,8 @@ use olivin_index::{FileFacts, GraphOptions, LinkEdit, LinkIndex, Query, SearchIn
 use olivin_markdown::parse;
 use olivin_vault::{Entry, Vault, VaultConfig, VaultError, VaultEvent};
 
+use crate::properties_all::facts;
+
 /// What an operation on a [`Session`] changed, so the UI can refresh only that.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Change {
@@ -111,6 +113,7 @@ impl Session {
                     let parsed = parse(&text);
                     notes.insert(entry.path.clone(), NoteState { graph: graph_key(&parsed), text: text_key(&text) });
                     texts.set_tags(&entry.path, parsed.tags.clone());
+                    texts.set_properties(&entry.path, facts(&text));
                     index.set_note(entry.path.clone(), parsed);
                     texts.set(entry.path.clone(), &text);
                 }
@@ -516,6 +519,7 @@ impl Session {
         let parsed: ParsedNote = parse(text);
         let state = NoteState { graph: graph_key(&parsed), text: text_key(text) };
         self.texts.set_tags(&path, parsed.tags.clone());
+        self.texts.set_properties(&path, facts(text));
         self.index.set_note(path.clone(), parsed);
         self.texts.set(path.clone(), text);
         self.notes.insert(path, state) != Some(state)

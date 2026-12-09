@@ -19,6 +19,7 @@ pub mod outline;
 pub mod palette;
 pub mod picker;
 pub mod properties;
+mod properties_all;
 pub mod root;
 pub mod search_panel;
 pub mod session;
@@ -74,6 +75,8 @@ mod note_menu_tests;
 mod outline_tests;
 #[cfg(test)]
 mod preview_tests;
+#[cfg(test)]
+mod properties_all_tests;
 #[cfg(test)]
 mod properties_tests;
 #[cfg(test)]

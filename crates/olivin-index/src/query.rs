@@ -1,7 +1,9 @@
 //! Search terms with operators: which files a query matches, by file name,
-//! path, text and tags.
+//! path, text, tags and properties.
 
 use olivin_core::VaultPath;
+
+use crate::properties::IndexedProperty;
 
 /// What a [`Query`] looks at in a file.
 #[derive(Clone, Copy, Debug)]
@@ -54,7 +56,7 @@ impl Query {
 
     /// Whether `file` matches the query.
     pub fn matches(&self, file: &FileFacts<'_>) -> bool {
-        self.matches_folded(&fold(file.path.as_str()), file.text.map(fold).as_deref(), file.tags)
+        self.matches_folded(&fold(file.path.as_str()), file.text.map(fold).as_deref(), file.tags, &[])
     }
 
     /// The words of the query that can be shown in a note's text: the words,
@@ -65,14 +67,20 @@ impl Query {
             match &term.kind {
                 Kind::Word(word) => terms.push(word.clone()),
                 Kind::Content(words) | Kind::Line(words) => terms.extend(words.iter().cloned()),
-                Kind::File(_) | Kind::Path(_) | Kind::Tag(_) => {}
+                Kind::File(_) | Kind::Path(_) | Kind::Tag(_) | Kind::Property { .. } => {}
             }
         }
         terms
     }
 
     /// [`Query::matches`] over a path and a text that are already [`fold`]ed.
-    pub(crate) fn matches_folded(&self, lower_path: &str, lower_text: Option<&str>, tags: &[String]) -> bool {
+    pub(crate) fn matches_folded(
+        &self,
+        lower_path: &str,
+        lower_text: Option<&str>,
+        tags: &[String],
+        properties: &[IndexedProperty],
+    ) -> bool {
         let name = lower_path.rsplit('/').next().unwrap_or(lower_path);
         self.groups.iter().any(|group| {
             group.iter().all(|term| {
@@ -88,6 +96,9 @@ impl Query {
                         wanted.iter().all(|wanted| tags.iter().any(|found| is_tag_or_below(found, wanted)))
                     }
                     Kind::Line(words) => lower_text.is_some_and(|text| one_line_has(text, words)),
+                    Kind::Property { key, value } => {
+                        properties.iter().any(|property| property.matches(key, value.as_deref()))
+                    }
                 };
                 found != term.negated
             })
@@ -117,6 +128,8 @@ enum Kind {
     Tag(Vec<String>),
     /// `line:`: one line of the text has all these words.
     Line(Vec<String>),
+    /// `[key]` or `[key:value]`: a property, optionally with a matching value.
+    Property { key: String, value: Option<String> },
 }
 
 /// Whether some line of `text` has all the `words`.
@@ -188,9 +201,12 @@ impl Scanner<'_> {
             self.pos += 1;
             self.skip_whitespace();
         }
-        if let Some(kind) = self.operator() {
+        let start = self.pos;
+        let kind = if self.peek() == Some('[') { self.property() } else { self.operator() };
+        if let Some(kind) = kind {
             return Some(Term { negated, kind });
         }
+        self.pos = start;
         // Not an operator: the whole token is a word, a lone `-` as well.
         let word = fold(self.value()?.first()?);
         (!word.is_empty()).then_some(Term { negated, kind: Kind::Word(word) })
@@ -218,6 +234,39 @@ impl Scanner<'_> {
             self.pos = start;
         }
         kind
+    }
+
+    fn property(&mut self) -> Option<Kind> {
+        self.bump(); // '['
+        let key = self.property_part()?;
+        let value = if self.peek() == Some(':') {
+            self.bump();
+            Some(self.property_part()?)
+        } else {
+            None
+        };
+        (self.bump() == Some(']') && self.peek().is_none_or(char::is_whitespace))
+            .then_some(Kind::Property { key, value })
+    }
+
+    fn property_part(&mut self) -> Option<String> {
+        if self.peek() == Some('"') {
+            self.bump();
+            let mut out = String::new();
+            while let Some(c) = self.bump() {
+                match c {
+                    '"' => return Some(out.to_lowercase()),
+                    '\\' if self.peek().is_some_and(|next| matches!(next, '"' | '\\')) => out.push(self.bump()?),
+                    _ => out.push(c),
+                }
+            }
+            return None;
+        }
+        let start = self.pos;
+        while self.peek().is_some_and(|c| !c.is_whitespace() && !matches!(c, ':' | ']' | '"')) {
+            self.bump();
+        }
+        (self.pos > start).then(|| self.text.get(start..self.pos).unwrap_or_default().to_lowercase())
     }
 
     /// The value at the position: plain, in double quotes or in brackets.
@@ -489,7 +538,7 @@ mod tests {
         assert!(matches("line:(mix flour", "a.md", Some("line:(mix and flour"), &[]));
         // Not read as operators: the whole token is a word.
         assert!(matches("block:dog", "a.md", Some("a block:dog here"), &[]));
-        assert!(matches("[status:Draft]", "a.md", Some("[status:Draft]"), &[]));
+        assert!(matches("[status:Draft", "a.md", Some("[status:Draft"), &[]));
     }
 
     #[test]
