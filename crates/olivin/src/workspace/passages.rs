@@ -273,7 +273,9 @@ impl Workspace {
         }
         match self.session.save_note(path, &pending.text) {
             Ok(change) => {
-                self.passages.pending.remove(path);
+                if let Some(pending) = self.passages.pending.remove(path) {
+                    self.take_snapshot(path.clone(), pending.text, cx);
+                }
                 self.changed(change, cx);
             }
             Err(error) => self.report(format!("cannot save {path}: {error}"), cx),

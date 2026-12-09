@@ -57,6 +57,8 @@ use crate::tags::{TagsEvent, TagsPanel};
 mod passages;
 #[cfg(test)]
 mod passages_tests;
+#[path = "recovery.rs"]
+pub(crate) mod recovery;
 
 /// The height of the window header that holds the tabs.
 const HEADER_HEIGHT: f32 = 40.;
@@ -268,6 +270,7 @@ pub struct Workspace {
     note_menu: Option<note_menu::NoteMenu>,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
+    recovery: recovery::Recovery,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -369,6 +372,7 @@ impl Workspace {
 
         let open_daily = session.config().daily.open_at_start;
         let mut workspace = Self {
+            recovery: recovery::Recovery::new(session.vault().root(), cx),
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -416,6 +420,7 @@ impl Workspace {
             #[cfg(test)]
             embeds_trace: Vec::new(),
         };
+        workspace.prune_snapshots(cx);
         if open_daily {
             workspace.daily_today(window, cx);
         }
@@ -581,6 +586,7 @@ impl Workspace {
                 if let Some(tab) = self.tabs.get_mut(index) {
                     tab.save.saved(true);
                 }
+                self.take_snapshot(path, text, cx);
                 self.changed(change, cx);
             }
             Err(error) => {
@@ -1495,6 +1501,8 @@ impl Workspace {
     fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SettingsEvent::Close => return self.close_settings(window, cx),
+            SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
+            SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
@@ -1613,6 +1621,7 @@ impl Workspace {
             Ok(renamed) => renamed,
             Err(error) => return self.report(format!("cannot {action} {from}: {error}"), cx),
         };
+        self.move_snapshots(from, to, cx);
         // A tab that was on a moved file stays on it, caret and undo history included.
         for tab in &mut self.tabs {
             let Some(path) = tab.path().cloned() else { continue };
@@ -2122,7 +2131,7 @@ impl Render for Workspace {
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             // The keys of the workspace are off while the settings are open.
-            .when(self.settings_view.is_none(), |this| this.key_context(keys::CONTEXT))
+            .when(self.settings_view.is_none() && self.recovery.view.is_none(), |this| this.key_context(keys::CONTEXT))
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
                 this.create_default_note(window, cx);
             }))
@@ -2175,6 +2184,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
+                this.open_recovery(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
@@ -2233,6 +2245,7 @@ impl Render for Workspace {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .children(self.settings_view.clone())
+            .children(self.recovery.view.clone())
             .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
                     div()
