@@ -419,17 +419,6 @@ impl Editor {
         self.moved(from, cx);
     }
 
-    /// Makes `range` the selection. An end the block of its line pulls away, such
-    /// as the one between the two bytes of an escaped pipe in a table, moves to
-    /// where the caret may stand. Emits nothing.
-    pub fn set_selection(&mut self, range: Range<usize>, cx: &mut Context<Self>) {
-        let text = self.buffer.text().to_owned();
-        let start = self.layout.borrow_mut().allowed(&text, range.start, range.start);
-        let end = self.layout.borrow_mut().allowed(&text, start, range.end);
-        self.buffer.select(start..end);
-        self.moved(start, cx);
-    }
-
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
         if changed && self.renumber {
             self.numbers_again(cx);

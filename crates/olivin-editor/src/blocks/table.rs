@@ -1165,6 +1165,11 @@ mod tests {
         view.update(cx, |view, _| view.buffer.move_to(offset, false));
     }
 
+    /// Places the caret the way the host does, which the block of the line may pull away.
+    fn host_move(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) {
+        view.update(cx, |view, cx| view.move_to(offset, cx));
+    }
+
     fn resize(view: &Entity<Editor>, cx: &mut VisualTestContext, width: f32, height: f32) {
         cx.simulate_resize(size(px(width), px(height)));
         cx.draw(point(px(0.), px(0.)), size(px(width), px(height)), |_, _| AnyView::from(view.clone()));
@@ -1346,19 +1351,32 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_selection_given_to_the_editor_ends_behind_an_escaped_pipe(cx: &mut TestAppContext) {
+    fn a_place_between_the_two_bytes_of_an_escaped_pipe_puts_the_caret_behind_it(cx: &mut TestAppContext) {
         let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
         let cell = source.cell(0, 0).expect("a cell").clone();
         let (view, cx) = open(ESCAPED, cx);
         focus(&view, cx);
-        // An end that would be between the two bytes goes behind the pipe.
-        view.update(cx, |view, cx| view.set_selection(cell.start..cell.start + 2, cx));
+        // The host places the caret between the two bytes: it goes behind the pipe.
+        host_move(&view, cx, cell.start + 2);
+        assert_eq!(caret(&view, cx), cell.start + 3);
+        // A place in front of them, and one behind them, are kept.
+        host_move(&view, cx, cell.start + 1);
+        assert_eq!(caret(&view, cx), cell.start + 1);
+        host_move(&view, cx, cell.start + 3);
+        assert_eq!(caret(&view, cx), cell.start + 3);
+    }
+
+    #[gpui::test]
+    fn a_find_match_ending_between_the_two_bytes_of_an_escaped_pipe_ends_behind_it(cx: &mut TestAppContext) {
+        let source = table_source::read(&syntax(ESCAPED), 0).expect("a table");
+        let cell = source.cell(0, 0).expect("a cell").clone();
+        let (view, cx) = open(ESCAPED, cx);
+        focus(&view, cx);
+        press(&view, cx, "secondary-f");
+        // A query whose match is the `\` and the `|` both: it ends between them.
+        cx.simulate_input("a\\");
+        paint(&view, cx);
         assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.start..cell.start + 3));
-        view.update(cx, |view, cx| view.set_selection(cell.start + 2..cell.start + 4, cx));
-        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.start + 3..cell.start + 4));
-        // A selection that asks for nothing in the escape is left as it is.
-        view.update(cx, |view, cx| view.set_selection(cell.start..cell.end, cx));
-        assert_eq!(view.read_with(cx, |view, _| view.buffer.selection()), Some(cell.clone()));
     }
 
     #[gpui::test]

@@ -205,8 +205,22 @@ impl Editor {
         let first = state.matches.partition_point(|found| found.start < state.origin);
         let found = state.matches.get(first).or(state.matches.first()).cloned();
         if let Some(found) = found {
-            self.set_selection(found, cx);
+            self.select_match(found, cx);
         }
+    }
+
+    /// Makes `found` the selection, scrolled into view. The focus stays where it is. An end the block
+    /// of its line pulls away, such as the one between the two bytes of an escaped pipe in a table,
+    /// goes to where the caret may stand.
+    fn select_match(&mut self, found: Range<usize>, cx: &mut Context<Self>) {
+        let start = self.layout.borrow_mut().allowed(self.buffer.text(), found.start, found.start);
+        let end = self.layout.borrow_mut().allowed(self.buffer.text(), start, found.end);
+        self.buffer.select(start..end);
+        self.reveal_folds(cx);
+        self.marked = None;
+        self.column_x.reset();
+        self.reveal.set(true);
+        cx.notify();
     }
 
     /// The next (or previous) match from the selection, round the end of the note.
@@ -223,7 +237,7 @@ impl Editor {
             at.checked_sub(1).and_then(|at| state.matches.get(at)).or(state.matches.last())
         };
         if let Some(found) = found.cloned() {
-            self.set_selection(found, cx);
+            self.select_match(found, cx);
         }
     }
 
