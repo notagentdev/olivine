@@ -35,7 +35,7 @@ pub(super) struct Slides {
     origin: VaultPath,
     texts: Vec<String>,
     index: usize,
-    editor: Entity<Editor>,
+    pub(super) editor: Entity<Editor>,
     _keys: Subscription,
     #[cfg(test)]
     embeds: Vec<(olivin_core::Link, olivin_editor::Embed)>,
@@ -150,11 +150,13 @@ impl Workspace {
             slides.embeds.clone_from(&resolved);
         }
         editor.update(cx, |editor, cx| editor.set_embeds(resolved, cx));
+        self.sync_web_pictures(cx);
         cx.notify();
     }
 
     fn end_slides(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.slides.take().is_some() {
+            self.sync_web_pictures(cx);
             self.focus_active(window, cx);
             cx.notify();
         }
