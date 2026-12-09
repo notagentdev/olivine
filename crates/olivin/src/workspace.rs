@@ -2451,6 +2451,8 @@ impl Workspace {
             },
             // The browser of the system is the host's to open, and it does not yet.
             WhiteboardEvent::OpenUrl(_) => {}
+            // The host does not serve the menu or the file picker yet.
+            WhiteboardEvent::Menu { .. } | WhiteboardEvent::PickFile { .. } => {}
         }
     }
 

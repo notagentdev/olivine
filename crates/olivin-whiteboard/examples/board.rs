@@ -45,6 +45,8 @@ fn main() {
                 WhiteboardEvent::Changed => eprintln!("board: changed"),
                 WhiteboardEvent::OpenFile(file) => eprintln!("board: open {file}"),
                 WhiteboardEvent::OpenUrl(url) => eprintln!("board: open url {url}"),
+                WhiteboardEvent::Menu { target, .. } => eprintln!("board: menu {target:?}"),
+                WhiteboardEvent::PickFile { kind, at } => eprintln!("board: pick {kind:?} at {at:?}"),
             });
             _subscription.detach();
             view
