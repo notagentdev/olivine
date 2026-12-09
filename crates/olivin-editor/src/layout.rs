@@ -14,12 +14,12 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Font, Hsla, Modifiers, MouseButton, Pixels, Point, SharedString, TextAlign, TextRun, Window,
-    WindowTextSystem, WrappedLine, fill, point, px, size,
+    App, Bounds, Font, Hsla, Modifiers, MouseButton, Pixels, Point, SharedString, TextAlign, TextRun,
+    TransformationMatrix, Window, WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
-use olivin_ui::{FONT_UI_SMALLER, Hue, RADIUS_S};
+use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, RADIUS_S, theme};
 
 use crate::Mode;
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
@@ -205,6 +205,12 @@ struct Paragraph {
     math_row: Option<Box<blocks::math::Row>>,
     formulas: Vec<SpanPicture>,
     shaped: Option<Rc<Shaped>>,
+    /// Where the lines of the paragraph stand: `<center>` and `align="center"`
+    /// of a block of HTML.
+    align: TextAlign,
+    /// Whether the paragraph draws the triangle of a `<details>`, and whether it
+    /// is open: a click on the line turns it.
+    details: Option<Rc<crate::html_block::Details>>,
 }
 
 impl Paragraph {
@@ -272,6 +278,9 @@ pub struct Layout {
     embed_revision: u64,
     /// What the blocks keep between frames.
     state: Rc<RefCell<blocks::State>>,
+    /// The frame drawn: how many times it was laid out, so that one click told
+    /// more than once is still one click.
+    frame: u64,
 }
 
 impl Default for Layout {
@@ -299,6 +308,7 @@ impl Layout {
             hide_caret_markup: false,
             embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
+            frame: 0,
         }
     }
 
@@ -336,6 +346,7 @@ impl Layout {
         scroll: Pixels,
         mode: Mode,
     ) -> Pixels {
+        self.frame = self.frame.wrapping_add(1);
         let hidden = self.hide_caret_markup || crate::reading::on(mode);
         let cursor = if hidden { usize::MAX } else { buffer.cursor() };
         let selection = if hidden { None } else { buffer.selection() };
@@ -518,6 +529,14 @@ impl Layout {
                     html.map(|html| (html, &state.embed)),
                 )
             });
+            // A heading of a block of HTML has the look of a heading, and is no
+            // heading of the note: only its size and line height change.
+            if let Some(kind) = drawn
+                .grade
+                .map_or_else(|| paragraph.line.as_ref().map(|line| line.kind), |grade| Some(LineKind::Heading(grade)))
+            {
+                (paragraph.font_size, paragraph.line_height) = blocks::metrics(kind, pass.font_size);
+            }
             let space = blocks::Space {
                 style: pass.style,
                 width: pass.width,
@@ -540,6 +559,9 @@ impl Layout {
                 Vec::new()
             };
             let pieces = pieces_of(&drawn, paragraph.start);
+            // Where a `<br>` is in the drawn text: a row starts there, at the same
+            // inset as the rest of the line.
+            let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
             if !pass.single_line {
                 // A field draws its text plain: no colour and no background of the
                 // Markdown shows in it.
@@ -549,6 +571,8 @@ impl Layout {
             paragraph.dots = drawn.dots;
             paragraph.label = drawn.label;
             paragraph.strip = drawn.strip;
+            paragraph.align = drawn.align;
+            paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
             if live {
                 paragraph.inset = drawn.inset;
                 paragraph.right = drawn.right;
@@ -612,6 +636,7 @@ impl Layout {
                     paragraph.shaped = None;
                 } else {
                     let display = timed!("display", Display::new(line, pieces));
+                    let breaks: Vec<usize> = breaks.iter().map(|&at| display.to_display(at)).collect();
                     paragraph.shaped = timed!(
                         "shape",
                         shape(
@@ -620,7 +645,7 @@ impl Layout {
                             &paragraph.faces,
                             paragraph.font_size,
                             wrap,
-                            &paragraph.formulas,
+                            Content { formulas: &paragraph.formulas, breaks: &breaks },
                             text_system,
                         )
                     )
@@ -740,6 +765,19 @@ impl Layout {
         else {
             return blocks::Answer::Pass;
         };
+        // A click on the line of a `<details>` opens or closes it, in every mode
+        // that draws it.
+        if let Some(details) = &paragraph.details
+            && button == MouseButton::Left
+        {
+            // A click is told to the editor more than once, and turns the details
+            // once: only the first of a frame counts.
+            if details.toggled.get() != self.frame {
+                details.toggled.set(self.frame);
+                details.open.set(!details.open.get());
+            }
+            return blocks::Answer::Repaint;
+        }
         if button == MouseButton::Left && !modifiers.shift && self.drawn_mode() != Mode::Reading {
             if let Some(row) = &paragraph.math_row
                 && let Some(own) = paragraph.own
@@ -810,15 +848,23 @@ impl Layout {
     /// The note is read again here, on a click only: the syntax of a link is not
     /// the link a click opens, so the parse of `olivin-markdown` is what counts.
     pub fn link_at(&self, text: &str, offset: usize) -> Option<Link> {
-        olivin_markdown::parse(text).links.into_iter().find(|link| link.range.contains(&offset))
+        olivin_markdown::parse(text)
+            .links
+            .into_iter()
+            .find(|link| link.range.contains(&offset))
+            .or_else(|| crate::html::link_at(text, offset))
     }
 
     /// The URL of the link at byte `offset` of `text`, if it opens one.
     pub fn url_at(&self, text: &str, offset: usize) -> Option<String> {
-        olivin_markdown::syntax(text).spans.iter().find_map(|span| match &span.kind {
-            SpanKind::Link { url: Some(url) } if span.range.contains(&offset) => Some(url.clone()),
-            _ => None,
-        })
+        olivin_markdown::syntax(text)
+            .spans
+            .iter()
+            .find_map(|span| match &span.kind {
+                SpanKind::Link { url: Some(url) } if span.range.contains(&offset) => Some(url.clone()),
+                _ => None,
+            })
+            .or_else(|| crate::html::url_at(text, offset))
     }
 
     /// The Markdown of the note as it was last read.
@@ -1284,7 +1330,7 @@ impl Layout {
                 let start = text.origin;
                 let painted = timed!(
                     "text",
-                    shaped.line.paint(start, paragraph.line_height, TextAlign::Left, Some(text), window, cx)
+                    shaped.line.paint(start, paragraph.line_height, paragraph.align, Some(text), window, cx)
                 );
                 if let Err(error) = painted {
                     eprintln!("olivin-editor: cannot paint a paragraph: {error}");
@@ -1304,9 +1350,29 @@ impl Layout {
                 row.paint(own, style, window, cx);
             }
             self.paint_fold(paragraph, origin, window, cx);
+            self.paint_details(paragraph, origin, window, cx);
         }
         #[cfg(test)]
         crate::timing::span("paint_text", &frame_start);
+    }
+
+    /// Paints the triangle of a `<details>`, in the gutter where a fold mark is.
+    fn paint_details(&self, paragraph: &Paragraph, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let Some(details) = &paragraph.details else { return };
+        let colors = theme(cx);
+        let icon = if details.open.get() { IconName::ChevronDown } else { IconName::ChevronRight };
+        let bounds = Bounds::new(
+            point(
+                origin.x + paragraph.inset - px(20.),
+                origin.y + paragraph.top + (paragraph.line_height - px(14.)) / 2.,
+            ),
+            size(px(14.), px(14.)),
+        );
+        if let Err(error) =
+            window.paint_svg(bounds, icon.path().into(), TransformationMatrix::unit(), colors.text_faint, cx)
+        {
+            eprintln!("olivin-editor: cannot paint the mark of a details: {error}");
+        }
     }
 
     /// Paints the language of a fence at the right end of its strip.
@@ -1524,6 +1590,12 @@ impl Layout {
         self.paragraphs.get(index).map(|paragraph| paragraph.font_size)
     }
 
+    /// Where the lines of the paragraph at `index` stand.
+    #[cfg(test)]
+    pub fn paragraph_align(&self, index: usize) -> Option<TextAlign> {
+        self.paragraphs.get(index).map(|paragraph| paragraph.align)
+    }
+
     /// The faces of the paragraph at `index`, relative to its start.
     #[cfg(test)]
     pub fn faces(&self, index: usize) -> &[(Range<usize>, Face)] {
@@ -1659,6 +1731,8 @@ fn paragraph(
         math_row: None,
         formulas: Vec::new(),
         shaped: known,
+        align: TextAlign::Left,
+        details: None,
     }
 }
 
@@ -1675,6 +1749,14 @@ fn estimated_height(line: &str, font_size: Pixels, line_height: Pixels, pass: &P
     px(lines * f32::from(line_height))
 }
 
+/// What a paragraph holds besides the text drawn: its pictures, and where a row
+/// of it starts whatever the width.
+#[derive(Clone, Copy)]
+struct Content<'a> {
+    formulas: &'a [SpanPicture],
+    breaks: &'a [usize],
+}
+
 /// Shapes one paragraph: the faces of its source, mapped onto the text drawn,
 /// at `width`.
 fn shape(
@@ -1683,9 +1765,10 @@ fn shape(
     faces: &[(Range<usize>, Face)],
     font_size: Pixels,
     wrap_width: Option<Pixels>,
-    formulas: &[SpanPicture],
+    content: Content<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Shaped> {
+    let Content { formulas, breaks } = content;
     let text: SharedString = SharedString::new(display.text());
     let drawn: Vec<(Range<usize>, Face)> =
         faces.iter().filter_map(|(range, face)| Some((display.range(range.clone())?, *face))).collect();
@@ -1695,9 +1778,11 @@ fn shape(
     let len = text.len();
     let objects: Vec<_> =
         formulas.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).collect();
-    let (line, boundaries) = if faces_of_runs.iter().any(|(_, face)| face.small) {
+    let (line, boundaries) = if !breaks.is_empty() || faces_of_runs.iter().any(|(_, face)| face.small) {
         let small: Vec<_> = faces_of_runs.iter().map(|(_, face)| face.small).collect();
-        let line = crate::html::Mixed::new(&text, &runs, &small, &objects, font_size, wrap_width, text_system);
+        let shaping =
+            crate::html::Shaping { runs: &runs, small: &small, objects: &objects, breaks, font_size, wrap: wrap_width };
+        let line = crate::html::Mixed::new(&text, &shaping, text_system);
         let boundaries = line.boundaries(len);
         (crate::html::TextLine::Mixed(line), boundaries)
     } else {

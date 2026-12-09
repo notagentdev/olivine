@@ -104,7 +104,9 @@ pub mod table_source;
 
 use std::ops::Range;
 
-use gpui::{AnyElement, App, Bounds, Context, Modifiers, MouseButton, Pixels, Point, Window, WindowTextSystem, px};
+use gpui::{
+    AnyElement, App, Bounds, Context, Modifiers, MouseButton, Pixels, Point, TextAlign, Window, WindowTextSystem, px,
+};
 use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
 use crate::Mode;
@@ -146,6 +148,13 @@ pub struct Drawn {
     pub band: bool,
     pub label: Option<String>,
     pub unwrapped: bool,
+    /// Where a `<br>` is, in source bytes: the text behind it starts a new row.
+    pub breaks: Vec<Range<usize>>,
+    /// Where the lines of the line stand: `<center>` and `align="center"`.
+    pub align: TextAlign,
+    /// The level of the heading the line is drawn with the look of, when a line
+    /// of a block of HTML is one: its look, not a heading of the note.
+    pub grade: Option<u8>,
 }
 
 /// Where the caret is, and what is selected, when a line is drawn.
@@ -335,6 +344,10 @@ pub(crate) fn draw_with_code(
         return Drawn::default();
     };
     let live = crate::reading::formats(mode);
+    // A block of HTML drawn without its tags draws its own text: neither the faint
+    // colour of the source of the block nor the looks of its tags are the ones it
+    // has, so both are left to the block.
+    let block = html.is_some_and(|(parsed, _)| parsed.block_drawn(mode, caret));
     let mut drawn = Drawn::default();
     if live {
         drawn.inset = live_inset(line);
@@ -349,7 +362,7 @@ pub(crate) fn draw_with_code(
     }
     match line.kind {
         LineKind::Heading(_) | LineKind::HeadingUnderline(_) => drawn.faces.push((line.range.clone(), Face::bold())),
-        LineKind::Html => drawn.faces.push((line.range.clone(), Face::mono(inline::Tone::Faint))),
+        LineKind::Html if !block => drawn.faces.push((line.range.clone(), Face::mono(inline::Tone::Faint))),
         // In Source mode the characters of a rule are drawn like any other.
         LineKind::Rule if live => rule::draw(&mut drawn, line, caret),
         kind if is_code(kind) => code::draw_with_colours(&mut drawn, syntax, line, text, code),
@@ -372,7 +385,9 @@ pub(crate) fn draw_with_code(
     if let Some((html, embeds)) = html {
         html.draw(&mut drawn, line, mode, caret, embeds);
     }
-    drawn.faces.extend(inline::faces(syntax, line));
+    if !block {
+        drawn.faces.extend(inline::faces(syntax, line));
+    }
     if live {
         // Last, so that the colour of a callout's title wins over the faint
         // colour of the markup it is written in.
