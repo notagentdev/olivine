@@ -327,10 +327,10 @@ impl Workspace {
         let Some(origin) = self.preview.shown.as_ref().map(|shown| shown.path.clone()) else { return };
         self.preview_close(cx);
         match link_action(self.session.index(), &origin, link) {
-            LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
+            LinkAction::Open(path) => self.open_at_part(&path, link, false, window, cx),
             LinkAction::Create(target) => {
                 let folder = self.configured_note_folder();
-                self.create_named(folder.as_ref(), &target, window, cx);
+                self.create_named(folder.as_ref(), &target, false, window, cx);
             }
             LinkAction::Nothing => {}
         }
@@ -343,7 +343,7 @@ impl Workspace {
             return;
         };
         self.preview_close(cx);
-        self.open_at_part(&path, &link, window, cx);
+        self.open_at_part(&path, &link, false, window, cx);
     }
 
     /// The popover, drawn over the window as a menu is.

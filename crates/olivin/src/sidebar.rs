@@ -47,6 +47,7 @@ const EDGE_STEP: f32 = 8.0;
 pub enum SidebarEvent {
     /// A file row was clicked.
     Open(VaultPath),
+    OpenRight(VaultPath),
     NewNote,
     NewCanvas,
     OpenGraph,
@@ -104,6 +105,7 @@ impl RowInfo {
 /// One entry of an open context menu, with what choosing it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MenuAction {
+    OpenRight(VaultPath),
     Rename(VaultPath),
     Delete(VaultPath),
     MergeNote(VaultPath),
@@ -121,6 +123,7 @@ enum MenuAction {
 impl MenuAction {
     fn label(&self) -> &'static str {
         match self {
+            Self::OpenRight(_) => "Open to the right",
             Self::Rename(_) => "Rename",
             Self::Delete(_) => "Delete",
             Self::MergeNote(_) => "Merge entire file with…",
@@ -680,6 +683,7 @@ impl Sidebar {
     fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         match action {
+            MenuAction::OpenRight(path) => cx.emit(SidebarEvent::OpenRight(path.clone())),
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
             MenuAction::Delete(path) => cx.emit(SidebarEvent::Delete(path.clone())),
             MenuAction::MergeNote(path) => cx.emit(SidebarEvent::MergeNote(path.clone())),
@@ -843,6 +847,9 @@ fn menu_actions(
         actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
         if !is_dir && path.kind() == FileKind::Note {
             actions.push(MenuAction::MergeNote(path.clone()));
+        }
+        if !is_dir {
+            actions.push(MenuAction::OpenRight(path.clone()));
         }
     }
     actions
@@ -1282,10 +1289,13 @@ mod tests {
             labels(Some((&folder, true)), false),
             ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
         );
-        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark", "Merge entire file with…"]);
+        assert_eq!(
+            labels(Some((&file, false)), false),
+            ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]
+        );
         assert_eq!(
             labels(Some((&file, false)), true),
-            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…"]
+            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…", "Open to the right"]
         );
         let marked = HashSet::from([file.clone()]);
         let actions = menu_actions(Some((&file, false)), false, &marked);
@@ -1399,6 +1409,7 @@ mod ui_tests {
         let place = |path: &Option<VaultPath>| path.as_ref().map_or("-".to_owned(), |path| path.as_str().to_owned());
         match event {
             SidebarEvent::Open(path) => format!("open {}", path.as_str()),
+            SidebarEvent::OpenRight(path) => format!("open {} to the right", path.as_str()),
             SidebarEvent::NewNote => "new note".to_owned(),
             SidebarEvent::NewCanvas => "new whiteboard".to_owned(),
             SidebarEvent::OpenGraph => "graph".to_owned(),
@@ -1448,11 +1459,14 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark", "Merge entire file with…"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]);
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…"]);
+        assert_eq!(
+            labels(&view, cx),
+            ["Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire file with…", "Open to the right"]
+        );
 
         click(&view, cx, "menu-item-2");
         assert!(!menu_open(&view, cx));

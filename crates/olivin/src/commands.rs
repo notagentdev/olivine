@@ -85,6 +85,11 @@ commands! {
     MergeNote, "composer:merge", "Merge current file with another file…", None;
     ExtractSelection, "composer:extract-selection", "Extract current selection…", None;
     ExtractHeading, "composer:extract-heading", "Extract this heading…", None;
+    SplitRight, "workspace:split-right", "Split right", None;
+    MoveTabRight, "workspace:move-tab-right", "Move tab to the group on the right", None;
+    MoveTabLeft, "workspace:move-tab-left", "Move tab to the group on the left", None;
+    FocusGroupRight, "workspace:focus-group-right", "Focus the group on the right", None;
+    FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
 }
 
 pub fn all() -> &'static [Command] {

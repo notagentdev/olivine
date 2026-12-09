@@ -13,7 +13,10 @@ use crate::modal::{self, Modal, ModalChrome, parts, split};
 use crate::palette::key_chips;
 
 // The palette uses the same keys, without CreateFromText.
-actions!(switcher, [SelectNext, SelectPrevious, OpenMarked, CreateFromText, CreateExtracted, DismissSwitcher]);
+actions!(
+    switcher,
+    [SelectNext, SelectPrevious, OpenMarked, OpenMarkedRight, CreateFromText, CreateExtracted, DismissSwitcher]
+);
 
 /// The key context the panel registers, and every key below asks for.
 pub const CONTEXT: &str = "Switcher";
@@ -25,6 +28,7 @@ pub enum SwitcherEvent {
     Query(String),
     /// A row was chosen: show that file.
     Open(VaultPath),
+    OpenRight(VaultPath),
     /// No row fits: make a note with this name.
     Create(String),
     /// The user left the switcher.
@@ -182,6 +186,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("down", SelectNext, Some(CONTEXT)),
         KeyBinding::new("up", SelectPrevious, Some(CONTEXT)),
         KeyBinding::new("enter", OpenMarked, Some(CONTEXT)),
+        KeyBinding::new("secondary-alt-enter", OpenMarkedRight, Some(CONTEXT)),
         KeyBinding::new("shift-enter", CreateFromText, Some(CONTEXT)),
         KeyBinding::new("secondary-enter", CreateExtracted, Some(CONTEXT)),
         KeyBinding::new("escape", DismissSwitcher, Some(CONTEXT)),
@@ -248,6 +253,13 @@ impl Render for Switcher {
                     Form::Quick => this.create(cx),
                     _ if this.confirmation.is_none() => this.choose_marked(Place::Start, cx),
                     _ => {}
+                }))
+            })
+            .when(matches!(self.form, Form::Quick), |panel| {
+                panel.on_action(cx.listener(|this, _: &OpenMarkedRight, _, cx| {
+                    if let Some(SwitcherEvent::Open(path)) = this.modal.selected().map(open) {
+                        cx.emit(SwitcherEvent::OpenRight(path));
+                    }
                 }))
             })
             .when(matches!(self.form, Form::Extract), |panel| {

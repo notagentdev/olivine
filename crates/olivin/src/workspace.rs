@@ -15,6 +15,8 @@ mod composer;
 mod counts;
 #[path = "daily.rs"]
 mod daily;
+#[path = "groups.rs"]
+mod groups;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
 #[path = "preview.rs"]
@@ -61,8 +63,8 @@ use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
-use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 use crate::tags::{TagsEvent, TagsPanel};
+use groups::{GroupId, Groups};
 
 #[path = "folds.rs"]
 mod folds;
@@ -147,6 +149,7 @@ enum TabKind {
 }
 
 struct Tab {
+    group: GroupId,
     target: Target,
     kind: TabKind,
     save: SaveState,
@@ -213,6 +216,7 @@ impl SaveState {
 enum Splitter {
     Sidebar,
     Links,
+    Group(GroupId),
 }
 
 /// A splitter being dragged: where the pointer and the panel started.
@@ -228,7 +232,7 @@ pub struct Workspace {
     session: Session,
     passages: passages::Passages,
     sidebar: Entity<Sidebar>,
-    tab_bar: Entity<TabBar>,
+    groups: Groups,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
@@ -334,7 +338,7 @@ impl Workspace {
     pub fn new(session: Session, warnings: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let graph_groups = graph_groups::load_from(&graph_groups::path(session.vault().root()));
         let sidebar = cx.new(|cx| Sidebar::new(session.vault().name(), session.entries().to_vec(), cx));
-        let tab_bar = cx.new(TabBar::new);
+        let groups = Groups::new(window, cx);
         let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
         let outline = cx.new(Outline::new);
@@ -374,13 +378,6 @@ impl Workspace {
             this.graph_bar_event(event, cx);
         })
         .detach();
-        cx.subscribe_in(&tab_bar, window, |this, _, event: &TabBarEvent, window, cx| match *event {
-            TabBarEvent::Activate(index) => this.activate(index, window, cx),
-            TabBarEvent::Close(index) => this.close(index, window, cx),
-            TabBarEvent::Move { from, to } => this.move_tab(from, to, cx),
-            TabBarEvent::NewNote => this.create_default_note(window, cx),
-        })
-        .detach();
 
         let mut status = warnings_line(&warnings);
         let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
@@ -402,7 +399,7 @@ impl Workspace {
             session,
             passages: passages::Passages::default(),
             sidebar,
-            tab_bar,
+            groups,
             graph_bar,
             links,
             unlinked: unlinked::Unlinked::default(),
@@ -460,7 +457,11 @@ impl Workspace {
 
     /// Opens a note or a whiteboard in a tab, or activates the tab it is in.
     pub fn open_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = position(&self.tabs, &Target::File(path.clone())) {
+        self.open_file(path, false, window, cx);
+    }
+
+    fn open_file(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(&Target::File(path.clone())) {
             return self.activate(index, window, cx);
         }
         if !self.check_passage_source(path, cx) {
@@ -489,7 +490,8 @@ impl Workspace {
             },
             FileKind::Other => return self.report(format!("{path} is not a note or a whiteboard"), cx),
         };
-        self.push_tab(Target::File(path.clone()), kind, window, cx);
+        let group = self.open_group(right, window, cx);
+        self.push_tab(Target::File(path.clone()), kind, group, window, cx);
         self.take_passage_edits(path, cx);
     }
 
@@ -502,7 +504,7 @@ impl Workspace {
         let graph = self.graph_data();
         let view = cx.new(GraphView::new);
         self.set_graph_view(&view, graph, cx);
-        self.push_tab(Target::Graph, TabKind::Graph(view), window, cx);
+        self.push_tab(Target::Graph, TabKind::Graph(view), self.groups.focused(), window, cx);
     }
 
     /// Writes every unsaved tab now.
@@ -521,7 +523,7 @@ impl Workspace {
         position(&self.tabs, target)
     }
 
-    fn push_tab(&mut self, target: Target, kind: TabKind, window: &mut Window, cx: &mut Context<Self>) {
+    fn push_tab(&mut self, target: Target, kind: TabKind, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         match &kind {
             TabKind::Note(view) => {
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
@@ -543,33 +545,19 @@ impl Workspace {
                 .detach();
             }
         }
-        self.tabs.push(Tab { target, kind, save: SaveState::default(), file_texts: HashMap::new() });
+        self.tabs.push(Tab { group, target, kind, save: SaveState::default(), file_texts: HashMap::new() });
         let index = self.tabs.len() - 1;
         self.show_file_texts(index, &[], cx);
-        self.refresh(cx);
         self.activate(index, window, cx);
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
-        let handle = match &tab.kind {
-            TabKind::Note(view) => view.focus_handle(cx),
-            TabKind::Canvas(view) => view.focus_handle(cx),
-            TabKind::Graph(view) => view.focus_handle(cx),
-        };
-        let target = tab.target.clone();
-        self.active = Some(index);
-        if !self.history_hold {
-            self.history.push(target);
-        }
-        window.focus(&handle);
-        self.refresh(cx);
-        self.set_links(cx);
-        self.set_outline(cx);
-        self.set_properties(cx);
-        self.show_embeds(index, cx);
-        self.show_mentions(cx);
-        self.refresh_unlinked(false, cx);
+        let group = tab.group;
+        let local = self.tab_indexes(group).position(|candidate| candidate == index);
+        self.groups.set_active(group, local);
+        self.groups.focus(group);
+        self.update_active(window, cx);
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,26 +571,15 @@ impl Workspace {
         if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
             return;
         }
-        let len = self.tabs.len();
         let was_active = self.active == Some(index);
         self.forget_passage_tab(index);
-        self.tabs.remove(index);
-        self.active = active_after_close(len, self.active, index);
-        match self.active {
-            Some(next) if was_active => self.activate(next, window, cx),
-            _ => {
-                // Without a tab there is nothing to type into, and the workspace
-                // keys need something focused inside it.
-                if self.active.is_none() {
-                    window.focus(&self.chrome);
-                }
-                self.refresh(cx);
-                self.set_links(cx);
-                self.set_outline(cx);
-                self.set_properties(cx);
-                self.show_mentions(cx);
-                self.refresh_unlinked(false, cx);
-            }
+        let tab = self.take_group_tab(index);
+        self.groups.remove_empty(tab.group);
+        if was_active {
+            self.update_active(window, cx);
+        } else {
+            self.sync_active_index();
+            self.refresh(cx);
         }
     }
 
@@ -672,13 +649,7 @@ impl Workspace {
     /// Relabels the tabs, marks the active file in the sidebar, the bar and the graph.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let active = self.active.filter(|index| *index < self.tabs.len());
-        let labels: Vec<TabLabel> = self
-            .tabs
-            .iter()
-            .map(|tab| TabLabel { title: title(&tab.target), dirty: tab.save.dirty, icon: tab_icon(&tab.kind) })
-            .collect();
-        let bar = self.tab_bar.clone();
-        bar.update(cx, |bar, cx| bar.set_tabs(labels, active, cx));
+        self.refresh_group_bars(cx);
 
         let file = active.and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned();
         if let Some(note) = self.active_note() {
@@ -1147,6 +1118,7 @@ impl Workspace {
     }
 
     /// The pieces of the breadcrumb of the active tab.
+    #[cfg(test)]
     fn crumbs(&self) -> Vec<(Crumb, String)> {
         match self.active.and_then(|index| self.tabs.get(index)) {
             Some(tab) => crumbs(&tab.target),
@@ -1209,7 +1181,7 @@ impl Workspace {
     }
 
     /// The window header: the left panel's two icons, the tabs, the links toggle.
-    fn header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn header(&self, widths: &[f32], cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let search_shown = self.search.is_some();
         let bookmarks_shown = self.bookmarks_shown;
@@ -1244,7 +1216,7 @@ impl Workspace {
             hover(links_shown),
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
-        let tab_bar = self.tab_bar.clone();
+        let split = self.groups.is_split();
 
         div()
             .flex()
@@ -1254,6 +1226,7 @@ impl Workspace {
             .h(px(HEADER_HEIGHT))
             .w_full()
             .bg(theme.tab_strip)
+            .when(split, |header| header.relative())
             .child(named(
                 div()
                     .flex()
@@ -1262,21 +1235,32 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(RIBBON_WIDTH + self.sidebar_width))
+                    .w(px(RIBBON_WIDTH + self.sidebar_width + if split { SPLITTER_WIDTH } else { 0. }))
                     .pl(px(FLOAT_GAP))
                     .child(files)
                     .child(search)
                     .child(bookmarks),
                 "header-left",
             ))
-            .child(div().flex().h_full().flex_1().min_w(px(0.)).child(tab_bar))
-            .child(div().flex().items_center().pr(px(FLOAT_GAP)).child(links))
+            .child(self.group_strips(widths, cx))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .pr(px(FLOAT_GAP))
+                    .when(split && links_shown, |right| {
+                        right.flex_none().w(px(self.links_width + SPLITTER_WIDTH)).justify_end()
+                    })
+                    .when(split && !links_shown, |right| right.absolute().right_0())
+                    .child(links),
+            )
             .into_any_element()
     }
 
     /// The line between a panel and the document, 9 wide: the border line and
     /// 4 on each side of it that also take the pointer.
-    fn splitter(&self, panel: Splitter, name: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    fn splitter(&self, panel: Splitter, name: impl Into<String>, cx: &mut Context<Self>) -> AnyElement {
+        let name = name.into();
         let theme = theme(cx).clone();
         let (accent, border) = (theme.accent, theme.border);
         let dragging = self.splitter_drag.is_some_and(|drag| drag.panel == panel);
@@ -1304,8 +1288,8 @@ impl Workspace {
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                this.begin_splitter_drag(panel, f32::from(event.position.x));
+            cx.listener(move |this, event: &MouseDownEvent, window, _| {
+                this.begin_splitter_drag(panel, f32::from(event.position.x), window);
             }),
         )
         .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -1317,7 +1301,7 @@ impl Workspace {
     }
 
     /// The line above the document: back and forward, and where the user is.
-    fn view_header(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn view_header(&self, tab: Option<&Tab>, focused: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let back_colour = if self.history.can_back() { theme.text_muted } else { theme.text_faint };
         let forward_colour = if self.history.can_forward() { theme.text_muted } else { theme.text_faint };
@@ -1325,8 +1309,8 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)));
         let forward = chrome_icon_button("nav-forward", IconName::ArrowRight, &theme, forward_colour, theme.text)
             .on_click(cx.listener(|this, _, window, cx| this.go_forward(window, cx)));
-        let crumbs: Vec<AnyElement> = self
-            .crumbs()
+        let crumbs: Vec<AnyElement> = tab
+            .map_or_else(Vec::new, |tab| crumbs(&tab.target))
             .into_iter()
             .map(|(crumb, text)| {
                 let colour = match crumb {
@@ -1342,7 +1326,8 @@ impl Workspace {
             Mode::Source => (IconName::Code, "Source mode"),
             Mode::Reading => (IconName::Eye, "Reading view"),
         };
-        let mode_button = self.note_shown().then(|| {
+        let note = matches!(tab, Some(Tab { kind: TabKind::Note(_), .. }));
+        let mode_button = note.then(|| {
             chrome_icon_button("editor-mode", mode.0, &theme, theme.text_muted, theme.text)
                 .tooltip(olivin_ui::tooltip(mode.1))
                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1361,7 +1346,7 @@ impl Workspace {
             .h(px(VIEW_HEADER_HEIGHT))
             .w_full()
             .bg(theme.background)
-            .track_focus(&self.chrome)
+            .when(!self.groups.is_split(), |header| header.track_focus(&self.chrome))
             .child(
                 div().flex().flex_row().items_center().gap_1().w(px(60.)).pl(px(FLOAT_GAP)).child(back).child(forward),
             )
@@ -1381,7 +1366,7 @@ impl Workspace {
                     .w(px(60.))
                     .flex_shrink_0()
                     .pr(px(FLOAT_GAP))
-                    .children(self.note_shown().then(|| self.note_menu_button(cx)))
+                    .children(note.then(|| self.note_menu_button(focused, cx)))
                     .children(mode_button),
             )
             .into_any_element()
@@ -1474,6 +1459,10 @@ impl Workspace {
                 let path = path.clone();
                 self.dismiss_modal(window, cx);
                 self.open_path(&path, window, cx);
+            }
+            SwitcherEvent::OpenRight(path) => {
+                self.dismiss_modal(window, cx);
+                self.open_file(path, true, window, cx);
             }
             SwitcherEvent::Create(name) => {
                 let name = name.clone();
@@ -1730,32 +1719,34 @@ impl Workspace {
 
     /// Shows the tab numbered `number`, counting from one. Nine is the last tab.
     fn select_numbered(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let index = if number == 9 {
-            self.tabs.len().checked_sub(1)
-        } else {
-            Some(number.saturating_sub(1)).filter(|index| *index < self.tabs.len())
-        };
+        let group = self.groups.focused();
+        let index =
+            if number == 9 { self.tab_indexes(group).last() } else { self.tab_index(group, number.saturating_sub(1)) };
         if let Some(index) = index {
             self.activate(index, window, cx);
         }
     }
 
     /// Puts the tabs in a new order: the active document stays active.
-    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
-        if from == to || self.tabs.get(from).is_none() || to >= self.tabs.len() {
+    fn move_tab(&mut self, group: GroupId, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to {
             return;
         }
-        let tab = self.tabs.remove(from);
-        self.tabs.insert(to, tab);
-        self.active = self.active.map(|index| moved_index(index, from, to));
+        let (Some(start), Some(end)) = (self.tab_index(group, from), self.tab_index(group, to)) else { return };
+        let tab = self.tabs.remove(start);
+        self.tabs.insert(end, tab);
+        let active = self.groups.active(group).map(|index| moved_index(index, from, to));
+        self.groups.set_active(group, active);
+        self.sync_active_index();
         self.refresh(cx);
     }
 
     /// Starts a drag of `panel`'s splitter at `x`.
-    fn begin_splitter_drag(&mut self, panel: Splitter, x: f32) {
+    fn begin_splitter_drag(&mut self, panel: Splitter, x: f32, window: &Window) {
         let start_width = match panel {
             Splitter::Sidebar => self.sidebar_width,
             Splitter::Links => self.links_width,
+            Splitter::Group(id) => self.group_width(id, window).unwrap_or_default(),
         };
         self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
     }
@@ -1764,27 +1755,37 @@ impl Workspace {
     /// the least width the document keeps.
     fn drag_splitter(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
         let Some(drag) = self.splitter_drag else { return };
-        let fixed = f32::from(window.bounds().size.width) - RIBBON_WIDTH - SPLITTER_WIDTH - DOCUMENT_MIN_WIDTH;
+        if let Splitter::Group(left) = drag.panel {
+            self.drag_group_splitter(left, drag.start_width + x - drag.start_x, window, cx);
+            return;
+        }
+        let minimum = self.groups.minimum_width().max(DOCUMENT_MIN_WIDTH);
+        let fixed = f32::from(window.bounds().size.width) - RIBBON_WIDTH - SPLITTER_WIDTH - minimum;
         // The links panel is to the right of its splitter: it grows leftwards.
         let (delta, taken) = match drag.panel {
             Splitter::Sidebar => {
                 (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
             }
             Splitter::Links => (drag.start_x - x, self.sidebar_width + SPLITTER_WIDTH),
+            Splitter::Group(_) => return,
         };
         let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         match drag.panel {
             Splitter::Sidebar => self.sidebar_width = width,
             Splitter::Links => self.links_width = width,
+            Splitter::Group(_) => return,
         }
         cx.notify();
     }
 
     /// Ends a splitter drag: the widths stay in the settings file.
     fn end_splitter_drag(&mut self, cx: &mut Context<Self>) {
-        if self.splitter_drag.take().is_some() {
-            self.save_settings(cx);
+        if let Some(drag) = self.splitter_drag.take() {
+            if !matches!(drag.panel, Splitter::Group(_)) {
+                self.save_settings(cx);
+            }
+            cx.notify();
         }
     }
 
@@ -1793,6 +1794,7 @@ impl Workspace {
         match panel {
             Splitter::Sidebar => self.sidebar_width = settings::SIDEBAR_WIDTH,
             Splitter::Links => self.links_width = settings::LINKS_WIDTH,
+            Splitter::Group(left) => return self.equal_group_splitter(left, cx),
         }
         self.save_settings(cx);
         cx.notify();
@@ -1800,13 +1802,14 @@ impl Workspace {
 
     /// Shows the next tab, or with `forward` false the previous one. The ends wrap.
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let len = self.tabs.len();
-        if len == 0 {
-            return;
+        let group = self.groups.focused();
+        let len = self.tab_indexes(group).count();
+        if let Some(current) = self.groups.active(group).filter(|_| len > 0) {
+            let next = if forward { (current + 1) % len } else { (current + len - 1) % len };
+            if let Some(index) = self.tab_index(group, next) {
+                self.activate(index, window, cx);
+            }
         }
-        let current = self.active.unwrap_or(0) % len;
-        let index = if forward { (current + 1) % len } else { (current + len - 1) % len };
-        self.activate(index, window, cx);
     }
 
     fn graph_data(&self) -> GraphData {
@@ -1956,6 +1959,7 @@ impl Workspace {
     fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
+            SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
@@ -2000,8 +2004,19 @@ impl Workspace {
     }
 
     fn create_note(&mut self, folder: Option<&VaultPath>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.create_note_in(folder, name, false, window, cx);
+    }
+
+    fn create_note_in(
+        &mut self,
+        folder: Option<&VaultPath>,
+        name: &str,
+        right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match self.session.create_note(folder, name) {
-            Ok(path) => self.opened(path, cx, window),
+            Ok(path) => self.opened_in(path, right, cx, window),
             Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
         }
     }
@@ -2015,15 +2030,26 @@ impl Workspace {
 
     /// A file the app just made: refresh what lists files, then show it.
     fn opened(&mut self, path: VaultPath, cx: &mut Context<Self>, window: &mut Window) {
+        self.opened_in(path, false, cx, window);
+    }
+
+    fn opened_in(&mut self, path: VaultPath, right: bool, cx: &mut Context<Self>, window: &mut Window) {
         let change = Change { entries: true, graph: true, paths: vec![path.clone()] };
         self.changed(change, cx);
-        self.open_path(&path, window, cx);
+        self.open_file(&path, right, window, cx);
     }
 
     /// Creates a note called `target`, as a link or a graph node named it.
-    fn create_named(&mut self, folder: Option<&VaultPath>, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_named(
+        &mut self,
+        folder: Option<&VaultPath>,
+        target: &str,
+        right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match note_place(folder, target) {
-            Some((folder, name)) => self.create_note(folder.as_ref(), &name, window, cx),
+            Some((folder, name)) => self.create_note_in(folder.as_ref(), &name, right, window, cx),
             None => self.report(format!("cannot create a note called {target}"), cx),
         }
     }
@@ -2053,11 +2079,13 @@ impl Workspace {
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
                 let Some(from) = self.link_origin(index, view, source, cx) else { return };
+                let modifiers = window.modifiers();
+                let right = modifiers.secondary() && modifiers.alt;
                 match link_action(self.session.index(), &from, link) {
-                    LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
+                    LinkAction::Open(path) => self.open_at_part(&path, link, right, window, cx),
                     LinkAction::Create(target) => {
                         let folder = self.configured_note_folder();
-                        self.create_named(folder.as_ref(), &target, window, cx);
+                        self.create_named(folder.as_ref(), &target, right, window, cx);
                     }
                     LinkAction::Nothing => {}
                 }
@@ -2123,7 +2151,7 @@ impl Workspace {
     fn node_activated(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match node_action(id) {
             NodeAction::Open(path) => self.open_path(&path, window, cx),
-            NodeAction::Create(target) => self.create_named(None, &target, window, cx),
+            NodeAction::Create(target) => self.create_named(None, &target, false, window, cx),
             NodeAction::Ignore => {}
         }
     }
@@ -2177,15 +2205,9 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme(cx).clone();
         self.preview_check();
-        let document: Option<AnyElement> =
-            self.active.and_then(|index| self.tabs.get(index)).map(|tab| match &tab.kind {
-                TabKind::Note(view) => view.clone().into_any_element(),
-                TabKind::Canvas(view) => view.clone().into_any_element(),
-                TabKind::Graph(view) => view.clone().into_any_element(),
-            });
         // The search panel stands in place of the file tree while it is shown.
         let left: AnyElement = match self.search.clone() {
             Some(panel) => panel.into_any_element(),
@@ -2197,11 +2219,10 @@ impl Render for Workspace {
             .clone()
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element));
-        let (graph_bar, right_panel) = (self.graph_bar.clone(), self.right_panel(cx));
-        let (graph_shown, links_shown) = (self.graph_shown(), self.links_shown);
-        let chrome = self.chrome.clone();
-        let (header, ribbon, view_header, status_box) =
-            (self.header(cx), self.ribbon(cx), self.view_header(cx), self.status_box(cx));
+        let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
+        let widths = self.layout_groups(window);
+        let (header, ribbon, centre) = (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, cx));
+        let tab_menu = self.tab_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
             self.splitter(Splitter::Links, "splitter-right", cx),
@@ -2258,6 +2279,21 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
             .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
+            .on_action(
+                cx.listener(|this, _: &keys::SplitRight, window, cx| this.move_active_to_group(true, true, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
+                this.move_active_to_group(true, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
+                this.move_active_to_group(false, false, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &keys::FocusGroupRight, window, cx| this.focus_neighbour(true, window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| this.focus_neighbour(false, window, cx)),
+            )
             .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
             .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
@@ -2293,35 +2329,7 @@ impl Render for Workspace {
                         div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
                     )
                     .child(left_splitter)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w(px(0.))
-                            .h_full()
-                            .overflow_hidden()
-                            .child(view_header)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .relative()
-                                    .overflow_hidden()
-                                    .child(named(div().size_full(), "document").children(document))
-                                    .when(graph_shown, |this| {
-                                        this.child(
-                                            div()
-                                                .absolute()
-                                                .top(px(FLOAT_GAP))
-                                                .right(px(FLOAT_GAP))
-                                                .occlude()
-                                                .track_focus(&chrome)
-                                                .child(graph_bar),
-                                        )
-                                    })
-                                    .child(status_box),
-                            ),
-                    )
+                    .child(centre)
                     .when(links_shown, |this| {
                         this.child(right_splitter)
                             .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
@@ -2335,6 +2343,8 @@ impl Render for Workspace {
             .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
+            .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
             .children(self.preview_element(cx))

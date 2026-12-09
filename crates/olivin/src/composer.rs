@@ -113,6 +113,8 @@ impl Workspace {
                         this.extract_passage(extraction, Destination::New(name), cx);
                     }
                 }
+                // A picker of the composer has no group to open into.
+                SwitcherEvent::OpenRight(_) => {}
                 SwitcherEvent::Dismiss => this.dismiss_modal(window, cx),
             }
         })

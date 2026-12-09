@@ -57,34 +57,37 @@ pub(super) struct NoteMenu {
 }
 
 impl Workspace {
-    pub(super) fn note_menu_button(&self, cx: &mut Context<Self>) -> Div {
+    pub(super) fn note_menu_button(&self, focused: bool, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx).clone();
         let button = chrome_icon_button("note-menu", IconName::Ellipsis, &theme, theme.text_muted, theme.text)
             .tooltip(tooltip("More options"))
             .on_click(cx.listener(|this, _, window, cx| this.open_note_menu(window, cx)));
-        div().relative().flex_none().child(button).when_some(self.note_menu.as_ref(), |this, menu| {
-            let items = ITEMS.into_iter().map(|(id, label)| {
-                menu_item(format!("note-menu-{id}"), label, theme.text, &theme).on_click(cx.listener(
-                    move |this, _, window, cx| {
-                        this.note_menu = None;
-                        this.run_command(id, window, cx);
-                        cx.notify();
-                    },
+        div().relative().flex_none().child(button).when_some(
+            self.note_menu.as_ref().filter(|_| focused),
+            |this, menu| {
+                let items = ITEMS.into_iter().map(|(id, label)| {
+                    menu_item(format!("note-menu-{id}"), label, theme.text, &theme).on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.note_menu = None;
+                            this.run_command(id, window, cx);
+                            cx.notify();
+                        },
+                    ))
+                });
+                this.child(deferred(
+                    named(menu_surface(&theme).absolute().top(relative(1.)).right_0(), "note-menu-popup")
+                        .track_focus(&menu.focus)
+                        .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                            if event.keystroke.key == "escape" {
+                                cx.stop_propagation();
+                                this.dismiss_note_menu(window, cx);
+                            }
+                        }))
+                        .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss_note_menu(window, cx)))
+                        .children(items),
                 ))
-            });
-            this.child(deferred(
-                named(menu_surface(&theme).absolute().top(relative(1.)).right_0(), "note-menu-popup")
-                    .track_focus(&menu.focus)
-                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.dismiss_note_menu(window, cx);
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _, window, cx| this.dismiss_note_menu(window, cx)))
-                    .children(items),
-            ))
-        })
+            },
+        )
     }
 
     fn open_note_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
