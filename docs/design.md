@@ -48,6 +48,21 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
 buttons: Files (`Files`) and Search (`Search`); the one whose panel is shown is `accent_text`. At the right end: the
 toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel is shown.
 
+**Title bar.** The window has no title bar of the system above the header: the header is the title bar (c).
+
+- macOS: the three buttons of the system float over the left end of the header, in the middle of its height. The
+  content of the header starts 80 from the left edge of the window. In full screen the system hides its buttons and
+  the content starts at its usual place.
+- Windows, and Linux when the system draws no decorations: three caption buttons at the right end of the header, in
+  the order minimise, maximise (restore while the window is maximised), close. Each is 46 wide and as high as the
+  header; its sign is 10 wide in `text_muted`; under the pointer the button is `control_hover` and the sign `text`,
+  the close button `error`. Between the toggle of the links panel and the buttons: 12.
+- Linux when the system draws the decorations: the header is as it was, below the title bar of the system.
+- Every part of the header that is no button and no tab moves the window. A double click there does what a double
+  click on a title bar does on that system.
+- The picker and the loading screen have the same strip at their top, 40 high, with nothing in it but the caption
+  buttons where the app draws them: the window can be moved, minimised and closed on every screen.
+
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
 200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
 - The active tab: background `background`, text `text`, the two top corners `RADIUS_M` (m). The header has no bottom

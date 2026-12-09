@@ -2820,3 +2820,31 @@ impl Editor {
   group, the status line says "No group here" (c).
 - Not built: a file dragged from the tree onto a board; "Select all", undo, redo and paste in the menu of the
   board; colours in the menu (the bar above the selection has them).
+
+## Stage 5, wave 9
+
+### olivin (the app): the header is the title bar
+
+The look is `docs/design.md`, "Window", "Title bar".
+
+- The window is opened without a title bar of the system on macOS and Windows: a transparent title bar with the
+  buttons of the system on macOS, a hidden one on Windows. On Linux the app asks for the decorations of the system
+  and draws its own caption buttons only when it does not get them (`Window::window_decorations`).
+- One function without gpui decides, from the platform, the kind of decoration and full screen, how far the content
+  of the header starts from the left and whether the app draws caption buttons. The views ask it; tests call it for
+  all three platforms on any machine.
+- Caption buttons (`debug_selector`: `window-minimize`, `window-maximize`, `window-close`): on Windows each is the
+  control area of its kind (`WindowControlArea::Min`, `Max`, `Close`), so the system does the work, snap layouts
+  included; on Linux a click minimises, zooms or closes the window. The middle button shows the sign of "restore"
+  while the window is maximised.
+- Moving: the free parts of the header are the control area `WindowControlArea::Drag` (Windows); on Linux a press
+  there followed by a move starts the move of the window (`Window::start_window_move`); on macOS the system moves
+  the window by its transparent title bar. A double click on a free part: `Window::titlebar_double_click` on macOS,
+  `Window::zoom_window` on Linux, the system on Windows.
+- A button or a tab in the header never moves the window, and the header does not take a click that belongs to
+  them.
+- The picker and the loading screen have the strip too (the same rules, no tabs).
+- Not built: the edges that resize a Linux window without decorations of the system; an app menu button on
+  Windows and Linux; the window menu on a right click. Known: gpui 0.2.2 has no `start_window_move` on macOS, so
+  there the system alone moves the window, and a drag that starts on a tab inside the strip of the system may move
+  the window (to be looked at in a window).
