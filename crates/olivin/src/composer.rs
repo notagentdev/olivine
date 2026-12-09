@@ -181,9 +181,7 @@ impl Workspace {
         }
         match self.session.delete(source) {
             Ok(change) => {
-                if let Some(index) = self.index_of(&Target::File(source.clone())) {
-                    self.close(index, window, cx);
-                }
+                self.close_path_tabs(source, window, cx);
                 self.bookmarks_forget(source, cx);
                 self.changed(change, cx);
                 self.open_path(target, window, cx);
@@ -237,10 +235,7 @@ impl Workspace {
         }
         let edit = Edit { range: 0..original.len(), text };
         self.edit_passage(path, original, &edit, cx).ok_or_else(|| format!("could not edit {path}"))?;
-        if let Some(index) = self.index_of(&Target::File(path.clone()))
-            && let Some(tab) = self.tabs.get_mut(index)
-        {
-            tab.save.changed();
+        if let Some(index) = self.index_of(&Target::File(path.clone())) {
             self.save(index, cx);
             if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
                 return Err(format!("could not save {path}"));
