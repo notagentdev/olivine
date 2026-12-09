@@ -71,16 +71,18 @@ pub(crate) enum Section {
     Hotkeys,
     Daily,
     Templates,
+    Unique,
     Recovery,
 }
 
-const SECTIONS: [(Section, &str, &str); 7] = [
+const SECTIONS: [(Section, &str, &str); 8] = [
     (Section::Editor, "editor", "Editor"),
     (Section::Files, "files", "Files and links"),
     (Section::Appearance, "appearance", "Appearance"),
     (Section::Hotkeys, "hotkeys", "Hotkeys"),
     (Section::Daily, "daily", "Daily notes"),
     (Section::Templates, "templates", "Templates"),
+    (Section::Unique, "unique", "Unique notes"),
     (Section::Recovery, "recovery", "File recovery"),
 ];
 
@@ -96,12 +98,15 @@ pub(crate) enum FieldId {
     TemplateFolder,
     TemplateDate,
     TemplateTime,
+    UniqueFormat,
+    UniqueFolder,
+    UniqueTemplate,
     RecoveryEvery,
     RecoveryKeep,
     Filter,
 }
 
-const FIELDS: [FieldId; 12] = [
+const FIELDS: [FieldId; 15] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
@@ -111,6 +116,9 @@ const FIELDS: [FieldId; 12] = [
     FieldId::TemplateFolder,
     FieldId::TemplateDate,
     FieldId::TemplateTime,
+    FieldId::UniqueFormat,
+    FieldId::UniqueFolder,
+    FieldId::UniqueTemplate,
     FieldId::RecoveryEvery,
     FieldId::RecoveryKeep,
     FieldId::Filter,
@@ -129,6 +137,9 @@ impl FieldId {
             Self::TemplateFolder => ("templates-folder", "No template folder"),
             Self::TemplateDate => ("templates-date", "YYYY-MM-DD"),
             Self::TemplateTime => ("templates-time", "HH:mm"),
+            Self::UniqueFormat => ("unique-format", "YYYYMMDDHHmm"),
+            Self::UniqueFolder => ("unique-folder", "Vault folder"),
+            Self::UniqueTemplate => ("unique-template", "No template"),
             Self::RecoveryEvery => ("recovery-every", "Minutes"),
             Self::RecoveryKeep => ("recovery-keep", "Days"),
             Self::Filter => ("filter", "Filter"),
@@ -137,7 +148,7 @@ impl FieldId {
 
     /// Whether the text is a date format, and so has a line under it with today in it.
     fn is_date_format(self) -> bool {
-        matches!(self, Self::DailyFormat | Self::TemplateDate | Self::TemplateTime)
+        matches!(self, Self::DailyFormat | Self::TemplateDate | Self::TemplateTime | Self::UniqueFormat)
     }
 }
 
@@ -190,6 +201,9 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         FieldId::TemplateFolder => path(&config.templates.folder),
         FieldId::TemplateDate => config.templates.date_format.clone(),
         FieldId::TemplateTime => config.templates.time_format.clone(),
+        FieldId::UniqueFormat => config.unique.format.clone(),
+        FieldId::UniqueFolder => path(&config.unique.folder),
+        FieldId::UniqueTemplate => path(&config.unique.template),
         FieldId::RecoveryEvery => config.recovery.every_minutes.to_string(),
         FieldId::RecoveryKeep => config.recovery.keep_days.to_string(),
         FieldId::Filter => String::new(),
@@ -216,6 +230,9 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::TemplateFolder => set(optional(), |folder| config.templates.folder = folder),
         FieldId::TemplateDate => set(format(), |format| config.templates.date_format = format),
         FieldId::TemplateTime => set(format(), |format| config.templates.time_format = format),
+        FieldId::UniqueFormat => set(format(), |format| config.unique.format = format),
+        FieldId::UniqueFolder => set(optional(), |folder| config.unique.folder = folder),
+        FieldId::UniqueTemplate => set(optional(), |template| config.unique.template = template),
         FieldId::RecoveryEvery => set(count(), |count| config.recovery.every_minutes = count),
         FieldId::RecoveryKeep => set(count(), |count| config.recovery.keep_days = count),
         FieldId::Filter => true,
@@ -330,7 +347,7 @@ impl SettingsView {
         self.fields.iter().find(|(field, _)| *field == id).map(|(_, editor)| editor)
     }
 
-    fn text(&self, id: FieldId, cx: &App) -> String {
+    pub(crate) fn text(&self, id: FieldId, cx: &App) -> String {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
@@ -793,6 +810,23 @@ impl SettingsView {
                     "Time format",
                     "How a template writes the time.",
                     self.field_with_preview(FieldId::TemplateTime, window, cx),
+                ),
+            ],
+            Section::Unique => vec![
+                row(
+                    "Format",
+                    "How the name of a unique note is written.",
+                    self.field_with_preview(FieldId::UniqueFormat, window, cx),
+                ),
+                row(
+                    "Folder",
+                    "The folder unique notes are made in. Empty: where new notes go.",
+                    self.field_with_preview(FieldId::UniqueFolder, window, cx),
+                ),
+                row(
+                    "Template",
+                    "The note a new unique note starts from.",
+                    self.field_with_preview(FieldId::UniqueTemplate, window, cx),
                 ),
             ],
             Section::Recovery => vec![

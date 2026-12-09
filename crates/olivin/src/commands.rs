@@ -77,6 +77,8 @@ commands! {
     InsertDate, "editor:insert-date", "Insert current date", None;
     InsertTime, "editor:insert-time", "Insert current time", None;
     OpenFileRecovery, "app:file-recovery", "Open file recovery", None;
+    RandomNote, "app:random-note", "Open random note", None;
+    NewUniqueNote, "app:new-unique-note", "Create new unique note", None;
 }
 
 pub fn all() -> &'static [Command] {
