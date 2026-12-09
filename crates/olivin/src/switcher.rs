@@ -42,6 +42,7 @@ struct RowData {
 /// A quick way to a note by name, or to a new one.
 pub struct Switcher {
     modal: Modal<RowData>,
+    create: bool,
 }
 
 impl EventEmitter<SwitcherEvent> for Switcher {}
@@ -54,7 +55,11 @@ impl Focusable for Switcher {
 
 impl Switcher {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        Self { modal: Modal::new("Find or create a note…", SwitcherEvent::Query, cx) }
+        Self { modal: Modal::new("Find or create a note…", SwitcherEvent::Query, cx), create: true }
+    }
+
+    pub(crate) fn templates(cx: &mut Context<Self>) -> Self {
+        Self { modal: Modal::new("Insert template…", SwitcherEvent::Query, cx), create: false }
     }
 
     /// Shows `matches`, most wanted first, the first row marked.
@@ -83,7 +88,7 @@ impl Switcher {
     /// Emits `Create` for the field's text, unless it is blank.
     fn create(&mut self, cx: &mut Context<Self>) {
         let name = self.query(cx).trim().to_string();
-        if !name.is_empty() {
+        if self.create && !name.is_empty() {
             cx.emit(SwitcherEvent::Create(name));
         }
     }
@@ -141,7 +146,7 @@ impl Render for Switcher {
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.modal.navigate(true, cx)))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.modal.navigate(false, cx)))
             .on_action(cx.listener(Self::open_marked))
-            .on_action(cx.listener(|this, _: &CreateFromText, _, cx| this.create(cx)))
+            .when(self.create, |panel| panel.on_action(cx.listener(|this, _: &CreateFromText, _, cx| this.create(cx))))
             .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(SwitcherEvent::Dismiss)))
     }
 }

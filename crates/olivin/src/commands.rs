@@ -60,6 +60,12 @@ commands! {
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
     CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
     CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;
+    DailyToday, "daily:open-today", "Open today's daily note", None;
+    DailyPrevious, "daily:open-previous", "Open previous daily note", None;
+    DailyNext, "daily:open-next", "Open next daily note", None;
+    InsertTemplate, "editor:insert-template", "Insert template", None;
+    InsertDate, "editor:insert-date", "Insert current date", None;
+    InsertTime, "editor:insert-time", "Insert current time", None;
 }
 
 pub fn all() -> &'static [Command] {

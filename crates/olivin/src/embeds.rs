@@ -60,7 +60,7 @@ fn embed_of(
 }
 
 /// Whether the editor can draw this file as a picture.
-fn picture(path: &VaultPath) -> bool {
+pub(crate) fn picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|extension| PICTURES.contains(&extension.to_ascii_lowercase().as_str()))
 }
 

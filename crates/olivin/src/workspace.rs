@@ -5,6 +5,11 @@
 //! a link means, when a save is due) are plain functions at the bottom of this
 //! file, tested below them. The view only wires them to gpui.
 
+#[path = "attachments.rs"]
+mod attachments;
+#[path = "daily.rs"]
+mod daily;
+
 use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -334,7 +339,7 @@ impl Workspace {
             TabBarEvent::Activate(index) => this.activate(index, window, cx),
             TabBarEvent::Close(index) => this.close(index, window, cx),
             TabBarEvent::Move { from, to } => this.move_tab(from, to, cx),
-            TabBarEvent::NewNote => this.create_note(None, "Untitled", window, cx),
+            TabBarEvent::NewNote => this.create_default_note(window, cx),
         })
         .detach();
 
@@ -351,7 +356,8 @@ impl Workspace {
             }
         };
 
-        Self {
+        let open_daily = session.config().daily.open_at_start;
+        let mut workspace = Self {
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -395,7 +401,11 @@ impl Workspace {
             graph_trace: GraphTrace::default(),
             #[cfg(test)]
             embeds_trace: Vec::new(),
+        };
+        if open_daily {
+            workspace.daily_today(window, cx);
         }
+        workspace
     }
 
     /// Opens a note or a whiteboard in a tab, or activates the tab it is in.
@@ -1817,7 +1827,7 @@ impl Workspace {
     fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
-            SidebarEvent::NewNote => self.create_note(None, "Untitled", window, cx),
+            SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
             SidebarEvent::CloseVault => {
@@ -1907,8 +1917,21 @@ impl Workspace {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 match link_action(self.session.index(), &from, link) {
                     LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),
-                    LinkAction::Create(target) => self.create_named(from.parent().as_ref(), &target, window, cx),
+                    LinkAction::Create(target) => {
+                        let folder = self.configured_note_folder();
+                        self.create_named(folder.as_ref(), &target, window, cx);
+                    }
                     LinkAction::Nothing => {}
+                }
+            }
+            EditorEvent::Pasted(attachment) => {
+                if let Some(note) = self.tabs.get(index).and_then(Tab::path).cloned() {
+                    self.pasted_attachment(view, &note, attachment, cx);
+                }
+            }
+            EditorEvent::Dropped(paths) => {
+                if let Some(note) = self.tabs.get(index).and_then(Tab::path).cloned() {
+                    self.dropped_attachments(view, &note, paths, cx);
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
@@ -2058,7 +2081,7 @@ impl Render for Workspace {
             // The keys of the workspace are off while the settings are open.
             .when(self.settings_view.is_none(), |this| this.key_context(keys::CONTEXT))
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
-                this.create_note(None, "Untitled", window, cx);
+                this.create_default_note(window, cx);
             }))
             .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
                 this.create_canvas(None, "Untitled", window, cx);
@@ -2076,6 +2099,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::InsertTemplate, window, cx| this.insert_template(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
+            .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
             .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
             .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
                 if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
