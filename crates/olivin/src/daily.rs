@@ -45,7 +45,7 @@ impl Workspace {
                 .spawn(async move { olivin_vault::Vault::open(root).and_then(|vault| vault.templates(&folder)) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                if this.active_note().as_ref() != Some(&note) {
+                if this.active_note().as_ref() != Some(&note) || this.palette.is_some() || this.switcher.is_some() {
                     return;
                 }
                 let paths = match result {
@@ -53,8 +53,7 @@ impl Workspace {
                     Ok(_) => return this.report("No templates found in the templates folder", cx),
                     Err(error) => return this.report(format!("Cannot list templates: {error}"), cx),
                 };
-                this.palette = None;
-                let switcher = cx.new(crate::switcher::Switcher::new);
+                let switcher = cx.new(crate::switcher::Switcher::templates);
                 cx.subscribe_in(
                     &switcher,
                     window,

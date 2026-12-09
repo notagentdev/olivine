@@ -22,15 +22,23 @@ impl Workspace {
         prefix: &str,
         cx: &mut Context<Self>,
     ) {
-        let change = match self.session.apply(&VaultEvent::Changed(path.clone())) {
-            Ok(change) => change,
-            Err(error) => return self.report(format!("{path}: {error}"), cx),
-        };
-        self.changed(change, cx);
         let target = self.session.index().link_text(&path, note);
         let marker = if crate::embeds::picture(&path) { "!" } else { "" };
         let text = format!("{prefix}{marker}[[{target}]]");
         editor.update(cx, |editor, cx| editor.insert(&text, cx));
+    }
+
+    fn index_attachment(&mut self, path: &VaultPath, cx: &mut Context<Self>) -> bool {
+        match self.session.apply(&VaultEvent::Changed(path.clone())) {
+            Ok(change) => {
+                self.changed(change, cx);
+                true
+            }
+            Err(error) => {
+                self.report(format!("{path}: {error}"), cx);
+                false
+            }
+        }
     }
 
     pub(super) fn pasted_attachment(
@@ -45,7 +53,11 @@ impl Workspace {
             .attachment_path(note, &attachment.name, &self.session.config().attachments)
             .and_then(|path| vault.write_bytes(&path, &attachment.bytes).map(|()| path));
         match result {
-            Ok(path) => self.attachment_link(editor, note, path, "", cx),
+            Ok(path) => {
+                if self.index_attachment(&path, cx) {
+                    self.attachment_link(editor, note, path, "", cx);
+                }
+            }
             Err(error) => self.report(format!("{}: {error}", attachment.name), cx),
         }
     }
@@ -82,17 +94,25 @@ impl Workspace {
                     })
                     .await;
                 this.update(cx, |workspace, cx| {
-                    if workspace.active_note().as_ref() != Some(&note) {
-                        return;
+                    if workspace.status.as_deref() == Some(&format!("Importing {name}…")) {
+                        workspace.status = None;
+                        cx.notify();
                     }
                     match result {
                         Ok(path) => {
-                            workspace.attachment_link(&editor, &note, path, if inserted { "\n" } else { "" }, cx);
-                            if workspace.status.as_deref().is_some_and(|status| status.starts_with("Importing ")) {
-                                workspace.status = None;
-                                cx.notify();
+                            if !workspace.index_attachment(&path, cx) {
+                                return;
                             }
-                            inserted = true;
+                            if workspace
+                                .tabs
+                                .iter()
+                                .any(|tab| matches!(&tab.kind, super::TabKind::Note(open) if open == &editor))
+                            {
+                                workspace.attachment_link(&editor, &note, path, if inserted { "\n" } else { "" }, cx);
+                                inserted = true;
+                            } else {
+                                workspace.report(format!("{name} imported, its note is closed"), cx);
+                            }
                         }
                         Err(error) => workspace.report(format!("{name}: {error}"), cx),
                     }
