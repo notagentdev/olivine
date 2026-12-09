@@ -1480,3 +1480,28 @@ pub struct HoveredLink {
   tab and go with it.
 - Not kept across a restart (the open tabs are not either). Not built: a split downward, one note in two groups,
   dragging a tab to another group, saved layouts.
+
+### olivin-editor: colours in code blocks
+
+- A fenced code block whose fence names a language the editor knows (by its name or a short name such as `rs`,
+  `py`, `js`, without regard to case) is drawn with a colour for each kind of token, in all three modes
+  (`docs/design.md`, "Colours in code blocks"). A fence with no language or with one the editor does not know, and
+  an indented code block, are drawn as before.
+- The colours of a block are worked out when its text changed, and kept. A frame works out nothing. A key typed
+  outside the block works out nothing for it. A key typed in the block reads that block again, never the rest of
+  the note.
+- What the editor needs to know the languages is loaded once, off the main thread; until it is there a block has
+  no colours, and it gets them without a key or a click of the user.
+- A block of more than 5,000 lines has no colours.
+- Nothing changes in the text of the note, in the caret, the selection, find, or what is copied.
+
+### olivin-editor: a numbered list keeps its order
+
+- After a key of the user added, removed or moved an item of a numbered list (`enter`, `backspace` and `delete`
+  that join or remove a line, `tab` and `shift-tab`, a line moved up or down, cut and paste of lines), the items
+  of that list at that level are numbered again: each one higher than the item before it, from the number of the
+  first item. It is part of the same step of undo as the key.
+- Only a list that was in order before the key: a list whose numbers did not each go up by one (all `1.`, or
+  numbers the user chose) is left as it is. The marker keeps its form (`1.` or `1)`).
+- A change the host makes (`Editor::edit`, `insert`, `set_text`), undo and redo number nothing again.
+- The work is that of the items of one list at one level, never of the note.

@@ -24,6 +24,10 @@ fn row(depth: usize, name: &str) -> (usize, String) {
     (depth, name.to_string())
 }
 
+fn by_name(entries: &[Entry]) -> Tree<'_> {
+    Tree::new(entries, TreeSort::default(), &Default::default())
+}
+
 #[test]
 fn rows_put_folders_first_and_sort_without_case() {
     let entries = vec![
@@ -37,7 +41,7 @@ fn rows_put_folders_first_and_sort_without_case() {
         entry("image.png", false),
         entry("Board.canvas", false),
     ];
-    let tree = Tree::new(&entries);
+    let tree = by_name(&entries);
 
     assert_eq!(
         rows(&tree, &expanded(&[])),
@@ -82,7 +86,7 @@ fn a_collapsed_folder_hides_everything_below_it() {
         entry("one/two/mid.md", false),
         entry("one/top.md", false),
     ];
-    let tree = Tree::new(&entries);
+    let tree = by_name(&entries);
 
     assert_eq!(rows(&tree, &expanded(&[])), vec![row(0, "one")]);
     assert_eq!(rows(&tree, &expanded(&["one/two", "one/two/three"])), vec![row(0, "one")]);
@@ -96,7 +100,7 @@ fn a_collapsed_folder_hides_everything_below_it() {
 #[test]
 fn a_row_carries_the_path_and_the_state_of_its_folder() {
     let entries = vec![entry("notes", true), entry("notes/note.md", false), entry("notes/board.canvas", false)];
-    let tree = Tree::new(&entries);
+    let tree = by_name(&entries);
 
     let rows = tree.rows(&expanded(&["notes"]));
     assert_eq!(rows.len(), 3);
@@ -122,7 +126,7 @@ fn the_rows_of_a_real_vault_are_the_tree() {
     let (session, warnings) = Session::load(root).unwrap();
     assert!(warnings.is_empty());
 
-    let tree = Tree::new(session.entries());
+    let tree = by_name(session.entries());
     assert_eq!(rows(&tree, &expanded(&[])), vec![row(0, "notes"), row(0, "image.png")]);
     assert_eq!(
         rows(&tree, &expanded(&["notes"])),
@@ -142,7 +146,7 @@ fn five_thousand_entries_take_well_under_a_millisecond_per_call() {
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     assert_eq!(entries.len(), 5001);
 
-    let tree = Tree::new(&entries);
+    let tree = by_name(&entries);
     let all: HashSet<VaultPath> = entries.iter().filter(|entry| entry.is_dir).map(|entry| entry.path.clone()).collect();
 
     const CALLS: u32 = 200;

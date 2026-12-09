@@ -82,7 +82,7 @@ impl Workspace {
         }
     }
 
-    fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
+    pub(super) fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
         self.open_editor(path)
             .map(|view| view.read(cx).text())
             .or_else(|| self.passages.pending.get(path).map(|pending| pending.text.as_str()))

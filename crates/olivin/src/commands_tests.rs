@@ -209,6 +209,8 @@ fn known_command_ids_and_default_keys_are_unique() {
         "bookmarks:open",
         "bookmarks:bookmark-current-view",
         "bookmarks:bookmark-current-search",
+        "app:random-note",
+        "app:new-unique-note",
         "composer:merge",
         "composer:extract-selection",
         "composer:extract-heading",
