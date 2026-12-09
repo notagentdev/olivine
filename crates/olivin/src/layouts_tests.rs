@@ -250,8 +250,39 @@ fn extra_keys_survive_writes_in_both_files(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn unreadable_named_layouts_are_kept_and_listed(cx: &mut TestAppContext) {
+    let good = layout(&["a.md"]);
+    let mut newer = good.clone();
+    newer["right_tab"] = json!("calendar");
+    let named = json!({"layouts": {"Good": good, "Newer": newer}});
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (NAMED, &named.to_string())]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Split right");
+    let third = current(view, &ws);
+    command(view, "Manage layouts");
+    input(view, "Third");
+    keys(view, "enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Good": good, "Newer": newer, "Third": third}}));
+    keys(view, "secondary-a backspace");
+    assert_eq!(
+        ws.read_with(view, |ws, cx| ws.layout_names_for_test(cx)),
+        Some(vec!["Good".into(), "Newer".into(), "Third".into()])
+    );
+    input(view, "Newer");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), third);
+    assert_eq!(status(view, &ws).as_deref(), Some("cannot read layout \"Newer\""));
+    assert_eq!(ws.read_with(view, |ws, cx| ws.layout_names_for_test(cx)), Some(vec!["Newer".into()]));
+    keys(view, "secondary-a");
+    input(view, "Good");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), good);
+}
+
+#[gpui::test]
 fn broken_files_stay_until_their_layout_changes(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(&[("a.md", "one"), (LAST, "not JSON"), (NAMED, "[]")]);
+    const BACKUP: &str = ".olivin/workspaces.broken.json";
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, "not JSON"), (NAMED, "[]"), (BACKUP, "older backup")]);
     let (ws, view) = open(cx, &fixture, &[]);
     assert!(titles(view, &ws).is_empty());
     advance(view, 2000);
@@ -261,8 +292,13 @@ fn broken_files_stay_until_their_layout_changes(cx: &mut TestAppContext) {
     advance(view, 1200);
     assert_eq!(kept(&fixture, LAST), layout(&["a.md"]));
     assert_eq!(disk(&fixture, NAMED), "[]");
+    assert_eq!(disk(&fixture, BACKUP), "older backup");
+    assert!(!fixture.root.join(".olivin/workspace.broken.json").exists());
     command(view, "Manage layouts");
     input(view, "Example");
     keys(view, "enter");
     assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": layout(&["a.md"])}}));
+    assert_eq!(disk(&fixture, BACKUP), "[]");
+    keys(view, "secondary-enter");
+    assert_eq!(disk(&fixture, BACKUP), "[]");
 }

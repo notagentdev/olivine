@@ -108,6 +108,7 @@ struct LayoutFile {
     json: Value,
     generation: u64,
     dirty: bool,
+    backup_broken: bool,
     written: Arc<Mutex<u64>>,
 }
 
@@ -115,6 +116,7 @@ struct Write {
     file: PathBuf,
     json: Value,
     generation: u64,
+    backup_broken: bool,
     written: Arc<Mutex<u64>>,
 }
 
@@ -129,9 +131,20 @@ impl Write {
         }
         let bytes = serde_json::to_vec_pretty(&self.json)?;
         let temporary = self.file.with_extension("json.tmp");
-        std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &self.file)).inspect_err(|_| {
-            let _ = std::fs::remove_file(&temporary);
-        })?;
+        std::fs::write(&temporary, bytes)
+            .and_then(|()| {
+                if self.backup_broken
+                    && *written == 0
+                    && let Err(error) = std::fs::rename(&self.file, self.file.with_extension("broken.json"))
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+                std::fs::rename(&temporary, &self.file)
+            })
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&temporary);
+            })?;
         *written = self.generation;
         Ok(true)
     }
@@ -145,7 +158,7 @@ impl LayoutFile {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .filter(valid)
             .unwrap_or_default();
-        Self { file, json, generation: 0, dirty: false, written: Arc::new(Mutex::new(0)) }
+        Self { file, json, generation: 0, dirty: false, backup_broken: false, written: Arc::new(Mutex::new(0)) }
     }
 
     fn touch(&mut self) {
@@ -158,6 +171,7 @@ impl LayoutFile {
             file: self.file.clone(),
             json: self.json.clone(),
             generation: self.generation,
+            backup_broken: self.backup_broken,
             written: self.written.clone(),
         })
     }
@@ -183,13 +197,10 @@ impl Layouts {
     pub(super) fn load(root: &Path) -> Self {
         let folder = root.join(".olivin");
         let last = LayoutFile::load(&folder, "workspace.json", |value| Layout::decode(value).is_some());
-        let mut named = LayoutFile::load(&folder, "workspaces.json", |value| {
-            value
-                .get("layouts")
-                .and_then(Value::as_object)
-                .is_some_and(|layouts| layouts.values().all(|layout| Layout::decode(layout).is_some()))
-        });
+        let mut named =
+            LayoutFile::load(&folder, "workspaces.json", |value| value.get("layouts").is_some_and(Value::is_object));
         if named.json.is_null() {
+            named.backup_broken = true;
             named.json = json!({"layouts": {}});
         }
         Self {
@@ -388,6 +399,7 @@ impl Workspace {
                 let Some(layout) =
                     self.layouts.named.json.get("layouts").and_then(|map| map.get(name)).and_then(Layout::decode)
                 else {
+                    self.report(format!("cannot read layout \"{name}\""), cx);
                     return;
                 };
                 if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
