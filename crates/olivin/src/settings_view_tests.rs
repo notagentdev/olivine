@@ -139,6 +139,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
         ("hotkeys", Section::Hotkeys),
         ("daily", Section::Daily),
         ("templates", Section::Templates),
+        ("unique", Section::Unique),
         ("recovery", Section::Recovery),
     ];
     for (name, expected) in all {
@@ -259,6 +260,25 @@ fn daily_notes_templates_and_recovery_are_written(cx: &mut TestAppContext) {
     type_in(cx, "recovery-every", "15");
     assert!(!marked(cx, &view, FieldId::RecoveryEvery));
     assert_eq!(config_file(&setup)["recovery"]["every_minutes"], 15);
+}
+
+#[gpui::test]
+fn unique_notes_show_and_write_their_fields(cx: &mut TestAppContext) {
+    let existing = json!({"unique": {"format": "YYYY-MM-DD HHmm", "folder": "Zettel"}});
+    let (setup, cx) = setup(cx, &[(".olivin/config.json", &existing.to_string())], &[]);
+    let view = open_settings(cx, &setup);
+    section(cx, "unique");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueFormat, app)), "YYYY-MM-DD HHmm");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueFolder, app)), "Zettel");
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::UniqueTemplate, app)), "");
+    type_in(cx, "unique-format", "YYYYMMDD-HHmm");
+    type_in(cx, "unique-folder", "");
+    type_in(cx, "unique-template", "Templates/Unique.md");
+    assert_eq!(config_file(&setup)["unique"], json!({"format": "YYYYMMDD-HHmm", "template": "Templates/Unique.md"}));
+    assert_eq!(cx.read(|app| view.read(app).preview(FieldId::UniqueFormat, app)), format(&now(), "YYYYMMDD-HHmm"));
+    type_in(cx, "unique-format", "");
+    assert!(marked(cx, &view, FieldId::UniqueFormat));
+    assert_eq!(config(cx, &setup).unique.format, "YYYYMMDD-HHmm");
 }
 
 #[gpui::test]

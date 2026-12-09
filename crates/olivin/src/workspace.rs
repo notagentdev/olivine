@@ -9,10 +9,14 @@
 mod attachments;
 #[path = "bookmarks.rs"]
 mod bookmarks;
+#[path = "counts.rs"]
+mod counts;
 #[path = "daily.rs"]
 mod daily;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "unique.rs"]
+mod unique;
 #[path = "unlinked.rs"]
 mod unlinked;
 
@@ -173,12 +177,15 @@ struct SaveState {
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
+    /// Bumped by every change of the text, not by a save: what the counts were made for.
+    edits: u64,
 }
 
 impl SaveState {
     /// An edit: the tab is dirty, and returns the token a save must carry.
     fn changed(&mut self) -> u64 {
         self.dirty = true;
+        self.edits += 1;
         self.generation += 1;
         self.generation
     }
@@ -249,6 +256,8 @@ pub struct Workspace {
     graph_centre: Option<VaultPath>,
     /// How many nodes and links the graph on screen last had.
     graph_counts: (usize, usize),
+    /// The words and characters of the active note, counted when it or its selection changed.
+    counts: std::cell::RefCell<counts::Counts>,
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
@@ -409,6 +418,7 @@ impl Workspace {
             graph_key: None,
             graph_groups,
             graph_counts: (0, 0),
+            counts: Default::default(),
             chrome,
             tabs: Vec::new(),
             active: None,
@@ -1144,10 +1154,9 @@ impl Workspace {
         match &tab.kind {
             TabKind::Note(view) => {
                 let backlinks = tab.path().map_or(0, |path| self.session.index().backlinks(path).len());
-                let text = view.read(cx).text();
                 entries.push((format!("{backlinks} backlinks"), false));
-                entries.push((format!("{} words", text.split_whitespace().count()), false));
-                entries.push((format!("{} characters", text.chars().count()), false));
+                let counts = self.counts.borrow_mut().entries(view.entity_id(), tab.save.edits, view.read(cx));
+                entries.extend(counts.into_iter().map(|count| (count, false)));
             }
             TabKind::Canvas(view) => entries.push((format!("{} cards", view.read(cx).doc().nodes.len()), false)),
             TabKind::Graph(_) => {
@@ -1858,6 +1867,9 @@ impl Workspace {
                 let view = view.clone();
                 let text = text.to_string();
                 view.update(cx, |view, cx| view.set_text(text, cx));
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.save.edits += 1;
+                }
             }
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
@@ -2247,6 +2259,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
