@@ -508,7 +508,7 @@ mod tests {
         let line = first(text);
         let mut drawn = Drawn::default();
         for prefix in &line.prefix {
-            item(&mut drawn, &line, prefix, px(0.), &Caret { cursor, selection: None }, live);
+            item(&mut drawn, &line, prefix, px(0.), &Caret { cursor, selection: None, extra: &[] }, live);
         }
         drawn
     }
@@ -563,7 +563,7 @@ mod tests {
         // The marker of a continuation line is empty: nothing is drawn for it.
         let line = first("  continued");
         let prefix = Prefix::Item { marker: 6..6, number: None, task: None };
-        item(&mut drawn, &line, &prefix, px(0.), &Caret { cursor: 7, selection: None }, true);
+        item(&mut drawn, &line, &prefix, px(0.), &Caret { cursor: 7, selection: None, extra: &[] }, true);
         assert!(drawn.pieces.is_empty());
         assert!(drawn.dots.is_empty());
         assert!(drawn.faces.is_empty());
@@ -575,7 +575,14 @@ mod tests {
         let mut drawn = Drawn::default();
         for prefix in &line.prefix {
             if let olivin_markdown::syntax::Prefix::Footnote { marker } = prefix {
-                footnote(&mut drawn, marker, "[^note]: the text", &line, &Caret { cursor: 20, selection: None }, true);
+                footnote(
+                    &mut drawn,
+                    marker,
+                    "[^note]: the text",
+                    &line,
+                    &Caret { cursor: 20, selection: None, extra: &[] },
+                    true,
+                );
             }
         }
         let piece = drawn.pieces.first().expect("a piece");
@@ -588,7 +595,14 @@ mod tests {
         let mut drawn = Drawn::default();
         for prefix in &line.prefix {
             if let olivin_markdown::syntax::Prefix::Footnote { marker } = prefix {
-                footnote(&mut drawn, marker, "[^note]: the text", &line, &Caret { cursor: 2, selection: None }, true);
+                footnote(
+                    &mut drawn,
+                    marker,
+                    "[^note]: the text",
+                    &line,
+                    &Caret { cursor: 2, selection: None, extra: &[] },
+                    true,
+                );
             }
         }
         assert!(drawn.pieces.is_empty());

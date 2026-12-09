@@ -2097,14 +2097,53 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
   gives `| a\x|b | c |`, `backspace` there gives `| a|b | c |`: the row has one cell more and the table breaks.
 - In a table that is shown as a grid, `\|` in a cell is one character. The caret does not stop between its two
   bytes: not with an arrow key (with and without `shift`), not with a move by word, not with a click or a drag,
-  not when the editor is given a selection (`set_selection`, a match of the find row). An end of a selection
-  that would be there is behind the pipe (c).
+  not when the host places the caret (`Editor::move_to`) and not with a match of the find row. A caret or an
+  end of a selection that would be there is behind the pipe (c).
 - `backspace` behind it and `delete` in front of it take both bytes. Typed and pasted text never goes between
   the two bytes.
 - The same holds for a table inside a quote, a callout and a list item. In Source mode a table is lines of text:
   `\` and `|` are two characters there, as before.
 - Speed: one character typed into a note of 300,000 bytes costs what it cost before (the benchmark of the crate,
   within 10 %).
+
+### olivin-editor: more than one caret
+
+```rust
+impl Editor {
+    /// Every selection in the order of the text; a caret is an empty range. One entry while there is one caret.
+    pub fn selections(&self) -> Vec<Range<usize>>;
+}
+```
+
+- Today (m): the buffer has one selection (`src/buffer.rs`: `anchor`, `head`). The editor reads neither `alt`
+  nor the middle button of the mouse.
+- **A caret more** (o: "Multiple cursors"): a click with `alt` and without `secondary` adds a caret at that
+  place. On a place that has a caret it takes that caret away, as long as one caret is left (c). The caret
+  placed last is the main caret.
+- **A rectangular selection** (o: "Multiple cursors", "Rectangular selection"): a drag with `shift` and `alt`,
+  or with the middle button. Every row of text on screen from the row of the press to the row of the pointer
+  gets one selection: from the place nearest to the x of the press to the place nearest to the x of the
+  pointer in that row (c: rows on screen, so a wrapped line gives one selection per row). A row that ends left
+  of both gets a caret at its end. The selections of before the drag are gone.
+- **Back to one caret:** `escape`, and a click without `alt`, which places the caret as today.
+- **Every caret acts as it would alone,** from the last one in the text to the first, and the whole is one
+  step of undo: typed text, text committed by an input method, `backspace`, `delete`, `enter`, `tab`, the
+  moves by character, by word, to the start and the end of the line and of the note, up and down, each with
+  and without `shift`, and the format commands of the editor. Carets that come to the same place, and
+  selections that touch or overlap, become one.
+- **The clipboard:** "Copy" takes the texts of the selections in the order of the text, joined by line breaks;
+  "Cut" removes them too. "Paste": when the text of the clipboard has as many lines as there are carets, every
+  caret gets one line, in order; else every caret gets the whole text (c).
+- **One caret only** (c): the lists of suggestions do not open while there is more than one caret. No extra
+  caret is placed in a table that is shown as a grid, in an embed, a diagram or a formula that is drawn: a
+  click with `alt` there does what a click does, and a rectangular selection leaves such rows out.
+- **The host:** `cursor()` and `selection()` are the main caret. `move_to`, `move_to_end`, `select_all`,
+  `set_text`, `edit`, `insert`, a match of the find row, undo and redo leave one caret (c). `EditorEvent`s are what they
+  are with one caret: one event per action.
+- Every caret and every selection is drawn as the one of today.
+- Speed: with one caret a key costs what it cost before (the benchmark of the crate, within 10 %). One
+  character typed at 100 carets in 100 lines one below the other, in a note of 300,000 bytes, costs less than
+  8 ms (c; an ignored test prints the time).
 
 ### olivin (the app): the search panel uses all the terms
 
@@ -2319,8 +2358,10 @@ impl WhiteboardView {
   `to_end`, `color`, `label`), and an arrowhead is drawn at every end that is `End::Arrow`.
 - **Selecting a link** (o: "Canvas", "Connect cards"). A click nearer than 6 view pixels to the curve of a link,
   or on its label, selects that link and clears the selection of before; with `shift` the link is added or
-  removed. A card under the pointer wins over a link. `delete` and `backspace` remove the selected links with
-  the selected cards, as one step of undo. "Select all" and a selection box select cards, not links (c).
+  removed. A text card, a file card or a web card under the pointer wins over a link. A group does not: where
+  a link runs over the body of a group, the link wins, for a click, for a double click and for the handles at
+  its ends (measured: on the example board a press at the middle of two of the three links hit the group).
+  `delete` and `backspace` remove the selected links with the selected cards, as one step of undo. "Select all" and a selection box select cards, not links (c).
 - **The two ends.** A link that is selected, or that the pointer is over, shows a round handle at each end. A
   drag on a handle moves that end: released over another card, the link ends at that card, at the side that is
   nearest to the pointer; released on the empty board, the link is removed; released over the card of its

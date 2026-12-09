@@ -154,8 +154,8 @@ fn the_current_search_is_bookmarked_and_a_click_runs_it(cx: &mut TestAppContext)
     click(cx, "bookmark-row-0");
     repaint(cx);
     let search = cx.read(|app| ws.read(app).search_for_test().cloned()).expect("the search panel is shown");
-    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), "alpha");
-    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("2 notes"));
+    assert_eq!(cx.read(|app| search.read(app).query().to_owned()), "alpha");
+    assert_eq!(cx.read(|app| search.read(app).count_for_test()).as_deref(), Some("2 notes"));
 }
 
 fn items_missing(fixture: &Fixture) -> bool {

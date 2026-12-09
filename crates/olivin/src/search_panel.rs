@@ -1,35 +1,53 @@
 //! Full-text search, shown in place of the file tree. Contract: `docs/contracts.md`.
 //!
-//! It shows the results it is given and says what the user typed or picked; the
-//! workspace searches and decides what opening a row means.
+//! The panel searches a copy of the index on a background thread, so a slow
+//! query never holds the window; it shows the answer to the newest request only.
 
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use gpui::{
-    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render, ScrollStrategy,
-    SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, div, prelude::*, px,
-    uniform_list,
+    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render,
+    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions,
+    deferred, div, prelude::*, px, relative, uniform_list,
 };
-use olivin_core::VaultPath;
+use olivin_core::{FileKind, VaultPath};
 use olivin_editor::{Editor, EditorEvent};
-use olivin_index::SearchResult;
-use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme};
+#[cfg(test)]
+use olivin_index::SearchOutcome;
+use olivin_index::{Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
+use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
-
+use crate::workspace::note_menu::{MENU_ITEM_HEIGHT, MENU_PADDING, menu_surface};
 /// The height of every row, in pixels.
 const ROW_HEIGHT: f32 = 26.0;
 /// The height of the field.
 const FIELD_HEIGHT: f32 = 30.0;
+/// The height of the row of options under the field.
+const OPTIONS_HEIGHT: f32 = 28.0;
 /// How far the matching lines are indented from the note row above them.
 const INDENT: f32 = 16.0;
 /// How far the rows are kept from the edges of the panel.
 const PADDING: f32 = 8.0;
 /// The side of the chevron before a note's name, and of the icons in it.
 const ICON: f32 = 14.0;
+/// The side of the room the check mark of a menu row takes.
+const CHECK: f32 = 14.0;
+/// How far a line of the explanation goes in for every two spaces it begins with.
+const EXPLAIN_INDENT: f32 = 8.0;
+/// How many bytes of a line of context are kept.
+const CONTEXT_BYTES: usize = 200;
+/// How much a search finds at most.
+const LIMIT: usize = 200;
+/// How long a search may take before the count line says it is still running.
+const SEARCHING_AFTER: Duration = Duration::from_millis(200);
 const PLACEHOLDER: &str = "Search the vault…";
+const SEARCHING: &str = "Searching…";
+const CUT_SHORT: &str = "The search took too long: some notes may be missing.";
 /// The key context the panel registers, and every key below asks for.
 const CONTEXT: &str = "SearchPanel";
 
@@ -45,15 +63,61 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+/// How the search compares and orders, and what it shows around its results.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchPreferences {
+    /// Whether a term is matched with its case.
+    pub match_case: bool,
+    /// The order of the results.
+    pub sort: SearchSort,
+    /// Whether the terms of the query are explained above the results.
+    pub explain: bool,
+    /// Whether the matching lines of a note are hidden.
+    pub collapse: bool,
+    /// Whether the line before and behind a hit are shown.
+    pub more_context: bool,
+}
+
+impl SearchPreferences {
+    /// The options a search of the index runs with.
+    fn options(self) -> SearchOptions {
+        SearchOptions { match_case: self.match_case, sort: self.sort }
+    }
+}
+
+/// The orders of the results, with the name the settings file spells them by and
+/// the name the menu shows.
+const SORTS: [(SearchSort, &str, &str); 7] = [
+    (SearchSort::Relevance, "relevance", "Relevance"),
+    (SearchSort::NameAscending, "name", "File name (A to Z)"),
+    (SearchSort::NameDescending, "name-desc", "File name (Z to A)"),
+    (SearchSort::ModifiedNewest, "modified", "Modified time (new to old)"),
+    (SearchSort::ModifiedOldest, "modified-asc", "Modified time (old to new)"),
+    (SearchSort::CreatedNewest, "created", "Created time (new to old)"),
+    (SearchSort::CreatedOldest, "created-asc", "Created time (old to new)"),
+];
+
+/// The name of `sort` in the settings file.
+pub(crate) fn sort_key(sort: SearchSort) -> &'static str {
+    SORTS.iter().find(|(value, _, _)| *value == sort).map_or("relevance", |(_, key, _)| *key)
+}
+
+/// The order a settings file name stands for, unless no version of the app knows it.
+pub(crate) fn sort_from_key(key: &str) -> Option<SearchSort> {
+    SORTS.iter().find(|(_, name, _)| *name == key).map(|(sort, _, _)| *sort)
+}
+
 /// What the search panel tells the rest of the app.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SearchPanelEvent {
-    /// The text of the field changed; the workspace searches for it.
-    Query(String),
     /// Open this note at this byte offset.
     Open { path: VaultPath, offset: usize },
     /// The user asked for the panel to go away.
     Dismiss,
+    /// A switch or the order changed: keep it in the settings file.
+    Preferences(SearchPreferences),
+    /// Something to say in the status bar.
+    Notice(String),
 }
 
 /// What a row shows.
@@ -63,9 +127,11 @@ enum RowKind {
     Note { name: String, folder: String, count: u32, lines: usize },
     /// A matching line of a note, in parts, the marked ones being the matches.
     Line { parts: Vec<(SharedString, bool)> },
+    /// A line around a matching line, in `text_faint`.
+    Context { text: SharedString },
 }
 
-/// One row of the list: a note, or one of its matching lines.
+/// One row of the list: a note, one of its matching lines, or a line around one.
 struct Row {
     path: VaultPath,
     /// Where in the note this row opens.
@@ -73,8 +139,22 @@ struct Row {
     kind: RowKind,
 }
 
+/// The menu the options row has open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Menu {
+    Sort,
+    More,
+}
+
 pub struct SearchPanel {
     field: Entity<Editor>,
+    /// The index the search runs on, as the workspace last gave it: a snapshot,
+    /// so a background search never reads what another thread is changing.
+    index: Option<Arc<SearchIndex>>,
+    /// What the field says, as the search reads it.
+    text: String,
+    /// The last results, kept so a switch can rebuild the rows without searching again.
+    results: Vec<SearchResult>,
     /// The rows on screen, built when results arrive and kept for every other redraw.
     rows: Rc<Vec<Row>>,
     /// The notes whose matching lines are folded away.
@@ -85,9 +165,26 @@ pub struct SearchPanel {
     notes: usize,
     /// The row the keys move and `enter` opens, as an index into `visible`.
     marked: Option<usize>,
+    /// The switches and the order, as the settings file has them.
+    preferences: SearchPreferences,
+    /// The terms of the query in plain words, when they are explained.
+    explanation: Vec<String>,
+    /// The request the panel is waiting for: an older answer is dropped.
+    asked: u64,
+    /// Whether an answer is still on its way.
+    waiting: bool,
+    /// Whether an answer took so long that the count line says so.
+    slow: bool,
+    /// Whether the search ran out of time and may have missed notes.
+    cut_short: bool,
+    /// The open menu of the options row.
+    menu: Option<Menu>,
     scroll: UniformListScrollHandle,
     /// Kept so the field's changes reach the panel.
     _changed: Subscription,
+    /// How long a search is made to take, so a test can see the wait.
+    #[cfg(test)]
+    delay: Duration,
 }
 
 impl EventEmitter<SearchPanelEvent> for SearchPanel {}
@@ -99,54 +196,157 @@ impl Focusable for SearchPanel {
 }
 
 impl SearchPanel {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(preferences: SearchPreferences, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Editor::single_line(String::new(), PLACEHOLDER, cx));
         let changed = cx.subscribe(&field, |panel: &mut Self, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
-                let text = panel.field.read(cx).text().to_owned();
-                cx.emit(SearchPanelEvent::Query(text));
+                panel.text = panel.field.read(cx).text().to_owned();
+                panel.request(cx);
             }
         });
         Self {
             field,
+            index: None,
+            text: String::new(),
+            results: Vec::new(),
             rows: Rc::new(Vec::new()),
             folded: BTreeSet::new(),
             visible: Rc::new(Vec::new()),
             notes: 0,
             marked: None,
+            preferences,
+            explanation: Vec::new(),
+            asked: 0,
+            waiting: false,
+            slow: false,
+            cut_short: false,
+            menu: None,
             scroll: UniformListScrollHandle::new(),
             _changed: changed,
+            #[cfg(test)]
+            delay: Duration::ZERO,
+        }
+    }
+
+    /// Takes a snapshot of the index to search, and searches again when the
+    /// field is not empty. The workspace calls this when the panel opens and
+    /// whenever a note changed.
+    pub fn set_index(&mut self, index: SearchIndex, cx: &mut Context<Self>) {
+        self.index = Some(Arc::new(index));
+        if !self.text.trim().is_empty() {
+            self.request(cx);
         }
     }
 
     /// Sets the query as if it had been typed into the field.
     pub fn set_query(&mut self, text: String, cx: &mut Context<Self>) {
         self.field.update(cx, |field, cx| field.set_text(text.clone(), cx));
-        cx.emit(SearchPanelEvent::Query(text));
+        self.text = text;
+        self.request(cx);
     }
 
-    /// Shows the results of the last search, every note unfolded. The mark goes
-    /// back to the first row and the list to its top.
-    pub fn set_results(&mut self, results: Vec<SearchResult>, cx: &mut Context<Self>) {
-        let (rows, notes) = build_rows(results);
+    /// Shows an answer at once, as a search of the index would have.
+    #[cfg(test)]
+    pub(crate) fn set_outcome_for_test(&mut self, outcome: SearchOutcome, cx: &mut Context<Self>) {
+        self.waiting = false;
+        self.slow = false;
+        self.show(outcome.results, outcome.cut_short);
+        cx.notify();
+    }
+
+    /// The text of the field, as the search reads it.
+    pub(crate) fn query(&self) -> &str {
+        &self.text
+    }
+
+    /// The muted line beside the options.
+    #[cfg(test)]
+    pub(crate) fn count_for_test(&self) -> Option<String> {
+        count_line(&self.text, self.notes, self.searching())
+    }
+
+    /// The lines of the explanation, when they are shown.
+    #[cfg(test)]
+    pub(crate) fn explanation_for_test(&self) -> Vec<String> {
+        self.explanation.clone()
+    }
+
+    /// Makes the next search take `delay` to answer, so the wait is visible.
+    #[cfg(test)]
+    pub(crate) fn delay_next_search_for_test(&mut self, delay: Duration) {
+        self.delay = delay;
+    }
+
+    /// Whether the count line says a search is still running.
+    fn searching(&self) -> bool {
+        self.waiting && self.slow
+    }
+
+    /// Searches the snapshot on a background thread, and shows only the answer
+    /// to the newest request.
+    fn request(&mut self, cx: &mut Context<Self>) {
+        self.asked += 1;
+        let asked = self.asked;
+        self.explanation = explanation(&self.text, self.preferences.match_case);
+        let text = self.text.trim().to_owned();
+        let Some(index) = self.index.clone().filter(|_| !text.is_empty()) else {
+            self.waiting = false;
+            self.slow = false;
+            self.show(Vec::new(), false);
+            cx.notify();
+            return;
+        };
+        self.waiting = true;
+        self.slow = false;
+        let options = self.preferences.options();
+
+        // The count line says the search is slow only while it is still running.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SEARCHING_AFTER).await;
+            this.update(cx, |panel, cx| {
+                if panel.asked == asked && panel.waiting {
+                    panel.slow = true;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+
+        #[cfg(test)]
+        let delay = std::mem::take(&mut self.delay);
+        cx.spawn(async move |this, cx| {
+            #[cfg(test)]
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let outcome = cx.background_executor().spawn(async move { index.search_with(&text, options, LIMIT) }).await;
+            this.update(cx, |panel, cx| {
+                if panel.asked != asked {
+                    return;
+                }
+                panel.waiting = false;
+                panel.slow = false;
+                panel.show(outcome.results, outcome.cut_short);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The rows for these results, the mark on the first of them and the list
+    /// back at its top.
+    fn show(&mut self, results: Vec<SearchResult>, cut_short: bool) {
+        let (rows, notes) = build_rows(&results, self.preferences.more_context, self.index.as_deref());
+        self.results = results;
         self.rows = Rc::new(rows);
         self.notes = notes;
+        self.cut_short = cut_short;
         self.folded.clear();
         self.rebuild_visible();
         self.marked = (!self.visible.is_empty()).then_some(0);
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
-        cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn query_for_test(&self, cx: &App) -> String {
-        self.field.read(cx).text().to_owned()
-    }
-
-    /// The muted line above the list.
-    #[cfg(test)]
-    pub(crate) fn count_for_test(&self, cx: &App) -> Option<String> {
-        count_line(self.field.read(cx).text(), self.notes)
     }
 
     /// Opens the row `index` of the list, and folds a note row's lines away (or
@@ -166,7 +366,7 @@ impl SearchPanel {
         }
     }
 
-    /// Drops the folded notes' lines from `visible`.
+    /// Drops the folded notes' lines and the collapsed results from `visible`.
     fn rebuild_visible(&mut self) {
         let mut visible = Vec::with_capacity(self.rows.len());
         let mut lines_shown = true;
@@ -176,14 +376,55 @@ impl SearchPanel {
                     lines_shown = !self.folded.contains(&row.path);
                     visible.push(index);
                 }
-                RowKind::Line { .. } => {
-                    if lines_shown {
+                RowKind::Line { .. } | RowKind::Context { .. } => {
+                    if lines_shown && !self.preferences.collapse {
                         visible.push(index);
                     }
                 }
             }
         }
         self.visible = Rc::new(visible);
+    }
+
+    /// Turns a switch or the order, says so in the settings file, and does what
+    /// the new value asks for: a search again when the answer would differ, the
+    /// rows again when only their look does.
+    fn set_preferences(&mut self, change: impl FnOnce(&mut SearchPreferences), cx: &mut Context<Self>) {
+        let before = self.preferences;
+        change(&mut self.preferences);
+        if self.preferences == before {
+            return;
+        }
+        cx.emit(SearchPanelEvent::Preferences(self.preferences));
+        if before.match_case != self.preferences.match_case || before.sort != self.preferences.sort {
+            self.request(cx);
+        } else if before.more_context != self.preferences.more_context {
+            let (results, cut_short) = (self.results.clone(), self.cut_short);
+            self.show(results, cut_short);
+            cx.notify();
+        } else if before.collapse != self.preferences.collapse {
+            self.rebuild_visible();
+            self.marked = self.marked.map(|marked| marked.min(self.visible.len().saturating_sub(1)));
+            cx.notify();
+        } else {
+            cx.notify();
+        }
+    }
+
+    /// Opens a menu of the options row, or closes the one that is open.
+    fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    /// Puts one link per note of the results on the clipboard, and says how many.
+    fn copy(&mut self, cx: &mut Context<Self>) {
+        let text = copied(&self.results);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        let notes = self.results.len();
+        cx.emit(SearchPanelEvent::Notice(format!("Copied {notes} results")));
+        self.menu = None;
+        cx.notify();
     }
 
     /// Moves the mark `delta` rows, stopping at either end, and scrolls it into view.
@@ -217,6 +458,92 @@ impl SearchPanel {
     fn dismiss(&mut self, _: &Dismiss, _: &mut Window, cx: &mut Context<Self>) {
         cx.emit(SearchPanelEvent::Dismiss);
     }
+
+    /// "Match case": a button whose icon is in `accent` while the switch is on.
+    fn match_case_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let on = self.preferences.match_case;
+        div().relative().flex_none().child(
+            option_button("search-match-case", IconName::CaseSensitive, on, theme, "Match case").on_click(cx.listener(
+                |this, _, _, cx| {
+                    this.menu = None;
+                    this.set_preferences(|preferences| preferences.match_case = !preferences.match_case, cx);
+                },
+            )),
+        )
+    }
+
+    /// The order of the results, with the one in use checked.
+    fn sort_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let button = option_button("search-sort", IconName::SortPrecedence, false, theme, "Change result sort order")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::Sort, cx)));
+        let items: Vec<Stateful<Div>> = SORTS
+            .iter()
+            .map(|(sort, key, label)| {
+                let sort = *sort;
+                menu_row(format!("search-sort-{key}"), label, sort == self.preferences.sort, theme).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        this.set_preferences(|preferences| preferences.sort = sort, cx);
+                    }),
+                )
+            })
+            .collect();
+        let menu = (self.menu == Some(Menu::Sort))
+            .then(|| deferred(self.menu_element(theme, cx, "search-sort-menu", items.into_iter())));
+        div().relative().flex_none().child(button).children(menu)
+    }
+
+    /// "More options": the three switches and the copy of the results.
+    fn more_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let button = option_button("search-more", IconName::Ellipsis, false, theme, "More options")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_menu(Menu::More, cx)));
+        let preferences = self.preferences;
+        let switches = [
+            ("explain", "Explain search term", preferences.explain),
+            ("collapse", "Collapse results", preferences.collapse),
+            ("context", "Show more context", preferences.more_context),
+        ];
+        let items: Vec<Stateful<Div>> = switches
+            .into_iter()
+            .map(|(id, label, on)| {
+                menu_row(format!("search-more-{id}"), label, on, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    match id {
+                        "explain" => this.set_preferences(|preferences| preferences.explain = !preferences.explain, cx),
+                        "collapse" => {
+                            this.set_preferences(|preferences| preferences.collapse = !preferences.collapse, cx)
+                        }
+                        _ => {
+                            this.set_preferences(|preferences| preferences.more_context = !preferences.more_context, cx)
+                        }
+                    }
+                }))
+            })
+            .chain(std::iter::once(
+                menu_row("search-more-copy".to_owned(), "Copy search results", false, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
+            ))
+            .collect();
+        let menu = (self.menu == Some(Menu::More))
+            .then(|| deferred(self.menu_element(theme, cx, "search-more-menu", items.into_iter())));
+        div().relative().flex_none().child(button).children(menu)
+    }
+
+    /// A menu of the options row: the look of a tab's menu, at the right of its button.
+    fn menu_element(
+        &self,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+        id: &'static str,
+        items: impl Iterator<Item = Stateful<Div>> + 'static,
+    ) -> Stateful<Div> {
+        named(menu_surface(theme).w(px(220.)).absolute().top(relative(1.)).right_0(), id)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .children(items)
+    }
 }
 
 impl Render for SearchPanel {
@@ -224,7 +551,8 @@ impl Render for SearchPanel {
         let theme = theme(cx).clone();
         let (surface, border, text, muted) = (theme.surface, theme.border, theme.text, theme.text_muted);
         let field_border = if self.field.read(cx).focus_handle(cx).is_focused(window) { theme.accent } else { border };
-        let count = count_line(self.field.read(cx).text(), self.notes);
+        let count = count_line(&self.text, self.notes, self.searching());
+        let explanation = if self.preferences.explain { self.explanation.clone() } else { Vec::new() };
         let rows = self.rows.clone();
         let visible = self.visible.clone();
         let folded = self.folded.clone();
@@ -262,16 +590,54 @@ impl Render for SearchPanel {
                         .child(self.field.clone()),
                 ),
             )
-            .when_some(count, |this, count| {
+            .child(
+                named(div(), "search-options")
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .h(px(OPTIONS_HEIGHT))
+                    .px(px(PADDING))
+                    .gap_2()
+                    .child(
+                        named(div(), "search-count")
+                            .flex_shrink_0()
+                            .truncate()
+                            .text_size(FONT_UI_SMALLER)
+                            .text_color(muted)
+                            .children(count),
+                    )
+                    .child(div().flex().flex_none().items_center().gap_1().children([
+                        self.match_case_button(&theme, cx),
+                        self.sort_button(&theme, cx),
+                        self.more_button(&theme, cx),
+                    ])),
+            )
+            .when(self.cut_short, |this| {
                 this.child(
-                    named(div(), "search-count")
+                    named(div(), "search-cut-short")
                         .px(px(PADDING))
                         .pb(px(4.))
                         .text_size(FONT_UI_SMALLER)
                         .text_color(muted)
-                        .child(count),
+                        .child(CUT_SHORT),
                 )
             })
+            .children(explanation.into_iter().enumerate().map(|(index, line)| {
+                let depth = (line.len() - line.trim_start().len()) / 2;
+                named(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(ROW_HEIGHT))
+                        .pl(px(PADDING + EXPLAIN_INDENT * depth as f32))
+                        .pr(px(PADDING))
+                        .truncate()
+                        .text_size(FONT_UI_SMALLER)
+                        .text_color(muted),
+                    format!("search-explain-{index}"),
+                )
+                .child(line)
+            }))
             .child(
                 div().flex_1().overflow_hidden().child(
                     // The list draws no rows without a height of its own: it is
@@ -286,10 +652,14 @@ impl Render for SearchPanel {
     }
 }
 
-/// The muted line above the list: how many notes were found, `None` for a blank text.
-fn count_line(text: &str, notes: usize) -> Option<String> {
+/// The muted line beside the options: how many notes were found, `None` for a
+/// blank text, and what the search is doing while it has no answer yet.
+fn count_line(text: &str, notes: usize, searching: bool) -> Option<String> {
     if text.trim().is_empty() {
         return None;
+    }
+    if searching {
+        return Some(SEARCHING.to_owned());
     }
     Some(match notes {
         0 => "No results".to_owned(),
@@ -298,22 +668,116 @@ fn count_line(text: &str, notes: usize) -> Option<String> {
     })
 }
 
-/// The rows for `results`: a note row, then one row per line hit, in order.
-fn build_rows(results: Vec<SearchResult>) -> (Vec<Row>, usize) {
+/// The terms of `text` in plain words, one line per term and per group.
+fn explanation(text: &str, match_case: bool) -> Vec<String> {
+    if text.trim().is_empty() {
+        return Vec::new();
+    }
+    Query::parse_with(text, match_case).explain()
+}
+
+/// The rows for `results`: a note row, then one row per line hit, in order, with
+/// the line before and behind each hit when `context` asks for them.
+fn build_rows(results: &[SearchResult], context: bool, index: Option<&SearchIndex>) -> (Vec<Row>, usize) {
     let notes = results.len();
     let mut rows = Vec::new();
     for result in results {
-        let folder = result.path.parent().map_or_else(String::new, |parent| parent.as_str().to_string());
+        let path = &result.path;
+        let folder = path.parent().map_or_else(String::new, |parent| parent.as_str().to_string());
         let lines = result.lines.len();
-        let kind = RowKind::Note { name: result.path.stem().to_string(), folder, count: result.count, lines };
-        let path = result.path;
-        rows.push(Row { offset: 0, kind, path: path.clone() });
-        for hit in result.lines {
+        let kind = RowKind::Note { name: path.stem().to_string(), folder, count: result.count, lines };
+        rows.push(Row { path: path.clone(), offset: 0, kind });
+        let text = context.then(|| index.and_then(|index| index.text(path))).flatten();
+        for hit in &result.lines {
+            // A line of context opens the note where the hit it surrounds is.
+            if let Some(line) = text.as_deref().and_then(|text| around(text, hit.line, -1)) {
+                rows.push(Row { path: path.clone(), offset: hit.offset, kind: RowKind::Context { text: line.into() } });
+            }
             let parts = parts(&hit.text, &hit.matches);
             rows.push(Row { path: path.clone(), offset: hit.offset, kind: RowKind::Line { parts } });
+            if let Some(line) = text.as_deref().and_then(|text| around(text, hit.line, 1)) {
+                rows.push(Row { path: path.clone(), offset: hit.offset, kind: RowKind::Context { text: line.into() } });
+            }
         }
     }
     (rows, notes)
+}
+
+/// The line `step` lines from `line` of `text`, cut short, unless there is none
+/// or it is blank.
+fn around(text: &str, line: u32, step: i64) -> Option<String> {
+    let wanted = usize::try_from(i64::from(line) + step).ok()?;
+    let line = text.lines().nth(wanted)?;
+    (!line.trim().is_empty()).then(|| cut(line).to_owned())
+}
+
+/// `line`, cut to `CONTEXT_BYTES` at a character boundary.
+fn cut(line: &str) -> &str {
+    if line.len() <= CONTEXT_BYTES {
+        return line;
+    }
+    let mut end = CONTEXT_BYTES;
+    while end > 0 && !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line.get(..end).unwrap_or_default()
+}
+
+/// The results as a list of links, one per note, for the clipboard.
+fn copied(results: &[SearchResult]) -> String {
+    let mut text = String::new();
+    for result in results {
+        text.push_str("- [[");
+        text.push_str(link(&result.path).as_str());
+        text.push_str("]]\n");
+    }
+    text
+}
+
+/// The path a link to `path` names: a note without its `.md`, anything else whole.
+fn link(path: &VaultPath) -> VaultPath {
+    if path.kind() != FileKind::Note {
+        return path.clone();
+    }
+    path.parent()
+        .and_then(|parent| parent.join(path.stem()))
+        .or_else(|| VaultPath::new(path.stem()))
+        .unwrap_or_else(|| path.clone())
+}
+
+/// One row of an options menu: its label, and a check in `accent` while it is on.
+fn menu_row(id: String, label: &'static str, on: bool, theme: &Theme) -> Stateful<Div> {
+    let hover = theme.surface_hover;
+    named(
+        div()
+            .h(px(MENU_ITEM_HEIGHT))
+            .px(px(MENU_PADDING))
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded(RADIUS_S)
+            .cursor_pointer(),
+        id,
+    )
+    .text_color(theme.text)
+    .hover(move |style| style.bg(hover))
+    .child(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(CHECK))
+            .when(on, |this| this.child(icon(IconName::Check).size(px(CHECK)).text_color(theme.accent_text))),
+    )
+    .child(label)
+}
+
+/// One icon button of the options row, in `accent` while its option is on.
+fn option_button(id: &'static str, name: IconName, on: bool, theme: &Theme, label: &'static str) -> Stateful<Div> {
+    let color = if on { theme.accent } else { theme.text_muted };
+    let hover = theme.text;
+    crate::chrome_icon_button(id, name, theme, color, hover).tooltip(tooltip(label))
 }
 
 /// `text` in parts, the marked ones being the ranges of `marks`.
@@ -425,6 +889,9 @@ fn rows_in_range(
                     element.pl(px(PADDING + INDENT)).children(parts.iter().map(|(text, marked)| {
                         part(text, *marked, theme).when(*marked, |part| part.bg(theme.highlight))
                     }))
+                }
+                RowKind::Context { text } => {
+                    element.pl(px(PADDING + INDENT)).truncate().text_color(theme.text_faint).child(text.clone())
                 }
             };
             Some(element)

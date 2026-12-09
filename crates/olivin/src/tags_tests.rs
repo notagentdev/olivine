@@ -47,8 +47,8 @@ fn tree_folds_and_searches_nested_tags(cx: &mut TestAppContext) {
     click(cx, "tags-row-1");
     repaint(cx);
     let search = cx.read(|app| id.read(app).search_for_test().cloned()).expect("search panel");
-    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), "tag:#a/b");
-    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("2 notes"));
+    assert_eq!(cx.read(|app| search.read(app).query().to_owned()), "tag:#a/b");
+    assert_eq!(cx.read(|app| search.read(app).count_for_test()).as_deref(), Some("2 notes"));
 }
 
 #[gpui::test]

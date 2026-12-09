@@ -209,9 +209,13 @@ impl Editor {
         }
     }
 
-    /// Makes `found` the selection, scrolled into view. The focus stays where it is.
+    /// Makes `found` the selection, scrolled into view. The focus stays where it is. An end the block
+    /// of its line pulls away, such as the one between the two bytes of an escaped pipe in a table,
+    /// goes to where the caret may stand.
     fn select_match(&mut self, found: Range<usize>, cx: &mut Context<Self>) {
-        self.buffer.select(found);
+        let start = self.layout.borrow_mut().allowed(self.buffer.text(), found.start, found.start);
+        let end = self.layout.borrow_mut().allowed(self.buffer.text(), start, found.end);
+        self.buffer.select(start..end);
         self.reveal_folds(cx);
         self.marked = None;
         self.column_x.reset();

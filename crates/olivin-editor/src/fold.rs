@@ -40,6 +40,11 @@ pub(crate) struct Splice {
 }
 
 impl Splice {
+    #[cfg(test)]
+    pub(crate) fn replaced(&self) -> Range<usize> {
+        self.old.clone()
+    }
+
     pub(crate) fn new(text: &str, old: Range<usize>, replacement: &str) -> Self {
         let removed = text.get(old.clone()).unwrap_or_default();
         // Text inside a word cannot change a block prefix or make an empty line.
@@ -334,14 +339,17 @@ impl Editor {
 
     pub(crate) fn reveal_folds(&mut self, cx: &mut Context<Self>) {
         let mut layout = self.layout.borrow_mut();
-        let head = self.buffer.cursor();
-        let anchor = self.buffer.anchor();
-        if layout.fold.hides(head) || layout.fold.hides(anchor) {
+        if self.buffer.carets().any(|caret| layout.fold.hides(caret.head) || layout.fold.hides(caret.anchor)) {
             let active = layout
                 .fold
                 .active
                 .iter()
-                .filter(|fold| !fold.hidden.contains(&head) && !fold.hidden.contains(&anchor))
+                .filter(|fold| {
+                    !self
+                        .buffer
+                        .carets()
+                        .any(|caret| fold.hidden.contains(&caret.head) || fold.hidden.contains(&caret.anchor))
+                })
                 .cloned()
                 .collect();
             layout.fold.replace(active);

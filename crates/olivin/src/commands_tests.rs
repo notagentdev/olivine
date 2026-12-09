@@ -110,8 +110,11 @@ fn palette_rows_respond_to_arrows_and_clicks(cx: &mut TestAppContext) {
 
     query(cx, "new");
     let listed = rows(cx, &workspace).unwrap();
-    assert_eq!(listed.iter().take(2).map(|row| row.0).collect::<Vec<_>>(), ["file:new-note", "file:new-whiteboard"]);
-    press(cx, "down enter");
+    assert_eq!(
+        listed.iter().take(3).map(|row| row.0).collect::<Vec<_>>(),
+        ["workspace:new-tab", "file:new-note", "file:new-whiteboard"]
+    );
+    press(cx, "down down enter");
     assert!(rows(cx, &workspace).is_none());
     assert_eq!(titles(cx, &workspace), ["Untitled.canvas"]);
 
@@ -226,6 +229,12 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:focus-group-above",
         "workspace:move-tab-down",
         "workspace:move-tab-up",
+        "workspace:toggle-pin",
+        "workspace:close-others",
+        "workspace:close-right",
+        "workspace:close-all",
+        "workspace:reopen-tab",
+        "workspace:new-tab",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();
@@ -277,7 +286,7 @@ fn the_default_bindings_keep_the_original_shortcuts() {
         KeyBinding::new("secondary-8", Tab8, Some(CONTEXT)),
         KeyBinding::new("secondary-9", Tab9, Some(CONTEXT)),
     ];
-    assert_eq!(bound.len(), originals.len() + 2);
+    assert_eq!(bound.len(), originals.len() + 3);
     for old in originals {
         assert!(
             bound.iter().any(|key| {

@@ -95,7 +95,7 @@ mod tests {
         let syntax = syntax(text);
         let line = syntax.lines.get(1).cloned().expect("a line");
         let mut drawn = Drawn::default();
-        draw(&mut drawn, &line, &Caret { cursor, selection: None });
+        draw(&mut drawn, &line, &Caret { cursor, selection: None, extra: &[] });
         drawn
     }
 

@@ -33,6 +33,7 @@ impl Editor {
         let caret = self.buffer.cursor();
         let text = self.buffer.text();
         if self.is_input()
+            || self.buffer.multiple()
             || self.buffer.has_selection()
             || typed != "["
             || !text.get(..caret).is_some_and(|s| s.ends_with('['))
@@ -51,6 +52,7 @@ impl Editor {
         let Some(start) = caret.checked_sub(2) else { return false };
         let text = self.buffer.text();
         if self.is_input()
+            || self.buffer.multiple()
             || self.buffer.has_selection()
             || text.get(start..caret) != Some("[[")
             || text.get(caret..caret + 2) != Some("]]")
@@ -64,7 +66,11 @@ impl Editor {
     }
 
     pub(crate) fn update_suggestions(&mut self, cx: &mut Context<Self>) {
-        let next = if self.is_input() || self.buffer.has_selection() || crate::reading::on(self.mode) {
+        let next = if self.is_input()
+            || self.buffer.multiple()
+            || self.buffer.has_selection()
+            || crate::reading::on(self.mode)
+        {
             None
         } else {
             self.layout.borrow_mut().suggestion(self.buffer.text(), self.buffer.cursor())
@@ -148,7 +154,9 @@ impl Editor {
     }
 
     pub(crate) fn suggest_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.suggest_open() {
+        if self.buffer.collapse() {
+            self.after_move(cx);
+        } else if self.suggest_open() {
             self.suggest.dismissed = true;
             cx.notify();
         } else {

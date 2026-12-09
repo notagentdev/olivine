@@ -272,6 +272,10 @@ impl Editor {
             rebuilt.push_str(digits);
             cursor = range.end;
         }
+        if self.buffer.last_batch {
+            self.buffer.amend_batch(span, &rebuilt, |offset| moved(offset, &edits));
+            return;
+        }
         let (anchor, head) = (moved(self.buffer.anchor(), &edits), moved(self.buffer.cursor(), &edits));
         // The folds follow the key first, and then the numbers.
         self.folds_after_edit(true, cx);

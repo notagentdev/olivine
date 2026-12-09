@@ -147,7 +147,7 @@ mod tests {
         let line = syntax.lines.first().cloned().expect("a line");
         let mut drawn = Drawn::default();
         if let Some(olivin_markdown::syntax::Prefix::Quote { marker, .. }) = line.prefix.first() {
-            draw(&mut drawn, marker, &line, &Caret { cursor, selection: None }, live);
+            draw(&mut drawn, marker, &line, &Caret { cursor, selection: None, extra: &[] }, live);
         }
         (drawn, line)
     }

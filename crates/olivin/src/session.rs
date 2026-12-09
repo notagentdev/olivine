@@ -12,7 +12,7 @@ use std::io;
 use std::path::PathBuf;
 
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
-use olivin_index::{FileFacts, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, SearchResult, match_names};
+use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, match_names};
 use olivin_markdown::parse;
 use olivin_vault::{Entry, Vault, VaultConfig, VaultError, VaultEvent};
 
@@ -116,6 +116,8 @@ impl Session {
                     texts.set_properties(&entry.path, facts(&text));
                     index.set_note(entry.path.clone(), parsed);
                     texts.set(entry.path.clone(), &text);
+                    let times = vault.times(&entry.path);
+                    texts.set_times(&entry.path, FileTimes { modified: times.modified, created: times.created });
                 }
                 Err(error) => warnings.push(format!("{}: {error}", entry.path)),
             }
@@ -160,12 +162,6 @@ impl Session {
 
     pub fn read_note(&self, path: &VaultPath) -> Result<String, SessionError> {
         Ok(self.vault.read(path)?)
-    }
-
-    /// The notes whose text holds the words of `query`, best first, at most
-    /// `limit`: what the search view shows as the user types.
-    pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
-        self.texts.search(query, limit)
     }
 
     pub(crate) fn search_index(&self) -> &SearchIndex {
@@ -528,6 +524,8 @@ impl Session {
         self.texts.set_properties(&path, facts(text));
         self.index.set_note(path.clone(), parsed);
         self.texts.set(path.clone(), text);
+        let times = self.vault.times(&path);
+        self.texts.set_times(&path, FileTimes { modified: times.modified, created: times.created });
         self.notes.insert(path, state) != Some(state)
     }
 

@@ -15,6 +15,8 @@ mod composer;
 mod counts;
 #[path = "daily.rs"]
 mod daily;
+#[path = "empty_tab.rs"]
+mod empty_tab;
 #[path = "graph_menu.rs"]
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
@@ -23,6 +25,8 @@ mod groups;
 mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "pins.rs"]
+mod pins;
 #[path = "preview.rs"]
 mod preview;
 #[path = "property_rename.rs"]
@@ -73,13 +77,14 @@ use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{self, Palette, PaletteEvent};
 use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::properties_all::AllPropertiesEvent;
-use crate::search_panel::{SearchPanel, SearchPanelEvent};
+use crate::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use crate::settings;
 use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
 use groups::{Direction, GroupId, Groups};
+use pins::Many;
 
 #[path = "folds.rs"]
 mod folds;
@@ -129,8 +134,6 @@ const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 5] = [
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
 const RECENT_COMMANDS: usize = 5;
-/// How much a search finds at most.
-const SEARCH_LIMIT: usize = 200;
 /// How many files the quick switcher is offered at most.
 const SWITCHER_LIMIT: usize = 50;
 
@@ -149,6 +152,8 @@ enum Target {
     File(VaultPath),
     /// The vault's graph.
     Graph,
+    /// A new tab that shows no file (`empty_tab.rs`).
+    Empty,
 }
 
 impl Target {
@@ -156,7 +161,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph => None,
+            Self::Graph | Self::Empty => None,
         }
     }
 }
@@ -166,6 +171,7 @@ enum TabKind {
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
+    Empty,
 }
 
 struct Tab {
@@ -173,6 +179,8 @@ struct Tab {
     target: Target,
     kind: TabKind,
     save: SaveState,
+    /// Stands in front of the tabs of its group that are not pinned (`pins.rs`).
+    pinned: bool,
     handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
@@ -194,7 +202,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) => None,
+            TabKind::Graph(_) | TabKind::Empty => None,
         }
     }
 }
@@ -320,6 +328,8 @@ pub struct Workspace {
     suggestions: crate::suggest::Cache,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
+    /// The tabs closed lately, for "Reopen closed tab".
+    closed: pins::ClosedTabs,
     /// The settings file and the values the workspace loaded from it, when it may save.
     settings: Option<(PathBuf, settings::Settings)>,
     web_pictures: web_pictures::Shown,
@@ -340,8 +350,6 @@ pub struct Workspace {
     folds: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
-    /// The last search, so a save or a change on disk renews its results.
-    search_query: String,
     /// Whether the sidebar was last told a whiteboard is open.
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
@@ -504,6 +512,7 @@ impl Workspace {
             history: History::new(),
             suggestions: crate::suggest::Cache::default(),
             history_hold: false,
+            closed: pins::ClosedTabs::default(),
             settings: None,
             web_pictures: web_pictures::Shown::default(),
             status,
@@ -514,7 +523,6 @@ impl Workspace {
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
-            search_query: String::new(),
             board_open: false,
             _live: live,
             _theme: recolour,
@@ -632,17 +640,23 @@ impl Workspace {
                 })
                 .detach();
             }
+            TabKind::Empty => {}
         }
         let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
-        self.tabs.push(Tab {
-            group,
-            target,
-            kind,
-            save: save.unwrap_or_default(),
-            handled_changes: 0,
-            file_texts: HashMap::new(),
-        });
-        let index = self.tabs.len() - 1;
+        // A file opened over an empty tab takes its place.
+        let index = self.take_empty_tab(group, &target);
+        self.tabs.insert(
+            index,
+            Tab {
+                group,
+                target,
+                kind,
+                save: save.unwrap_or_default(),
+                pinned: false,
+                handled_changes: 0,
+                file_texts: HashMap::new(),
+            },
+        );
         self.show_file_texts(index, &[], cx);
         if !self.layouts.building {
             self.activate(index, window, cx);
@@ -1366,6 +1380,7 @@ impl Workspace {
     fn target_exists(&self, target: &Target) -> bool {
         match target {
             Target::Graph => true,
+            Target::Empty => false,
             Target::File(path) => self.session.entries().iter().any(|entry| !entry.is_dir && entry.path == *path),
         }
     }
@@ -1375,6 +1390,7 @@ impl Workspace {
         match target {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
+            Target::Empty => {}
         }
     }
 
@@ -1404,6 +1420,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
+            TabKind::Empty => {}
         }
         entries
     }
@@ -1678,7 +1695,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Empty, .. }) | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -1843,11 +1860,12 @@ impl Workspace {
         if self.search.is_some() {
             return self.dismiss_search(window, cx);
         }
-        let panel = cx.new(SearchPanel::new);
+        let panel = cx.new(|cx| SearchPanel::new(self.search_preferences(), cx));
         cx.subscribe_in(&panel, window, |this, _, event: &SearchPanelEvent, window, cx| {
             this.search_event(event, window, cx);
         })
         .detach();
+        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
         let handle = panel.read(cx).focus_handle(cx);
         self.bookmarks_shown = false;
         self.search = Some(panel);
@@ -1860,27 +1878,42 @@ impl Workspace {
         if self.search.take().is_none() {
             return;
         }
-        self.search_query.clear();
         self.focus_active(window, cx);
         cx.notify();
     }
 
     fn search_event(&mut self, event: &SearchPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            SearchPanelEvent::Query(text) => {
-                self.search_query = text.clone();
-                let results = self.session.search(text, SEARCH_LIMIT);
-                if let Some(panel) = self.search.clone() {
-                    panel.update(cx, |panel, cx| panel.set_results(results, cx));
-                }
-            }
             SearchPanelEvent::Open { path, offset } => {
                 let (path, offset) = (path.clone(), *offset);
                 self.open_path(&path, window, cx);
                 self.move_caret(&path, offset, window, cx);
             }
+            // The settings file keeps the switches and the order for the next search.
+            SearchPanelEvent::Preferences(preferences) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.search_match_case = preferences.match_case;
+                    settings.search_sort = preferences.sort;
+                    settings.search_explain = preferences.explain;
+                    settings.search_collapse = preferences.collapse;
+                    settings.search_more_context = preferences.more_context;
+                }
+                self.save_settings(cx);
+            }
+            SearchPanelEvent::Notice(text) => self.report(text.clone(), cx),
             SearchPanelEvent::Dismiss => self.dismiss_search(window, cx),
         }
+    }
+
+    /// The search switches and order the settings file holds.
+    fn search_preferences(&self) -> SearchPreferences {
+        self.settings.as_ref().map_or_else(SearchPreferences::default, |(_, settings)| SearchPreferences {
+            match_case: settings.search_match_case,
+            sort: settings.search_sort,
+            explain: settings.search_explain,
+            collapse: settings.search_collapse,
+            more_context: settings.search_more_context,
+        })
     }
 
     /// Puts the caret of the open note at `offset`, and gives the note the keys.
@@ -1893,14 +1926,10 @@ impl Workspace {
         window.focus(&handle);
     }
 
-    /// Renews the results of a search that is on screen after its text changed on disk.
+    /// Has the panel search the index again after its text changed on disk.
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.search.clone() else { return };
-        if self.search_query.trim().is_empty() {
-            return;
-        }
-        let results = self.session.search(&self.search_query, SEARCH_LIMIT);
-        panel.update(cx, |panel, cx| panel.set_results(results, cx));
+        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
     }
 
     /// Renames the file or folder `from` to `name`, and keeps the links to it.
@@ -1969,6 +1998,7 @@ impl Workspace {
             return;
         }
         self.close_path_tabs(path, window, cx);
+        self.closed.forget(path);
         match self.session.delete(path) {
             Ok(change) => {
                 let name = path.file_name().to_string();
@@ -1993,6 +2023,7 @@ impl Workspace {
 
     /// Puts the tabs in a new order: the active document stays active.
     fn move_tab(&mut self, group: GroupId, from: usize, to: usize, cx: &mut Context<Self>) {
+        let to = self.pin_border(group, from, to);
         if from == to {
             return;
         }
@@ -2166,7 +2197,7 @@ impl Workspace {
                 }
                 Err(error) => self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) => {}
+            TabKind::Graph(_) | TabKind::Empty => {}
         }
     }
 
@@ -2533,9 +2564,23 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
                 if let Some(index) = this.active {
-                    this.close(index, window, cx);
+                    this.close_tab(index, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
+            .on_action(cx.listener(|this, _: &keys::CloseOthers, window, cx| {
+                this.close_many_of_active(Many::Others, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
+                this.close_many_of_active(Many::ToTheRight, window, cx)
+            }))
+            .on_action(
+                cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
+            .on_action(
+                cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)),
+            )
             .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
                 this.close_vault(cx);
             }))
@@ -2893,9 +2938,9 @@ impl Workspace {
         self.search.as_ref()
     }
 
-    /// The text the search panel last asked about.
-    pub(crate) fn search_query_for_test(&self) -> &str {
-        &self.search_query
+    /// The text the search panel holds, while it is on screen.
+    pub(crate) fn search_query_for_test(&self, cx: &App) -> String {
+        self.search.as_ref().map(|panel| panel.read(cx).query().to_owned()).unwrap_or_default()
     }
 
     /// The whiteboard view, whichever tab it is in.
@@ -2970,13 +3015,14 @@ fn title(target: &Target) -> String {
         Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
+        Target::Empty => "New tab".to_string(),
     }
 }
 
 /// The icon a tab shows before its title, when its kind has one.
 fn tab_icon(kind: &TabKind) -> Option<IconName> {
     match kind {
-        TabKind::Note(_) => None,
+        TabKind::Note(_) | TabKind::Empty => None,
         TabKind::Canvas(_) => Some(IconName::Layout),
         TabKind::Graph(_) => Some(IconName::RepoForked),
     }
@@ -2997,6 +3043,7 @@ enum Crumb {
 fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
+        Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::File(path) => path,
     };
     let segments: Vec<&str> = path.as_str().split('/').filter(|part| !part.is_empty()).collect();
