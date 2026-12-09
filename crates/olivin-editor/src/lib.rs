@@ -1508,6 +1508,24 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn a_scrolled_frame_paints_the_paragraphs_in_its_viewport(cx: &mut TestAppContext) {
+        let (view, cx) = open(&paragraphs(200), cx);
+        let row_height = line_height(&view, cx);
+        view.update(cx, |view, _| view.scroll.set(row_height * 90.));
+        crate::timing::take();
+        paint(&view, cx);
+
+        let frames = crate::timing::count("paint_text");
+        let painted = crate::timing::count("text");
+        let fits = (HEIGHT / f32::from(row_height)) as u64;
+        assert!(frames > 0);
+        assert!(
+            ((fits - 1) * frames..=(fits + 2) * frames).contains(&painted),
+            "painted {painted} paragraphs in {frames} frames"
+        );
+    }
+
+    #[gpui::test]
     fn a_shorter_document_while_scrolled_keeps_the_view_valid(cx: &mut TestAppContext) {
         let (view, cx) = open(&paragraphs(200), cx);
         view.update(cx, |view, _| view.scroll.set(px(2000.0)));

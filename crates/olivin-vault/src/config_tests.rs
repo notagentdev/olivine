@@ -20,6 +20,21 @@ fn config_file(vault: &Vault) -> std::path::PathBuf {
 }
 
 #[test]
+fn recovery_values_and_unknown_keys() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(config_file(&vault), r#"{"recovery":{"on":false,"every_minutes":0,"keep_days":12,"future":42}}"#)
+        .unwrap();
+    let mut config = VaultConfig::load(&vault);
+    assert_eq!(config.recovery, Recovery { on: false, every_minutes: 5, keep_days: 12 });
+    config.recovery.every_minutes = 9;
+    config.save(&vault).unwrap();
+    assert_eq!(VaultConfig::load(&vault), config);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["recovery"]["future"], 42);
+}
+
+#[test]
 fn no_file_gives_the_defaults() {
     let (_dir, vault) = new_vault();
     let config = VaultConfig::load(&vault);

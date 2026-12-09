@@ -868,12 +868,23 @@ impl Layout {
         let frame_start = std::time::Instant::now();
         let from = viewport.top();
         let to = viewport.bottom();
-        // The code blocks: one surface rectangle from the first line of a block
-        // to its last, so that the block reads as one.
+        let start = self.paragraphs.partition_point(|p| origin.y + p.top + p.height < from);
+        let end = self.paragraphs.partition_point(|p| origin.y + p.top <= to);
+        let Some(visible) = self.paragraphs.get(start..end).filter(|visible| !visible.is_empty()) else {
+            return;
+        };
+        // Paint a code band as one rectangle even when its first or last line is clipped.
         timed!("bands", {
-            let mut index = 0;
-            while let Some(paragraph) = self.paragraphs.get(index) {
-                if !paragraph.band {
+            let mut index = start;
+            if visible.first().is_some_and(|p| p.band) {
+                while let Some(previous) =
+                    index.checked_sub(1).filter(|&i| self.paragraphs.get(i).is_some_and(|p| p.band))
+                {
+                    index = previous;
+                }
+            }
+            while index < end {
+                if !self.paragraphs.get(index).is_some_and(|paragraph| paragraph.band) {
                     index += 1;
                     continue;
                 }
@@ -894,11 +905,8 @@ impl Layout {
             }
         });
 
-        for paragraph in &self.paragraphs {
+        for paragraph in visible {
             let top = origin.y + paragraph.top;
-            if top + paragraph.height < from || top > to {
-                continue;
-            }
             // The block of the line paints of its own twice: under its text, and
             // over it. A line it draws instead of its text has no text to paint.
             let bounds = Bounds::new(point(origin.x, top), size(self.width, paragraph.height));
@@ -1185,15 +1193,11 @@ fn rebuild(paragraphs: &mut Vec<Paragraph>, pass: &Pass<'_>, text: &str, survivo
     // The paragraphs are reused, not dropped: a note is rebuilt on every keystroke.
     paragraphs.clear();
     let mut start = 0;
-    let mut index = 0;
-    for (offset, byte) in text.bytes().enumerate() {
-        if byte == b'\n' {
-            paragraphs.push(paragraph(pass, text, index, start..offset, kept(index)));
-            start = offset + 1;
-            index += 1;
-        }
+    for (index, line) in text.split('\n').enumerate() {
+        let end = start + line.len();
+        paragraphs.push(paragraph(pass, text, index, start..end, kept(index)));
+        start = end + 1;
     }
-    paragraphs.push(paragraph(pass, text, index, start..text.len(), kept(index)));
     // Matching shaped lines by position only holds while no line was added or removed.
     if paragraphs.len() != lines {
         for paragraph in paragraphs.iter_mut() {

@@ -16,6 +16,28 @@ fn path(text: &str) -> VaultPath {
 }
 
 #[test]
+fn file_times_and_missing_file() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("a.md"), "x").unwrap();
+    assert!(
+        std::time::SystemTime::now().duration_since(vault.times(&path("a.md")).modified.unwrap()).unwrap().as_secs()
+            < 60
+    );
+    assert_eq!(vault.times(&path("missing.md")), Times::default());
+}
+
+#[cfg(unix)]
+#[test]
+fn times_do_not_follow_symlinks() {
+    use std::os::unix::fs::symlink;
+    let (_dir, vault) = new_vault();
+    let outside = tempdir().unwrap();
+    fs::write(outside.path().join("secret.md"), "x").unwrap();
+    symlink(outside.path(), vault.root().join("link")).unwrap();
+    assert_eq!(vault.times(&path("link/secret.md")), Times::default());
+}
+
+#[test]
 fn bytes_round_trip_and_leave_no_temporary_file() {
     let (_dir, vault) = new_vault();
     let bytes: Vec<u8> = (0..1_000_000_usize).map(|i| (i % 256) as u8).collect();
