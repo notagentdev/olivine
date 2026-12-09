@@ -9,6 +9,8 @@
 mod attachments;
 #[path = "bookmarks.rs"]
 mod bookmarks;
+#[path = "composer.rs"]
+mod composer;
 #[path = "daily.rs"]
 mod daily;
 #[path = "note_menu.rs"]
@@ -1923,6 +1925,7 @@ impl Workspace {
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
+            SidebarEvent::MergeNote(path) => self.pick_merge(path.clone(), window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -2194,6 +2197,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+            .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
+            .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
                 if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
                 {

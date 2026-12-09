@@ -530,7 +530,7 @@ impl Session {
     /// The ranges of [`LinkIndex::rename_edits`] refer to the text the index last
     /// saw, so a note that changed behind the session's back is indexed from disk
     /// and the edits asked for once more.
-    fn link_edits(&mut self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
+    pub(crate) fn link_edits(&mut self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
         let edits = self.index.rename_edits(moves);
         let mut stale = false;
         for (path, _) in &edits {
@@ -625,7 +625,7 @@ fn contains(entries: &[Entry], path: &VaultPath) -> bool {
 /// Whether `name` can be a file name in a vault: empty, starting with `.` or
 /// holding `/ \ | # ^ [ ] :` or a control character would hide the file or could
 /// not be written as a link target.
-fn name_is_free(name: &str) -> bool {
+pub(crate) fn name_is_free(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.chars().any(|ch| ch.is_control() || "/\\|#^[]:".contains(ch))
 }
 
@@ -641,7 +641,7 @@ fn moved_to(moves: &[(VaultPath, VaultPath)], path: &VaultPath) -> VaultPath {
 }
 
 /// `text` with `edits` applied, or `None` when their ranges do not fit it.
-fn rewritten(text: &str, edits: &[LinkEdit]) -> Option<String> {
+pub(crate) fn rewritten(text: &str, edits: &[LinkEdit]) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for edit in edits {

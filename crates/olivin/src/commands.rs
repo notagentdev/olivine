@@ -80,6 +80,9 @@ commands! {
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;
+    MergeNote, "composer:merge", "Merge current file with another file…", None;
+    ExtractSelection, "composer:extract-selection", "Extract current selection…", None;
+    ExtractHeading, "composer:extract-heading", "Extract this heading…", None;
 }
 
 pub fn all() -> &'static [Command] {
