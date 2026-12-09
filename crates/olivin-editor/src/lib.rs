@@ -6,6 +6,9 @@ pub mod display;
 mod find;
 #[cfg(test)]
 mod find_tests;
+pub mod format;
+#[cfg(test)]
+mod format_tests;
 mod host;
 #[cfg(test)]
 mod host_tests;
@@ -40,6 +43,7 @@ use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
 use crate::layout::{Column, Layout, PADDING, Style, text_width};
 
 pub use blocks::embed::Embed;
+pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use passage::Mention;
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
@@ -148,6 +152,7 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
             KeyBinding::new("shift-tab", ShiftTab, Some(context)),
         ]);
     }
+    keys.extend(format::bindings(context));
     keys
 }
 
@@ -606,12 +611,16 @@ impl Editor {
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = self.buffer.selection().and_then(|range| self.buffer.text().get(range)) else {
+            self.copy_line(cx);
             return;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.buffer.has_selection() && self.cut_line(cx) {
+            return;
+        }
         if let Some(text) = self.buffer.selection().and_then(|range| self.buffer.text().get(range)) {
             cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
         }
@@ -947,7 +956,7 @@ impl Render for Editor {
         };
 
         let bar = self.find_bar(window, cx);
-        Self::find_actions(div(), cx)
+        Self::format_actions(Self::find_actions(div(), cx), cx)
             .key_context(context)
             .track_focus(&self.focus_handle)
             .cursor(CursorStyle::IBeam)
@@ -1817,11 +1826,11 @@ mod ui_tests {
         assert_eq!(clipboard(cx), "one");
         assert!(log.borrow().is_empty());
 
-        // Copying with no selection keeps whatever was there.
+        // Copying with no selection takes the line of the caret with its line end.
         cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
         move_caret(&view, cx, 3);
         press(&view, cx, "secondary-c");
-        assert_eq!(clipboard(cx), "untouched");
+        assert_eq!(clipboard(cx), "one\n");
 
         // Cut takes the selection out, newline included, in one step.
         log.borrow_mut().clear();
