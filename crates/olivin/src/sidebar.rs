@@ -1,11 +1,11 @@
 //! Vault name, buttons and the file tree. Contract: `docs/contracts.md`.
 
-use std::{cell::RefCell, collections::HashSet, ops::Range, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashSet, ops::Range, path::Path, rc::Rc, time::Duration};
 
 use gpui::{
     App, Bounds, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, canvas, div, point, prelude::*, px, uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, canvas, deferred, div, point, prelude::*, px, relative, uniform_list,
 };
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::Editor;
@@ -14,6 +14,7 @@ use olivin_vault::Entry;
 
 use crate::named;
 use crate::tree::{Row as TreeRow, Tree, inside};
+use crate::tree_sort::{SortState, TreeSort, read_times};
 use crate::workspace::note_menu::{MENU_ITEM_HEIGHT, MENU_PADDING, MENU_WIDTH, menu_item, menu_surface};
 
 const ROW_HEIGHT: f32 = 26.0;
@@ -49,6 +50,7 @@ pub enum SidebarEvent {
     NewNote,
     NewCanvas,
     OpenGraph,
+    SetSort(TreeSort),
     CloseVault,
     /// The user renamed a row to `name`, without the extension.
     Rename {
@@ -65,6 +67,11 @@ pub enum SidebarEvent {
     Move {
         from: VaultPath,
         into: Option<VaultPath>,
+    },
+    /// "Bookmark" or "Remove bookmark" was chosen for a row.
+    ToggleBookmark {
+        path: VaultPath,
+        is_dir: bool,
     },
 }
 
@@ -101,6 +108,12 @@ enum MenuAction {
     AddToBoard(VaultPath),
     NewNote(Option<VaultPath>),
     NewFolder(Option<VaultPath>),
+    /// Whether the row is bookmarked already decides the label.
+    Bookmark {
+        path: VaultPath,
+        is_dir: bool,
+        bookmarked: bool,
+    },
 }
 
 impl MenuAction {
@@ -113,6 +126,8 @@ impl MenuAction {
             Self::NewNote(None) => "New note",
             Self::NewFolder(Some(_)) => "New folder here",
             Self::NewFolder(None) => "New folder",
+            Self::Bookmark { bookmarked: false, .. } => "Bookmark",
+            Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
     }
 }
@@ -177,6 +192,12 @@ pub struct Sidebar {
     /// Where the sidebar was last drawn, in window coordinates.
     area: Rc<RefCell<Bounds<Pixels>>>,
     menu: Option<Menu>,
+    sort_menu: bool,
+    sort: SortState,
+    #[cfg(test)]
+    times_trace: crate::tree_sort::TimesTrace,
+    #[cfg(test)]
+    hold_sort_read: Option<async_channel::Receiver<()>>,
     rename: Option<Rename>,
     /// The press that may be a drag of a row, while it lasts.
     drag: Option<Drag>,
@@ -184,6 +205,8 @@ pub struct Sidebar {
     list_area: Rc<RefCell<Bounds<Pixels>>>,
     /// Whether a whiteboard is open, which adds a file's "Add to whiteboard".
     board_open: bool,
+    /// The files and folders that are bookmarked, which the menu's last item says.
+    bookmarked: HashSet<VaultPath>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -201,24 +224,128 @@ impl Sidebar {
             focus_handle: cx.focus_handle(),
             area: Rc::new(RefCell::new(Bounds::default())),
             menu: None,
+            sort_menu: false,
+            sort: SortState::default(),
+            #[cfg(test)]
+            times_trace: Default::default(),
+            #[cfg(test)]
+            hold_sort_read: None,
             rename: None,
             drag: None,
             list_area: Rc::new(RefCell::new(Bounds::default())),
             board_open: false,
+            bookmarked: HashSet::new(),
         };
         sidebar.refresh();
         sidebar
     }
 
-    /// New entries for the tree, from a new scan of the vault. Keeps the
-    /// expanded folders that still exist and the scroll position.
-    pub fn set_entries(&mut self, entries: Vec<Entry>, cx: &mut Context<Self>) {
-        keep_existing(&mut self.expanded, &entries);
-        self.entries = entries;
-        self.refresh();
-        // A row that went away takes its menu and its rename with it.
-        self.drop_hidden();
+    pub(crate) fn vault_changed(
+        &mut self,
+        root: &Path,
+        entries: Option<Vec<Entry>>,
+        changed: &[VaultPath],
+        cx: &mut Context<Self>,
+    ) {
+        let rebuild = entries.is_some();
+        if let Some(entries) = entries {
+            keep_existing(&mut self.expanded, &entries);
+            self.entries = entries;
+        }
+        if self.sort.requested.by_time() {
+            let mut paths = Vec::new();
+            for path in changed {
+                let file = self
+                    .entries
+                    .binary_search_by(|entry| entry.path.cmp(path))
+                    .ok()
+                    .and_then(|index| self.entries.get(index))
+                    .is_some_and(|entry| !entry.is_dir);
+                if file {
+                    paths.push(path.clone());
+                } else {
+                    self.sort.remove(path);
+                }
+            }
+            paths.sort_unstable();
+            paths.dedup();
+            self.read_sort_times(root, paths, cx);
+        }
+        if self.sort.publish() || rebuild {
+            self.refresh();
+            self.drop_hidden();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn set_sort(&mut self, sort: TreeSort, root: &Path, cx: &mut Context<Self>) {
+        if self.sort.requested == sort {
+            return;
+        }
+        self.sort.cancel();
+        self.sort.requested = sort;
+        if sort.by_time() {
+            let paths = self.entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
+            self.read_sort_times(root, paths, cx);
+        } else {
+            self.sort.times.clear();
+        }
+        if self.sort.publish() {
+            self.refresh();
+        }
         cx.notify();
+    }
+
+    pub(crate) fn cancel_sort_read(&mut self) {
+        self.sort.cancel();
+    }
+
+    fn read_sort_times(&mut self, root: &Path, paths: Vec<VaultPath>, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let revision = self.sort.request(&paths);
+        let root = root.to_path_buf();
+        #[cfg(test)]
+        let trace = self.times_trace.clone();
+        #[cfg(test)]
+        let hold = self.hold_sort_read.take();
+        cx.spawn(async move |sidebar, cx| {
+            let times = cx
+                .background_executor()
+                .spawn(async move {
+                    #[cfg(test)]
+                    if let Some(hold) = hold {
+                        let _ = hold.recv().await;
+                    }
+                    read_times(
+                        root,
+                        paths,
+                        #[cfg(test)]
+                        trace,
+                    )
+                })
+                .await;
+            let _ = sidebar.update(cx, |this, cx| {
+                if this.sort.receive(revision, times) {
+                    this.refresh();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn sort_for_test(&self) -> (&SortState, bool, crate::tree_sort::TimesTrace) {
+        (&self.sort, self.sort_menu, self.times_trace.clone())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hold_sort_read_for_test(&mut self) -> async_channel::Sender<()> {
+        let (resume, hold) = async_channel::bounded(1);
+        self.hold_sort_read = Some(hold);
+        resume
     }
 
     /// Closes every folder, leaving only the entries of the vault's root level.
@@ -259,6 +386,23 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// The files and folders that are bookmarked.
+    pub fn set_bookmarked(&mut self, bookmarked: HashSet<VaultPath>, cx: &mut Context<Self>) {
+        self.bookmarked = bookmarked;
+        cx.notify();
+    }
+
+    /// Opens the folder `path` and its parents and scrolls its row into view.
+    pub fn reveal(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        self.expanded.extend(folders_to_open(path));
+        self.expanded.insert(path.clone());
+        self.refresh();
+        if let Some(index) = row_index(&self.rows, path) {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
     /// Turns the row of `path` into a field holding its name, all selected. A
     /// path without a row, or whose parents cannot be shown, does nothing.
     pub fn begin_rename(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
@@ -282,7 +426,7 @@ impl Sidebar {
 
     /// Rebuilds the visible rows. The only place that walks the tree.
     fn refresh(&mut self) {
-        let tree = Tree::new(&self.entries);
+        let tree = Tree::new(&self.entries, self.sort.applied, &self.sort.times);
         self.rows = Rc::new(tree.rows(&self.expanded).iter().map(RowInfo::new).collect());
         self.active_index = self.active.as_ref().and_then(|path| row_index(&self.rows, path));
     }
@@ -454,9 +598,12 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let items = menu_actions(target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open).len();
+        let items =
+            menu_actions(target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked)
+                .len();
         let at = menu_at(position, *self.area.borrow(), items);
         self.rename = None;
+        self.sort_menu = false;
         self.menu = Some(Menu { target, at });
         window.focus(&self.focus_handle);
         cx.notify();
@@ -499,9 +646,10 @@ impl Sidebar {
                 self.commit_rename(window, cx);
                 cx.stop_propagation();
             }
-            "escape" if self.rename.is_some() || self.menu.is_some() || self.drag.is_some() => {
+            "escape" if self.rename.is_some() || self.menu.is_some() || self.sort_menu || self.drag.is_some() => {
                 let renaming = self.rename.take().is_some();
                 self.menu = None;
+                self.sort_menu = false;
                 self.drag = None;
                 if renaming {
                     window.focus(&self.focus_handle);
@@ -534,15 +682,56 @@ impl Sidebar {
             MenuAction::AddToBoard(path) => cx.emit(SidebarEvent::AddToBoard(path.clone())),
             MenuAction::NewNote(path) => cx.emit(SidebarEvent::NewNoteIn(path.clone())),
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
+            MenuAction::Bookmark { path, is_dir, .. } => {
+                cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
+            }
         }
         cx.notify();
+    }
+
+    fn sort_button(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let button = icon_button("tree-sort", IconName::SortPrecedence, cx)
+            .debug_selector(|| "tree-sort".to_owned())
+            .tooltip(tooltip("Change sort order"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.menu = None;
+                this.sort_menu = true;
+                window.focus(&this.focus_handle);
+                cx.notify();
+            }));
+        div().relative().flex_none().child(button).when(self.sort_menu, |button| {
+            let items = TreeSort::options().map(|(sort, key, label)| {
+                menu_item(format!("tree-sort-{key}"), label, theme.text, theme)
+                    .justify_between()
+                    .when(sort == self.sort.requested, |item| {
+                        item.child(named(
+                            div().child(icon(IconName::Check).size(px(14.)).text_color(theme.accent_text)),
+                            format!("tree-sort-check-{key}"),
+                        ))
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.sort_menu = false;
+                        cx.emit(SidebarEvent::SetSort(sort));
+                        cx.notify();
+                    }))
+            });
+            button.child(deferred(
+                named(menu_surface(theme).w(px(220.)).absolute().top(relative(1.)).left_0(), "tree-sort-menu")
+                    .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                        this.sort_menu = false;
+                        cx.notify();
+                    }))
+                    .children(items),
+            ))
+        })
     }
 
     /// The open menu, drawn over everything else in the sidebar.
     fn menu_element(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let menu = self.menu.as_ref()?;
         let theme = theme(cx).clone();
-        let actions = menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open);
+        let actions =
+            menu_actions(menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir)), self.board_open, &self.bookmarked);
         let items = actions.into_iter().enumerate().map(|(index, action)| {
             // A destructive item says so before it is under the pointer.
             let text = if matches!(action, MenuAction::Delete(_)) { theme.error } else { theme.text };
@@ -625,8 +814,12 @@ fn guide_levels(depth: usize) -> Range<usize> {
 
 /// What a right click on `target` offers: `None` for the empty space below the
 /// rows, otherwise the row and whether it is a folder.
-fn menu_actions(target: Option<(&VaultPath, bool)>, board_open: bool) -> Vec<MenuAction> {
-    match target {
+fn menu_actions(
+    target: Option<(&VaultPath, bool)>,
+    board_open: bool,
+    bookmarked: &HashSet<VaultPath>,
+) -> Vec<MenuAction> {
+    let mut actions = match target {
         None => vec![MenuAction::NewNote(None), MenuAction::NewFolder(None)],
         Some((path, true)) => vec![
             MenuAction::NewNote(Some(path.clone())),
@@ -641,7 +834,11 @@ fn menu_actions(target: Option<(&VaultPath, bool)>, board_open: bool) -> Vec<Men
             }
             actions
         }
+    };
+    if let Some((path, is_dir)) = target {
+        actions.push(MenuAction::Bookmark { path: path.clone(), is_dir, bookmarked: bookmarked.contains(path) });
     }
+    actions
 }
 
 /// The height a menu of `items` items takes.
@@ -651,7 +848,7 @@ fn menu_height(items: usize) -> f32 {
 
 /// Where a menu of `items` items opened at `position` goes, kept inside `area`
 /// so it never leaves the sidebar.
-fn menu_at(position: Point<Pixels>, area: Bounds<Pixels>, items: usize) -> Point<Pixels> {
+pub(crate) fn menu_at(position: Point<Pixels>, area: Bounds<Pixels>, items: usize) -> Point<Pixels> {
     let right = (f32::from(area.size.width) - MENU_WIDTH).max(0.0);
     let bottom = (f32::from(area.size.height) - menu_height(items)).max(0.0);
     let x = (f32::from(position.x) - f32::from(area.origin.x)).clamp(0.0, right);
@@ -741,6 +938,7 @@ impl Render for Sidebar {
                         cx,
                     ))
                     .child(toolbar_button("Graph", IconName::RepoForked, "Graph", SidebarEvent::OpenGraph, cx))
+                    .child(self.sort_button(&theme, cx))
                     .child(
                         icon_button("Collapse all", IconName::CollapseAll, cx)
                             .debug_selector(|| "Collapse all".to_owned())
@@ -939,7 +1137,7 @@ impl Sidebar {
     pub(crate) fn menu_for_test(&self) -> Vec<&'static str> {
         let Some(menu) = self.menu.as_ref() else { return Vec::new() };
         let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-        menu_actions(target, self.board_open).iter().map(MenuAction::label).collect()
+        menu_actions(target, self.board_open, &self.bookmarked).iter().map(MenuAction::label).collect()
     }
 
     /// Where a dragged row would land: `None` for no target at all, then `None`
@@ -968,7 +1166,7 @@ mod tests {
 
     fn rows(entries: &[Entry], expanded: &[&str]) -> Vec<RowInfo> {
         let expanded: HashSet<VaultPath> = expanded.iter().map(|text| path(text)).collect();
-        Tree::new(entries).rows(&expanded).iter().map(RowInfo::new).collect()
+        Tree::new(entries, TreeSort::default(), &Default::default()).rows(&expanded).iter().map(RowInfo::new).collect()
     }
 
     #[test]
@@ -1069,13 +1267,19 @@ mod tests {
         let folder = path("notes");
         let file = path("notes/a.md");
         let labels = |target: Option<(&VaultPath, bool)>, board_open: bool| {
-            menu_actions(target, board_open).iter().map(MenuAction::label).collect::<Vec<_>>()
+            menu_actions(target, board_open, &HashSet::new()).iter().map(MenuAction::label).collect::<Vec<_>>()
         };
 
         assert_eq!(labels(None, false), ["New note", "New folder"]);
-        assert_eq!(labels(Some((&folder, true)), false), ["New note here", "New folder here", "Rename", "Delete"]);
-        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete"]);
-        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard"]);
+        assert_eq!(
+            labels(Some((&folder, true)), false),
+            ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]
+        );
+        assert_eq!(labels(Some((&file, false)), false), ["Rename", "Delete", "Bookmark"]);
+        assert_eq!(labels(Some((&file, false)), true), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
+        let marked = HashSet::from([file.clone()]);
+        let actions = menu_actions(Some((&file, false)), false, &marked);
+        assert_eq!(actions.last().map(MenuAction::label), Some("Remove bookmark"));
     }
 }
 
@@ -1188,6 +1392,7 @@ mod ui_tests {
             SidebarEvent::NewNote => "new note".to_owned(),
             SidebarEvent::NewCanvas => "new whiteboard".to_owned(),
             SidebarEvent::OpenGraph => "graph".to_owned(),
+            SidebarEvent::SetSort(sort) => format!("sort {}", sort.as_str()),
             SidebarEvent::CloseVault => "close vault".to_owned(),
             SidebarEvent::Rename { from, name } => format!("rename {} to {name}", from.as_str()),
             SidebarEvent::Delete(path) => format!("delete {}", path.as_str()),
@@ -1195,6 +1400,7 @@ mod ui_tests {
             SidebarEvent::NewFolderIn(path) => format!("new folder in {}", place(path)),
             SidebarEvent::AddToBoard(path) => format!("add {} to the board", path.as_str()),
             SidebarEvent::Move { from, into } => format!("move {} into {}", from.as_str(), place(into)),
+            SidebarEvent::ToggleBookmark { path, is_dir } => format!("bookmark {} {is_dir}", path.as_str()),
         }
     }
 
@@ -1207,7 +1413,7 @@ mod ui_tests {
         view.read_with(cx, |view, _| {
             let Some(menu) = view.menu.as_ref() else { return Vec::new() };
             let target = menu.target.as_ref().map(|(path, is_dir)| (path, *is_dir));
-            menu_actions(target, view.board_open).iter().map(MenuAction::label).collect()
+            menu_actions(target, view.board_open, &view.bookmarked).iter().map(MenuAction::label).collect()
         })
     }
 
@@ -1231,11 +1437,11 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Bookmark"]);
         // The whiteboard is not open yet, so nothing can be added to it.
         view.update(cx, |view, cx| view.set_board_open(true, cx));
         right_click(&view, cx, "row-1");
-        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard"]);
+        assert_eq!(labels(&view, cx), ["Rename", "Delete", "Add to whiteboard", "Bookmark"]);
 
         click(&view, cx, "menu-item-2");
         assert!(!menu_open(&view, cx));
@@ -1248,7 +1454,7 @@ mod ui_tests {
         let log = events(&view, cx);
 
         right_click(&view, cx, "row-0");
-        assert_eq!(labels(&view, cx), ["New note here", "New folder here", "Rename", "Delete"]);
+        assert_eq!(labels(&view, cx), ["New note here", "New folder here", "Rename", "Delete", "Bookmark"]);
 
         click(&view, cx, "menu-item-0");
         assert!(!menu_open(&view, cx));
