@@ -136,7 +136,8 @@ fn typing_a_command_runs_it(cx: &mut gpui::TestAppContext) {
     let workspace = workspace(cx, &root);
     repaint(cx);
     let before = workspace.read_with(cx, |w, cx| w.note_modes_for_test(cx));
-    for input in ["/", "T", "o", "g", "g", "l", "e"] {
+    // A query only this command matches: other commands start with "Toggle" too.
+    for input in ["/", "L", "i", "v", "e"] {
         cx.simulate_input(input);
         repaint(cx);
     }
