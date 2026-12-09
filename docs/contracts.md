@@ -1648,7 +1648,9 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - A formula the typesetter cannot read keeps its source, drawn in `error`. For a block the message of the
   typesetter stands below it in `error`, in one line cut at the column.
 - A click on a typeset formula puts the caret into its source: at the start of the span, or at the start of the
-  first line of the formula of a block. The arrow keys walk into the source as they walk into the source of a table.
+  first line of the formula of a block. An arrow key that moves the caret into a formula shows its source: into a
+  block from above the caret arrives on its first line, from below on its last line; into a span it arrives at
+  the edge of the span it came from.
 - The typesetter is the crate `latex-rust` (MIT or Apache-2.0). Its font, STIX Two Math (SIL Open Font License 1.1),
   is part of the crate: a package of the app carries its `NOTICE`. A formula becomes paths, so no font of the
   system is needed and the three platforms draw the same.
@@ -1671,8 +1673,9 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - The colours come from the theme, through the options the renderer has: the diagram has no background of its
   own, and its text and its lines are readable on the note in both themes. It is made again after a switch.
 - Code the renderer cannot read: the code is shown, and below it one line with the message in `error`.
-- A click on a diagram puts the caret at the start of the first line of the code. The arrow keys walk into the
-  code as they walk into the source of a table.
+- A click on a diagram puts the caret at the start of the first line of the code. An arrow key that moves the
+  caret into the block shows the code: from above the caret arrives on the first line of the block, from below
+  on its last line.
 - The renderer is the crate `mermaid-rs-renderer` without its default features (MIT). The text of a diagram is
   drawn with the fonts of the system.
 - Cost. A diagram is rendered when its code is seen first, and made again when the code, the width of the column,
