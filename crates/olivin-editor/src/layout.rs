@@ -223,6 +223,9 @@ pub struct Layout {
     mode: Mode,
     paragraphs: Vec<Paragraph>,
     height: Pixels,
+    tail_height: Pixels,
+    hide_caret_markup: bool,
+    embed_revision: u64,
     /// What the blocks keep between frames.
     state: Rc<RefCell<blocks::State>>,
 }
@@ -246,6 +249,9 @@ impl Layout {
             mode: Mode::default(),
             paragraphs: Vec::new(),
             height: px(0.),
+            tail_height: px(0.),
+            hide_caret_markup: false,
+            embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
         }
     }
@@ -266,8 +272,8 @@ impl Layout {
         scroll: Pixels,
         mode: Mode,
     ) -> Pixels {
-        let cursor = buffer.cursor();
-        let selection = buffer.selection();
+        let cursor = if self.hide_caret_markup { usize::MAX } else { buffer.cursor() };
+        let selection = if self.hide_caret_markup { None } else { buffer.selection() };
         let selection = selection.as_ref();
         let width = if viewport.width > px(0.) { viewport.width } else { px(MAX_TEXT_WIDTH) };
         // A switch of mode or of style draws every line differently: none of the
@@ -316,8 +322,36 @@ impl Layout {
                 }
             }
             rebuild(paragraphs, &pass, text, &survivors);
-        } else {
-            // Nothing moved: every paragraph keeps its shaped line, on screen or not.
+        }
+        let (refresh_embeds, focused_embed) = {
+            let state = state.borrow();
+            let embed = &state.embed;
+            let refresh = embed.revision() != self.embed_revision || ((rewrap || stale) && embed.has_passages());
+            if refresh {
+                self.embed_revision = embed.revision();
+                // The height of an embed that has never been shown still contributes to scroll.
+                for paragraph in paragraphs.iter_mut().filter(|p| p.owner == blocks::Owner::Embed) {
+                    if let Some(line) = &paragraph.line {
+                        let base = match paragraph.own.take() {
+                            Some(own) if own.instead => {
+                                let text = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+                                estimated_height(text, paragraph.font_size, paragraph.line_height, &pass)
+                            }
+                            Some(own) => paragraph.height - own.height,
+                            None => paragraph.height,
+                        };
+                        paragraph.own = embed.estimate(pass.syntax, line, &Caret { cursor, selection }, mode);
+                        paragraph.height = match paragraph.own {
+                            Some(own) if own.instead => own.height,
+                            Some(own) => base + own.height,
+                            None => base,
+                        };
+                    }
+                }
+            }
+            (refresh, embed.focused())
+        };
+        if rewrap || stale || refresh_embeds {
             top_up(paragraphs);
         }
 
@@ -328,7 +362,7 @@ impl Layout {
         for (index, paragraph) in paragraphs.iter_mut().enumerate() {
             let on_screen = paragraph.top + paragraph.height > from && paragraph.top < to;
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
-            if !on_screen && !at_cursor {
+            if !on_screen && !at_cursor && focused_embed != Some(paragraph.start) {
                 // A shaped line pays for itself only while it is shown: the text
                 // system holds the whole shape of it. The height stays.
                 paragraph.shaped = None;
@@ -422,7 +456,44 @@ impl Layout {
         }
 
         self.height = top_up(paragraphs);
-        scroll.clamp(px(0.), (self.height - viewport.height).max(px(0.)))
+        scroll.clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
+    }
+
+    pub(crate) fn set_passage_layout(&mut self, tail_height: Pixels, hide_caret_markup: bool) {
+        self.tail_height = tail_height;
+        self.hide_caret_markup = hide_caret_markup;
+    }
+
+    /// Box slots for the embed layer, in window pixels, after the text was laid out.
+    pub(crate) fn embed_slots(
+        &self,
+        origin: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+        focused: Option<usize>,
+    ) -> Vec<(usize, Bounds<Pixels>)> {
+        let slot = |p: &Paragraph| {
+            let own = p.own?;
+            (p.owner == blocks::Owner::Embed).then(|| {
+                let top = origin.y + p.top + p.height - own.height;
+                (p.start, Bounds::new(point(origin.x, top), size(self.width, own.height)))
+            })
+        };
+        let start = self.paragraphs.partition_point(|p| origin.y + p.top + p.height <= viewport.top());
+        let mut slots: Vec<_> = self
+            .paragraphs
+            .iter()
+            .skip(start)
+            .take_while(|p| origin.y + p.top < viewport.bottom())
+            .filter_map(slot)
+            .collect();
+        if let Some(offset) = focused
+            && !slots.iter().any(|(start, _)| *start == offset)
+            && let Ok(index) = self.paragraphs.binary_search_by_key(&offset, |p| p.start)
+            && let Some(offscreen) = self.paragraphs.get(index).and_then(slot)
+        {
+            slots.push(offscreen);
+        }
+        slots
     }
 
     pub(crate) fn suggestion(
@@ -789,14 +860,14 @@ impl Layout {
     }
 
     /// Paints the shaped paragraphs from `origin` (already scrolled).
-    pub fn paint_text(&self, origin: Point<Pixels>, viewport_height: Pixels, window: &mut Window, cx: &mut App) {
+    pub fn paint_text(&self, origin: Point<Pixels>, viewport: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let Some(style) = &self.style else {
             return;
         };
         #[cfg(test)]
         let frame_start = std::time::Instant::now();
-        let from = origin.y;
-        let to = origin.y + viewport_height;
+        let from = viewport.top();
+        let to = viewport.bottom();
         // The code blocks: one surface rectangle from the first line of a block
         // to its last, so that the block reads as one.
         timed!("bands", {
@@ -842,7 +913,7 @@ impl Layout {
                     blocks::paint(paragraph.owner, line, &mut state.borrow_mut(), blocks::Stage::Before, painted)
                 );
             }
-            let rows = visible_rows(paragraph, from, to);
+            let rows = visible_rows(paragraph, from - origin.y, to - origin.y);
             if let Some(shaped) = &paragraph.shaped {
                 // The bars of a quote sit on the left edge of the column, one per level.
                 timed!("bars", {
@@ -1129,9 +1200,6 @@ fn rebuild(paragraphs: &mut Vec<Paragraph>, pass: &Pass<'_>, text: &str, survivo
             paragraph.shaped = None;
         }
     }
-    // The tops of a fresh paragraph are unknown, and the frame after a rebuild
-    // asks which lines are on screen: without them every line looks shown.
-    top_up(paragraphs);
 }
 
 /// One paragraph of `text`, with the look of the line at `index` of the syntax.
