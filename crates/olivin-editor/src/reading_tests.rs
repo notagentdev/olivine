@@ -490,7 +490,10 @@ fn an_embedded_note_cannot_be_edited_and_its_links_are_followed(cx: &mut TestApp
     });
     cx.simulate_click(at, Modifiers::none());
     assert!(
-        log.borrow().iter().any(|event| matches!(event, EditorEvent::OpenLink(link) if link.target == "Other")),
+        // The host names the passage the link was followed in.
+        log.borrow()
+            .iter()
+            .any(|event| matches!(event, EditorEvent::OpenLinkFrom { link, .. } if link.target == "Other")),
         "{:?}",
         log.borrow()
     );
