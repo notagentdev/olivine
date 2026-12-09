@@ -49,8 +49,6 @@ impl SearchIndex {
 
 /// Whether any name's first word occurs in `note` at all, which is what a
 /// mention needs; the narrowing `search` does.
-/// Whether any name's first word occurs in `note` at all, which is what a
-/// mention needs; the narrowing `search` does.
 fn may_hold(note: &Note, names: &[Vec<String>]) -> bool {
     names.iter().filter_map(|words| words.first()).any(|word| note.lower.contains(word.as_str()))
 }

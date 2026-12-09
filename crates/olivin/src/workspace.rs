@@ -49,6 +49,7 @@ use crate::settings;
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
+use crate::tags::{TagsEvent, TagsPanel};
 
 /// The height of the window header that holds the tabs.
 const HEADER_HEIGHT: f32 = 40.;
@@ -73,9 +74,10 @@ const RIGHT_TAB_HEIGHT: f32 = 36.;
 const RIGHT_TAB: f32 = 28.;
 /// The tabs of the right panel, in the order they are shown: the tab its icon
 /// stands for, the selector the tests click and the tooltip.
-const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 2] = [
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 3] = [
     (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
     (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
+    (settings::RightTab::Tags, IconName::Tag, "right-tab-tags", "Tags"),
 ];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
@@ -202,6 +204,7 @@ pub struct Workspace {
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     outline: Entity<Outline>,
+    tags: Entity<TagsPanel>,
     /// The tab of the right panel on screen.
     right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
@@ -238,6 +241,7 @@ pub struct Workspace {
     active_shown: Option<VaultPath>,
     /// Where the user has been, for back and forward.
     history: History<Target>,
+    suggestions: crate::suggest::Cache,
     /// Set while back or forward is moving, so the move is not remembered twice.
     history_hold: bool,
     /// The settings file and the values the workspace loaded from it, when it may save.
@@ -291,6 +295,17 @@ impl Workspace {
         let graph_bar = cx.new(GraphBar::new);
         let links = cx.new(LinksPanel::new);
         let outline = cx.new(Outline::new);
+        let tags = cx.new(TagsPanel::new);
+        cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
+            let TagsEvent::Search(tag) = event;
+            if this.search.is_none() {
+                this.toggle_search(window, cx);
+            }
+            if let Some(panel) = this.search.clone() {
+                panel.update(cx, |panel, cx| panel.set_query(format!("tag:#{tag}"), cx));
+            }
+        })
+        .detach();
         let chrome = cx.focus_handle();
         window.focus(&chrome);
         cx.subscribe_in(&sidebar, window, |this, _, event: &SidebarEvent, window, cx| {
@@ -342,6 +357,7 @@ impl Workspace {
             graph_bar,
             links,
             outline,
+            tags,
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
@@ -360,6 +376,7 @@ impl Workspace {
             active: None,
             active_shown: None,
             history: History::new(),
+            suggestions: crate::suggest::Cache::default(),
             history_hold: false,
             settings: None,
             status,
@@ -618,6 +635,7 @@ impl Workspace {
 
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.suggestions.clear();
         if change.entries {
             let entries = self.session.entries().to_vec();
             let sidebar = self.sidebar.clone();
@@ -626,6 +644,7 @@ impl Workspace {
         if change.graph {
             self.set_graph(cx);
             self.set_links(cx);
+            self.set_tags(cx);
         }
         self.set_outline(cx);
         // A board shows notes: a save or a change on disk may have touched one.
@@ -837,6 +856,13 @@ impl Workspace {
         outline.update(cx, |outline, cx| outline.set_headings(note, headings, cx));
     }
 
+    fn set_tags(&mut self, cx: &mut Context<Self>) {
+        if self.links_shown && self.right_tab == settings::RightTab::Tags {
+            let tags = self.session.index().tags();
+            self.tags.update(cx, |panel, cx| panel.set_tags(tags, cx));
+        }
+    }
+
     /// Shows another tab of the right panel, and keeps the choice.
     fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
         if self.right_tab == tab {
@@ -844,6 +870,7 @@ impl Workspace {
         }
         self.right_tab = tab;
         self.set_outline(cx);
+        self.set_tags(cx);
         self.save_settings(cx);
         cx.notify();
     }
@@ -851,6 +878,7 @@ impl Workspace {
     /// Shows or hides the links panel.
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
+        self.set_tags(cx);
         cx.notify();
     }
 
@@ -862,10 +890,12 @@ impl Workspace {
         self.links_width = settings.links_width;
         self.right_tab = settings.right_tab;
         self.set_outline(cx);
+        self.set_tags(cx);
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
         self.settings = Some((file, settings));
+        cx.notify();
     }
 
     /// Writes the workspace's current settings, keeping the hotkeys it read.
@@ -1829,6 +1859,29 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => cx.open_url(url),
+            EditorEvent::Suggest(Some(request)) => {
+                let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
+                let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
+                let rows = self.suggestions.answer(&self.session, &from, request, &recent, |path| {
+                    self.tabs
+                        .iter()
+                        .find(|tab| tab.path() == Some(path))
+                        .and_then(|tab| match &tab.kind {
+                            TabKind::Note(editor) => Some(editor.read(cx).text().to_string()),
+                            _ => None,
+                        })
+                        .or_else(|| self.session.read_note(path).ok())
+                });
+                view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            }
+            EditorEvent::Command(id) => {
+                if let Some(command) = commands::find(id) {
+                    self.palette_recent.retain(|recent| *recent != command.id);
+                    self.palette_recent.insert(0, command.id);
+                    self.palette_recent.truncate(RECENT_COMMANDS);
+                    window.dispatch_action((command.action)(), cx);
+                }
+            }
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
         }
@@ -1907,6 +1960,7 @@ impl Workspace {
         let body = match self.right_tab {
             settings::RightTab::Links => self.links.clone().into_any_element(),
             settings::RightTab::Outline => self.outline.clone().into_any_element(),
+            settings::RightTab::Tags => self.tags.clone().into_any_element(),
         };
         div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
     }
@@ -2166,6 +2220,11 @@ impl Workspace {
     }
 
     /// The tab of the right panel on screen.
+    pub(crate) fn tags_for_test(&self) -> &Entity<TagsPanel> {
+        &self.tags
+    }
+
+    #[cfg(test)]
     pub(crate) fn right_tab_for_test(&self) -> settings::RightTab {
         self.right_tab
     }
