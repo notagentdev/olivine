@@ -146,7 +146,7 @@ pub(crate) fn text(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option
 }
 
 /// The editing mode of every open note editor, in tab order.
-fn editor_modes(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<Mode> {
+pub(crate) fn editor_modes(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<Mode> {
     cx.read(|app| workspace.read(app).note_modes_for_test(app))
 }
 

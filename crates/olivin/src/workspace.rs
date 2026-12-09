@@ -41,6 +41,7 @@ use crate::outline::{Outline, OutlineEvent};
 use crate::palette::{Palette, PaletteEvent, PaletteRow};
 use crate::search_panel::{SearchPanel, SearchPanelEvent};
 use crate::settings;
+use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
@@ -247,6 +248,8 @@ pub struct Workspace {
     switcher: Option<Entity<Switcher>>,
     palette: Option<Entity<Palette>>,
     palette_recent: Vec<&'static str>,
+    /// The settings modal, while it is on screen.
+    settings_view: Option<Entity<SettingsView>>,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -377,6 +380,7 @@ impl Workspace {
             switcher: None,
             palette: None,
             palette_recent: Vec::new(),
+            settings_view: None,
             search: None,
             search_query: String::new(),
             board_open: false,
@@ -1382,6 +1386,68 @@ impl Workspace {
             .collect()
     }
 
+    /// Opens the settings over the workspace, or closes them when they are open.
+    fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_view.is_some() {
+            return self.close_settings(window, cx);
+        }
+        self.switcher = None;
+        self.palette = None;
+        let (mentions_in_note, hotkeys) = self
+            .settings
+            .as_ref()
+            .map(|(_, settings)| (settings.mentions_in_note, settings.hotkeys.clone()))
+            .unwrap_or((true, Default::default()));
+        let initial = Initial {
+            editor_mode: self.editor_mode,
+            mentions_in_note,
+            theme: theme_mode(cx),
+            config: self.session.config().clone(),
+            hotkeys,
+        };
+        let view = cx.new(|cx| SettingsView::new(initial, window, cx));
+        cx.subscribe_in(&view, window, |this, _, event: &SettingsEvent, window, cx| {
+            this.settings_event(event, window, cx);
+        })
+        .detach();
+        window.focus(&view.read(cx).focus_handle(cx));
+        self.settings_view = Some(view);
+        cx.notify();
+    }
+
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_view = None;
+        self.focus_active(window, cx);
+        cx.notify();
+    }
+
+    /// Applies and saves what the settings changed.
+    fn settings_event(&mut self, event: &SettingsEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            SettingsEvent::Close => return self.close_settings(window, cx),
+            SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
+            SettingsEvent::MentionsInNote(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.mentions_in_note = *on;
+                }
+            }
+            SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
+            SettingsEvent::Config(config) => {
+                if let Err(error) = self.session.set_config(config.as_ref().clone()) {
+                    self.report(format!("cannot save the vault settings: {error}"), cx);
+                }
+            }
+            SettingsEvent::Hotkeys(hotkeys) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.hotkeys = hotkeys.clone();
+                }
+                keys::apply_hotkeys(hotkeys, cx);
+            }
+        }
+        self.save_settings(cx);
+        cx.notify();
+    }
+
     /// Shows the search panel in place of the file tree, or hides it.
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.is_some() {
@@ -1979,7 +2045,8 @@ impl Render for Workspace {
             .bg(theme.background)
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
-            .key_context(keys::CONTEXT)
+            // The keys of the workspace are off while the settings are open.
+            .when(self.settings_view.is_none(), |this| this.key_context(keys::CONTEXT))
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
                 this.create_note(None, "Untitled", window, cx);
             }))
@@ -2024,6 +2091,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
             .child(header)
             .child(
                 div()
@@ -2078,6 +2146,7 @@ impl Render for Workspace {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+            .children(self.settings_view.clone())
             .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
                     div()
@@ -2250,6 +2319,14 @@ impl Workspace {
     /// The quick switcher, while it is on screen.
     pub(crate) fn switcher_for_test(&self) -> Option<&Entity<Switcher>> {
         self.switcher.as_ref()
+    }
+
+    pub(crate) fn session_for_test(&self) -> &Session {
+        &self.session
+    }
+
+    pub(crate) fn settings_view_for_test(&self) -> Option<&Entity<SettingsView>> {
+        self.settings_view.as_ref()
     }
 
     pub(crate) fn palette_for_test(&self) -> Option<&Entity<Palette>> {

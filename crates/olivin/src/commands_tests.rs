@@ -193,6 +193,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:toggle-source",
         "file:rename",
         "command-palette:open",
+        "app:open-settings",
     ];
     assert_eq!(all().len(), expected.len());
     for id in expected {
@@ -235,7 +236,7 @@ fn the_default_bindings_keep_the_original_shortcuts() {
         KeyBinding::new("secondary-8", Tab8, Some(CONTEXT)),
         KeyBinding::new("secondary-9", Tab9, Some(CONTEXT)),
     ];
-    assert_eq!(bound.len(), originals.len() + 1);
+    assert_eq!(bound.len(), originals.len() + 2);
     for old in originals {
         assert!(
             bound.iter().any(|key| {
