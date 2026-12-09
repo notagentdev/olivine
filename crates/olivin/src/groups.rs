@@ -179,6 +179,7 @@ impl Workspace {
         self.refresh(cx);
         self.set_links(cx);
         self.set_outline(cx);
+        self.set_footnotes(cx);
         self.set_properties(cx);
         if let Some(index) = self.active {
             self.show_embeds(index, cx);
