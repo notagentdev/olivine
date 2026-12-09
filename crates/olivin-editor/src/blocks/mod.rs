@@ -93,6 +93,7 @@ pub mod callout;
 pub mod code;
 pub mod embed;
 pub mod list;
+pub(crate) mod math;
 #[cfg(test)]
 pub mod probe;
 pub mod quote;
@@ -117,6 +118,7 @@ pub const CODE_SCALE: f32 = 0.875;
 /// What a range of a line is drawn on, under its characters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Patch {
+    Math,
     /// Code: the surface colour inside a small radius.
     Code,
     /// A tag: the accent colour at 15%, rounded round the line.
@@ -275,10 +277,7 @@ pub fn strip(syntax: &Syntax, index: usize, caret: &Caret<'_>) -> bool {
     let Some(line) = syntax.lines.get(index) else {
         return false;
     };
-    let edge = matches!(
-        line.kind,
-        LineKind::Fence | LineKind::FrontMatterEdge | LineKind::MathEdge | LineKind::HeadingUnderline(_)
-    );
+    let edge = matches!(line.kind, LineKind::Fence | LineKind::FrontMatterEdge | LineKind::HeadingUnderline(_));
     edge && !caret.touches(&block(syntax, index))
 }
 
@@ -367,6 +366,7 @@ pub struct State {
     pub code: code::State,
     pub embed: embed::State,
     pub list: list::State,
+    pub(crate) math: crate::math::Cache,
     pub quote: quote::State,
     pub rule: rule::State,
     pub table: table::State,

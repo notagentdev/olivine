@@ -23,6 +23,9 @@ mod hover;
 mod hover_tests;
 pub mod inline;
 pub mod layout;
+mod math;
+#[cfg(test)]
+mod math_tests;
 mod passage;
 #[cfg(test)]
 mod passage_tests;
@@ -617,7 +620,7 @@ impl Editor {
             match layout.line_target(cursor, direction) {
                 Some(y) => {
                     let x = self.column_x.x(layout.caret(cursor).x);
-                    layout.index_for_point(point(x, y))
+                    layout.vertical_index(point(x, y), direction)
                 }
                 None if direction < 0. => 0,
                 None => layout.fold.vertical_end(self.buffer.text().len(), extend),
@@ -1194,6 +1197,7 @@ impl Render for Editor {
                                 FONT_TEXT * editor.scale
                             },
                             color: colors.text,
+                            error: colors.error,
                             muted: colors.text_muted,
                             faint: colors.text_faint,
                             accent: colors.accent,
@@ -1217,6 +1221,7 @@ impl Render for Editor {
                             nested && !editor.focus_handle.is_focused(window),
                         );
                         editor.state.borrow_mut().embed.update_focus(window);
+                        editor.state.borrow_mut().math.scale = window.scale_factor();
                         let mut prepared = layout.prepare(
                             &editor.buffer,
                             window.text_system(),
@@ -1227,6 +1232,7 @@ impl Render for Editor {
                         );
                         code_colours::launch(editor, prepaint_entity.downgrade(), cx);
                         if nested {
+                            math::launch(editor, prepaint_entity.downgrade(), cx);
                             prepaint_column.set(column);
                             return;
                         }
@@ -1267,6 +1273,7 @@ impl Render for Editor {
                                 prepaint_scroll_x.set(wanted.max(px(0.)));
                             }
                         }
+                        math::launch(editor, prepaint_entity.downgrade(), cx);
                         if editor.center_vertically {
                             let spare = viewport.height - layout.height();
                             column.origin.y += spare.max(px(0.)) / 2.;

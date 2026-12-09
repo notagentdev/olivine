@@ -31,6 +31,8 @@ pub enum Tone {
     Faint,
     /// Links, tags and footnote references.
     Accent,
+    Error,
+    Invisible,
     /// A colour of the theme's palette: the title and the icon of a callout.
     Hue(Hue),
 }
@@ -43,6 +45,8 @@ impl Tone {
             Tone::Muted => style.muted,
             Tone::Faint => style.faint,
             Tone::Accent => style.accent_text,
+            Tone::Error => style.error,
+            Tone::Invisible => gpui::transparent_black(),
             Tone::Hue(hue) => style.hue(hue),
         }
     }
@@ -726,6 +730,7 @@ mod tests {
             font: gpui::font("Inter"),
             size: px(16.),
             color: gpui::black(),
+            error: gpui::red(),
             muted: gpui::red(),
             faint: gpui::green(),
             accent: gpui::blue(),

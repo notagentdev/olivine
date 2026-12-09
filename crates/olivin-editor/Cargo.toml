@@ -16,5 +16,8 @@ olivin-core.workspace = true
 olivin-markdown.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
+image = { version = "0.25.10", default-features = false }
+latex-rust = "2.1.1"
+resvg = { version = "0.45.1", default-features = false }
 syntect = { version = "5.3.0", default-features = false, features = ["default-syntaxes", "regex-fancy"] }
 unicode-segmentation = "1.13.3"
