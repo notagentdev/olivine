@@ -2157,7 +2157,8 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
     of its group; unpinning moves it there too, where it is the first tab that is not pinned. A drag or a move
     that would put a tab on the wrong side of that border puts it at the border (c). A pinned tab that goes to
     another group is pinned there;
-  - is not closed by "Close", "Close tab", a click with the middle button, or one of the three commands below.
+  - is not closed by "Close", "Close tab", a click with the middle button, or one of the three commands below
+    (a tab that is not pinned closes on a click with the middle button, as "Close" closes it: new, c).
     It is closed when its file is deleted and when its vault closes;
   - keeps its pin in the layout file and in a saved layout. A file without the field reads as not pinned.
   When a note is open in two groups, each of its tabs has its own pin.
@@ -2174,7 +2175,8 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
 - **A new tab** (o: "Tabs", "Open a new tab"). The command "New tab" (`workspace:new-tab`, `secondary-t`) and a
   button `Add` behind the last tab of every strip open an empty tab in that group (the look: `docs/design.md`,
   "Tabs: pin and the empty tab"). Its title is "New tab". Its document says "No file is open" and has three
-  rows that are buttons: "Create new note", "Go to file" and "Close", each with the key of its command. A file
+  rows that are buttons, named as their commands: "New note", "Open quick switcher" and "Close tab", each with
+  the key of its command. A file
   that is opened while an empty tab is the active tab of the group it opens in takes the place of that tab.
   An empty tab closes as any tab. It has no "Pin", no "Split right", no "Split down" and no "Start
   presentation" in its menu; it is not in the history of back and forward, not in the list of closed tabs and
