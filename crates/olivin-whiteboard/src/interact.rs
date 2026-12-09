@@ -198,8 +198,9 @@ pub fn pan(view: Vec2) -> Drag {
 }
 
 /// What is under `point`. The ports and the handles of the one selected card
-/// win over the nodes, then the handle at an end of a link, then a node, then a
-/// link, then the empty board: a card wins over a link.
+/// win over the nodes, then the handle at an end of a link, then a card, then a
+/// link, then the empty board: a text, file or web card wins over a link, a
+/// group does not, so a link over the body of a group is the one taken.
 pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> Target {
     if let Some(node) = single(selected).and_then(|id| doc.node(id)) {
         let rect = node.rect();
@@ -215,6 +216,11 @@ pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> T
         return Target::LinkEnd(id, end);
     }
     match doc.node_at(point) {
+        // A group is the body of a board, not a card: a link over it wins.
+        Some(node) if node.kind == NodeType::Group => match links::under(doc, point, zoom) {
+            Some(id) => Target::Link(id),
+            None => Target::Node(node.id.clone()),
+        },
         Some(node) => Target::Node(node.id.clone()),
         None => match links::under(doc, point, zoom) {
             Some(id) => Target::Link(id),

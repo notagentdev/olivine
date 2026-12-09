@@ -571,6 +571,13 @@ impl WhiteboardView {
                     }
                     return;
                 }
+                // A group is body, not a card: a double click on a link over it
+                // writes the label of the link.
+                Some(node) if node.kind == NodeType::Group && !locked => {
+                    if let Some(id) = links::under(&self.doc, world, camera.zoom) {
+                        self.begin_label_edit(id, window, cx);
+                    }
+                }
                 Some(_) => {}
                 None if !locked => {
                     // A double click on a link writes its label.

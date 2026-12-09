@@ -653,3 +653,75 @@ fn the_handle_at_an_end_of_a_link_is_ten_view_pixels_at_every_zoom(_cx: &mut Tes
         );
     }
 }
+
+/// A camera that shows all of `example_board()` at zoom 1: view and board
+/// coordinates are the same.
+fn whole() -> Camera {
+    Camera { center: Vec2::new(400.0, 300.0), zoom: 1.0 }
+}
+
+/// A point on the curve of the link `id`, in board units.
+fn on_the_curve(doc: &CanvasDoc, id: &str) -> Vec2 {
+    links::middle(doc, id).expect("the middle of a link between two cards")
+}
+
+#[gpui::test]
+fn a_link_over_the_body_of_a_group_is_the_one_taken(cx: &mut TestAppContext) {
+    let doc = example_board();
+    let link = doc.edges.first().map(|edge| edge.id.clone()).expect("a link between two cards");
+    let over = on_the_curve(&doc, &link);
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, whole());
+
+    // The link runs from a card to a card, both of them in the group, so the
+    // press here is over the body of the group as well.
+    click(&view, cx, at(whole(), over));
+    assert_eq!(links_of(&view, cx), vec![link], "the link over the group");
+    assert!(selected(&view, cx).is_empty(), "and not the group under it");
+}
+
+#[gpui::test]
+fn a_press_on_the_body_of_a_group_away_from_its_links_takes_the_group(cx: &mut TestAppContext) {
+    let (view, cx) = open(example_board(), cx);
+    place(&view, cx, whole());
+
+    click(&view, cx, at(whole(), Vec2::new(700.0, 420.0)));
+    assert!(links_of(&view, cx).is_empty(), "no link runs there");
+    assert_eq!(selected(&view, cx), vec!["group".to_owned()], "the body is the group");
+}
+
+#[gpui::test]
+fn a_double_click_on_a_link_over_the_body_of_a_group_opens_its_label(cx: &mut TestAppContext) {
+    let doc = example_board();
+    let link = doc
+        .edges
+        .iter()
+        .find(|edge| edge.label.as_deref() == Some("talks about"))
+        .map(|edge| edge.id.clone())
+        .expect("the labelled link of the example board");
+    let over = on_the_curve(&doc, &link);
+    let cards = doc.nodes.len();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, whole());
+
+    double_click(&view, cx, at(whole(), over));
+    assert_eq!(label_editing(&view, cx), Some((link, "talks about".to_owned())), "the field of the label of the link");
+    assert_eq!(board_of(&view, cx).nodes.len(), cards, "and no card is made there");
+}
+
+#[gpui::test]
+fn a_drag_that_starts_on_a_link_over_the_body_of_a_group_moves_nothing(cx: &mut TestAppContext) {
+    let doc = example_board();
+    let link = doc.edges.first().map(|edge| edge.id.clone()).expect("a link between two cards");
+    let over = on_the_curve(&doc, &link);
+    let before = doc.clone();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, whole());
+    let log = events(&view, cx);
+
+    drag(&view, cx, at(whole(), over), at(whole(), over + Vec2::new(60.0, 40.0)));
+    assert_eq!(board_of(&view, cx), before, "a press on a link takes no card to move");
+    assert_eq!(rect_of(&view, cx, "group"), Rect::from_origin_size(Vec2::new(40.0, 40.0), Vec2::new(720.0, 400.0)));
+    assert_eq!(steps(&view, cx), (false, false), "and records no step");
+    assert!(log.borrow().is_empty(), "and sends no event");
+}
