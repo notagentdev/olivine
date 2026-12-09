@@ -7,7 +7,7 @@ use olivin_editor::{SuggestKind, SuggestRequest, Suggestion};
 use olivin_index::match_names;
 use olivin_markdown::{Block, block_by_id, id_edit};
 
-use crate::{Session, commands, palette};
+use crate::{Session, commands};
 
 struct Name {
     path: VaultPath,
@@ -215,21 +215,23 @@ impl Cache {
                     })
                     .collect()
             }
-            SuggestKind::Command => {
-                let commands: Vec<_> = commands::all().iter().filter(|c| c.id.starts_with("editor:")).collect();
-                let labels: Vec<_> = commands.iter().map(|c| c.title).collect();
-                match_names(&request.query, &labels, 50)
-                    .into_iter()
-                    .filter_map(|m| commands.get(m.index))
-                    .map(|command| Suggestion {
-                        label: command.title.to_string(),
-                        detail: command.key.map(|key| palette::key_chips(key).join(" ")),
-                        insert: command.id.to_string(),
-                    })
-                    .collect()
-            }
+            SuggestKind::Command => command_rows(&request.query, &commands::Hotkeys::new()),
         }
     }
+}
+
+pub(crate) fn command_rows(query: &str, hotkeys: &commands::Hotkeys) -> Vec<Suggestion> {
+    let commands: Vec<_> = commands::all().iter().filter(|c| commands::is_note_command(c.id)).collect();
+    let labels: Vec<_> = commands.iter().map(|c| c.title).collect();
+    match_names(query, &labels, labels.len())
+        .into_iter()
+        .filter_map(|m| commands.get(m.index))
+        .map(|command| Suggestion {
+            label: command.title.to_string(),
+            detail: commands::key_of(command, hotkeys),
+            insert: command.id.to_string(),
+        })
+        .collect()
 }
 
 /// An id of six characters of `a-z0-9` that no block of the note has.

@@ -10,7 +10,9 @@ use crate::keys::{self, *};
 use crate::palette::key_chips;
 use crate::root::Launch;
 use crate::settings;
-use crate::ui_tests::{Fixture, click, opening, repaint, start, switcher_shown, text, theme_mode, titles, workspace};
+use crate::ui_tests::{
+    Fixture, active_path, click, opening, repaint, start, switcher_shown, text, theme_mode, titles, workspace,
+};
 use crate::workspace::Workspace;
 
 fn rows(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<Vec<(&'static str, Option<String>)>> {
@@ -108,8 +110,8 @@ fn palette_rows_respond_to_arrows_and_clicks(cx: &mut TestAppContext) {
 
     query(cx, "new");
     let listed = rows(cx, &workspace).unwrap();
-    assert_eq!(listed.iter().map(|row| row.0).collect::<Vec<_>>(), ["file:new-note", "file:new-whiteboard"]);
-    press(cx, "up down down enter");
+    assert_eq!(listed.iter().take(2).map(|row| row.0).collect::<Vec<_>>(), ["file:new-note", "file:new-whiteboard"]);
+    press(cx, "down enter");
     assert!(rows(cx, &workspace).is_none());
     assert_eq!(titles(cx, &workspace), ["Untitled.canvas"]);
 
@@ -204,11 +206,20 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:insert-date",
         "editor:insert-time",
     ];
-    assert_eq!(all().len(), expected.len());
-    for id in expected {
-        assert_eq!(all().iter().filter(|command| command.id == id).count(), 1, "{id}");
-        assert_eq!(find(id).unwrap().id, id);
-    }
+    let app: BTreeSet<_> = expected.into_iter().collect();
+    let editor = olivin_editor::commands();
+    let unique: BTreeSet<_> = expected.into_iter().chain(editor.iter().map(|command| command.id)).collect();
+    assert_eq!(all().len(), unique.len());
+    assert_eq!(all().iter().map(|command| command.id).collect::<BTreeSet<_>>(), unique);
+    assert_eq!(all().iter().take(app.len()).map(|command| command.id).collect::<BTreeSet<_>>(), app);
+    assert!(
+        all()
+            .iter()
+            .skip(app.len())
+            .map(|command| command.id)
+            .eq(editor.iter().map(|command| command.id).filter(|id| !app.contains(id)))
+    );
+    assert_eq!(find("editor:toggle-bold").unwrap().title, "Toggle bold");
     let mut keys = BTreeSet::new();
     for key in all().iter().filter_map(|command| command.key) {
         assert!(keys.insert(key), "duplicate default key: {key}");
@@ -257,6 +268,191 @@ fn the_default_bindings_keep_the_original_shortcuts() {
             old.action().name()
         );
     }
+}
+
+#[gpui::test]
+fn the_palette_runs_editor_commands_only_in_the_active_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "word")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    press(cx, "secondary-a");
+    query(cx, "toggle bold");
+    assert_eq!(rows(cx, &ws).unwrap()[0], ("editor:toggle-bold", Some("secondary-b".into())));
+    press(cx, "enter");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+
+    press(cx, "secondary-g");
+    assert!(text(cx, &ws).is_none());
+    query(cx, "toggle bold");
+    press(cx, "enter");
+    assert!(text(cx, &ws).is_none());
+    press(cx, "secondary-1");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+}
+
+#[gpui::test]
+fn editor_shortcuts_from_the_settings_file_replace_or_remove_defaults(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "word")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let file = fixture.dir.path().join("settings.json");
+    let configure = |cx: &mut VisualTestContext, key| {
+        fs::write(&file, json!({"hotkeys": {"editor:toggle-bold": key}}).to_string()).unwrap();
+        cx.update(|_, cx| keys::apply_hotkeys(&settings::load_from(&file).hotkeys, cx));
+    };
+    let bold = (find("editor:toggle-bold").unwrap().action)();
+    cx.read(|app| {
+        let keymap = app.key_bindings();
+        let keymap = keymap.borrow();
+        let editor = gpui::KeyBindingContextPredicate::parse(keys::EDITOR_CONTEXT).unwrap();
+        let count =
+            keymap.bindings_for_action(&*bold).filter(|key| key.predicate().as_deref() == Some(&editor)).count();
+        assert_eq!(count, 1);
+    });
+    configure(cx, Some("secondary-shift-b"));
+    press(cx, "secondary-a secondary-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+    press(cx, "secondary-shift-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+    query(cx, "toggle bold");
+    assert_eq!(rows(cx, &ws).unwrap()[0], ("editor:toggle-bold", Some("secondary-shift-b".into())));
+    press(cx, "escape secondary-z");
+    configure(cx, None);
+    press(cx, "secondary-a secondary-b secondary-shift-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+    cx.read(|app| assert_eq!(app.key_bindings().borrow().bindings_for_action(&NewNote).count(), 1));
+}
+
+#[gpui::test]
+fn the_settings_view_rebinds_editor_shortcuts_and_marks_cross_context_clashes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "word")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| ws.set_settings_file(fixture.dir.path().join("settings.json"), cx));
+    let open_hotkeys = |cx: &mut VisualTestContext| {
+        press(cx, "secondary-,");
+        click(cx, "settings-section-hotkeys");
+        repaint(cx);
+        click(cx, "settings-field-filter");
+        cx.simulate_input("toggle bold");
+        repaint(cx);
+    };
+    let hot_rows = |cx: &TestAppContext| {
+        cx.read(|app| ws.read(app).settings_view_for_test().unwrap().read(app).hot_rows_for_test(app))
+    };
+    open_hotkeys(cx);
+    assert_eq!(hot_rows(cx)[0].key.as_deref(), Some("secondary-b"));
+    click(cx, "settings-hotkey-editor:toggle-bold");
+    press(cx, "secondary-shift-b");
+    assert_eq!(hot_rows(cx)[0].key.as_deref(), Some("secondary-shift-b"));
+    press(cx, "escape secondary-a secondary-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+    press(cx, "secondary-shift-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+    press(cx, "secondary-z");
+
+    open_hotkeys(cx);
+    click(cx, "settings-hotkey-editor:toggle-bold-reset");
+    repaint(cx);
+    assert_eq!(hot_rows(cx)[0].key.as_deref(), Some("secondary-b"));
+    press(cx, "escape secondary-a secondary-shift-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+    press(cx, "secondary-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+
+    open_hotkeys(cx);
+    click(cx, "settings-hotkey-editor:toggle-bold");
+    press(cx, "secondary-n");
+    click(cx, "settings-field-filter");
+    press(cx, "secondary-a backspace");
+    let clashes: BTreeSet<_> = hot_rows(cx).into_iter().filter(|row| row.clash).map(|row| row.id).collect();
+    assert_eq!(clashes, BTreeSet::from(["file:new-note", "editor:toggle-bold"]));
+    cx.simulate_input("toggle bold");
+    repaint(cx);
+    click(cx, "settings-hotkey-editor:toggle-bold-reset");
+    press(cx, "escape secondary-n");
+    assert_eq!(titles(cx, &ws), ["a", "Untitled"]);
+    cx.read(|app| assert_eq!(app.key_bindings().borrow().bindings_for_action(&NewNote).count(), 1));
+}
+
+#[gpui::test]
+fn resetting_an_editor_hotkey_restores_the_default_and_undo(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "word")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let baseline = cx.read(|app| app.key_bindings().borrow().bindings().len());
+    let bind_undo = BTreeMap::from([("editor:toggle-bold".into(), Some("secondary-z".into()))]);
+    for _ in 0..50 {
+        cx.update(|_, app| keys::apply_hotkeys(&bind_undo, app));
+        cx.read(|app| assert_eq!(app.key_bindings().borrow().bindings().len(), baseline));
+        cx.update(|_, app| keys::apply_hotkeys(&BTreeMap::new(), app));
+        cx.read(|app| assert_eq!(app.key_bindings().borrow().bindings().len(), baseline));
+    }
+    cx.update(|_, app| keys::apply_hotkeys(&bind_undo, app));
+    press(cx, "secondary-a secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+    cx.update(|_, app| keys::apply_hotkeys(&BTreeMap::new(), app));
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &ws).as_deref(), Some("word"));
+    press(cx, "secondary-a secondary-b");
+    assert_eq!(text(cx, &ws).as_deref(), Some("**word**"));
+}
+
+#[gpui::test]
+fn applying_hotkeys_preserves_the_shortcuts_in_other_contexts(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "word"), ("b.md", "line")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let mut hotkeys = BTreeMap::from([("file:new-note".into(), Some("down".into()))]);
+    cx.update(|_, app| keys::apply_hotkeys(&hotkeys, app));
+    hotkeys.insert("editor:toggle-bold".into(), Some("secondary-shift-b".into()));
+    cx.update(|_, app| keys::apply_hotkeys(&hotkeys, app));
+
+    // The local Down binding must still win over the workspace's new shortcut.
+    press(cx, "secondary-o down enter");
+    assert!(!switcher_shown(cx, &ws));
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
+    assert_eq!(titles(cx, &ws), ["b"]);
+
+    press(cx, "secondary-shift-f");
+    cx.read(|app| assert!(ws.read(app).search_for_test().is_some()));
+    press(cx, "escape");
+    cx.read(|app| assert!(ws.read(app).search_for_test().is_none()));
+
+    press(cx, "secondary-,");
+    cx.read(|app| assert!(ws.read(app).settings_view_for_test().is_some()));
+    press(cx, "escape");
+    cx.read(|app| assert!(ws.read(app).settings_view_for_test().is_none()));
+}
+
+#[gpui::test]
+fn slash_commands_use_both_tables_and_show_current_keys(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "")]);
+    let launch = Launch { open: vec!["a.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    cx.update(|_, app| {
+        keys::apply_hotkeys(&BTreeMap::from([("editor:toggle-bold".into(), Some("secondary-shift-b".into()))]), app);
+    });
+    let listed = cx.read(|app| crate::suggest::command_rows("", keys::hotkeys(app)));
+    let listed: BTreeMap<_, _> = listed.iter().map(|row| (row.insert.as_str(), row.detail.as_deref())).collect();
+    assert_eq!(listed["editor:toggle-bold"], Some("secondary-shift-b"));
+    assert_eq!(listed["editor:toggle-source"], Some("secondary-e"));
+    assert_eq!(listed.len(), all().iter().filter(|command| command.id.starts_with("editor:")).count());
+
+    cx.simulate_input("/bold");
+    press(cx, "enter");
+    assert_eq!(text(cx, &ws).as_deref(), Some("****"));
+    press(cx, "secondary-a backspace");
+    cx.simulate_input("/preview");
+    press(cx, "enter");
+    assert_eq!(crate::ui_tests::editor_modes(cx, &ws), [olivin_editor::Mode::Source]);
 }
 
 #[test]
