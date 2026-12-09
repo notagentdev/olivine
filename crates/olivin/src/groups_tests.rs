@@ -153,15 +153,19 @@ fn tab_menu_splits_and_closes(cx: &mut TestAppContext) {
             "Split down",
             "Move to the group on the right",
             "Move to the group on the left",
+            "Pin",
             "Start presentation",
-            "Close"
+            "Close",
+            "Close others",
+            "Close tabs to the right",
+            "Close all"
         ]
     );
     click(cx, "tab-menu-item-0");
     repaint(cx);
     groups(cx, &ws, 1, &[&["a", "b"], &["b"]]);
     right_click(cx, "group-1-tab-0-label");
-    click(cx, "tab-menu-item-5");
+    click(cx, "tab-menu-item-6");
     repaint(cx);
     groups(cx, &ws, 0, &[&["a", "b"]]);
 }

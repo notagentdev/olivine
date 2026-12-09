@@ -21,7 +21,12 @@ struct TabsExample {
 impl TabsExample {
     fn new(cx: &mut Context<Self>) -> Self {
         let tabs: Vec<TabLabel> = (1..=30)
-            .map(|number| TabLabel { title: format!("Note {number}"), dirty: number % 3 == 0, icon: None })
+            .map(|number| TabLabel {
+                title: format!("Note {number}"),
+                dirty: number % 3 == 0,
+                icon: None,
+                pinned: false,
+            })
             .collect();
         let active = tabs.get(19).map(|_| 19);
         let bar = cx.new(|cx| {
@@ -39,9 +44,14 @@ impl TabsExample {
                         this.tabs.insert(to, tab);
                     }
                 }
-                TabBarEvent::NewNote => {
-                    this.tabs.push(TabLabel { title: "Untitled".to_string(), dirty: true, icon: None });
+                TabBarEvent::NewTab => {
+                    this.tabs.push(TabLabel { title: "Untitled".to_string(), dirty: true, icon: None, pinned: false });
                     this.active = this.tabs.len().checked_sub(1);
+                }
+                TabBarEvent::Unpin(index) => {
+                    if let Some(tab) = this.tabs.get_mut(index) {
+                        tab.pinned = false;
+                    }
                 }
                 TabBarEvent::Close(index) => {
                     if index < this.tabs.len() {
