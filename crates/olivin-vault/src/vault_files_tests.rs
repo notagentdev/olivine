@@ -139,6 +139,136 @@ fn templates_lists_the_notes_below_a_folder() {
 }
 
 #[test]
+fn templates_reads_only_its_folder_and_still_finds_every_note() {
+    let (_dir, vault) = new_vault();
+    for file in [
+        "Templates/a.md",
+        "Templates/sub/deeper/b.md",
+        "Templates/.hidden.md",
+        "Templates/pic.png",
+        "other/notes/c.md",
+        "other/d.md",
+        "loose.md",
+    ] {
+        vault.write_bytes(&path(file), b"x").unwrap();
+    }
+    vault.create_folder(&path("other/empty")).unwrap();
+
+    assert_eq!(
+        vault.templates(&path("Templates")).unwrap(),
+        vec![path("Templates/a.md"), path("Templates/sub/deeper/b.md")]
+    );
+    assert!(vault.templates(&path("nope")).unwrap().is_empty());
+    assert!(vault.templates(&path("other/empty")).unwrap().is_empty());
+    assert!(vault.templates(&path("loose.md")).unwrap().is_empty());
+}
+
+#[test]
+fn create_new_writes_the_text_into_folders_it_makes() {
+    let (_dir, vault) = new_vault();
+    let text = "# Grüße\r\nzweite Zeile, 😀 und Ä\r\n";
+
+    vault.create_new(&path("journal/2026/07/01.md"), text).unwrap();
+    assert_eq!(vault.read_bytes(&path("journal/2026/07/01.md")).unwrap(), text.as_bytes());
+    let folder = path("journal/2026/07").to_fs(vault.root());
+    let left: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(left, vec![std::ffi::OsString::from("01.md")]);
+}
+
+#[test]
+fn create_new_refuses_a_taken_path() {
+    let (_dir, vault) = new_vault();
+    vault.write(&path("a.md"), "old").unwrap();
+    assert!(matches!(
+        vault.create_new(&path("a.md"), "new"),
+        Err(VaultError::AlreadyExists(existing)) if existing.as_str() == "a.md"
+    ));
+    assert_eq!(vault.read(&path("a.md")).unwrap(), "old");
+
+    vault.create_folder(&path("folder")).unwrap();
+    assert!(matches!(vault.create_new(&path("folder"), "new"), Err(VaultError::AlreadyExists(_))));
+    assert!(vault.scan().unwrap().iter().any(|entry| entry.is_dir && entry.path.as_str() == "folder"));
+}
+
+#[test]
+fn eight_threads_that_create_one_path_get_one_winner() {
+    let (_dir, vault) = new_vault();
+    let target = path("same/note.md");
+    let outcomes: Vec<(usize, Result<(), VaultError>)> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..8)
+            .map(|index| {
+                let (vault, target) = (&vault, &target);
+                scope.spawn(move || (index, vault.create_new(target, &format!("text {index}"))))
+            })
+            .collect();
+        handles.into_iter().map(|handle| handle.join().unwrap()).collect()
+    });
+
+    let winners: Vec<usize> = outcomes.iter().filter(|(_, result)| result.is_ok()).map(|(index, _)| *index).collect();
+    assert_eq!(winners.len(), 1, "{outcomes:?}");
+    let refused = outcomes
+        .iter()
+        .filter(|(_, result)| matches!(result, Err(VaultError::AlreadyExists(path)) if path.as_str() == "same/note.md"))
+        .count();
+    assert_eq!(refused, 7, "{outcomes:?}");
+    assert_eq!(vault.read(&target).unwrap(), format!("text {}", winners[0]));
+    assert_eq!(fs::read_dir(vault.root().join("same")).unwrap().count(), 1, "no temporary file left");
+}
+
+#[cfg(unix)]
+#[test]
+fn create_new_refuses_a_path_through_a_symlink() {
+    use std::os::unix::fs::symlink;
+    let (_dir, vault) = new_vault();
+    let outside = tempdir().unwrap();
+    symlink(outside.path(), vault.root().join("link")).unwrap();
+
+    assert!(vault.create_new(&path("link/note.md"), "text").is_err());
+    assert!(!outside.path().join("note.md").exists());
+}
+
+/// Ignored: it makes 10,000 files. `cargo test -p olivin-vault -- --ignored --nocapture benchmark`.
+#[test]
+#[ignore]
+fn benchmark_templates_over_ten_thousand_notes() {
+    use std::time::Instant;
+
+    let (_dir, vault) = new_vault();
+    // `fs::write`, not `write_bytes`: 10,000 synced writes would take minutes.
+    for folder in 0..50 {
+        let dir = path(&format!("notes/{folder}")).to_fs(vault.root());
+        fs::create_dir_all(&dir).unwrap();
+        for index in 0..200 {
+            fs::write(dir.join(format!("{folder}-{index}.md")), "x").unwrap();
+        }
+    }
+    for name in ["a.md", "b.md", "sub/c.md", "sub/d.md", "e.md"] {
+        vault.write_bytes(&path(&format!("Templates/{name}")), b"x").unwrap();
+    }
+
+    let started = Instant::now();
+    let new = vault.templates(&path("Templates")).unwrap();
+    let with_folder_walk = started.elapsed();
+
+    let started = Instant::now();
+    let prefix = "Templates/";
+    let old: Vec<VaultPath> = vault
+        .scan()
+        .unwrap()
+        .into_iter()
+        .filter(|entry| {
+            !entry.is_dir && entry.path.as_str().starts_with(prefix) && entry.path.kind() == olivin_core::FileKind::Note
+        })
+        .map(|entry| entry.path)
+        .collect();
+    let with_whole_scan = started.elapsed();
+
+    println!("templates: {with_folder_walk:?} for one folder; whole scan: {with_whole_scan:?}");
+    assert_eq!(new, old);
+    assert_eq!(new.len(), 5);
+}
+
+#[test]
 fn a_taken_note_name_still_gets_its_number() {
     let (_dir, vault) = new_vault();
     assert_eq!(vault.create_note(None, "a").unwrap(), path("a.md"));

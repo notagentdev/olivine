@@ -63,10 +63,7 @@ impl Vault {
     /// Every file and folder below the root, sorted by path. Dot entries are
     /// skipped together with everything below them, and symlinks are not followed.
     pub fn scan(&self) -> Result<Vec<Entry>, VaultError> {
-        let mut entries = Vec::new();
-        walk(&self.root, &self.root, &mut entries)?;
-        entries.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(entries)
+        Ok(walk_folder(&self.root, &self.root)?)
     }
 
     pub fn times(&self, path: &VaultPath) -> Times {
@@ -166,16 +163,33 @@ impl Vault {
     }
 
     /// The notes below `folder`, sorted by path. Empty when the folder is not there.
+    /// Only that folder is read, not the whole vault.
     pub fn templates(&self, folder: &VaultPath) -> Result<Vec<VaultPath>, VaultError> {
-        let prefix = format!("{}/", folder.as_str());
-        Ok(self
-            .scan()?
+        Ok(walk_folder(&self.root, &folder.to_fs(&self.root))?
             .into_iter()
-            .filter(|entry| {
-                !entry.is_dir && entry.path.as_str().starts_with(&prefix) && entry.path.kind() == FileKind::Note
-            })
+            .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Note)
             .map(|entry| entry.path)
             .collect())
+    }
+
+    /// Writes `text` to a file that is not there yet, with the folders its path needs.
+    /// Nothing is written when a file or a folder has the path, so of two callers that
+    /// create the same path at once exactly one succeeds.
+    pub fn create_new(&self, path: &VaultPath, text: &str) -> Result<(), VaultError> {
+        let target = path.to_fs(&self.root);
+        if target.try_exists()? {
+            return Err(VaultError::AlreadyExists(path.clone()));
+        }
+        if has_a_symlink(&self.root, path) {
+            return Err(VaultError::Io(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "path leaves the vault through a symlink",
+            )));
+        }
+        create_file(&target, text.as_bytes()).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists | io::ErrorKind::IsADirectory => VaultError::AlreadyExists(path.clone()),
+            _ => error.into(),
+        })
     }
 
     /// Creates an empty note from a name without extension, adding ` 1`, ` 2`, …
@@ -248,6 +262,37 @@ pub(crate) fn is_hidden(path: &VaultPath) -> bool {
     path.as_str().split('/').any(|segment| segment.starts_with('.'))
 }
 
+/// Every file and folder below one folder of the vault, sorted by path, as `scan`
+/// lists the whole vault. Empty when the folder is not there or is not a folder.
+fn walk_folder(root: &Path, folder: &Path) -> io::Result<Vec<Entry>> {
+    match fs::symlink_metadata(folder) {
+        // A symlink is never followed, and neither is a folder that is one.
+        Ok(metadata) if metadata.file_type().is_symlink() => return Ok(Vec::new()),
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    }
+    let mut entries = Vec::new();
+    if let Err(error) = walk(root, folder, &mut entries) {
+        if error.kind() == io::ErrorKind::NotFound || error.kind() == io::ErrorKind::NotADirectory {
+            return Ok(Vec::new());
+        }
+        return Err(error);
+    }
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(entries)
+}
+
+/// True when a symlink is one of the parts of `path`, so writing it would land
+/// outside the vault.
+fn has_a_symlink(root: &Path, path: &VaultPath) -> bool {
+    let mut current = root.to_path_buf();
+    path.as_str().split('/').any(|part| {
+        current.push(part);
+        fs::symlink_metadata(&current).is_ok_and(|metadata| metadata.file_type().is_symlink())
+    })
+}
+
 fn walk(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -288,6 +333,38 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8]) -> io::Result<()> {
 /// Lets `fill` create a temporary dot file in the folder of `target`, then renames
 /// it over `target`; the temporary file is removed when anything fails.
 pub(crate) fn atomic_with(target: &Path, fill: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let temporary = temporary_beside(target)?;
+    let written = fill(&temporary).and_then(|()| fs::rename(&temporary, target));
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written
+}
+
+/// Writes `bytes` into a file that is not there yet, through a temporary dot file
+/// beside it, so no other process reads a part of the text and a taken name is
+/// never replaced.
+fn create_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = temporary_beside(target)?;
+    // A hard link to the target name fails when the target is there, on every
+    // platform the standard library knows.
+    let linked = write_file(&temporary, bytes).and_then(|()| fs::hard_link(&temporary, target));
+    // Gone in both ways, also when either step failed.
+    let _ = fs::remove_file(&temporary);
+    match linked {
+        Ok(()) => Ok(()),
+        Err(error) if matches!(error.kind(), io::ErrorKind::AlreadyExists | io::ErrorKind::IsADirectory) => Err(error),
+        // A file system without hard links: create the target itself, so a taken
+        // one is still refused.
+        Err(_) => {
+            let mut file = OpenOptions::new().write(true).create_new(true).open(target)?;
+            write_into(&mut file, bytes)
+        }
+    }
+}
+
+/// A temporary dot file name in the folder of `target`, with those folders made.
+fn temporary_beside(target: &Path) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = target.parent() else {
         return Err(io::Error::other("target has no parent folder"));
@@ -297,16 +374,14 @@ pub(crate) fn atomic_with(target: &Path, fill: impl FnOnce(&Path) -> io::Result<
     let mut temporary = std::ffi::OsString::from(".");
     temporary.push(name);
     temporary.push(format!(".{}-{}.tmp", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed)));
-    let temporary = parent.join(temporary);
-    let written = fill(&temporary).and_then(|()| fs::rename(&temporary, target));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    Ok(parent.join(temporary))
 }
 
 fn write_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = File::create(target)?;
+    write_into(&mut File::create(target)?, bytes)
+}
+
+fn write_into(file: &mut File, bytes: &[u8]) -> io::Result<()> {
     file.write_all(bytes)?;
     file.sync_all()
 }
