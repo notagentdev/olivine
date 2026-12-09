@@ -3,6 +3,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 use olivin_core::{FileKind, VaultPath};
 
@@ -18,6 +19,12 @@ const TRASH: &str = ".trash";
 pub struct Entry {
     pub path: VaultPath,
     pub is_dir: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times {
+    pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
 }
 
 /// A folder of notes on disk: the only place in Olivin that touches a vault's files.
@@ -60,6 +67,20 @@ impl Vault {
         walk(&self.root, &self.root, &mut entries)?;
         entries.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
+    }
+
+    pub fn times(&self, path: &VaultPath) -> Times {
+        let mut current = self.root.clone();
+        for part in path.as_str().split('/') {
+            current.push(part);
+            match fs::symlink_metadata(&current) {
+                Ok(metadata) if !metadata.file_type().is_symlink() => {}
+                _ => return Times::default(),
+            }
+        }
+        fs::metadata(current)
+            .map(|metadata| Times { modified: metadata.modified().ok(), created: metadata.created().ok() })
+            .unwrap_or_default()
     }
 
     pub fn read(&self, path: &VaultPath) -> Result<String, VaultError> {
