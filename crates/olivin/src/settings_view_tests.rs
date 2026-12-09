@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
-use olivin_editor::Mode;
+use olivin_editor::{EditorOptions, Mode};
 use olivin_ui::ThemeMode;
 use olivin_vault::{AttachmentPlace, NewNotePlace, format, now};
 use serde_json::{Value, json};
@@ -163,6 +163,34 @@ fn the_editor_mode_and_the_mentions_switch_are_written(cx: &mut TestAppContext) 
     assert_eq!(saved(&setup)["mentions_in_note"], false);
     click_on(cx, "settings-mentions");
     assert_eq!(saved(&setup)["mentions_in_note"], true);
+}
+
+#[gpui::test]
+fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one"), ("b.md", "two")], &["a.md", "b.md"]);
+    let mut expected = EditorOptions::default();
+    let options = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_options_for_test(app));
+    assert_eq!(options(cx), [expected; 2]);
+    open_settings(cx, &setup);
+    type Flag = fn(&mut EditorOptions) -> &mut bool;
+    let switches: [(&str, Flag); 5] = [
+        ("readable_line_length", |o| &mut o.readable_line_length),
+        ("line_numbers", |o| &mut o.line_numbers),
+        ("indentation_guides", |o| &mut o.indentation_guides),
+        ("pair_brackets", |o| &mut o.pair_brackets),
+        ("pair_markdown", |o| &mut o.pair_markdown),
+    ];
+    for (key, field) in switches {
+        click_on(cx, &format!("settings-{}", key.replace('_', "-")));
+        let field = field(&mut expected);
+        *field = !*field;
+        assert_eq!(saved(&setup)[key], *field);
+        assert_eq!(options(cx), [expected; 2]);
+    }
+    assert_eq!(crate::settings::load_from(&setup.file).editor_options(), expected);
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(options(cx), [expected; 3]);
 }
 
 #[gpui::test]

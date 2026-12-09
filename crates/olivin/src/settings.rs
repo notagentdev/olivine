@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, io};
 
-use olivin_editor::Mode;
+use olivin_editor::{EditorOptions, Mode};
 use olivin_index::SearchSort;
 use olivin_ui::ThemeMode;
 use olivin_vault::Trash;
@@ -101,10 +101,16 @@ pub(crate) struct Settings {
     pub search_collapse: bool,
     /// Whether the search panel shows the lines around every match.
     pub search_more_context: bool,
+    pub readable_line_length: bool,
+    pub line_numbers: bool,
+    pub indentation_guides: bool,
+    pub pair_brackets: bool,
+    pub pair_markdown: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
+        let options = EditorOptions::default();
         Self {
             theme: ThemeMode::default(),
             editor_mode: Mode::default(),
@@ -122,7 +128,32 @@ impl Default for Settings {
             search_explain: false,
             search_collapse: false,
             search_more_context: false,
+            readable_line_length: options.readable_line_length,
+            line_numbers: options.line_numbers,
+            indentation_guides: options.indentation_guides,
+            pair_brackets: options.pair_brackets,
+            pair_markdown: options.pair_markdown,
         }
+    }
+}
+
+impl Settings {
+    pub(crate) fn editor_options(&self) -> EditorOptions {
+        EditorOptions {
+            readable_line_length: self.readable_line_length,
+            line_numbers: self.line_numbers,
+            indentation_guides: self.indentation_guides,
+            pair_brackets: self.pair_brackets,
+            pair_markdown: self.pair_markdown,
+        }
+    }
+
+    pub(crate) fn set_editor_options(&mut self, options: EditorOptions) {
+        self.readable_line_length = options.readable_line_length;
+        self.line_numbers = options.line_numbers;
+        self.indentation_guides = options.indentation_guides;
+        self.pair_brackets = options.pair_brackets;
+        self.pair_markdown = options.pair_markdown;
     }
 }
 
@@ -136,6 +167,8 @@ pub(crate) fn path() -> PathBuf {
 pub(crate) fn load_from(file: &Path) -> Settings {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    let options = EditorOptions::default();
+    let flag = |key, default| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
     Settings {
         theme: json.get("theme").and_then(|theme| theme.as_str()).and_then(ThemeMode::from_name).unwrap_or_default(),
         editor_mode: match json.get("editor_mode").and_then(serde_json::Value::as_str) {
@@ -183,6 +216,11 @@ pub(crate) fn load_from(file: &Path) -> Settings {
         search_explain: json.get("search_explain").and_then(serde_json::Value::as_bool).unwrap_or(false),
         search_collapse: json.get("search_collapse").and_then(serde_json::Value::as_bool).unwrap_or(false),
         search_more_context: json.get("search_more_context").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        readable_line_length: flag("readable_line_length", options.readable_line_length),
+        line_numbers: flag("line_numbers", options.line_numbers),
+        indentation_guides: flag("indentation_guides", options.indentation_guides),
+        pair_brackets: flag("pair_brackets", options.pair_brackets),
+        pair_markdown: flag("pair_markdown", options.pair_markdown),
     }
 }
 
@@ -225,6 +263,11 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "search_explain": settings.search_explain,
         "search_collapse": settings.search_collapse,
         "search_more_context": settings.search_more_context,
+        "readable_line_length": settings.readable_line_length,
+        "line_numbers": settings.line_numbers,
+        "indentation_guides": settings.indentation_guides,
+        "pair_brackets": settings.pair_brackets,
+        "pair_markdown": settings.pair_markdown,
     });
     std::fs::write(file, format!("{json:#}\n"))
 }
@@ -284,6 +327,13 @@ mod tests {
         let (_dir, file) = temporary();
         written(&file, "{\"theme\": \"dark\"}");
         assert_eq!(load_from(&file).editor_mode, Mode::LivePreview);
+    }
+
+    #[test]
+    fn a_settings_file_without_editor_options_uses_the_defaults() {
+        let (_dir, file) = temporary();
+        written(&file, "{\"editor_mode\": \"source\"}");
+        assert_eq!(load_from(&file).editor_options(), EditorOptions::default());
     }
 
     #[test]

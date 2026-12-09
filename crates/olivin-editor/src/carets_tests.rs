@@ -36,7 +36,7 @@ fn alt() -> Modifiers {
     Modifiers { alt: true, ..Modifiers::none() }
 }
 
-fn click(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
+pub(crate) fn click(view: &Entity<Editor>, cx: &mut VisualTestContext, offset: usize, modifiers: Modifiers) {
     cx.update(|window, _| window.refresh());
     let at = point_at(view, cx, offset);
     cx.simulate_click(at, modifiers);

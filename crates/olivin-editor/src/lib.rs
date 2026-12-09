@@ -32,6 +32,12 @@ pub mod layout;
 mod math;
 #[cfg(test)]
 mod math_tests;
+mod options;
+#[cfg(test)]
+mod options_tests;
+mod pairs;
+#[cfg(test)]
+mod pairs_tests;
 mod passage;
 #[cfg(test)]
 mod passage_tests;
@@ -71,6 +77,7 @@ pub use blocks::embed::{Embed, WebPicture};
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
+pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
 
@@ -271,6 +278,7 @@ pub struct Editor {
     #[cfg(test)]
     drawn_selections: RefCell<Vec<Bounds<Pixels>>>,
     mode: Mode,
+    options: EditorOptions,
     scale: f32,
     center_vertically: bool,
     /// The find bar, once it was opened.
@@ -315,6 +323,7 @@ impl Editor {
             #[cfg(test)]
             drawn_selections: RefCell::default(),
             mode: Mode::LivePreview,
+            options: EditorOptions::default(),
             scale: 1.,
             center_vertically: false,
             find: None,
@@ -484,12 +493,18 @@ impl Editor {
         if reading::on(self.mode) {
             return;
         }
-        if self.suggest_backspace(cx) {
-            return;
-        }
-        let changed = self.at_carets(|editor, _, _| match editor.keys().backspace {
-            Some(edit) => editor.apply(edit),
-            None => editor.buffer.delete_backward(),
+        let changed = self.at_carets(|editor, _, _| {
+            if !editor.buffer.has_selection()
+                && let Some(options) = editor.pair_options()
+                && let Some(range) = pairs::backspace(editor.text(), editor.cursor(), options)
+                && editor.layout.borrow_mut().pair_backspace_allowed(editor.text(), editor.cursor())
+            {
+                return editor.buffer.replace_range(range, "");
+            }
+            match editor.keys().backspace {
+                Some(edit) => editor.apply(edit),
+                None => editor.buffer.delete_backward(),
+            }
         });
         self.after_key(changed, cx);
     }
@@ -802,6 +817,9 @@ impl Editor {
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.hover_end(cx);
+        if self.in_gutter(event.position.x) {
+            return;
+        }
         let can_add = !reading::on(self.mode) && !self.passages.is_child();
         if event.button == MouseButton::Middle {
             if can_add {
@@ -872,12 +890,17 @@ impl Editor {
 
     /// A right click: the block of the line under the pointer may claim it.
     fn right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if event.button != MouseButton::Right {
+        if event.button != MouseButton::Right || self.in_gutter(event.position.x) {
             return;
         }
         self.passage_mouse_down(window, cx);
         window.focus(&self.focus_handle);
         self.clicked(event, cx);
+    }
+
+    fn in_gutter(&self, x: Pixels) -> bool {
+        let left = self.column.get().left();
+        x < left && x >= left - self.layout.borrow().gutter_width()
     }
 
     /// Asks the block of the line under the pointer what the click does (see
@@ -951,37 +974,48 @@ impl Editor {
 
     /// Inserts `text` in place of the selection, or at the caret. The block of
     /// the line may claim it (see `blocks`, place 3).
-    fn insert_typed(&mut self, text: &str) -> bool {
+    fn insert_typed(&mut self, text: &str, options: Option<EditorOptions>) -> bool {
         if self.buffer.multiple() {
-            return self.insert_many(|_| text);
-        }
-        if self.suggest_pair(text) {
-            return true;
+            return self.insert_many(|_| text, options);
         }
         let text = self.sanitised(text);
-        let selection = self.buffer.selection().unwrap_or_else(|| {
-            let caret = self.buffer.cursor();
-            caret..caret
-        });
-        let edit = self.layout.borrow_mut().typed(self.buffer.text(), &text, selection);
+        let edit = self.layout.borrow_mut().typed_key(self.text(), &text, self.selection(), options);
         if let Some(edit) = edit {
-            return self.apply(edit);
+            return self.apply_typed(edit);
         }
         self.insert_raw(&text)
     }
 
-    fn insert_many<'a>(&mut self, text: impl Fn(usize) -> &'a str) -> bool {
+    fn insert_many<'a>(&mut self, text: impl Fn(usize) -> &'a str, options: Option<EditorOptions>) -> bool {
         let inputs =
             self.selections().into_iter().enumerate().map(|(index, range)| (self.sanitised(text(index)), range));
-        let mut edits = self.layout.borrow_mut().typed_many(self.text(), inputs);
+        let mut edits = self.layout.borrow_mut().typed_many(self.text(), inputs, options);
         self.at_carets(|editor, index, _| {
             if let Some(edit) = edits.get_mut(index).and_then(Option::take) {
-                editor.apply(edit)
+                editor.apply_typed(edit)
             } else {
                 let typed = editor.sanitised(text(index));
                 editor.insert_raw(&typed)
             }
         })
+    }
+
+    fn apply_typed(&mut self, edit: layout::TypedEdit) -> bool {
+        match edit {
+            layout::TypedEdit::Block(edit) => self.apply(edit),
+            layout::TypedEdit::Pair(pairs::Edit { insert, select }) => {
+                let range = self.selection();
+                let backward = !range.is_empty() && self.cursor() == range.start;
+                let changed = insert.is_some_and(|text| self.buffer.replace_range(range, &text));
+                if backward {
+                    self.buffer.move_to(select.end, false);
+                    self.buffer.move_to(select.start, true);
+                } else {
+                    self.buffer.select(select);
+                }
+                changed
+            }
+        }
     }
 
     /// Inserts `text` as it is: what a key the editor does not hand to a block
@@ -1103,7 +1137,7 @@ impl EntityInputHandler for Editor {
         }
         if range_utf16.is_none() && self.marked.is_none() {
             // Text typed at the caret: the block of the line may claim it.
-            let changed = self.insert_typed(new_text);
+            let changed = self.insert_typed(new_text, self.pair_options());
             self.after_edit(changed, cx);
             return;
         }
@@ -1292,13 +1326,26 @@ impl Render for Editor {
                         let text_style = window.text_style();
                         let editor = prepaint_entity.read(cx);
                         let single_line = editor.input.is_some();
+                        let options = editor.options();
+                        let mut layout = prepaint_layout.borrow_mut();
+                        let available = (bounds.size.width - px(2. * PADDING)).max(px(0.));
+                        let gutter = layout.configure_gutter(
+                            editor.text(),
+                            !single_line && !nested && options.line_numbers && !reading::on(editor.mode),
+                            !single_line && options.indentation_guides && reading::formats(editor.mode),
+                            editor.scale,
+                            (available - px(1.)).max(px(0.)),
+                            window.text_system(),
+                        );
                         // A note stands in a centred column; a field fills the room it has.
                         let width = if single_line || nested {
                             bounds.size.width
+                        } else if options.readable_line_length {
+                            px(scaled_text_width(f32::from(bounds.size.width), editor.scale)).min(available - gutter)
                         } else {
-                            px(scaled_text_width(f32::from(bounds.size.width), editor.scale))
+                            available - gutter
                         };
-                        let left = bounds.left() + (bounds.size.width - width) / 2.;
+                        let left = bounds.left() + (bounds.size.width - width + gutter) / 2.;
                         let mut column = Bounds::new(point(left, bounds.top()), size(width, bounds.size.height));
 
                         let colors = theme(cx);
@@ -1328,7 +1375,6 @@ impl Render for Editor {
                             viewport.height = (viewport.height - px(2. * PADDING)).max(px(0.));
                         }
                         let cursor = editor.buffer.cursor();
-                        let mut layout = prepaint_layout.borrow_mut();
                         layout.fold.disabled = nested || single_line;
                         layout.set_passage_layout(
                             editor.passages.height(),
@@ -1434,7 +1480,13 @@ impl Render for Editor {
                                 window.paint_quad(fill(rect, selection_colour));
                             }
                         }
-                        layout.paint_text(origin, bounds.intersect(&window.content_mask().bounds), window, cx);
+                        let viewport = bounds.intersect(&window.content_mask().bounds);
+                        let cursor = editor.buffer.cursor();
+                        layout.paint_text(origin, viewport, window, cx);
+                        layout.paint_guides(paint_entity.read(cx).text(), origin, viewport, window);
+                        if layout.gutter_width() > px(0.) {
+                            layout.paint_numbers(cursor, origin, viewport, window, cx);
+                        }
                         if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let editor = paint_entity.read(cx);
                             for cursor in editor.buffer.carets().map(|caret| caret.head) {
@@ -1875,7 +1927,7 @@ mod ui_tests {
     }
 
     /// Puts the caret at `offset`, keeping the anchor.
-    fn move_caret(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) {
+    pub(crate) fn move_caret(view: &Entity<Editor>, cx: &mut TestAppContext, offset: usize) {
         view.update(cx, |view, _| view.buffer.move_to(offset, false));
     }
 

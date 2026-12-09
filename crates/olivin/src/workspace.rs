@@ -56,7 +56,7 @@ use gpui::{
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent, Mode, SuggestKind};
+use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
@@ -289,6 +289,7 @@ pub struct Workspace {
     links_width: f32,
     /// Live Preview or the source, for every note editor.
     editor_mode: Mode,
+    editor_options: EditorOptions,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
@@ -501,6 +502,7 @@ impl Workspace {
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
+            editor_options: EditorOptions::default(),
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
@@ -594,6 +596,7 @@ impl Workspace {
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(mode, cx);
+                    editor.set_options(self.editor_options, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -1295,6 +1298,7 @@ impl Workspace {
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.apply_editor_options(settings.editor_options(), cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.settings = Some((file, settings));
@@ -1308,6 +1312,7 @@ impl Workspace {
         let Some((file, settings)) = &mut self.settings else { return };
         settings.theme = theme_mode(cx);
         settings.editor_mode = self.editor_mode;
+        settings.set_editor_options(self.editor_options);
         settings.sidebar_width = self.sidebar_width;
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
@@ -1348,6 +1353,15 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_mode(mode, cx));
+            }
+        }
+    }
+
+    fn apply_editor_options(&mut self, options: EditorOptions, cx: &mut Context<Self>) {
+        self.editor_options = options;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_options(options, cx));
             }
         }
     }
@@ -1833,6 +1847,7 @@ impl Workspace {
         let page_preview = self.preview_enabled();
         let initial = Initial {
             editor_mode: self.editor_mode,
+            editor_options: self.editor_options,
             mentions_in_note,
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
@@ -1864,6 +1879,7 @@ impl Workspace {
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
+            SettingsEvent::EditorOptions(options) => self.apply_editor_options(*options, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
@@ -2857,7 +2873,19 @@ impl Workspace {
         }
     }
 
+    /// The options of every open note editor, in tab order.
+    pub(crate) fn note_options_for_test(&self, cx: &App) -> Vec<EditorOptions> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).options()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The mode of every open note editor, in tab order.
+    #[cfg(test)]
     pub(crate) fn note_modes_for_test(&self, cx: &App) -> Vec<Mode> {
         self.tabs
             .iter()
