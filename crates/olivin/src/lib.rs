@@ -53,6 +53,8 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod folds_tests;
+#[cfg(test)]
 mod move_tests;
 #[cfg(test)]
 mod note_menu_tests;
