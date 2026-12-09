@@ -1531,11 +1531,15 @@ impl Editor {
     /// The size of the text of a note, as a factor of the body text size. 1.0 at the start; kept in 0.5..=4.0.
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>);
     pub fn scale(&self) -> f32;
+    /// Off at the start. On: a text that is lower than the view lies in the middle of the view.
+    pub fn set_center_vertically(&mut self, on: bool, cx: &mut Context<Self>);
 }
 ```
 
 - Everything that is derived from the body text size follows: headings, line heights, code, the widest column.
   Paddings, pictures and the sizes of controls do not. A field of one line ignores the scale.
+- `set_center_vertically`: drawing, hit tests and the caret use the same shift; a text that is higher than the
+  view scrolls as before.
 
 ### olivin (the app): slides
 

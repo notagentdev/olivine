@@ -68,8 +68,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   open a random note. A picture pasted or dropped into a note is saved where the settings say and embedded.
 - **Files.** A right click in the file tree renames, moves to the vault's `.trash` folder, and creates notes and
   folders inside a folder. A rename rewrites the links that point to the file, so none breaks. Files and folders
-  are moved by drag and drop. The tree sorts by name or by the time a file was changed or made. Files, folders,
-  searches and the graph can be bookmarked; the bookmarks have a panel of their own.
+  are moved by drag and drop. The tree sorts by name or by the time a file was changed or made. Files, folders
+  and searches can be bookmarked; the bookmarks have a panel of their own.
 - **Note composer.** A note is merged into another one: its links are rewritten, its text and its properties are
   added, and it goes to the trash only after the other note is saved. The selection, or the section of a
   heading, is moved into another note or a new one, with a link left in its place.
