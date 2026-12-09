@@ -211,6 +211,41 @@ fn a_picture_takes_the_size_it_has_on_disk(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn pictures_retry_failures_and_reload_changes_without_resetting_unchanged_sizes(cx: &mut TestAppContext) {
+    let path = picture("pic.png");
+    std::fs::write(&path, b"garbage").unwrap();
+    let (view, cx) = open("![[pic.png]]\nnext", cx);
+    caret_away(&view, cx);
+    let embeds = vec![(link("pic.png"), Embed::Image(path.clone()))];
+    set_embeds(&view, cx, embeds.clone());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        cx.run_until_parked();
+        paint(&view, cx);
+        if view.read_with(cx, |v, _| v.state.borrow().embed.pictures.get(&path) == Some(&None)) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(height(&view, cx, 0), px(44.));
+    std::fs::write(&path, PNG).unwrap();
+    set_embeds(&view, cx, embeds.clone());
+    wait_for_height(&view, cx, 0, px(16.));
+    set_embeds(&view, cx, embeds.clone());
+    paint(&view, cx);
+    assert_eq!(height(&view, cx, 0), px(16.));
+    let png = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 32, 0, 0, 0, 8, 8, 6, 0, 0, 0, 152, 133,
+        253, 175, 0, 0, 0, 26, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 240, 127, 32, 49, 195, 168, 3, 70, 29, 48,
+        234, 128, 129, 118, 0, 0, 56, 68, 254, 16, 62, 188, 114, 113, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::write(&path, png).unwrap();
+    set_embeds(&view, cx, embeds);
+    wait_for_height(&view, cx, 0, px(8.));
+}
+
+#[gpui::test]
 fn an_embedded_note_draws_a_box_that_stops_at_four_hundred(cx: &mut TestAppContext) {
     let text: String = (0..100).map(|line| format!("line {line}\n")).collect();
     let (view, cx) = open("![[Note]]\nnext", cx);
