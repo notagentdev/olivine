@@ -683,11 +683,18 @@ impl Editor {
         if self.is_input() || crate::reading::on(self.mode) {
             return;
         }
-        let selection = self.buffer.selection().unwrap_or(self.buffer.cursor()..self.buffer.cursor());
-        let Some(change) = command.apply(self.buffer.text(), &selection) else { return };
-        let changed = self.buffer.replace_range(change.edit.range, &change.edit.text);
-        self.buffer.select(change.select);
-        self.after_key(changed, cx);
+        let mut applied = false;
+        let changed = self.at_carets(|editor, _, _| {
+            let selection = editor.buffer.active().range();
+            let Some(change) = command.apply(editor.buffer.text(), &selection) else { return false };
+            applied = true;
+            let changed = editor.buffer.replace_range(change.edit.range, &change.edit.text);
+            editor.buffer.select(change.select);
+            changed
+        });
+        if applied {
+            self.after_key(changed, cx);
+        }
     }
 
     /// The handlers of the commands, for the root of the editor.
@@ -735,18 +742,20 @@ impl Editor {
         if crate::reading::on(self.mode) {
             return;
         }
-        let changed = if self.buffer.has_selection() {
-            self.buffer.delete_selection()
-        } else {
-            let from = self.buffer.cursor();
-            if forward {
-                self.buffer.word_right(false);
-            } else {
-                self.buffer.word_left(false);
+        let changed = self.at_carets(|editor, _, _| {
+            let buffer = &mut editor.buffer;
+            if buffer.has_selection() {
+                return buffer.delete_selection();
             }
-            let to = self.buffer.cursor();
-            self.buffer.replace_range(from.min(to)..from.max(to), "")
-        };
+            let from = buffer.cursor();
+            if forward {
+                buffer.word_right(false);
+            } else {
+                buffer.word_left(false);
+            }
+            let to = buffer.cursor();
+            buffer.replace_range(from.min(to)..from.max(to), "")
+        });
         self.after_key(changed, cx);
     }
 

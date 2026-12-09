@@ -124,6 +124,11 @@ impl SearchIndex {
         self.notes.insert(path, index);
     }
 
+    /// The text of a note, as [`SearchIndex::set`] gave it.
+    pub fn text(&self, path: &VaultPath) -> Option<Arc<str>> {
+        self.notes.get(path).map(|note| note.text.clone())
+    }
+
     /// Forgets a note.
     pub fn remove(&mut self, path: &VaultPath) {
         self.notes.remove(path);
@@ -503,6 +508,15 @@ mod tests {
         index.set(path("a.md"), "harbor");
         index.remove(&path("a.md"));
         assert!(index.search("harbor", 10).is_empty());
+    }
+
+    #[test]
+    fn text_gives_what_set_was_given_and_forgets_it_with_the_note() {
+        let mut index = index(&[("a.md", "harbor")]);
+        assert_eq!(index.text(&path("a.md")).as_deref(), Some("harbor"));
+        assert_eq!(index.text(&path("b.md")), None);
+        index.remove(&path("a.md"));
+        assert_eq!(index.text(&path("a.md")), None);
     }
 
     fn matching(index: &SearchIndex, query: &str) -> Vec<String> {

@@ -3,8 +3,8 @@
 //! `cargo run -p olivin --example search [seconds]` runs it for 5 seconds by default.
 //!
 //! Type a word: "search" and "panel" are in every note, "日本" only in one, so
-//! the counts, the marked matches and `down` / `up` / `enter` / `escape` can be
-//! tried without a vault.
+//! the counts, the marked matches, the options row and `down` / `up` / `enter` /
+//! `escape` can be tried without a vault.
 
 use std::time::Duration;
 
@@ -12,37 +12,28 @@ use gpui::{
     App, Application, Bounds, Context, Entity, Render, Subscription, Timer, Window, WindowBounds, WindowOptions, div,
     prelude::*, px, size,
 };
-use olivin::search_panel::{SearchPanel, SearchPanelEvent};
+use olivin::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use olivin_core::VaultPath;
 use olivin_index::SearchIndex;
 use olivin_ui::theme;
 
-/// How many notes the example shows at most.
-const LIMIT: usize = 200;
-
 struct SearchExample {
     panel: Entity<SearchPanel>,
-    index: SearchIndex,
     _events: Subscription,
 }
 
 impl SearchExample {
     fn new(cx: &mut Context<Self>) -> Self {
         let index = vault();
-        let first = index.search("search", LIMIT);
         let panel = cx.new(|cx| {
-            let mut panel = SearchPanel::new(cx);
-            panel.set_results(first, cx);
+            let mut panel = SearchPanel::new(SearchPreferences::default(), cx);
+            panel.set_index(index, cx);
             panel
         });
-        let events = cx.subscribe(&panel, |this, _, event: &SearchPanelEvent, cx| {
+        let events = cx.subscribe(&panel, |_, _, event: &SearchPanelEvent, _| {
             eprintln!("search example: {event:?}");
-            if let SearchPanelEvent::Query(text) = event {
-                let results = this.index.search(text, LIMIT);
-                this.panel.update(cx, |panel, cx| panel.set_results(results, cx));
-            }
         });
-        Self { panel, index, _events: events }
+        Self { panel, _events: events }
     }
 }
 

@@ -410,7 +410,7 @@ mod tests {
     use olivin_markdown::syntax;
 
     fn caret(offset: usize) -> Caret<'static> {
-        Caret { cursor: offset, selection: None }
+        Caret { cursor: offset, selection: None, extra: &[] }
     }
 
     fn line_of(syntax: &Syntax, index: usize) -> &Line {
@@ -519,7 +519,7 @@ mod tests {
         let syntax = syntax("a **bold** z");
         let line = line_of(&syntax, 0);
         let selection = 0..4;
-        let caret = Caret { cursor: 0, selection: Some(&selection) };
+        let caret = Caret { cursor: 0, selection: Some(&selection), extra: &[] };
         assert!(pieces(&syntax, line, &caret).is_empty(), "the selection touches the element");
     }
 

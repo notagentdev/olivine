@@ -85,12 +85,12 @@ fn a_row_searches_for_its_key_and_quotes_spaces(cx: &mut TestAppContext) {
     click(cx, "properties-all-row-status");
     repaint(cx);
     let search = cx.read(|app| workspace.read(app).search_for_test().cloned()).expect("search panel opens");
-    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), "[status]");
-    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("2 notes"));
+    assert_eq!(cx.read(|app| search.read(app).query().to_owned()), "[status]");
+    assert_eq!(cx.read(|app| search.read(app).count_for_test()).as_deref(), Some("2 notes"));
     click(cx, "properties-all-row-due date");
     repaint(cx);
-    assert_eq!(cx.read(|app| search.read(app).query_for_test(app)), r#"["due date"]"#);
-    assert_eq!(cx.read(|app| search.read(app).count_for_test(app)).as_deref(), Some("1 note"));
+    assert_eq!(cx.read(|app| search.read(app).query().to_owned()), r#"["due date"]"#);
+    assert_eq!(cx.read(|app| search.read(app).count_for_test()).as_deref(), Some("1 note"));
     click(cx, "search-row-0");
     assert_eq!(cx.read(|app| workspace.read(app).active_path_for_test()).as_deref(), Some("b.md"));
 }

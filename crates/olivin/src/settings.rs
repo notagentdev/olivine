@@ -4,8 +4,10 @@ use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, io};
 
 use olivin_editor::Mode;
+use olivin_index::SearchSort;
 use olivin_ui::ThemeMode;
 
+use crate::search_panel::{sort_from_key, sort_key};
 use crate::tree_sort::TreeSort;
 
 /// The default width of the sidebar (or the search panel in its place).
@@ -67,6 +69,16 @@ pub(crate) struct Settings {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub hotkeys: BTreeMap<String, Option<String>>,
+    /// Whether the search compares the terms with their case.
+    pub search_match_case: bool,
+    /// The order the search results come in.
+    pub search_sort: SearchSort,
+    /// Whether the search panel explains the query above the results.
+    pub search_explain: bool,
+    /// Whether the search panel hides the matching lines under their notes.
+    pub search_collapse: bool,
+    /// Whether the search panel shows the lines around every match.
+    pub search_more_context: bool,
 }
 
 impl Default for Settings {
@@ -82,6 +94,11 @@ impl Default for Settings {
             page_preview: true,
             load_web_pictures: false,
             hotkeys: BTreeMap::new(),
+            search_match_case: false,
+            search_sort: SearchSort::default(),
+            search_explain: false,
+            search_collapse: false,
+            search_more_context: false,
         }
     }
 }
@@ -129,6 +146,15 @@ pub(crate) fn load_from(file: &Path) -> Settings {
                 _ => None,
             })
             .collect(),
+        search_match_case: json.get("search_match_case").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        search_sort: json
+            .get("search_sort")
+            .and_then(serde_json::Value::as_str)
+            .and_then(sort_from_key)
+            .unwrap_or_default(),
+        search_explain: json.get("search_explain").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        search_collapse: json.get("search_collapse").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        search_more_context: json.get("search_more_context").and_then(serde_json::Value::as_bool).unwrap_or(false),
     }
 }
 
@@ -165,6 +191,11 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "page_preview": settings.page_preview,
         "load_web_pictures": settings.load_web_pictures,
         "hotkeys": settings.hotkeys,
+        "search_match_case": settings.search_match_case,
+        "search_sort": sort_key(settings.search_sort),
+        "search_explain": settings.search_explain,
+        "search_collapse": settings.search_collapse,
+        "search_more_context": settings.search_more_context,
     });
     std::fs::write(file, format!("{json:#}\n"))
 }
@@ -266,6 +297,33 @@ mod tests {
         let (_dir, file) = temporary();
         written(&file, "{\"theme\": \"dark\"}");
         assert_eq!(load_from(&file), Settings { theme: ThemeMode::Dark, ..Settings::default() });
+    }
+
+    #[test]
+    fn the_search_options_round_trip() {
+        let (_dir, file) = temporary();
+        let settings = Settings {
+            search_match_case: true,
+            search_sort: SearchSort::NameDescending,
+            search_explain: true,
+            search_collapse: true,
+            search_more_context: true,
+            ..Settings::default()
+        };
+        save_to(&file, &settings).expect("the settings are written");
+        assert_eq!(load_from(&file), settings);
+    }
+
+    #[test]
+    fn a_file_without_the_search_options_has_them_off() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        let settings = load_from(&file);
+        assert!(!settings.search_match_case);
+        assert_eq!(settings.search_sort, SearchSort::Relevance);
+        assert!(!settings.search_explain);
+        assert!(!settings.search_collapse);
+        assert!(!settings.search_more_context);
     }
 
     #[test]

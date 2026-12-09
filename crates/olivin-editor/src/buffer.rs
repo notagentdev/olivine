@@ -4,6 +4,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::carets::{self, Caret};
+
 /// How many undo steps are kept.
 pub const MAX_UNDO: usize = 200;
 
@@ -15,6 +17,16 @@ struct Snapshot {
     head: usize,
 }
 
+#[derive(Clone, Debug)]
+struct Batch {
+    main: Caret,
+    before: Option<Snapshot>,
+    start: usize,
+    suffix: usize,
+    steps: Vec<(Range<usize>, usize)>,
+    merge_undo: bool,
+}
+
 /// The text being edited, its selection (anchor and head) and its history.
 ///
 /// Offsets are byte offsets. They always sit on a grapheme boundary, so a
@@ -24,6 +36,10 @@ pub struct Buffer {
     text: String,
     anchor: usize,
     head: usize,
+    column: Option<f32>,
+    extra: Vec<Caret>,
+    batch: Option<Batch>,
+    pub(crate) last_batch: bool,
     undo: Vec<Snapshot>,
     redo: Vec<Snapshot>,
     /// The last edit was a single typed character, so the next one joins it.
@@ -40,6 +56,10 @@ impl Buffer {
             text,
             anchor: 0,
             head: 0,
+            column: None,
+            extra: Vec::new(),
+            batch: None,
+            last_batch: false,
             undo: Vec::new(),
             redo: Vec::new(),
             merging: false,
@@ -77,8 +97,81 @@ impl Buffer {
         self.has_selection().then(|| self.anchor.min(self.head)..self.anchor.max(self.head))
     }
 
+    pub(crate) fn active(&self) -> Caret {
+        Caret { anchor: self.anchor, head: self.head, column: self.column }
+    }
+
+    pub(crate) fn activate(&mut self, caret: Caret) {
+        self.anchor = caret.anchor;
+        self.head = caret.head;
+        self.column = caret.column;
+    }
+
+    pub(crate) fn carets(&self) -> impl Iterator<Item = Caret> + '_ {
+        self.extra.iter().copied().chain(std::iter::once(self.active()))
+    }
+
+    pub(crate) fn selections(&self) -> Vec<Range<usize>> {
+        let mut ranges: Vec<_> = self.carets().map(Caret::range).collect();
+        ranges.sort_unstable_by_key(|range| range.start);
+        ranges
+    }
+
+    pub(crate) fn extra_carets(&self) -> &[Caret] {
+        &self.extra
+    }
+
+    pub(crate) fn multiple(&self) -> bool {
+        !self.extra.is_empty()
+    }
+
+    pub(crate) fn collapse(&mut self) -> bool {
+        let multiple = self.multiple();
+        self.extra.clear();
+        multiple
+    }
+
+    pub(crate) fn reset_columns(&mut self) {
+        self.column = None;
+        for caret in &mut self.extra {
+            caret.column = None;
+        }
+    }
+
+    pub(crate) fn take_carets(&mut self) -> Vec<Caret> {
+        let mut carets = std::mem::take(&mut self.extra);
+        carets.push(self.active());
+        carets
+    }
+
+    pub(crate) fn set_carets(&mut self, mut carets: Vec<Caret>) {
+        for caret in &mut carets {
+            caret.map(|offset| self.clamp_offset(offset));
+        }
+        let mut carets = carets::merge(carets);
+        if let Some(main) = carets.pop() {
+            self.activate(main);
+            self.extra = carets;
+            self.merging = false;
+        }
+    }
+
+    pub(crate) fn toggle_caret(&mut self, offset: usize) {
+        let offset = self.clamp_offset(offset);
+        let mut carets = self.take_carets();
+        if let Some(index) = carets.iter().position(|caret| caret.head == offset) {
+            if carets.len() > 1 {
+                carets.remove(index);
+            }
+        } else {
+            carets.push(Caret::new(offset, offset));
+        }
+        self.set_carets(carets);
+    }
+
     /// Replaces the whole text without recording undo. The user did not type this.
     pub fn set_text(&mut self, text: String) {
+        self.collapse();
         if text == self.text {
             return;
         }
@@ -153,11 +246,60 @@ impl Buffer {
             return;
         }
         self.merging = merging;
-        self.undo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        self.push_undo(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+    }
+
+    fn push_undo(&mut self, before: Snapshot) {
+        self.undo.push(before);
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    pub(crate) fn begin_batch(&mut self, merge_undo: bool) {
+        self.batch = Some(Batch {
+            main: self.active(),
+            before: None,
+            start: self.text.len(),
+            suffix: self.text.len(),
+            steps: Vec::new(),
+            merge_undo: merge_undo && self.merging,
+        });
+    }
+
+    pub(crate) fn map_batch_offset(&self, mut offset: usize) -> usize {
+        if let Some(batch) = &self.batch {
+            for (old, len) in &batch.steps {
+                if offset >= old.end {
+                    offset = offset - old.len() + len;
+                } else if offset > old.start {
+                    offset = old.start + len;
+                }
+            }
+        }
+        offset
+    }
+
+    pub(crate) fn clear_batch_steps(&mut self) {
+        if let Some(batch) = &mut self.batch {
+            batch.steps.clear();
+        }
+    }
+
+    pub(crate) fn finish_batch(&mut self) {
+        let Some(batch) = self.batch.take() else { return };
+        let Some(before) = batch.before else { return };
+        let old = batch.start..before.text.len() - batch.suffix;
+        let new = batch.start..self.text.len() - batch.suffix;
+        self.last_splice =
+            Some(crate::fold::Splice::new(&before.text, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
+        self.last_edit = Some((new, before.text.get(old).unwrap_or_default().to_owned()));
+        self.version += 1;
+        self.last_batch = true;
+        if !batch.merge_undo {
+            self.push_undo(before);
+        }
     }
 
     fn replace_with(&mut self, range: Range<usize>, text: &str, merging: bool) -> bool {
@@ -166,13 +308,27 @@ impl Buffer {
         if start == end && text.is_empty() {
             return false;
         }
-        self.record(merging);
-        self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
-        self.last_edit = Some((start..start + text.len(), self.text.get(start..end).unwrap_or_default().to_owned()));
+        if let Some(batch) = &mut self.batch {
+            batch.before.get_or_insert_with(|| Snapshot {
+                text: self.text.clone(),
+                anchor: batch.main.anchor,
+                head: batch.main.head,
+            });
+            batch.start = batch.start.min(start);
+            batch.suffix = batch.suffix.min(self.text.len() - end);
+            batch.steps.push((start..end, text.len()));
+        } else {
+            self.collapse();
+            self.last_batch = false;
+            self.record(merging);
+            self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
+            self.last_edit =
+                Some((start..start + text.len(), self.text.get(start..end).unwrap_or_default().to_owned()));
+            self.version += 1;
+        }
         self.text.replace_range(start..end, text);
         self.head = start + text.len();
         self.anchor = self.head;
-        self.version += 1;
         true
     }
 
@@ -193,6 +349,30 @@ impl Buffer {
         let changed = self.replace_with(range, text, true);
         self.merging = merging;
         changed
+    }
+
+    /// Keeps the batch's metadata spanning the key and its list-number adjustment.
+    pub(crate) fn amend_batch(&mut self, range: Range<usize>, text: &str, map: impl Fn(usize) -> usize) {
+        let Some((at, removed)) = self.last_edit.take() else { return };
+        let start = at.start.min(range.start);
+        let suffix = self.text.len() - at.end.max(range.end);
+        let mut before = self.text.clone();
+        before.replace_range(at, &removed);
+        let mut carets = self.take_carets();
+        self.text.replace_range(range, text);
+        for caret in &mut carets {
+            caret.map(&map);
+        }
+        self.set_carets(carets);
+        let old = start..before.len() - suffix;
+        let new = start..self.text.len() - suffix;
+        self.last_splice =
+            Some(crate::fold::Splice::new(&before, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
+        self.last_edit = Some((new, before.get(old).unwrap_or_default().to_owned()));
+    }
+
+    pub(crate) fn keep_composing(&mut self, changed: bool) {
+        self.merging = changed;
     }
 
     /// Replaces `range` as part of an IME composition: the steps share one undo entry.
@@ -235,6 +415,7 @@ impl Buffer {
 
     /// Selects `range`, with the caret at its end.
     pub fn select(&mut self, range: Range<usize>) {
+        self.collapse();
         let start = self.clamp_offset(range.start);
         let end = self.clamp_offset(range.end).max(start);
         self.anchor = start;
@@ -350,6 +531,7 @@ impl Buffer {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.collapse();
         let Some(snapshot) = self.undo.pop() else {
             return false;
         };
@@ -359,6 +541,7 @@ impl Buffer {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.collapse();
         let Some(snapshot) = self.redo.pop() else {
             return false;
         };

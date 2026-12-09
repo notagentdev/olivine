@@ -1066,15 +1066,15 @@ fn menu(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Vec<&'static str>
     cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test())
 }
 
-/// The text the search panel last asked about.
+/// The text the search panel holds.
 fn search_query(cx: &TestAppContext, workspace: &Entity<Workspace>) -> String {
-    cx.read(|app| workspace.read(app).search_query_for_test().to_string())
+    cx.read(|app| workspace.read(app).search_query_for_test(app))
 }
 
 /// What the search panel says above its rows, when it is shown.
 fn search_count(cx: &TestAppContext, workspace: &Entity<Workspace>) -> Option<String> {
     let panel = cx.read(|app| workspace.read(app).search_for_test().cloned())?;
-    cx.read(|app| panel.read(app).count_for_test(app))
+    cx.read(|app| panel.read(app).count_for_test())
 }
 
 #[gpui::test]
