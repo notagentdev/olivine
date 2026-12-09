@@ -135,7 +135,17 @@ fn the_tab_menu_presents_its_note_not_the_active_graph(cx: &mut TestAppContext) 
     right_click(cx, "tab-1-label");
     assert_eq!(
         ws.read_with(cx, |ws, _| ws.tab_menu_labels_for_test()),
-        ["Split right", "Split down", "Move to the group on the right", "Move to the group on the left", "Close"]
+        [
+            "Split right",
+            "Split down",
+            "Move to the group on the right",
+            "Move to the group on the left",
+            "Pin",
+            "Close",
+            "Close others",
+            "Close tabs to the right",
+            "Close all"
+        ]
     );
     keys(cx, "escape");
     present(cx);
@@ -143,7 +153,7 @@ fn the_tab_menu_presents_its_note_not_the_active_graph(cx: &mut TestAppContext) 
     assert!(cx.debug_bounds("slides").is_none());
 
     right_click(cx, "tab-0-label");
-    click(cx, "tab-menu-item-4");
+    click(cx, "tab-menu-item-5");
     repaint(cx);
     shown(cx, &ws, "1 / 3", "a");
     keys(cx, "escape");
