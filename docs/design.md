@@ -453,3 +453,31 @@ the CSS variables of the default theme, for the first two; the others are chosen
 - the name of a type, and a tag of a markup language: `Hue::Red`; property and attribute: `Hue::Cyan`;
 - operator and punctuation: `text_muted`; everything else: `text`.
 No bold, no italics. The fence lines and the name of the language are drawn as before.
+
+**Footnotes** (o: "Footnotes view"). The fifth tab of the right panel, icon `References`. A row is 26 high as an
+outline row, 12 from the edges: the label with a dot behind it (`1.`) in `text_faint` in a column of 32, then the
+first line of the text in `text_muted`, cut with an ellipsis. A definition nothing refers to: its text in
+`text_faint`. A label with no definition: "No definition" in `error`. Under the pointer the row is
+`surface_hover` and has a button of 22 at its right end (`ArrowUp`, tooltip "Go to the reference"). A note
+without footnotes: "No footnotes" in `text_faint`, 12 from the edges (c).
+
+**Slides** (o: "Slides"). The presentation is a layer over the whole window in `background`. The slide lies in a
+column in the middle, 48 from the edges of the window. At the top right, 16 from both edges, a button of 28
+(`Close`, tooltip "End the presentation"). At the bottom right, 16 from both edges, two buttons of 28
+(`ChevronLeft`, `ChevronRight`), 4 apart; a button that has no slide to go to is `text_faint` and does nothing.
+At the bottom left, 16 from both edges, the count "3 / 12" in `FONT_UI_SMALL`, `text_faint`. The buttons are
+`text_muted`, and `surface_hover` under the pointer (c).
+
+**All properties** (o: "Properties view"). At the top of the "Properties" tab a row of 32, 8 from the edges: two
+buttons "File" and "All" side by side with the look of the buttons of the find bar, the chosen one `control` with
+`text`, the other `text_muted`. In "All" a button of 22 at the right end of that row (`SortPrecedence`) opens the
+menu of the app with "Name (A to Z)" and "Count (highest first)", the chosen one with a check. A row is 26 high
+as a tag row: the icon of the kind (14, `text_faint`), the key in `text_muted`, and at the right end the count in
+`FONT_UI_SMALLER`, `text_faint`. Under the pointer `surface_hover`. A vault without properties: "No properties"
+in `text_faint`, 12 from the edges (c).
+
+**Layouts** (o: "Workspaces"). The modal of the quick switcher with the same sizes. The field has the placeholder
+"Name of a layout…". A row: the name; under the pointer and when marked, a button of 22 at its right end
+(`Close`, tooltip "Delete layout"). When the field holds a name that no row has, the first row is "Save the
+layout as "<name>"" with the icon `Save`. The foot line: "↵ to load · ⌘↵ to save over it" with the key names of
+the platform, as the other pickers write theirs. No layouts and an empty field: "No layouts" in `text_faint` (c).

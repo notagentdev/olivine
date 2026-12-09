@@ -1505,3 +1505,115 @@ pub struct HoveredLink {
   numbers the user chose) is left as it is. The marker keeps its form (`1.` or `1)`).
 - A change the host makes (`Editor::edit`, `insert`, `set_text`), undo and redo number nothing again.
 - The work is that of the items of one list at one level, never of the note.
+
+## Stage 5, wave 4
+
+The last core functions. What is in `main` before this wave is listed in the sections above.
+
+### olivin (the app): footnotes of the note
+
+- A fifth tab of the right panel, "Footnotes", after "Properties": `RightTab::Footnotes`, `"footnotes"` in the
+  settings file.
+- One row for each footnote the active note defines (`[^label]: text`), in the order of the definitions: its label
+  and the first line of its text as written. After them one row for each label the note refers to and does not
+  define, with "No definition" in place of the text. A definition nothing refers to is marked as unused.
+- A click on a row puts the caret at the start of the text of the definition, scrolls it into view and gives the
+  note the focus; for a label with no definition, at its first reference. A button at the end of a row goes to
+  the first reference of the footnote.
+- The rows are worked out when the text of the active note changed or another tab became the active one, and only
+  while the tab is shown. A frame works out nothing. Only the rows on screen are drawn.
+- Not built: inline footnotes (`^[text]`), which `olivin-markdown` does not read; editing a footnote in the panel.
+
+### olivin-editor: a scale for the text
+
+```rust
+impl Editor {
+    /// The size of the text of a note, as a factor of the body text size. 1.0 at the start; kept in 0.5..=4.0.
+    pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>);
+    pub fn scale(&self) -> f32;
+}
+```
+
+- Everything that is derived from the body text size follows: headings, line heights, code, the widest column.
+  Paddings, pictures and the sizes of controls do not. A field of one line ignores the scale.
+
+### olivin (the app): slides
+
+- `slides:start`, "Start presentation", and the same item in the menu of a tab that holds a note. With no note
+  active: "No note is open" in the status bar.
+- The slides of a note: its text without the front matter, cut at every line that `olivin-markdown` reads as a
+  rule and that is made of hyphens (`---`). A rule of `***` or `___` cuts nothing. A slide with no text is left
+  out. A note with no such line is one slide.
+- The presentation covers the whole window. A slide is an `Editor` in `Mode::Reading` with `set_scale(1.5)`, in
+  the middle of the window when it is lower than the window, scrolled by the wheel when it is higher. Pictures and
+  embedded notes of a slide are shown as in the note.
+- `right`, `down`, `space`, `pagedown`: the next slide. `left`, `up`, `pageup`: the one before. `home`, `end`: the
+  first, the last. `escape`: the presentation ends and the note has the focus again. Two arrow buttons, a button
+  that ends it, and the count "3 / 12" (`docs/design.md`, "Slides").
+- The text is taken when the presentation starts. Nothing in it can be edited. A link is not followed.
+- Not built: themes of slides, speaker notes, export.
+
+### olivin-index: the properties of the vault
+
+```rust
+// properties.rs
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PropertyKind { Text, List, Number, Checkbox, Date, DateTime, Other }
+/// One property of one note, as plain data: the index does not read Markdown.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertyFact { pub key: String, pub kind: PropertyKind, pub values: Vec<String> }
+#[derive(Clone, Debug, PartialEq)]
+pub struct PropertyCount { pub key: String, /** `None` when the notes do not agree. */ pub kind: Option<PropertyKind>, pub notes: u32 }
+impl SearchIndex {
+    pub fn set_properties(&mut self, path: &VaultPath, properties: Vec<PropertyFact>);
+    pub fn properties(&self) -> Vec<PropertyCount>;
+    pub fn with_property(&self, key: &str) -> Vec<VaultPath>;
+}
+```
+
+- `set_properties` replaces what the index knows for the note, as `set_tags` does; `remove` forgets it. A clone of
+  the index carries them.
+- `values`: the text of a `Text`; each item of a `List`; a `Number` in its shortest form; `true` or `false`; a date
+  as written; nothing for `Other`.
+- `properties`: every key of the vault, sorted by name without case. Keys that differ only in case are one
+  property, spelled as first met in path order. `notes` counts the notes that have it. `with_property` gives those
+  notes, sorted.
+- The search query has two more terms: `[key]` matches a note that has the property, `[key:value]` a note in
+  which one of its values holds `value`; both without case. A key or a value with a space, a `:` or a `]` is
+  written in double quotes (`["due date":2026]`). The terms combine with the others, with `-` and with `OR`, as
+  `tag:` does.
+
+### olivin (the app): all properties of the vault
+
+- The session gives the index the properties of a note wherever it gives it the tags, from
+  `olivin_markdown::properties`.
+- The "Properties" tab of the right panel has two parts, chosen by two buttons at its top: "File" (what the tab
+  showed before) and "All". It starts with "File".
+- "All": one row for each property of the vault: the icon of its kind (the one the "File" part uses; a question
+  mark when the notes do not agree), its key, the count of its notes. A button at the top sorts by name or by
+  count, the highest first.
+- A click on a row opens the search with `[key]` (in quotes when the key needs them), as a click on a tag does
+  with `tag:`.
+- The rows are read from the index when the index changed and the part is shown. Only the rows on screen are
+  drawn.
+- Not built: renaming a property in every note.
+
+### olivin (the app): the layout of the window is kept, and layouts with a name
+
+- A layout is: the groups in their order with their shares of the width; for each group its tabs in their order
+  (a file by its vault path, the graph as `"graph"`) and its active tab; the group with the focus; the width of
+  the left panel; the width of the right panel, whether it is shown, and its tab.
+- **The last layout.** `<vault>/.olivin/workspace.json` holds the layout of the window. It is written 1 s after
+  the layout changed and when the vault closes, off the main thread, atomically. When a vault opens and the launch
+  names no file to open, it is applied. A file that is gone is left out; a group that has no tab left is left out;
+  with nothing left the window is as it is without the file.
+- **Layouts with a name.** `<vault>/.olivin/workspaces.json`:
+  `{"layouts": {"<name>": <layout>}}`. `workspaces:manage`, "Manage layouts", opens a modal: a field for a name
+  and below it the layouts by name. `enter` with a name in the field that no row has saves the layout of the
+  window under it; `enter` on a row loads that layout; `secondary-enter` on a row saves the layout of the window
+  over it; a button at the end of a row deletes it.
+- Loading a layout: every note with unsaved text is saved first, as when the vault closes; then the window gets
+  the tabs, the groups and the panels of the layout. A note that cannot be saved stops the loading and keeps the
+  window as it is.
+- A rename and a move of a file are followed in both files. Keys the app does not know are kept in both files.
+- Nothing of this reads or writes a file in a frame.
