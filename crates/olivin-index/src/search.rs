@@ -46,20 +46,21 @@ pub struct SearchResult {
 #[derive(Clone, Default)]
 pub struct SearchIndex {
     /// Sorted, so equal matches come out in path order.
-    pub(crate) notes: BTreeMap<VaultPath, Arc<Note>>,
+    pub(crate) notes: BTreeMap<VaultPath, Note>,
     /// The tags of the notes that have them.
     tags: BTreeMap<VaultPath, Arc<Vec<String>>>,
 }
 
 /// What the index keeps per note.
+#[derive(Clone)]
 pub(crate) struct Note {
     /// The text as it was given, for display.
-    pub(crate) text: String,
+    pub(crate) text: Arc<str>,
     /// `text` lower-cased. Same bytes and same length, so an offset in one is an
     /// offset in the other.
-    pub(crate) lower: String,
+    pub(crate) lower: Arc<str>,
     /// The path lower-cased, for name matches.
-    lower_path: String,
+    lower_path: Arc<str>,
 }
 
 impl SearchIndex {
@@ -69,8 +70,8 @@ impl SearchIndex {
 
     /// Sets or replaces the text of a note.
     pub fn set(&mut self, path: VaultPath, text: &str) {
-        let index = Note { lower: fold(text), text: text.to_string(), lower_path: fold(path.as_str()) };
-        self.notes.insert(path, Arc::new(index));
+        let index = Note { lower: fold(text).into(), text: text.into(), lower_path: fold(path.as_str()).into() };
+        self.notes.insert(path, index);
     }
 
     /// Forgets a note.
@@ -446,7 +447,11 @@ mod tests {
         let mut original = index(&[("a.md", "alpha Harbor"), ("b.md", "beta Harbor"), ("c.md", "gamma")]);
         original.set_tags(&path("a.md"), vec!["old".into()]);
         let mut snapshot = original.clone();
-        assert!(Arc::ptr_eq(original.notes.get(&path("a.md")).unwrap(), snapshot.notes.get(&path("a.md")).unwrap()));
+        let original_note = original.notes.get(&path("a.md")).unwrap();
+        let snapshot_note = snapshot.notes.get(&path("a.md")).unwrap();
+        assert!(Arc::ptr_eq(&original_note.text, &snapshot_note.text));
+        assert!(Arc::ptr_eq(&original_note.lower, &snapshot_note.lower));
+        assert!(Arc::ptr_eq(&original_note.lower_path, &snapshot_note.lower_path));
         for query in ["alpha", "beta", "tag:old"] {
             assert_eq!(original.search(query, 10), snapshot.search(query, 10));
             assert_eq!(original.matching(&Query::parse(query)), snapshot.matching(&Query::parse(query)));
