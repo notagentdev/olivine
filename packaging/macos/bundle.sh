@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes target/debug/Olivin.app out of the development build: the program, the
-# plist and the icon of the bundle. Run it from anywhere; it needs no arguments.
+# plist, the icon of the bundle and the third-party notices. Run it from anywhere;
+# it needs no arguments.
 set -eu
 
 cd "$(dirname "$0")/../.."
@@ -13,5 +14,6 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp target/debug/olivin "$app/Contents/MacOS/olivin"
 cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp assets/app-icon/Olivin.icns "$app/Contents/Resources/Olivin.icns"
+cp packaging/THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
 
 echo "made $app"
