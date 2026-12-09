@@ -2,6 +2,7 @@
 
 use gpui::{Pixels, Point, ScrollHandle, anchored, deferred};
 
+use super::layouts::GroupLayout;
 use super::note_menu::{menu_item, menu_surface};
 use super::*;
 use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
@@ -128,14 +129,19 @@ impl Groups {
         }
     }
 
-    fn resize_pair(&mut self, left: GroupId, fraction: f32) {
-        let Some(index) = self.position(left) else { return };
+    fn resize_pair(&mut self, left: GroupId, fraction: f32) -> bool {
+        let Some(index) = self.position(left) else { return false };
         let (before, after) = self.ordered.split_at_mut(index + 1);
         if let (Some(left), Some(right)) = (before.last_mut(), after.first_mut()) {
             let total = left.share + right.share;
-            left.share = total * fraction;
-            right.share = total - left.share;
+            let share = total * fraction;
+            if share != left.share {
+                left.share = share;
+                right.share = total - share;
+                return true;
+            }
         }
+        false
     }
 }
 
@@ -161,6 +167,83 @@ fn tab_menu_items(target: &Target) -> impl Iterator<Item = (&'static str, TabMen
 }
 
 impl Workspace {
+    pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
+        let groups = self.groups.ordered.iter().map(|group| GroupLayout {
+            share: group.share,
+            tabs: self.tabs.iter().filter(|tab| tab.group == group.id).map(|tab| tab.target.clone()).collect(),
+            active: group.active,
+        });
+        (groups.collect(), self.groups.position(self.groups.focused).unwrap_or_default())
+    }
+
+    pub(super) fn build_groups(
+        &mut self,
+        saved: Vec<GroupLayout>,
+        focused: usize,
+        startup: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let old_tabs = std::mem::take(&mut self.tabs);
+        let old_active = self.active.take();
+        let old_focus = self.groups.focused;
+        let mut ordered = Vec::new();
+        let mut selected = None;
+        let count = saved.len();
+        for (index, group) in saved.into_iter().enumerate() {
+            let id = GroupId(self.groups.next_id);
+            self.groups.next_id += 1;
+            self.groups.focused = id;
+            let start = self.tabs.len();
+            let mut active = None;
+            for (local, target) in group.tabs.into_iter().enumerate() {
+                if self.index_of(&target).is_some() {
+                    continue;
+                }
+                let before = self.tabs.len();
+                self.show_target(target, window, cx);
+                if self.tabs.len() != before && group.active == Some(local) {
+                    active = Some(before - start);
+                }
+            }
+            if self.tabs.len() > start {
+                let mut built = Group::new(id, group.share, window, cx);
+                built.active = active.or(Some(0));
+                ordered.push(built);
+                if index == focused {
+                    selected = Some(id);
+                }
+            }
+        }
+        if ordered.is_empty() && startup {
+            self.tabs = old_tabs;
+            self.active = old_active;
+            self.groups.focused = old_focus;
+            return false;
+        }
+        let tabs = std::mem::replace(&mut self.tabs, old_tabs);
+        for index in 0..self.tabs.len() {
+            self.forget_passage_tab(index);
+        }
+        self.tabs = tabs;
+        if let Some(first) = ordered.first() {
+            let focused = selected.unwrap_or(first.id);
+            if ordered.len() != count {
+                let total: f32 = ordered.iter().map(|group| group.share).sum();
+                let equal = 1. / ordered.len() as f32;
+                for group in &mut ordered {
+                    group.share = if total > 0. { group.share / total } else { equal };
+                }
+            }
+            self.groups.ordered = ordered;
+            self.groups.focused = focused;
+            self.groups.menu = None;
+        } else {
+            self.groups = Groups::new(window, cx);
+        }
+        true
+    }
+
     pub(super) fn tab_indexes(&self, group: GroupId) -> impl Iterator<Item = usize> + '_ {
         self.tabs.iter().enumerate().filter_map(move |(index, tab)| (tab.group == group).then_some(index))
     }
@@ -216,6 +299,7 @@ impl Workspace {
         if group != self.groups.focused {
             self.groups.focus(group);
             self.update_active(window, cx);
+            self.layout_changed(cx);
         }
     }
 
@@ -379,15 +463,17 @@ impl Workspace {
         let Some(right) = self.groups.neighbour(left, true) else { return };
         if let (Some(a), Some(b)) = (self.group_width(left, window), self.group_width(right, window)) {
             let extra = a + b - 2. * MIN_WIDTH;
-            if extra > 0. {
-                self.groups.resize_pair(left, ((requested - MIN_WIDTH) / extra).clamp(0., 1.));
+            if extra > 0. && self.groups.resize_pair(left, ((requested - MIN_WIDTH) / extra).clamp(0., 1.)) {
+                self.layout_changed(cx);
                 cx.notify();
             }
         }
     }
 
     pub(super) fn equal_group_splitter(&mut self, left: GroupId, cx: &mut Context<Self>) {
-        self.groups.resize_pair(left, 0.5);
+        if self.groups.resize_pair(left, 0.5) {
+            self.layout_changed(cx);
+        }
         cx.notify();
     }
 

@@ -68,6 +68,8 @@ mod footnotes_tests;
 #[cfg(test)]
 mod groups_tests;
 #[cfg(test)]
+mod layouts_tests;
+#[cfg(test)]
 mod move_tests;
 #[cfg(test)]
 mod note_menu_tests;

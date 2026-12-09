@@ -1,0 +1,610 @@
+//! The window's last layout and its named layouts, kept per vault.
+
+use std::cell::Cell;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use gpui::WeakEntity;
+use serde_json::{Value, json};
+
+use super::*;
+use crate::modal::{Modal, ModalChrome};
+use crate::switcher::{CreateExtracted, DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
+
+pub(super) struct GroupLayout {
+    pub share: f32,
+    pub tabs: Vec<Target>,
+    pub active: Option<usize>,
+}
+
+struct Layout {
+    groups: Vec<GroupLayout>,
+    focused: usize,
+    sidebar_width: f32,
+    links_width: f32,
+    links_shown: bool,
+    right_tab: settings::RightTab,
+}
+
+fn index(value: &Value) -> Option<usize> {
+    usize::try_from(value.as_u64()?).ok()
+}
+
+fn number(value: &Value) -> Option<f32> {
+    let number = value.as_f64()? as f32;
+    number.is_finite().then_some(number)
+}
+
+impl GroupLayout {
+    fn decode(value: &Value) -> Option<Self> {
+        let share = number(value.get("share")?)?;
+        let tabs: Vec<_> = value
+            .get("tabs")?
+            .as_array()?
+            .iter()
+            .map(|tab| match tab.as_str()? {
+                "graph" => Some(Target::Graph),
+                file => VaultPath::new(file).map(Target::File),
+            })
+            .collect::<Option<_>>()?;
+        let active = match value.get("active")? {
+            Value::Null if tabs.is_empty() => None,
+            value => Some(index(value).filter(|at| *at < tabs.len())?),
+        };
+        (0. ..=1.).contains(&share).then_some(Self { share, tabs, active })
+    }
+}
+
+impl Layout {
+    fn decode(value: &Value) -> Option<Self> {
+        let groups: Vec<_> = value.get("groups")?.as_array()?.iter().map(GroupLayout::decode).collect::<Option<_>>()?;
+        let focused = index(value.get("focused")?).filter(|at| *at < groups.len())?;
+        let width = |key| {
+            number(value.get(key)?).map(|width| width.clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH))
+        };
+        Some(Self {
+            groups,
+            focused,
+            sidebar_width: width("sidebar_width")?,
+            links_width: width("links_width")?,
+            links_shown: value.get("links_shown")?.as_bool()?,
+            right_tab: settings::RightTab::from_name(value.get("right_tab")?.as_str()?)?,
+        })
+    }
+
+    fn encode(self, previous: &Value) -> Value {
+        let mut layout = previous.as_object().cloned().unwrap_or_default();
+        let mut old = layout.remove("groups").and_then(|value| value.as_array().cloned()).unwrap_or_default();
+        let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
+            let tabs: Vec<_> = group.tabs.iter().map(|tab| tab.path().map_or("graph", VaultPath::as_str)).collect();
+            // Keep a group's extra keys with its tabs rather than with its old position.
+            let existing = old.iter().position(|group| {
+                group.get("tabs").and_then(Value::as_array).is_some_and(|targets| {
+                    targets.iter().filter_map(Value::as_str).any(|target| tabs.contains(&target))
+                })
+            });
+            let mut value = old
+                .get_mut(existing.unwrap_or(index))
+                .and_then(|value| value.take().as_object().cloned())
+                .unwrap_or_default();
+            value.insert("tabs".into(), json!(tabs));
+            value.insert("share".into(), json!(group.share));
+            value.insert("active".into(), json!(group.active));
+            Value::Object(value)
+        });
+        layout.insert("groups".into(), Value::Array(groups.collect()));
+        layout.insert("focused".into(), json!(self.focused));
+        layout.insert("sidebar_width".into(), json!(self.sidebar_width));
+        layout.insert("links_width".into(), json!(self.links_width));
+        layout.insert("links_shown".into(), json!(self.links_shown));
+        layout.insert("right_tab".into(), json!(self.right_tab.as_str()));
+        Value::Object(layout)
+    }
+}
+
+struct LayoutFile {
+    file: PathBuf,
+    json: Value,
+    generation: u64,
+    dirty: bool,
+    backup_broken: bool,
+    written: Arc<Mutex<u64>>,
+}
+
+struct Write {
+    file: PathBuf,
+    json: Value,
+    generation: u64,
+    backup_broken: bool,
+    written: Arc<Mutex<u64>>,
+}
+
+impl Write {
+    fn run(self) -> io::Result<bool> {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if *written >= self.generation {
+            return Ok(false);
+        }
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let bytes = serde_json::to_vec_pretty(&self.json)?;
+        let temporary = self.file.with_extension("json.tmp");
+        std::fs::write(&temporary, bytes)
+            .and_then(|()| {
+                if self.backup_broken
+                    && *written == 0
+                    && let Err(error) = std::fs::rename(&self.file, self.file.with_extension("broken.json"))
+                    && error.kind() != io::ErrorKind::NotFound
+                {
+                    return Err(error);
+                }
+                std::fs::rename(&temporary, &self.file)
+            })
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&temporary);
+            })?;
+        *written = self.generation;
+        Ok(true)
+    }
+}
+
+impl LayoutFile {
+    fn load(folder: &Path, filename: &str, valid: impl FnOnce(&Value) -> bool) -> Self {
+        let file = folder.join(filename);
+        let json = std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .filter(valid)
+            .unwrap_or_default();
+        Self { file, json, generation: 0, dirty: false, backup_broken: false, written: Arc::new(Mutex::new(0)) }
+    }
+
+    fn touch(&mut self) {
+        self.generation += 1;
+        self.dirty = true;
+    }
+
+    fn write(&self) -> Option<Write> {
+        self.dirty.then(|| Write {
+            file: self.file.clone(),
+            json: self.json.clone(),
+            generation: self.generation,
+            backup_broken: self.backup_broken,
+            written: self.written.clone(),
+        })
+    }
+}
+
+pub(super) struct Layouts {
+    last: LayoutFile,
+    named: LayoutFile,
+    capture: bool,
+    pub(super) building: bool,
+    pub(super) picker: Option<Entity<LayoutPicker>>,
+    #[cfg(test)]
+    builds: usize,
+    #[cfg(test)]
+    writes: usize,
+}
+
+impl Layouts {
+    pub(super) fn skip_missing(&self, error: &olivin_vault::VaultError) -> bool {
+        self.building && matches!(error, olivin_vault::VaultError::Io(error) if error.kind() == io::ErrorKind::NotFound)
+    }
+
+    pub(super) fn load(root: &Path) -> Self {
+        let folder = root.join(".olivin");
+        let last = LayoutFile::load(&folder, "workspace.json", |value| Layout::decode(value).is_some());
+        let mut named =
+            LayoutFile::load(&folder, "workspaces.json", |value| value.get("layouts").is_some_and(Value::is_object));
+        if named.json.is_null() {
+            named.backup_broken = true;
+            named.json = json!({"layouts": {}});
+        }
+        Self {
+            last,
+            named,
+            capture: false,
+            building: false,
+            picker: None,
+            #[cfg(test)]
+            builds: 0,
+            #[cfg(test)]
+            writes: 0,
+        }
+    }
+}
+
+fn relocate_layout(layout: &mut Value, from: &VaultPath, to: &VaultPath) -> bool {
+    let Some(groups) = layout.get_mut("groups").and_then(Value::as_array_mut) else { return false };
+    let mut changed = false;
+    for group in groups {
+        let Some(tabs) = group.get_mut("tabs").and_then(Value::as_array_mut) else { continue };
+        for tab in tabs {
+            let Some(name) = tab.as_str().filter(|name| *name != "graph") else { continue };
+            let moved = if name == from.as_str() {
+                Some(to.clone())
+            } else {
+                name.strip_prefix(from.as_str()).and_then(|rest| rest.strip_prefix('/')).and_then(|rest| to.join(rest))
+            };
+            if let Some(moved) = moved {
+                *tab = json!(moved.as_str());
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+impl Workspace {
+    fn capture_layout(&mut self) -> Layout {
+        #[cfg(test)]
+        {
+            self.layouts.builds += 1;
+        }
+        self.current_layout()
+    }
+
+    fn current_layout(&self) -> Layout {
+        let (groups, focused) = self.group_layout();
+        Layout {
+            groups,
+            focused,
+            sidebar_width: self.sidebar_width,
+            links_width: self.links_width,
+            links_shown: self.links_shown,
+            right_tab: self.right_tab,
+        }
+    }
+
+    pub(crate) fn restore_layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(layout) = Layout::decode(&self.layouts.last.json)
+            && self.apply_layout(layout, true, window, cx)
+        {
+            // Opening the daily note in `new` can have armed the timer before restore.
+            self.layouts.last.dirty = false;
+            self.layouts.capture = false;
+        }
+    }
+
+    fn apply_layout(&mut self, layout: Layout, startup: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.layouts.building = true;
+        let applied = self.build_groups(layout.groups, layout.focused, startup, window, cx);
+        if applied {
+            self.sidebar_width = layout.sidebar_width;
+            self.links_width = layout.links_width;
+            self.links_shown = layout.links_shown;
+            self.right_tab = layout.right_tab;
+            self.update_active(window, cx);
+            self.set_tags(cx);
+        }
+        self.layouts.building = false;
+        applied
+    }
+
+    pub(super) fn layout_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.layouts.building {
+            self.layouts.capture = true;
+            self.queue_last_layout(cx);
+        }
+    }
+
+    fn queue_last_layout(&mut self, cx: &mut Context<Self>) {
+        self.layouts.last.touch();
+        let generation = self.layouts.last.generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(AUTOSAVE).await;
+            let write = this.update(cx, |this, _| {
+                (this.layouts.last.generation == generation).then(|| this.last_layout_write()).flatten()
+            });
+            let Some(write) = write.ok().flatten() else { return };
+            let result = cx.background_executor().spawn(async move { write.run() }).await;
+            this.update(cx, |this, cx| this.layout_written(false, generation, result, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn last_layout_write(&mut self) -> Option<Write> {
+        if std::mem::take(&mut self.layouts.capture) {
+            self.layouts.last.json = self.capture_layout().encode(&self.layouts.last.json);
+        }
+        self.layouts.last.write()
+    }
+
+    fn write_named_layouts(&mut self, cx: &mut Context<Self>) {
+        self.layouts.named.touch();
+        let Some(write) = self.layouts.named.write() else { return };
+        let generation = write.generation;
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_executor().spawn(async move { write.run() }).await;
+            this.update(cx, |this, cx| this.layout_written(true, generation, result, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn layout_written(&mut self, named: bool, generation: u64, result: io::Result<bool>, cx: &mut Context<Self>) {
+        let file = if named { &mut self.layouts.named } else { &mut self.layouts.last };
+        match result {
+            Ok(_wrote) => {
+                file.dirty &= file.generation != generation;
+                #[cfg(test)]
+                {
+                    self.layouts.writes += usize::from(_wrote);
+                }
+            }
+            Err(error) => self.report(format!("cannot save layout: {error}"), cx),
+        }
+    }
+
+    pub(super) fn flush_layouts(&mut self, cx: &mut Context<Self>) {
+        for (named, write) in [(false, self.last_layout_write()), (true, self.layouts.named.write())] {
+            if let Some(write) = write {
+                let generation = write.generation;
+                let executor = cx.background_executor();
+                let result = executor.block(executor.spawn(async move { write.run() }));
+                self.layout_written(named, generation, result, cx);
+            }
+        }
+    }
+
+    pub(super) fn layouts_follow(&mut self, from: &VaultPath, to: &VaultPath, cx: &mut Context<Self>) {
+        let last_moved = relocate_layout(&mut self.layouts.last.json, from, to);
+        if self.tabs.iter().any(|tab| tab.path().is_some_and(|path| below(path, to))) {
+            self.layout_changed(cx);
+        } else if last_moved {
+            self.queue_last_layout(cx);
+        }
+        if let Some(layouts) = self.layouts.named.json.get_mut("layouts").and_then(Value::as_object_mut) {
+            let mut changed = false;
+            for layout in layouts.values_mut() {
+                changed |= relocate_layout(layout, from, to);
+            }
+            if changed {
+                self.write_named_layouts(cx);
+            }
+        }
+    }
+
+    fn layout_names(&self) -> Vec<String> {
+        let mut names: Vec<_> = self
+            .layouts
+            .named
+            .json
+            .get("layouts")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(|map| map.keys().cloned())
+            .collect();
+        names.sort_unstable();
+        names
+    }
+
+    pub(super) fn manage_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_modal(window, cx);
+        let names = self.layout_names();
+        let picker = cx.new(|cx| LayoutPicker::new(names, cx));
+        cx.subscribe_in(&picker, window, |this, _, event, window, cx| this.layout_event(event, window, cx)).detach();
+        window.focus(&picker.read(cx).modal.focus_handle(cx));
+        self.layouts.picker = Some(picker);
+        cx.notify();
+    }
+
+    fn layout_event(&mut self, event: &PickerEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PickerEvent::Dismiss => self.dismiss_modal(window, cx),
+            PickerEvent::None => {}
+            PickerEvent::Load(name) => {
+                let Some(layout) =
+                    self.layouts.named.json.get("layouts").and_then(|map| map.get(name)).and_then(Layout::decode)
+                else {
+                    self.report(format!("cannot read layout \"{name}\""), cx);
+                    return;
+                };
+                if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
+                    self.dismiss_modal(window, cx);
+                    return;
+                }
+                self.dismiss_modal(window, cx);
+                if self.apply_layout(layout, false, window, cx) {
+                    self.layout_changed(cx);
+                }
+            }
+            PickerEvent::Save(name) => {
+                let layout = self.capture_layout();
+                if let Some(layouts) = self.layouts.named.json.get_mut("layouts").and_then(Value::as_object_mut) {
+                    let old = layouts.entry(name.clone()).or_insert(Value::Null);
+                    *old = layout.encode(old);
+                    self.write_named_layouts(cx);
+                    self.refresh_layout_picker(cx);
+                }
+            }
+            PickerEvent::Delete(name) => {
+                let removed = self
+                    .layouts
+                    .named
+                    .json
+                    .get_mut("layouts")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|map| map.remove(name));
+                if removed.is_some() {
+                    self.write_named_layouts(cx);
+                    self.refresh_layout_picker(cx);
+                }
+            }
+        }
+    }
+
+    fn refresh_layout_picker(&self, cx: &mut Context<Self>) {
+        if let Some(picker) = &self.layouts.picker {
+            let names = self.layout_names();
+            picker.update(cx, |picker, cx| {
+                picker.names = names;
+                picker.refresh(cx);
+            });
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_for_test(&self) -> Value {
+        self.current_layout().encode(&Value::Null)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_names_for_test(&self, cx: &App) -> Option<Vec<String>> {
+        let picker = self.layouts.picker.as_ref()?.read(cx);
+        Some(
+            picker
+                .modal
+                .rows()
+                .iter()
+                .filter_map(|row| match &row.action {
+                    PickerEvent::Load(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn layout_counts_for_test(&self) -> (usize, usize) {
+        (self.layouts.builds, self.layouts.writes)
+    }
+}
+
+#[derive(Clone)]
+enum PickerEvent {
+    Load(String),
+    Save(String),
+    Delete(String),
+    Dismiss,
+    None,
+}
+
+struct QueryChanged(String);
+
+struct Row {
+    action: PickerEvent,
+    owner: WeakEntity<LayoutPicker>,
+    marked: Cell<bool>,
+}
+
+pub(super) struct LayoutPicker {
+    modal: Modal<Row>,
+    names: Vec<String>,
+}
+
+impl EventEmitter<PickerEvent> for LayoutPicker {}
+impl EventEmitter<QueryChanged> for LayoutPicker {}
+
+impl LayoutPicker {
+    fn new(names: Vec<String>, cx: &mut Context<Self>) -> Self {
+        let modal = Modal::new("Name of a layout…", QueryChanged, cx);
+        cx.subscribe(&cx.entity(), |this, _, event: &QueryChanged, cx| this.set_rows(&event.0, cx)).detach();
+        let mut picker = Self { modal, names };
+        picker.set_rows("", cx);
+        picker
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.set_rows(&self.modal.query(cx), cx);
+    }
+
+    fn set_rows(&mut self, query: &str, cx: &mut Context<Self>) {
+        let name = query.trim();
+        let exact = self.names.iter().any(|row| row == name);
+        let save = !name.is_empty() && !exact;
+        let query = name.to_lowercase();
+        let matching =
+            self.names.iter().filter(|row| if exact { *row == name } else { row.to_lowercase().contains(&query) });
+        let actions = save
+            .then(|| PickerEvent::Save(name.to_owned()))
+            .into_iter()
+            .chain(matching.cloned().map(PickerEvent::Load));
+        let mut rows: Vec<_> = actions
+            .enumerate()
+            .map(|(index, action)| Row { action, owner: cx.weak_entity(), marked: Cell::new(index == 0) })
+            .collect();
+        if rows.is_empty() {
+            rows.push(Row { action: PickerEvent::None, owner: cx.weak_entity(), marked: Cell::new(false) });
+        }
+        self.modal.set_rows(rows, cx);
+    }
+
+    fn navigate(&mut self, next: bool, cx: &mut Context<Self>) {
+        if let Some(row) = self.modal.selected() {
+            row.marked.set(false);
+        }
+        self.modal.navigate(next, cx);
+        if let Some(row) = self.modal.selected() {
+            row.marked.set(true);
+        }
+    }
+}
+
+fn choose(row: &Row) -> PickerEvent {
+    row.action.clone()
+}
+
+fn content(line: Stateful<Div>, row: &Row, colors: &Theme) -> Stateful<Div> {
+    match &row.action {
+        PickerEvent::Load(name) => {
+            let delete = PickerEvent::Delete(name.clone());
+            let owner = row.owner.clone();
+            let button = named(div(), format!("layout-delete-{name}"))
+                .size(px(22.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .items_center()
+                .rounded(RADIUS_S)
+                .text_color(colors.text_muted)
+                .hover(|style| style.text_color(colors.text).bg(colors.surface))
+                .tooltip(olivin_ui::tooltip("Delete layout"))
+                .when(!row.marked.get(), |button| button.opacity(0.).group_hover("layout-row", |s| s.opacity(1.)))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    owner.update(cx, |_, cx| cx.emit(delete.clone())).ok();
+                })
+                .child(olivin_ui::icon(IconName::Close));
+            line.group("layout-row").child(div().flex_1().min_w_0().truncate().child(name.clone())).child(button)
+        }
+        PickerEvent::Save(name) => line
+            .child(olivin_ui::icon(IconName::Save).text_color(colors.text_muted))
+            .child(div().truncate().child(format!("Save the layout as \"{name}\""))),
+        _ => line.cursor_default().bg(colors.background).text_color(colors.text_faint).child("No layouts"),
+    }
+}
+
+impl Render for LayoutPicker {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let separator = if cfg!(target_os = "macos") { "" } else { "+" };
+        let save_key = palette::key_chips("secondary-enter").join(separator);
+        self.modal
+            .render_with(
+                ModalChrome {
+                    name: "layouts",
+                    footer: vec![format!("↵ to load · {save_key} to save over it")],
+                    question: None,
+                },
+                choose,
+                content,
+                window,
+                cx,
+            )
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.navigate(true, cx)))
+            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.navigate(false, cx)))
+            .on_action(cx.listener(|this, _: &OpenMarked, _, cx| {
+                if let Some(row) = this.modal.selected() {
+                    cx.emit(choose(row));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CreateExtracted, _, cx| {
+                if let Some(Row { action: PickerEvent::Load(name), .. }) = this.modal.selected() {
+                    cx.emit(PickerEvent::Save(name.clone()));
+                }
+            }))
+            .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(PickerEvent::Dismiss)))
+    }
+}

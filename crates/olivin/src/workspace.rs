@@ -17,6 +17,8 @@ mod counts;
 mod daily;
 #[path = "groups.rs"]
 mod groups;
+#[path = "layouts.rs"]
+mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
 #[path = "preview.rs"]
@@ -238,6 +240,7 @@ pub struct Workspace {
     passages: passages::Passages,
     sidebar: Entity<Sidebar>,
     groups: Groups,
+    layouts: layouts::Layouts,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
@@ -424,6 +427,7 @@ impl Workspace {
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             slides: None,
             folds: folds::Folds::load(session.vault().root()),
+            layouts: layouts::Layouts::load(session.vault().root()),
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -498,6 +502,7 @@ impl Workspace {
         }
         let text = match self.note_text(path, cx) {
             Ok(text) => text,
+            Err(error) if self.layouts.skip_missing(&error) => return,
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
         let kind = match path.kind() {
@@ -545,6 +550,7 @@ impl Workspace {
                 self.save(index, cx);
             }
         }
+        self.flush_layouts(cx);
     }
 
     /// The tab holding `target`, when it is still open.
@@ -577,16 +583,22 @@ impl Workspace {
         self.tabs.push(Tab { group, target, kind, save: SaveState::default(), file_texts: HashMap::new() });
         let index = self.tabs.len() - 1;
         self.show_file_texts(index, &[], cx);
-        self.activate(index, window, cx);
+        if !self.layouts.building {
+            self.activate(index, window, cx);
+        }
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
         let group = tab.group;
         let local = self.tab_indexes(group).position(|candidate| candidate == index);
+        let changed = self.groups.focused() != group || self.groups.active(group) != local;
         self.groups.set_active(group, local);
         self.groups.focus(group);
         self.update_active(window, cx);
+        if changed {
+            self.layout_changed(cx);
+        }
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -610,6 +622,7 @@ impl Workspace {
             self.sync_active_index();
             self.refresh(cx);
         }
+        self.layout_changed(cx);
     }
 
     /// Writes one tab, and says so in the status bar when it cannot.
@@ -1025,6 +1038,7 @@ impl Workspace {
             return;
         }
         self.right_tab = tab;
+        self.layout_changed(cx);
         self.set_outline(cx);
         self.set_footnotes(cx);
         self.set_tags(cx);
@@ -1037,6 +1051,7 @@ impl Workspace {
     /// Shows or hides the links panel.
     fn toggle_links(&mut self, cx: &mut Context<Self>) {
         self.links_shown = !self.links_shown;
+        self.layout_changed(cx);
         self.set_tags(cx);
         self.refresh_unlinked(false, cx);
         self.set_properties(cx);
@@ -1496,7 +1511,8 @@ impl Workspace {
     /// Takes the modal off the screen and gives the keys back to the active tab.
     fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let switcher = self.switcher.take();
-        if self.palette.take().is_none() && switcher.is_none() {
+        let layouts = self.layouts.picker.take();
+        if self.palette.take().is_none() && switcher.is_none() && layouts.is_none() {
             return;
         }
         self.focus_active(window, cx);
@@ -1737,6 +1753,7 @@ impl Workspace {
                 tab.target = Target::File(to.clone());
             }
         }
+        self.layouts_follow(from, to, cx);
         for path in &renamed.change.paths {
             self.disk_event(path, cx);
         }
@@ -1796,6 +1813,7 @@ impl Workspace {
         self.groups.set_active(group, active);
         self.sync_active_index();
         self.refresh(cx);
+        self.layout_changed(cx);
     }
 
     /// Starts a drag of `panel`'s splitter at `x`.
@@ -1828,10 +1846,13 @@ impl Workspace {
         };
         let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
-        match drag.panel {
-            Splitter::Sidebar => self.sidebar_width = width,
-            Splitter::Links => self.links_width = width,
+        let current = match drag.panel {
+            Splitter::Sidebar => &mut self.sidebar_width,
+            Splitter::Links => &mut self.links_width,
             Splitter::Group(_) => return,
+        };
+        if std::mem::replace(current, width) != width {
+            self.layout_changed(cx);
         }
         cx.notify();
     }
@@ -1848,10 +1869,13 @@ impl Workspace {
 
     /// A double click on a splitter: the panel goes back to its default width.
     fn reset_splitter(&mut self, panel: Splitter, cx: &mut Context<Self>) {
-        match panel {
-            Splitter::Sidebar => self.sidebar_width = settings::SIDEBAR_WIDTH,
-            Splitter::Links => self.links_width = settings::LINKS_WIDTH,
+        let (current, width) = match panel {
+            Splitter::Sidebar => (&mut self.sidebar_width, settings::SIDEBAR_WIDTH),
+            Splitter::Links => (&mut self.links_width, settings::LINKS_WIDTH),
             Splitter::Group(left) => return self.equal_group_splitter(left, cx),
+        };
+        if std::mem::replace(current, width) != width {
+            self.layout_changed(cx);
         }
         self.save_settings(cx);
         cx.notify();
@@ -2279,7 +2303,8 @@ impl Render for Workspace {
             .switcher
             .clone()
             .map(IntoElement::into_any_element)
-            .or_else(|| self.palette.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (self.header(&widths, cx), self.ribbon(cx), self.group_documents(&widths, cx));
@@ -2297,7 +2322,10 @@ impl Render for Workspace {
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             // The keys of the workspace are off while the settings are open.
-            .when(self.settings_view.is_none() && self.recovery.view.is_none(), |this| this.key_context(keys::CONTEXT))
+            .when(
+                self.settings_view.is_none() && self.recovery.view.is_none() && self.layouts.picker.is_none(),
+                |this| this.key_context(keys::CONTEXT),
+            )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
                 this.create_default_note(window, cx);
             }))
@@ -2380,6 +2408,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
+                this.manage_layouts(window, cx);
+            }))
             .child(header)
             .child(
                 div()

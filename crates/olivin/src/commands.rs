@@ -91,6 +91,7 @@ commands! {
     FocusGroupRight, "workspace:focus-group-right", "Focus the group on the right", None;
     FocusGroupLeft, "workspace:focus-group-left", "Focus the group on the left", None;
     StartPresentation, "slides:start", "Start presentation", None;
+    ManageLayouts, "workspaces:manage", "Manage layouts", None;
 }
 
 pub fn all() -> &'static [Command] {

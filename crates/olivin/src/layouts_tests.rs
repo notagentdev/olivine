@@ -1,0 +1,304 @@
+//! Headless tests of the last layout and the layout manager.
+
+use std::fs;
+
+use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
+use serde_json::{Value, json};
+
+use crate::root::Launch;
+use crate::sidebar::SidebarEvent;
+use crate::ui_tests::{
+    Fixture, active_path, advance, bounds, click, disk, drag, links_shown, opening, path, repaint, row_of, start,
+    status, text, titles, workspace,
+};
+use crate::workspace::Workspace;
+
+const LAST: &str = ".olivin/workspace.json";
+const NAMED: &str = ".olivin/workspaces.json";
+
+fn launch(fixture: &Fixture, open: &[&str]) -> Launch {
+    Launch { open: open.iter().map(|name| (*name).into()).collect(), ..opening(fixture) }
+}
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+    files: &[&str],
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    let (root, cx) = start(cx, fixture, launch(fixture, files));
+    cx.simulate_resize(size(px(1500.), px(800.)));
+    repaint(cx);
+    (workspace(cx, &root), cx)
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    repaint(cx);
+}
+
+fn input(cx: &mut VisualTestContext, name: &str) {
+    cx.simulate_input(name);
+    repaint(cx);
+}
+
+fn command(cx: &mut VisualTestContext, title: &str) {
+    keys(cx, "secondary-p");
+    input(cx, title);
+    keys(cx, "enter");
+}
+
+fn kept(fixture: &Fixture, file: &str) -> Value {
+    serde_json::from_str(&disk(fixture, file)).unwrap()
+}
+
+fn current(cx: &TestAppContext, ws: &Entity<Workspace>) -> Value {
+    ws.read_with(cx, |ws, _| ws.layout_for_test())
+}
+
+fn layout(tabs: &[&str]) -> Value {
+    json!({
+        "groups": [{"share": 1., "tabs": tabs, "active": tabs.len().checked_sub(1)}],
+        "focused": 0, "sidebar_width": 260., "links_width": 240., "links_shown": true, "right_tab": "links"
+    })
+}
+
+fn resize(cx: &mut VisualTestContext, splitter: &str, dx: f32) {
+    let from = bounds(cx, splitter).center();
+    drag(cx, from, point(from.x + px(dx), from.y));
+}
+
+#[gpui::test]
+fn a_split_and_its_panels_come_back_and_quiet_frames_do_no_work(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md", "c.md"]);
+    command(view, "Split right");
+    click(view, "group-0-tab-0-label");
+    click(view, "group-1-tab-0-label");
+    resize(view, "group-splitter-0", 40.);
+    resize(view, "splitter-left", 20.);
+    resize(view, "splitter-right", -30.);
+    click(view, "right-tab-outline");
+    click(view, "links-toggle");
+    assert!(!links_shown(view, &ws));
+    advance(view, 999);
+    assert!(!fixture.root.join(LAST).exists());
+    advance(view, 1);
+    let expected = current(view, &ws);
+    let groups = &expected["groups"];
+    assert_eq!(groups[0]["tabs"], json!(["a.md", "b.md"]));
+    assert_eq!(groups[1]["tabs"], json!(["c.md"]));
+    assert_eq!(groups[0]["active"], 0);
+    assert_eq!(groups[1]["active"], 0);
+    assert!(groups[0]["share"].as_f64().unwrap() > 0.5);
+    assert!(groups[1]["share"].as_f64().unwrap() < 0.5);
+    assert_eq!(expected["focused"], 1);
+    assert_eq!(expected["sidebar_width"], 280.);
+    assert_eq!(expected["links_width"], 270.);
+    assert_eq!(expected["links_shown"], false);
+    assert_eq!(expected["right_tab"], "outline");
+    assert_eq!(kept(&fixture, LAST), expected);
+    assert_eq!(ws.read_with(view, |ws, _| ws.layout_counts_for_test()), (1, 1));
+    for _ in 0..20 {
+        view.update(|window, _| window.refresh());
+        repaint(view);
+    }
+    advance(view, 1200);
+    assert_eq!(ws.read_with(view, |ws, _| ws.layout_counts_for_test()), (1, 1));
+
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(current(view, &ws), expected);
+    assert_eq!(active_path(view, &ws).as_deref(), Some("c.md"));
+    assert!(!links_shown(view, &ws));
+}
+
+#[gpui::test]
+fn explicit_paths_override_the_last_layout_and_missing_groups_are_left_out(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three")]);
+    let (_, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Split right");
+    advance(view, 1200);
+    let (ws, view) = open(cx, &fixture, &["c.md"]);
+    assert_eq!(current(view, &ws), layout(&["c.md"]));
+
+    fs::remove_file(fixture.root.join("b.md")).unwrap();
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(current(view, &ws), layout(&["a.md"]));
+    assert_eq!(active_path(view, &ws).as_deref(), Some("a.md"));
+    fs::remove_file(fixture.root.join("a.md")).unwrap();
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(current(view, &ws), layout(&[]));
+}
+
+#[gpui::test]
+fn leaving_flushes_the_layout_and_the_graph_comes_back_as_a_graph(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (_, view) = open(cx, &fixture, &["a.md"]);
+    keys(view, "secondary-g");
+    assert!(!fixture.root.join(LAST).exists());
+    command(view, "Close vault");
+    assert_eq!(kept(&fixture, LAST), layout(&["a.md", "graph"]));
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(current(view, &ws), layout(&["a.md", "graph"]));
+    assert!(ws.read_with(view, |ws, _| ws.graph_for_test().is_some()));
+}
+
+#[gpui::test]
+fn rename_and_move_follow_paths_in_both_files(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("folder/b.md", "two"), ("into/c.md", "three")]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "folder/b.md"]);
+    command(view, "Manage layouts");
+    input(view, "Example");
+    keys(view, "enter");
+    keys(view, "escape");
+    advance(view, 1200);
+    let sidebar = ws.read_with(view, |ws, _| ws.sidebar_for_test().clone());
+    sidebar.update(view, |_, cx| cx.emit(SidebarEvent::Rename { from: path("a.md"), name: "renamed".into() }));
+    advance(view, 1200);
+    let renamed = layout(&["renamed.md", "folder/b.md"]);
+    assert_eq!(kept(&fixture, LAST), renamed);
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": renamed}}));
+    sidebar.update(view, |_, cx| cx.emit(SidebarEvent::Move { from: path("folder"), into: Some(path("into")) }));
+    advance(view, 1200);
+    let moved = layout(&["renamed.md", "into/folder/b.md"]);
+    assert_eq!(kept(&fixture, LAST), moved);
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": moved}}));
+}
+
+#[gpui::test]
+fn the_manager_saves_loads_overwrites_and_deletes_and_loading_saves_edits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, view) = open(cx, &fixture, &["a.md"]);
+    command(view, "Manage layouts");
+    bounds(view, "layouts-row-0"); // Empty state.
+    input(view, "Example");
+    keys(view, "enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": layout(&["a.md"])}}));
+    bounds(view, "layout-delete-Example");
+    keys(view, "escape");
+
+    click(view, &row_of(view, &ws, "b.md"));
+    keys(view, "secondary-a");
+    input(view, "an unsaved edit");
+    assert_eq!(disk(&fixture, "b.md"), "two");
+    command(view, "Manage layouts");
+    keys(view, "enter");
+    assert_eq!(disk(&fixture, "b.md"), "an unsaved edit");
+    assert_eq!(current(view, &ws), layout(&["a.md"]));
+
+    click(view, &row_of(view, &ws, "b.md"));
+    command(view, "Manage layouts");
+    keys(view, "secondary-enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": layout(&["a.md", "b.md"])}}));
+    click(view, "layout-delete-Example");
+    repaint(view);
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {}}));
+    assert_eq!(ws.read_with(view, |ws, cx| ws.layout_names_for_test(cx)), Some(vec![]));
+    assert_eq!(titles(view, &ws), ["a", "b"]);
+}
+
+#[gpui::test]
+fn the_manager_lists_names_in_order_and_supports_arrow_and_mouse_selection(cx: &mut TestAppContext) {
+    let named = json!({"layouts": {"Zebra": layout(&["b.md"]), "Alpha": layout(&["a.md"])}});
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (NAMED, &named.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    command(view, "Manage layouts");
+    assert!(bounds(view, "layout-delete-Alpha").top() < bounds(view, "layout-delete-Zebra").top());
+    keys(view, "down");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), layout(&["b.md"]));
+    command(view, "Manage layouts");
+    click(view, "layouts-row-0");
+    repaint(view);
+    assert_eq!(current(view, &ws), layout(&["a.md"]));
+}
+
+#[gpui::test]
+fn a_failed_document_save_prevents_loading_a_named_layout(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let named = json!({"layouts": {"Example": layout(&["a.md"])}});
+    fs::create_dir(fixture.root.join(".olivin")).unwrap();
+    fs::write(fixture.root.join(NAMED), named.to_string()).unwrap();
+    let (ws, view) = open(cx, &fixture, &["b.md"]);
+    keys(view, "secondary-a");
+    input(view, "cannot be saved yet");
+    let b = fixture.root.join("b.md");
+    fs::remove_file(&b).unwrap();
+    fs::create_dir(&b).unwrap();
+    command(view, "Manage layouts");
+    click(view, "layouts-row-0");
+    repaint(view);
+    assert!(status(view, &ws).is_some_and(|message| message.starts_with("cannot save b.md:")));
+    assert_eq!(current(view, &ws), layout(&["b.md"]));
+    assert_eq!(text(view, &ws).as_deref(), Some("cannot be saved yet"));
+}
+
+#[gpui::test]
+fn extra_keys_survive_writes_in_both_files(cx: &mut TestAppContext) {
+    let mut before = layout(&["a.md"]);
+    before["future"] = json!(17);
+    before["groups"][0]["color"] = json!("blue");
+    let named = json!({"layouts": {"Example": before}, "version": 2});
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, &before.to_string()), (NAMED, &named.to_string())]);
+    let (_, view) = open(cx, &fixture, &[]);
+    click(view, "links-toggle");
+    advance(view, 1200);
+    before["links_shown"] = json!(false);
+    assert_eq!(kept(&fixture, LAST), before);
+    command(view, "Manage layouts");
+    keys(view, "secondary-enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": before}, "version": 2}));
+}
+
+#[gpui::test]
+fn unreadable_named_layouts_are_kept_and_listed(cx: &mut TestAppContext) {
+    let good = layout(&["a.md"]);
+    let mut newer = good.clone();
+    newer["right_tab"] = json!("calendar");
+    let named = json!({"layouts": {"Good": good, "Newer": newer}});
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (NAMED, &named.to_string())]);
+    let (ws, view) = open(cx, &fixture, &["a.md", "b.md"]);
+    command(view, "Split right");
+    let third = current(view, &ws);
+    command(view, "Manage layouts");
+    input(view, "Third");
+    keys(view, "enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Good": good, "Newer": newer, "Third": third}}));
+    keys(view, "secondary-a backspace");
+    assert_eq!(
+        ws.read_with(view, |ws, cx| ws.layout_names_for_test(cx)),
+        Some(vec!["Good".into(), "Newer".into(), "Third".into()])
+    );
+    input(view, "Newer");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), third);
+    assert_eq!(status(view, &ws).as_deref(), Some("cannot read layout \"Newer\""));
+    assert_eq!(ws.read_with(view, |ws, cx| ws.layout_names_for_test(cx)), Some(vec!["Newer".into()]));
+    keys(view, "secondary-a");
+    input(view, "Good");
+    keys(view, "enter");
+    assert_eq!(current(view, &ws), good);
+}
+
+#[gpui::test]
+fn broken_files_stay_until_their_layout_changes(cx: &mut TestAppContext) {
+    const BACKUP: &str = ".olivin/workspaces.broken.json";
+    let fixture = Fixture::new(&[("a.md", "one"), (LAST, "not JSON"), (NAMED, "[]"), (BACKUP, "older backup")]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert!(titles(view, &ws).is_empty());
+    advance(view, 2000);
+    assert_eq!(disk(&fixture, LAST), "not JSON");
+    assert_eq!(disk(&fixture, NAMED), "[]");
+    click(view, &row_of(view, &ws, "a.md"));
+    advance(view, 1200);
+    assert_eq!(kept(&fixture, LAST), layout(&["a.md"]));
+    assert_eq!(disk(&fixture, NAMED), "[]");
+    assert_eq!(disk(&fixture, BACKUP), "older backup");
+    assert!(!fixture.root.join(".olivin/workspace.broken.json").exists());
+    command(view, "Manage layouts");
+    input(view, "Example");
+    keys(view, "enter");
+    assert_eq!(kept(&fixture, NAMED), json!({"layouts": {"Example": layout(&["a.md"])}}));
+    assert_eq!(disk(&fixture, BACKUP), "[]");
+    keys(view, "secondary-enter");
+    assert_eq!(disk(&fixture, BACKUP), "[]");
+}

@@ -220,6 +220,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:focus-group-right",
         "workspace:focus-group-left",
         "slides:start",
+        "workspaces:manage",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();
