@@ -17,6 +17,8 @@ mod counts;
 mod daily;
 #[path = "empty_tab.rs"]
 mod empty_tab;
+#[path = "file_view.rs"]
+pub(crate) mod file_view;
 #[path = "graph_menu.rs"]
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
@@ -54,12 +56,12 @@ use gpui::{
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent, Mode, SuggestKind};
+use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
-use olivin_vault::VaultEvent;
+use olivin_vault::{Trash, VaultEvent};
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
@@ -83,9 +85,12 @@ use crate::settings_view::{Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
+use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
+#[path = "file_actions.rs"]
+pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
 mod passages;
@@ -172,6 +177,7 @@ enum TabKind {
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
     Empty,
+    File(Entity<FileView>),
 }
 
 struct Tab {
@@ -202,7 +208,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) | TabKind::Empty => None,
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => None,
         }
     }
 }
@@ -283,6 +289,7 @@ pub struct Workspace {
     links_width: f32,
     /// Live Preview or the source, for every note editor.
     editor_mode: Mode,
+    editor_options: EditorOptions,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
@@ -340,6 +347,13 @@ pub struct Workspace {
     palette: Option<Entity<Palette>>,
     palette_recent: Vec<&'static str>,
     note_menu: Option<note_menu::NoteMenu>,
+    /// The list of folders "Move file to…" offers, while it is on screen.
+    move_file: Option<Entity<file_actions::MoveFile>>,
+    /// The question a delete for good asks first, while it is on screen.
+    delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// What the commands asked the system to show or open, which a test window cannot.
+    #[cfg(test)]
+    system_requests: Vec<file_actions::SystemRequest>,
     /// The popover with what a hovered link leads to.
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
@@ -488,6 +502,7 @@ impl Workspace {
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
+            editor_options: EditorOptions::default(),
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
@@ -520,6 +535,10 @@ impl Workspace {
             palette: None,
             palette_recent: Vec::new(),
             note_menu: None,
+            move_file: None,
+            delete_file: None,
+            #[cfg(test)]
+            system_requests: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
             search: None,
@@ -559,6 +578,9 @@ impl Workspace {
             }
             return;
         }
+        if path.kind() == FileKind::Other {
+            return self.open_file_tab(path, right, window, cx);
+        }
         if !self.check_passage_source(path, cx) {
             return;
         }
@@ -574,6 +596,7 @@ impl Workspace {
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(mode, cx);
+                    editor.set_options(self.editor_options, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -584,7 +607,7 @@ impl Workspace {
                 Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            FileKind::Other => return self.report(format!("{path} is not a note or a whiteboard"), cx),
+            FileKind::Other => return,
         };
         let group = self.open_group(right, window, cx);
         self.push_tab(Target::File(path.clone()), kind, group, window, cx);
@@ -640,7 +663,7 @@ impl Workspace {
                 })
                 .detach();
             }
-            TabKind::Empty => {}
+            TabKind::Empty | TabKind::File(_) => {}
         }
         let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
         // A file opened over an empty tab takes its place.
@@ -1275,6 +1298,7 @@ impl Workspace {
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.apply_editor_options(settings.editor_options(), cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.settings = Some((file, settings));
@@ -1288,6 +1312,7 @@ impl Workspace {
         let Some((file, settings)) = &mut self.settings else { return };
         settings.theme = theme_mode(cx);
         settings.editor_mode = self.editor_mode;
+        settings.set_editor_options(self.editor_options);
         settings.sidebar_width = self.sidebar_width;
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
@@ -1328,6 +1353,15 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_mode(mode, cx));
+            }
+        }
+    }
+
+    fn apply_editor_options(&mut self, options: EditorOptions, cx: &mut Context<Self>) {
+        self.editor_options = options;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_options(options, cx));
             }
         }
     }
@@ -1420,7 +1454,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Empty => {}
+            TabKind::Empty | TabKind::File(_) => {}
         }
         entries
     }
@@ -1695,7 +1729,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Empty, .. }) | None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Empty | TabKind::File(_), .. }) | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -1722,7 +1756,15 @@ impl Workspace {
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
         let property_rename = self.property_rename.dialog.take();
-        if self.palette.take().is_none() && switcher.is_none() && layouts.is_none() && property_rename.is_none() {
+        let move_file = self.move_file.take();
+        let delete_file = self.delete_file.take();
+        if self.palette.take().is_none()
+            && switcher.is_none()
+            && layouts.is_none()
+            && property_rename.is_none()
+            && move_file.is_none()
+            && delete_file.is_none()
+        {
             return;
         }
         self.focus_active(window, cx);
@@ -1805,10 +1847,12 @@ impl Workspace {
         let page_preview = self.preview_enabled();
         let initial = Initial {
             editor_mode: self.editor_mode,
+            editor_options: self.editor_options,
             mentions_in_note,
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
             theme: theme_mode(cx),
+            deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
         };
@@ -1835,10 +1879,16 @@ impl Workspace {
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
+            SettingsEvent::EditorOptions(options) => self.apply_editor_options(*options, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
+            SettingsEvent::DeletedFiles(trash) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.deleted_files = *trash;
+                }
+            }
             SettingsEvent::Config(config) => {
                 if let Err(error) = self.session.set_config(config.as_ref().clone()) {
                     self.report(format!("cannot save the vault settings: {error}"), cx);
@@ -1975,6 +2025,9 @@ impl Workspace {
             let Some(path) = tab.path().cloned() else { continue };
             if let Some((_, to)) = renamed.moves.iter().find(|(old, _)| *old == path) {
                 tab.target = Target::File(to.clone());
+                if let TabKind::File(view) = &tab.kind {
+                    view.update(cx, |view, cx| view.set_path(to.clone(), cx));
+                }
             }
         }
         self.layouts_follow(from, to, cx);
@@ -1989,25 +2042,6 @@ impl Workspace {
         self.set_footnotes(cx);
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
-        }
-    }
-
-    /// Moves the file or folder `path` to the trash, closing the tabs it holds.
-    fn delete_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.save_before_leaving(cx) {
-            return;
-        }
-        self.close_path_tabs(path, window, cx);
-        self.closed.forget(path);
-        match self.session.delete(path) {
-            Ok(change) => {
-                let name = path.file_name().to_string();
-                self.bookmarks_forget(path, cx);
-                self.folds_removed(path, cx);
-                self.changed(change, cx);
-                self.report(format!("Moved {name} to the trash"), cx);
-            }
-            Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
         }
     }
 
@@ -2172,6 +2206,9 @@ impl Workspace {
         let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
         let Some(tab) = self.tabs.get(index) else { return };
         let dirty = tab.save.dirty;
+        if matches!(tab.kind, TabKind::File(_)) {
+            return self.reload_file_tabs(path, cx);
+        }
         let Some(Ok(open)) = tab.document(cx) else { return };
         let disk = match self.session.vault().read(path) {
             Ok(text) => text,
@@ -2197,7 +2234,7 @@ impl Workspace {
                 }
                 Err(error) => self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Empty => {}
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => {}
         }
     }
 
@@ -2264,6 +2301,7 @@ impl Workspace {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
+            SidebarEvent::OpenNewTab(path) => self.open_path(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
@@ -2279,6 +2317,12 @@ impl Workspace {
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
             SidebarEvent::MergeNote(path) => self.pick_merge(path.clone(), window, cx),
+            SidebarEvent::Duplicate(path) => self.duplicate_file(path, window, cx),
+            SidebarEvent::MoveTo(path) => self.pick_move(path, window, cx),
+            SidebarEvent::CopyPath(path) => self.copy_path(path, false, cx),
+            SidebarEvent::OpenDefaultApp(path) => self.open_in_default_app(path, cx),
+            SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
+            SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -2449,6 +2493,10 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
+            // The browser of the system is the host's to open, and it does not yet.
+            WhiteboardEvent::OpenUrl(_) => {}
+            // The host does not serve the menu or the file picker yet.
+            WhiteboardEvent::Menu { .. } | WhiteboardEvent::PickFile { .. } => {}
         }
     }
 
@@ -2529,7 +2577,9 @@ impl Render for Workspace {
             .map(IntoElement::into_any_element)
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
-            .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) =
@@ -2553,7 +2603,9 @@ impl Render for Workspace {
                 self.settings_view.is_none()
                     && self.recovery.view.is_none()
                     && self.layouts.picker.is_none()
-                    && self.property_rename.dialog.is_none(),
+                    && self.property_rename.dialog.is_none()
+                    && self.move_file.is_none()
+                    && self.delete_file.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
@@ -2597,6 +2649,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
             .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
+            .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
             .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
@@ -2669,6 +2723,30 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
             .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
                 this.manage_layouts(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
+                this.copy_active_path(false, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
+                this.copy_active_path(true, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
+                this.reveal_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
+                this.show_active_in_system(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
+                this.open_active_in_default_app(cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
+                this.delete_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
+                this.duplicate_active_file(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
+                this.move_active_file(window, cx);
             }))
             .child(header)
             .child(
@@ -2795,7 +2873,19 @@ impl Workspace {
         }
     }
 
+    /// The options of every open note editor, in tab order.
+    pub(crate) fn note_options_for_test(&self, cx: &App) -> Vec<EditorOptions> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).options()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The mode of every open note editor, in tab order.
+    #[cfg(test)]
     pub(crate) fn note_modes_for_test(&self, cx: &App) -> Vec<Mode> {
         self.tabs
             .iter()
@@ -3022,7 +3112,7 @@ fn title(target: &Target) -> String {
 /// The icon a tab shows before its title, when its kind has one.
 fn tab_icon(kind: &TabKind) -> Option<IconName> {
     match kind {
-        TabKind::Note(_) | TabKind::Empty => None,
+        TabKind::Note(_) | TabKind::Empty | TabKind::File(_) => None,
         TabKind::Canvas(_) => Some(IconName::Layout),
         TabKind::Graph(_) => Some(IconName::RepoForked),
     }

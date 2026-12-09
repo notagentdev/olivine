@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
-use olivin_editor::Mode;
+use olivin_editor::{EditorOptions, Mode};
 use olivin_ui::ThemeMode;
 use olivin_vault::{AttachmentPlace, NewNotePlace, format, now};
 use serde_json::{Value, json};
@@ -166,6 +166,34 @@ fn the_editor_mode_and_the_mentions_switch_are_written(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one"), ("b.md", "two")], &["a.md", "b.md"]);
+    let mut expected = EditorOptions::default();
+    let options = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_options_for_test(app));
+    assert_eq!(options(cx), [expected; 2]);
+    open_settings(cx, &setup);
+    type Flag = fn(&mut EditorOptions) -> &mut bool;
+    let switches: [(&str, Flag); 5] = [
+        ("readable_line_length", |o| &mut o.readable_line_length),
+        ("line_numbers", |o| &mut o.line_numbers),
+        ("indentation_guides", |o| &mut o.indentation_guides),
+        ("pair_brackets", |o| &mut o.pair_brackets),
+        ("pair_markdown", |o| &mut o.pair_markdown),
+    ];
+    for (key, field) in switches {
+        click_on(cx, &format!("settings-{}", key.replace('_', "-")));
+        let field = field(&mut expected);
+        *field = !*field;
+        assert_eq!(saved(&setup)[key], *field);
+        assert_eq!(options(cx), [expected; 2]);
+    }
+    assert_eq!(crate::settings::load_from(&setup.file).editor_options(), expected);
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(options(cx), [expected; 3]);
+}
+
+#[gpui::test]
 fn the_theme_is_chosen(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);
@@ -196,6 +224,19 @@ fn new_notes_go_where_the_setting_says(cx: &mut TestAppContext) {
     assert_eq!(config_file(&setup)["new_notes"]["folder"], "Inbox");
     click_on(cx, "settings-new-vault");
     assert_eq!(config_file(&setup)["new_notes"]["place"], "vault");
+}
+
+#[gpui::test]
+fn deleted_files_go_where_the_setting_says(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "files");
+    click_on(cx, "settings-deleted-system");
+    assert_eq!(saved(&setup)["deleted_files"], "system");
+    click_on(cx, "settings-deleted-permanent");
+    assert_eq!(saved(&setup)["deleted_files"], "permanent");
+    click_on(cx, "settings-deleted-vault");
+    assert_eq!(saved(&setup)["deleted_files"], "vault");
 }
 
 #[gpui::test]

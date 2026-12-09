@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
 use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, match_names};
 use olivin_markdown::parse;
-use olivin_vault::{Entry, Vault, VaultConfig, VaultError, VaultEvent};
+use olivin_vault::{Entry, Trash, Vault, VaultConfig, VaultError, VaultEvent};
 
 use crate::properties_all::facts;
 
@@ -389,13 +389,19 @@ impl Session {
     /// good. Links to it are left alone and become unresolved. The session
     /// afterwards describes the vault as it is on disk.
     pub fn delete(&mut self, path: &VaultPath) -> Result<Change, SessionError> {
+        self.delete_as(path, Trash::Vault)
+    }
+
+    /// The same as [`Session::delete`], but the caller picks where the file goes:
+    /// the vault's trash, the system's, or nowhere at all.
+    pub fn delete_as(&mut self, path: &VaultPath, trash: Trash) -> Result<Change, SessionError> {
         let (start, end) = self.subtree(path);
         if start == end {
             return Err(
                 VaultError::Io(io::Error::new(io::ErrorKind::NotFound, format!("{path} does not exist"))).into()
             );
         }
-        self.vault.delete(path)?;
+        self.vault.delete_as(path, trash)?;
         let gone: Vec<Entry> = self.entries.drain(start..end).collect();
         let mut change = Change { entries: !gone.is_empty(), ..Change::default() };
         for entry in gone {

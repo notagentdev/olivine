@@ -103,12 +103,12 @@ impl Editor {
             let changed = if self.buffer.multiple() {
                 let lines: Vec<_> = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line)).collect();
                 if lines.len() == self.buffer.carets().count() {
-                    self.insert_many(|rank| lines.get(rank).copied().unwrap_or_default())
+                    self.insert_many(|rank| lines.get(rank).copied().unwrap_or_default(), None)
                 } else {
-                    self.insert_many(|_| &text)
+                    self.insert_many(|_| &text, None)
                 }
             } else {
-                self.insert_typed(&text)
+                self.insert_typed(&text, None)
             };
             self.after_edit(changed, cx);
         } else if !self.is_input() && !self.passages.is_child() {

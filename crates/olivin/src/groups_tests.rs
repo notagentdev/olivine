@@ -44,8 +44,8 @@ fn open_row(cx: &mut VisualTestContext, ws: &Entity<Workspace>, file: &str) {
 
 fn open_row_right(cx: &mut VisualTestContext, ws: &Entity<Workspace>, file: &str) {
     right_click(cx, &row_of(cx, ws, file));
-    // After "Rename", "Delete", "Bookmark" and "Merge entire file with…".
-    click(cx, "menu-item-4");
+    // The second row: "Open to the right".
+    click(cx, "menu-item-1");
     repaint(cx);
 }
 
@@ -229,7 +229,7 @@ fn clicking_a_document_focuses_its_editor_and_both_notes_save(cx: &mut TestAppCo
     assert_eq!(disk(&fixture, "b.md"), "right edit");
 
     right_click(cx, &row_of(cx, &ws, "b.md"));
-    click(cx, "menu-item-0");
+    click(cx, "menu-item-9");
     cx.simulate_input("renamed");
     keys(cx, "enter");
     groups(cx, &ws, 0, &[&["a", "renamed"], &["renamed"]]);

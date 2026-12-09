@@ -274,7 +274,7 @@ pub(crate) fn content_start(line: &Line) -> usize {
     }
 }
 
-fn prefix_inset(prefix: &Prefix) -> Pixels {
+pub(crate) fn prefix_inset(prefix: &Prefix) -> Pixels {
     match prefix {
         Prefix::Quote { callout: Some(callout), .. } => {
             callout::PAD + if callout.title { olivin_ui::ICON_SIZE + callout::GAP } else { px(0.) }

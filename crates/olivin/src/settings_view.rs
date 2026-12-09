@@ -11,11 +11,11 @@ use gpui::{
     prelude::*, px,
 };
 use olivin_core::VaultPath;
-use olivin_editor::{Editor, Mode};
+use olivin_editor::{Editor, EditorOptions, Mode};
 use olivin_ui::{
     FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon_button, theme,
 };
-use olivin_vault::{AttachmentPlace, NewNotePlace, VaultConfig, format, now};
+use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, now};
 
 use crate::commands::{self, Command, Hotkeys};
 use crate::named;
@@ -46,10 +46,12 @@ pub fn init(cx: &mut App) {
 pub(crate) enum SettingsEvent {
     Close,
     EditorMode(Mode),
+    EditorOptions(EditorOptions),
     MentionsInNote(bool),
     PagePreview(bool),
     LoadWebPictures(bool),
     Theme(ThemeMode),
+    DeletedFiles(Trash),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
     ViewRecovery,
@@ -59,10 +61,12 @@ pub(crate) enum SettingsEvent {
 /// What the modal starts from.
 pub(crate) struct Initial {
     pub editor_mode: Mode,
+    pub editor_options: EditorOptions,
     pub mentions_in_note: bool,
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub theme: ThemeMode,
+    pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
 }
@@ -289,6 +293,7 @@ pub(crate) struct SettingsView {
     capture: FocusHandle,
     section: Section,
     editor_mode: Mode,
+    editor_options: EditorOptions,
     mentions_in_note: bool,
     page_preview: bool,
     load_web_pictures: bool,
@@ -297,6 +302,7 @@ pub(crate) struct SettingsView {
     hotkeys: Hotkeys,
     new_place: Place,
     attachment_place: Place,
+    deleted_files: Trash,
     fields: Vec<(FieldId, Entity<Editor>)>,
     /// The fields whose text the type could not hold.
     errors: BTreeSet<FieldId>,
@@ -335,12 +341,14 @@ impl SettingsView {
             capture: cx.focus_handle(),
             section: Section::Editor,
             editor_mode: initial.editor_mode,
+            editor_options: initial.editor_options,
             mentions_in_note: initial.mentions_in_note,
             page_preview: initial.page_preview,
             load_web_pictures: initial.load_web_pictures,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
+            deleted_files: initial.deleted_files,
             config: initial.config,
             hotkeys: initial.hotkeys,
             fields,
@@ -456,6 +464,12 @@ impl SettingsView {
     fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
         self.theme = theme;
         cx.emit(SettingsEvent::Theme(theme));
+        cx.notify();
+    }
+
+    fn set_deleted_files(&mut self, trash: Trash, cx: &mut Context<Self>) {
+        self.deleted_files = trash;
+        cx.emit(SettingsEvent::DeletedFiles(trash));
         cx.notify();
     }
 
@@ -592,6 +606,27 @@ impl SettingsView {
             .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
     }
 
+    fn editor_switch(
+        &self,
+        key: &str,
+        option: fn(&mut EditorOptions) -> &mut bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut options = self.editor_options;
+        self.switch(
+            key,
+            *option(&mut options),
+            move |this, cx| {
+                let flag = option(&mut this.editor_options);
+                *flag = !*flag;
+                cx.emit(SettingsEvent::EditorOptions(this.editor_options));
+                cx.notify();
+            },
+            cx,
+        )
+        .into_any_element()
+    }
+
     /// The text field; its border is `error` while the type could not hold its text.
     fn field(&self, id: FieldId, window: &Window, cx: &App) -> Stateful<Div> {
         let theme = theme(cx);
@@ -704,6 +739,31 @@ impl SettingsView {
                         )
                         .into_any_element(),
                     ),
+                    row(
+                        "Readable line length",
+                        "Keep the text column narrow even in a wide window.",
+                        self.editor_switch("settings-readable-line-length", |o| &mut o.readable_line_length, cx),
+                    ),
+                    row(
+                        "Show line numbers",
+                        "Number the source lines to the left of the text while editing.",
+                        self.editor_switch("settings-line-numbers", |o| &mut o.line_numbers, cx),
+                    ),
+                    row(
+                        "Show indentation guides",
+                        "Draw a vertical line from each parent item to its nested items.",
+                        self.editor_switch("settings-indentation-guides", |o| &mut o.indentation_guides, cx),
+                    ),
+                    row(
+                        "Auto-pair brackets",
+                        "Close brackets and quotes as you type or wrap selected text in them.",
+                        self.editor_switch("settings-pair-brackets", |o| &mut o.pair_brackets, cx),
+                    ),
+                    row(
+                        "Auto-pair Markdown syntax",
+                        "Wrap selected text in Markdown marks and close backticks as you type.",
+                        self.editor_switch("settings-pair-markdown", |o| &mut o.pair_markdown, cx),
+                    ),
                 ]
             }
             Section::Files => {
@@ -768,6 +828,22 @@ impl SettingsView {
                     Place::Folder => Some(self.field(FieldId::AttachFolder, window, cx)),
                     _ => None,
                 };
+                let deleted = [
+                    ("settings-deleted-vault", "Olivin trash (.trash folder)", Trash::Vault),
+                    ("settings-deleted-system", "System trash", Trash::System),
+                    ("settings-deleted-permanent", "Permanently delete", Trash::Permanent),
+                ]
+                .into_iter()
+                .map(|(key, label, trash)| {
+                    self.button(
+                        key,
+                        label,
+                        self.deleted_files == trash,
+                        move |this, _, cx| this.set_deleted_files(trash, cx),
+                        cx,
+                    )
+                })
+                .collect::<Vec<_>>();
                 vec![
                     row("Default location for new notes", "Where a new note is made.", stack(group(new), new_field)),
                     row(
@@ -775,6 +851,7 @@ impl SettingsView {
                         "Where pasted and dropped files are put.",
                         stack(group(attachments), attachment_field),
                     ),
+                    row("Deleted files", "Where a deleted file goes.", group(deleted).into_any_element()),
                     row(
                         "Load pictures from the web",
                         "The server of a picture learns that the note was opened.",

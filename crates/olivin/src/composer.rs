@@ -301,7 +301,7 @@ enum Destination<'a> {
     Existing(&'a VaultPath, Place),
 }
 
-fn heading_at(text: &str, cursor: usize) -> Option<(String, Range<usize>)> {
+pub(super) fn heading_at(text: &str, cursor: usize) -> Option<(String, Range<usize>)> {
     let blocks = blocks(text);
     let mut headings = blocks.iter().filter_map(|block| match block.kind {
         BlockKind::Heading(level) => Some((&block.own, level)),

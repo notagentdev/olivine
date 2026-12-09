@@ -605,3 +605,8 @@ text, `text_faint`, the line of the caret `text_muted`, right-aligned, 12 left o
 indentation guide: 1 wide in `border`, at the x of the middle of the mark of its item (c). The triangle of a
 `<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
 `text_faint`, and its line has `text_muted` (c).
+
+**Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
+`menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
+direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
+command palette, unchanged.
