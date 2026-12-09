@@ -1651,7 +1651,8 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
   first line of the formula of a block. An arrow key that moves the caret into a formula shows its source: into a
   block from above the caret arrives on its first line, from below on its last line; into a span it arrives at
   the edge of the span it came from.
-- The typesetter is the crate `latex-rust` (MIT or Apache-2.0). Its font, STIX Two Math (SIL Open Font License 1.1),
+- The typesetter is the crate `latex-rust` 2.1 (MIT or Apache-2.0; its 3.x releases need a newer Rust than the
+  pinned one). It reads only its own font, never a font from a note or from the web. Its font, STIX Two Math (SIL Open Font License 1.1),
   is part of the crate: a package of the app carries its `NOTICE`. A formula becomes paths, so no font of the
   system is needed and the three platforms draw the same.
 - Cost. A formula is typeset when its source is seen first; its picture is made again when the size or the colour
