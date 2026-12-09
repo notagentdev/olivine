@@ -3,8 +3,8 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, px};
-use olivin_markdown::syntax::{Line, Prefix};
+use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, fill, point, px, size};
+use olivin_markdown::syntax::{Line, LineKind, Prefix};
 
 use super::list;
 use super::{Answer, Caret, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
@@ -17,9 +17,22 @@ pub const INDENT: Pixels = px(16.);
 /// The width of a bar.
 pub const BAR: f32 = 2.0;
 
+pub(crate) fn paint_bars(line: &Line, painted: &mut Painted<'_>) {
+    let mut x = painted.bounds.left();
+    for prefix in &line.prefix {
+        if matches!(prefix, Prefix::Quote { callout: None, .. }) {
+            let bar = Bounds::new(point(x, painted.bounds.top()), size(px(BAR), painted.bounds.size.height));
+            painted.window.paint_quad(fill(bar, painted.style.accent));
+        }
+        x += super::prefix_inset(prefix);
+    }
+}
+
 /// Draws one level of a quote: a bar, the text pushed in, the marker hidden.
 pub fn draw(drawn: &mut Drawn, marker: &Range<usize>, line: &Line, caret: &Caret<'_>, live: bool) {
-    drawn.faces.push((line.range.clone(), Face::tone(Tone::Muted)));
+    if !matches!(line.kind, LineKind::Fence | LineKind::Code) {
+        drawn.faces.push((line.range.clone(), Face::tone(Tone::Muted)));
+    }
     drawn.faces.push((marker.clone(), Face::tone(Tone::Faint)));
     if live && !caret.touches(&line.range) {
         drawn.pieces.push(Piece { range: marker.clone(), shown: None });

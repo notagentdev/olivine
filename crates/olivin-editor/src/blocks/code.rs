@@ -3,15 +3,32 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, px};
-use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax};
+use gpui::{AnyElement, Bounds, Context, Pixels, Point, WindowTextSystem, fill, point, px, size};
+use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
-use super::{Answer, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage};
+use super::{Answer, Click, Drawn, Edit, Keys, Own, Painted, Space, Stage, container_inset, room};
 use crate::Editor;
 use crate::inline::{Face, Tone};
 
 /// Space kept free inside the block, at its left.
 pub const INSET: Pixels = px(12.);
+
+pub(crate) fn has_container_band(line: &Line) -> bool {
+    !line.prefix.is_empty() && matches!(line.kind, LineKind::Fence | LineKind::Code)
+}
+
+pub(crate) fn paint_container_band(line: &Line, painted: &mut Painted<'_>) {
+    if has_container_band(line) {
+        let origin = point(painted.bounds.left() + container_inset(line), painted.bounds.top());
+        let bounds = Bounds::new(origin, size(room(line, painted.bounds.size.width), painted.bounds.size.height));
+        painted.window.paint_quad(fill(bounds, painted.style.surface));
+    }
+}
+
+// Quoted Mermaid fences were shown as code before their language was available.
+pub(crate) fn offers_diagram(line: &Line) -> bool {
+    !line.prefix.iter().any(|prefix| matches!(prefix, Prefix::Quote { .. }))
+}
 
 /// Draws one line of a block: monospace, in the colour of its kind, and the
 /// language of a fence as its label.

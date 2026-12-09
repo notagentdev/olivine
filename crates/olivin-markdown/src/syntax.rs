@@ -1078,6 +1078,7 @@ struct Builder<'a> {
     content: Vec<usize>,
     claimed: Vec<bool>,
     prefixes: Vec<Vec<Prefix>>,
+    quoted_fences: Vec<(usize, usize, usize)>,
     containers: Vec<Container>,
     open: Vec<usize>,
     spans: Vec<Span>,
@@ -1103,6 +1104,7 @@ impl<'a> Builder<'a> {
             content: vec![0; count],
             claimed: vec![false; count],
             prefixes: Vec::new(),
+            quoted_fences: Vec::new(),
             containers: Vec::new(),
             open: Vec::new(),
             spans: Vec::new(),
@@ -1120,6 +1122,16 @@ impl<'a> Builder<'a> {
     fn build(mut self) -> Syntax {
         self.walk();
         self.prefixes();
+        for (start, first, last) in std::mem::take(&mut self.quoted_fences) {
+            let Some(open) = self.lines.get(first).and_then(|line| self.text.get(start..line.end)) else { continue };
+            let Some((ch, count)) = fence_open(open) else { continue };
+            if last > first
+                && let (Some(&content), Some(line)) = (self.content.get(last), self.lines.get(last))
+                && self.text.get(content..line.end).is_some_and(|close| fence_closes(close, ch, count))
+            {
+                self.set(last, LineKind::Fence);
+            }
+        }
         self.definitions();
         self.fill_kinds();
         self.scan();
@@ -1338,7 +1350,15 @@ impl<'a> Builder<'a> {
             }
             CodeBlockKind::Fenced(_) => {
                 self.set(first, LineKind::Fence);
-                let closes = last > first && self.fence_closes_line(first, last);
+                let quoted = self.open.iter().any(|&index| {
+                    self.containers
+                        .get(index)
+                        .is_some_and(|container| matches!(container.kind, ContainerKind::Quote { .. }))
+                });
+                if quoted {
+                    self.quoted_fences.push((range.start, first, last));
+                }
+                let closes = !quoted && last > first && self.fence_closes_line(first, last);
                 if closes {
                     self.set(last, LineKind::Fence);
                 }
@@ -1346,7 +1366,7 @@ impl<'a> Builder<'a> {
                 for line in first + 1..=body {
                     self.set(line, LineKind::Code);
                 }
-                self.info(first);
+                self.info(first, quoted.then_some(range.start));
             }
         }
     }
@@ -1359,10 +1379,10 @@ impl<'a> Builder<'a> {
     }
 
     /// The language word of a fence.
-    fn info(&mut self, line: usize) {
+    fn info(&mut self, line: usize, start: Option<usize>) {
         let text = self.text;
         let Some(range) = self.lines.get(line).cloned() else { return };
-        let mut at = first_non_space(text, range.start, range.end);
+        let mut at = first_non_space(text, start.unwrap_or(range.start), range.end);
         let ch = match byte(text, at) {
             Some(byte @ (b'`' | b'~')) => byte,
             _ => return,
