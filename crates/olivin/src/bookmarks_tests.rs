@@ -110,7 +110,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
     let (ws, cx) = open(cx, &fixture, &[]);
 
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Bookmark", "Open to the right"]);
+    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Bookmark", "Merge entire file with…", "Open to the right"]);
     click(cx, "menu-item-2");
     repaint(cx);
     right_click(cx, &row_of(cx, &ws, "notes"));
@@ -121,7 +121,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
     assert_eq!(names(cx, &ws), ["a", "notes"]);
 
     right_click(cx, &row_of(cx, &ws, "a.md"));
-    assert_eq!(menu(cx, &ws).get(2), Some(&"Remove bookmark"));
+    assert_eq!(menu(cx, &ws), ["Rename", "Delete", "Remove bookmark", "Merge entire file with…", "Open to the right"]);
     click(cx, "menu-item-2");
     repaint(cx);
     right_click(cx, &row_of(cx, &ws, "notes"));

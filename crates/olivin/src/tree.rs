@@ -8,6 +8,8 @@ use std::collections::{HashMap, HashSet};
 use olivin_core::{FileKind, VaultPath};
 use olivin_vault::Entry;
 
+use crate::tree_sort::{TimesByPath, TreeSort};
+
 /// One visible line of the file tree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Row<'a> {
@@ -34,7 +36,7 @@ pub struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
-    pub fn new(entries: &'a [Entry]) -> Self {
+    pub fn new(entries: &'a [Entry], sort: TreeSort, times: &TimesByPath) -> Self {
         let mut nodes: Vec<Node<'a>> = entries
             .iter()
             .map(|entry| Node {
@@ -54,20 +56,20 @@ impl<'a> Tree<'a> {
         let parents: Vec<Option<usize>> =
             nodes.iter().map(|node| node.path.parent().and_then(|parent| positions.get(&parent).copied())).collect();
 
-        // Folders before files, then by name without case, then by the exact name.
-        // Sorting the whole list once leaves every group in order.
-        let mut order: Vec<(Option<usize>, bool, String, &str, usize)> = nodes
+        // Sorting once groups siblings, with folders before files in each group.
+        let mut order: Vec<_> = nodes
             .iter()
             .enumerate()
-            // `false` sorts before `true`, so folders come first.
             .map(|(at, node)| {
-                (parents.get(at).copied().flatten(), !node.is_dir, node.name.to_lowercase(), node.name, at)
+                let group = (parents.get(at).copied().flatten(), !node.is_dir);
+                let sort = if node.is_dir { TreeSort::Name } else { sort };
+                (group, sort, sort.timestamp(node.path, times), node.name.to_lowercase(), node.name, at)
             })
             .collect();
-        order.sort_unstable_by(|a, b| (a.0, a.1, &a.2, a.3).cmp(&(b.0, b.1, &b.2, b.3)));
+        order.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.compare((a.2, (&a.3, a.4)), (b.2, (&b.3, b.4)))));
 
         let mut roots = Vec::new();
-        for (parent, _, _, _, at) in order {
+        for ((parent, _), _, _, _, _, at) in order {
             match parent.and_then(|parent| nodes.get_mut(parent)) {
                 Some(parent) => parent.children.push(at),
                 None => roots.push(at),

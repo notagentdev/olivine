@@ -80,6 +80,11 @@ commands! {
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;
+    RandomNote, "app:random-note", "Open random note", None;
+    NewUniqueNote, "app:new-unique-note", "Create new unique note", None;
+    MergeNote, "composer:merge", "Merge current file with another file…", None;
+    ExtractSelection, "composer:extract-selection", "Extract current selection…", None;
+    ExtractHeading, "composer:extract-heading", "Extract this heading…", None;
     SplitRight, "workspace:split-right", "Split right", None;
     MoveTabRight, "workspace:move-tab-right", "Move tab to the group on the right", None;
     MoveTabLeft, "workspace:move-tab-left", "Move tab to the group on the left", None;

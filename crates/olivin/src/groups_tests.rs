@@ -44,7 +44,8 @@ fn open_row(cx: &mut VisualTestContext, ws: &Entity<Workspace>, file: &str) {
 
 fn open_row_right(cx: &mut VisualTestContext, ws: &Entity<Workspace>, file: &str) {
     right_click(cx, &row_of(cx, ws, file));
-    click(cx, "menu-item-3");
+    // After "Rename", "Delete", "Bookmark" and "Merge entire file with…".
+    click(cx, "menu-item-4");
     repaint(cx);
 }
 

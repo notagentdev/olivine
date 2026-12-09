@@ -206,10 +206,22 @@ impl Session {
     /// Writes a note and updates the index with what the new text says.
     pub fn save_note(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
         self.vault.write(path, text)?;
+        Ok(self.wrote(path, text))
+    }
+
+    /// Tells the entries and the index about a note that was just written.
+    fn wrote(&mut self, path: &VaultPath, text: &str) -> Change {
         let mut change = Change { paths: vec![path.clone()], ..Change::default() };
         change.entries = self.insert_entry(path.clone(), false);
         change.graph = change.entries | self.set_note(path.clone(), text);
-        Ok(change)
+        change
+    }
+
+    /// Writes a note that is not there yet, as `save_note` does, and refuses with
+    /// `AlreadyExists` when a file has the path.
+    pub fn create_new(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
+        self.vault.create_new(path, text)?;
+        Ok(self.wrote(path, text))
     }
 
     /// Writes a file that is not a note, such as a canvas: it joins the entries
@@ -530,7 +542,7 @@ impl Session {
     /// The ranges of [`LinkIndex::rename_edits`] refer to the text the index last
     /// saw, so a note that changed behind the session's back is indexed from disk
     /// and the edits asked for once more.
-    fn link_edits(&mut self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
+    pub(crate) fn link_edits(&mut self, moves: &[(VaultPath, VaultPath)]) -> Vec<(VaultPath, Vec<LinkEdit>)> {
         let edits = self.index.rename_edits(moves);
         let mut stale = false;
         for (path, _) in &edits {
@@ -625,7 +637,7 @@ fn contains(entries: &[Entry], path: &VaultPath) -> bool {
 /// Whether `name` can be a file name in a vault: empty, starting with `.` or
 /// holding `/ \ | # ^ [ ] :` or a control character would hide the file or could
 /// not be written as a link target.
-fn name_is_free(name: &str) -> bool {
+pub(crate) fn name_is_free(name: &str) -> bool {
     !name.is_empty() && !name.starts_with('.') && !name.chars().any(|ch| ch.is_control() || "/\\|#^[]:".contains(ch))
 }
 
@@ -641,7 +653,7 @@ fn moved_to(moves: &[(VaultPath, VaultPath)], path: &VaultPath) -> VaultPath {
 }
 
 /// `text` with `edits` applied, or `None` when their ranges do not fit it.
-fn rewritten(text: &str, edits: &[LinkEdit]) -> Option<String> {
+pub(crate) fn rewritten(text: &str, edits: &[LinkEdit]) -> Option<String> {
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for edit in edits {

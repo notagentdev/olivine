@@ -20,6 +20,12 @@ const ROW_HEIGHT: f32 = 32.;
 const FIELD_HEIGHT: f32 = 44.;
 const EDGE: f32 = 8.;
 
+pub(crate) struct ModalChrome {
+    pub name: &'static str,
+    pub footer: Vec<String>,
+    pub question: Option<String>,
+}
+
 pub(crate) struct Modal<T> {
     input: Entity<Editor>,
     rows: Rc<Vec<T>>,
@@ -35,7 +41,16 @@ impl<T: 'static> Modal<T> {
         query: fn(String) -> E,
         cx: &mut Context<V>,
     ) -> Self {
-        let input = cx.new(|cx| Editor::single_line(String::new(), placeholder, cx));
+        Self::with_text(String::new(), placeholder, query, cx)
+    }
+
+    pub(crate) fn with_text<V: EventEmitter<E>, E: 'static>(
+        text: String,
+        placeholder: impl Into<SharedString>,
+        query: fn(String) -> E,
+        cx: &mut Context<V>,
+    ) -> Self {
+        let input = cx.new(|cx| Editor::single_line(text, placeholder, cx));
         let subscription = cx.subscribe(&input, move |_, input, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
                 cx.emit(query(input.read(cx).text().to_string()));
@@ -109,8 +124,30 @@ impl<T: 'static> Modal<T> {
         window: &Window,
         cx: &Context<V>,
     ) -> Stateful<Div> {
+        self.render_with(
+            ModalChrome {
+                name,
+                footer: ["↑↓ to move", run_label, "esc to close"].map(str::to_owned).into(),
+                question: None,
+            },
+            choose,
+            content,
+            window,
+            cx,
+        )
+    }
+
+    pub(crate) fn render_with<V: EventEmitter<E>, E: 'static>(
+        &self,
+        chrome: ModalChrome,
+        choose: fn(&T) -> E,
+        content: fn(Stateful<Div>, &T, &Theme) -> Stateful<Div>,
+        window: &Window,
+        cx: &Context<V>,
+    ) -> Stateful<Div> {
+        let ModalChrome { name, footer, question } = chrome;
         let colors = theme(cx);
-        let count = self.rows.len();
+        let count = if question.is_some() { 0 } else { self.rows.len() };
         let width = f32::from(window.viewport_size().width - px(2. * MARGIN)).min(WIDTH);
         named(div().flex().flex_col().w(px(width)).overflow_hidden(), name)
             .key_context(switcher::CONTEXT)
@@ -173,6 +210,7 @@ impl<T: 'static> Modal<T> {
                         .child(list.track_scroll(self.scroll.clone()).h_full()),
                 )
             })
+            .children(question.map(|text| named(div().px(px(EDGE + 4.)).py_2().child(text), "switcher-question")))
             .child(
                 div()
                     .flex()
@@ -182,7 +220,7 @@ impl<T: 'static> Modal<T> {
                     .px(px(EDGE + 4.))
                     .text_size(FONT_UI_SMALLER)
                     .text_color(colors.text_faint)
-                    .children(["↑↓ to move", run_label, "esc to close"]),
+                    .children(footer),
             )
     }
 }
