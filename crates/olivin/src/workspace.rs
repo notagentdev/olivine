@@ -942,12 +942,13 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Switches every note editor between Live Preview and the source, and
-    /// keeps the choice for the editors of the notes opened later.
+    /// Switches every note editor from Live Preview to the source to the reading
+    /// view and round again, and keeps the choice for the editors of the notes opened later.
     fn toggle_editor_mode(&mut self, cx: &mut Context<Self>) {
         let mode = match self.editor_mode {
             Mode::LivePreview => Mode::Source,
-            Mode::Source => Mode::LivePreview,
+            Mode::Source => Mode::Reading,
+            Mode::Reading => Mode::LivePreview,
         };
         self.apply_editor_mode(mode, cx);
         self.save_settings(cx);
@@ -1202,6 +1203,7 @@ impl Workspace {
         let mode = match self.editor_mode {
             Mode::LivePreview => (IconName::Book, "Live Preview"),
             Mode::Source => (IconName::Code, "Source mode"),
+            Mode::Reading => (IconName::Eye, "Reading view"),
         };
         let mode_button = self.note_shown().then(|| {
             chrome_icon_button("editor-mode", mode.0, &theme, theme.text_muted, theme.text)
@@ -1913,7 +1915,8 @@ impl Workspace {
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),
-            EditorEvent::OpenLink(link) => {
+            // A link in a passage is followed from the note it is shown in, until its source is used.
+            EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 match link_action(self.session.index(), &from, link) {
                     LinkAction::Open(path) => self.open_at_part(&path, link, window, cx),

@@ -165,6 +165,23 @@ fn embedded_source_markup_and_nested_embed_link(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn links_in_passages_report_their_source(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    let embed_link = set_embed(&host, cx, "[[Other]]");
+    let log = events(&host, cx);
+    let (bounds, _) = embed(&host, cx);
+    cx.simulate_click(point(bounds.left() + px(8.), bounds.top() + px(5.)), Modifiers::secondary_key());
+    assert!(log.borrow().iter().any(|e| matches!(e, EditorEvent::OpenLinkFrom { link, from: crate::PassageSource::Embed(source) } if link.target == "Other" && source == &embed_link)), "{:?}", log.borrow());
+    assert!(!log.borrow().iter().any(|e| matches!(e, EditorEvent::OpenLink(_))));
+    log.borrow_mut().clear();
+    set_mentions(&host, cx, mentions(1, "[[Other]]"));
+    let bounds = rows(&host, cx).into_iter().find(|(group, _, _)| !group).unwrap().2;
+    cx.simulate_click(point(bounds.left() + px(18.), bounds.top() + px(5.)), Modifiers::secondary_key());
+    assert!(log.borrow().iter().any(|e| matches!(e, EditorEvent::OpenLinkFrom { link, from: crate::PassageSource::Mention(id) } if link.target == "Other" && id == "0")), "{:?}", log.borrow());
+    assert!(!log.borrow().iter().any(|e| matches!(e, EditorEvent::OpenLink(_))));
+}
+
+#[gpui::test]
 fn a_focused_embed_expands_and_a_click_in_the_note_collapses_it(cx: &mut TestAppContext) {
     let (host, cx) = open(NOTE, cx);
     set_embed(&host, cx, &"body\n".repeat(100));

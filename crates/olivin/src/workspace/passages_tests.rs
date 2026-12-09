@@ -2,7 +2,7 @@ use std::fs;
 
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px};
 use olivin_editor::layout::text_width;
-use olivin_editor::{EditorEvent, Embed, Mention};
+use olivin_editor::{EditorEvent, Embed, Mention, PassageSource};
 use olivin_markdown::parse;
 
 use super::Workspace;
@@ -359,4 +359,16 @@ fn mentions_of_five_hundred_notes(cx: &mut TestAppContext) {
     assert_eq!(mentions(cx, &ws).len(), 500);
     let (total, main) = cx.read(|app| ws.read(app).mentions_timing_for_test()).unwrap();
     println!("500 mentions / 10,000 notes: {total:?} request to set_mentions, {main:?} on the main thread");
+}
+
+#[gpui::test]
+fn a_link_in_a_passage_is_followed(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", "- item ^id [[Other]]\n"), ("Other.md", "other")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let link = parse("[[Other]]").links.remove(0);
+    let from = PassageSource::Embed(parse(HOST).links.remove(0));
+    emit(cx, &ws, EditorEvent::OpenLinkFrom { link, from });
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Other.md"));
 }

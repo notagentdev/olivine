@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use gpui::{
     AnyElement, App, Bounds, Context, Corners, ImgResourceLoader, MouseButton, Pixels, Point, Resource, Size,
@@ -70,6 +71,7 @@ pub struct State {
     placed: HashMap<usize, Placed>,
     /// The size every picture has on disk: `None` for one that does not load.
     pictures: HashMap<PathBuf, Option<Size<Pixels>>>,
+    picture_files: HashMap<PathBuf, Option<(u64, SystemTime)>>,
     /// An estimate per resolved answer, and a measurement per displayed site.
     estimates: HashMap<usize, Pixels>,
     heights: HashMap<usize, Pixels>,
@@ -166,7 +168,7 @@ impl State {
         let SpanKind::Image { target, .. } = &span.kind else { return None };
         let answer = answer_index(self, target)?;
         let height = self.note_height(answer, target, line.range.start)?;
-        let instead = mode == Mode::LivePreview && span.range == line.range && !caret.touches(&line.range);
+        let instead = crate::reading::formats(mode) && span.range == line.range && !caret.touches(&line.range);
         Some(Own { height: if instead { height } else { height + GAP }, instead })
     }
 
@@ -230,7 +232,7 @@ pub fn own(
     // A picture from the web is no link of the note: nothing resolves it.
     let web = is_web(target);
     let answer = if web { None } else { answer_of(state, target) };
-    if space.mode != Mode::LivePreview && !matches!(answer, Some((_, Embed::Note { .. }))) {
+    if !crate::reading::formats(space.mode) && !matches!(answer, Some((_, Embed::Note { .. }))) {
         state.placed.remove(&line.range.start);
         return None;
     }
@@ -259,7 +261,7 @@ pub fn own(
     };
     let name = box_name(space.style, text_system, &label, space.width - PAD * 2.);
     // An embed alone on its line is the whole line: it draws instead of its text.
-    let instead = space.mode == Mode::LivePreview && span.range == line.range && !space.caret.touches(&line.range);
+    let instead = crate::reading::formats(space.mode) && span.range == line.range && !space.caret.touches(&line.range);
     let height = if instead { size.height } else { size.height + GAP };
     let link = answer.map(|(link, _)| link.clone());
     let placed = Placed { kind, link, key: target.clone(), name, size };
@@ -372,12 +374,13 @@ impl Editor {
             }
             let target = &placed.key;
             let Some(answer) = answer_index(state, target) else { continue };
-            let Some((_, Embed::Note { text, .. })) = state.embeds.get(answer) else { continue };
+            let Some((link, Embed::Note { text, .. })) = state.embeds.get(answer) else { continue };
             if state.live.get(&start).is_none_or(|(old, _)| old != target) {
                 let changed_target = target.clone();
                 let live = Live::new(
                     self,
                     text.clone(),
+                    passage::PassageSource::Embed(link.clone()),
                     move |host, text, cx| {
                         host.embed_edited(&changed_target, start, text, cx);
                     },
@@ -443,7 +446,19 @@ impl Editor {
         let mut state = self.state.borrow_mut();
         let state = &mut state.embed;
         state.links = Some(links_of(self.text()));
-        if state.embeds == embeds {
+        let mut pictures_changed = false;
+        for (_, embed) in &embeds {
+            let Embed::Image(path) = embed else { continue };
+            let metadata = std::fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+            let failed = state.pictures.get(path) == Some(&None);
+            if failed || state.picture_files.get(path).is_some_and(|old| *old != metadata) {
+                cx.remove_asset::<ImgResourceLoader>(&Resource::Path(Arc::from(path.as_path())));
+                state.pictures.remove(path);
+                pictures_changed = true;
+            }
+            state.picture_files.insert(path.clone(), metadata);
+        }
+        if state.embeds == embeds && !pictures_changed {
             return;
         }
         let names = embeds.iter().enumerate().map(|(i, (link, _))| (link_name(link), i)).collect();
@@ -607,7 +622,11 @@ fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, 
     let loaded = painted.window.use_asset::<ImgResourceLoader>(&source, painted.cx);
     let Some(data) = (match loaded {
         Some(Ok(data)) => Some(data),
-        Some(Err(_)) | None => None,
+        Some(Err(_)) => {
+            state.pictures.insert(path.to_path_buf(), None);
+            None
+        }
+        None => None,
     }) else {
         paint_box(painted, placed, bounds);
         return;

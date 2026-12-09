@@ -104,7 +104,7 @@ impl Editor {
         let state = self.find.get_or_insert_with(|| State::new(cx));
         let fresh = !state.shown;
         state.shown = true;
-        state.replacing |= replace;
+        state.replacing |= replace && !crate::reading::on(self.mode);
         state.origin = origin;
         let field = state.find.clone();
         let prefilled = selected.is_some();
@@ -165,7 +165,9 @@ impl Editor {
 
     /// `tab`: from the find field to the replace field and back.
     fn switch_field(&mut self, _: &SwitchField, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(state) = self.find.as_ref().filter(|state| state.shown && state.replacing) else {
+        let Some(state) =
+            self.find.as_ref().filter(|state| state.shown && state.replacing && !crate::reading::on(self.mode))
+        else {
             return;
         };
         let in_find = state.find.read(cx).focus_handle.is_focused(window);
@@ -387,7 +389,7 @@ impl Editor {
                 button("find-close", IconName::Close, "Close", false, &theme)
                     .on_click(cx.listener(|this, _, window, cx| this.close_find(window, cx))),
             );
-        let replace_row = state.replacing.then(|| {
+        let replace_row = (state.replacing && !crate::reading::on(self.mode)).then(|| {
             div()
                 .flex()
                 .items_center()
