@@ -2097,8 +2097,8 @@ Sources as before: o = the page of that name in Obsidian's help, c = chosen for 
   gives `| a\x|b | c |`, `backspace` there gives `| a|b | c |`: the row has one cell more and the table breaks.
 - In a table that is shown as a grid, `\|` in a cell is one character. The caret does not stop between its two
   bytes: not with an arrow key (with and without `shift`), not with a move by word, not with a click or a drag,
-  not when the editor is given a selection (`set_selection`, a match of the find row). An end of a selection
-  that would be there is behind the pipe (c).
+  not when the host places the caret (`Editor::move_to`) and not with a match of the find row. A caret or an
+  end of a selection that would be there is behind the pipe (c).
 - `backspace` behind it and `delete` in front of it take both bytes. Typed and pasted text never goes between
   the two bytes.
 - The same holds for a table inside a quote, a callout and a list item. In Source mode a table is lines of text:
@@ -2137,10 +2137,10 @@ impl Editor {
 - **One caret only** (c): the lists of suggestions do not open while there is more than one caret. No extra
   caret is placed in a table that is shown as a grid, in an embed, a diagram or a formula that is drawn: a
   click with `alt` there does what a click does, and a rectangular selection leaves such rows out.
-- **The host:** `cursor()` and `selection()` are the main caret. `set_selection`, `edit`, `insert`, a match of
-  the find row, undo, redo and every change from outside leave one caret (c). `EditorEvent`s are what they
+- **The host:** `cursor()` and `selection()` are the main caret. `move_to`, `move_to_end`, `select_all`,
+  `set_text`, `edit`, `insert`, a match of the find row, undo and redo leave one caret (c). `EditorEvent`s are what they
   are with one caret: one event per action.
-- Every caret and every selection is drawn as the one of today; the carets blink together.
+- Every caret and every selection is drawn as the one of today.
 - Speed: with one caret a key costs what it cost before (the benchmark of the crate, within 10 %). One
   character typed at 100 carets in 100 lines one below the other, in a note of 300,000 bytes, costs less than
   8 ms (c; an ignored test prints the time).
