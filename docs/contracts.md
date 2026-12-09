@@ -680,12 +680,17 @@ pub fn rename_property(text: &str, from: &str, to: &str) -> Option<Edit>;
   `Number`; a date is a `Date`, with a time a `DateTime`; any other scalar is `Text`, without its quotes and with
   its escapes resolved. A flow list (`[a, b]`) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
   `aliases` and `cssclasses` are always a `List`: a scalar there is a list of one, and `tags: a, b` is the two tags
-  `a` and `b`. Everything else is `Other`.
+  `a` and `b`. Everything else is `Other`. A flow list that holds a list or a mapping (`[{a: 1}]`, `[[a, b], c]`, the
+  unquoted `[[Link]]`) is `Other`: the reader does not flatten what it cannot give back.
 - `set_property`: an entry with that key is replaced, and every other byte of the note stays as it is: the other
   entries, their order, comments, nested values, the text below. A new key is added after the last entry. A note
   without front matter gets one at its start. Written forms: `Text` bare when YAML reads it back as the same text,
   else in double quotes; a `List` as a block list (`key:` and one `  - item` line per item), an empty one as
   `key: []`; a `Number` in its shortest form; `true` and `false`; `Other` as given.
+- The writer never writes what the reader would give back as another type. For `tags`, `aliases` and `cssclasses`
+  a value that is no `List` is written as a list of one. A `Number` that is not finite, and a `Date` or `DateTime`
+  whose text is no date, are written as quoted text and read back as `Text`. The law below holds for every value
+  the reader can give back.
 - `remove_property`: the entry goes; when it was the last one the front matter goes with its two fences.
   `rename_property`: only the key changes. Both are `None` when no entry has the key.
 - Law, tested with generated values: after `set_property(text, key, value)` is applied, `properties` gives
@@ -717,19 +722,28 @@ pub fn block_at(blocks: &[Block], offset: usize) -> Option<usize>;          // t
 pub fn block_by_id(blocks: &[Block], id: &str) -> Option<usize>;            // ids are compared without case
 pub fn section(text: &str, blocks: &[Block], heading: &str) -> Option<usize>;   // the heading with that text, as `[[Note#Heading]]` finds it
 pub fn crumbs(text: &str, blocks: &[Block], index: usize) -> Vec<String>;   // the parents of a block, outermost first
+// The same three with a `Syntax` that is already read (the editor and the app have one): no second reading.
+pub fn blocks_of(text: &str, syntax: &Syntax) -> Vec<Block>;
+pub fn section_of(text: &str, syntax: &Syntax, blocks: &[Block], heading: &str) -> Option<usize>;
+pub fn crumbs_of(text: &str, syntax: &Syntax, blocks: &[Block], index: usize) -> Vec<String>;
 pub fn id_edit(text: &str, block: &Block, id: &str) -> Edit;                // gives the block the id
 ```
 
 - Blocks are built on `syntax` (`Syntax::lines`, their kinds and prefixes), not on a second reading of Markdown:
   what is a list item, a quote or code there is one here. Ranges are whole lines with their line ends, except that
-  the last line of a note may have none. Blank lines belong to no block's `own`; a `whole` ends after the last line
-  that is not blank.
+  the last line of a note may have none. Blank lines between blocks belong to no block's `own`; a `whole` ends after
+  the last line that is not blank. A fenced block (code between its fences, math between its `$$` lines, the front
+  matter) holds every line from its first to its last, blank ones too, and its `own` is its `whole`.
 - Block ids follow Obsidian's help, "Internal links", "Link to a block in a note": `^` and then letters, digits
   and `-`, at the end of the block's last line after a space; for a block that cannot carry it on its own line (a
   quote, a callout, a code block, a table, a math block) on a line of its own below the block, with a blank line
   between. `id_edit` writes those two forms. A block that has an id keeps it: `id_edit` is then an empty edit.
+  It is an empty edit too for a block that cannot carry an id: the front matter, a rule, a heading (a heading is
+  linked by its text) and `Other`. An id on a line of its own under a list belongs to the last item of the list.
+  A block that starts on the marker line of a list item (`- ` and then a fence) is part of that item's `own`.
 - `crumbs`: for each parent its first line as plain text: no `#`, no list marker, no task box, no block id, links
   as their shown text.
+- `section` takes `Heading` and `Heading#Subheading` (each part searched inside the section of the part before).
 - `section` compares as link resolution does: without case, and the characters a link cannot hold (`#`, `|`, `^`,
   `:`, `%%`, `[[`, `]]`) left out on both sides.
 
@@ -981,3 +995,159 @@ pub enum PaletteEvent { Query(String), Run(&'static str), Dismiss }
   links follow, and reports a name that is taken.
 - A row is dragged after the pointer moved 4 pixels with the button down. A folder is no target for itself, for
   what is inside it, or for what is already in it. `docs/design.md`, "File tree: drag and drop".
+
+## Stage 5, wave 2
+
+Built on the parts above. Each of these is one worker's task.
+
+### olivin-editor: what a host needs to drive it
+
+```rust
+impl Editor {
+    pub fn cursor(&self) -> usize;                           // the caret, a byte offset of `text()`
+    pub fn selection(&self) -> Range<usize>;                 // empty at the caret when nothing is selected
+    pub fn edit(&mut self, edit: &Edit, cx: &mut Context<Self>) -> bool;
+    pub fn insert(&mut self, text: &str, cx: &mut Context<Self>);
+    pub fn scroll_top(&self) -> f32;
+    pub fn set_scroll_top(&mut self, top: f32, cx: &mut Context<Self>);
+}
+pub enum EditorEvent { /* … */ Pasted(Attachment), Dropped(Vec<PathBuf>) }
+pub struct Attachment { pub name: String, pub bytes: Vec<u8> }   // a picture from the clipboard: `Pasted image.png`
+```
+
+- `edit` applies an `olivin_core::Edit` as one step of undo, keeps the caret at the same text (moved by what the
+  edit added or removed before it), emits `Changed`, and is `false` (nothing done) when the range does not fit.
+  `insert` replaces the selection, as typing does.
+- `Pasted`: the clipboard held a picture and no text. `Dropped`: files from outside the app were dropped on the
+  text; the caret is put where they were dropped. The app writes the files into the vault and calls `insert` with
+  the links. The editor writes nothing to disk.
+- `scroll_top` and `set_scroll_top`: so a note that is opened again is where it was left.
+
+### olivin-editor: commands for formatting and for lists
+
+Actions with the keys of Obsidian's "Editing shortcuts" page, each also a command of the app's table:
+bold (`secondary-b`), italic (`secondary-i`), a link (`secondary-k`), a comment (`secondary-/`), a task box on and
+off (`secondary-l`), strikethrough, highlight and inline code (no default key), heading 1 to 6 and no heading,
+bullet list, numbered list, quote; a line up and down (`alt-up`, `alt-down`), which for a list item moves the item
+with the items below it and stays inside its list; a line deleted (`secondary-shift-k`), a line duplicated.
+
+- Toggling: with a selection the marks go round it, or come off when it has them; without one they go round the
+  word at the caret, or as an empty pair with the caret inside.
+- Folding: a heading and a list item that has items below it can be folded from an arrow in the margin, shown
+  under the pointer and always when folded, and with `secondary-alt-left` and `secondary-alt-right` ("Folding").
+  What is folded is hidden, not changed. `Editor::folds() -> Vec<usize>` (the offsets of the folded lines) and
+  `set_folds`, and `EditorEvent::FoldsChanged`: the app keeps the folds of a note in
+  `<vault>/.olivin/folds.json`, never in the note.
+
+### olivin-editor: reading view
+
+`Mode::Reading`: the note as formatted text that cannot be edited. No caret; every piece of markup is hidden; a
+click on a link follows it without the `secondary` modifier; text can be selected and copied; a task box can
+still be ticked. The button of the view header goes Live Preview → Source → Reading (o: "Views and editing
+mode").
+
+### olivin (the app): passages, mentions and block links
+
+- `EditorEvent::EmbedEdited { link, text }`: the app finds the part the embed shows as it did to show it
+  (`olivin_markdown::blocks`: the whole note, `section`, `block_by_id`) and puts `text` in its place: in the open
+  tab of that note when there is one (`Editor::edit`, so it is one step of undo there), else in the file.
+- Mentions: for the open note, every link to it in another note is one mention: the block that holds the link
+  (`block_at` of the link's start, its `whole`), its `crumbs`, the note's name as `source`. Order: notes that are
+  daily notes (`daily_note_date`) first, the newest day first; then the others by path; inside a note in source
+  order. Two links in one block are one mention. The app calls `set_mentions` after a note is opened and after
+  the vault changed. `MentionEdited` is written back as `EmbedEdited` is. `OpenMention` opens the note with the
+  caret at the block.
+- The setting `"mentions_in_note": true | false` (default true) and the command "Toggle linked mentions in the
+  note" switch the section.
+- "Copy link to block" (a command, and in the menu of the note): the block at the caret (`block_at`) gets an id
+  when it has none (`id_edit`, six characters of `a-z0-9`, applied with `Editor::edit`), and `[[Note#^id]]` goes
+  to the clipboard; "Copy embed of block" the same with `![[…]]`. This is the only way an id gets into a note.
+- A link `[[Note#^id]]` and `[[Note#Heading]]` opens the note with the caret at that block or heading.
+
+### olivin (the app): answers to suggestions
+
+For `EditorEvent::Suggest(Some(request))` the app calls `set_suggestions` with at most 50 rows:
+
+- `Link`, `Embed`: files by name (`match_names`), notes also by alias and by title; `label` the name, `detail` the
+  folder, `insert` what `LinkIndex::link_text` gives (for an alias `target|alias`). An empty query: the files
+  opened last. `Embed` lists pictures and other files first.
+- `Heading { target }`: the headings of that note (`LinkIndex::headings`), `detail` the level (`H2`).
+- `Block { target }`: the blocks of that note (`blocks`), `label` the first line of the block. Taking a block that
+  has no id gives it one, as "Copy link to block" does, in the open tab or in the file.
+- `Tag`: `LinkIndex::tags()` by name, `detail` the count.
+- `Command`: the commands of the table that work on the note (insert a template, the date, a task box, a table,
+  a callout, a code block, the headings).
+- `EditorEvent::Command(id)` runs that command.
+
+### olivin (the app): daily notes, templates, attachments
+
+- Commands "Open today's daily note", "Open previous daily note", "Open next daily note": the note of
+  `daily_note_path`, created from the template of the configuration (`fill`) when it is not there. With
+  `open_at_start` it is opened when the vault opens.
+- "Insert template": a list of the notes of the templates folder (the modal of the palette); the chosen one is
+  filled and inserted at the caret. "Insert current date", "Insert current time".
+- A new note goes where `NewNotePlace` says.
+- `Pasted` and `Dropped`: the app writes the file where `AttachmentPlace` says (`attachment_path`,
+  `write_bytes`, `import_file`) and inserts `![[name]]`, for a file that is no picture `[[name]]`.
+
+### olivin (the app): settings view
+
+`secondary-,` opens the settings as a modal with a list of sections at the left (o: "Settings"): Editor (default
+mode, mentions in the note), Files and links (new notes, attachments), Appearance (theme), Hotkeys (every command
+of the table with its key; a click on the key takes the next key press as the new one, a cross gives the default
+back; a key that two commands have is marked), Daily notes, Templates. The first, third and fourth write
+`settings.json`, the others `<vault>/.olivin/config.json`. Every change holds at once; there is no save button.
+
+### olivin (the app): more panels
+
+Right panel tabs Tags (`LinkIndex::tags` as a tree with counts; a click searches `tag:#name`) and Properties
+(the properties of the open note as a form, written back with `set_property` through `Editor::edit`; add, remove
+and rename a property). The links tab gets a third section "Unlinked mentions" (`unlinked_mentions` for the name
+and the aliases of the note), each with a button that makes the mention a link.
+
+### olivin-vault: file times and snapshots
+
+```rust
+// vault.rs
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Times { pub modified: Option<SystemTime>, pub created: Option<SystemTime> }
+impl Vault {
+    pub fn times(&self, path: &VaultPath) -> Times;      // what the file system says; `None` where it says nothing
+}
+
+// config.rs: one more part of `VaultConfig`, `"recovery"` in `<vault>/.olivin/config.json`
+#[derive(Clone, Debug, PartialEq)]
+pub struct Recovery { pub on: bool, pub every_minutes: u32, pub keep_days: u32 }   // default: true, 5, 7
+pub struct VaultConfig { /* … */ pub recovery: Recovery }
+
+// snapshots.rs: whole copies of notes taken while the user works, for "file recovery".
+pub struct Snapshots { /* the folder */ }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Snapshot { pub path: VaultPath, pub taken: u64, pub bytes: u64 }       // `taken`: seconds since the Unix epoch
+impl Snapshots {
+    pub fn open(dir: impl Into<PathBuf>) -> Self;                                  // touches nothing on disk
+    pub fn take(&self, path: &VaultPath, text: &str, now: u64, every: u64) -> Result<bool, VaultError>;
+    pub fn of(&self, path: &VaultPath) -> Result<Vec<Snapshot>, VaultError>;       // newest first
+    pub fn notes(&self) -> Result<Vec<VaultPath>, VaultError>;                     // every path that has a snapshot, sorted
+    pub fn text(&self, snapshot: &Snapshot) -> Result<String, VaultError>;
+    pub fn moved(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError>;
+    pub fn prune(&self, now: u64, keep: u64) -> Result<usize, VaultError>;         // how many it deleted
+    pub fn clear(&self) -> Result<(), VaultError>;
+}
+```
+
+- `times` is for sorting the file tree by time, which costs one question to the file system per file: the scan
+  does not ask it, and `Entry` stays as it is. The app asks off the main thread, and only when the tree is sorted
+  by a time.
+- Snapshots follow Obsidian's "File recovery": whole copies, at least `every` seconds apart per note, kept for
+  `keep` seconds. `take` writes a copy when the newest one of that path is older than `every` seconds (or there is
+  none) and has another text, and says whether it wrote one. Only notes and whiteboards (`.md`, `.canvas`).
+- They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
+  vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
+  vault.
+- `moved` lets the snapshots of a note follow a rename or a move, for a folder too. `prune` deletes what is older
+  than `keep` and the folders that are empty then. A snapshot is written atomically; a file in the folder that is
+  not a whole snapshot is ignored by `of` and removed by `prune`.
+- Any `VaultPath` works: 400 bytes long, with characters that a file name of Windows cannot hold in its parts, two
+  paths that differ only in case. How a path becomes file names is not part of the contract, but `notes` gives
+  the paths back exactly.

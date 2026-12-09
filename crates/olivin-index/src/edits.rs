@@ -58,20 +58,32 @@ impl LinkIndex {
         out
     }
 
+    /// The shortest target that `resolve(target, from)` takes to `to`: the file
+    /// name without `.md` when that is enough, else the path from the vault
+    /// root. Other files keep their extension.
+    pub fn link_text(&self, to: &VaultPath, from: &VaultPath) -> String {
+        let (bare, full) = link_targets(to, "");
+        if self.resolve(&bare, from) == Some(to) { bare } else { full }
+    }
+
     /// The whole text of `link`, rewritten to reach `expected` from `from`.
     fn rewrite(&self, link: &Link, target: &str, expected: &VaultPath, from: &VaultPath, plan: &Moves) -> String {
         let suffix = if target.ends_with(".md") { ".md" } else { "" };
-        let (bare, full) = match expected.kind() {
-            FileKind::Note => {
-                (format!("{}{suffix}", expected.stem()), format!("{}{suffix}", without_extension(expected)))
-            }
-            _ => (expected.file_name().to_string(), expected.as_str().to_string()),
-        };
+        let (bare, full) = link_targets(expected, suffix);
         // A bare name stays a bare name where it still means the same file.
         let was_path = target.contains('/');
         let rewritten =
             if !was_path && self.resolve_with(&bare, from, Some(plan)) == Some(expected) { bare } else { full };
         link_text(link, &rewritten)
+    }
+}
+
+/// The two targets a link to `to` can be written as: its bare name and its path
+/// from the vault root, both keeping `suffix` (`.md` for a note linked with it).
+fn link_targets(to: &VaultPath, suffix: &str) -> (String, String) {
+    match to.kind() {
+        FileKind::Note => (format!("{}{suffix}", to.stem()), format!("{}{suffix}", without_extension(to))),
+        _ => (to.file_name().to_string(), to.as_str().to_string()),
     }
 }
 
