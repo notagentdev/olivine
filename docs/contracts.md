@@ -2559,3 +2559,120 @@ impl WhiteboardView {
   `jump_to`, `groups`, `selected_cards` and `OpenUrl` work.
 - Not built here: pictures and other media in a card (a later task); the background picture of a group; the
   menus and the pickers (the host: a later task).
+
+### olivin (the app): what a menu does with a file
+
+```rust
+// olivin-vault (exception: the worker of this task adds it there)
+/// Where a deleted file goes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Trash {
+    /// `.trash/` of the vault.
+    #[default]
+    Vault,
+    /// The trash of the system.
+    System,
+    /// Nowhere: the file is removed for good.
+    Permanent,
+}
+
+impl Vault {
+    /// `delete` stays and is `delete_as(path, Trash::Vault)`.
+    pub fn delete_as(&self, path: &VaultPath, trash: Trash) -> Result<(), VaultError>;
+}
+```
+
+- Today (m): the menu of a note ("More options", `note_menu.rs`) has five rows; the menu of a file in the
+  tree (`sidebar.rs`, `menu_actions`) has "Rename", "Delete", "Add to whiteboard", "Bookmark", "Merge entire
+  file with…", "Open to the right"; a folder has "New note here", "New folder here", "Rename", "Delete",
+  "Bookmark". `Vault::delete` moves a file or a folder into `.trash/` of the vault. A file is moved by a drag
+  in the tree only.
+- **New commands,** at the end of the table; each acts on the file of the active tab, and with no file in the
+  active tab the status line says "No file is open" (c):
+
+  | Id | Title | What it does |
+  |---|---|---|
+  | `file:copy-path` | "Copy path" | The path from the vault folder, with `/`, on the clipboard (o: "More options menu"). |
+  | `file:copy-full-path` | "Copy full path" | The path from the root of the system, as the system writes it (c). |
+  | `file:reveal-in-navigation` | "Reveal file in navigation" | Shows the tree and the row of the file (`Sidebar::reveal`) (o). |
+  | `file:show-in-system` | "Show in system explorer" | `App::reveal_path` (o; one title on every system (c)). |
+  | `file:open-default-app` | "Open in default app" | `App::open_with_system` (o). |
+  | `file:delete` | "Delete current file" | What "Delete" of the tree does (o: "Manage notes"). |
+  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
+  | `file:move` | "Move current file to another folder" | Opens a list of the folders of the vault, the vault folder first as "/", filtered by typing; `enter` moves the file there with the same hooks as a drag in the tree (links, tabs, bookmarks, folds, snapshots) (o: "File explorer", "Move a file or folder"). |
+
+- **The menu of a note,** in this order, with a line between the parts (o: "More options menu"): "Split
+  right", "Split down" | "Rename file", "Move file to…", "Make a copy", "Bookmark", "Merge entire file with…"
+  | "Copy link to block", "Copy embed of block", "Insert template", "Find in note" | "Copy path", "Copy full
+  path", "Open in default app", "Show in system explorer", "Reveal file in navigation" | "Delete file". Each
+  row runs its command. The menu scrolls when the window is too low for it.
+- **The menu of a file in the tree,** in this order (o: "File explorer", "Use the context menu"): "Open in new
+  tab", "Open to the right", "Make a copy", "Move file to…", "Bookmark" or "Remove bookmark", "Merge entire
+  file with…" (a note), "Add to whiteboard" (a whiteboard is open), "Copy path", "Open in default app", "Show
+  in system explorer", "Rename", "Delete". **Of a folder:** "New note here", "New folder here", "New
+  whiteboard here", "Move folder to…", "Bookmark" or "Remove bookmark", "Copy path", "Show in system
+  explorer", "Rename", "Delete". The empty part of the tree keeps its two rows.
+- **Deleted files** (o: "Manage notes", "Delete a note"). The settings file gets `deleted_files` ("vault",
+  "system", "permanent"; first value "vault" (c): the tests of the app and a first delete never reach outside
+  the vault). The settings view, "Files and links", gets the choice "Deleted files" with "Olivin trash (.trash
+  folder)", "System trash" and "Permanently delete". `Trash::System` uses the crate `trash` 5.4 (m: needs Rust
+  1.87; not in the lock file yet). With "Permanently delete", a delete first opens a list with the question
+  "Delete <name> for good?" and the rows "Cancel" (marked first) and "Delete" (c). The status line says "Moved
+  <name> to the trash", or "Deleted <name>" after a delete for good.
+- No test moves a file into the trash of the system: the test of `Trash::System` asks only for the error of a
+  file that is not there.
+- Not built here: a copy of a folder; "Open in new window"; the path as a URL; files left out of the search
+  and the graph ("Excluded files").
+
+### olivin (the app): groups of bookmarks, headings, blocks and the graph
+
+- Today (m): `.olivin/bookmarks.json` holds a flat list of items of the types "file", "folder" and "search",
+  each with an optional "title"; keys it does not know are kept (`bookmarks.rs`). The panel shows one row per
+  bookmark; its menu has "Rename", "Move up", "Move down", "Remove". "Bookmark the active tab" bookmarks the
+  file of a note or whiteboard tab.
+- **The file** gets (c: the keys Obsidian's own file uses, as far as known): an item of the type "group" with
+  "title" and "items" (a list of items; a group can hold groups), and "collapsed": true while it is collapsed;
+  an item of the type "file" with "subpath" ("#Heading" or "#^id"); an item of the type "graph". A file of
+  today loads unchanged.
+- **Groups** (o: "Bookmarks", "Add a bookmark group"). The bar of the panel gets "New bookmark group": a group
+  at the end of the list, with its title "New group" in edit. A row of a group has a chevron and its title; a
+  click collapses or opens it; its items stand below it, 16 further in for each level. "Remove" of a group
+  removes its items with it (o). "Rename", "Move up" and "Move down" work on a group and inside a group, among
+  the items of the same list.
+- **A drag** (o: "select and drag"): a row dropped on the row of a group goes to the end of that group; a row
+  dropped between two rows goes there, and a line shows the place; a group cannot go into itself or into a
+  group inside it. A drag of less than 4 pixels is a click.
+- **A heading and a block** (o: "Bookmark a heading", "Bookmark a block"). New commands, at the end of the
+  table: `bookmarks:bookmark-heading`, "Bookmark heading under cursor": the heading whose section holds the
+  caret; with no heading above the caret the status line says "No heading here". `bookmarks:bookmark-block`,
+  "Bookmark block under cursor": the block of the caret, with the id "Copy link to block" gives it (the same
+  code). The row shows the name of the note, " > " and the heading, or the id of the block. A click opens the
+  note at that place, as a click on a link `[[Note#Heading]]` does (the same code).
+- **The graph** (o: "Bookmark a graph"). "Bookmark the active tab" on the graph of the vault adds an item of
+  the type "graph" named "Graph"; a click on it opens the graph. On the graph of a note the status line says
+  "The graph of a note cannot be bookmarked".
+- A bookmark of a heading or a block follows a rename and a move of its file, and goes away with it, as a
+  bookmark of a file does; inside groups too. A heading that was renamed is not followed (c).
+- Not built here: several files bookmarked at once; a dialog for the title at the time a bookmark is added
+  ("Rename" does it); bookmarks of web pages.
+
+### olivin (the app): a tab for a picture and for any other file
+
+- Today (m): a file that is no note and no whiteboard cannot be opened: `Workspace::open_path` reports "<path>
+  is not a note or a whiteboard" (`FileKind::Other`). The tree shows such files.
+- **A tab for every file.** A file of another kind opens in a tab of its own (`TabKind::File`, a new view in
+  `src/file_view.rs`), from the tree, the quick switcher, a link in a note and a layout that is restored. The
+  title of the tab is the name of the file with its ending.
+- **A picture:** a file that ends in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.bmp` or `.svg` (m: the
+  formats `gpui::ImageFormat` has; `.avif` is not one of them). Its bytes are read off the main thread
+  (`Vault::read_bytes`). It stands in the middle of the tab, as large as fits with 16 around it and never
+  larger than its own size. A click changes between that and its own size; in its own size the tab scrolls
+  when the picture is larger than the tab (c). A file of more than 50 MB, and one that cannot be read as a
+  picture, is shown as any other file, with the line "Cannot show this picture" (c).
+- **Any other file** (PDF, sound, video, the rest): a page with the icon `File`, the name of the file, its
+  size ("1.2 MB") and the button "Open in default app" (`App::open_with_system`) (c).
+- The tab follows a rename and a move of its file, closes when the file is deleted, and loads the file again
+  when it changes on disk, as a tab of a note does.
+- The panels of the right side show their empty states for such a tab. The commands that need a note do
+  nothing for it.
+- Not built here: a viewer for PDF, sound and video; zoom steps with the wheel; `.avif`.

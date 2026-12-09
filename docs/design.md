@@ -582,3 +582,20 @@ colour all selected things have has a ring of 2 in `accent` (c).
 **Whiteboard: groups and web cards.** A web card has the host of its address above its top left corner, as a
 file card has its name: `FONT_UI_SMALL`, `text_faint` (c). The field of the label of a group: the look of the
 field of the label of a link, at the place of the label of the group, in `FONT_UI_MEDIUM` (c).
+
+**Menus of a file.** A line between two parts of a menu: 1 high in `border`, with 4 above and below, as wide as
+the rows (c). The list of folders of "Move file to…" and the question of a delete for good are the modal of the
+quick switcher, with the same sizes; a folder row shows its path from the vault folder, the vault folder as "/"
+(c).
+
+**Bookmarks: groups.** A row of a group: a chevron (`ChevronRight` collapsed, `ChevronDown` open) in
+`text_faint`, then the title in `text`; the rows inside are 16 further in for each level (c). "New bookmark
+group" is an `icon_button` (`NewFolder`) in the bar of the panel, right of "Bookmark the active tab", with that
+tooltip (o). The line that shows where a dragged row goes: 2 high in `accent`, as wide as the row; the group a
+row is dropped into has `surface_hover` behind it (c). A bookmark of a heading or a block has the icon `Note`; of
+the graph `RepoForked` (c).
+
+**A tab for a file.** Background `background`. A picture has no border. The page of another file: in the middle
+of the tab, a column with 12 between its parts: the icon `File` at 48 in `text_faint`; the name in
+`FONT_UI_MEDIUM`, `text`; the size, and the line of a fault when there is one, in `FONT_UI_SMALL`, `text_muted`;
+the button "Open in default app" with the look of the buttons of the settings view (c).
