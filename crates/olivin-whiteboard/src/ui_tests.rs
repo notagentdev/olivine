@@ -20,8 +20,8 @@ use super::*;
 
 /// The board fills the window from its origin, so window and view coordinates
 /// are the same.
-const VIEW_WIDTH: f32 = 800.0;
-const VIEW_HEIGHT: f32 = 600.0;
+pub(crate) const VIEW_WIDTH: f32 = 800.0;
+pub(crate) const VIEW_HEIGHT: f32 = 600.0;
 
 pub(crate) fn viewport() -> Vec2 {
     Vec2::new(VIEW_WIDTH, VIEW_HEIGHT)
@@ -36,7 +36,7 @@ pub(crate) fn same_camera(a: Camera, b: Camera) -> bool {
 }
 
 /// The camera that shows `rect` with the padding the board leaves around it.
-fn fit_of(rect: Rect) -> Camera {
+pub(crate) fn fit_of(rect: Rect) -> Camera {
     let mut camera = Camera::default();
     camera.fit(rect, viewport(), FIT_PADDING);
     camera
@@ -58,7 +58,7 @@ pub(crate) fn board() -> (CanvasDoc, String, String) {
 
 /// A card of any size, so a test can build what a document from disk may hold
 /// but the editor never makes.
-fn card(id: &str, rect: Rect, text: &str) -> Node {
+pub(crate) fn card(id: &str, rect: Rect, text: &str) -> Node {
     Node {
         id: id.to_owned(),
         x: rect.min.x as i64,
@@ -78,27 +78,27 @@ fn card(id: &str, rect: Rect, text: &str) -> Node {
     }
 }
 
-fn group(id: &str, rect: Rect, label: &str) -> Node {
+pub(crate) fn group(id: &str, rect: Rect, label: &str) -> Node {
     Node { kind: NodeType::Group, text: None, label: Some(label.to_owned()), ..card(id, rect, "") }
 }
 
-fn link(id: &str, rect: Rect, url: &str) -> Node {
+pub(crate) fn link(id: &str, rect: Rect, url: &str) -> Node {
     Node { kind: NodeType::Link, url: Some(url.to_owned()), ..card(id, rect, "") }
 }
 
-fn edge_mut<'a>(doc: &'a mut CanvasDoc, id: Option<&str>) -> Option<&'a mut Edge> {
+pub(crate) fn edge_mut<'a>(doc: &'a mut CanvasDoc, id: Option<&str>) -> Option<&'a mut Edge> {
     let id = id?;
     doc.edges.iter_mut().find(|edge| edge.id == id)
 }
 
 /// The text of the coloured card `index` of the example board.
-fn example_card(index: usize) -> String {
+pub(crate) fn example_card(index: usize) -> String {
     format!("card {index}\nsecond line\nand a third one that is long enough to wrap")
 }
 
 /// The board of `examples/board.rs`: a group holding four coloured cards, a
 /// file card and three edges, one labelled, one drawn with two arrows.
-fn example_board() -> CanvasDoc {
+pub(crate) fn example_board() -> CanvasDoc {
     let mut doc = CanvasDoc::default();
     doc.nodes.push(group("group", Rect::from_origin_size(Vec2::new(40.0, 40.0), Vec2::new(720.0, 400.0)), "Reading"));
 
@@ -166,7 +166,7 @@ pub(crate) fn place(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, c
 
 /// Forgets the camera, the way a view that was never drawn has none, then draws
 /// the frame that fits one.
-fn unfitted(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+pub(crate) fn unfitted(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
         view.camera.set(None);
         view.text.borrow_mut().clear();
@@ -188,7 +188,7 @@ pub(crate) fn selected(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Ve
 }
 
 /// The rectangle of a node as the view has it now.
-fn rect_of(view: &Entity<WhiteboardView>, cx: &TestAppContext, id: &str) -> Rect {
+pub(crate) fn rect_of(view: &Entity<WhiteboardView>, cx: &TestAppContext, id: &str) -> Rect {
     view.read_with(cx, |view, _| view.doc.node(id).map(Node::rect).unwrap_or_default())
 }
 
@@ -206,13 +206,13 @@ pub(crate) fn editing(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Opt
 }
 
 /// Every text the last frames shaped, with the size it was shaped for.
-fn shaped(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<(String, f32)> {
+pub(crate) fn shaped(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<(String, f32)> {
     view.read_with(cx, |view, _| {
         view.text.borrow().iter().map(|(body, shaped)| (body.clone(), f32::from(shaped.font_size))).collect()
     })
 }
 
-fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> Option<f32> {
+pub(crate) fn text_size(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> Option<f32> {
     shaped(view, cx).into_iter().find(|(text, _)| text == body).map(|(_, size)| size)
 }
 
@@ -274,7 +274,13 @@ pub(crate) fn double_click(view: &Entity<WhiteboardView>, cx: &mut VisualTestCon
     paint(view, cx);
 }
 
-fn scroll(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, at: Point<Pixels>, dy: f32, modifiers: Modifiers) {
+pub(crate) fn scroll(
+    view: &Entity<WhiteboardView>,
+    cx: &mut VisualTestContext,
+    at: Point<Pixels>,
+    dy: f32,
+    modifiers: Modifiers,
+) {
     cx.simulate_event(ScrollWheelEvent {
         position: at,
         delta: ScrollDelta::Pixels(point(px(0.0), px(dy))),
@@ -290,20 +296,20 @@ pub(crate) fn keys(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, ke
 }
 
 /// A file card by its path in the document.
-fn file_card(id: &str, rect: Rect, path: &str) -> Node {
+pub(crate) fn file_card(id: &str, rect: Rect, path: &str) -> Node {
     Node { kind: NodeType::File, file: Some(path.to_owned()), ..card(id, rect, "") }
 }
 
 /// Gives the view the texts of its file cards, the way the app does after
 /// loading them.
-fn set_texts(view: &Entity<WhiteboardView>, cx: &mut TestAppContext, pairs: &[(&str, &str)]) {
+pub(crate) fn set_texts(view: &Entity<WhiteboardView>, cx: &mut TestAppContext, pairs: &[(&str, &str)]) {
     let texts = pairs.iter().map(|(path, text)| ((*path).to_owned(), (*text).to_owned())).collect();
     view.update(cx, |view, cx| view.set_file_texts(texts, cx));
 }
 
 /// Paints another frame from `camera`, keeping the shapes of the frames before,
 /// so a reused shape stays reused and only a real reshape shows in its count.
-fn look(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
+pub(crate) fn look(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camera) {
     view.update(cx, |view, cx| {
         view.camera.set(Some(camera));
         cx.notify();
@@ -313,7 +319,7 @@ fn look(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, camera: Camer
 
 /// Paints a frame that shapes every text again, so what it leaves in the cache
 /// is exactly what this frame drew.
-fn repaint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
+pub(crate) fn repaint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
     view.update(cx, |view, cx| {
         view.text.borrow_mut().clear();
         cx.notify();
@@ -323,7 +329,7 @@ fn repaint(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext) {
 
 /// How many times the view shaped `body`, which tells a reused shape from a
 /// reshaped one.
-fn shapes(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> usize {
+pub(crate) fn shapes(view: &Entity<WhiteboardView>, cx: &TestAppContext, body: &str) -> usize {
     view.read_with(cx, |view, _| view.text.borrow().get(body).map_or(0, |shaped| shaped.shapes))
 }
 
@@ -656,6 +662,10 @@ fn dragging_moves_the_selection_and_is_one_undo_step(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
     place(&view, cx, camera());
+    // Exact numbers: a snapped move would land on the grid instead.
+    view.update(cx, |view, cx| {
+        view.set_settings(BoardSettings { snap_to_grid: false, snap_to_objects: false, read_only: false }, cx);
+    });
     let events = events(&view, cx);
     let before = board_of(&view, cx);
 
@@ -684,6 +694,9 @@ fn dragging_follows_the_pointer_at_any_zoom(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc.clone(), cx);
 
+    view.update(cx, |view, cx| {
+        view.set_settings(BoardSettings { snap_to_grid: false, snap_to_objects: false, read_only: false }, cx);
+    });
     for zoom in [0.5, 1.0, 2.0] {
         view.update(cx, |view, cx| view.set_doc(doc.clone(), cx));
         let camera = Camera { zoom, ..camera() };
@@ -705,6 +718,9 @@ fn dragging_a_group_takes_what_lies_inside_it(cx: &mut TestAppContext) {
     doc.nodes.insert(0, group("group", Rect::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 200.0)), "frame"));
     let (view, cx) = open(doc, cx);
     place(&view, cx, camera());
+    view.update(cx, |view, cx| {
+        view.set_settings(BoardSettings { snap_to_grid: false, snap_to_objects: false, read_only: false }, cx);
+    });
 
     // The group's own area, where no card lies on top of it.
     drag(&view, cx, at(camera(), Vec2::new(150.0, 150.0)), at(camera(), Vec2::new(160.0, 180.0)));
@@ -977,7 +993,11 @@ fn dragging_the_background_pans_the_camera(cx: &mut TestAppContext) {
     let end = point(px(600.0), px(510.0));
     let held = before.view_to_world(to_vec2(start), viewport());
 
-    drag(&view, cx, start, end);
+    // The camera moves with the middle button; the left one now selects.
+    cx.simulate_mouse_down(start, MouseButton::Middle, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Middle), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Middle, Modifiers::none());
+    paint(&view, cx);
     let after = camera_of(&view, cx);
     assert_eq!(after.zoom, before.zoom, "panning does not zoom");
     assert!(close(after.view_to_world(to_vec2(end), viewport()), held), "the world point under the pointer stays put");

@@ -118,6 +118,25 @@ fn source_table_typing_and_tab_are_plain_input(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn an_escaped_pipe_in_a_container_is_one_character(cx: &mut TestAppContext) {
+    for (heading, prefix, _, _) in CONTAINERS {
+        let note = format!("{heading}{prefix}| a\\|b | c |\n{prefix}| --- | --- |\n{prefix}| d | e |");
+        let (view, cx) = open(&note, cx);
+        let escape = note.find('\\').unwrap();
+        let edited = note.replace("a\\|b", "ab");
+        move_to(&view, cx, escape);
+        cx.simulate_keystrokes("right");
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |editor, _| editor.cursor()), escape + 2, "{prefix:?}");
+        cx.simulate_keystrokes("backspace");
+        paint(&view, cx);
+        assert_eq!(source(&view, cx), edited);
+        cx.simulate_input("Z");
+        assert_eq!(source(&view, cx), edited.replace("ab", "aZb"));
+    }
+}
+
 fn slots(view: &Entity<Editor>, cx: &mut TestAppContext) -> Vec<(usize, Bounds<Pixels>, Bounds<Pixels>)> {
     view.read_with(cx, |editor, _| {
         let column = editor.column.get();

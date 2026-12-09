@@ -1,7 +1,7 @@
 //! Links on the board, headless: a press, a drag and a key on a real window,
 //! with the document, the selection and the undo steps they leave behind.
 
-use gpui::TestAppContext;
+use gpui::{Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext};
 
 use super::*;
 use crate::ui_tests::*;
@@ -531,4 +531,125 @@ fn following_a_link_brings_its_far_card_to_the_middle_and_keeps_the_zoom(cx: &mu
     cx.update(|_, cx| view.update(cx, |view, cx| view.follow_link(cx)));
     paint(&view, cx);
     assert!(same_camera(camera_of(&view, cx), before), "two links, the view stays");
+}
+
+/// A press at `from`, a move to `to` and a release there, with `shift` held.
+fn shift_drag(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::shift());
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::shift());
+    paint(view, cx);
+}
+
+/// A board that allows everything.
+fn plain() -> BoardSettings {
+    BoardSettings { snap_to_grid: false, snap_to_objects: false, read_only: false }
+}
+
+fn set(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, settings: BoardSettings) {
+    view.update(cx, |view, cx| view.set_settings(settings, cx));
+}
+
+#[gpui::test]
+fn a_box_from_the_empty_board_lets_the_links_go_unless_shift_is_held(cx: &mut TestAppContext) {
+    let (doc, cards, links) = chain();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    shift_click(&view, cx, at(camera(), Vec2::new(150.0, 50.0)));
+    assert_eq!(selected(&view, cx), vec![cards[0].clone()]);
+    assert_eq!(links_of(&view, cx), vec![links[0].clone()]);
+
+    // A box over the empty board touches no card and lets both go.
+    drag(&view, cx, at(camera(), Vec2::new(300.0, 250.0)), at(camera(), Vec2::new(350.0, 300.0)));
+    assert!(links_of(&view, cx).is_empty(), "the box lets the links go");
+    assert!(selected(&view, cx).is_empty(), "and the cards");
+
+    // With shift the cards of before stay, and a link is not a card: the box
+    // adds no link to the selection, and it lets none go.
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    shift_click(&view, cx, at(camera(), Vec2::new(150.0, 50.0)));
+    assert_eq!(links_of(&view, cx).len(), 1);
+    shift_drag(&view, cx, at(camera(), Vec2::new(300.0, 250.0)), at(camera(), Vec2::new(350.0, 300.0)));
+    assert_eq!(selected(&view, cx), vec![cards[0].clone()], "shift keeps the card of before");
+    assert_eq!(links_of(&view, cx), vec![links[0].clone()], "and the link it started with");
+}
+
+#[gpui::test]
+fn a_read_only_board_takes_no_link_in_hand(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    let link = across(&mut doc, &one, &two);
+    if let Some(edge) = doc.edges.iter_mut().find(|edge| edge.id == link) {
+        edge.label = Some("talks".to_owned());
+        edge.color = Some("#aabbcc".to_owned());
+    }
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    set(&view, cx, plain());
+
+    // One edit first, so undo and redo have something to leave alone.
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    cx.update(|_, cx| view.update(cx, |view, cx| view.set_color(Some("3".to_owned()), cx)));
+    let before = board_of(&view, cx);
+    let undoable = steps(&view, cx);
+    assert_eq!(undoable, (true, false), "the colour is an undo step");
+
+    set(&view, cx, BoardSettings { read_only: true, ..BoardSettings::default() });
+    let log = events(&view, cx);
+
+    // An end of the link, a port on the empty board, a port on a card: none of
+    // them moves anything.
+    drag(&view, cx, at(camera(), Vec2::new(200.0, 50.0)), at(camera(), Vec2::new(500.0, 300.0)));
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(500.0, 300.0)));
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    // A double click on the link writes no label, and `delete` takes nothing.
+    double_click(&view, cx, at(camera(), Vec2::new(150.0, 50.0)));
+    keys(&view, cx, "delete backspace");
+    // A click still selects the link, and the calls of the contract that write
+    // change nothing.
+    click(&view, cx, at(camera(), Vec2::new(150.0, 50.0)));
+    assert_eq!(links_of(&view, cx), vec![link.clone()], "a read-only board still selects a link");
+    cx.update(|window, cx| {
+        view.update(cx, |view, cx| {
+            view.edit_label(window, cx);
+            view.set_link_direction(LinkDirection::Both, cx);
+            view.set_color(Some("1".to_owned()), cx);
+            view.remove_label(cx);
+        })
+    });
+    paint(&view, cx);
+
+    assert!(label_editing(&view, cx).is_none(), "no label field opens");
+    assert_eq!(board_of(&view, cx), before, "the document is as it was");
+    assert_eq!(steps(&view, cx), undoable, "and no step was made");
+    assert!(log.borrow().is_empty(), "and nothing was reported");
+
+    // The camera is still the view's to move.
+    let seen = camera_of(&view, cx);
+    cx.update(|_, cx| view.update(cx, |view, cx| view.follow_link(cx)));
+    paint(&view, cx);
+    assert!(!same_camera(camera_of(&view, cx), seen), "follow_link still moves the camera");
+    assert_eq!(board_of(&view, cx), before, "and changes no document");
+}
+
+#[gpui::test]
+fn the_handle_at_an_end_of_a_link_is_ten_view_pixels_at_every_zoom(_cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    let link = across(&mut doc, &one, &two);
+    let finish = Vec2::new(200.0, 50.0);
+
+    for zoom in [0.5, 1.0, 2.0] {
+        let near = finish + Vec2::new(0.0, 4.0 / zoom);
+        assert_eq!(
+            interact::target(&doc, &[], near, zoom),
+            interact::Target::LinkEnd(link.clone(), crate::links::LinkEnd::Finish),
+            "four view pixels from the end is on its handle at zoom {zoom}"
+        );
+        let far = finish + Vec2::new(0.0, 7.0 / zoom);
+        assert!(
+            !matches!(interact::target(&doc, &[], far, zoom), interact::Target::LinkEnd(..)),
+            "seven view pixels from it is not, at zoom {zoom}"
+        );
+    }
 }

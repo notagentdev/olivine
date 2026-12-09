@@ -173,7 +173,7 @@ fn closing_one_dirty_tab_keeps_the_edit_and_only_closing_the_last_saves(cx: &mut
     input(cx, "x");
     // Close the nonfocused copy using its own context menu.
     right_click(cx, "group-0-tab-0-label");
-    click(cx, "tab-menu-item-5");
+    click(cx, "tab-menu-item-6");
     repaint(cx);
     assert_eq!(tabs(cx, &ws), [("a".into(), true)]);
     assert_eq!(active(cx, &ws).read_with(cx, |editor, _| editor.text().to_owned()), "xfirst");

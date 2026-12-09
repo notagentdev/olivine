@@ -97,6 +97,12 @@ commands! {
     FocusGroupAbove, "workspace:focus-group-above", "Focus the group above", None;
     MoveTabDown, "workspace:move-tab-down", "Move tab to the group below", None;
     MoveTabUp, "workspace:move-tab-up", "Move tab to the group above", None;
+    TogglePin, "workspace:toggle-pin", "Toggle pin of the tab", None;
+    CloseOthers, "workspace:close-others", "Close other tabs", None;
+    CloseToRight, "workspace:close-right", "Close tabs to the right", None;
+    CloseAll, "workspace:close-all", "Close all tabs", None;
+    ReopenTab, "workspace:reopen-tab", "Reopen closed tab", None;
+    NewTab, "workspace:new-tab", "New tab", Some("secondary-t");
 }
 
 pub fn all() -> &'static [Command] {

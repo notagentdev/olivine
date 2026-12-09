@@ -9,6 +9,8 @@ use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
 use crate::links::{self, LinkEnd};
+use crate::select::{self, Handle};
+use crate::snap::{self, Guide};
 
 /// Side of the square resize handle, in view pixels.
 pub const HANDLE_SIZE: f32 = 10.0;
@@ -30,8 +32,8 @@ pub struct Edit {
 /// What lies under the pointer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// The resize handle of the one selected node.
-    Resize,
+    /// One of the eight handles of the one selected node.
+    Resize(Handle),
     /// A connection port on one side of the one selected node.
     Port(Side),
     /// The handle at one end of a link.
@@ -44,14 +46,84 @@ pub enum Target {
     Background,
 }
 
+/// What the keyboard and the settings say about the drag in progress.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// One axis only.
+    pub shift: bool,
+    /// Snapping off for as long as it is held.
+    pub space: bool,
+    pub snap_to_grid: bool,
+    pub snap_to_objects: bool,
+}
+
+/// What a card being moved or sized may snap to, and the guides the last one
+/// found.
+pub struct Snapping {
+    zoom: f32,
+    view: Rect,
+    targets: Vec<Rect>,
+    guides: Vec<Guide>,
+}
+
+impl Snapping {
+    /// The cards `moving` does not contain that are in view.
+    fn new(doc: &CanvasDoc, camera: Camera, viewport: Vec2, moving: &[String]) -> Self {
+        let view = camera.visible_world(viewport);
+        let targets = doc
+            .nodes
+            .iter()
+            .filter(|node| !moving.contains(&node.id))
+            .map(Node::rect)
+            .filter(|rect| view.intersects(*rect))
+            .collect();
+        Self { zoom: camera.zoom, view, targets, guides: Vec::new() }
+    }
+
+    fn limits(&self, options: Options) -> snap::Snap<'_> {
+        let on = !options.space;
+        snap::Snap {
+            targets: &self.targets,
+            view: self.view,
+            zoom: self.zoom,
+            grid: on && options.snap_to_grid,
+            objects: on && options.snap_to_objects,
+        }
+    }
+
+    /// Where a box moved to `box_` lands instead, keeping the guides.
+    fn place(&mut self, box_: Rect, options: Options) -> Vec2 {
+        let snapped = self.limits(options).moving(box_);
+        self.guides = snapped.guides;
+        snapped.offset
+    }
+
+    /// `rect` with the edges `handle` moves snapped, keeping the guides.
+    fn stretch(&mut self, rect: Rect, handle: Handle, options: Options) -> Rect {
+        let (rect, guides) = self.limits(options).sizing(rect, handle);
+        self.guides = guides;
+        rect
+    }
+}
+
 /// What the pointer is doing between press and release.
 pub enum Drag {
     /// Dragging the background moves the camera.
     Pan { last: Vec2 },
+    /// Dragging the background draws a box and selects what it touches.
+    Select { start: Vec2, cursor: Vec2, before: Vec<String> },
     /// Dragging a selected node moves the whole selection.
-    Move { grab: Vec2, ids: Vec<String>, applied: Vec2, before: CanvasDoc },
-    /// Dragging the handle resizes the one selected node.
-    Resize { grab: Vec2, id: String, origin: Vec2, size: Vec2, before: CanvasDoc },
+    Move {
+        grab: Vec2,
+        ids: Vec<String>,
+        applied: Vec2,
+        start: Rect,
+        snap: Snapping,
+        options: Options,
+        before: CanvasDoc,
+    },
+    /// Dragging a handle sizes the one selected node.
+    Resize { grab: Vec2, handle: Handle, id: String, start: Rect, snap: Snapping, options: Options, before: CanvasDoc },
     /// Dragging from a port draws an edge to the node it is released over.
     Connect { from: String, side: Side, start: Vec2, cursor: Vec2 },
     /// Pressing a link selects it; the view owns which links that is.
@@ -72,23 +144,71 @@ impl Drag {
             _ => None,
         }
     }
+
+    /// The box to draw while selecting, if any.
+    pub fn box_(&self) -> Option<Rect> {
+        match self {
+            Self::Select { start, cursor, .. } => Some(Rect::new(
+                Vec2::new(start.x.min(cursor.x), start.y.min(cursor.y)),
+                Vec2::new(start.x.max(cursor.x), start.y.max(cursor.y)),
+            )),
+            _ => None,
+        }
+    }
+
+    /// The lines the last move or size snapped to.
+    pub fn guides(&self) -> &[Guide] {
+        match self {
+            Self::Move { snap, .. } | Self::Resize { snap, .. } => &snap.guides,
+            _ => &[],
+        }
+    }
+
+    /// Takes what the keyboard and the settings say now.
+    pub fn options(&mut self, set: Options) {
+        match self {
+            Self::Move { options, .. } | Self::Resize { options, .. } => *options = set,
+            _ => {}
+        }
+    }
+
+    /// Turns a move into a move of copies of the selection, for an alt drag.
+    /// The copies become the selection and the document keeps the originals.
+    pub fn copy(&mut self, doc: &mut CanvasDoc, selected: &mut Vec<String>) -> bool {
+        let Self::Move { ids, start, .. } = self else {
+            return false;
+        };
+        if selected.is_empty() {
+            return false;
+        }
+        let copies = select::duplicate(doc, selected);
+        let Some(copied) = copies.iter().filter_map(|id| doc.node(id)).map(Node::rect).reduce(Rect::union) else {
+            return false;
+        };
+        *ids = copies.clone();
+        *start = copied;
+        *selected = copies;
+        true
+    }
 }
 
-/// The square around the bottom-right corner of `rect`, `size` wide.
-pub fn handle(rect: Rect, size: f32) -> Rect {
-    Rect::from_center_size(rect.max, Vec2::new(size, size))
+/// Dragging the background from `view`.
+pub fn pan(view: Vec2) -> Drag {
+    Drag::Pan { last: view }
 }
 
-/// What is under `point`. The resize handle and the ports win over the nodes,
-/// the ends of a link win over both, and a node wins over a link.
+/// What is under `point`. The ports and the handles of the one selected card
+/// win over the nodes, then the handle at an end of a link, then a node, then a
+/// link, then the empty board: a card wins over a link.
 pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> Target {
     if let Some(node) = single(selected).and_then(|id| doc.node(id)) {
         let rect = node.rect();
-        if handle(rect, HANDLE_SIZE / zoom).contains(point) {
-            return Target::Resize;
-        }
+        // A port is a mark on the card; it wins over the handle under it.
         if let Some(side) = port_at(rect, point, PORT_RADIUS / zoom) {
             return Target::Port(side);
+        }
+        if let Some(handle) = select::handle_at(rect, point, HANDLE_SIZE / zoom) {
+            return Target::Resize(handle);
         }
     }
     if let Some((id, end)) = links::handle_at(doc, point, zoom) {
@@ -128,22 +248,37 @@ pub fn press(
             for id in selected.iter() {
                 doc.bring_to_front(id);
             }
-            Some(Drag::Move { grab: point, ids: selected.clone(), applied: Vec2::ZERO, before })
+            let start = selection_bounds(doc, selected)?;
+            let snap = Snapping::new(doc, camera, viewport, selected);
+            Some(Drag::Move {
+                grab: point,
+                ids: selected.clone(),
+                applied: Vec2::ZERO,
+                start,
+                snap,
+                options: Options::default(),
+                before,
+            })
         }
         Target::Background => {
-            selected.clear();
-            Some(Drag::Pan { last: view })
+            let before = if shift { selected.clone() } else { Vec::new() };
+            if !shift {
+                selected.clear();
+            }
+            Some(Drag::Select { start: point, cursor: point, before })
         }
         Target::Port(side) => {
             let node = single(selected).and_then(|id| doc.node(id))?;
             let start = edge::port(node.rect(), side);
             Some(Drag::Connect { from: node.id.clone(), side, start, cursor: point })
         }
-        Target::Resize => {
+        Target::Resize(handle) => {
             let node = single(selected).and_then(|id| doc.node(id))?;
-            let rect = node.rect();
+            let start = node.rect();
+            let id = node.id.clone();
             let before = doc.clone();
-            Some(Drag::Resize { grab: point, id: node.id.clone(), origin: rect.min, size: rect.size(), before })
+            let snap = Snapping::new(doc, camera, viewport, selected);
+            Some(Drag::Resize { grab: point, handle, id, start, snap, options: Options::default(), before })
         }
         Target::LinkEnd(id, end) => Some(Drag::LinkEnd { id, end, before: doc.clone() }),
         Target::Link(id) => {
@@ -179,7 +314,7 @@ pub fn release(
     // there.
     pointer(doc, camera, viewport, &mut drag, view);
     match drag {
-        Drag::Pan { .. } => false,
+        Drag::Pan { .. } | Drag::Select { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } => commit(history, doc, before),
         Drag::Connect { from, side, .. } => connect(doc, history, &from, side, camera.view_to_world(view, viewport)),
         Drag::Link(_) => false,
@@ -296,10 +431,18 @@ pub fn redo(doc: &mut CanvasDoc, history: &mut History, selected: &mut Vec<Strin
 /// Applies the drag to the document at `world`.
 fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
     match drag {
-        Drag::Move { grab, ids, applied, .. } => {
+        Drag::Move { grab, ids, applied, start, snap, options, .. } => {
+            let mut delta = Vec2::new(world.x - grab.x, world.y - grab.y);
+            if options.shift {
+                delta = select::axis(delta);
+            }
+            let box_ = Rect::new(start.min + delta, start.max + delta);
+            // A press that has not moved yet snaps nothing: a click on a card,
+            // or on a handle, must leave it where it is.
+            let offset = if delta == Vec2::ZERO { Vec2::ZERO } else { snap.place(box_, *options) };
             // The offset is whole world units from where the drag began, so
             // the cards follow the pointer and never drift with the zoom.
-            let want = Vec2::new((world.x - grab.x).round(), (world.y - grab.y).round());
+            let want = Vec2::new((delta.x + offset.x).round(), (delta.y + offset.y).round());
             let step = want - *applied;
             if step != Vec2::ZERO {
                 let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
@@ -307,12 +450,15 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
                 *applied = want;
             }
         }
-        Drag::Resize { grab, id, origin, size, .. } => {
+        Drag::Resize { grab, handle, id, start, snap, options, .. } => {
             let delta = Vec2::new(world.x - grab.x, world.y - grab.y);
+            let rect = select::resize(*start, *handle, delta, options.shift);
+            let rect = if delta == Vec2::ZERO { *start } else { snap.stretch(rect, *handle, *options) };
             // `resize_node` rounds and keeps the minimum size.
-            doc.resize_node(id, Rect::from_origin_size(*origin, *size + delta));
+            doc.resize_node(id, rect);
         }
         Drag::Connect { cursor, .. } => *cursor = world,
+        Drag::Select { cursor, .. } => *cursor = world,
         Drag::Pan { .. } | Drag::Link(_) | Drag::LinkEnd { .. } => {}
     }
 }
@@ -449,7 +595,7 @@ mod tests {
 
         assert!(matches!(
             press(&mut doc, &mut selected, camera(), VIEWPORT, Vec2::new(700.0, 500.0), false),
-            Some(Drag::Pan { .. })
+            Some(Drag::Select { .. })
         ));
         assert!(selected.is_empty(), "a click on the background clears the selection");
     }
@@ -558,7 +704,7 @@ mod tests {
         let mut history = History::new();
         let corner = Vec2::new(100.0, 100.0);
 
-        assert_eq!(target(&doc, &selected, corner, 1.0), Target::Resize);
+        assert_eq!(target(&doc, &selected, corner, 1.0), Target::Resize(Handle::BottomRight));
         // Well past the opposite corner: the minimum size stops it.
         assert!(gesture(&mut doc, &mut selected, &mut history, corner, Vec2::new(-500.0, -500.0)));
         assert_eq!(rect(&doc, &one).size(), Vec2::new(40.0, 40.0));
@@ -574,7 +720,7 @@ mod tests {
         let (doc, one, _) = board();
         let selected = vec![one.clone()];
         assert_eq!(target(&doc, &selected, Vec2::new(50.0, 50.0), 1.0), Target::Node(one.clone()));
-        assert_eq!(target(&doc, &selected, Vec2::new(100.0, 100.0), 1.0), Target::Resize);
+        assert_eq!(target(&doc, &selected, Vec2::new(100.0, 100.0), 1.0), Target::Resize(Handle::BottomRight));
         assert_eq!(target(&doc, &selected, Vec2::new(100.0, 50.0), 1.0), Target::Port(Side::Right));
         assert_eq!(target(&doc, &selected, Vec2::new(0.0, 50.0), 1.0), Target::Port(Side::Left));
         assert_eq!(target(&doc, &selected, Vec2::new(50.0, 0.0), 1.0), Target::Port(Side::Top));
@@ -635,18 +781,16 @@ mod tests {
     #[test]
     fn dragging_the_background_pans_and_changes_no_document() {
         let (mut doc, _, _) = board();
-        let mut selected = Vec::new();
         let mut history = History::new();
         let mut camera = camera();
         let before = doc.clone();
 
-        let Some(mut drag) = press(&mut doc, &mut selected, camera, VIEWPORT, Vec2::new(600.0, 400.0), false) else {
-            return;
-        };
+        let mut drag = pan(Vec2::new(600.0, 400.0));
         pointer(&mut doc, &mut camera, VIEWPORT, &mut drag, Vec2::new(500.0, 350.0));
         assert_eq!(camera.center, before_center() + Vec2::new(100.0, 50.0));
         assert!(!release(&mut doc, &mut history, &mut camera, VIEWPORT, drag, Vec2::new(500.0, 350.0)));
         assert_eq!(doc, before);
+        assert!(!history.can_undo());
     }
 
     fn before_center() -> Vec2 {

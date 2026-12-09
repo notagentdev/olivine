@@ -37,6 +37,8 @@ pub struct TabLabel {
     pub dirty: bool,
     /// The icon a whiteboard or a graph shows before its title.
     pub icon: Option<IconName>,
+    /// The tab stands in front and shows `Pinned` where the close button stands.
+    pub pinned: bool,
 }
 
 /// What the user did with a tab. The index is into the list last given to
@@ -50,8 +52,10 @@ pub enum TabBarEvent {
         from: usize,
         to: usize,
     },
-    /// The button after the last tab: a new note.
-    NewNote,
+    /// A click on the `Pinned` icon of a tab.
+    Unpin(usize),
+    /// The button after the last tab: a new, empty tab.
+    NewTab,
 }
 
 /// The index to keep as active: one that points at a tab.
@@ -167,8 +171,15 @@ impl TabBar {
         };
 
         let tab_icon = label.icon.map(|name| icon(name).text_color(faint));
+        let pinned = label.pinned;
 
         tab.on_mouse_down(
+            MouseButton::Middle,
+            cx.listener(move |_, _, _, cx| {
+                cx.emit(TabBarEvent::Close(index));
+            }),
+        )
+        .on_mouse_down(
             MouseButton::Right,
             cx.listener(move |_, event: &MouseDownEvent, _, cx| {
                 cx.emit(TabMenuEvent(index, event.position));
@@ -200,16 +211,22 @@ impl TabBar {
             ),
         )
         .child(
-            named(div().flex().items_center().flex_none().rounded_sm().cursor_pointer(), format!("{group}-close"))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(TabBarEvent::Close(index));
-                }))
-                .child(
-                    icon(IconName::Close)
-                        .size(px(CLOSE_SIZE))
-                        .text_color(if is_active { muted } else { transparent_black() })
-                        .group_hover(group, move |style| style.text_color(muted)),
-                ),
+            // The close button; for a pinned tab the icon that unpins it, in the same place.
+            named(
+                div().flex().items_center().flex_none().rounded_sm().cursor_pointer(),
+                format!("{group}-{}", if label.pinned { "pin" } else { "close" }),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(if pinned { TabBarEvent::Unpin(index) } else { TabBarEvent::Close(index) });
+            }))
+            .child(if pinned {
+                icon(IconName::Pinned).size(px(CLOSE_SIZE)).text_color(theme.text_muted)
+            } else {
+                icon(IconName::Close)
+                    .size(px(CLOSE_SIZE))
+                    .text_color(if is_active { muted } else { transparent_black() })
+                    .group_hover(group, move |style| style.text_color(muted))
+            }),
         )
         .into_any_element()
     }
@@ -341,9 +358,10 @@ impl Render for TabBar {
             )
             .child(
                 div().flex().items_center().flex_none().px_1().pb(px(3.)).child(
-                    chrome_icon_button(self.selector("new-note"), IconName::Add, &theme, theme.text_muted, theme.text)
+                    chrome_icon_button(self.selector("new-tab"), IconName::Add, &theme, theme.text_muted, theme.text)
+                        .tooltip(olivin_ui::tooltip("New tab"))
                         .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(TabBarEvent::NewNote);
+                            cx.emit(TabBarEvent::NewTab);
                         })),
                 ),
             )
@@ -355,7 +373,7 @@ mod tests {
     use super::*;
 
     fn label(title: &str, dirty: bool) -> TabLabel {
-        TabLabel { title: title.to_string(), dirty, icon: None }
+        TabLabel { title: title.to_string(), dirty, icon: None, pinned: false }
     }
 
     #[test]

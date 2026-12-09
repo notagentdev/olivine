@@ -556,3 +556,11 @@ moving box to the far edge of the card it snapped to (c).
 **Whiteboard: links.** A selected link is 3 wide and in `accent`, with its arrowheads (c). The handle at an end
 of a link: a circle of 10 view pixels, fill `background`, border 2 in `accent` (c). The field of a label: at the
 middle of the link, the look of the label patch, with a border of 1 in `accent`, at least 80 wide (c).
+
+**Graph controls: search, display, forces.** "Search files" is a field with the look of the field of a group,
+with the placeholder "Search files…", above the switches. Below the groups stand the title rows "Display" and
+"Forces", as the title row "Groups", each with its rows of 28. A slider row: the label at the left in
+`FONT_UI_SMALL`; at the right a track 96 wide and 4 high, fully round, in `control`, its part left of the thumb
+in `accent`; the thumb is a circle of 12 in `accent`; the tooltip of the row says the value with one decimal
+(c). "Restore default settings" is an `icon_button` (`Discard`) left of the close icon of the box, with that
+tooltip (o). The menu of a node is the menu of a tab: the same panel, rows and sizes.
