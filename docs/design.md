@@ -482,4 +482,4 @@ in `text_faint`, 12 from the edges (c).
 "Name of a layout…". A row: the name; under the pointer and when marked, a button of 22 at its right end
 (`Close`, tooltip "Delete layout"). When the field holds a name that no row has, the first row is "Save the
 layout as "<name>"" with the icon `Save`. The foot line: "↵ to load · ⌘↵ to save over it" with the key names of
-the platform, as the other pickers write theirs. No layouts and an empty field: "No layouts" in `text_faint` (c).
+the platform, as the other pickers write theirs. No layouts and an empty field: "No layouts" in `text_faint` (c). A layout that this version cannot read has a row like the others (c).

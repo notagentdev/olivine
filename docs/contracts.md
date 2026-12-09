@@ -1620,4 +1620,10 @@ impl SearchIndex {
   the tabs, the groups and the panels of the layout. A note that cannot be saved stops the loading and keeps the
   window as it is.
 - A rename and a move of a file are followed in both files. Keys the app does not know are kept in both files.
+- A layout with a name that this version cannot read (a tab of the right panel it does not know, a key of
+  another kind) is kept as the JSON it is: every write of `workspaces.json` gives it back unchanged, and the modal
+  lists it by its name. `enter` on it loads nothing and the status line says `cannot read layout "<name>"`;
+  `secondary-enter` saves over it and its button deletes it. One such layout must never cost the others.
+- A `workspaces.json` that is not `{"layouts": {…}}` is left alone until the user saves a layout with a name. The
+  write that replaces it first moves the old file to `workspaces.broken.json` beside it.
 - Nothing of this reads or writes a file in a frame.
