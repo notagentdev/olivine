@@ -14,10 +14,13 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Window.** The sidebar and the links panel have a splitter: drag it to make the panel between 180 and 600
   wide, double-click it for the default width; the widths are kept. Tabs are moved by drag and drop. "Split right"
   (the menu of a tab, the command palette) puts a tab into a second group at its right: the groups stand side by
-  side, each with its own tabs, and the border between them is dragged. A file is open in one tab of the window
-  only. "Open to the right" is in the menu of a file in the tree, on Cmd/Ctrl-Alt-Enter in the quick switcher and
-  on a link clicked with Cmd/Ctrl and Alt. The layout of the window (groups, tabs, panels) comes back when the
-  vault opens again. "Manage layouts" saves a layout under a name, loads it and deletes it.
+  side, each with its own tabs, and the border between them is dragged. "Split down" puts the tab into a group
+  below its group, in the same column, with half of its height; that border is dragged too, and no group gets
+  lower than 120. Commands move the focus and a tab to the group at the right, at the left, below and above. A
+  file is open in one tab of the window only. "Open to the right" is in the menu of a file in the tree, on
+  Cmd/Ctrl-Alt-Enter in the quick switcher and on a link clicked with Cmd/Ctrl and Alt. The layout of the window
+  (columns, groups, tabs, panels) comes back when the vault opens again. "Manage layouts" saves a layout under a
+  name, loads it and deletes it.
 - **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
   the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
 - **Notes.** Each note opens in its own tab, in a readable column, with selection, undo and IME. The line above
@@ -37,6 +40,15 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   the right of the path line steps through Live Preview, Source mode, which shows every character, and the
   reading view; Cmd/Ctrl-E switches between the first two. A numbered list that is in order stays in order when
   an item is added, removed or moved.
+- **Math, diagrams and HTML.** A formula between `$$` lines is typeset in the middle of the column, a formula
+  between two `$` in its line; with the caret in it, a formula is its source, and a block shows the typeset
+  formula below the source. A code block with the language `mermaid` is drawn as its diagram, in the colours of
+  the theme; with the caret in it, it is its code. A formula or a diagram that cannot be read stays source,
+  with the message below it. Pairs of HTML tags give the text between them its face: `<b>`, `<strong>`, `<i>`,
+  `<em>`, `<u>`, `<s>`, `<del>`, `<strike>`, `<mark>`, `<code>`, `<kbd>`, `<sub>`, `<sup>`, `<small>`, and a
+  colour from `<span style="color: …">` or `<font color="…">`; the tags hide as the Markdown syntax does. An
+  `<img>` of a file of the vault is drawn as an embedded picture, a comment `<!-- … -->` is hidden in the
+  reading view. No other HTML is drawn, and nothing in a note is run or loaded from the web.
   What counts as Markdown is what Obsidian's help lists: CommonMark, the tables, task lists, strikethrough,
   footnotes and autolinks of GitHub Flavored Markdown, and wikilinks, embeds, tags, highlights, comments, block
   ids, callouts and math.
@@ -64,7 +76,9 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   it links to and the notes that name it without a link (one click makes the mention a link); the outline of
   its headings; the tags of the vault with their counts; the properties of the note as a form, or all
   properties of the vault with their kinds and counts; and the footnotes of the note, with the ones that have
-  no definition or no reference.
+  no definition or no reference. A right click on a property of the vault renames it in every note that has
+  it: only the name in the front matter changes, a note that already has a property of the new name is left as
+  it is, and with file recovery on, the text of each note is kept as a snapshot first.
 - **Commands and settings.** Cmd/Ctrl-P opens the command palette with every command of the app and the editor.
   Cmd/Ctrl-, opens the settings: the default mode of the editor, where new notes and attachments go, the theme,
   daily notes, templates, unique notes, file recovery, and the key of every command, which can be changed there.
@@ -101,11 +115,10 @@ theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, 
 changed in the settings. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection.
 
-Not there yet: typeset math, Mermaid diagrams and rendered HTML (all three are shown as their source); colours
-for a code block inside a quote, a callout or a list item; pictures from the web (a box with the address); tables and embeds inside
-quotes, callouts and list items (shown as source and as links); a split of the window downward;
-a rename of a property in every note; sync; plugins. Links inside `.canvas` files are not rewritten on a
-rename.
+Not there yet: colours for a code block inside a quote, a callout or a list item; pictures from the web (a box
+with the address); tables and embeds inside quotes, callouts and list items (shown as source and as links);
+`<br>`, `<a>` and blocks of HTML such as `<div>` or `<details>` (shown as source); a tab dragged into another
+group, and one note in two groups; sync; plugins. Links inside `.canvas` files are not rewritten on a rename.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
@@ -176,5 +189,9 @@ the conventions for working on the code.
 The icons inside the app are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft and
 contributors, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The files are unchanged;
 the licence text and the source commit are in `crates/olivin-ui/assets/icons/`. Markdown is read with
-[pulldown-cmark](https://crates.io/crates/pulldown-cmark) (MIT). The app icon was painted for Olivin; its prompt
-and the script that makes its sizes are in `assets/app-icon/`.
+[pulldown-cmark](https://crates.io/crates/pulldown-cmark) (MIT). Code blocks get their colours from
+[syntect](https://crates.io/crates/syntect) (MIT) and the syntax definitions it ships. Formulas are typeset by
+[latex-rust](https://crates.io/crates/latex-rust) (MIT OR Apache-2.0) with the font STIX Two Math (SIL Open Font
+License 1.1). Diagrams are drawn by [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) (MIT).
+`packaging/THIRD-PARTY-NOTICES.md` has their notices. The app icon was painted for Olivin; its prompt and the
+script that makes its sizes are in `assets/app-icon/`.
