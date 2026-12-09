@@ -137,3 +137,23 @@ fn save_creates_the_folder_and_leaves_no_temporary_file() {
     assert_eq!(names, vec!["config.json"]);
     assert!(vault.scan().unwrap().is_empty());
 }
+
+#[test]
+fn unique_notes_default_round_trip_and_unknown_keys() {
+    let (_dir, vault) = new_vault();
+    let mut config = VaultConfig::load(&vault);
+    assert_eq!(config.unique, UniqueNotes { format: "YYYYMMDDHHmm".into(), folder: None, template: None });
+
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(config_file(&vault), r#"{"unique": {"format": "YYYY-MM-DD HHmm", "colour": "red"}}"#).unwrap();
+    config = VaultConfig::load(&vault);
+    assert_eq!(config.unique.format, "YYYY-MM-DD HHmm");
+    config.unique.folder = Some(path("Zettel"));
+    config.unique.template = Some(path("Templates/Unique.md"));
+    config.save(&vault).unwrap();
+
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["unique"]["colour"], "red");
+    assert_eq!(json["unique"]["folder"], "Zettel");
+    assert_eq!(VaultConfig::load(&vault), config);
+}

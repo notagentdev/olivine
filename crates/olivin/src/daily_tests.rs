@@ -308,3 +308,48 @@ fn template_result_does_not_replace_another_modal(cx: &mut TestAppContext) {
         assert!(workspace.switcher.is_none());
     });
 }
+
+#[test]
+fn create_new_refuses_a_path_that_a_file_has_and_keeps_its_text() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.md"), "mine").unwrap();
+    let (mut session, _) = crate::Session::load(dir.path().to_path_buf()).unwrap();
+    let a = VaultPath::new("a.md").unwrap();
+    assert!(matches!(
+        session.create_new(&a, "other"),
+        Err(SessionError::Vault(olivin_vault::VaultError::AlreadyExists(_)))
+    ));
+    assert_eq!(std::fs::read_to_string(dir.path().join("a.md")).unwrap(), "mine");
+    let b = VaultPath::new("Journal/b.md").unwrap();
+    let change = session.create_new(&b, "[[a]]").unwrap();
+    assert!(change.entries && change.graph);
+    assert_eq!(std::fs::read_to_string(dir.path().join("Journal/b.md")).unwrap(), "[[a]]");
+    assert!(session.entries().iter().any(|entry| entry.path == b));
+}
+
+#[gpui::test]
+fn the_list_of_templates_does_not_open_over_the_settings_or_file_recovery(cx: &mut TestAppContext) {
+    for other in ["app:open-settings", "app:file-recovery"] {
+        let fixture = Fixture::new(&[("note.md", ""), ("Templates/meeting.md", "Hello")]);
+        configure(&fixture, |config| config.templates.folder = VaultPath::new("Templates"));
+        let launch = Launch { open: vec!["note.md".into()], ..opening(&fixture) };
+        let (root, cx) = start(cx, &fixture, launch);
+        let workspace = workspace(cx, &root);
+        repaint(cx);
+        // Both are queued before the list of templates, listed in the background, can arrive.
+        cx.update(|window, app| {
+            for id in ["editor:insert-template", other] {
+                let command = crate::commands::find(id).unwrap();
+                window.dispatch_action((command.action)(), app);
+            }
+        });
+        repaint(cx);
+        assert!(cx.read(|app| workspace.read(app).switcher_for_test().is_none()), "{other}");
+        let modal = if other == "app:open-settings" {
+            cx.read(|app| workspace.read(app).settings_view_for_test().is_some())
+        } else {
+            cx.read(|app| workspace.read(app).recovery_for_test().is_some())
+        };
+        assert!(modal, "{other}");
+    }
+}

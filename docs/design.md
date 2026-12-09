@@ -204,7 +204,7 @@ chosen (c) unless marked; Obsidian has these elements (o) and its own values are
 | Quote | `> a` | `text_muted`; a bar of 2 in `accent` at the left edge, the text 16 further in; a quote inside a quote has its own bar, 16 further in. |
 | Callout | `> [!tip] Title` and `>` lines | A box over all its lines: the callout's colour at 10 % alpha over `background`, `RADIUS_S`, 12 free inside at the left and the right. Title line: an icon of 16 and the title, both in the callout's colour, semibold; with no title, the type with a capital first letter. Types, aliases and that an unknown type is a note: (o) "Callouts", "Supported types". A `-` or `+` after the type makes the callout foldable: a chevron at the right end of the title line, a click on the chevron (an area of 24 at the right end of the line) folds or unfolds the body; `-` starts folded. A click anywhere else on the title line puts the caret there. A folded body takes no height. Whether a callout is folded is a state of the view: it is not written into the note. The caret is never in a folded body: the arrow keys step over it, and a callout unfolds when the caret is put into its body. |
 | Rule | `---`, `***`, `___` | A line of 2 in `border` across the column, in the middle of the line's height (o: "Horizontal rule border thickness"; the value is chosen). |
-| Code block | fenced with `` ``` `` or `~~~`, or indented | Monospace at 0.875 of the text size; `surface` behind the whole block, across the column, `RADIUS_S` at its four corners; 12 free inside at the left; the language of the fence at the right end of the first strip, `FONT_UI_SMALLER`, `text_faint`. Lines do not wrap: a long line is cut off at the edge of the block. No colours for the code itself. |
+| Code block | fenced with `` ``` `` or `~~~`, or indented | Monospace at 0.875 of the text size; `surface` behind the whole block, across the column, `RADIUS_S` at its four corners; 12 free inside at the left; the language of the fence at the right end of the first strip, `FONT_UI_SMALLER`, `text_faint`. Lines do not wrap: a long line is cut off at the edge of the block. The code has colours when the fence names a language ("Colours in code blocks", below). |
 | Front matter | `---` … `---` at the start | Like a code block, text `text_muted`. |
 | Table | rows of cells between `\|` | See "Tables". |
 | Image | `![alt](path or url)`, `![[image.png]]`, with `\|300` or `\|300x200` for a size (o: "Embed files") | The picture below its line, at its size, at most the width of the column, `RADIUS_S`. With a width only, the height follows the picture's proportions. A picture that cannot be loaded: a box with the name in `text_muted`. A picture from the web is not fetched (c: the app makes no network requests): a box with the URL, and a click on it opens the URL with the system. |
@@ -241,6 +241,9 @@ The colour and icon of a callout, by type (c; the eight colours are `Theme::pale
   a table, `tab` and `shift-tab` do what they did before.
 - `enter` in a quote or a callout starts the next line with the same `>` markers; in a line that has only the
   markers, it takes them away.
+- A numbered list that is in order stays in order: after a key added, removed or moved an item, the items of that
+  list at that level are numbered again from the number of the first item, in the same step of undo. A list
+  that was not in order (all `1.`, numbers the user chose) is left as it is (c).
 
 ### Tables
 
@@ -441,3 +444,12 @@ list: one row in `text`, `FONT_UI_SMALL`, and the foot line "↵ to merge", "esc
 
 **Unique notes in the settings.** A section "Unique notes" after "Templates", with three rows as the rows of
 "Daily notes": "Format", "Folder", "Template".
+
+**Colours in code blocks.** The kinds of tokens and their colours, the same in both themes by name (o: "Code",
+the CSS variables of the default theme, for the first two; the others are chosen):
+- comment: `text_faint` (o: `--code-comment`);
+- the name of a function: `Hue::Yellow` (o: `--code-function`);
+- keyword: `Hue::Pink`; string: `Hue::Green`; number, constant and other fixed values: `Hue::Purple`;
+- the name of a type, and a tag of a markup language: `Hue::Red`; property and attribute: `Hue::Cyan`;
+- operator and punctuation: `text_muted`; everything else: `text`.
+No bold, no italics. The fence lines and the name of the language are drawn as before.

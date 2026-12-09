@@ -206,10 +206,22 @@ impl Session {
     /// Writes a note and updates the index with what the new text says.
     pub fn save_note(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
         self.vault.write(path, text)?;
+        Ok(self.wrote(path, text))
+    }
+
+    /// Tells the entries and the index about a note that was just written.
+    fn wrote(&mut self, path: &VaultPath, text: &str) -> Change {
         let mut change = Change { paths: vec![path.clone()], ..Change::default() };
         change.entries = self.insert_entry(path.clone(), false);
         change.graph = change.entries | self.set_note(path.clone(), text);
-        Ok(change)
+        change
+    }
+
+    /// Writes a note that is not there yet, as `save_note` does, and refuses with
+    /// `AlreadyExists` when a file has the path.
+    pub fn create_new(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
+        self.vault.create_new(path, text)?;
+        Ok(self.wrote(path, text))
     }
 
     /// Writes a file that is not a note, such as a canvas: it joins the entries

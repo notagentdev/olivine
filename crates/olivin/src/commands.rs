@@ -80,6 +80,8 @@ commands! {
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;
+    RandomNote, "app:random-note", "Open random note", None;
+    NewUniqueNote, "app:new-unique-note", "Create new unique note", None;
 }
 
 pub fn all() -> &'static [Command] {

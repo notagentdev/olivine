@@ -9,12 +9,16 @@
 mod attachments;
 #[path = "bookmarks.rs"]
 mod bookmarks;
+#[path = "counts.rs"]
+mod counts;
 #[path = "daily.rs"]
 mod daily;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
 #[path = "preview.rs"]
 mod preview;
+#[path = "unique.rs"]
+mod unique;
 #[path = "unlinked.rs"]
 mod unlinked;
 
@@ -58,6 +62,8 @@ use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tabs::{TabBar, TabBarEvent, TabLabel};
 use crate::tags::{TagsEvent, TagsPanel};
 
+#[path = "folds.rs"]
+mod folds;
 mod passages;
 #[cfg(test)]
 mod passages_tests;
@@ -173,12 +179,15 @@ struct SaveState {
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
+    /// Bumped by every change of the text, not by a save: what the counts were made for.
+    edits: u64,
 }
 
 impl SaveState {
     /// An edit: the tab is dirty, and returns the token a save must carry.
     fn changed(&mut self) -> u64 {
         self.dirty = true;
+        self.edits += 1;
         self.generation += 1;
         self.generation
     }
@@ -249,6 +258,8 @@ pub struct Workspace {
     graph_centre: Option<VaultPath>,
     /// How many nodes and links the graph on screen last had.
     graph_counts: (usize, usize),
+    /// The words and characters of the active note, counted when it or its selection changed.
+    counts: std::cell::RefCell<counts::Counts>,
     /// What the open graph tab was last given, so a refresh with the same
     /// filters does not rebuild it.
     graph_key: Option<GraphKey>,
@@ -280,6 +291,8 @@ pub struct Workspace {
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
     recovery: recovery::Recovery,
+    /// The folds of the notes, kept with the vault.
+    folds: folds::Folds,
     /// The search panel, while it stands in for the file tree.
     search: Option<Entity<SearchPanel>>,
     /// The last search, so a save or a change on disk renews its results.
@@ -383,6 +396,7 @@ impl Workspace {
         let open_daily = session.config().daily.open_at_start;
         let mut workspace = Self {
             recovery: recovery::Recovery::new(session.vault().root(), cx),
+            folds: folds::Folds::load(session.vault().root()),
             session,
             passages: passages::Passages::default(),
             sidebar,
@@ -408,6 +422,7 @@ impl Workspace {
             graph_key: None,
             graph_groups,
             graph_counts: (0, 0),
+            counts: Default::default(),
             chrome,
             tabs: Vec::new(),
             active: None,
@@ -456,9 +471,13 @@ impl Workspace {
         let kind = match path.kind() {
             FileKind::Note => {
                 let mode = self.editor_mode;
+                let folds = self.folds.offsets(path, &text);
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(mode, cx);
+                    if !folds.is_empty() {
+                        editor.set_folds(&folds, cx);
+                    }
                     editor
                 }))
             }
@@ -486,6 +505,7 @@ impl Workspace {
 
     /// Writes every unsaved tab now.
     pub fn save_all(&mut self, cx: &mut Context<Self>) {
+        self.flush_folds(cx);
         self.save_passages(cx);
         for index in 0..self.tabs.len() {
             if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
@@ -692,11 +712,13 @@ impl Workspace {
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.suggestions.clear();
-        if change.entries {
-            let entries = self.session.entries().to_vec();
-            let sidebar = self.sidebar.clone();
-            sidebar.update(cx, |sidebar, cx| sidebar.set_entries(entries, cx));
-            self.sync_bookmarks(cx);
+        if change.entries || !change.paths.is_empty() {
+            let entries = change.entries.then(|| self.session.entries().to_vec());
+            let root = self.session.vault().root();
+            self.sidebar.update(cx, |sidebar, cx| sidebar.vault_changed(root, entries, &change.paths, cx));
+            if change.entries {
+                self.sync_bookmarks(cx);
+            }
         }
         if change.graph {
             self.set_graph(cx);
@@ -1007,6 +1029,7 @@ impl Workspace {
         // Notes opened before the file was read, like the one the app was
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         self.settings = Some((file, settings));
         self.show_mentions(cx);
         cx.notify();
@@ -1136,10 +1159,9 @@ impl Workspace {
         match &tab.kind {
             TabKind::Note(view) => {
                 let backlinks = tab.path().map_or(0, |path| self.session.index().backlinks(path).len());
-                let text = view.read(cx).text();
                 entries.push((format!("{backlinks} backlinks"), false));
-                entries.push((format!("{} words", text.split_whitespace().count()), false));
-                entries.push((format!("{} characters", text.chars().count()), false));
+                let counts = self.counts.borrow_mut().entries(view.entity_id(), tab.save.edits, view.read(cx));
+                entries.extend(counts.into_iter().map(|count| (count, false)));
             }
             TabKind::Canvas(view) => entries.push((format!("{} cards", view.read(cx).doc().nodes.len()), false)),
             TabKind::Graph(_) => {
@@ -1660,6 +1682,7 @@ impl Workspace {
         };
         self.move_snapshots(from, to, cx);
         self.bookmarks_follow(from, to, cx);
+        self.folds_moved(from, to, cx);
         // A tab that was on a moved file stays on it, caret and undo history included.
         for tab in &mut self.tabs {
             let Some(path) = tab.path().cloned() else { continue };
@@ -1695,6 +1718,7 @@ impl Workspace {
             Ok(change) => {
                 let name = path.file_name().to_string();
                 self.bookmarks_forget(path, cx);
+                self.folds_removed(path, cx);
                 self.changed(change, cx);
                 self.report(format!("Moved {name} to the trash"), cx);
             }
@@ -1851,6 +1875,9 @@ impl Workspace {
                 let view = view.clone();
                 let text = text.to_string();
                 view.update(cx, |view, cx| view.set_text(text, cx));
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.save.edits += 1;
+                }
             }
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
@@ -1917,17 +1944,27 @@ impl Workspace {
         self.report(format!("{} was removed on disk", path.file_name()), cx);
     }
 
+    fn close_vault(&mut self, cx: &mut Context<Self>) {
+        if self.save_before_leaving(cx) {
+            self.sidebar.update(cx, |sidebar, _| sidebar.cancel_sort_read());
+            cx.emit(WorkspaceEvent::CloseVault);
+        }
+    }
+
     fn sidebar_event(&mut self, event: &SidebarEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),
-            SidebarEvent::CloseVault => {
-                if self.save_before_leaving(cx) {
-                    cx.emit(WorkspaceEvent::CloseVault);
+            SidebarEvent::SetSort(sort) => {
+                self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(*sort, self.session.vault().root(), cx));
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.tree_sort = *sort;
                 }
+                self.save_settings(cx);
             }
+            SidebarEvent::CloseVault => self.close_vault(cx),
             SidebarEvent::Rename { from, name } => self.rename_path(from, name, cx),
             SidebarEvent::Move { from, into } => self.move_path(from, into.as_ref(), cx),
             SidebarEvent::Delete(path) => self.delete_path(path, window, cx),
@@ -2003,6 +2040,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.edited(index, cx),
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
+            EditorEvent::FoldsChanged => self.folds_changed(index, cx),
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
@@ -2187,9 +2225,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
-                if this.save_before_leaving(cx) {
-                    cx.emit(WorkspaceEvent::CloseVault);
-                }
+                this.close_vault(cx);
             }))
             .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
@@ -2233,6 +2269,8 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
+            .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
