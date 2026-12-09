@@ -1901,7 +1901,7 @@ impl Editor {
 - A switch in the settings, "Load pictures from the web", off at first (c), kept in the settings of the app
   (`settings.json`). Its description says that the server of a picture learns that the note was opened.
 - Off: nothing is requested, and a picture from the web is the box with its address, as before.
-- On: the app asks each editor it shows (a tab, a passage, the page preview) for its `web_pictures` and answers
+- On: the app asks each editor whose embeds it answers (the tabs, the slides) for its `web_pictures` and answers
   them. An address is requested once in a session, when a note that shows it is first shown.
 - The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivin`; an address
   with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; 20 s
