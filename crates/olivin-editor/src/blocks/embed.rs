@@ -10,32 +10,33 @@
 //! while the caret or the selection is on the line; inside other text it stays a
 //! link, with the picture or the box below the text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, Bounds, Context, Corners, ImgResourceLoader, MouseButton, Pixels, Point, Resource, Size, TextAlign,
-    WindowTextSystem, WrappedLine, fill, point, px, size,
+    AnyElement, App, Bounds, Context, Corners, ImgResourceLoader, MouseButton, Pixels, Point, Resource, Size,
+    TextAlign, Window, WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
 use olivin_markdown::syntax::{Line, Span, SpanKind, Syntax};
 use olivin_ui::{FONT_UI_SMALL, RADIUS_S};
 
-use super::{Answer, Caret, Click, Edit, Keys, Own, Painted, Space, Stage, draw};
+use super::{Answer, Caret, Click, Edit, Keys, Own, Painted, Space, Stage};
 use crate::Editor;
 use crate::EditorEvent;
 use crate::Mode;
-use crate::display::{Display, Piece};
+use crate::display::Piece;
 use crate::inline::{self, Face, Tone};
 use crate::layout::Style;
+use crate::passage::{self, LayerItem, Live};
 
 /// The space between the text of a line and the embed below it.
 const GAP: Pixels = px(8.);
 /// The space inside a box, around its name and its text.
 const PAD: Pixels = px(12.);
-/// The height of one line of a name or of the text of a note.
+/// The height of one line of a name.
 const LINE: Pixels = px(20.);
 /// The height of a box that holds a name only.
 const BOX: Pixels = px(44.);
@@ -43,9 +44,7 @@ const BOX: Pixels = px(44.);
 const NOTE_MAX: Pixels = px(400.);
 /// The width of the accent bar at the left of an embedded note.
 const BAR: Pixels = px(2.);
-/// How many bytes of an embedded note are drawn at most: more than the box of
-/// [`NOTE_MAX`] holds, and little enough to draw in a frame.
-const NOTE_BYTES: usize = 4000;
+const NOTE_CHROME: Pixels = px(44.);
 
 /// What the host resolved an embed to: what is drawn in place of its text.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,8 +70,13 @@ pub struct State {
     placed: HashMap<usize, Placed>,
     /// The size every picture has on disk: `None` for one that does not load.
     pictures: HashMap<PathBuf, Option<Size<Pixels>>>,
-    /// The name and the text of every embedded note, shaped for a width.
-    notes: HashMap<String, Note>,
+    /// An estimate per resolved answer, and a measurement per displayed site.
+    estimates: HashMap<usize, Pixels>,
+    heights: HashMap<usize, Pixels>,
+    live: HashMap<usize, (String, Live)>,
+    focused: Option<usize>,
+    nested: bool,
+    revision: u64,
     /// The embeds the text had last: what an edit compares against.
     links: Option<Vec<Link>>,
 }
@@ -83,7 +87,7 @@ struct Placed {
     kind: Kind,
     /// The link a click opens.
     link: Option<Link>,
-    /// The target of the image span, which names the note of `State::notes`.
+    /// The target of the image span, as written in the embed.
     key: String,
     /// The text of the box, shaped.
     name: WrappedLine,
@@ -120,27 +124,69 @@ impl Placed {
     fn name_band(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
         Bounds::new(bounds.origin, size(bounds.size.width, PAD + LINE))
     }
-}
 
-/// The name, the text and the height of an embedded note, shaped for a width.
-struct Note {
-    /// The width of the column it was shaped for.
-    width: Pixels,
-    body: Vec<WrappedLine>,
-    height: Pixels,
-}
-
-/// The piece that draws an image as the text of its target, if the span is one:
-/// nothing at all for an embed that is alone on its line, while the caret is
-/// away from it.
-pub fn piece(span: &Span, line: &Line) -> Option<Piece> {
-    match &span.kind {
-        SpanKind::Image { target, .. } => {
-            let alone = span.range == line.range;
-            Some(Piece { range: span.range.clone(), shown: (!alone).then(|| target.clone()) })
-        }
-        _ => None,
+    fn body(&self, own: Bounds<Pixels>) -> Bounds<Pixels> {
+        let bounds = self.bounds(own);
+        Bounds::new(
+            point(bounds.left() + PAD + BAR, bounds.top() + PAD + LINE),
+            size((bounds.size.width - PAD * 2. - BAR).max(px(0.)), (bounds.size.height - NOTE_CHROME).max(px(0.))),
+        )
     }
+}
+
+impl State {
+    pub(crate) fn set_nested(&mut self, nested: bool) {
+        self.nested = nested;
+    }
+
+    pub(crate) fn set_mode(&self, mode: Mode, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.set_mode(mode, cx);
+        }
+    }
+
+    pub(crate) fn update_focus(&mut self, window: &Window) {
+        self.focused = self.live.iter().find(|(_, (_, live))| live.focus.is_focused(window)).map(|(start, _)| *start);
+    }
+
+    pub(crate) fn has_passages(&self) -> bool {
+        !self.estimates.is_empty()
+    }
+
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub(crate) fn focused(&self) -> Option<usize> {
+        self.focused
+    }
+
+    pub(crate) fn estimate(&self, syntax: &Syntax, line: &Line, caret: &Caret<'_>, mode: Mode) -> Option<Own> {
+        let span = image(syntax, line)?;
+        let SpanKind::Image { target, .. } = &span.kind else { return None };
+        let answer = answer_index(self, target)?;
+        let height = self.note_height(answer, target, line.range.start)?;
+        let instead = mode == Mode::LivePreview && span.range == line.range && !caret.touches(&line.range);
+        Some(Own { height: if instead { height } else { height + GAP }, instead })
+    }
+
+    fn note_height(&self, answer: usize, target: &str, start: usize) -> Option<Pixels> {
+        let estimate = self.estimates.get(&answer)?;
+        let body = self
+            .placed
+            .get(&start)
+            .filter(|placed| placed.key == target)
+            .and_then(|_| self.heights.get(&start))
+            .unwrap_or(estimate);
+        let height = NOTE_CHROME + *body;
+        Some(if self.focused == Some(start) { height } else { height.min(NOTE_MAX) })
+    }
+}
+
+/// The link text. An embed drawn instead of its line skips the text entirely.
+pub fn piece(span: &Span, _line: &Line) -> Option<Piece> {
+    let SpanKind::Image { target, .. } = &span.kind else { return None };
+    Some(Piece { range: span.range.clone(), shown: Some(target.clone()) })
 }
 
 // The ten places a later task plugs in: see the comment at the top of this
@@ -174,8 +220,7 @@ pub fn own(
     space: &Space<'_>,
     text_system: &WindowTextSystem,
 ) -> Option<Own> {
-    if space.mode != Mode::LivePreview || space.style.single_line {
-        state.placed.remove(&line.range.start);
+    if state.nested || space.style.single_line {
         return None;
     }
     let span = image(syntax, line)?;
@@ -185,7 +230,11 @@ pub fn own(
     // A picture from the web is no link of the note: nothing resolves it.
     let web = is_web(target);
     let answer = if web { None } else { answer_of(state, target) };
-    let (kind, label) = match &answer {
+    if space.mode != Mode::LivePreview && !matches!(answer, Some((_, Embed::Note { .. }))) {
+        state.placed.remove(&line.range.start);
+        return None;
+    }
+    let (kind, label) = match answer {
         _ if web => (Kind::Web(target.clone()), target.clone()),
         Some((_, embed)) => {
             let kind = match embed {
@@ -197,9 +246,9 @@ pub fn own(
         }
         None => (Kind::Missing, last_segment(target).to_owned()),
     };
-    let size = match (&kind, &answer) {
-        (Kind::Note, Some((_, Embed::Note { text, .. }))) => {
-            note_size(state, target, text, space.width, space.style, text_system)
+    let size = match (&kind, answer) {
+        (Kind::Note, _) => {
+            size(space.width, state.note_height(answer_index(state, target)?, target, line.range.start)?)
         }
         (Kind::Picture(path), _) => {
             let intrinsic = state.pictures.get(path).copied().flatten();
@@ -210,9 +259,9 @@ pub fn own(
     };
     let name = box_name(space.style, text_system, &label, space.width - PAD * 2.);
     // An embed alone on its line is the whole line: it draws instead of its text.
-    let instead = span.range == line.range && !space.caret.touches(&line.range);
+    let instead = space.mode == Mode::LivePreview && span.range == line.range && !space.caret.touches(&line.range);
     let height = if instead { size.height } else { size.height + GAP };
-    let link = answer.map(|(link, _)| link);
+    let link = answer.map(|(link, _)| link.clone());
     let placed = Placed { kind, link, key: target.clone(), name, size };
     state.placed.insert(line.range.start, placed);
     Some(Own { height, instead })
@@ -233,10 +282,7 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     let bounds = placed.bounds(own);
     match &placed.kind {
         Kind::Picture(path) => paint_picture(state, painted, &placed, path, bounds),
-        Kind::Note => match state.notes.get(&placed.key) {
-            Some(note) => paint_note(painted, &placed, note, bounds),
-            None => paint_box(painted, &placed, bounds),
-        },
+        Kind::Note => paint_note(painted, &placed, bounds, state.focused == Some(line.range.start)),
         _ => paint_box(painted, &placed, bounds),
     }
 }
@@ -289,12 +335,98 @@ pub fn click(line: &Line, state: &mut State, click: &Click) -> Answer {
     }
 }
 
-/// The element a line of this kind draws over the editor, a menu: none.
-pub fn element(_state: &mut State, _cx: &mut Context<Editor>) -> Option<AnyElement> {
-    None
+/// The inline layer hosts the visible editable bodies in the boxes from `own`.
+pub fn element(state: &mut State, cx: &mut Context<Editor>) -> Option<AnyElement> {
+    if !state.has_passages() && state.live.is_empty() {
+        return None;
+    }
+    let entity = cx.entity();
+    Some(passage::layer(move |bounds, window, cx| {
+        entity.update(cx, |host, cx| host.prepaint_embeds(bounds, window, cx))
+    }))
 }
 
 impl Editor {
+    fn prepaint_embeds(
+        &mut self,
+        viewport: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<LayerItem> {
+        let viewport = viewport.intersect(&window.content_mask().bounds);
+        let origin = self.text_origin(self.column.get());
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        let slots = self.layout.borrow().embed_slots(origin, viewport, state.focused);
+        let mut keep = HashSet::new();
+        let mut items = Vec::new();
+        let mut changed = false;
+        for (start, bounds) in slots {
+            let Some(placed) = state.placed.get(&start) else { continue };
+            if placed.kind != Kind::Note {
+                continue;
+            }
+            let bounds = placed.body(bounds);
+            if !bounds.intersects(&viewport) && state.focused != Some(start) {
+                continue;
+            }
+            let target = &placed.key;
+            let Some(answer) = answer_index(state, target) else { continue };
+            let Some((_, Embed::Note { text, .. })) = state.embeds.get(answer) else { continue };
+            if state.live.get(&start).is_none_or(|(old, _)| old != target) {
+                let changed_target = target.clone();
+                let live = Live::new(
+                    self,
+                    text.clone(),
+                    move |host, text, cx| {
+                        host.embed_edited(&changed_target, start, text, cx);
+                    },
+                    cx,
+                );
+                state.live.insert(start, (target.clone(), live));
+            }
+            if let Some((_, live)) = state.live.get(&start) {
+                let (item, height) = live.prepaint(bounds, window, cx);
+                items.push(item);
+                let previous = state.heights.insert(start, height).or_else(|| state.estimates.get(&answer).copied());
+                changed |= previous != Some(height);
+                keep.insert(start);
+            }
+        }
+        if state.focused.is_some_and(|start| !keep.contains(&start)) {
+            window.focus(&self.focus_handle);
+        }
+        state.live.retain(|start, _| keep.contains(start));
+        if changed {
+            window.request_animation_frame();
+        }
+        items
+    }
+
+    fn embed_edited(&mut self, target: &str, start: usize, text: String, cx: &mut Context<Self>) {
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        let Some(answer) = answer_index(state, target) else { return };
+        let Some((link, Embed::Note { text: stored, .. })) = state.embeds.get_mut(answer) else { return };
+        stored.clone_from(&text);
+        state.estimates.insert(answer, passage::estimate(&text));
+        let link = state
+            .links
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .find(|candidate| link_name(candidate) == target)
+            .unwrap_or(link)
+            .clone();
+        for (at, (other, live)) in &state.live {
+            if *at != start && answer_index(state, other) == Some(answer) {
+                live.set_text(&text, cx);
+            }
+        }
+        cx.emit(EditorEvent::EmbedEdited { link, text });
+        cx.notify();
+    }
+
     /// Every embed of the text, in the order it appears and each one once: the
     /// target of `![[Note]]` and of `![alt](pic.png)`, never a link to the web.
     pub fn embeds(&self) -> Vec<Link> {
@@ -305,21 +437,43 @@ impl Editor {
     /// with the picture, note or file it names. A link the host left out is
     /// drawn as missing, and so is every embed before the first call.
     pub fn set_embeds(&mut self, embeds: Vec<(Link, Embed)>, cx: &mut Context<Self>) {
-        let mut names = HashMap::new();
-        for (index, (link, _)) in embeds.iter().enumerate() {
-            names.insert(link.target.clone(), index);
-            if let Some(heading) = &link.heading {
-                names.insert(format!("{}#{heading}", link.target), index);
+        if self.input.is_some() || self.passages.is_child() {
+            return;
+        }
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        state.links = Some(links_of(self.text()));
+        if state.embeds == embeds {
+            return;
+        }
+        let names = embeds.iter().enumerate().map(|(i, (link, _))| (link_name(link), i)).collect();
+        let same_text = |target: &str| {
+            let Some((_, Embed::Note { text: old, .. })) = answer_of(state, target) else { return false };
+            let new = index_in(&names, target).and_then(|i| embeds.get(i));
+            matches!(new, Some((_, Embed::Note { text, .. })) if old == text)
+        };
+        state.heights = state
+            .heights
+            .iter()
+            .filter(|(start, _)| state.placed.get(start).is_some_and(|placed| same_text(&placed.key)))
+            .map(|(start, height)| (*start, *height))
+            .collect();
+        state.estimates = embeds
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (_, embed))| match embed {
+                Embed::Note { text, .. } => Some((i, passage::estimate(text))),
+                _ => None,
+            })
+            .collect();
+        state.names = names;
+        state.embeds = embeds;
+        state.revision = state.revision.wrapping_add(1);
+        for (target, live) in state.live.values() {
+            if let Some((_, Embed::Note { text, .. })) = answer_of(state, target) {
+                live.set_text(text, cx);
             }
         }
-        let links = links_of(self.buffer.text());
-        let mut state = self.state.borrow_mut();
-        state.embed.embeds = embeds;
-        state.embed.names = names;
-        state.embed.notes.clear();
-        state.embed.placed.clear();
-        state.embed.links = Some(links);
-        drop(state);
         cx.notify();
     }
 
@@ -327,6 +481,9 @@ impl Editor {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit that changed
     /// them, never when the text was set.
     pub(crate) fn embeds_changed(&mut self, cx: &mut Context<Self>) {
+        if self.passages.is_child() {
+            return;
+        }
         let links = links_of(self.buffer.text());
         let mut state = self.state.borrow_mut();
         if state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
@@ -334,6 +491,7 @@ impl Editor {
         }
         state.embed.links = Some(links);
         state.embed.placed.clear();
+        state.embed.heights.clear();
         drop(state);
         cx.emit(EditorEvent::EmbedsChanged);
     }
@@ -369,10 +527,20 @@ fn image<'a>(syntax: &'a Syntax, line: &Line) -> Option<&'a Span> {
 
 /// The answer of the host for `target`, with the link it answers: the target as
 /// written, or its note without the heading its section is in.
-fn answer_of(state: &State, target: &str) -> Option<(Link, Embed)> {
-    let index =
-        state.names.get(target).or_else(|| state.names.get(target.split_once('#').map_or(target, |(base, _)| base)))?;
-    state.embeds.get(*index).map(|(link, embed)| (link.clone(), embed.clone()))
+fn answer_of<'a>(state: &'a State, target: &str) -> Option<&'a (Link, Embed)> {
+    state.embeds.get(answer_index(state, target)?)
+}
+
+fn answer_index(state: &State, target: &str) -> Option<usize> {
+    index_in(&state.names, target)
+}
+
+fn index_in(names: &HashMap<String, usize>, target: &str) -> Option<usize> {
+    names.get(target).or_else(|| names.get(target.split_once('#').map_or(target, |(base, _)| base))).copied()
+}
+
+fn link_name(link: &Link) -> String {
+    link.heading.as_ref().map_or_else(|| link.target.clone(), |heading| format!("{}#{heading}", link.target))
 }
 
 /// Whether a target names a URL rather than a file of the vault.
@@ -430,77 +598,6 @@ fn box_name(style: &Style, text_system: &WindowTextSystem, name: &str, width: Pi
     lines.pop().unwrap_or_default()
 }
 
-/// How big the box of an embedded note is, shaping its text the first time or
-/// when the column is a different width.
-fn note_size(
-    state: &mut State,
-    key: &str,
-    text: &str,
-    column: Pixels,
-    style: &Style,
-    text_system: &WindowTextSystem,
-) -> Size<Pixels> {
-    let width = (column - PAD * 2. - BAR).max(px(64.));
-    if let Some(note) = state.notes.get(key)
-        && note.width == width
-    {
-        return size(column, note.height);
-    }
-    let (body_text, faces) = drawn_text(text);
-    let runs: Vec<_> = inline::runs(&faces, body_text.len())
-        .into_iter()
-        .map(|(range, face)| inline::text_run(style, range.len(), face))
-        .collect();
-    let room = NOTE_MAX - (PAD * 2. + LINE);
-    let clamp = (room / LINE).max(1.) as usize;
-    let mut body =
-        text_system.shape_text(body_text.into(), FONT_UI_SMALL, &runs, Some(width), Some(clamp)).unwrap_or_default();
-    body.truncate(clamp);
-    let height = body.iter().fold(PAD * 2. + LINE, |height, line| height + line.size(LINE).height);
-    state.notes.insert(key.to_owned(), Note { width, body: body.into_vec(), height });
-    size(column, height)
-}
-
-/// The text of an embedded note as Live Preview draws it, with the faces of
-/// every byte of it, cut to what the box can hold.
-fn drawn_text(text: &str) -> (String, Vec<(Range<usize>, Face)>) {
-    let text = clip(text);
-    let syntax = olivin_markdown::syntax::syntax(text);
-    let mut drawn = String::new();
-    let mut faces: Vec<(Range<usize>, Face)> = Vec::new();
-    for (index, line) in syntax.lines.iter().enumerate() {
-        let source = text.get(line.range.clone()).unwrap_or_default();
-        let caret = Caret { cursor: usize::MAX, selection: None };
-        let block = draw(&syntax, index, source, &caret, Mode::LivePreview);
-        let local = |range: &Range<usize>| {
-            range.start.saturating_sub(line.range.start)..range.end.saturating_sub(line.range.start)
-        };
-        let pieces: Vec<Piece> =
-            block.pieces.iter().map(|piece| Piece { range: local(&piece.range), shown: piece.shown.clone() }).collect();
-        let display = Display::new(source, pieces);
-        if index > 0 {
-            drawn.push('\n');
-        }
-        let start = drawn.len();
-        drawn.push_str(display.text());
-        for (range, face) in &block.faces {
-            if let Some(shown) = display.range(local(range)) {
-                faces.push((start + shown.start..start + shown.end, *face));
-            }
-        }
-    }
-    (drawn, faces)
-}
-
-/// The start of `text`, cut to a character boundary, that the box holds at most.
-fn clip(text: &str) -> &str {
-    let mut end = text.len().min(NOTE_BYTES);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.get(..end).unwrap_or_default()
-}
-
 /// Paints the picture of an embed, or the box with its name while it loads or
 /// when it does not load at all.
 fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, path: &Path, bounds: Bounds<Pixels>) {
@@ -525,10 +622,14 @@ fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, 
     let _ = painted.window.paint_image(bounds, Corners::all(RADIUS_S), data, 0, false);
 }
 
-/// Paints the box of a note: the accent bar at the left, the name, and the text.
-fn paint_note(painted: &mut Painted<'_>, placed: &Placed, note: &Note, bounds: Bounds<Pixels>) {
+/// The child view paints the body; this paints its box and name.
+fn paint_note(painted: &mut Painted<'_>, placed: &Placed, bounds: Bounds<Pixels>, focused: bool) {
     let style = painted.style;
-    painted.window.paint_quad(fill(bounds, style.surface));
+    let mut box_fill = fill(bounds, style.surface);
+    if focused {
+        box_fill = box_fill.border_widths(px(1.)).border_color(style.accent);
+    }
+    painted.window.paint_quad(box_fill);
     painted.window.paint_quad(fill(Bounds::new(bounds.origin, size(BAR, bounds.size.height)), style.accent));
     let left = bounds.left() + PAD + BAR;
     let name = Bounds::new(bounds.origin, size(bounds.size.width, bounds.size.height));
@@ -540,14 +641,6 @@ fn paint_note(painted: &mut Painted<'_>, placed: &Placed, note: &Note, bounds: B
         painted.window,
         painted.cx,
     );
-    let top = bounds.top() + PAD + LINE;
-    let height = (bounds.bottom() - PAD - top).max(px(0.));
-    let clip = Bounds::new(point(left, top), size((bounds.size.width - PAD * 2. - BAR).max(px(0.)), height));
-    let mut origin = top;
-    for line in &note.body {
-        let _ = line.paint(point(left, origin), LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
-        origin += line.size(LINE).height;
-    }
 }
 
 /// Paints the box of an embed that is not a picture: its name, or the URL of a
@@ -562,6 +655,23 @@ fn paint_box(painted: &mut Painted<'_>, placed: &Placed, bounds: Bounds<Pixels>)
         Bounds::new(point(left, bounds.top()), size((bounds.size.width - PAD * 2.).max(px(0.)), bounds.size.height));
     let origin = point(left, bounds.top() + (bounds.size.height - LINE) * 0.5);
     let _ = placed.name.paint(origin, LINE, TextAlign::Left, Some(clip), painted.window, painted.cx);
+}
+
+#[cfg(test)]
+impl Editor {
+    pub(crate) fn embed_passage(&self, start: usize) -> Option<(Bounds<Pixels>, gpui::Entity<Self>)> {
+        let state = self.state.borrow();
+        let embed = &state.embed;
+        let column = self.column.get();
+        let origin = self.text_origin(column);
+        let (_, slot) = self
+            .layout
+            .borrow()
+            .embed_slots(origin, column, Some(start))
+            .into_iter()
+            .find(|(offset, _)| *offset == start)?;
+        Some((embed.placed.get(&start)?.body(slot), embed.live.get(&start)?.1.view.clone()))
+    }
 }
 
 #[cfg(test)]
@@ -598,11 +708,11 @@ mod tests {
     }
 
     #[test]
-    fn an_embed_alone_on_its_line_is_drawn_as_nothing_at_all() {
+    fn an_embed_alone_on_its_line_has_link_text_if_its_box_is_disabled() {
         let (syntax, line) = image_of("![[f.png]]");
         let image =
             syntax.spans.iter().find(|span| matches!(span.kind, SpanKind::Image { .. })).expect("an image span");
-        assert_eq!(piece(image, &line).and_then(|piece| piece.shown), None);
+        assert_eq!(piece(image, &line).and_then(|piece| piece.shown).as_deref(), Some("f.png"));
     }
 
     #[test]
@@ -660,30 +770,5 @@ mod tests {
         assert!(links_of("![x](https://e.org/p.png)").is_empty());
         assert!(links_of("![[https://e.org/p.png]]").is_empty());
         assert!(links_of("a plain note, no embed at all").is_empty());
-    }
-
-    #[test]
-    fn an_embedded_note_keeps_live_preview_and_drops_the_syntax() {
-        let (text, faces) = drawn_text("# Title\n\nsome **bold** text\n\n- an item");
-        assert!(text.contains("Title") && !text.contains('#'), "the marks of a heading are syntax: {text:?}");
-        assert!(!text.contains("**"), "the marks of an element the caret is not in are gone: {text:?}");
-        assert!(text.contains("bold"), "{text:?}");
-        assert!(!text.contains("- "), "a list marker is syntax: {text:?}");
-        assert!(faces.iter().any(|(_, face)| *face == Face::bold()), "the word is still bold: {faces:?}");
-        // Every face is inside the text it was drawn for.
-        assert!(faces.iter().all(|(range, _)| range.end <= text.len()), "{faces:?} in {text:?}");
-    }
-
-    #[test]
-    fn an_embedded_note_is_cut_to_what_the_box_holds() {
-        let long = "a line of text\n".repeat(2000);
-        let cut = clip(&long);
-        assert!(cut.len() <= NOTE_BYTES, "{} bytes", cut.len());
-        assert!(long.starts_with(cut));
-        // A cut is never inside a character.
-        let wide = "日本語".repeat(2000);
-        let cut = clip(&wide);
-        assert!(wide.starts_with(cut));
-        assert!(cut.len() <= NOTE_BYTES);
     }
 }
