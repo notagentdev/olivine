@@ -45,6 +45,7 @@ pub fn init(cx: &mut App) {
     switcher::init(cx);
     search_panel::init(cx);
     settings_view::init(cx);
+    workspace::recovery::init(cx);
 }
 
 #[cfg(test)]
@@ -53,6 +54,8 @@ mod commands_tests;
 mod move_tests;
 #[cfg(test)]
 mod outline_tests;
+#[cfg(test)]
+mod recovery_tests;
 #[cfg(test)]
 mod settings_view_tests;
 #[cfg(test)]

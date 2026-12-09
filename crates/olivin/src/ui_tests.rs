@@ -251,7 +251,7 @@ pub(crate) fn panel_widths(cx: &TestAppContext, workspace: &Entity<Workspace>) -
     (sidebar.round() as i32, links.round() as i32)
 }
 
-fn double_click(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn double_click(cx: &mut VisualTestContext, key: &str) {
     let position = bounds(cx, key).center();
     for click_count in 1..=2 {
         cx.simulate_event(MouseDownEvent {

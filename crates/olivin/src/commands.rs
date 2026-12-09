@@ -66,6 +66,7 @@ commands! {
     InsertTemplate, "editor:insert-template", "Insert template", None;
     InsertDate, "editor:insert-date", "Insert current date", None;
     InsertTime, "editor:insert-time", "Insert current time", None;
+    OpenFileRecovery, "app:file-recovery", "Open file recovery", None;
 }
 
 pub fn all() -> &'static [Command] {

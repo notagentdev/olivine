@@ -203,6 +203,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:insert-template",
         "editor:insert-date",
         "editor:insert-time",
+        "app:file-recovery",
     ];
     assert_eq!(all().len(), expected.len());
     for id in expected {
