@@ -74,6 +74,10 @@ impl<T: 'static> Modal<T> {
         self.input.read(cx).focus_handle(cx)
     }
 
+    pub(crate) fn select_all<V: 'static>(&self, cx: &mut Context<V>) {
+        self.input.update(cx, |input, cx| input.select_all(cx));
+    }
+
     pub(crate) fn set_rows<V: 'static>(&mut self, mut rows: Vec<T>, cx: &mut Context<V>) {
         rows.truncate(MAX_ROWS);
         self.rows = Rc::new(rows);

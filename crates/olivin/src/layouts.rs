@@ -14,6 +14,8 @@ use crate::switcher::{CreateExtracted, DismissSwitcher, OpenMarked, SelectNext, 
 
 pub(super) struct GroupLayout {
     pub share: f32,
+    pub column: usize,
+    pub height: f32,
     pub tabs: Vec<Target>,
     pub active: Option<usize>,
 }
@@ -37,8 +39,16 @@ fn number(value: &Value) -> Option<f32> {
 }
 
 impl GroupLayout {
-    fn decode(value: &Value) -> Option<Self> {
+    fn decode(value: &Value, position: usize) -> Option<Self> {
         let share = number(value.get("share")?)?;
+        let column = match value.get("column") {
+            Some(value) => index(value)?,
+            None => position,
+        };
+        let height = match value.get("height") {
+            Some(value) => number(value)?,
+            None => 1.,
+        };
         let tabs: Vec<_> = value
             .get("tabs")?
             .as_array()?
@@ -52,13 +62,33 @@ impl GroupLayout {
             Value::Null if tabs.is_empty() => None,
             value => Some(index(value).filter(|at| *at < tabs.len())?),
         };
-        (0. ..=1.).contains(&share).then_some(Self { share, tabs, active })
+        ((0. ..=1.).contains(&share) && (0. ..=1.).contains(&height)).then_some(Self {
+            share,
+            column,
+            height,
+            tabs,
+            active,
+        })
     }
 }
 
 impl Layout {
     fn decode(value: &Value) -> Option<Self> {
-        let groups: Vec<_> = value.get("groups")?.as_array()?.iter().map(GroupLayout::decode).collect::<Option<_>>()?;
+        let groups: Vec<_> = value
+            .get("groups")?
+            .as_array()?
+            .iter()
+            .enumerate()
+            .map(|(position, group)| GroupLayout::decode(group, position))
+            .collect::<Option<_>>()?;
+        if groups.first()?.column != 0
+            || groups.windows(2).any(|pair| {
+                let [a, b] = pair else { return true };
+                if a.column == b.column { a.share != b.share } else { a.column.checked_add(1) != Some(b.column) }
+            })
+        {
+            return None;
+        }
         let focused = index(value.get("focused")?).filter(|at| *at < groups.len())?;
         let width = |key| {
             number(value.get(key)?).map(|width| width.clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH))
@@ -90,6 +120,8 @@ impl Layout {
                 .unwrap_or_default();
             value.insert("tabs".into(), json!(tabs));
             value.insert("share".into(), json!(group.share));
+            value.insert("column".into(), json!(group.column));
+            value.insert("height".into(), json!(group.height));
             value.insert("active".into(), json!(group.active));
             Value::Object(value)
         });

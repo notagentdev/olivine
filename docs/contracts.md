@@ -1651,7 +1651,8 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
   first line of the formula of a block. An arrow key that moves the caret into a formula shows its source: into a
   block from above the caret arrives on its first line, from below on its last line; into a span it arrives at
   the edge of the span it came from.
-- The typesetter is the crate `latex-rust` (MIT or Apache-2.0). Its font, STIX Two Math (SIL Open Font License 1.1),
+- The typesetter is the crate `latex-rust` 2.1 (MIT or Apache-2.0; its 3.x releases need a newer Rust than the
+  pinned one). It reads only its own font, never a font from a note or from the web. Its font, STIX Two Math (SIL Open Font License 1.1),
   is part of the crate: a package of the app carries its `NOTICE`. A formula becomes paths, so no font of the
   system is needed and the three platforms draw the same.
 - Cost. A formula is typeset when its source is seen first; its picture is made again when the size or the colour
@@ -1739,9 +1740,11 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
   new name is left as it is.
 - Before: every note with unsaved text is saved, as before a file is renamed. A note that cannot be saved stops
   the rename with nothing written.
-- How: off the main thread, in one task. Each note is read from the disk, changed and written through the vault
-  (atomically, as every write of a note). The text it had goes to the file recovery as a snapshot first, when the
-  file recovery is on; the interval of the settings does not hold that snapshot back. A note
+- How. A note that is open in a tab when the rename starts is changed through its editor, as one step of undo,
+  and saved as its tab saves. Every other note is changed off the main thread, in one task: it is read from the
+  disk, changed and written through the vault (atomically, as every write of a note); a note whose text changed
+  between the reading and the writing is read and changed once more. The text a note had goes to the file
+  recovery as a snapshot first, when the file recovery is on (`Snapshots::take_forced`, below). A note
   that cannot be read or written is left as it is, and the work goes on. While the task runs the status line says
   "Renaming property…" and a second rename is refused.
 - After: the session takes in the changed notes as it takes in changes from the disk (links, search, graph,
@@ -1750,3 +1753,14 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 - Nothing else is written: no note without the property, no file that is not a note.
 - Not built: a rename of a value, a change of the kind of a property, an undo of the whole rename in one step
   (the file recovery has the text of every changed note).
+
+### olivin-vault: a snapshot that no interval holds back
+
+```rust
+impl Snapshots {
+    /// Keeps `text` as a snapshot of `path` taken at `now`, whatever the interval of the settings is.
+    /// `Ok(false)` and nothing written when the newest snapshot of the note holds the same text.
+    /// It never replaces a snapshot: when one of the second `now` is there, it takes the next free second.
+    pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError>;
+}
+```
