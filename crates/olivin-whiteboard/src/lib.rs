@@ -5,6 +5,7 @@
 //! never every frame.
 
 mod arrange;
+mod cards;
 mod controls;
 mod edge;
 mod interact;
@@ -13,6 +14,7 @@ mod select;
 mod snap;
 
 pub use arrange::Arrange;
+pub use cards::CardInfo;
 pub use controls::{MenuTarget, PickKind};
 
 use std::cell::{Cell, RefCell};
@@ -115,6 +117,8 @@ pub enum WhiteboardEvent {
     /// document.
     OpenFile(String),
 
+    /// The user asked for this address in the browser of the system.
+    OpenUrl(String),
     /// The user pressed the right button: the host shows the menu of what was
     /// pressed, at `position` in the view.
     Menu { target: MenuTarget, position: Point<Pixels> },
@@ -161,7 +165,7 @@ struct Editing {
     editor: Entity<Editor>,
 }
 
-/// A label being written: which link, and the field over it.
+/// A label being written: which link or group, and the field over it.
 struct LabelEdit {
     edge: String,
     editor: Entity<Editor>,
@@ -354,6 +358,137 @@ impl WhiteboardView {
         cx.notify();
     }
 
+    /// The selected cards, in the order of the document.
+    pub fn selected_cards(&self) -> Vec<CardInfo> {
+        self.doc.nodes.iter().filter(|node| self.selected.contains(&node.id)).map(CardInfo::of).collect()
+    }
+
+    /// Every group: its id and its label, in the order of the document.
+    pub fn groups(&self) -> Vec<(String, String)> {
+        self.doc
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeType::Group)
+            .map(|node| (node.id.clone(), node.label.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    /// Selects this card alone and shows it in the whole view. An id that no
+    /// card has changes nothing.
+    pub fn jump_to(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(node) = self.doc.node(id) else {
+            return;
+        };
+        let world = node.rect();
+        self.selected = vec![node.id.clone()];
+        self.links.clear();
+        let mut camera = self.camera();
+        camera.fit(world, self.viewport(), FIT_PADDING);
+        self.camera.set(Some(camera));
+        cx.notify();
+    }
+
+    /// A group around the selected cards, or an empty one with its middle at
+    /// `at`; the group is the selection and its label is in edit, as one undo
+    /// step.
+    pub fn create_group(&mut self, at: Vec2, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let id = cards::create_group(&mut self.doc, &mut self.history, &mut self.selected, at);
+        self.links.clear();
+        cx.emit(WhiteboardEvent::Changed);
+        self.begin_label_edit(id, window, cx);
+    }
+
+    /// Starts the edit of the label of the one selected group.
+    pub fn rename_group(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let [id] = self.selected.as_slice() else {
+            return;
+        };
+        let id = id.clone();
+        if self.doc.node(&id).is_none_or(|node| node.kind != NodeType::Group) {
+            return;
+        }
+        self.begin_label_edit(id, window, cx);
+    }
+
+    /// A file card for `file` with its middle at `at`, selected, as one undo
+    /// step.
+    pub fn add_file_card_at(&mut self, file: String, at: Vec2, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        cards::add_file_card(&mut self.doc, &mut self.history, &mut self.selected, &file, at);
+        self.links.clear();
+        cx.emit(WhiteboardEvent::Changed);
+        cx.notify();
+    }
+
+    /// A web card for `url` with its middle at `at`, selected, as one undo step.
+    /// An address of nothing but white space makes no card.
+    pub fn add_web_card(&mut self, url: &str, at: Vec2, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let added = cards::add_web_card(&mut self.doc, &mut self.history, &mut self.selected, url, at);
+        if added.is_none() {
+            return;
+        }
+        self.links.clear();
+        cx.emit(WhiteboardEvent::Changed);
+        cx.notify();
+    }
+
+    /// Makes the card `id` a file card of `file`: a file card gets another file
+    /// and loses its subpath, a text card becomes a file card and loses its
+    /// text. A group, a web card and an id no card has change nothing.
+    pub fn set_card_file(&mut self, id: &str, file: String, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if cards::set_file(&mut self.doc, &mut self.history, id, &file) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Narrows the file card `id` to a heading or a block; `None` shows the
+    /// whole file. A card of another kind and an id no card has change nothing.
+    pub fn set_card_subpath(&mut self, id: &str, subpath: Option<String>, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if cards::set_subpath(&mut self.doc, &mut self.history, id, subpath.as_deref()) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Gives the web card `id` another address, by the rules of `add_web_card`.
+    pub fn set_card_url(&mut self, id: &str, url: &str, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if cards::set_url(&mut self.doc, &mut self.history, id, url) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Copies the selected cards and the links between two of them, 20 to the
+    /// right and 20 down; the copies are the selection. One undo step.
+    pub fn duplicate_selection(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if cards::duplicate(&mut self.doc, &mut self.history, &mut self.selected) {
+            self.links.clear();
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
     /// The selected links, by id.
     pub fn selected_links(&self) -> Vec<String> {
         self.links.clone()
@@ -454,14 +589,21 @@ impl WhiteboardView {
     }
 
     /// Where the open label edit is drawn, relative to the view: over the
-    /// middle of its link, never narrower than a label field.
+    /// middle of its link, at the place of the label of its group.
     fn label_area(&self) -> Option<Bounds<Pixels>> {
         let label = self.label_edit.as_ref()?;
-        let link = self.doc.edges.iter().find(|link| link.id == label.edge)?;
-        let middle = links::middle(&self.doc, &label.edge)?;
-        let extent = links::label_size(link.label.as_deref().unwrap_or_default());
-        let center = self.camera().world_to_view(middle, self.viewport());
-        let origin = point(px(center.x - extent.x / 2.0), px(center.y - extent.y / 2.0));
+        if let Some(link) = self.doc.edges.iter().find(|link| link.id == label.edge) {
+            let middle = links::middle(&self.doc, &label.edge)?;
+            let extent = links::label_size(link.label.as_deref().unwrap_or_default());
+            let center = self.camera().world_to_view(middle, self.viewport());
+            let origin = point(px(center.x - extent.x / 2.0), px(center.y - extent.y / 2.0));
+            return Some(Bounds { origin, size: size(px(extent.x), px(extent.y)) });
+        }
+        let node = self.doc.node(&label.edge)?;
+        let zoom = self.camera().zoom;
+        let extent = cards::label_extent(node, f32::from(FONT_UI_MEDIUM));
+        let corner = self.camera().world_to_view(node.rect().min, self.viewport());
+        let origin = point(px(corner.x), px(corner.y - extent.y - ABOVE_GAP * zoom));
         Some(Bounds { origin, size: size(px(extent.x), px(extent.y)) })
     }
 
@@ -481,16 +623,20 @@ impl WhiteboardView {
         cx.notify();
     }
 
-    /// Opens the one-line field over the middle of the link `id`, holding its
-    /// label.
+    /// Opens the one-line field over the middle of the link `id`, or at the
+    /// place of the label of the group `id`, holding its label.
     fn begin_label_edit(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        let Some(link) = self.doc.edges.iter().find(|link| link.id == id) else {
-            return;
+        let label = match self.doc.edges.iter().find(|link| link.id == id) {
+            Some(link) => link.label.clone().unwrap_or_default(),
+            // A group carries its own label on the card itself.
+            None => match self.doc.node(&id) {
+                Some(node) if node.kind == NodeType::Group => node.label.clone().unwrap_or_default(),
+                _ => return,
+            },
         };
-        let label = link.label.clone().unwrap_or_default();
         let editor = cx.new(|cx| {
             let mut editor = Editor::single_line(label, "", cx);
             // The field is opened to go on writing at its end.
@@ -503,14 +649,18 @@ impl WhiteboardView {
         cx.notify();
     }
 
-    /// Ends the open label edit, writing its text onto the link as one undo
-    /// step. Does nothing when no label is open.
+    /// Ends the open label edit, writing its text onto the link or the group as
+    /// one undo step. Does nothing when no label is open.
     fn end_label_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(label) = self.label_edit.take() else {
             return;
         };
         let text = label.editor.read(cx).text().to_owned();
-        let changed = links::set_label(&mut self.doc, &mut self.history, &label.edge, &text);
+        let changed = if self.doc.edges.iter().any(|link| link.id == label.edge) {
+            links::set_label(&mut self.doc, &mut self.history, &label.edge, &text)
+        } else {
+            cards::set_label(&mut self.doc, &mut self.history, &label.edge, &text)
+        };
         window.focus(&self.focus_handle);
         if changed {
             cx.emit(WhiteboardEvent::Changed);
@@ -567,11 +717,29 @@ impl WhiteboardView {
             return;
         }
 
+        // A press with the key of the platform on a web card opens its page, at
+        // any zoom and on a read-only board.
+        if event.modifiers.secondary()
+            && let Some(node) = self.doc.node_at(world)
+            && node.kind == NodeType::Link
+        {
+            if let Some(url) = node.url.clone() {
+                cx.emit(WhiteboardEvent::OpenUrl(url));
+            }
+            return;
+        }
+
         if event.click_count >= 2 {
             match self.doc.node_at(world) {
                 Some(node) if node.kind == NodeType::File => {
                     if let Some(file) = node.file.clone() {
                         cx.emit(WhiteboardEvent::OpenFile(file));
+                    }
+                }
+                // The page itself is not shown: gpui has no web view.
+                Some(node) if node.kind == NodeType::Link => {
+                    if let Some(url) = node.url.clone() {
+                        cx.emit(WhiteboardEvent::OpenUrl(url));
                     }
                 }
                 Some(node) if node.kind == NodeType::Text && !locked => {
@@ -589,8 +757,14 @@ impl WhiteboardView {
                 }
                 Some(_) => {}
                 None if !locked => {
-                    // A double click on a link writes its label.
+                    // A double click on a link writes its label, on the label of
+                    // a group that label, and on the empty board leaves a card.
                     if let Some(id) = links::under(&self.doc, world, camera.zoom) {
+                        self.begin_label_edit(id, window, cx);
+                        return;
+                    }
+                    let font_size = f32::from(FONT_UI_MEDIUM);
+                    if let Some(id) = cards::label_at(&self.doc, world, font_size, camera.zoom) {
                         self.begin_label_edit(id, window, cx);
                         return;
                     }
@@ -1320,18 +1494,24 @@ impl Board<'_> {
         let medium = px((f32::from(FONT_UI_MEDIUM) * zoom).max(MIN_FONT_SIZE));
         let (text, muted, faint) = (self.palette.text, self.palette.text_muted, self.palette.text_faint);
         let body = body(node);
-        // The name of a file card and the label of a group stand above the
-        // card, where even a card too small for a line still has room.
+        // The name of a file card, the host of a web card and the label of a
+        // group stand above the card, where even a card too small for a line
+        // still has room.
         match node.kind {
             NodeType::File => {
-                let (paragraph, top) = above(area, file_name(body), small, faint, true, zoom);
+                let name = cards::file_label(body, node.subpath.as_deref());
+                let (paragraph, top) = above(area, &name, small, faint, true, zoom);
+                self.block(paragraph, top, window, cx);
+            }
+            NodeType::Link => {
+                let (paragraph, top) = above(area, cards::host(body), small, faint, true, zoom);
                 self.block(paragraph, top, window, cx);
             }
             NodeType::Group => {
                 let (paragraph, top) = above(area, body, medium, muted, false, zoom);
                 self.block(paragraph, top, window, cx);
             }
-            NodeType::Text | NodeType::Link => {}
+            NodeType::Text => {}
         }
         if width < 1.0 || height < 1.0 {
             return;
@@ -1348,7 +1528,8 @@ impl Board<'_> {
                 // The texts live as long as the board, so the note outlives the
                 // mutable use of the shape cache below.
                 let texts = self.texts;
-                let note = texts.get(body).map_or("", |text| card_body(text));
+                let key = cards::text_key(body, node.subpath.as_deref());
+                let note = texts.get(key.as_ref()).map_or("", |text| card_body(text));
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,
@@ -1662,6 +1843,7 @@ mod tests {
 #[cfg(test)]
 mod arrange_tests;
 #[cfg(test)]
+mod cards_tests;
 mod controls_tests;
 #[cfg(test)]
 mod links_tests;
