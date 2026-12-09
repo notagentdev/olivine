@@ -933,6 +933,7 @@ impl Workspace {
             TabKind::Canvas(view) => view.clone().into_any_element(),
             TabKind::Graph(view) => view.clone().into_any_element(),
             TabKind::Empty => self.empty_tab_document(cx),
+            TabKind::File(view) => view.clone().into_any_element(),
         });
         let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
         let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };
