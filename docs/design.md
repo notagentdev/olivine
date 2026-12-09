@@ -526,3 +526,8 @@ callout run beside and around them as beside lines of text (c).
 address in `text_muted`, and below it the reason in `error` at `FONT_UI_SMALLER` (c). The switch in the settings
 stands with the settings of files and links, with one line of description below its name, as the other switches
 with a description (c).
+
+**Graph: arrows.** With arrows on, a link that is drawn has an arrowhead at the node it points to: a filled
+triangle in the colour and with the alpha of its link, its tip at the rim of that node, 6 long and 5 wide in
+view pixels (c), both multiplied by the link thickness, at most by 3 (c). A link whose part between the two
+rims is shorter than 16 view pixels on screen has no arrowhead (c). The link ends at the base of its arrowhead.
