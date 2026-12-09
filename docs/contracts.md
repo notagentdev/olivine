@@ -1296,3 +1296,38 @@ impl Vault {
 - The view header of a note gets a button (`Ellipsis`, before the button of the mode) that opens the menu of the
   note: "Copy link to block", "Copy embed of block", "Insert template", "Find in note", "Rename file". Each
   runs its command. It has the look of the menu of the file tree.
+
+### olivin (the app): sort order of the file tree
+
+- Six orders (o: "Change sort order"): file name A to Z (the default), file name Z to A, modified time new to
+  old, modified time old to new, created time new to old, created time old to new. In every order the folders of
+  a folder come first, by name A to Z; the order holds for the files. Names are compared as the tree compares
+  them today.
+- The button "Change sort order" of the sidebar's toolbar opens a menu with the six orders; the one in use has a
+  check. The order is kept in the settings file: `"tree_sort": "name" | "name-desc" | "modified" |
+  "modified-asc" | "created" | "created-asc"`, and holds for every vault.
+- The times come from `Vault::times`, one question to the file system per file: asked off the main thread, only
+  while an order by time is in use, once when it is chosen or the vault is opened, and after a change of the
+  vault only for the files that changed. While they are read the tree keeps the order it has. A file whose time
+  is not known comes last.
+
+### olivin (the app): bookmarks
+
+- A bookmark is a file (a note, a whiteboard, any file), a folder or a search. They are kept in
+  `<vault>/.olivin/bookmarks.json`: `{"items": [{"type": "file", "path": "a/Note.md"}, {"type": "folder",
+  "path": "a"}, {"type": "search", "query": "tag:#x"}]}`, each with an optional `"title"`. Keys the app does not
+  know are kept when the file is written. A file that cannot be read is "no bookmarks" and is not overwritten
+  until the user adds one.
+- The bookmarks panel takes the place of the file tree, as the search panel does: a third button beside the two
+  of the header (`Bookmark`), and the command "Show bookmarks" (`bookmarks:open`). A click on a file opens it, on
+  a folder shows the file tree with that folder open and in view, on a search opens the search panel with that
+  query.
+- Adding: "Bookmark" in the menu of a file and of a folder of the tree (it reads "Remove bookmark" when there is
+  one), the commands "Bookmark the active tab" (`bookmarks:bookmark-current-view`) and "Bookmark the current
+  search" (`bookmarks:bookmark-current-search`), and a button at the top of the panel that bookmarks the active
+  tab. The same thing is bookmarked once.
+- The menu of a bookmark: "Rename" (sets its title), "Move up", "Move down", "Remove".
+- A file or folder that the app renames or moves keeps its bookmark; one that is deleted loses it. A bookmark
+  whose file is gone (changed outside the app) is drawn in `text_faint` and says so when clicked.
+- Not built: groups, bookmarks of headings, blocks and graphs, reordering by drag.
+
