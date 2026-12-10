@@ -115,7 +115,7 @@ impl Workspace {
         let Ok(source) = self.note_text(path, cx) else { return self.report(STALE, cx) };
         let Some(range) = mention_range(&source, hit) else { return self.report(STALE, cx) };
         let Some(mention) = source.get(range.clone()) else { return self.report(STALE, cx) };
-        let target = self.session.index().link_text(target, path);
+        let target = self.session.index().link_text_as(target, path, self.link_format);
         let link = if mention == target { format!("[[{target}]]") } else { format!("[[{target}|{mention}]]") };
         let added = link.len() - range.len();
         if self.replace_passage(path, source, &Part::new(range), &link, cx).is_some() {

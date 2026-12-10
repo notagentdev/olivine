@@ -186,6 +186,9 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:goto-tab-8",
         "workspace:goto-tab-9",
         "app:toggle-theme",
+        "app:font-size-increase",
+        "app:font-size-decrease",
+        "app:font-size-reset",
         "app:toggle-links-panel",
         "app:go-back",
         "app:go-forward",
@@ -281,6 +284,7 @@ fn known_command_ids_and_default_keys_are_unique() {
 #[test]
 fn the_default_bindings_keep_the_original_shortcuts() {
     let bound = bindings(&BTreeMap::new());
+    let font_context = Some("Workspace || (Settings && !Capturing)");
     let originals = [
         KeyBinding::new("secondary-n", NewNote, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-n", NewWhiteboard, Some(CONTEXT)),
@@ -295,6 +299,9 @@ fn the_default_bindings_keep_the_original_shortcuts() {
         KeyBinding::new("secondary-alt-left", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-l", ToggleLinksPanel, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-t", ToggleTheme, Some(CONTEXT)),
+        KeyBinding::new("secondary-=", FontSizeIncrease, font_context),
+        KeyBinding::new("secondary--", FontSizeDecrease, font_context),
+        KeyBinding::new("secondary-0", FontSizeReset, font_context),
         KeyBinding::new("secondary-[", GoBack, Some(CONTEXT)),
         KeyBinding::new("secondary-]", GoForward, Some(CONTEXT)),
         KeyBinding::new("secondary-q", Quit, Some(CONTEXT)),

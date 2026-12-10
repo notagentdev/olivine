@@ -61,6 +61,9 @@ commands! {
     ToggleGraphMode, "graph:toggle-mode", "Toggle vault and note graph", Some("secondary-shift-g");
     ToggleLinksPanel, "app:toggle-links-panel", "Toggle links panel", Some("secondary-shift-l");
     ToggleTheme, "app:toggle-theme", "Toggle theme", Some("secondary-shift-t");
+    FontSizeIncrease, "app:font-size-increase", "Increase font size", Some("secondary-=");
+    FontSizeDecrease, "app:font-size-decrease", "Decrease font size", Some("secondary--");
+    FontSizeReset, "app:font-size-reset", "Reset font size", Some("secondary-0");
     GoBack, "app:go-back", "Go back", Some("secondary-[");
     GoForward, "app:go-forward", "Go forward", Some("secondary-]");
     NextTab, "workspace:next-tab", "Next tab", Some("secondary-alt-right");
@@ -164,9 +167,21 @@ pub(crate) fn key_of(command: &Command, hotkeys: &Hotkeys) -> Option<String> {
     }
 }
 
+fn app_context(command: &Command) -> &'static str {
+    match command.id {
+        "app:font-size-increase" | "app:font-size-decrease" | "app:font-size-reset" => {
+            "Workspace || (Settings && !Capturing)"
+        }
+        _ => CONTEXT,
+    }
+}
+
 /// The bindings owned by the app. The editor registers its own defaults.
 pub fn bindings(hotkeys: &BTreeMap<String, Option<String>>) -> Vec<KeyBinding> {
-    COMMANDS.iter().filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)(), CONTEXT)).collect()
+    COMMANDS
+        .iter()
+        .filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)(), app_context(command)))
+        .collect()
 }
 
 /// Replace configured actions, preserving the original order of all other GPUI bindings.
@@ -176,7 +191,7 @@ pub(crate) fn overrides(defaults: &[KeyBinding], old: &Hotkeys, new: &Hotkeys) -
     }
     let commands = COMMANDS
         .iter()
-        .map(|command| (command, CONTEXT))
+        .map(|command| (command, app_context(command)))
         .chain(editor_commands().map(|command| (command, EDITOR_CONTEXT)));
     let mut changed = Vec::new();
     let mut replacements = Vec::new();

@@ -572,7 +572,7 @@ impl Workspace {
             }
             format!("^{id}")
         };
-        let name = self.session.index().link_text(&path, &path);
+        let name = self.session.index().link_text_as(&path, &path, self.link_format);
         let prefix = if embed { "!" } else { "" };
         cx.write_to_clipboard(ClipboardItem::new_string(format!("{prefix}[[{name}#{anchor}]]")));
     }

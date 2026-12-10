@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use std::{collections::BTreeMap, io};
 
 use olivin_editor::{EditorOptions, Mode};
-use olivin_index::SearchSort;
-use olivin_ui::{ThemeCatalog, ThemeMode};
+use olivin_index::{LinkFormat, SearchSort};
+use olivin_ui::{Hue, ThemeCatalog, ThemeMode};
 use olivin_vault::Trash;
 
 use crate::search_panel::{sort_from_key, sort_key};
@@ -18,6 +18,21 @@ pub(crate) const LINKS_WIDTH: f32 = 240.;
 /// The narrowest a panel can be made, and the widest.
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
 pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
+pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
+pub(crate) const MIN_FONT_SIZE: u32 = 10;
+pub(crate) const MAX_FONT_SIZE: u32 = 30;
+
+pub(crate) fn link_format_name(format: LinkFormat) -> &'static str {
+    match format {
+        LinkFormat::Shortest => "shortest",
+        LinkFormat::Relative => "relative",
+        LinkFormat::Absolute => "absolute",
+    }
+}
+
+pub(crate) fn accent_name(accent: Option<Hue>) -> &'static str {
+    accent.map_or("default", Hue::as_str)
+}
 
 /// The tab the right panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -121,6 +136,10 @@ pub(crate) struct Settings {
     pub tab_header: bool,
     /// Whether the strip of buttons at the left edge of the window is drawn.
     pub ribbon: bool,
+    pub link_format: LinkFormat,
+    pub update_links: bool,
+    pub font_size: u32,
+    pub accent: Option<Hue>,
 }
 
 impl Default for Settings {
@@ -156,6 +175,10 @@ impl Default for Settings {
             confirm_delete: false,
             tab_header: true,
             ribbon: true,
+            link_format: LinkFormat::default(),
+            update_links: true,
+            font_size: DEFAULT_FONT_SIZE,
+            accent: None,
         }
     }
 }
@@ -269,6 +292,24 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         confirm_delete: flag("confirm_delete", false),
         tab_header: flag("tab_header", true),
         ribbon: flag("ribbon", true),
+        link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
+            Some("relative") => LinkFormat::Relative,
+            Some("absolute") => LinkFormat::Absolute,
+            _ => LinkFormat::default(),
+        },
+        update_links: flag("update_links", true),
+        font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, font_size),
+        accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
+    }
+}
+
+fn font_size(value: &serde_json::Value) -> u32 {
+    if let Some(size) = value.as_u64() {
+        size.clamp(u64::from(MIN_FONT_SIZE), u64::from(MAX_FONT_SIZE)) as u32
+    } else if value.is_i64() {
+        MIN_FONT_SIZE
+    } else {
+        DEFAULT_FONT_SIZE
     }
 }
 
@@ -321,6 +362,10 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "confirm_delete": settings.confirm_delete,
         "tab_header": settings.tab_header,
         "ribbon": settings.ribbon,
+        "link_format": link_format_name(settings.link_format),
+        "update_links": settings.update_links,
+        "font_size": settings.font_size,
+        "accent": accent_name(settings.accent),
     })
 }
 
@@ -538,6 +583,54 @@ mod tests {
                 written(&file, &format!("{{\"{key}\": {value}}}"));
                 assert_eq!(get(&load_from(&file)), value, "{key}");
             }
+        }
+    }
+
+    #[test]
+    fn new_link_font_and_accent_settings_round_trip_through_the_file() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        let defaults = load_from(&file);
+        assert_eq!(defaults, Settings::default());
+        let json = to_json(&defaults);
+        assert_eq!(json["link_format"], "shortest");
+        assert_eq!(json["update_links"], true);
+        assert_eq!(json["font_size"], 16);
+        assert_eq!(json["accent"], "default");
+
+        for (link_format, name) in
+            [(LinkFormat::Shortest, "shortest"), (LinkFormat::Relative, "relative"), (LinkFormat::Absolute, "absolute")]
+        {
+            for update_links in [false, true] {
+                let settings = Settings { link_format, update_links, ..defaults.clone() };
+                save_to(&file, &settings).unwrap();
+                assert_eq!(read_json(&file)["link_format"], name);
+                assert_eq!(read_json(&file)["update_links"], update_links);
+                assert_eq!(load_from(&file), settings);
+            }
+        }
+        for (font_size, accent) in (10..=30).zip(std::iter::once(None).chain(Hue::ALL.map(Some)).cycle()) {
+            let settings = Settings { font_size, accent, ..defaults.clone() };
+            save_to(&file, &settings).unwrap();
+            let json = read_json(&file);
+            assert_eq!(json["font_size"], font_size);
+            assert_eq!(json["accent"], accent_name(accent));
+            assert_eq!(load_from(&file), settings);
+        }
+    }
+
+    fn read_json(file: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn unrecognized_names_and_bad_font_sizes_read_safely() {
+        let (_dir, file) = temporary();
+        written(&file, r#"{"link_format":"other","accent":"beige","font_size":16.5}"#);
+        assert_eq!(load_from(&file), Settings::default());
+        for (given, expected) in [("-1", 10), ("9", 10), ("31", 30), ("18446744073709551615", 30)] {
+            written(&file, &format!("{{\"font_size\":{given}}}"));
+            assert_eq!(load_from(&file).font_size, expected);
         }
     }
 

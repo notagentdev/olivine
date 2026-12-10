@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::{SuggestKind, SuggestRequest, Suggestion};
-use olivin_index::match_names;
+use olivin_index::{LinkFormat, match_names};
 use olivin_markdown::{Block, block_by_id, id_edit};
 
 use crate::{Session, commands};
@@ -49,6 +49,7 @@ impl Cache {
         from: &VaultPath,
         request: &SuggestRequest,
         recent: &[VaultPath],
+        format: LinkFormat,
         block_text: impl FnOnce(&VaultPath) -> Option<String>,
     ) -> Vec<Suggestion> {
         let index = session.index();
@@ -63,7 +64,7 @@ impl Cache {
                         .map(|path| Suggestion {
                             label: name(path),
                             detail: Some(folder(path)),
-                            insert: index.link_text(path, from),
+                            insert: index.link_text_as(path, from, format),
                         })
                         .collect();
                 }
@@ -111,7 +112,7 @@ impl Cache {
                         if !seen.insert(name.path.clone()) {
                             return None;
                         }
-                        let target = index.link_text(&name.path, from);
+                        let target = index.link_text_as(&name.path, from, format);
                         Some(Suggestion {
                             label: name.label.clone(),
                             detail: Some(name.detail.clone()),

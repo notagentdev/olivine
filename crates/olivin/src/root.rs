@@ -70,6 +70,7 @@ impl Root {
         cx.set_global(ThemeCatalog::load(&file.with_file_name("themes")));
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         olivin_ui::set_theme_mode(settings.theme, cx);
+        olivin_ui::set_accent(settings.accent, cx);
         crate::keys::apply_hotkeys(&settings.hotkeys, cx);
         let agents = olivin_agent_api::Agents::default_file();
         let mut root = Self::with(launch, VaultRegistry::load(), window, cx);

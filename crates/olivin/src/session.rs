@@ -318,6 +318,10 @@ impl Session {
         Ok(path)
     }
 
+    pub(crate) fn update_links(&self) -> bool {
+        self.update_links
+    }
+
     /// Whether `rename` rewrites the links to what it moves. `true` at the start.
     pub fn set_update_links(&mut self, on: bool) {
         self.update_links = on;
