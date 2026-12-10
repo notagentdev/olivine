@@ -24,7 +24,7 @@ mod query_tests;
 mod search;
 mod tags;
 
-pub use edits::{LinkEdit, LinkFormat};
+pub use edits::{LinkEdit, LinkFormat, LinkStyle, NewLink};
 pub use names::{NameMatch, match_names};
 pub use properties::{PropertyCount, PropertyFact, PropertyKind};
 pub use query::{FileFacts, Query};
