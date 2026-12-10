@@ -139,6 +139,74 @@ fn save_creates_the_folder_and_leaves_no_temporary_file() {
 }
 
 #[test]
+fn excluded_is_empty_by_default() {
+    let (_dir, vault) = new_vault();
+    assert!(VaultConfig::load(&vault).excluded.is_empty());
+}
+
+#[test]
+fn excluded_round_trips_and_an_empty_list_writes_no_key() {
+    let (_dir, vault) = new_vault();
+    let mut config = VaultConfig::default();
+    config.excluded = vec!["Archive".into(), "Projects/Old".into(), "Notes/draft.md".into()];
+    config.save(&vault).unwrap();
+    assert_eq!(VaultConfig::load(&vault), config);
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["excluded"], serde_json::json!(["Archive", "Projects/Old", "Notes/draft.md"]));
+
+    config.excluded.clear();
+    config.save(&vault).unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert!(json.get("excluded").is_none());
+    assert_eq!(VaultConfig::load(&vault), config);
+}
+
+#[test]
+fn excluded_entries_are_cleaned() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(
+        config_file(&vault),
+        r#"{"excluded": [" Archive\\ ", "/Projects\\Old/", "", "/", "Archive", 7, null, "Notes/draft.md", "notes/draft.md"]}"#,
+    )
+    .unwrap();
+    assert_eq!(VaultConfig::load(&vault).excluded, vec!["Archive", "Projects/Old", "Notes/draft.md", "notes/draft.md"]);
+    for text in [r#"{"excluded": "Archive"}"#, r#"{"excluded": 3}"#] {
+        fs::write(config_file(&vault), text).unwrap();
+        assert!(VaultConfig::load(&vault).excluded.is_empty());
+    }
+}
+
+#[test]
+fn unknown_keys_survive_a_save_with_excluded() {
+    let (_dir, vault) = new_vault();
+    fs::create_dir_all(vault.root().join(".olivin")).unwrap();
+    fs::write(config_file(&vault), r#"{"future": {"a": 1}, "excluded": ["Archive"]}"#).unwrap();
+    let mut config = VaultConfig::load(&vault);
+    config.excluded.push("Old".into());
+    config.save(&vault).unwrap();
+
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(config_file(&vault)).unwrap()).unwrap();
+    assert_eq!(json["future"]["a"], 1);
+    assert_eq!(json["excluded"], serde_json::json!(["Archive", "Old"]));
+    assert_eq!(VaultConfig::load(&vault), config);
+}
+
+#[test]
+fn is_excluded_covers_an_entry_and_what_lies_below_it() {
+    let mut config = VaultConfig::default();
+    config.excluded = vec!["Archive".into(), "Projects/Old".into(), "Notes/draft.md".into()];
+    assert!(config.is_excluded(&path("Archive")));
+    assert!(config.is_excluded(&path("archive/a.md")));
+    assert!(config.is_excluded(&path("Archive/Sub/b.md")));
+    assert!(config.is_excluded(&path("projects/old/x/y.md")));
+    assert!(config.is_excluded(&path("Notes/draft.md")));
+    assert!(!config.is_excluded(&path("Archives/a.md")));
+    assert!(!config.is_excluded(&path("Notes/other.md")));
+    assert!(!VaultConfig::default().is_excluded(&path("Archive")));
+}
+
+#[test]
 fn unique_notes_default_round_trip_and_unknown_keys() {
     let (_dir, vault) = new_vault();
     let mut config = VaultConfig::load(&vault);

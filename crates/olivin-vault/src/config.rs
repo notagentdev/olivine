@@ -86,6 +86,8 @@ pub struct VaultConfig {
     pub templates: Templates,
     pub recovery: Recovery,
     pub unique: UniqueNotes,
+    /// Folders and files the user keeps out of search, suggestions and the graph: paths from the vault root.
+    pub excluded: Vec<String>,
     rest: Value,
 }
 
@@ -97,6 +99,7 @@ impl PartialEq for VaultConfig {
             && self.templates == other.templates
             && self.recovery == other.recovery
             && self.unique == other.unique
+            && self.excluded == other.excluded
     }
 }
 
@@ -150,6 +153,7 @@ impl VaultConfig {
                 folder: path(&unique, "folder"),
                 template: path(&unique, "template"),
             },
+            excluded: excluded(&json),
             rest: json,
         }
     }
@@ -214,13 +218,43 @@ impl VaultConfig {
                 ("template", optional(&self.unique.template)),
             ],
         );
+        if self.excluded.is_empty() {
+            json.remove("excluded");
+        } else {
+            json.insert("excluded".into(), json!(self.excluded));
+        }
         let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
         Ok(atomic_write(&file(vault), &bytes)?)
+    }
+
+    /// Whether `path` is one of the entries of `excluded` or lies below one.
+    pub fn is_excluded(&self, path: &VaultPath) -> bool {
+        let path = path.as_str().to_lowercase();
+        self.excluded.iter().any(|entry| {
+            let entry = entry.to_lowercase();
+            path.strip_prefix(entry.as_str()).is_some_and(|below| below.starts_with('/') || below.is_empty())
+        })
     }
 }
 
 fn file(vault: &Vault) -> std::path::PathBuf {
     vault.root().join(".olivin").join("config.json")
+}
+
+/// The entries of `excluded`: `/` separators, nothing at the ends, no empty entry, no repeat.
+fn excluded(json: &Value) -> Vec<String> {
+    let Some(entries) = json.get("excluded").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_str) {
+        let entry = entry.replace('\\', "/");
+        let entry = entry.trim_matches(|c: char| c == '/' || c.is_whitespace());
+        if !entry.is_empty() && !out.iter().any(|kept| kept == entry) {
+            out.push(entry.to_string());
+        }
+    }
+    out
 }
 
 fn positive(section: &Value, key: &str) -> Option<u32> {
