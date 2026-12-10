@@ -48,6 +48,20 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
 buttons: Files (`Files`) and Search (`Search`); the one whose panel is shown is `accent_text`. At the right end: the
 toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel is shown.
 
+**Header, the tab part.** The tabs stand above the centre and nowhere else. The tab part of the header starts where
+the centre starts (after the ribbon, the sidebar and the left splitter) and ends where the centre ends (before the
+right splitter and the links panel), with one group as with more.
+
+- The left part of the header is as wide as the ribbon, the sidebar and the left splitter together. On macOS the
+  three buttons of the system and the icon buttons share that width; the room of 80 for the buttons of the system is
+  inside the left part, not added to it. The smallest left part (no ribbon, the sidebar at its smallest width) still
+  holds all of them.
+- While the links panel is shown, the right part of the header is as wide as the right splitter and the links panel
+  together. It is free room that moves the window; the toggle of the links panel (and the caption buttons where the
+  app draws them) is at its right end.
+- While the links panel is hidden, the centre goes to the right edge of the window and the tab part ends at the
+  toggle of the links panel.
+
 **Title bar.** The window has no title bar of the system above the header: the header is the title bar (c).
 
 - macOS: the three buttons of the system float over the left end of the header, in the middle of its height. The
