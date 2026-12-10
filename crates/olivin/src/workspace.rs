@@ -1701,8 +1701,9 @@ impl Workspace {
         let right_width = right_panel.max(right_content);
         let drag = |space| self.title_bar.drag_area(space);
 
-        self.title_bar
-            .strip(&theme)
+        let content = self
+            .title_bar
+            .content(window)
             .child(named(
                 div()
                     .flex()
@@ -1737,8 +1738,8 @@ impl Workspace {
                         |right| right.child(self.title_bar.captions(window, &theme).ml(px(CAPTION_GAP))),
                         |right| right.pr(px(FLOAT_GAP)),
                     ),
-            )
-            .into_any_element()
+            );
+        self.title_bar.strip(&theme).child(content).into_any_element()
     }
 
     /// The line between a panel and the document, 9 wide: the border line and

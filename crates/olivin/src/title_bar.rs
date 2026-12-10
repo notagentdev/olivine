@@ -49,6 +49,10 @@ pub(crate) fn layout(platform: Platform, client_decorations: bool, fullscreen: b
     }
 }
 
+pub(crate) fn content_opacity(active: bool) -> f32 {
+    if active { 1. } else { 0.5 }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Move,
@@ -65,6 +69,8 @@ pub(crate) struct TitleBar {
     pub(crate) client_decorations: bool,
     #[cfg(test)]
     pub(crate) requests: Rc<std::cell::RefCell<Vec<Request>>>,
+    #[cfg(test)]
+    pub(crate) drawn_opacity: Rc<Cell<Option<f32>>>,
 }
 
 impl TitleBar {
@@ -76,6 +82,8 @@ impl TitleBar {
             client_decorations: false,
             #[cfg(test)]
             requests: Rc::default(),
+            #[cfg(test)]
+            drawn_opacity: Rc::default(),
         }
     }
 
@@ -157,6 +165,14 @@ impl TitleBar {
                 )
             },
         )
+    }
+
+    /// The controls dim together; the enclosing strip keeps its background.
+    pub(crate) fn content(&self, window: &Window) -> Div {
+        let opacity = content_opacity(window.is_window_active());
+        #[cfg(test)]
+        self.drawn_opacity.set(Some(opacity));
+        div().flex().size_full().items_center().opacity(opacity)
     }
 
     pub(crate) fn captions(&self, window: &Window, theme: &Theme) -> Div {

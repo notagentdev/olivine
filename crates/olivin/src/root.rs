@@ -266,17 +266,17 @@ impl Render for Root {
             Phase::Workspace(workspace) => return workspace.clone().into_any_element(),
         };
         let layout = self.title_bar.layout(window);
+        let header = self
+            .title_bar
+            .content(window)
+            .pl(px(layout.left_inset))
+            .child(self.title_bar.drag_area(div().flex_1().h_full()))
+            .when(layout.captions, |header| header.child(self.title_bar.captions(window, theme)));
         div()
             .flex()
             .flex_col()
             .size_full()
-            .child(
-                self.title_bar
-                    .strip(theme)
-                    .pl(px(layout.left_inset))
-                    .child(self.title_bar.drag_area(div().flex_1().h_full()))
-                    .when(layout.captions, |strip| strip.child(self.title_bar.captions(window, theme))),
-            )
+            .child(self.title_bar.strip(theme).child(header))
             .child(div().flex_1().min_h(px(0.)).child(content))
             .into_any_element()
     }

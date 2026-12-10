@@ -1,8 +1,10 @@
+use std::cell::Cell;
+
 use gpui::{Entity, Styled, TestAppContext, VisualTestContext, px, size};
 use olivin_vault::VaultRegistry;
 
 use crate::root::{Launch, Root};
-use crate::title_bar::{Layout, Platform, Request, TitleBar, layout};
+use crate::title_bar::{Layout, Platform, Request, TitleBar, content_opacity, layout};
 use crate::ui_tests::{Fixture, bounds, click, double_click, drag, opening, repaint, right_click, titles, workspace};
 
 const BUTTONS: [&str; 3] = ["window-minimize", "window-maximize", "window-close"];
@@ -15,6 +17,12 @@ fn the_header_has_the_page_color(cx: &mut TestAppContext) {
         let mut header = TitleBar::new(Platform::Windows).strip(theme);
         assert_eq!(header.style().background, Some(theme.background.into()));
     });
+}
+
+#[test]
+fn inactive_title_bar_content_has_half_opacity() {
+    assert_eq!(content_opacity(true), 1.);
+    assert_eq!(content_opacity(false), 0.5);
 }
 
 #[test]
@@ -56,6 +64,34 @@ fn start<'a>(
 
 fn open(fixture: &Fixture) -> Launch {
     Launch { open: vec!["a.md".to_string(), "b.md".to_string()], ..opening(fixture) }
+}
+
+#[gpui::test]
+fn the_title_bar_redraws_when_window_activation_changes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    for launch in [Launch::default(), open(&fixture)] {
+        let picker = launch.vault.is_none();
+        let title_bar = TitleBar::new(Platform::Windows);
+        let drawn = title_bar.drawn_opacity.clone();
+        let (root, cx) = start(cx, &fixture, launch, title_bar);
+        check_activation(cx, &drawn);
+        if picker {
+            root.update(cx, Root::loading_for_test);
+            check_activation(cx, &drawn);
+        }
+    }
+}
+
+fn check_activation(cx: &mut VisualTestContext, drawn: &Cell<Option<f32>>) {
+    cx.update(|window, _| window.activate_window());
+    repaint(cx);
+    assert_eq!(drawn.take(), Some(1.));
+    cx.deactivate_window();
+    repaint(cx);
+    assert_eq!(drawn.take(), Some(0.5));
+    cx.update(|window, _| window.activate_window());
+    repaint(cx);
+    assert_eq!(drawn.take(), Some(1.));
 }
 
 #[gpui::test]
