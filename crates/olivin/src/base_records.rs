@@ -126,11 +126,69 @@ fn rebuild(root: &Path, previous: Option<&Records>, index: Arc<LinkIndex>, edits
     Records { rows, index }
 }
 
+pub(super) struct FilteredRecords<F> {
+    rows: Vec<FileRecord>,
+    index: Arc<LinkIndex>,
+    may_read: F,
+}
+
+impl<F: Fn(&str) -> bool> Files for FilteredRecords<F> {
+    fn all(&self) -> &[FileRecord] {
+        &self.rows
+    }
+
+    fn get(&self, path: &VaultPath) -> Option<&FileRecord> {
+        if !(self.may_read)(path.as_str()) {
+            return None;
+        }
+        self.rows.binary_search_by(|row| row.path.cmp(path)).ok().and_then(|i| self.rows.get(i))
+    }
+
+    fn resolve(&self, target: &str, from: &VaultPath) -> Option<VaultPath> {
+        self.index.resolve(target, from).filter(|path| (self.may_read)(path.as_str())).cloned()
+    }
+
+    fn backlinks(&self, path: &VaultPath) -> Vec<VaultPath> {
+        self.index.backlinks(path).into_iter().filter(|back| (self.may_read)(back.as_str())).cloned().collect()
+    }
+}
+
+pub(super) fn filtered_records<F, T>(
+    root: &Path,
+    paths: &[VaultPath],
+    index: Arc<LinkIndex>,
+    mut memory_of: T,
+    may_read: F,
+) -> FilteredRecords<F>
+where
+    F: Fn(&str) -> bool,
+    T: FnMut(&VaultPath) -> Option<String>,
+{
+    let mut rows = Vec::new();
+    for path in paths {
+        if !may_read(path.as_str()) {
+            continue;
+        }
+        let memory = memory_of(path);
+        let mut row = record_with(root, path.clone(), &index, memory.as_deref());
+        for link in &mut row.links {
+            link.path = index.resolve(&link.target, &row.path).filter(|p| may_read(p.as_str())).cloned();
+        }
+        rows.push(row);
+    }
+    FilteredRecords { rows, index, may_read }
+}
+
 fn record(root: &Path, path: VaultPath, index: &LinkIndex) -> FileRecord {
+    record_with(root, path, index, None)
+}
+
+fn record_with(root: &Path, path: VaultPath, index: &LinkIndex, memory: Option<&str>) -> FileRecord {
     let disk = path.to_fs(root);
     let metadata = fs::symlink_metadata(&disk).ok().filter(|metadata| metadata.is_file());
     let (properties, tags) = if path.kind() == FileKind::Note && metadata.is_some() {
-        fs::read_to_string(&disk).ok().map_or_else(Default::default, |text| {
+        let text = memory.map(str::to_owned).or_else(|| fs::read_to_string(&disk).ok());
+        text.map_or_else(Default::default, |text| {
             let properties = olivin_markdown::properties(&text).into_iter().map(|p| (p.key, p.value)).collect();
             (properties, olivin_markdown::parse(&text).tags)
         })

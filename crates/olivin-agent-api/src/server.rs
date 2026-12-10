@@ -154,6 +154,57 @@ impl Drop for Call {
     }
 }
 
+pub struct Answered {
+    slot: Slot<Result<Value, ApiError>>,
+}
+
+impl fmt::Debug for Answered {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Answered").finish_non_exhaustive()
+    }
+}
+
+impl Answered {
+    /// The answer, once `reply` was called or the `Call` was dropped; `None` before that.
+    pub fn take(&self) -> Option<Result<Value, ApiError>> {
+        let mut state = self.slot.state.lock().ok()?;
+        match std::mem::replace(&mut *state, SlotState::Pending) {
+            SlotState::Pending => None,
+            SlotState::Ready(result) => Some(result),
+            SlotState::Dropped => Some(Err(ApiError::new(ErrorCode::Internal, "host dropped call without a reply"))),
+        }
+    }
+}
+
+/// Steps 2 to 4 for `profile`, with an `Ask` counted as `Deny`. `Ok`: the `Call` a host answers, and the place where
+/// its answer arrives. The three methods the server answers itself are `method_not_found` here.
+pub fn local_call(profile: &Profile, method: &str, params: Map<String, Value>) -> Result<(Call, Answered), ApiError> {
+    let Some(method_def) = lookup_method(method).filter(|def| !is_server_method(def.name)) else {
+        return Err(ApiError::new(ErrorCode::MethodNotFound, format!("unknown method: {method}")));
+    };
+    let params = validate_params(method_def, params)?;
+    let to_ask = decide_resources(method_def, &params, profile)?;
+    if let Some(resource) = to_ask.first() {
+        return Err(ApiError::permission_denied(
+            format!("permission denied for {}", method_def.name),
+            rule_for(method_def.name, resource.as_deref()),
+        ));
+    }
+    let slot = new_slot();
+    let call = Call {
+        profile: profile.clone(),
+        client: String::new(),
+        method: method_def,
+        params,
+        slot: Some(Arc::clone(&slot)),
+    };
+    Ok((call, Answered { slot }))
+}
+
+fn is_server_method(name: &str) -> bool {
+    matches!(name, "app.methods" | "app.access" | "events.subscribe")
+}
+
 pub struct Ask {
     profile: String,
     client: String,
@@ -800,6 +851,28 @@ enum AuthOutcome {
     Stopped,
 }
 
+fn decide_resources(
+    method_def: &'static Method,
+    params: &Map<String, Value>,
+    profile: &Profile,
+) -> Result<Vec<Option<String>>, ApiError> {
+    let resources = call_resources(method_def, params);
+    let mut to_ask: Vec<Option<String>> = Vec::new();
+
+    for resource in &resources {
+        match profile.decide(method_def.name, resource.as_deref()) {
+            Decision::Deny => {
+                let needs = rule_for(method_def.name, resource.as_deref());
+                return Err(ApiError::permission_denied(format!("permission denied for {}", method_def.name), needs));
+            }
+            Decision::Ask => to_ask.push(resource.clone()),
+            Decision::Allow => {}
+        }
+    }
+
+    Ok(to_ask)
+}
+
 fn authorize_call(
     method_def: &'static Method,
     params: &Map<String, Value>,
@@ -809,22 +882,10 @@ fn authorize_call(
     conn: &Connection,
     shared: &Shared,
 ) -> AuthOutcome {
-    let resources = call_resources(method_def, params);
-    let mut to_ask: Vec<Option<String>> = Vec::new();
-
-    for resource in &resources {
-        match profile.decide(method_def.name, resource.as_deref()) {
-            Decision::Deny => {
-                let needs = rule_for(method_def.name, resource.as_deref());
-                return AuthOutcome::Deny(ApiError::permission_denied(
-                    format!("permission denied for {}", method_def.name),
-                    needs,
-                ));
-            }
-            Decision::Ask => to_ask.push(resource.clone()),
-            Decision::Allow => {}
-        }
-    }
+    let to_ask = match decide_resources(method_def, params, profile) {
+        Ok(to_ask) => to_ask,
+        Err(err) => return AuthOutcome::Deny(err),
+    };
 
     for resource in to_ask {
         // Re-check in case an earlier `Answer::Always` already allowed this resource.

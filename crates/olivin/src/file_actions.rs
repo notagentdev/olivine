@@ -23,7 +23,7 @@ impl Workspace {
     }
 
     /// Where a delete sends a file: what the settings say.
-    fn deleted_files(&self) -> Trash {
+    pub(super) fn deleted_files(&self) -> Trash {
         self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files)
     }
 
@@ -209,25 +209,38 @@ impl Workspace {
 
     /// Deletes `path` now, closing the tabs it holds and keeping the rest in step.
     pub(super) fn delete_with(&mut self, path: &VaultPath, trash: Trash, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.delete_with_result(path, trash, window, cx) {
+            self.report(error, cx);
+        }
+    }
+
+    pub(super) fn delete_with_result(
+        &mut self,
+        path: &VaultPath,
+        trash: Trash,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if !self.save_before_leaving(cx) {
-            return;
+            return Err(format!("cannot save pending edits before deleting {path}"));
         }
         self.close_path_tabs(path, window, cx);
         self.closed.forget(path);
         let name = path.file_name().to_string();
-        match self.session.delete_as(path, trash) {
-            Ok(change) => {
-                self.bookmarks_forget(path, cx);
-                self.folds_removed(path, cx);
-                self.changed(change, cx);
-                if trash == Trash::Permanent {
-                    self.report(format!("Deleted {name}"), cx);
-                } else {
-                    self.report(format!("Moved {name} to the trash"), cx);
-                }
-            }
-            Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
+        let change = self.session.delete_as(path, trash).map_err(|error| format!("cannot delete {path}: {error}"))?;
+        let deleted = change.paths.clone();
+        self.bookmarks_forget(path, cx);
+        self.folds_removed(path, cx);
+        self.changed(change, cx);
+        for removed in &deleted {
+            self.emit_file_event("file.deleted", removed);
         }
+        if trash == Trash::Permanent {
+            self.report(format!("Deleted {name}"), cx);
+        } else {
+            self.report(format!("Moved {name} to the trash"), cx);
+        }
+        Ok(())
     }
 }
 

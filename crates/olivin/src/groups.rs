@@ -104,6 +104,10 @@ impl Groups {
         }
     }
 
+    pub(super) fn ids(&self) -> Vec<GroupId> {
+        self.ordered.iter().map(|group| group.id).collect()
+    }
+
     pub(super) fn focused(&self) -> GroupId {
         self.focused
     }
@@ -126,7 +130,7 @@ impl Groups {
         MIN_WIDTH * count as f32 + SPLITTER_WIDTH * count.saturating_sub(1) as f32
     }
 
-    fn position(&self, id: GroupId) -> Option<usize> {
+    pub(super) fn position(&self, id: GroupId) -> Option<usize> {
         self.ordered.iter().position(|group| group.id == id)
     }
 
@@ -572,6 +576,7 @@ impl Workspace {
         }
         self.show_mentions(cx);
         self.refresh_unlinked(false, cx);
+        self.emit_active_tab_event();
     }
 
     pub(super) fn take_group_tab(&mut self, index: usize) -> Tab {

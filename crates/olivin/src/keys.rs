@@ -130,7 +130,11 @@ pub(crate) fn save_everything(cx: &mut App) {
     ROOTS.with_borrow(|roots| {
         for root in roots {
             // A window whose view is gone has nothing left to save.
-            root.update(cx, |root, cx| root.save_all(cx)).ok();
+            root.update(cx, |root, cx| {
+                root.save_all(cx);
+                root.stop_agent_server(cx);
+            })
+            .ok();
         }
     });
 }
