@@ -3100,6 +3100,7 @@ pub enum WebViewEvent {
 impl WebView {
     /// Never fails: without a native web view the element shows the stand-in.
     pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    /// `address()` is the new address at once, with or without a native view.
     pub fn load(&mut self, address: &str, cx: &mut Context<Self>);
     pub fn back(&mut self, cx: &mut Context<Self>);
     pub fn forward(&mut self, cx: &mut Context<Self>);
@@ -3110,6 +3111,8 @@ impl WebView {
     /// The owner says in every frame whether the page may be seen: its tab is the shown one and nothing of gpui
     /// is drawn above the tab area.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>);
+    /// The last word of the owner.
+    pub fn shown(&self) -> bool;
     /// Why there is no native web view, if there is none.
     pub fn unavailable(&self) -> Option<&str>;
 }
@@ -3135,6 +3138,37 @@ pub fn normalize_address(text: &str) -> Option<String>;
   stand-in; the library is not a dependency on Linux. The same stand-in shows when Windows has no WebView2 runtime.
 - **Tests** are headless: the address rule, the three-way rule of being shown (with the native view behind a small
   trait so that a test counts the calls), the stand-in, the events. A native view cannot be built in a test window.
+
+### olivin (the app): the web viewer tab
+
+- **A tab kind.** `Target::Web(address)` and `TabKind::Web`. Its view is one `olivin_web_view::WebView`. Like every
+  tab it gets its view when it is shown the first time. It has no file, no save state and no base.
+- **Title and icon.** The title of the page; before the page gave one, the host of the address; with an empty
+  address "Web viewer". The icon is `Window`.
+- **The view header of a web tab** (`docs/design.md`, "Web viewer: the header"): back, forward, reload, the address
+  field, open in the browser. Enter in the field loads `normalize_address` of its text and gives the focus to the
+  page; Escape puts the address of the page back. The field follows `WebViewEvent::Address` while it has no focus.
+- **Layout.** A web tab is saved in a layout as the object `{"web": "<address>"}` among the tabs of its group (a
+  file is a text, the graph is `"graph"`). An address is never read as a path.
+- **Links.** Setting `web_viewer_links` (off at first; row "Open web links in the web viewer" in the settings
+  under the row for pictures from the web): when on, an `http` or `https` address of a note, of a page preview and
+  of a whiteboard card opens as a web tab in the focused group, or shows the web tab that has this address
+  already; any other address, and every address while the setting is off, goes to the system as today.
+- **Commands** (no keys at first): `web-viewer:open` "Web viewer: Open" (a web tab with an empty address, the
+  focus in the field), `web-viewer:back` "Web viewer: Go back", `web-viewer:forward` "Web viewer: Go forward",
+  `web-viewer:reload` "Web viewer: Reload", `web-viewer:focus-address` "Web viewer: Focus address",
+  `web-viewer:copy-address` "Web viewer: Copy address", `web-viewer:open-in-browser` "Web viewer: Open in default
+  browser". The last six act on the shown web tab of the focused group and do nothing elsewhere.
+- **Covering: one rule in one place.** `Workspace::content_covered` is true in a frame in which gpui draws
+  something above the tab area or the mouse must not be lost to a page: the palette, the quick switcher, the
+  settings, a dialog (move, delete, board picker, recovery), the slides, any menu (of a note, of the graph, of a
+  board, of a tab, of the file tree, of the search panel, of the properties), the page preview, a suggestion list
+  of an editor, a drag of a tab, of a file or of a splitter, and any drag gpui knows. In every frame the workspace
+  says to each web view it holds: `set_shown(its tab is the shown tab of its group && !content_covered)`. A new
+  overlay of the app is added to this one function.
+- **Known limits.** While a page has the keyboard, the keys of Olivin do not reach it (the web view of the system
+  takes them); a click outside the page gives the keyboard back. A tooltip that reaches into the page is cut by
+  it. The content of a window that is not active is dimmed, the page is not. On Linux the tab shows the stand-in.
 
 **Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); the reader view, saving a page
 to the vault and ad blocking of the web viewer; a page inside a whiteboard card; functions that plugins add.

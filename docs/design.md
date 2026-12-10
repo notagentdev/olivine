@@ -640,3 +640,11 @@ command palette, unchanged.
 In the middle, one below the other with a gap of 6 (c), each in one line, cut with an ellipsis, at most 480 wide
 (c): the title of the page in `text` at `FONT_UI_MEDIUM`, the address in `text_muted` at `FONT_UI_SMALL`, and,
 only when there is no native web view, the reason in `text_faint` at `FONT_UI_SMALL`. No picture of the page.
+
+**Web viewer: the header.** The view header of a web tab (36 high, `background`). Left: back (`ArrowLeft`),
+forward (`ArrowRight`), reload (`Refresh`), each an icon button. Then the address field: it fills the rest, 26
+high, `RADIUS_S`, fill `control`, a border of 1 in `border` and, with the focus, in `accent`; its text
+`FONT_UI_SMALL` in `text`, the placeholder "Enter an address" in `text_faint`, padding 8 at the left and right
+(c). At the right end: open in the browser (`LinkExternal`). Gaps of 4 between the parts, 8 to the edges (c).
+While the page loads, a line of 2 in `accent` stands at the bottom edge of the header over its full width (c).
+Back and forward have no faint state: the web view does not tell whether it can go.
