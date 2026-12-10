@@ -445,6 +445,16 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     assert_eq!(got["web_viewer_links"], true);
     assert!(crate::settings::load_from(&settings_file).web_viewer_links);
 
+    // The switches of the page Interface and the editor take the same way.
+    for (key, value) in [("ribbon", json!(false)), ("fold_headings", json!(false))] {
+        call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value.clone())])).unwrap();
+        let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
+        assert_eq!(got[key], value);
+    }
+    let settings = crate::settings::load_from(&settings_file);
+    assert!(!settings.ribbon);
+    assert!(!settings.fold_headings);
+
     // 34. web.open (now that web_viewer_links is true)
     assert_eq!(
         call_host(cx, &ws, &p, "web.open", params(&[("url", json!("https://example.com"))])).unwrap(),

@@ -100,6 +100,17 @@ impl SettingsView {
                 "Where pasted and dropped files are put.",
                 stack(button_group(attachments), attachment_field),
             ),
+            Item::row(
+                "confirm-delete",
+                "Confirm file deletion",
+                "Ask before a file or a folder is deleted.",
+                self.switch(
+                    "settings-confirm-delete",
+                    self.confirm_delete,
+                    |this, _, cx| this.toggle_confirm_delete(cx),
+                    cx,
+                ),
+            ),
             Item::row("deleted-files", "Deleted files", "Where a deleted file goes.", button_group(deleted)),
             Item::row(
                 "web-pictures",

@@ -1082,9 +1082,18 @@ impl Workspace {
             "load_web_pictures" => SettingsEvent::LoadWebPictures(next.load_web_pictures),
             "web_viewer_links" => SettingsEvent::WebViewerLinks(next.web_viewer_links),
             "hotkeys" => SettingsEvent::Hotkeys(next.hotkeys),
-            "readable_line_length" | "line_numbers" | "indentation_guides" | "pair_brackets" | "pair_markdown" => {
-                SettingsEvent::EditorOptions(next.editor_options())
-            }
+            "readable_line_length"
+            | "line_numbers"
+            | "indentation_guides"
+            | "pair_brackets"
+            | "pair_markdown"
+            | "fold_headings"
+            | "fold_indent"
+            | "smart_lists"
+            | "indent_with_tabs" => SettingsEvent::EditorOptions(next.editor_options()),
+            "confirm_delete" => SettingsEvent::ConfirmDelete(next.confirm_delete),
+            "tab_header" => SettingsEvent::TabHeader(next.tab_header),
+            "ribbon" => SettingsEvent::Ribbon(next.ribbon),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),
         };
         self.settings_event(&event, window, cx);

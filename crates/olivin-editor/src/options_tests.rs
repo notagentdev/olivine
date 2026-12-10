@@ -13,6 +13,10 @@ fn defaults() {
             indentation_guides: true,
             pair_brackets: true,
             pair_markdown: true,
+            fold_headings: true,
+            fold_indent: true,
+            smart_lists: true,
+            indent_with_tabs: true,
         }
     );
 }
