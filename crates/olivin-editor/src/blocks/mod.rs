@@ -93,6 +93,7 @@ pub mod callout;
 pub mod code;
 pub(crate) mod diagram;
 pub mod embed;
+pub(crate) mod host_block;
 pub mod list;
 pub(crate) mod math;
 #[cfg(test)]
@@ -105,7 +106,8 @@ pub mod table_source;
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Modifiers, MouseButton, Pixels, Point, TextAlign, Window, WindowTextSystem, px,
+    AnyElement, App, Bounds, Context, IntoElement, Modifiers, MouseButton, Pixels, Point, TextAlign, Window,
+    WindowTextSystem, px,
 };
 use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax};
 
@@ -411,6 +413,7 @@ pub struct State {
     pub callout: callout::State,
     pub code: code::State,
     pub(crate) diagram: diagram::State,
+    pub(crate) host: host_block::State,
     pub embed: embed::State,
     pub list: list::State,
     pub(crate) math: crate::math::Cache,
@@ -771,9 +774,10 @@ pub(crate) fn click(owner: Owner, line: &Line, state: &mut State, click: &Click)
 }
 
 /// The inline layer and the first floating menu a block supplies (place 8).
-pub fn element(state: &mut State, cx: &mut Context<Editor>) -> impl Iterator<Item = AnyElement> {
+pub fn element(state: &mut State, cx: &mut Context<Editor>, has_host_views: bool) -> impl Iterator<Item = AnyElement> {
     let inline = embed::element(&mut state.embed, cx);
-    inline.into_iter().chain(menu(state, cx))
+    let menu = menu(state, cx).map(|menu| if has_host_views { gpui::deferred(menu).into_any_element() } else { menu });
+    inline.into_iter().chain(menu)
 }
 
 fn menu(state: &mut State, cx: &mut Context<Editor>) -> Option<AnyElement> {

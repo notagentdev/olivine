@@ -292,6 +292,7 @@ pub enum Alignment { None, Left, Centre, Right }
 ## olivin-index
 
 ```rust
+#[derive(Clone)] // a copy for work off the main thread
 pub struct LinkIndex { /* private */ }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3101,6 +3102,8 @@ pub fn run(
 ```
 
 `ViewResult`, `Column`, `Group`, `Row`, `Summary` and `Problem` are declared in `query.rs`.
+`ViewResult::group_keys` has every key the rows of the view have, before `groupOrder` hides a group, in the order
+the groups have without `groupOrder`; it is empty when the view has no `groupBy`. The menu of the groups reads it.
 
 - **Rows.** Every file of `files` for which the filter of the base and the filter of the view are both true (a
   missing filter is true; `and`, `or`, `not` as the file gives them; a value counts as true by `isTruthy`).
@@ -3116,9 +3119,9 @@ pub fn run(
   with no value. With `groupOrder`: only the groups listed, in that order; `null` in it is the group with no
   value; an empty list shows no group. Without `groupBy` the result is one group without a key.
 - **Summaries.** For each property in `summaries` of the view: the named summary over the values of that column,
-  once for all rows and once per group. The fifteen names of the page (Average, Min, Max, Sum, Range, Median,
-  Stddev for numbers; Earliest, Latest, Range for dates; Checked, Unchecked for booleans; Empty, Filled, Unique
-  for all) are built in; any other name is a formula of the top-level `summaries`, with `values` as the list.
+  once for all rows and once per group. The fifteen rows of the page are fourteen names (Average, Min, Max, Sum,
+  Range, Median, Stddev for numbers; Earliest, Latest, Range for dates; Checked, Unchecked for booleans; Empty,
+  Filled, Unique for all; Range is one name for numbers and for dates). They are built in; any other name is a formula of the top-level `summaries`, with `values` as the list.
 - **Errors do not stop a view.** An expression that does not parse (a filter, a formula, a summary) is reported
   once in `ViewResult::problems` with its place (`filters`, `views[0].filters`, `formulas.ppu`) and its message. A
   filter that does not parse lets every row pass; a formula that does not parse gives an error value in its cells.
@@ -3360,7 +3363,7 @@ pub fn normalize_address(text: &str) -> Option<String>;
   a note that is open in a tab is changed in its editor instead. `MoveFile`: the move of the file tree.
   `NewNote`: a note with these properties, beside the base for `NotePlace::Host`, else in the folder named,
   opened in a new tab. `ViewChanged`: stored and saved.
-  `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fifteen names and the formulas of the
+  `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fourteen names and the formulas of the
   top-level `summaries`, "Rename header…", "Hide". `Menu(Summary)`: the same list of summaries and "None".
   `Menu(Files)`: open, open in a new tab, and the items of a file of the file tree.
 - **Pictures from the web** go through the loader of the editor's pictures, under its setting.
@@ -3369,10 +3372,58 @@ pub fn normalize_address(text: &str) -> Option<String>;
   view" (in a base tab). The menu of a folder in the file tree gets "New base".
 - **Covering.** The menus of the toolbar and the menus the view asks for count in `Workspace::content_covered`.
 
+### olivin-editor: a view of the host inside a note
+
+The editor shows a view that the app made, in the place of an embed or of a fenced code block. The editor does
+not know what the view is. The first use is a base inside a note.
+
+```rust
+/// A view of the host and the height it gets in the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostView { pub view: AnyView, pub height: Pixels }
+
+pub enum Embed { Image(PathBuf), Note { name: String, text: String }, File { name: String }, View(HostView) }
+
+/// A fenced code block the host draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBlock { pub language: String, pub text: String, pub range: Range<usize> }
+
+pub enum EditorEvent { /* as before */, HostBlocksChanged }
+
+impl Editor {
+    /// The languages of the fenced code blocks the host draws, compared without case. None at first.
+    pub fn set_host_languages(&mut self, languages: Vec<String>, cx: &mut Context<Self>);
+    /// The blocks of these languages in the order of the text. `text` is what stands between the two fences,
+    /// `range` its place in the text of the note, in bytes.
+    pub fn host_blocks(&self) -> Vec<HostBlock>;
+    /// One answer for every block of `host_blocks()`, in its order. `None` leaves a block a code block.
+    pub fn set_host_views(&mut self, views: Vec<Option<HostView>>, cx: &mut Context<Self>);
+}
+```
+
+- `Embed::View` is drawn as a picture is: for an embed alone on its line in place of the line, as wide as the
+  column and as high as the answer says; the text of the line shows while the caret or the selection is on the
+  line. Inside other text the embed stays a link, with the view below the text.
+- A host block follows the rule of a Mermaid diagram: Source mode shows the code; Reading shows the view in
+  place of the block; Live Preview shows the view while the caret and the selection are outside the block, and
+  the code while the caret is in it. An arrow key moves the caret into the block as into a diagram.
+- The pointer inside a view belongs to the view: a press there moves no caret and starts no selection of the
+  note. The keys belong to the view while it, or something in it, has the focus. A press on the text of the note
+  gives the focus back to the editor.
+- `HostBlocksChanged` is sent when the list of `host_blocks()` is another one, compared by language and text:
+  after an edit, and after `set_host_languages`. `set_host_views` never sends it. While the list is the same,
+  every view stays with its block, also when the block moves because text above it changed.
+- The host writes into a block with `Editor::edit`, with an `Edit` over the `range` of the block.
+  `text` and `range` are the lines between the two fences, without the line break before the closing fence. An
+  empty block has an empty range at the start of its closing fence: a text written there ends with a line break.
+- In the text of an embedded note the blocks stay code blocks.
+
 ### olivin-editor and olivin (the app): a base inside a note
 
 - `![[File.base]]` shows the first view of that base below its line, `![[File.base#View]]` the view of that name.
   A code block with the language `base` shows the base its text describes; `this` is the note.
+- The app answers the embed with `Embed::View`, and names `base` in `set_host_languages` and answers every
+  block with `set_host_views`.
 - The embedded base is a `BaseView` of the host inside the note, 400 high (c), with the view switch and the
   search of the toolbar and no other button. What it reports is handled as in a base tab. A change of the view
   itself (a column width, a group order) is saved to the `.base` file, or into the code block.
@@ -3398,3 +3449,43 @@ to the vault and ad blocking of the web viewer; a page inside a whiteboard card;
 - The menu bar (`keys.rs`): "About Olivine" is the first entry of the application menu "Olivine", a separator below
   it, then "Quit Olivine". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
   menus and the app draws none, so there the command palette is the way to the dialog.
+
+## Stage 6, beside the waves: whiteboards keep their links on a rename
+
+Until now a rename rewrote the links of notes only (m: `Session::rename`). A file card of a whiteboard kept the
+old path and showed a missing file, and a link in the text of a card broke.
+
+### olivin-canvas
+
+```rust
+impl CanvasDoc {
+    /// Gives every file card whose file moved its new path. `moves` is (old path, new path), each from the
+    /// root of the vault with `/`. The `subpath` of a card stays. Returns how many cards changed.
+    pub fn retarget_files(&mut self, moves: &[(&str, &str)]) -> usize;
+}
+```
+
+### olivin-index
+
+```rust
+impl LinkIndex {
+    /// The edits that keep the links of a text that is no note of the index: `links` are the links of that
+    /// text, `from` is the file that holds it. The rules are those of `rename_edits`.
+    pub fn rename_edits_in(&self, from: &VaultPath, links: &[Link], moves: &[(VaultPath, VaultPath)]) -> Vec<LinkEdit>;
+}
+```
+
+`rename_edits` makes its edits for each note through the same code, so there is one rule.
+
+### olivin (the app): `Session::rename`
+
+- A rename also keeps the links of every whiteboard of the vault, by the steps it takes for a note: the new text
+  is made before the files move, and written after the move with `Vault::replace`.
+- In a whiteboard two things change: a file card whose file moved gets the new path (`retarget_files`), and a
+  link in the text of a text card that would otherwise resolve differently is rewritten (`olivin_markdown::parse`
+  of the text of the card, `rename_edits_in` with the path of the whiteboard, then `set_text`).
+- A whiteboard without a change is not written. A whiteboard that cannot be read, cannot be parsed or cannot be
+  written goes into `Renamed::failed` with the reason, and the rename goes on.
+- The path of a written whiteboard is in `Renamed::change`, and an open tab of it is treated as an open tab of a
+  rewritten note is: it shows the new text, and what the user changed and did not save is not lost.
+

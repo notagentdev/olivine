@@ -77,6 +77,7 @@ use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
 use crate::layout::{Column, Layout, PADDING, Style, scaled_text_width};
 
 pub use blocks::embed::{Embed, WebPicture};
+pub use blocks::host_block::{HostBlock, HostView};
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
@@ -225,6 +226,8 @@ pub enum EditorEvent {
     /// again and calls [`Editor::set_embeds`]. Sent after an edit only, never
     /// when the text was set.
     EmbedsChanged,
+    /// A named block's language or text changed, or a block was added or removed.
+    HostBlocksChanged,
     Suggest(Option<SuggestRequest>),
     Command(String),
     /// A passage in an embedded note, section, or block changed.
@@ -418,6 +421,7 @@ impl Editor {
         }
         // The blocks keep what they drew of the text that is gone no longer.
         self.reset_blocks();
+        self.refresh_host_blocks();
         self.marked = None;
         self.column_x.reset();
         self.reveal.set(true);
@@ -465,6 +469,7 @@ impl Editor {
         if changed {
             cx.emit(EditorEvent::Changed);
             self.embeds_changed(cx);
+            self.host_blocks_changed(cx);
         }
         self.update_suggestions(cx);
         cx.notify();
@@ -1220,6 +1225,7 @@ impl EntityInputHandler for Editor {
         if changed {
             cx.emit(EditorEvent::Changed);
             self.embeds_changed(cx);
+            self.host_blocks_changed(cx);
         }
         self.reveal.set(true);
         self.update_suggestions(cx);
@@ -1281,8 +1287,12 @@ impl Render for Editor {
             "Editor"
         });
 
-        let bar = self.find_bar(window, cx);
-        Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
+        let host_views = self.host_view_layer(cx);
+        let has_host_views = host_views.is_some();
+        let bar = self
+            .find_bar(window, cx)
+            .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() });
+        let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
             .key_context(context)
             .track_focus(&self.focus_handle)
@@ -1534,8 +1544,19 @@ impl Render for Editor {
                 .size_full(),
             )
             .children(self.mentions_element(cx))
-            .children(blocks::element(&mut self.state.borrow_mut(), cx))
-            .children(bar)
+            .children(blocks::element(&mut self.state.borrow_mut(), cx, has_host_views))
+            .children(bar);
+        if let Some(layer) = host_views {
+            // Focus inside the layer cannot dispatch through the editor's key handlers.
+            div()
+                .id(("editor-with-host-views", cx.entity_id()))
+                .size_full()
+                .child(editor)
+                .child(layer)
+                .into_any_element()
+        } else {
+            editor.into_any_element()
+        }
     }
 }
 
