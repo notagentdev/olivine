@@ -3720,7 +3720,7 @@ pub fn endpoints(run_dir: &Path) -> Vec<Endpoint>;
 
 ### olivin-agent-api: the server
 
-No gpui and no async runtime: threads and blocking calls. The host takes its work from `next` on a background thread.
+No gpui and no async runtime: threads and blocking calls. The host takes its work from `recv` on a background thread.
 
 ```rust
 pub struct Server { /* private */ }
@@ -3729,10 +3729,10 @@ impl Server {
     pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server>;
     pub fn port(&self) -> u16;
     /// Blocks until the host has something to do. `None` after `stop`.
-    pub fn next(&self) -> Option<Incoming>;
+    pub fn recv(&self) -> Option<Incoming>;
     /// Sends the event to every connection that subscribed to its kind and whose profile may read every path of it.
     pub fn emit(&self, event: &Event);
-    /// Closes the listener and every connection, deletes the endpoint file, ends `next`. `Drop` does the same.
+    /// Closes the listener and every connection, deletes the endpoint file, ends `recv`. `Drop` does the same.
     pub fn stop(&self);
 }
 
