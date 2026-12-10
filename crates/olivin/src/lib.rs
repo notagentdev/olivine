@@ -142,6 +142,8 @@ mod suggest_tests;
 #[cfg(test)]
 mod tab_drag_tests;
 #[cfg(test)]
+mod tab_size_tests;
+#[cfg(test)]
 mod tags_tests;
 #[cfg(test)]
 mod ui_tests;

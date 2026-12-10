@@ -16,9 +16,9 @@ use crate::{chrome_icon_button, named};
 /// The height of a tab, on the bottom edge of the window header.
 const HEIGHT: f32 = 32.;
 /// No tab is wider than this; a longer title is cut with an ellipsis.
-const MAX_WIDTH: f32 = 200.;
+pub(crate) const MAX_WIDTH: f32 = 200.;
 /// No tab is narrower than this.
-const MIN_WIDTH: f32 = 80.;
+pub(crate) const MIN_WIDTH: f32 = 80.;
 const PADDING_LEFT: f32 = 12.;
 const PADDING_RIGHT: f32 = 8.;
 /// The dot that says the tab has unsaved changes.
@@ -75,6 +75,8 @@ pub struct TabBar {
     press: Option<Press>,
     /// Where the tabs were painted, in tab order.
     rects: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    /// The tab to bring into view in the next frame.
+    reveal: Option<usize>,
     /// Where a dragged tab would go, drawn as a line; the workspace decides.
     place: Option<usize>,
 }
@@ -102,6 +104,7 @@ impl TabBar {
             scroll: ScrollHandle::new(),
             press: None,
             rects: Rc::default(),
+            reveal: None,
             place: None,
         }
     }
@@ -135,7 +138,7 @@ impl TabBar {
         self.focused = focused;
         self.group = group;
         if changed && let Some(index) = active {
-            self.scroll.scroll_to_item(index);
+            self.reveal = Some(index);
         }
         cx.notify();
     }
@@ -164,7 +167,8 @@ impl TabBar {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .flex_shrink_0()
+                // Too little room: every tab gives way down to `MIN_WIDTH`, and the title is cut.
+                .flex_shrink()
                 .h(px(HEIGHT))
                 .relative()
                 .min_w(px(MIN_WIDTH))
@@ -338,16 +342,25 @@ impl Render for TabBar {
         let theme = theme(cx).clone();
         self.rects.borrow_mut().clear();
         let place = self.place;
+        let reveal = self.reveal.take();
         let mut tabs = Vec::with_capacity(self.tabs.len().saturating_mul(2));
+        let mut child = None;
         for (index, label) in self.tabs.iter().enumerate() {
             if place == Some(index) {
                 tabs.push(Self::place_line(&theme));
             }
             tabs.extend(self.divider(index, &theme));
+            if reveal == Some(index) {
+                child = Some(tabs.len());
+            }
             tabs.push(self.tab(index, label, cx));
         }
         if place == Some(self.tabs.len()) {
             tabs.push(Self::place_line(&theme));
+        }
+        // The rules and the place line stand between the tabs, so a tab is not always child `index`.
+        if let Some(child) = child {
+            self.scroll.scroll_to_item(child);
         }
 
         div()
