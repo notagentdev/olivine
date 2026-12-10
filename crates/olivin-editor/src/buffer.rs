@@ -44,6 +44,8 @@ pub struct Buffer {
     redo: Vec<Snapshot>,
     /// The last edit was a single typed character, so the next one joins it.
     merging: bool,
+    /// Whether a modal Insert command has already recorded its undo step.
+    insert_undo: Option<bool>,
     version: u64,
     pub(crate) last_splice: Option<crate::fold::Splice>,
     /// The range the last change filled in the new text, and the text it replaced.
@@ -63,6 +65,7 @@ impl Buffer {
             undo: Vec::new(),
             redo: Vec::new(),
             merging: false,
+            insert_undo: None,
             version: 1,
             last_splice: None,
             last_edit: None,
@@ -240,9 +243,15 @@ impl Buffer {
         self.text.get(offset..).and_then(|rest| rest.chars().next()).is_some_and(is_word)
     }
 
+    /// Groups edits made between entering and leaving Vim Insert mode.
+    pub(crate) fn group_insert_undo(&mut self, on: bool) {
+        self.insert_undo = on.then_some(false);
+        self.merging = false;
+    }
+
     /// Pushes the current state as an undo step, unless it continues the last one.
     fn record(&mut self, merging: bool) {
-        if merging && self.merging {
+        if self.insert_undo == Some(true) || (self.insert_undo.is_none() && merging && self.merging) {
             return;
         }
         self.merging = merging;
@@ -250,6 +259,11 @@ impl Buffer {
     }
 
     fn push_undo(&mut self, before: Snapshot) {
+        if let Some(recorded) = &mut self.insert_undo
+            && std::mem::replace(recorded, true)
+        {
+            return;
+        }
         self.undo.push(before);
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
@@ -264,7 +278,7 @@ impl Buffer {
             start: self.text.len(),
             suffix: self.text.len(),
             steps: Vec::new(),
-            merge_undo: merge_undo && self.merging,
+            merge_undo: self.insert_undo.is_none() && merge_undo && self.merging,
         });
     }
 
@@ -556,6 +570,7 @@ impl Buffer {
         self.anchor = self.clamp_offset(snapshot.anchor);
         self.head = self.clamp_offset(snapshot.head);
         self.merging = false;
+        self.insert_undo = self.insert_undo.map(|_| false);
         self.version += 1;
     }
 
