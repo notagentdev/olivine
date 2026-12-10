@@ -3792,6 +3792,20 @@ What the server does with a request after `auth`, in this order. The host never 
 5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
    method becomes an `Incoming::Call`, and the server waits for `reply` for at most 30 seconds.
 
+A call that does not come over the wire, for the tests of a host and for a caller inside the app:
+
+```rust
+/// Steps 2 to 4 for `profile`, with an `Ask` counted as `Deny`. `Ok`: the `Call` a host answers, and the place where
+/// its answer arrives. The three methods the server answers itself are `method_not_found` here.
+pub fn local_call(profile: &Profile, method: &str, params: serde_json::Map<String, serde_json::Value>) -> Result<(Call, Answered), ApiError>;
+
+pub struct Answered { /* private */ }
+impl Answered {
+    /// The answer, once `reply` was called or the `Call` was dropped; `None` before that.
+    pub fn take(&self) -> Option<Result<serde_json::Value, ApiError>>;
+}
+```
+
 ### olivin-agent-api: the client
 
 ```rust
@@ -3872,7 +3886,7 @@ and fails for a method without one. Rules for all of them:
 | `editor.insert` | The active tab is a note (else `failed`) and `Call::decide("files.write", <its path>)` is `Allow` (else `permission_denied`, with `needs`): `Editor::insert`, which replaces the selection as typing does. | `{"path"}` |
 | `web.open` | `Workspace::open_web_link`. It says no: `failed`. | `{}` |
 | `settings.get` | The settings as the settings file holds them. | the JSON object of the file |
-| `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is. | `{}` |
+| `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is (`Workspace::settings_event`). A key the settings page cannot change, so that no `SettingsEvent` fits: `failed`. | `{}` |
 
 **Events.** The workspace calls `Server::emit` for:
 
