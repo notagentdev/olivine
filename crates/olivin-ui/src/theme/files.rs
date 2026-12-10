@@ -175,6 +175,14 @@ fn parse(json: &str) -> Result<Theme, String> {
     theme.error = color("error")?;
     theme.warning = color("warning")?;
     theme.success = color("success")?;
+    theme.graph_node = theme.text_muted;
+    theme.graph_node_unresolved = theme.text_faint;
+    theme.graph_node_focused = accent;
+    theme.graph_edge_highlight = accent;
+    theme.graph_text = text;
+    theme.graph_edge = blend(page, text, 0.17);
+    theme.canvas_dot = if page.l > 0.5 { blend(page, text, 0.28) } else { theme.border };
+    theme.canvas_card_border = blend(page, text, 0.30);
     Ok(theme)
 }
 
