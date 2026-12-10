@@ -409,6 +409,27 @@ fn translucent_switch_changes_chrome_colors_immediately(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_window_is_asked_for_its_background_only_when_it_changes(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let requests = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).background_requests_for_test());
+    assert_eq!(requests(cx), 1);
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 1, "the same background is not asked for again");
+
+    open_settings(cx, &setup);
+    type_in(cx, "search", "translucent window");
+    click_on(cx, "settings-translucent-window");
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 2);
+    click_on(cx, "settings-translucent-window");
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 3);
+}
+
+#[gpui::test]
 fn saved_translucency_and_startup_notice_load(cx: &mut TestAppContext) {
     let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"translucent_window": true, "startup_notice": true})));
     cx.read(|app| {

@@ -442,6 +442,10 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     #[cfg(test)]
     note_writes: usize,
+    /// The background the window was last asked for, so it is asked for once.
+    background: Option<gpui::WindowBackgroundAppearance>,
+    #[cfg(test)]
+    background_requests: usize,
     active: Option<usize>,
     /// The file last marked active in the sidebar, so it is not rebuilt every frame.
     active_shown: Option<VaultPath>,
@@ -686,6 +690,9 @@ impl Workspace {
             tabs: Vec::new(),
             #[cfg(test)]
             note_writes: 0,
+            background: None,
+            #[cfg(test)]
+            background_requests: 0,
             active: None,
             active_shown: None,
             history: History::new(),
@@ -1850,6 +1857,19 @@ impl Workspace {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_properties_hidden(hidden, cx));
             }
+        }
+    }
+
+    /// Asks the window for this background, unless that is the one it has.
+    fn set_background(&mut self, appearance: gpui::WindowBackgroundAppearance, window: &mut Window) {
+        if self.background == Some(appearance) {
+            return;
+        }
+        self.background = Some(appearance);
+        window.set_background_appearance(appearance);
+        #[cfg(test)]
+        {
+            self.background_requests += 1;
         }
     }
 
@@ -3446,11 +3466,12 @@ impl Render for Workspace {
             self.startup_time = Some(time);
         }
         let translucent = self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window);
-        window.set_background_appearance(if translucent {
+        let background = if translucent {
             gpui::WindowBackgroundAppearance::Blurred
         } else {
             gpui::WindowBackgroundAppearance::Opaque
-        });
+        };
+        self.set_background(background, window);
         self.preview_check();
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
@@ -3883,6 +3904,11 @@ impl Workspace {
                 _ => None,
             })
             .collect()
+    }
+
+    /// How often the window was asked for its background.
+    pub(crate) fn background_requests_for_test(&self) -> usize {
+        self.background_requests
     }
 
     /// The mode of every open note editor, in tab order.
