@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
-use olivin_ui::theme;
+use olivin_ui::{ThemeCatalog, theme, theme_catalog};
 use olivin_vault::VaultRegistry;
 
 use crate::Session;
@@ -65,7 +65,8 @@ pub struct Root {
 impl Root {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let file = settings::path();
-        let settings = settings::load_from(&file);
+        cx.set_global(ThemeCatalog::load(&file.with_file_name("themes")));
+        let settings = settings::load_with_themes(&file, theme_catalog(cx));
         olivin_ui::set_theme_mode(settings.theme, cx);
         crate::keys::apply_hotkeys(&settings.hotkeys, cx);
         let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
@@ -271,8 +272,7 @@ impl Render for Root {
             .size_full()
             .child(
                 self.title_bar
-                    .strip()
-                    .bg(theme.tab_strip)
+                    .strip(theme)
                     .pl(px(layout.left_inset))
                     .child(self.title_bar.drag_area(div().flex_1().h_full()))
                     .when(layout.captions, |strip| strip.child(self.title_bar.captions(window, theme))),

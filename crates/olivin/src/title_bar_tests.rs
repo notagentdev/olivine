@@ -1,4 +1,4 @@
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Styled, TestAppContext, VisualTestContext, px, size};
 use olivin_vault::VaultRegistry;
 
 use crate::root::{Launch, Root};
@@ -6,6 +6,16 @@ use crate::title_bar::{Layout, Platform, Request, TitleBar, layout};
 use crate::ui_tests::{Fixture, bounds, click, double_click, drag, opening, repaint, right_click, titles, workspace};
 
 const BUTTONS: [&str; 3] = ["window-minimize", "window-maximize", "window-close"];
+
+#[gpui::test]
+fn the_header_has_the_page_color(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, cx);
+        let theme = olivin_ui::theme(cx);
+        let mut header = TitleBar::new(Platform::Windows).strip(theme);
+        assert_eq!(header.style().background, Some(theme.background.into()));
+    });
+}
 
 #[test]
 fn title_bar_policy() {

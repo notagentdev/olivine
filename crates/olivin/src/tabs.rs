@@ -147,7 +147,8 @@ impl TabBar {
     fn tab(&self, index: usize, label: &TabLabel, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         let is_active = self.active == Some(index);
-        let (text, muted, faint) = if is_active && self.focused {
+        let active_in_focus = is_active && self.focused;
+        let (text, muted, faint) = if active_in_focus {
             (theme.text, theme.text, theme.text)
         } else {
             (theme.text_muted, theme.text_muted, theme.text_faint)
@@ -174,7 +175,14 @@ impl TabBar {
             group.clone(),
         )
         .text_size(FONT_UI_SMALL);
-        let tab = if is_active {
+        let tab = if active_in_focus {
+            tab.bg(theme.surface)
+                .border_t_1()
+                .border_x_1()
+                .border_color(theme.border)
+                .rounded_t(radius)
+                .text_color(text)
+        } else if is_active {
             tab.bg(theme.background).rounded_t(radius).text_color(text)
         } else {
             tab.rounded(radius).text_color(muted).hover(move |style| style.bg(surface_hover))
