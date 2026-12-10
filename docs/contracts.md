@@ -3122,8 +3122,8 @@ pub fn run(
 - **Errors do not stop a view.** An expression that does not parse (a filter, a formula, a summary) is reported
   once in `ViewResult::problems` with its place (`filters`, `views[0].filters`, `formulas.ppu`) and its message. A
   filter that does not parse lets every row pass; a formula that does not parse gives an error value in its cells.
-- **Cost.** Each expression is parsed once per run. The work is linear in the number of files for a base without
-  `file.backlinks`. A run over 10,000 files with three filters and two formulas is measured once in a test that
+- **Cost.** Each expression is parsed once per run and a formula is evaluated at most once per row. The
+  evaluation is linear in the number of files for a base without `file.backlinks`; the sort adds its n log n. A run over 10,000 files with three filters and two formulas is measured once in a test that
   prints the time.
 
 ### olivin-base-view: the four layouts
