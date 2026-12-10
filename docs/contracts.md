@@ -3044,11 +3044,12 @@ The language of filters, formulas and summaries is one language.
   `formula.name` another formula; `this` the file the base is shown in. The thirteen file properties of the page:
   `backlinks`, `ctime`, `embeds`, `ext`, `file`, `folder`, `links`, `mtime`, `name`, `path`, `properties`, `size`,
   `tags`. Member access `a.b`, index access `a[0]` and `a["b"]`, method calls `a.f(x)`.
-- **Functions.** The 72 of the page "Functions": 16 global (`escapeHTML`, `date`, `duration`, `file`, `html`, `if`,
+- **Functions.** The 68 of the page "Functions": 16 global (`escapeHTML`, `date`, `duration`, `file`, `html`, `if`,
   `image`, `icon`, `link`, `list`, `max`, `min`, `now`, `number`, `today`, `random`), 3 on any value (`isTruthy`,
-  `isType`, `toString`), 5 on a date plus its fields, 14 on text plus its fields, 6 on a number, 14 on a list plus
+  `isType`, `toString`), 5 on a date plus its fields, 14 on text plus its fields, 6 on a number, 13 on a list plus
   its fields (`filter`, `map` and `reduce` see `value`, `index` and `acc`), 2 on a link, 5 on a file plus its
-  fields, 3 on an object, 1 on a regular expression. Each does what the page says.
+  fields, 3 on an object, 1 on a regular expression. Each does what the page says. And `mean()` on a list, which
+  the page "Bases syntax" uses in a summary: 69 in all.
 - **Formulas see formulas.** A formula may use another one; a circle is an error of every formula in it.
 - **Errors.** `parse` gives an error with the byte range and a message. Evaluation never panics and never loops
   without end: a wrong type, an unknown function, a missing property of a missing value give an error value with
