@@ -3,7 +3,7 @@
 use gpui::Context;
 use olivin_editor::Mode;
 
-use super::{Item, SettingsView, button_group};
+use super::{Item, SettingsEvent, SettingsView, button_group};
 
 impl SettingsView {
     pub(super) fn editor_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
@@ -32,6 +32,36 @@ impl SettingsView {
             ),
         ];
         vec![
+            Item::row(
+                "focus-new-tabs",
+                "Always focus new tabs",
+                "Switch to a new tab when you choose Open in new tab.",
+                self.switch(
+                    "settings-focus-new-tabs",
+                    self.focus_new_tabs,
+                    |this, _, cx| {
+                        this.focus_new_tabs = !this.focus_new_tabs;
+                        cx.emit(SettingsEvent::FocusNewTabs(this.focus_new_tabs));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
+                "mode-in-status",
+                "Show editing mode in status bar",
+                "Show the current editing mode and switch modes from the status bar.",
+                self.switch(
+                    "settings-mode-in-status",
+                    self.mode_in_status,
+                    |this, _, cx| {
+                        this.mode_in_status = !this.mode_in_status;
+                        cx.emit(SettingsEvent::ModeInStatus(this.mode_in_status));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
             Item::row(
                 "default-editing-mode",
                 "Default editing mode",

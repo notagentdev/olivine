@@ -221,6 +221,23 @@ fn search_matches_help_and_its_switch_writes_the_setting(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn search_finds_the_new_editor_and_ribbon_switches_by_title(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    for (title, key) in [
+        ("Always focus new tabs", "focus-new-tabs"),
+        ("Show editing mode in status bar", "mode-in-status"),
+        ("Quick switcher", "ribbon-switcher"),
+        ("Graph", "ribbon-graph"),
+        ("New whiteboard", "ribbon-whiteboard"),
+        ("Theme", "ribbon-theme"),
+    ] {
+        type_in(cx, "search", title);
+        bounds(cx, &format!("settings-row-{key}"));
+    }
+}
+
+#[gpui::test]
 fn the_search_shortcut_focuses_the_field_and_escape_clears_then_closes(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &setup);

@@ -1,6 +1,4 @@
-//! Headless tests of the two switches of the window's chrome, the tab header and the
-//! ribbon: a real window on a vault in a temporary folder whose settings file starts with
-//! them either way.
+//! Headless tests for the workspace chrome, with a real window and settings file.
 //!
 //! gpui never clears its debug bounds (`docs/gpui.md`, rule 16), so an element that is gone
 //! is proven by the state of the workspace and by the room the layout gives its neighbours,
@@ -12,9 +10,16 @@ use gpui::{
     Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px, size,
 };
 
+use olivin_editor::Mode;
+use serde_json::{Value, json};
+
 use super::{RIBBON_WIDTH, VIEW_HEADER_HEIGHT};
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, bounds, click, opening, panel_widths, repaint, start, titles, workspace};
+use crate::settings::RIBBON_BUTTONS;
+use crate::ui_tests::{
+    Fixture, active_path, bounds, click, editor_modes, opening, panel_widths, repaint, right_click, row_of, start,
+    titles, workspace,
+};
 use crate::workspace::Workspace;
 
 /// A window on a vault with these files and notes open, its settings the file `json` writes.
@@ -197,4 +202,154 @@ fn both_switches_hold_when_the_app_starts_from_the_file(cx: &mut TestAppContext)
     assert!(ribbon_shown(cx, &ws));
     assert_eq!(wide - bounds(cx, "document").size.width, px(RIBBON_WIDTH), "the switch draws the ribbon at once");
     assert_eq!(bounds(cx, "splitter-left").left(), px(sidebar as f32) + px(RIBBON_WIDTH));
+}
+
+fn saved(fixture: &Fixture) -> Value {
+    serde_json::from_slice(&fs::read(fixture.dir.path().join("settings.json")).unwrap()).unwrap()
+}
+
+fn status_mode(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<&'static str> {
+    cx.read(|app| ws.read(app).status_mode())
+}
+
+#[gpui::test]
+fn the_status_mode_switch_exposes_the_mode_button_on_notes_only(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"], "{}");
+    assert_eq!(status_mode(cx, &ws), None);
+
+    open_settings(cx);
+    flip(cx, "editor", "settings-mode-in-status");
+    assert_eq!(saved(&fixture)["mode_in_status"], true);
+    press(cx, "escape");
+    assert_eq!(status_mode(cx, &ws), Some("Live Preview"));
+    for (mode, title) in
+        [(Mode::Source, "Source mode"), (Mode::Reading, "Reading view"), (Mode::LivePreview, "Live Preview")]
+    {
+        click(cx, "status-mode");
+        repaint(cx);
+        assert_eq!(editor_modes(cx, &ws), [mode]);
+        assert_eq!(status_mode(cx, &ws), Some(title));
+    }
+
+    click(cx, "ribbon-graph");
+    repaint(cx);
+    assert_eq!(status_mode(cx, &ws), None);
+}
+
+fn open_in_new_tab(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str) {
+    right_click(cx, &row_of(cx, ws, name));
+    let menu = cx.read(|app| ws.read(app).sidebar_for_test().read(app).menu_for_test());
+    assert_eq!(menu.first().copied(), Some("Open in new tab"));
+    click(cx, "menu-item-0");
+    repaint(cx);
+}
+
+#[gpui::test]
+fn only_the_new_tab_menu_opens_new_files_in_the_background(cx: &mut TestAppContext) {
+    let fixture =
+        Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three"), ("d.md", "four"), ("e.md", "five")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"], "{}");
+    open_settings(cx);
+    flip(cx, "editor", "settings-focus-new-tabs");
+    assert_eq!(saved(&fixture)["focus_new_tabs"], false);
+    press(cx, "escape");
+
+    let focus = cx.update(|window, app| window.focused(app));
+    assert!(focus.is_some());
+    open_in_new_tab(cx, &ws, "b.md");
+    assert_eq!(titles(cx, &ws), ["a", "b"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_eq!(cx.update(|window, app| window.focused(app)), focus);
+
+    open_in_new_tab(cx, &ws, "b.md");
+    assert_eq!(titles(cx, &ws), ["a", "b"], "the existing tab is reused");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
+    click(cx, &row_of(cx, &ws, "c.md"));
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("c.md"));
+
+    open_settings(cx);
+    flip(cx, "editor", "settings-focus-new-tabs");
+    assert_eq!(saved(&fixture)["focus_new_tabs"], true);
+    press(cx, "escape");
+    open_in_new_tab(cx, &ws, "d.md");
+    assert_eq!(titles(cx, &ws), ["a", "b", "c", "d"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("d.md"));
+    click(cx, &row_of(cx, &ws, "e.md"));
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("e.md"));
+}
+
+#[gpui::test]
+fn the_base_file_menu_also_respects_background_tabs(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, name: Table, order: [file.name]}]\n"),
+        ("Note.md", "Note"),
+    ]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"], r#"{"focus_new_tabs":false}"#);
+    click(cx, "base-cell-0-0");
+    repaint(cx);
+    let focus = cx.update(|window, app| window.focused(app));
+    right_click(cx, "base-cell-0-0");
+    click(cx, "base-file-open-0-true");
+    repaint(cx);
+    assert_eq!(titles(cx, &ws), ["Report", "Note"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Report.base"));
+    assert_eq!(cx.update(|window, app| window.focused(app)), focus);
+}
+
+fn interface_rows(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Vec<&'static str> {
+    let view = cx.read(|app| ws.read(app).settings_view_for_test().cloned()).unwrap();
+    view.update(cx, |view, cx| view.interface_rows_for_test(cx))
+}
+
+#[gpui::test]
+fn each_ribbon_button_can_be_hidden_while_the_ribbon_is_shown(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"], "{}");
+    let first = bounds(cx, "ribbon-switcher").top();
+    assert!(first < bounds(cx, "ribbon-graph").top());
+    let rows = RIBBON_BUTTONS.map(|(_, row, _)| row);
+    open_settings(cx);
+    assert!(interface_rows(cx, &ws).ends_with(&rows));
+    let mut hidden = Vec::new();
+    for (name, row, _) in RIBBON_BUTTONS {
+        flip(cx, "interface", &format!("settings-{row}"));
+        hidden.push(name);
+        assert!(!cx.read(|app| ws.read(app).ribbon_button_shown(name)));
+        assert_eq!(saved(&fixture)["ribbon_hidden"], json!(hidden));
+        if name == "switcher" {
+            assert_eq!(bounds(cx, "ribbon-graph").top(), first);
+        }
+    }
+    flip(cx, "interface", "settings-ribbon");
+    assert!(interface_rows(cx, &ws).iter().all(|row| !rows.contains(row)));
+    flip(cx, "interface", "settings-ribbon");
+    assert!(interface_rows(cx, &ws).ends_with(&rows));
+    assert_eq!(saved(&fixture)["ribbon_hidden"], json!(hidden));
+    for (name, row, _) in RIBBON_BUTTONS {
+        flip(cx, "interface", &format!("settings-{row}"));
+        assert!(cx.read(|app| ws.read(app).ribbon_button_shown(name)));
+    }
+    assert!(saved(&fixture).get("ribbon_hidden").is_none());
+}
+
+#[gpui::test]
+fn the_status_mode_background_tabs_and_hidden_buttons_load_from_the_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (ws, cx) = open(
+        cx,
+        &fixture,
+        &["a.md"],
+        r#"{"mode_in_status":true,"focus_new_tabs":false,"ribbon_hidden":["switcher","graph","whiteboard","theme"]}"#,
+    );
+    assert_eq!(status_mode(cx, &ws), Some("Live Preview"));
+    bounds(cx, "status-mode");
+    for (name, _, _) in RIBBON_BUTTONS {
+        assert!(!cx.read(|app| ws.read(app).ribbon_button_shown(name)));
+    }
+    open_in_new_tab(cx, &ws, "b.md");
+    assert_eq!(titles(cx, &ws), ["a", "b"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
 }
