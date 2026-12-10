@@ -45,7 +45,12 @@ impl Editor {
 
     pub fn set_options(&mut self, options: EditorOptions, cx: &mut Context<Self>) {
         if !self.is_input() && self.options != options {
+            let folds_changed =
+                self.options.fold_headings != options.fold_headings || self.options.fold_indent != options.fold_indent;
             self.options = options;
+            if folds_changed {
+                self.update_fold_options(cx);
+            }
             self.column_x.reset();
             self.reveal.set(true);
             cx.notify();

@@ -86,6 +86,45 @@ fn click(view: &Entity<Editor>, cx: &mut VisualTestContext, at: Point<Pixels>) {
 }
 
 #[gpui::test]
+fn disabled_fold_kinds_open_and_have_no_markers_or_commands(cx: &mut TestAppContext) {
+    let note = format!("{LIST}\n\n{HEADINGS}");
+    let (view, cx) = open(&note, cx);
+    let heading = note.find("# A").unwrap();
+    let log = events(&view, cx);
+    set(&view, cx, &[0, heading]);
+    for (offset, heading_option) in [(heading, true), (0, false)] {
+        view.update(cx, |editor, cx| {
+            let mut options = editor.options();
+            if heading_option {
+                options.fold_headings = false;
+            } else {
+                options.fold_indent = false;
+            }
+            editor.set_options(options, cx);
+        });
+        paint(&view, cx);
+        assert!(!folds(&view, cx).contains(&offset));
+        assert_eq!(
+            log.borrow().iter().filter(|event| matches!(event, EditorEvent::FoldsChanged)).count(),
+            if heading_option { 1 } else { 2 }
+        );
+        let arrow = affordances(&view, cx, offset).0.unwrap();
+        cx.simulate_mouse_move(arrow, None, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(affordances(&view, cx, offset).2, None);
+        click(&view, cx, arrow);
+        move_to(&view, cx, offset);
+        command(&view, cx, "editor:toggle-fold");
+        assert!(!folds(&view, cx).contains(&offset));
+    }
+    set(&view, cx, &[0, heading]);
+    assert!(folds(&view, cx).is_empty());
+    command(&view, cx, "editor:fold-all");
+    assert!(folds(&view, cx).is_empty());
+    assert_eq!(log.borrow().iter().filter(|event| matches!(event, EditorEvent::FoldsChanged)).count(), 2);
+}
+
+#[gpui::test]
 fn heading_scopes_shrink_and_restore_height(cx: &mut TestAppContext) {
     let (view, cx) = open(HEADINGS, cx);
     let b = HEADINGS.find("## B").unwrap();

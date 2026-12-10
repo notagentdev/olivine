@@ -96,6 +96,52 @@ fn the_rule_numbers_each_level_and_skips_bullets() {
 }
 
 #[gpui::test]
+fn smart_lists_off_leaves_enter_and_numbering_plain(cx: &mut TestAppContext) {
+    for source in ["- a", "- ", "- [x] done", "1. a\n2. b"] {
+        let (view, cx) = open(source, cx);
+        view.update(cx, |editor, cx| {
+            editor.set_options(crate::EditorOptions { smart_lists: false, ..editor.options() }, cx);
+            editor.move_to(source.find('\n').unwrap_or(source.len()), cx);
+        });
+        press(&view, cx, "enter");
+        let at = source.find('\n').unwrap_or(source.len());
+        let mut expected = source.to_owned();
+        expected.insert(at, '\n');
+        assert_eq!(text(&view, cx), expected);
+    }
+    let (view, cx) = open("1. a\n2. b\n3. c", cx);
+    view.update(cx, |editor, cx| {
+        editor.set_options(crate::EditorOptions { smart_lists: false, ..editor.options() }, cx)
+    });
+    select(&view, cx, 5..10);
+    press(&view, cx, "backspace");
+    assert_eq!(text(&view, cx), "1. a\n3. c");
+    let (view, cx) = open("1. a\n2. b\n3. c", cx);
+    view.update(cx, |editor, cx| {
+        editor.set_options(crate::EditorOptions { smart_lists: false, ..editor.options() }, cx)
+    });
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("2. x\n".to_owned())));
+    view.update(cx, |editor, cx| editor.move_to(5, cx));
+    press(&view, cx, "secondary-v");
+    assert_eq!(text(&view, cx), "1. a\n2. x\n2. b\n3. c");
+    select(&view, cx, 5..10);
+    press(&view, cx, "backspace");
+    view.update(cx, |editor, cx| editor.move_to(7, cx));
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "1. a\n   2. b\n3. c");
+    let (view, cx) = open("- a\n- b", cx);
+    view.update(cx, |editor, cx| {
+        editor.set_options(crate::EditorOptions { smart_lists: false, ..editor.options() }, cx);
+        editor.move_to(6, cx);
+    });
+    press(&view, cx, "tab");
+    assert_eq!(text(&view, cx), "- a\n  - b");
+    view.update(cx, |editor, cx| editor.move_to(8, cx));
+    press(&view, cx, "shift-tab");
+    assert_eq!(text(&view, cx), "- a\n- b");
+}
+
+#[gpui::test]
 fn enter_numbers_the_items_after_it_and_one_undo_gives_them_back(cx: &mut TestAppContext) {
     let (view, cx) = open("1. a\n2. b\n3. c", cx);
     view.update(cx, |editor, cx| editor.move_to(4, cx));

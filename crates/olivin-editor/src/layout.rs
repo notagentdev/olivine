@@ -772,6 +772,10 @@ impl Layout {
         crate::suggest::query_at(text, caret, self.syntax.update(text))
     }
 
+    pub(crate) fn list_item_at(&mut self, text: &str, offset: usize) -> bool {
+        blocks::list_item_at(self.syntax.update(text), offset)
+    }
+
     /// What the block of the line under `offset` does with a key, if it owns
     /// one (see `blocks`, place 3).
     pub fn keys(&mut self, text: &str, offset: usize, selection: Option<&Range<usize>>) -> blocks::Keys {
