@@ -3928,7 +3928,9 @@ of both kinds are in use.
 
 - **Revisions.** A dual-era server, as the page "Versioning and Compatibility" of revision `2026-07-28` defines it:
   the modern revision `2026-07-28`, and the legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and
-  `2024-11-05` with their handshake.
+  `2024-11-05` with their handshake. `initialize` with a version the server does not have is answered with
+  `2025-11-25`. A modern request with such a version gets the error `-32022` with all five in `supported`. A JSON-RPC
+  batch is taken only after `2025-03-26` was negotiated, the one revision that has it.
 - **Features.** Tools only: `server/discover` (modern), `initialize`, `notifications/initialized` and `ping`
   (legacy), `tools/list`, `tools/call`. Every other method gets the error the specification names for a method a
   server does not have. Nothing but protocol messages goes to standard output; a note for a person goes to standard
@@ -3941,8 +3943,10 @@ of both kinds are in use.
   is any value; the required params are `required`. A tool of the class `read` says so with `readOnlyHint` in the
   revisions that have tool annotations.
 - **A call.** `tools/call` connects to the app on the first call (the choice of app and token is that of the other
-  words of the program) and keeps the connection; a connection that broke is made again on the next call. The result
-  of the method is the JSON as text content, and also `structuredContent` in the revisions that have it. An error of
+  words of the program) and keeps the connection; a connection that broke is made again on the next call. One call
+  runs at a time. The result of the method is the JSON as text content. `structuredContent` holds the same value in
+  `2026-07-28`; in `2025-11-25` and `2025-06-18`, where it must be an object, only when the result is one; in the
+  two older revisions never. An error of
   the API, and `no_app`, `no_token` and `io`, are a tool result with `isError` and the error JSON as text, so the
   model reads `needs` and can tell the user which rule is missing. A tool name the list does not have, or arguments
   that do not fit the method list, are the protocol error the specification names for it.
@@ -3951,5 +3955,7 @@ of both kinds are in use.
 ### Still to write in this stage
 
 The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
-profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and `olivin-cli` in the packages of
-the three systems (`packaging/`).
+profiles, their tokens and rules), with their paragraphs in `docs/design.md`; `olivin-cli` in the packages of the
+three systems (`packaging/`); and a limit of calls per second and connection in the server, with an error
+`rate_limited`: the MCP specification asks a server to limit tool calls, and every call runs on the main thread of
+the window.
