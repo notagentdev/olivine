@@ -6,7 +6,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{
-    Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
+    ClipboardItem, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext,
+    point, px,
 };
 use olivin_agent_api::{Agents, Otherwise, check_rule};
 use olivin_editor::{EditorOptions, Mode};
@@ -135,28 +136,135 @@ fn the_modal_opens_and_closes_and_the_workspace_keys_sleep(cx: &mut TestAppConte
 
 #[gpui::test]
 fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let view = open_settings(cx, &agents.setup);
+    assert_eq!(cx.read(|app| view.read(app).section_for_test()), Section::General);
+    assert!(cx.debug_bounds("settings-row-version").is_some());
+
+    let groups = [
+        (
+            "options",
+            &[
+                ("general", Section::General),
+                ("editor", Section::Editor),
+                ("files", Section::Files),
+                ("appearance", Section::Appearance),
+                ("hotkeys", Section::Hotkeys),
+                ("agents", Section::Agents),
+            ][..],
+        ),
+        (
+            "core-features",
+            &[
+                ("daily", Section::Daily),
+                ("templates", Section::Templates),
+                ("unique", Section::Unique),
+                ("recovery", Section::Recovery),
+            ][..],
+        ),
+    ];
+    let mut above = bounds(cx, "settings-field-search").top();
+    for (group, sections) in groups {
+        let heading = bounds(cx, &format!("settings-group-{group}"));
+        assert!(heading.top() > above);
+        above = heading.top();
+        for (name, expected) in sections {
+            let row = bounds(cx, &format!("settings-section-{name}"));
+            assert!(row.top() > above);
+            above = row.top();
+            section(cx, name);
+            assert_eq!(cx.read(|app| view.read(app).section_for_test()), *expected);
+        }
+    }
+}
+
+#[gpui::test]
+fn search_trims_and_ignores_case_and_groups_matching_rows(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    click_on(cx, "settings-field-search");
+    // Paste in one edit: GPUI keeps debug bounds for rows shown by partial queries.
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("  dAtE FoRmAt  ".to_owned())));
+    press(cx, "secondary-v");
+    let daily = bounds(cx, "settings-row-daily-format");
+    let templates = bounds(cx, "settings-row-templates-date");
+    assert!(daily.bottom() < templates.top());
+    assert!(cx.debug_bounds("settings-row-daily-folder").is_none());
+    assert!(cx.debug_bounds("settings-row-templates-time").is_none());
+    assert!(cx.debug_bounds("settings-row-line-numbers").is_none());
+
+    type_in(cx, "daily-format", "YYYY/MM/DD");
+    assert_eq!(config_file(&setup)["daily"]["format"], "YYYY/MM/DD");
+}
+
+#[gpui::test]
+fn search_matches_help_and_its_switch_writes_the_setting(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "below its text");
+    click_on(cx, "settings-mentions");
+    assert_eq!(saved(&setup)["mentions_in_note"], false);
+}
+
+#[gpui::test]
+fn the_search_shortcut_focuses_the_field_and_escape_clears_then_closes(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &setup);
-    let all = [
-        ("editor", Section::Editor),
-        ("files", Section::Files),
-        ("appearance", Section::Appearance),
-        ("hotkeys", Section::Hotkeys),
-        ("daily", Section::Daily),
-        ("templates", Section::Templates),
-        ("unique", Section::Unique),
-        ("recovery", Section::Recovery),
-    ];
-    for (name, expected) in all {
-        section(cx, name);
+    press(cx, "secondary-f");
+    cx.simulate_input("no such setting");
+    repaint(cx);
+    assert!(cx.debug_bounds("settings-no-results").is_some());
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::Search, app)), "no such setting");
+    press(cx, "escape");
+    assert!(shown(cx, &setup).is_some());
+    assert!(cx.read(|app| view.read(app).text(FieldId::Search, app)).is_empty());
+    press(cx, "escape");
+    assert!(shown(cx, &setup).is_none());
+}
+
+#[gpui::test]
+fn clicking_a_section_clears_the_search(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let view = open_settings(cx, &setup);
+    type_in(cx, "search", "version");
+    section(cx, "editor");
+    assert_eq!(cx.read(|app| view.read(app).section_for_test()), Section::Editor);
+    assert!(cx.read(|app| view.read(app).text(FieldId::Search, app)).is_empty());
+    assert!(cx.debug_bounds("settings-row-default-editing-mode").is_some());
+}
+
+#[gpui::test]
+fn a_custom_page_matches_its_section_name_and_opens_from_the_result(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let view = open_settings(cx, &agents.setup);
+    type_in(cx, "search", "Agent API");
+    assert!(cx.debug_bounds("settings-no-results").is_some());
+    for (key, expected, control) in
+        [("hotkeys", Section::Hotkeys, "settings-field-filter"), ("agents", Section::Agents, "settings-agents-enabled")]
+    {
+        type_in(cx, "search", key);
+        bounds(cx, &format!("settings-row-{key}"));
+        click_on(cx, &format!("settings-open-{key}"));
         assert_eq!(cx.read(|app| view.read(app).section_for_test()), expected);
+        assert!(cx.read(|app| view.read(app).text(FieldId::Search, app)).is_empty());
+        assert!(cx.debug_bounds(control).is_some());
     }
+}
+
+#[gpui::test]
+fn about_opens_the_about_dialog(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    click_on(cx, "settings-about");
+    assert!(shown(cx, &setup).is_none());
+    assert!(cx.debug_bounds("about-version").is_some());
 }
 
 #[gpui::test]
 fn the_editor_mode_and_the_mentions_switch_are_written(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[("a.md", "one"), ("b.md", "two")], &["a.md", "b.md"]);
     open_settings(cx, &setup);
+    section(cx, "editor");
     click_on(cx, "settings-mode-source");
     assert_eq!(editor_modes(cx, &setup.workspace), [Mode::Source, Mode::Source]);
     assert_eq!(saved(&setup)["editor_mode"], "source");
@@ -177,6 +285,7 @@ fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestApp
     let options = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_options_for_test(app));
     assert_eq!(options(cx), [expected; 2]);
     open_settings(cx, &setup);
+    section(cx, "editor");
     type Flag = fn(&mut EditorOptions) -> &mut bool;
     let switches: [(&str, Flag); 5] = [
         ("readable_line_length", |o| &mut o.readable_line_length),
@@ -487,6 +596,7 @@ fn hotkeys_applied_again_swap_keys_and_give_them_back(cx: &mut TestAppContext) {
 fn the_reading_button_puts_the_open_note_in_the_reading_view(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
     open_settings(cx, &setup);
+    section(cx, "editor");
     click_on(cx, "settings-mode-reading");
     assert_eq!(editor_modes(cx, &setup.workspace), [Mode::Reading]);
     assert_eq!(saved(&setup)["editor_mode"], "reading");

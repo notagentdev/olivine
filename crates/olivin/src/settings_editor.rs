@@ -1,0 +1,85 @@
+//! The settings page "Editor".
+
+use gpui::Context;
+use olivin_editor::Mode;
+
+use super::{Item, SettingsView, button_group};
+
+impl SettingsView {
+    pub(super) fn editor_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
+        let mode = self.editor_mode;
+        let buttons = vec![
+            self.button(
+                "settings-mode-live",
+                "Live Preview",
+                mode == Mode::LivePreview,
+                |this, _, cx| this.set_mode(Mode::LivePreview, cx),
+                cx,
+            ),
+            self.button(
+                "settings-mode-source",
+                "Source",
+                mode == Mode::Source,
+                |this, _, cx| this.set_mode(Mode::Source, cx),
+                cx,
+            ),
+            self.button(
+                "settings-mode-reading",
+                "Reading",
+                mode == Mode::Reading,
+                |this, _, cx| this.set_mode(Mode::Reading, cx),
+                cx,
+            ),
+        ];
+        vec![
+            Item::row(
+                "default-editing-mode",
+                "Default editing mode",
+                "How notes open: Live Preview hides the Markdown, Source shows all of it.",
+                button_group(buttons),
+            ),
+            Item::row(
+                "linked-mentions",
+                "Linked mentions in the note",
+                "Show the blocks that link to a note below its text.",
+                self.switch("settings-mentions", self.mentions_in_note, |this, _, cx| this.toggle_mentions(cx), cx),
+            ),
+            Item::row(
+                "page-preview",
+                "Page preview",
+                "Show what a link leads to when the pointer rests on it (in Live Preview and Source with the secondary key down).",
+                self.switch("settings-page-preview", self.page_preview, |this, _, cx| this.toggle_page_preview(cx), cx),
+            ),
+            Item::row(
+                "readable-line-length",
+                "Readable line length",
+                "Keep the text column narrow even in a wide window.",
+                self.editor_switch("settings-readable-line-length", |o| &mut o.readable_line_length, cx),
+            ),
+            Item::row(
+                "line-numbers",
+                "Show line numbers",
+                "Number the source lines to the left of the text while editing.",
+                self.editor_switch("settings-line-numbers", |o| &mut o.line_numbers, cx),
+            ),
+            Item::row(
+                "indentation-guides",
+                "Show indentation guides",
+                "Draw a vertical line from each parent item to its nested items.",
+                self.editor_switch("settings-indentation-guides", |o| &mut o.indentation_guides, cx),
+            ),
+            Item::row(
+                "pair-brackets",
+                "Auto-pair brackets",
+                "Close brackets and quotes as you type or wrap selected text in them.",
+                self.editor_switch("settings-pair-brackets", |o| &mut o.pair_brackets, cx),
+            ),
+            Item::row(
+                "pair-markdown",
+                "Auto-pair Markdown syntax",
+                "Wrap selected text in Markdown marks and close backticks as you type.",
+                self.editor_switch("settings-pair-markdown", |o| &mut o.pair_markdown, cx),
+            ),
+        ]
+    }
+}

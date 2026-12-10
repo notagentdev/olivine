@@ -4,14 +4,12 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px,
-};
+use gpui::{ClipboardItem, Context, Entity, Focusable, SharedString, Subscription, Window, div, prelude::*, px};
 use olivin_agent_api::{Agents, Otherwise, Profile, check_rule, new_token};
 use olivin_editor::Editor;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, icon_button, theme};
 
-use super::{FIELD_WIDTH, SettingsEvent, SettingsView, settings_row};
+use super::{FIELD_WIDTH, Item, SettingsEvent, SettingsView, settings_row};
 use crate::named;
 
 const RULE_FIELD_WIDTH: f32 = 180.;
@@ -548,7 +546,7 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(super) fn agent_rows(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn agent_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
         let Some(section) = &self.agents else { return Vec::new() };
         let theme = theme(cx).clone();
         let mut rows = Vec::new();
@@ -689,7 +687,9 @@ impl SettingsView {
                     cx,
                 ))
                 .into_any_element();
-            let otherwise_row = settings_row("Otherwise", "A call that no rule names.", otherwise_buttons, &theme);
+            let otherwise_row = settings_row("Otherwise", "A call that no rule names.", otherwise_buttons, &theme)
+                .border_b_1()
+                .border_color(theme.border);
 
             let mut rule_rows = Vec::new();
             for list in RuleList::ALL {
@@ -831,7 +831,7 @@ impl SettingsView {
                 .into_any_element(),
         );
 
-        rows
+        rows.into_iter().map(Item::Custom).collect()
     }
 }
 
