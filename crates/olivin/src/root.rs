@@ -42,9 +42,28 @@ use olivin_vault::VaultRegistry;
 
 use crate::Session;
 use crate::picker::{PickerEvent, VaultPicker, folder_name};
-use crate::settings;
+use crate::settings::{self, WindowFrame};
 use crate::title_bar::{Platform, TitleBar};
 use crate::workspace::{Workspace, WorkspaceEvent};
+
+/// The title bar options `main.rs` opens the window with, from the value in the settings file.
+/// The custom frame is transparent and places the traffic lights itself; the native one leaves
+/// the title bar to the system.
+pub fn titlebar_options() -> gpui::TitlebarOptions {
+    let frame = settings::load_with_themes(&settings::path(), &ThemeCatalog::default()).window_frame;
+    titlebar_options_for(frame)
+}
+
+fn titlebar_options_for(frame: WindowFrame) -> gpui::TitlebarOptions {
+    gpui::TitlebarOptions {
+        title: Some("Olivine".into()),
+        appears_transparent: frame == WindowFrame::Custom,
+        traffic_light_position: match frame {
+            WindowFrame::Custom => Some(gpui::point(gpui::px(13.), gpui::px(13.))),
+            WindowFrame::Native => None,
+        },
+    }
+}
 
 /// What the command line asked the app to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -106,7 +125,13 @@ impl Root {
         olivin_ui::set_accent(settings.accent, cx);
         crate::keys::apply_hotkeys(&settings.hotkeys, cx);
         let agents = olivin_agent_api::Agents::default_file();
-        let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
+        let mut root = Self::with_title_bar(
+            launch,
+            VaultRegistry::load(),
+            TitleBar::new(Platform::current(), settings.window_frame),
+            window,
+            cx,
+        );
         if let Phase::Workspace(workspace) = &root.phase {
             let workspace = workspace.clone();
             workspace.update(cx, |workspace, cx| {
@@ -123,7 +148,7 @@ impl Root {
     /// [`Root::new`] with the list of known vaults read from somewhere else:
     /// a test points it at a temporary file instead of the user's own list.
     pub fn with(launch: Launch, registry: VaultRegistry, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_title_bar(launch, registry, TitleBar::new(Platform::current()), window, cx)
+        Self::with_title_bar(launch, registry, TitleBar::new(Platform::current(), WindowFrame::default()), window, cx)
     }
 
     pub(crate) fn with_title_bar(
@@ -424,6 +449,18 @@ mod tests {
         assert_eq!(slow.notice(false), None);
         let at_limit = StartupTime { before: SLOW_START, vault: Duration::ZERO, first_frame: Duration::ZERO };
         assert_eq!(at_limit.notice(true), None);
+    }
+
+    #[test]
+    fn the_custom_frame_is_transparent_and_places_the_traffic_lights() {
+        let custom = titlebar_options_for(WindowFrame::Custom);
+        assert_eq!(custom.title.as_ref().map(|title| title.as_str()), Some("Olivine"));
+        assert!(custom.appears_transparent);
+        assert_eq!(custom.traffic_light_position, Some(gpui::point(gpui::px(13.), gpui::px(13.))));
+        let native = titlebar_options_for(WindowFrame::Native);
+        assert_eq!(native.title.as_ref().map(|title| title.as_str()), Some("Olivine"));
+        assert!(!native.appears_transparent);
+        assert_eq!(native.traffic_light_position, None);
     }
 
     fn args(args: &[&str]) -> Launch {

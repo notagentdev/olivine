@@ -2465,6 +2465,10 @@ impl Workspace {
             focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
             link_format: self.link_format,
+            window_frame: self
+                .settings
+                .as_ref()
+                .map_or(settings::WindowFrame::Custom, |(_, settings)| settings.window_frame),
             update_links: self.session.update_links(),
             use_wikilinks: self.use_wikilinks,
             font_size: self.font_size,
@@ -2570,6 +2574,11 @@ impl Workspace {
             SettingsEvent::LinkFormat(format) => {
                 self.link_format = *format;
                 self.sync_note_settings(cx);
+            }
+            SettingsEvent::WindowFrame(frame) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.window_frame = *frame;
+                }
             }
             SettingsEvent::UpdateLinks(on) => {
                 self.session.set_update_links(*on);

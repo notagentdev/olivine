@@ -53,6 +53,23 @@ pub(crate) fn accent_name(accent: Option<Hue>) -> &'static str {
     accent.map_or("default", Hue::as_str)
 }
 
+/// The style of the window's frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum WindowFrame {
+    /// The frame of the app: the header reaches into the title bar.
+    #[default]
+    Custom,
+    /// The frame of the operating system, above the header.
+    Native,
+}
+
+pub(crate) fn window_frame_name(frame: WindowFrame) -> &'static str {
+    match frame {
+        WindowFrame::Custom => "custom",
+        WindowFrame::Native => "native",
+    }
+}
+
 /// The tab the right panel shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum RightTab {
@@ -176,6 +193,8 @@ pub(crate) struct Settings {
     /// Whether the front matter block is hidden in the note editors.
     pub properties_hidden: bool,
     pub accent: Option<Hue>,
+    /// The frame the window opens with at the next start of the app.
+    pub window_frame: WindowFrame,
 }
 
 impl Default for Settings {
@@ -229,6 +248,7 @@ impl Default for Settings {
             font_size: DEFAULT_FONT_SIZE,
             properties_hidden: false,
             accent: None,
+            window_frame: WindowFrame::default(),
         }
     }
 }
@@ -378,6 +398,10 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         }),
         properties_hidden: json.get("properties_in_document").and_then(serde_json::Value::as_str) == Some("hidden"),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
+        window_frame: match json.get("window_frame").and_then(serde_json::Value::as_str) {
+            Some("native") => WindowFrame::Native,
+            _ => WindowFrame::default(),
+        },
     }
 }
 
@@ -456,6 +480,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "accent": accent_name(settings.accent),
     });
     if let Some(fields) = json.as_object_mut() {
+        fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
         fields.insert("inline_title".into(), settings.inline_title.into());
@@ -759,6 +784,24 @@ mod tests {
         for given in [r#""source""#, r#""other""#, "true", "1", "null"] {
             written(&file, &format!("{{\"properties_in_document\":{given}}}"));
             assert!(!load_from(&file).properties_hidden, "{given}");
+        }
+    }
+
+    #[test]
+    fn the_window_frame_round_trips_and_an_unknown_one_is_custom() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        assert_eq!(to_json(&load_from(&file))["window_frame"], "custom");
+
+        for (frame, name) in [(WindowFrame::Custom, "custom"), (WindowFrame::Native, "native")] {
+            let settings = Settings { window_frame: frame, ..Settings::default() };
+            save_to(&file, &settings).unwrap();
+            assert_eq!(read_json(&file)["window_frame"], name);
+            assert_eq!(load_from(&file).window_frame, frame);
+        }
+        for given in [r#""other""#, "true", "1", "null"] {
+            written(&file, &format!("{{\"window_frame\":{given}}}"));
+            assert_eq!(load_from(&file).window_frame, WindowFrame::Custom, "{given}");
         }
     }
 
