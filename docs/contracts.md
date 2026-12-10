@@ -3948,8 +3948,11 @@ of both kinds are in use.
   `2026-07-28`; in `2025-11-25` and `2025-06-18`, where it must be an object, only when the result is one; in the
   two older revisions never. An error of
   the API, and `no_app`, `no_token` and `io`, are a tool result with `isError` and the error JSON as text, so the
-  model reads `needs` and can tell the user which rule is missing. A tool name the list does not have, or arguments
-  that do not fit the method list, are the protocol error the specification names for it.
+  model reads `needs` and can tell the user which rule is missing. Arguments that do not fit the method list (an
+  unknown name, a missing required param, a wrong kind) are such a tool result too, with the sentence that names the
+  param: the specification counts them as input the model can correct. The protocol error `-32602` is for a tool
+  name the list does not have and for a request that is no tool call of the schema (arguments that are no object).
+  A modern request that names a legacy revision gets `-32602` with the hint to start with `initialize`.
 - `tools/list` needs no running app.
 
 ### Still to write in this stage
