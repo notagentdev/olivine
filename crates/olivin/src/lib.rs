@@ -56,6 +56,7 @@ pub fn init(cx: &mut App) {
     search_panel::init(cx);
     settings_view::init(cx);
     properties::init(cx);
+    workspace::inline_title::init(cx);
     workspace::recovery::init(cx);
 }
 

@@ -59,6 +59,8 @@ pub(crate) mod file_view;
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
 mod groups;
+#[path = "inline_title.rs"]
+pub(crate) mod inline_title;
 #[path = "layouts.rs"]
 mod layouts;
 #[path = "note_menu.rs"]
@@ -250,6 +252,7 @@ struct Tab {
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
     note_bases: base_embed::NoteBases,
+    inline_title: Option<inline_title::InlineTitle>,
 }
 
 impl Borrow<Target> for Tab {
@@ -269,6 +272,7 @@ impl Tab {
             handled_changes: 0,
             file_texts: HashMap::new(),
             note_bases: base_embed::NoteBases::default(),
+            inline_title: None,
         }
     }
 
@@ -396,6 +400,7 @@ pub struct Workspace {
     monospace_font: String,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
+    inline_title: bool,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
@@ -653,6 +658,7 @@ impl Workspace {
             text_font: String::new(),
             monospace_font: String::new(),
             properties_hidden: false,
+            inline_title: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
@@ -966,6 +972,7 @@ impl Workspace {
             self.start_base_records(cx);
             self.query_base(base, cx);
         }
+        self.sync_inline_title(index, cx);
         self.connect_note_bases(index, window, cx);
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
@@ -1641,6 +1648,7 @@ impl Workspace {
         self.refresh_code_font(cx);
         self.apply_all_file_types(settings.all_file_types, cx);
         self.apply_properties_hidden(settings.properties_hidden, cx);
+        self.apply_inline_title(settings.inline_title, cx);
         olivin_ui::set_accent(settings.accent, cx);
         self.sync_note_settings(cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
@@ -1683,6 +1691,7 @@ impl Workspace {
         settings.monospace_font.clone_from(&self.monospace_font);
         settings.all_file_types = self.session.all_file_types;
         settings.properties_hidden = self.properties_hidden;
+        settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
         settings.sidebar_width = self.sidebar_width;
@@ -1739,6 +1748,14 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_mode(mode, cx));
+            }
+            if let Some(title) = &tab.inline_title {
+                if mode == Mode::Reading
+                    && let Some(path) = tab.path()
+                {
+                    title.reset(path.stem(), cx);
+                }
+                title.set_mode(mode, cx);
             }
         }
     }
@@ -1804,6 +1821,9 @@ impl Workspace {
         for tab in &self.tabs {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_scale(scale, cx));
+                if let Some(title) = &tab.inline_title {
+                    title.attach(view, scale, cx);
+                }
             }
         }
     }
@@ -2396,6 +2416,7 @@ impl Workspace {
                 .map(|(_, settings)| settings.ribbon_hidden.clone())
                 .unwrap_or_default(),
             mode_in_status: self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status),
+            inline_title: self.inline_title,
             focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
             link_format: self.link_format,
@@ -2472,6 +2493,7 @@ impl Workspace {
                     settings.mode_in_status = *on;
                 }
             }
+            SettingsEvent::InlineTitle(on) => self.apply_inline_title(*on, cx),
             SettingsEvent::FocusNewTabs(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.focus_new_tabs = *on;
@@ -2710,6 +2732,9 @@ impl Workspace {
             let Some(path) = tab.path().cloned() else { continue };
             if let Some((_, to)) = renamed.moves.iter().find(|(old, _)| *old == path) {
                 tab.target = Target::File(to.clone());
+                if let Some(title) = &tab.inline_title {
+                    title.reset(to.stem(), cx);
+                }
                 if let TabKind::File(view) = &tab.kind {
                     view.update(cx, |view, cx| view.set_path(to.clone(), cx));
                 }
@@ -3212,6 +3237,7 @@ impl Workspace {
         match event {
             EditorEvent::Changed => self.note_changed(index, view, cx),
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
+            EditorEvent::LeadRequested => self.focus_inline_title(index, window, cx),
             EditorEvent::FoldsChanged => self.folds_changed(index, cx),
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
             EditorEvent::HostBlocksChanged => self.refresh_base_blocks(index, cx),
@@ -3918,6 +3944,9 @@ impl Workspace {
 /// extension, a folder takes the name as it is.
 fn rename_target(from: &VaultPath, name: &str, is_dir: bool) -> Option<VaultPath> {
     let name = name.trim();
+    if name.contains(['/', '\\']) {
+        return None;
+    }
     let new_name = match (is_dir, from.extension()) {
         (false, Some(extension)) => format!("{name}.{extension}"),
         _ => name.to_string(),
@@ -4189,6 +4218,7 @@ mod tests {
         assert_eq!(rename_target(&path("idea.canvas"), "board", false), Some(path("board.canvas")));
         assert_eq!(rename_target(&path("notes"), "drafts", true), Some(path("drafts")));
         assert_eq!(rename_target(&path("notes"), "..", true), None);
+        assert_eq!(rename_target(&path("notes/idea.md"), "subfolder/plan", false), None);
     }
 
     #[test]

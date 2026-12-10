@@ -470,6 +470,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("properties_in_document", json!("other"), json!("source")),
         ("accent", json!("blue"), json!("blue")),
         ("mode_in_status", json!(true), json!(true)),
+        ("inline_title", json!(true), json!(true)),
         ("focus_new_tabs", json!(false), json!(false)),
         ("ribbon_hidden", json!(["theme", "switcher"]), json!(["switcher", "theme"])),
     ] {
@@ -487,6 +488,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("all_file_types", json!("false")),
         ("properties_in_document", json!(true)),
         ("mode_in_status", json!("true")),
+        ("inline_title", json!("true")),
         ("focus_new_tabs", json!(0)),
         ("ribbon_hidden", json!("switcher")),
         ("ribbon_hidden", json!(["switcher", "other"])),
@@ -495,6 +497,9 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
             call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidParams, "{key}");
     }
+    let titles = cx.read(|app| ws.read(app).note_inline_titles_for_test());
+    assert!(!titles.is_empty());
+    assert!(titles.into_iter().all(|show| show));
     call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("ribbon_hidden")), ("value", json!([]))])).unwrap();
     let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(&settings_file).unwrap()).unwrap();

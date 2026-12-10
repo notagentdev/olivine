@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{AnyView, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use olivin_core::Edit;
 use olivin_ui::IconName;
 
@@ -362,8 +362,16 @@ fn typing_at_the_end_of_a_folded_big_note_is_fast(cx: &mut TestAppContext) {
     assert_eq!(note.len(), 303_890);
     let (view, cx) = open(&note, cx);
     let headings: Vec<_> = note.match_indices("# A heading").map(|(offset, _)| offset).collect();
-    for offsets in [&[][..], headings.as_slice()] {
-        view.update(cx, |v, cx| v.set_text(note.clone(), cx));
+    let title = cx.new(|cx| Editor::single_line_heading("Big note".into(), cx));
+    let lead = crate::HostView { view: title.into(), height: px(40.) };
+    for (offsets, lead) in
+        [(&[][..], None), (headings.as_slice(), None), (&[][..], Some(lead.clone())), (headings.as_slice(), Some(lead))]
+    {
+        let has_lead = lead.is_some();
+        view.update(cx, |v, cx| {
+            v.set_lead(lead, cx);
+            v.set_text(note.clone(), cx);
+        });
         set(&view, cx, offsets);
         assert_eq!(folds(&view, cx), offsets);
         move_to(&view, cx, note.len());
@@ -374,7 +382,7 @@ fn typing_at_the_end_of_a_folded_big_note_is_fast(cx: &mut TestAppContext) {
         let elapsed = start.elapsed();
         let stages = crate::timing::take();
         println!(
-            "editor: one character typed at the end of {} bytes with {} headings folded took {elapsed:?} ({:?} in layout syntax)",
+            "editor: one character typed at the end of {} bytes with lead={has_lead}, {} headings folded took {elapsed:?} ({:?} in layout syntax)",
             note.len(),
             offsets.len(),
             crate::timing::of(&stages, "syntax")

@@ -340,6 +340,7 @@ impl Workspace {
         current.monospace_font.clone_from(&self.monospace_font);
         current.all_file_types = self.session.all_file_types;
         current.properties_hidden = self.properties_hidden;
+        current.inline_title = self.inline_title;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
         current.sidebar_width = self.sidebar_width;
@@ -1114,6 +1115,7 @@ impl Workspace {
             "tab_header" => SettingsEvent::TabHeader(next.tab_header),
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
             "mode_in_status" => SettingsEvent::ModeInStatus(next.mode_in_status),
+            "inline_title" => SettingsEvent::InlineTitle(next.inline_title),
             "focus_new_tabs" => SettingsEvent::FocusNewTabs(next.focus_new_tabs),
             "ribbon_hidden" => {
                 if let Some((_, settings)) = &mut self.settings {

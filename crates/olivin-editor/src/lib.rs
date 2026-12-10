@@ -34,6 +34,8 @@ mod html_block_tests;
 mod html_tests;
 pub mod inline;
 pub mod layout;
+#[cfg(test)]
+mod lead_tests;
 mod math;
 #[cfg(test)]
 mod math_tests;
@@ -232,6 +234,8 @@ pub enum EditorEvent {
     EmbedsChanged,
     /// A named block's language or text changed, or a block was added or removed.
     HostBlocksChanged,
+    /// Up was pressed on the first drawn line while a lead is set.
+    LeadRequested,
     Suggest(Option<SuggestRequest>),
     Command(String),
     /// A passage in an embedded note, section, or block changed.
@@ -277,6 +281,8 @@ pub struct Editor {
     reveal: Rc<Cell<bool>>,
     /// `Some` for a one-line field, holding the placeholder shown while it is empty.
     input: Option<SharedString>,
+    heading_input: bool,
+    lead: Option<HostView>,
     /// The range the IME is composing, in bytes.
     marked: Option<Range<usize>>,
     /// The column a run of up/down keeps.
@@ -328,6 +334,8 @@ impl Editor {
             scroll_x: Rc::new(Cell::new(px(0.))),
             reveal: Rc::new(Cell::new(true)),
             input: None,
+            heading_input: false,
+            lead: None,
             marked: None,
             column_x: Column::default(),
             selecting: false,
@@ -363,6 +371,15 @@ impl Editor {
         editor
     }
 
+    /// A one-line field drawn as a level-one heading, scaled with note text and
+    /// read-only in Reading mode.
+    pub fn single_line_heading(text: String, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::single_line(text, "", cx);
+        editor.heading_input = true;
+        editor.layout.borrow_mut().heading_input = true;
+        editor
+    }
+
     /// Whether this is a one-line input field.
     fn is_input(&self) -> bool {
         self.input.is_some()
@@ -373,10 +390,10 @@ impl Editor {
         self.mode
     }
 
-    /// Switches between Live Preview, the Markdown source and the reading view. A one-line field
-    /// has no modes. The text, the caret, the selection and the undo history stay.
+    /// Switches between Live Preview, the Markdown source and the reading view. Ordinary one-line
+    /// fields have no modes. The text, the caret, the selection and the undo history stay.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.is_input() || self.mode == mode {
+        if (self.is_input() && !self.heading_input) || self.mode == mode {
             return;
         }
         self.mode = mode;
@@ -390,9 +407,9 @@ impl Editor {
         cx.notify();
     }
 
-    /// Scales the note's text and maximum column width, but not a one-line field.
+    /// Scales the note's text and maximum column width, and headings in one-line fields.
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
-        if self.is_input() || scale.is_nan() {
+        if (self.is_input() && !self.heading_input) || scale.is_nan() {
             return;
         }
         let scale = scale.clamp(0.5, 4.);
@@ -473,6 +490,16 @@ impl Editor {
         let offset = self.buffer.clamp_offset(offset);
         self.buffer.move_to(offset, false);
         self.moved(from, cx);
+    }
+
+    /// Puts one caret at the start of the text and takes focus.
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.collapse();
+        self.buffer.move_to(0, false);
+        self.after_move(cx);
+        self.scroll.set(px(0.));
+        self.reveal.set(false);
+        window.focus(&self.focus_handle);
     }
 
     /// Selects the whole text. Emits nothing.
@@ -635,6 +662,13 @@ impl Editor {
             return self.scroll_lines(-1., cx);
         }
         if self.suggest_move(-1, cx) {
+            return;
+        }
+        if self.lead.is_some() && self.layout.borrow().line_target(self.buffer.cursor(), -1.).is_none() {
+            self.scroll.set(px(0.));
+            self.reveal.set(false);
+            cx.emit(EditorEvent::LeadRequested);
+            cx.notify();
             return;
         }
         self.move_vertical(-1., false, cx);
@@ -1422,10 +1456,10 @@ impl Render for Editor {
 
                         let colors = theme(cx);
                         let style = Style {
-                            font: text_style.font(),
+                            font: if editor.heading_input { text_style.font().bold() } else { text_style.font() },
                             code_font,
-                            // A note is body text; a field keeps the size of the text around it.
-                            size: if single_line {
+                            // An ordinary field keeps the size of the text around it.
+                            size: if single_line && !editor.heading_input {
                                 text_style.font_size.to_pixels(window.rem_size())
                             } else {
                                 FONT_TEXT * editor.scale

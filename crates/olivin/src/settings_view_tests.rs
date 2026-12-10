@@ -227,6 +227,7 @@ fn search_finds_the_new_editor_and_ribbon_switches_by_title(cx: &mut TestAppCont
     for (title, key) in [
         ("Always focus new tabs", "focus-new-tabs"),
         ("Show editing mode in status bar", "mode-in-status"),
+        ("Inline title", "inline-title"),
         ("Quick switcher", "ribbon-switcher"),
         ("Graph", "ribbon-graph"),
         ("New whiteboard", "ribbon-whiteboard"),
@@ -604,6 +605,33 @@ fn properties_in_document_buttons_reach_every_note_and_the_file(cx: &mut TestApp
     repaint(cx);
     press(cx, "enter");
     assert_eq!(hidden(cx), [true; 4]);
+}
+
+#[gpui::test]
+fn inline_title_switch_reaches_open_and_new_notes_and_the_settings_file(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one"), ("b.md", "two")], &["a.md", "b.md"]);
+    let shown = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_inline_titles_for_test());
+    assert_eq!(shown(cx), [false; 2]);
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-inline-title");
+    let mode = bounds(cx, "settings-row-mode-in-status");
+    let title = bounds(cx, "settings-row-inline-title");
+    assert!(mode.top() < title.top());
+    click_on(cx, "settings-inline-title");
+    assert_eq!(saved(&setup)["inline_title"], true);
+    assert_eq!(shown(cx), [true; 2]);
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(shown(cx), [true; 3]);
+    bounds(cx, "inline-title");
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-inline-title");
+    click_on(cx, "settings-inline-title");
+    press(cx, "escape");
+    assert_eq!(saved(&setup)["inline_title"], false);
+    assert_eq!(shown(cx), [false; 3]);
 }
 
 #[gpui::test]
