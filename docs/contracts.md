@@ -3449,3 +3449,43 @@ to the vault and ad blocking of the web viewer; a page inside a whiteboard card;
 - The menu bar (`keys.rs`): "About Olivine" is the first entry of the application menu "Olivine", a separator below
   it, then "Quit Olivine". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
   menus and the app draws none, so there the command palette is the way to the dialog.
+
+## Stage 6, beside the waves: whiteboards keep their links on a rename
+
+Until now a rename rewrote the links of notes only (m: `Session::rename`). A file card of a whiteboard kept the
+old path and showed a missing file, and a link in the text of a card broke.
+
+### olivin-canvas
+
+```rust
+impl CanvasDoc {
+    /// Gives every file card whose file moved its new path. `moves` is (old path, new path), each from the
+    /// root of the vault with `/`. The `subpath` of a card stays. Returns how many cards changed.
+    pub fn retarget_files(&mut self, moves: &[(&str, &str)]) -> usize;
+}
+```
+
+### olivin-index
+
+```rust
+impl LinkIndex {
+    /// The edits that keep the links of a text that is no note of the index: `links` are the links of that
+    /// text, `from` is the file that holds it. The rules are those of `rename_edits`.
+    pub fn rename_edits_in(&self, from: &VaultPath, links: &[Link], moves: &[(VaultPath, VaultPath)]) -> Vec<LinkEdit>;
+}
+```
+
+`rename_edits` makes its edits for each note through the same code, so there is one rule.
+
+### olivin (the app): `Session::rename`
+
+- A rename also keeps the links of every whiteboard of the vault, by the steps it takes for a note: the new text
+  is made before the files move, and written after the move with `Vault::replace`.
+- In a whiteboard two things change: a file card whose file moved gets the new path (`retarget_files`), and a
+  link in the text of a text card that would otherwise resolve differently is rewritten (`olivin_markdown::parse`
+  of the text of the card, `rename_edits_in` with the path of the whiteboard, then `set_text`).
+- A whiteboard without a change is not written. A whiteboard that cannot be read, cannot be parsed or cannot be
+  written goes into `Renamed::failed` with the reason, and the rename goes on.
+- The path of a written whiteboard is in `Renamed::change`, and an open tab of it is treated as an open tab of a
+  rewritten note is: it shows the new text, and what the user changed and did not save is not lost.
+
