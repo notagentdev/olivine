@@ -104,6 +104,7 @@ pub(crate) enum SettingsEvent {
     ViewRecovery,
     ClearRecovery,
     AgentsToggled,
+    RebuildIndex,
 }
 
 /// What the modal starts from.
