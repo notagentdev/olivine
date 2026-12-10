@@ -10,6 +10,7 @@ workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+olivin-vault.workspace = true
 
 [dependencies]
 olivin-core.workspace = true
