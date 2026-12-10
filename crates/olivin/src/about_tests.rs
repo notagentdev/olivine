@@ -1,7 +1,7 @@
 //! Headless tests of the about dialog: what it shows, what it copies, and the
 //! three ways out of it.
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{Entity, Menu, MenuItem, Modifiers, TestAppContext, VisualTestContext, point, px, size};
 
 use super::{AboutDialog, copy_text, version_line};
 use crate::root::Launch;
@@ -135,4 +135,82 @@ fn closing_the_dialog_gives_the_keys_back_to_the_note(cx: &mut TestAppContext) {
 
 fn bounds_of(cx: &mut VisualTestContext, key: &str) -> gpui::Bounds<gpui::Pixels> {
     crate::ui_tests::bounds(cx, key)
+}
+
+/// The entries of a menu by name, a separator as `None`.
+fn entries(menu: &Menu) -> Vec<Option<&str>> {
+    menu.items
+        .iter()
+        .map(|item| match item {
+            MenuItem::Action { name, .. } => Some(name.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn entries_of<'a>(menus: &'a [Menu], name: &str) -> Vec<Option<&'a str>> {
+    menus.iter().find(|menu| menu.name == name).map(entries).unwrap_or_default()
+}
+
+#[test]
+fn the_application_menu_offers_about_a_separator_then_quit() {
+    let menus = crate::keys::menus();
+    let first = menus.first().expect("a first menu");
+    assert_eq!(first.name.as_ref(), "Olivin", "the application menu comes first");
+    assert_eq!(entries(first), [Some("About Olivin"), None, Some("Quit Olivin")]);
+}
+
+#[test]
+fn the_file_and_view_menus_keep_their_entries() {
+    let menus = crate::keys::menus();
+    let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
+    assert_eq!(names, ["Olivin", "File", "View"]);
+    assert_eq!(
+        entries_of(&menus, "File"),
+        [
+            Some("New note"),
+            Some("New whiteboard"),
+            Some("Open quick switcher"),
+            Some("Search in all files"),
+            None,
+            Some("Close tab"),
+            Some("Close vault"),
+        ]
+    );
+    assert_eq!(
+        entries_of(&menus, "View"),
+        [
+            Some("Command palette"),
+            Some("Open graph"),
+            Some("Toggle vault and note graph"),
+            Some("Toggle links panel"),
+            Some("Toggle theme"),
+            Some("Toggle Live Preview and Source mode"),
+            None,
+            Some("Go back"),
+            Some("Go forward"),
+        ]
+    );
+}
+
+/// The action of a menu entry, so a test can dispatch it like the menu bar does.
+fn entry_action(menu: usize, entry: usize) -> Box<dyn gpui::Action> {
+    let mut menus = crate::keys::menus();
+    let item = menus.get_mut(menu).and_then(|menu| menu.items.get_mut(entry));
+    let Some(MenuItem::Action { action, .. }) = item else { panic!("an action at menu {menu}, entry {entry}") };
+    action.boxed_clone()
+}
+
+#[gpui::test]
+fn the_about_entry_of_the_application_menu_opens_the_dialog(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "x")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    assert!(dialog(cx, &ws).is_none(), "the dialog starts closed");
+
+    let action = entry_action(0, 0);
+    cx.update(|window, app| window.dispatch_action(action, app));
+    repaint(cx);
+    assert!(dialog(cx, &ws).is_some(), "the menu entry opens the dialog");
 }
