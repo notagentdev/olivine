@@ -489,6 +489,56 @@ fn font_size_buttons_and_keys_change_the_note_scale_and_the_file(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn properties_in_document_buttons_reach_every_note_and_the_file(cx: &mut TestAppContext) {
+    let files = [("a.md", "---\ntag: one\n---\none"), ("b.md", "two")];
+    let (setup, cx) = setup(cx, &files, &["a.md", "b.md"]);
+    let hidden = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_properties_hidden_for_test(app));
+    assert_eq!(hidden(cx), [false; 2]);
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-properties-in-document");
+    let choose = |cx: &mut VisualTestContext, key: &str, value: bool| {
+        click_on(cx, key);
+        assert_eq!(saved(&setup)["properties_in_document"], if value { "hidden" } else { "source" });
+        assert_eq!(hidden(cx), [value; 2]);
+    };
+    for (key, value) in [
+        ("settings-properties-hidden", true),
+        ("settings-properties-source", false),
+        ("settings-properties-hidden", true),
+        ("settings-properties-hidden", true),
+    ] {
+        choose(cx, key, value);
+    }
+
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(hidden(cx), [true; 3]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(hidden(cx), [true; 4]);
+}
+
+#[gpui::test]
+fn properties_in_document_in_the_file_reaches_open_and_new_notes(cx: &mut TestAppContext) {
+    let files = [("a.md", "---\ntag: one\n---\none"), ("b.md", "two")];
+    let (setup, cx) = setup_from(cx, &files, &["a.md", "b.md"], Some(json!({"properties_in_document": "hidden"})));
+    let hidden = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_properties_hidden_for_test(app));
+    assert_eq!(hidden(cx), [true; 2]);
+    press(cx, "secondary-n");
+    assert_eq!(hidden(cx), [true; 3]);
+
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-properties-in-document");
+    click_on(cx, "settings-properties-source");
+    assert_eq!(saved(&setup)["properties_in_document"], "source");
+    assert_eq!(hidden(cx), [false; 3]);
+}
+
+#[gpui::test]
 fn link_format_reaches_suggestions_and_unlinked_mentions(cx: &mut TestAppContext) {
     let files = [
         ("topics/Topic.md", ""),

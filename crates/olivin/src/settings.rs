@@ -154,6 +154,8 @@ pub(crate) struct Settings {
     pub update_links: bool,
     pub use_wikilinks: bool,
     pub font_size: u32,
+    /// Whether the front matter block is hidden in the note editors.
+    pub properties_hidden: bool,
     pub accent: Option<Hue>,
 }
 
@@ -197,6 +199,7 @@ impl Default for Settings {
             update_links: true,
             use_wikilinks: true,
             font_size: DEFAULT_FONT_SIZE,
+            properties_hidden: false,
             accent: None,
         }
     }
@@ -331,6 +334,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         update_links: flag("update_links", true),
         use_wikilinks: flag("use_wikilinks", true),
         font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, font_size),
+        properties_hidden: json.get("properties_in_document").and_then(serde_json::Value::as_str) == Some("hidden"),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
     }
 }
@@ -400,6 +404,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "update_links": settings.update_links,
         "use_wikilinks": settings.use_wikilinks,
         "font_size": settings.font_size,
+        "properties_in_document": if settings.properties_hidden { "hidden" } else { "source" },
         "accent": accent_name(settings.accent),
     });
     if let Some(fields) = json.as_object_mut().filter(|_| !settings.ribbon_hidden.is_empty()) {
@@ -662,6 +667,28 @@ mod tests {
             assert_eq!(json["font_size"], font_size);
             assert_eq!(json["accent"], accent_name(accent));
             assert_eq!(load_from(&file), settings);
+        }
+    }
+
+    #[test]
+    fn properties_in_document_round_trips_and_unknown_values_are_source() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        let defaults = load_from(&file);
+        assert!(!defaults.properties_hidden);
+        assert_eq!(to_json(&defaults)["properties_in_document"], "source");
+
+        for hidden in [true, false] {
+            let settings = Settings { properties_hidden: hidden, ..defaults.clone() };
+            save_to(&file, &settings).unwrap();
+            assert_eq!(read_json(&file)["properties_in_document"], if hidden { "hidden" } else { "source" });
+            assert_eq!(load_from(&file), settings);
+        }
+        written(&file, r#"{"properties_in_document":"hidden"}"#);
+        assert!(load_from(&file).properties_hidden);
+        for given in [r#""source""#, r#""other""#, "true", "1", "null"] {
+            written(&file, &format!("{{\"properties_in_document\":{given}}}"));
+            assert!(!load_from(&file).properties_hidden, "{given}");
         }
     }
 

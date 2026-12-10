@@ -391,6 +391,8 @@ pub struct Workspace {
     link_format: LinkFormat,
     use_wikilinks: bool,
     font_size: u32,
+    /// Whether the front matter block is hidden in the note editors.
+    properties_hidden: bool,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
@@ -644,6 +646,7 @@ impl Workspace {
             link_format: LinkFormat::default(),
             use_wikilinks: true,
             font_size: settings::DEFAULT_FONT_SIZE,
+            properties_hidden: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
@@ -829,6 +832,7 @@ impl Workspace {
                     editor.set_mode(mode, cx);
                     editor.set_options(self.editor_options, cx);
                     editor.set_scale(self.note_scale(), cx);
+                    editor.set_properties_hidden(self.properties_hidden, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -1624,6 +1628,7 @@ impl Workspace {
         self.use_wikilinks = settings.use_wikilinks;
         self.session.set_update_links(settings.update_links);
         self.apply_font_size(settings.font_size, cx);
+        self.apply_properties_hidden(settings.properties_hidden, cx);
         olivin_ui::set_accent(settings.accent, cx);
         self.sync_note_settings(cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
@@ -1661,6 +1666,7 @@ impl Workspace {
         settings.use_wikilinks = self.use_wikilinks;
         settings.update_links = self.session.update_links();
         settings.font_size = self.font_size;
+        settings.properties_hidden = self.properties_hidden;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
         settings.sidebar_width = self.sidebar_width;
@@ -1744,6 +1750,15 @@ impl Workspace {
         }
     }
 
+    fn apply_properties_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        self.properties_hidden = hidden;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_properties_hidden(hidden, cx));
+            }
+        }
+    }
+
     fn new_link(&self) -> NewLink<'static> {
         NewLink {
             format: self.link_format,
@@ -1768,6 +1783,7 @@ impl Workspace {
                     self.session.update_links(),
                     self.use_wikilinks,
                     self.font_size,
+                    self.properties_hidden,
                     cx,
                 );
             });
@@ -2328,6 +2344,7 @@ impl Workspace {
             update_links: self.session.update_links(),
             use_wikilinks: self.use_wikilinks,
             font_size: self.font_size,
+            properties_hidden: self.properties_hidden,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
@@ -2422,6 +2439,10 @@ impl Workspace {
             }
             SettingsEvent::FontSize(size) => {
                 self.apply_font_size(*size, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::PropertiesHidden(hidden) => {
+                self.apply_properties_hidden(*hidden, cx);
                 self.sync_note_settings(cx);
             }
             SettingsEvent::Accent(hue) => olivin_ui::set_accent(*hue, cx),
@@ -3629,6 +3650,17 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match &tab.kind {
                 TabKind::Note(view) => Some(view.read(cx).scale()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether every open note editor hides the front matter, in tab order.
+    pub(crate) fn note_properties_hidden_for_test(&self, cx: &App) -> Vec<bool> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).properties_hidden()),
                 _ => None,
             })
             .collect()

@@ -85,6 +85,7 @@ pub(crate) enum SettingsEvent {
     UpdateLinks(bool),
     UseWikilinks(bool),
     FontSize(u32),
+    PropertiesHidden(bool),
     Accent(Option<Hue>),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
@@ -113,6 +114,7 @@ pub(crate) struct Initial {
     pub update_links: bool,
     pub use_wikilinks: bool,
     pub font_size: u32,
+    pub properties_hidden: bool,
     pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -406,6 +408,7 @@ pub(crate) struct SettingsView {
     update_links: bool,
     use_wikilinks: bool,
     font_size: u32,
+    properties_hidden: bool,
     config: VaultConfig,
     hotkeys: Hotkeys,
     new_place: Place,
@@ -466,6 +469,7 @@ impl SettingsView {
             update_links: initial.update_links,
             use_wikilinks: initial.use_wikilinks,
             font_size: initial.font_size,
+            properties_hidden: initial.properties_hidden,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
             deleted_files: initial.deleted_files,
@@ -645,12 +649,14 @@ impl SettingsView {
         update_links: bool,
         use_wikilinks: bool,
         font_size: u32,
+        properties_hidden: bool,
         cx: &mut Context<Self>,
     ) {
         self.link_format = format;
         self.update_links = update_links;
         self.use_wikilinks = use_wikilinks;
         self.font_size = font_size;
+        self.properties_hidden = properties_hidden;
         cx.notify();
     }
 
