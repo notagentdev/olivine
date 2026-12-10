@@ -91,7 +91,9 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.base_records.running = false;
                 this.base_records.snapshot = Some(Arc::new(records));
-                if !this.base_records.pending.is_empty() {
+                if this.base_records.pending.is_empty() {
+                    this.query_bases(None, cx);
+                } else {
                     this.build_base_records(cx);
                 }
             });

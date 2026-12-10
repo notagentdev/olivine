@@ -1,7 +1,10 @@
 //! A vault base document and the view local to one tab.
 
+use gpui::{EntityId, Task};
 use olivin_base_view::BaseView;
+use olivin_bases::Files;
 use olivin_bases::model::{BaseFile, View};
+use olivin_bases::query::{self, ViewResult};
 
 use super::*;
 
@@ -13,11 +16,24 @@ pub(super) struct BaseTab {
     pub(super) view: Entity<BaseView>,
     pub(super) file: Result<BaseFile, String>,
     pub(super) shown: usize,
+    pub(super) result: Option<ViewResult>,
+    pub(super) search: Entity<Editor>,
+    search_timer: Option<Task<()>>,
+    query_job: u64,
 }
 
 impl BaseTab {
     fn new(root: PathBuf, file: Result<BaseFile, String>, cx: &mut Context<Workspace>) -> Self {
-        Self { view: cx.new(|cx| BaseView::new(root, cx)), file, shown: 0 }
+        let view = cx.new(|cx| BaseView::new(root, cx));
+        let id = view.entity_id();
+        let search = cx.new(|cx| Editor::single_line(String::new(), "Search", cx));
+        cx.subscribe(&search, move |this, _, event, cx| {
+            if matches!(event, EditorEvent::Changed) {
+                this.search_base(id, cx);
+            }
+        })
+        .detach();
+        Self { view, file, shown: 0, result: None, search, search_timer: None, query_job: 0 }
     }
 
     pub(super) fn current(&self) -> Option<&View> {
@@ -80,6 +96,7 @@ impl Workspace {
 
     pub(super) fn reload_base(&mut self, path: &VaultPath, text: &str, cx: &mut Context<Self>) {
         self.replace_base_copies(path, parse(text));
+        self.query_bases(Some(path), cx);
         cx.notify();
     }
 
@@ -97,9 +114,7 @@ impl Workspace {
         edit: impl FnOnce(&mut BaseFile, &mut usize) -> Result<(), String>,
         cx: &mut Context<Self>,
     ) {
-        let index =
-            self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Base(base) if base.view.entity_id() == id));
-        let Some(index) = index else { return };
+        let Some(index) = self.base_index(id) else { return };
         let Some(Tab { kind: TabKind::Base(base), target: Target::File(path), .. }) = self.tabs.get(index) else {
             return;
         };
@@ -113,8 +128,8 @@ impl Workspace {
             return;
         }
         let dirty = next != *file;
+        let path = path.clone();
         if dirty {
-            let path = path.clone();
             self.replace_base_copies(&path, Ok(next));
         }
         if let Some(Tab { kind: TabKind::Base(base), save, .. }) = self.tabs.get_mut(index) {
@@ -126,6 +141,9 @@ impl Workspace {
         if dirty {
             self.update_other_save_states(index);
             self.save(index, cx);
+            self.query_bases(Some(&path), cx);
+        } else {
+            self.query_base(id, cx);
         }
         cx.notify();
     }
@@ -140,6 +158,88 @@ impl Workspace {
             },
             cx,
         );
+    }
+
+    pub(super) fn base_index(&self, id: EntityId) -> Option<usize> {
+        self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Base(base) if base.view.entity_id() == id))
+    }
+
+    pub(super) fn base(&self, id: EntityId) -> Option<&BaseTab> {
+        let TabKind::Base(base) = &self.tabs.get(self.base_index(id)?)?.kind else { return None };
+        Some(base)
+    }
+
+    fn base_mut(&mut self, id: EntityId) -> Option<&mut BaseTab> {
+        let TabKind::Base(base) = &mut self.tabs.get_mut(self.base_index(id)?)?.kind else { return None };
+        Some(base)
+    }
+
+    pub(super) fn query_bases(&mut self, path: Option<&VaultPath>, cx: &mut Context<Self>) {
+        let ids = self
+            .tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Base(base) if path.is_none() || tab.path() == path => Some(base.view.entity_id()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.query_base(id, cx);
+        }
+    }
+
+    fn search_base(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some(base) = self.base_mut(id) else { return };
+        base.query_job = base.query_job.wrapping_add(1);
+        base.search_timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(base) = this.base_mut(id) {
+                    base.search_timer = None;
+                    this.query_base(id, cx);
+                }
+            });
+        }));
+    }
+
+    pub(super) fn query_base(&mut self, id: EntityId, cx: &mut Context<Self>) {
+        let Some(records) = self.base_records.snapshot.clone() else { return };
+        let Some(index) = self.base_index(id) else { return };
+        let Some(Tab { target: Target::File(path), kind: TabKind::Base(base), .. }) = self.tabs.get_mut(index) else {
+            return;
+        };
+        base.query_job = base.query_job.wrapping_add(1);
+        if base.search_timer.is_some() || base.current().is_none() {
+            return;
+        }
+        let Ok(file) = base.file.clone() else { return };
+        let job = base.query_job;
+        let shown = base.shown;
+        let path = path.clone();
+        let search = base.search.read(cx).text().to_owned();
+        let task = cx.background_executor().spawn(async move {
+            let view = file.views.get(shown)?;
+            let result = query::run(
+                &file,
+                view,
+                &BaseView::extra(view),
+                &*records,
+                records.get(&path),
+                olivin_vault::now(),
+                &search,
+            );
+            Some((view.clone(), result.clone(), result))
+        });
+        cx.spawn(async move |this, cx| {
+            let Some((view, result, rows)) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(base) = this.base_mut(id).filter(|base| base.query_job == job) else { return };
+                base.result = Some(result);
+                base.view.update(cx, |base, cx| base.set(view, rows, cx));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(super) fn base_document(&self, base: &BaseTab, cx: &mut Context<Self>) -> AnyElement {

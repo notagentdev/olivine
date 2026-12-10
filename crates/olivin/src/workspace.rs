@@ -852,10 +852,14 @@ impl Workspace {
             TabKind::Web(web) => web.connect(cx),
             TabKind::Empty | TabKind::File(_) | TabKind::Parked | TabKind::Base(_) => {}
         }
-        let base = matches!(kind, TabKind::Base(_));
+        let base = match kind {
+            TabKind::Base(base) => Some(base.view.entity_id()),
+            _ => None,
+        };
         let path = target.path().cloned();
-        if base {
+        if let Some(base) = base {
             self.start_base_records(cx);
+            self.query_base(base, cx);
         }
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
@@ -1676,7 +1680,17 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Base(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Base(base) => {
+                if let Some(result) = base.result.as_ref().filter(|_| base.current().is_some())
+                    && let Some(problem) = result.problems.first()
+                {
+                    entries.push((
+                        format!("{} problems: {}: {}", result.problems.len(), problem.place, problem.message),
+                        true,
+                    ));
+                }
+            }
+            TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
     }

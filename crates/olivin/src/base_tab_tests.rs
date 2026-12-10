@@ -91,6 +91,24 @@ fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_large_base_opens_before_the_rows_are_ready(cx: &mut TestAppContext) {
+    let fixture =
+        Fixture::new(&[("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, order: [file.name]}]\n")]);
+    for i in 0..2000 {
+        fs::write(fixture.root.join(format!("Note {i}.md")), "Small note").unwrap();
+    }
+    let (ws, cx) = open(cx, &fixture, &[]);
+    cx.update(|window, app| {
+        ws.update(app, |ws, cx| {
+            ws.open_path(&path("Report.base"), window, cx);
+            assert!(active_base(ws).result.is_none());
+        })
+    });
+    cx.run_until_parked();
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).result.as_ref().unwrap().total, 2000));
+}
+
+#[gpui::test]
 fn reloading_a_base_keeps_the_view_by_name(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Report.base", "views: [{name: First}, {name: Second}]\n")]);
     let (ws, cx) = open(cx, &fixture, &["Report.base"]);
