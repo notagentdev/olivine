@@ -117,6 +117,8 @@ impl Workspace {
             editor.set_options(self.editor_options, cx);
             editor.set_scale(self.note_scale(), cx);
             editor.set_properties_hidden(self.properties_hidden, cx);
+            editor.set_tab_width(self.indent_visual_width, cx);
+            editor.set_strict_line_breaks(self.strict_line_breaks, cx);
             editor.set_folds(&folds, cx);
             editor.set_scroll_top(scroll, cx);
             editor

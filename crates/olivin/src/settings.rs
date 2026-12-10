@@ -29,6 +29,9 @@ pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
 pub(crate) const MAX_FONT_SIZE: u32 = 30;
+pub(crate) const DEFAULT_INDENT_WIDTH: u8 = 4;
+pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
+pub(crate) const MAX_INDENT_WIDTH: u8 = 16;
 
 /// The ribbon button names, settings row keys and titles, in ribbon order.
 pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 4] = [
@@ -146,6 +149,10 @@ pub(crate) struct Settings {
     pub smart_lists: bool,
     /// Whether Tab puts a tab character instead of four spaces.
     pub indent_with_tabs: bool,
+    /// The width of a tab character, in spaces.
+    pub indent_visual_width: u8,
+    /// Whether a soft line break is drawn as a space in the Reading view.
+    pub strict_line_breaks: bool,
     /// Whether a delete asks before a file or a folder goes.
     pub confirm_delete: bool,
     /// Whether every tab shows its header.
@@ -201,6 +208,8 @@ impl Default for Settings {
             fold_indent: options.fold_indent,
             smart_lists: options.smart_lists,
             indent_with_tabs: options.indent_with_tabs,
+            indent_visual_width: DEFAULT_INDENT_WIDTH,
+            strict_line_breaks: false,
             confirm_delete: false,
             tab_header: true,
             ribbon: true,
@@ -330,6 +339,11 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         fold_indent: flag("fold_indent", options.fold_indent),
         smart_lists: flag("smart_lists", options.smart_lists),
         indent_with_tabs: flag("indent_with_tabs", options.indent_with_tabs),
+        indent_visual_width: json.get("indent_visual_width").map_or(DEFAULT_INDENT_WIDTH, |value| {
+            clamped(value, u64::from(DEFAULT_INDENT_WIDTH), u64::from(MIN_INDENT_WIDTH), u64::from(MAX_INDENT_WIDTH))
+                as u8
+        }),
+        strict_line_breaks: flag("strict_line_breaks", false),
         confirm_delete: flag("confirm_delete", false),
         tab_header: flag("tab_header", true),
         ribbon: flag("ribbon", true),
@@ -359,19 +373,23 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         text_font: json.get("text_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         monospace_font: json.get("monospace_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         all_file_types: flag("all_file_types", true),
-        font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, font_size),
+        font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, |value| {
+            clamped(value, u64::from(DEFAULT_FONT_SIZE), u64::from(MIN_FONT_SIZE), u64::from(MAX_FONT_SIZE)) as u32
+        }),
         properties_hidden: json.get("properties_in_document").and_then(serde_json::Value::as_str) == Some("hidden"),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
     }
 }
 
-fn font_size(value: &serde_json::Value) -> u32 {
-    if let Some(size) = value.as_u64() {
-        size.clamp(u64::from(MIN_FONT_SIZE), u64::from(MAX_FONT_SIZE)) as u32
+/// A number from the file, kept within its limits: the default when it is not
+/// a number, the nearest limit when it is outside them.
+fn clamped(value: &serde_json::Value, default: u64, min: u64, max: u64) -> u64 {
+    if let Some(number) = value.as_u64() {
+        number.clamp(min, max)
     } else if value.is_i64() {
-        MIN_FONT_SIZE
+        min
     } else {
-        DEFAULT_FONT_SIZE
+        default
     }
 }
 
@@ -441,6 +459,8 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
         fields.insert("inline_title".into(), settings.inline_title.into());
+        fields.insert("indent_visual_width".into(), settings.indent_visual_width.into());
+        fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
         if !settings.ribbon_hidden.is_empty() {
             let hidden: Vec<_> = RIBBON_BUTTONS
                 .iter()
@@ -638,11 +658,12 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 12] = [
+    const SWITCHES: [Switch; 13] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
         ("indent_with_tabs", true, |settings| settings.indent_with_tabs),
+        ("strict_line_breaks", false, |settings| settings.strict_line_breaks),
         ("confirm_delete", false, |settings| settings.confirm_delete),
         ("tab_header", true, |settings| settings.tab_header),
         ("ribbon", true, |settings| settings.ribbon),
@@ -757,6 +778,26 @@ mod tests {
     }
 
     #[test]
+    fn the_indent_width_round_trips_and_stays_within_its_limits() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        assert_eq!(load_from(&file).indent_visual_width, DEFAULT_INDENT_WIDTH);
+        for width in MIN_INDENT_WIDTH..=MAX_INDENT_WIDTH {
+            save_to(&file, &Settings { indent_visual_width: width, ..Settings::default() }).unwrap();
+            assert_eq!(read_json(&file)["indent_visual_width"], width);
+            assert_eq!(load_from(&file).indent_visual_width, width);
+        }
+        for (given, expected) in [("0", 1), ("1", 1), ("8", 8), ("16", 16), ("17", 16), ("-4", 1)] {
+            written(&file, &format!("{{\"indent_visual_width\":{given}}}"));
+            assert_eq!(load_from(&file).indent_visual_width, expected, "{given}");
+        }
+        for given in ["16.5", "\"4\"", "null"] {
+            written(&file, &format!("{{\"indent_visual_width\":{given}}}"));
+            assert_eq!(load_from(&file).indent_visual_width, DEFAULT_INDENT_WIDTH, "{given}");
+        }
+    }
+
+    #[test]
     fn hidden_ribbon_buttons_keep_only_known_names_in_ribbon_order() {
         let (_dir, file) = temporary();
         written(&file, r#"{"ribbon_hidden":["theme",1,"whiteboard","other","graph","graph","switcher"]}"#);
@@ -778,6 +819,7 @@ mod tests {
             fold_indent: false,
             smart_lists: false,
             indent_with_tabs: false,
+            strict_line_breaks: true,
             confirm_delete: true,
             tab_header: false,
             ribbon: false,

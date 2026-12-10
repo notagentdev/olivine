@@ -1,9 +1,11 @@
 //! The settings page "Editor".
 
-use gpui::Context;
+use gpui::{Context, Div, div, prelude::*};
 use olivin_editor::Mode;
 
 use super::{Item, SettingsEvent, SettingsView, button_group};
+use crate::named;
+use crate::settings::{MAX_INDENT_WIDTH, MIN_INDENT_WIDTH};
 
 impl SettingsView {
     pub(super) fn editor_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
@@ -115,6 +117,21 @@ impl SettingsView {
                 self.editor_switch("settings-readable-line-length", |o| &mut o.readable_line_length, cx),
             ),
             Item::row(
+                "strict-line-breaks",
+                "Strict line breaks",
+                "Strict line breaks: read a single line break as a line of its own. Off: the Reading view joins the lines of a paragraph.",
+                self.switch(
+                    "settings-strict-line-breaks",
+                    self.strict_line_breaks,
+                    |this, _, cx| {
+                        this.strict_line_breaks = !this.strict_line_breaks;
+                        cx.emit(SettingsEvent::StrictLineBreaks(this.strict_line_breaks));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "line-numbers",
                 "Show line numbers",
                 "Number the source lines to the left of the text while editing.",
@@ -168,6 +185,36 @@ impl SettingsView {
                 "Tab puts a tab character. Off: four spaces.",
                 self.editor_switch("settings-indent-with-tabs", |o| &mut o.indent_with_tabs, cx),
             ),
+            Item::row(
+                "indent-visual-width",
+                "Indent visual width",
+                "Indent visual width: the number of spaces a tab character is drawn as.",
+                self.indent_stepper(cx),
+            ),
         ]
+    }
+
+    fn indent_stepper(&self, cx: &mut Context<Self>) -> Div {
+        let less = self.indent_visual_width.saturating_sub(1).max(MIN_INDENT_WIDTH);
+        let more = (self.indent_visual_width + 1).min(MAX_INDENT_WIDTH);
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(self.button(
+                "settings-indent-width-less",
+                "−",
+                false,
+                move |_, _, cx| cx.emit(SettingsEvent::IndentVisualWidth(less)),
+                cx,
+            ))
+            .child(named(div(), "settings-indent-width-value").child(self.indent_visual_width.to_string()))
+            .child(self.button(
+                "settings-indent-width-more",
+                "+",
+                false,
+                move |_, _, cx| cx.emit(SettingsEvent::IndentVisualWidth(more)),
+                cx,
+            ))
     }
 }

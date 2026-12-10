@@ -409,6 +409,27 @@ fn translucent_switch_changes_chrome_colors_immediately(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn the_window_is_asked_for_its_background_only_when_it_changes(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let requests = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).background_requests_for_test());
+    assert_eq!(requests(cx), 1);
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 1, "the same background is not asked for again");
+
+    open_settings(cx, &setup);
+    type_in(cx, "search", "translucent window");
+    click_on(cx, "settings-translucent-window");
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 2);
+    click_on(cx, "settings-translucent-window");
+    repaint(cx);
+    repaint(cx);
+    assert_eq!(requests(cx), 3);
+}
+
+#[gpui::test]
 fn saved_translucency_and_startup_notice_load(cx: &mut TestAppContext) {
     let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"translucent_window": true, "startup_notice": true})));
     cx.read(|app| {
@@ -734,6 +755,81 @@ fn properties_in_document_in_the_file_reaches_open_and_new_notes(cx: &mut TestAp
     click_on(cx, "settings-properties-source");
     assert_eq!(saved(&setup)["properties_in_document"], "source");
     assert_eq!(hidden(cx), [false; 3]);
+}
+
+#[gpui::test]
+fn strict_line_breaks_switch_reaches_open_and_new_notes_and_the_file(cx: &mut TestAppContext) {
+    let files = [("a.md", "one\ntwo"), ("b.md", "two")];
+    let (setup, cx) = setup(cx, &files, &["a.md", "b.md"]);
+    let strict =
+        |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_strict_line_breaks_for_test(app));
+    assert_eq!(strict(cx), [false; 2]);
+    let view = open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-strict-line-breaks");
+    let length = bounds(cx, "settings-row-readable-line-length");
+    let row = bounds(cx, "settings-row-strict-line-breaks");
+    let numbers = bounds(cx, "settings-row-line-numbers");
+    assert!(length.top() < row.top() && row.top() < numbers.top());
+    click_on(cx, "settings-strict-line-breaks");
+    assert_eq!(saved(&setup)["strict_line_breaks"], true);
+    assert_eq!(strict(cx), [true; 2]);
+    assert!(cx.read(|app| view.read(app).strict_line_breaks_for_test()));
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(strict(cx), [true; 3]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(strict(cx), [true; 4]);
+
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-strict-line-breaks");
+    click_on(cx, "settings-strict-line-breaks");
+    press(cx, "escape");
+    assert_eq!(saved(&setup)["strict_line_breaks"], false);
+    assert_eq!(strict(cx), [false; 4]);
+}
+
+#[gpui::test]
+fn indent_width_buttons_stop_at_the_ends_and_reach_every_note(cx: &mut TestAppContext) {
+    let files = [("a.md", "one"), ("b.md", "two")];
+    let (setup, cx) = setup_from(cx, &files, &["a.md", "b.md"], Some(json!({"indent_visual_width": 15})));
+    let widths = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_tab_widths_for_test(app));
+    assert_eq!(widths(cx), [15; 2]);
+    let view = open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-indent-visual-width");
+    let tabs = bounds(cx, "settings-row-indent-with-tabs");
+    let row = bounds(cx, "settings-row-indent-visual-width");
+    assert!(tabs.top() < row.top());
+    let check = |cx: &mut VisualTestContext, width: u8| {
+        assert_eq!(saved(&setup)["indent_visual_width"], width);
+        assert_eq!(cx.read(|app| view.read(app).indent_visual_width_for_test()), width);
+        assert!(cx.debug_bounds("settings-indent-width-value").is_some());
+        assert_eq!(widths(cx), [width; 2]);
+    };
+    click_on(cx, "settings-indent-width-more");
+    check(cx, 16);
+    click_on(cx, "settings-indent-width-more");
+    check(cx, 16);
+    for width in (1..16).rev() {
+        click_on(cx, "settings-indent-width-less");
+        check(cx, width);
+    }
+    click_on(cx, "settings-indent-width-less");
+    check(cx, 1);
+
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(widths(cx), [1; 3]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(widths(cx), [1; 4]);
 }
 
 #[gpui::test]
