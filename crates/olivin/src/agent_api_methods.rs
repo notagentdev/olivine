@@ -327,7 +327,7 @@ impl Workspace {
         Ok(())
     }
 
-    fn current_settings(&self, cx: &App) -> settings::Settings {
+    pub(crate) fn current_settings(&self, cx: &App) -> settings::Settings {
         let mut current = self.settings.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
         current.theme = theme_mode(cx);
         current.accent = olivin_ui::accent(cx);
@@ -340,6 +340,8 @@ impl Workspace {
         current.monospace_font.clone_from(&self.monospace_font);
         current.all_file_types = self.session.all_file_types;
         current.properties_hidden = self.properties_hidden;
+        current.strict_line_breaks = self.strict_line_breaks;
+        current.indent_visual_width = self.indent_visual_width;
         current.inline_title = self.inline_title;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
@@ -1084,8 +1086,10 @@ impl Workspace {
         // These settings use the file loader's fallback or bounds even when changed by the API.
         let valid = match key {
             "link_format" => value.is_string(),
+            "window_frame" => value.is_string(),
             "properties_in_document" => value.is_string(),
             "font_size" => value.is_i64() || value.is_u64(),
+            "indent_visual_width" => value.is_i64() || value.is_u64(),
             // Every supplied name must survive cleaning; the file orders them canonically.
             "ribbon_hidden" => value.as_array().is_some_and(|names| names.len() == next.ribbon_hidden.len()),
             _ => roundtrip.get(key).is_some_and(|kept| settings_values_match(value, kept)),
@@ -1128,6 +1132,7 @@ impl Workspace {
                 return Ok(json!({}));
             }
             "link_format" => SettingsEvent::LinkFormat(next.link_format),
+            "window_frame" => SettingsEvent::WindowFrame(next.window_frame),
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
             "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
             "font_size" => SettingsEvent::FontSize(next.font_size),
@@ -1136,6 +1141,8 @@ impl Workspace {
             "monospace_font" => SettingsEvent::MonospaceFont(next.monospace_font),
             "all_file_types" => SettingsEvent::AllFileTypes(next.all_file_types),
             "properties_in_document" => SettingsEvent::PropertiesHidden(next.properties_hidden),
+            "strict_line_breaks" => SettingsEvent::StrictLineBreaks(next.strict_line_breaks),
+            "indent_visual_width" => SettingsEvent::IndentVisualWidth(next.indent_visual_width),
             "accent" => SettingsEvent::Accent(next.accent),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),
         };

@@ -468,6 +468,10 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("all_file_types", json!(false), json!(false)),
         ("properties_in_document", json!("hidden"), json!("hidden")),
         ("properties_in_document", json!("other"), json!("source")),
+        ("strict_line_breaks", json!(true), json!(true)),
+        ("indent_visual_width", json!(8), json!(8)),
+        ("indent_visual_width", json!(40), json!(16)),
+        ("indent_visual_width", json!(-3), json!(1)),
         ("accent", json!("blue"), json!("blue")),
         ("mode_in_status", json!(true), json!(true)),
         ("inline_title", json!(true), json!(true)),
@@ -475,6 +479,8 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("translucent_window", json!(true), json!(true)),
         ("startup_notice", json!(true), json!(true)),
         ("ribbon_hidden", json!(["theme", "switcher"]), json!(["switcher", "theme"])),
+        ("window_frame", json!("native"), json!("native")),
+        ("window_frame", json!("unknown"), json!("custom")),
     ] {
         call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap();
         let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
@@ -489,11 +495,15 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("monospace_font", json!([])),
         ("all_file_types", json!("false")),
         ("properties_in_document", json!(true)),
+        ("strict_line_breaks", json!("true")),
+        ("indent_visual_width", json!(4.5)),
+        ("indent_visual_width", json!("4")),
         ("mode_in_status", json!("true")),
         ("inline_title", json!("true")),
         ("focus_new_tabs", json!(0)),
         ("ribbon_hidden", json!("switcher")),
         ("ribbon_hidden", json!(["switcher", "other"])),
+        ("window_frame", json!(true)),
     ] {
         let error =
             call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap_err();

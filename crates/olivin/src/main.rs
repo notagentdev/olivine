@@ -5,10 +5,7 @@
 
 use std::time::Duration;
 
-use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px,
-    size,
-};
+use gpui::{App, Application, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
 use olivin::root::{Launch, Root};
 
 /// The application id of the window: the name of the desktop entry in
@@ -36,11 +33,7 @@ fn main() {
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Olivine".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(13.))),
-            }),
+            titlebar: Some(olivin::root::titlebar_options()),
             window_decorations: Some(WindowDecorations::Server),
             app_id: Some(APP_ID.to_owned()),
             ..Default::default()

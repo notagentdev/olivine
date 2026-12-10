@@ -5,6 +5,7 @@ use gpui::{Entity, Styled, TestAppContext, VisualTestContext, point, px, size};
 use olivin_vault::VaultRegistry;
 
 use crate::root::{Launch, Root};
+use crate::settings::WindowFrame;
 use crate::title_bar::{Layout, Platform, Request, TitleBar, content_opacity, layout};
 use crate::ui_tests::{
     Fixture, bounds, click, double_click, drag, opening, panel_widths, repaint, right_click, titles, workspace,
@@ -17,7 +18,7 @@ fn the_header_has_the_page_color(cx: &mut TestAppContext) {
     cx.update(|cx| {
         olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, cx);
         let theme = olivin_ui::theme(cx);
-        let mut header = TitleBar::new(Platform::Windows).strip(theme);
+        let mut header = TitleBar::new(Platform::Windows, WindowFrame::Custom).strip(theme);
         assert_eq!(header.style().background, Some(theme.background.into()));
     });
 }
@@ -31,6 +32,7 @@ fn inactive_title_bar_content_has_half_opacity() {
 #[test]
 fn title_bar_policy() {
     use Platform::{Linux, Mac, Windows};
+    use WindowFrame::{Custom, Native};
     for (platform, client, fullscreen, left_inset, captions) in [
         (Mac, false, false, 80., false),
         (Mac, false, true, 0., false),
@@ -41,7 +43,19 @@ fn title_bar_policy() {
         (Linux, true, false, 0., true),
         (Linux, true, true, 0., true),
     ] {
-        assert_eq!(layout(platform, client, fullscreen), Layout { left_inset, captions });
+        assert_eq!(layout(platform, Custom, client, fullscreen), Layout { left_inset, captions });
+    }
+    // The native frame is the system's: no inset and no buttons, but Linux draws none itself.
+    for (platform, client, fullscreen, captions) in [
+        (Mac, false, false, false),
+        (Mac, false, true, false),
+        (Windows, false, false, false),
+        (Windows, true, false, false),
+        (Linux, false, false, false),
+        (Linux, true, false, true),
+        (Linux, true, true, true),
+    ] {
+        assert_eq!(layout(platform, Native, client, fullscreen), Layout { left_inset: 0., captions });
     }
 }
 
@@ -74,7 +88,7 @@ fn the_title_bar_redraws_when_window_activation_changes(cx: &mut TestAppContext)
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     for launch in [Launch::default(), open(&fixture)] {
         let picker = launch.vault.is_none();
-        let title_bar = TitleBar::new(Platform::Windows);
+        let title_bar = TitleBar::new(Platform::Windows, WindowFrame::Custom);
         let drawn = title_bar.drawn_opacity.clone();
         let (root, cx) = start(cx, &fixture, launch, title_bar);
         check_activation(cx, &drawn);
@@ -100,7 +114,7 @@ fn check_activation(cx: &mut VisualTestContext, drawn: &Cell<Option<f32>>) {
 #[gpui::test]
 fn windows_captions_follow_the_links_toggle(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows));
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows, WindowFrame::Custom));
     let links = bounds(cx, "links-toggle");
     assert!(links.top() >= px(0.) && links.bottom() <= px(40.));
     assert!(links.left() >= px(0.) && links.right() < px(1200.));
@@ -129,7 +143,7 @@ fn windows_captions_follow_the_links_toggle(cx: &mut TestAppContext) {
 #[gpui::test]
 fn mac_traffic_lights_shift_the_content_except_in_fullscreen(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let title_bar = TitleBar::new(Platform::Mac);
+    let title_bar = TitleBar::new(Platform::Mac, WindowFrame::Custom);
     let requests = title_bar.requests.clone();
     let (_, cx) = start(cx, &fixture, open(&fixture), title_bar);
     for selector in BUTTONS {
@@ -161,7 +175,7 @@ fn mac_traffic_lights_shift_the_content_except_in_fullscreen(cx: &mut TestAppCon
 fn one_tab_strip_spans_the_centre_up_to_the_links_panel_or_toggle(cx: &mut TestAppContext) {
     for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
         let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-        let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(platform));
+        let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(platform, WindowFrame::Custom));
         let strip = bounds(cx, "group-0-strip");
         assert_eq!(strip.left(), bounds(cx, "splitter-left").right());
         assert_eq!(strip.right(), bounds(cx, "splitter-right").left());
@@ -175,7 +189,7 @@ fn one_tab_strip_spans_the_centre_up_to_the_links_panel_or_toggle(cx: &mut TestA
 #[gpui::test]
 fn two_tab_strips_align_with_their_documents(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac));
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac, WindowFrame::Custom));
     right_click(cx, "tab-1-label");
     click(cx, "tab-menu-item-0");
     repaint(cx);
@@ -192,7 +206,7 @@ fn two_tab_strips_align_with_their_documents(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_tab_strip_moves_with_the_left_splitter(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows));
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows, WindowFrame::Custom));
     let left = bounds(cx, "group-0-strip").left();
     let splitter = bounds(cx, "splitter-left").center();
     drag(cx, splitter, point(splitter.x + px(100.), splitter.y));
@@ -204,7 +218,7 @@ fn mac_traffic_lights_and_left_buttons_fit_at_minimum_sidebar_width(cx: &mut Tes
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
     let file = fixture.dir.path().join("settings.json");
     fs::write(&file, r#"{"ribbon": false}"#).expect("the settings file");
-    let (root, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac));
+    let (root, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac, WindowFrame::Custom));
     let ws = workspace(cx, &root);
     ws.update(cx, |ws, cx| ws.set_settings_file(file, cx));
     repaint(cx);
@@ -223,7 +237,7 @@ fn mac_traffic_lights_and_left_buttons_fit_at_minimum_sidebar_width(cx: &mut Tes
 #[gpui::test]
 fn linux_captions_and_header_respond_without_stealing_tab_or_panel_input(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
-    let mut title_bar = TitleBar::new(Platform::Linux);
+    let mut title_bar = TitleBar::new(Platform::Linux, WindowFrame::Custom);
     title_bar.client_decorations = true;
     let requests = title_bar.requests.clone();
     let (root, cx) = start(cx, &fixture, open(&fixture), title_bar);
@@ -258,7 +272,7 @@ fn linux_captions_and_header_respond_without_stealing_tab_or_panel_input(cx: &mu
 #[gpui::test]
 fn windows_captions_also_show_in_picker_and_loading(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
-    let (root, cx) = start(cx, &fixture, Launch::default(), TitleBar::new(Platform::Windows));
+    let (root, cx) = start(cx, &fixture, Launch::default(), TitleBar::new(Platform::Windows, WindowFrame::Custom));
     for selector in BUTTONS {
         assert_eq!(bounds(cx, selector).size, size(px(46.), px(40.)));
     }
@@ -272,7 +286,7 @@ fn windows_captions_also_show_in_picker_and_loading(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_linux_close_button_closes_the_window(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
-    let mut title_bar = TitleBar::new(Platform::Linux);
+    let mut title_bar = TitleBar::new(Platform::Linux, WindowFrame::Custom);
     title_bar.client_decorations = true;
     let (_, window) = start(cx, &fixture, Launch::default(), title_bar);
     click(window, "window-close");

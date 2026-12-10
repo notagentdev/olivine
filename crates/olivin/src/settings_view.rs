@@ -21,6 +21,7 @@ use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, no
 
 use crate::commands::{self, Command, Hotkeys};
 use crate::named;
+use crate::settings;
 
 #[path = "settings_agents.rs"]
 mod agents;
@@ -85,6 +86,7 @@ pub(crate) enum SettingsEvent {
     RibbonButton { name: &'static str, shown: bool },
     Theme(ThemeMode),
     LinkFormat(LinkFormat),
+    WindowFrame(settings::WindowFrame),
     UpdateLinks(bool),
     UseWikilinks(bool),
     FontSize(u32),
@@ -93,6 +95,8 @@ pub(crate) enum SettingsEvent {
     MonospaceFont(String),
     AllFileTypes(bool),
     PropertiesHidden(bool),
+    StrictLineBreaks(bool),
+    IndentVisualWidth(u8),
     Accent(Option<Hue>),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
@@ -122,6 +126,7 @@ pub(crate) struct Initial {
     pub focus_new_tabs: bool,
     pub theme: ThemeMode,
     pub link_format: LinkFormat,
+    pub window_frame: settings::WindowFrame,
     pub update_links: bool,
     pub use_wikilinks: bool,
     pub font_size: u32,
@@ -130,6 +135,8 @@ pub(crate) struct Initial {
     pub monospace_font: String,
     pub all_file_types: bool,
     pub properties_hidden: bool,
+    pub strict_line_breaks: bool,
+    pub indent_visual_width: u8,
     pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -435,11 +442,14 @@ pub(crate) struct SettingsView {
     focus_new_tabs: bool,
     theme: ThemeMode,
     link_format: LinkFormat,
+    window_frame: settings::WindowFrame,
     update_links: bool,
     use_wikilinks: bool,
     font_size: u32,
     all_file_types: bool,
     properties_hidden: bool,
+    strict_line_breaks: bool,
+    indent_visual_width: u8,
     config: VaultConfig,
     hotkeys: Hotkeys,
     new_place: Place,
@@ -506,11 +516,14 @@ impl SettingsView {
             focus_new_tabs: initial.focus_new_tabs,
             theme: initial.theme,
             link_format: initial.link_format,
+            window_frame: initial.window_frame,
             update_links: initial.update_links,
             use_wikilinks: initial.use_wikilinks,
             font_size: initial.font_size,
             all_file_types: initial.all_file_types,
             properties_hidden: initial.properties_hidden,
+            strict_line_breaks: initial.strict_line_breaks,
+            indent_visual_width: initial.indent_visual_width,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
             deleted_files: initial.deleted_files,
@@ -696,20 +709,14 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(crate) fn sync_note_settings(
-        &mut self,
-        format: LinkFormat,
-        update_links: bool,
-        use_wikilinks: bool,
-        font_size: u32,
-        properties_hidden: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.link_format = format;
-        self.update_links = update_links;
-        self.use_wikilinks = use_wikilinks;
-        self.font_size = font_size;
-        self.properties_hidden = properties_hidden;
+    pub(crate) fn sync_note_settings(&mut self, settings: &settings::Settings, cx: &mut Context<Self>) {
+        self.link_format = settings.link_format;
+        self.update_links = settings.update_links;
+        self.use_wikilinks = settings.use_wikilinks;
+        self.font_size = settings.font_size;
+        self.properties_hidden = settings.properties_hidden;
+        self.strict_line_breaks = settings.strict_line_breaks;
+        self.indent_visual_width = settings.indent_visual_width;
         cx.notify();
     }
 
@@ -1243,6 +1250,16 @@ impl Render for SettingsView {
 impl SettingsView {
     pub(crate) fn font_size_for_test(&self) -> u32 {
         self.font_size
+    }
+
+    #[cfg(test)]
+    pub(crate) fn indent_visual_width_for_test(&self) -> u8 {
+        self.indent_visual_width
+    }
+
+    #[cfg(test)]
+    pub(crate) fn strict_line_breaks_for_test(&self) -> bool {
+        self.strict_line_breaks
     }
 
     pub(crate) fn section_for_test(&self) -> Section {

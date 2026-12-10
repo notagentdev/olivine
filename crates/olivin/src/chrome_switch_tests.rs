@@ -304,6 +304,13 @@ fn interface_rows(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> Vec<&'s
     view.update(cx, |view, cx| view.interface_rows_for_test(cx))
 }
 
+/// The ribbon button rows end the page Interface, just above the window frame row.
+fn ribbon_rows_end_the_interface(cx: &mut VisualTestContext, ws: &Entity<Workspace>, rows: &[&'static str]) -> bool {
+    let mut tail = rows.to_vec();
+    tail.push("window-frame");
+    interface_rows(cx, ws).ends_with(&tail)
+}
+
 #[gpui::test]
 fn each_ribbon_button_can_be_hidden_while_the_ribbon_is_shown(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
@@ -312,7 +319,7 @@ fn each_ribbon_button_can_be_hidden_while_the_ribbon_is_shown(cx: &mut TestAppCo
     assert!(first < bounds(cx, "ribbon-graph").top());
     let rows = RIBBON_BUTTONS.map(|(_, row, _)| row);
     open_settings(cx);
-    assert!(interface_rows(cx, &ws).ends_with(&rows));
+    assert!(ribbon_rows_end_the_interface(cx, &ws, &rows));
     let mut hidden = Vec::new();
     for (name, row, _) in RIBBON_BUTTONS {
         flip(cx, "interface", &format!("settings-{row}"));
@@ -326,7 +333,7 @@ fn each_ribbon_button_can_be_hidden_while_the_ribbon_is_shown(cx: &mut TestAppCo
     flip(cx, "interface", "settings-ribbon");
     assert!(interface_rows(cx, &ws).iter().all(|row| !rows.contains(row)));
     flip(cx, "interface", "settings-ribbon");
-    assert!(interface_rows(cx, &ws).ends_with(&rows));
+    assert!(ribbon_rows_end_the_interface(cx, &ws, &rows));
     assert_eq!(saved(&fixture)["ribbon_hidden"], json!(hidden));
     for (name, row, _) in RIBBON_BUTTONS {
         flip(cx, "interface", &format!("settings-{row}"));

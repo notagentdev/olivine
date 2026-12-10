@@ -4735,3 +4735,75 @@ pub enum EditorEvent {
 - Typing in Insert mode, and typing with the Vim keys off, is as fast as today.
 - Not in this set (c): text objects (`iw`, `a"`), `f` `t` `;` `,`, `r` `J` `~` `.`, marks, named registers, macros,
   commands with `:`.
+
+### Stage 8, tenth set: the style of the window frame
+
+Obsidian's option "Window frame style" (o: "Determines the styling of the title bar of [the] windows. Requires a
+full restart to take effect."; its values are a frame of the app, the frame of the operating system, and a hidden
+frame). A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `window_frame` | `"custom"` or `"native"`, `"custom"` (c: the look of today) | Interface, `window-frame` | "Window frame style" | one button per value: `settings-frame-custom` "Olivine frame", `settings-frame-native` "Native frame" |
+
+- Two values (c): the header of today is already a frame with no title bar, so "hidden" would be "custom" again.
+- `window-frame` is the last row of the page Interface. Event: `SettingsEvent::WindowFrame(WindowFrame)` with
+  `settings::WindowFrame { Custom, Native }`. `settings.get` and `settings.set` of the agent API know the key, by the
+  rules of `link_format` (a text; the fallback of the loader decides about an unknown one).
+- *Olivine frame*: the look of today (`docs/design.md`, "Title bar").
+- *Native frame* (o: "Uses your operating system's default window frame."): the window has the title bar of the
+  system above the header. The header has no inset for the buttons of the system (macOS) and draws no caption
+  buttons (Windows, Linux). Exception (c): on Linux, where the system draws no decorations, the header keeps its
+  caption buttons, so that the window can always be closed.
+- The tab part of the header is the same in both frames (`docs/design.md`, "Header, the tab part").
+- The value takes effect at the next start of the app (o), and the description of the row says so. The running
+  window keeps the frame it was opened with: the header follows the frame of the window, not the value in the file.
+
+```rust
+// crate olivin
+pub(crate) fn layout(platform: Platform, frame: WindowFrame, client_decorations: bool, fullscreen: bool) -> Layout; // title_bar.rs
+impl TitleBar { pub(crate) fn new(platform: Platform, frame: WindowFrame) -> Self; }
+/// The title bar options `main.rs` opens the window with, from the value in the settings file.
+/// Custom: `appears_transparent: true` and the place of the traffic lights, as today.
+/// Native: `appears_transparent: false`, no `traffic_light_position`.
+pub fn titlebar_options() -> gpui::TitlebarOptions; // olivin::root
+```
+
+- `window_decorations` of the window stays `WindowDecorations::Server` in both frames.
+
+### Stage 8, eleventh set: Vim key bindings in the app
+
+The Vim keys of the editor (ninth set) become an option of the dialog (o: "Use Vim key bindings when editing.").
+A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `vim_keys` | bool, `false` (o: an option that is turned on) | Editor, `vim-keys` | "Vim key bindings" | switch `settings-vim-keys` |
+
+- `vim-keys` is the last row of the page Editor (o: the option stands last, under "Advanced"). Event:
+  `SettingsEvent::VimKeys(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+- A change reaches every open note tab at once (`Editor::set_vim_keys`); a new tab and a second tab of a note have
+  the value from their first frame.
+- While the option is on, the status bar shows the Vim mode of the active note (selector `status-vim-mode`) beside
+  the editing mode: "NORMAL", "INSERT", "VISUAL", "V-LINE" (c). It follows `EditorEvent::VimModeChanged`. With no
+  active note, and where the editor has no Vim mode (`Editor::vim_mode` is `None`), nothing is shown.
+
+### Stage 8, twelfth set: the rebuild of the vault index
+
+Obsidian's row "Rebuild vault cache" (o: "Rebuilds the vault's metadata cache. [...] Select Rebuild to start the
+process."). Olivine keeps no cache on disk: the index is built from the files each time a vault is opened. The
+counterpart is to build it again now. A value marked (c) is chosen.
+
+| Page, row key | Title | Control |
+|---|---|---|
+| Files and links, `rebuild-index` | "Rebuild vault index" | button `settings-rebuild-index` "Rebuild" |
+
+- `rebuild-index` is the last row of the page "Files and links". It is an action: no key in the settings file, no
+  method of the agent API (c).
+- The button writes every unsaved tab, closes the dialog, and loads the vault again from its files, as a start of
+  the app with this vault does: the loading screen, then the workspace with the tabs and the layout it had.
+- No text is lost: when a tab cannot be written, the vault is not loaded again and the status bar says why.
+- Events: `SettingsEvent::RebuildIndex`, then `WorkspaceEvent::ReloadVault`; the root of the window opens the path
+  of the vault again (`Root::open`).
+- The agent API server of the vault stops before the load and starts again with the new workspace, as at a close
+  and a new open of the vault.
