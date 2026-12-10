@@ -472,6 +472,8 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("mode_in_status", json!(true), json!(true)),
         ("inline_title", json!(true), json!(true)),
         ("focus_new_tabs", json!(false), json!(false)),
+        ("translucent_window", json!(true), json!(true)),
+        ("startup_notice", json!(true), json!(true)),
         ("ribbon_hidden", json!(["theme", "switcher"]), json!(["switcher", "theme"])),
     ] {
         call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap();

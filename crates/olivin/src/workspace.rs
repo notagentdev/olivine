@@ -3724,6 +3724,25 @@ impl Workspace {
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn chrome_colors_for_test(&self, cx: &App) -> [gpui::Hsla; 6] {
+        let theme = olivin_ui::theme(cx);
+        [
+            crate::chrome_color(theme.surface, cx),
+            crate::chrome_color(theme.surface, cx),
+            crate::chrome_color(theme.tab_strip, cx),
+            crate::chrome_color(theme.surface, cx),
+            crate::chrome_color(theme.surface, cx),
+            theme.background,
+        ]
+    }
+
+    pub(crate) fn clear_status_for_test(&mut self) {
+        self.status = None;
+    }
+    pub(crate) fn startup_notice_for_test(&self) -> bool {
+        self.settings.as_ref().is_some_and(|(_, settings)| settings.startup_notice)
+    }
+
     /// The tab titles and dirty marks, as the tab bar shows them, plus the active one.
     pub(crate) fn tabs_for_test(&self) -> Vec<(String, bool)> {
         self.tabs.iter().map(|tab| (tab.title(), tab.save.dirty)).collect()

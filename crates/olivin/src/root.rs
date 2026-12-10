@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+pub(crate) const SLOW_START: Duration = Duration::from_secs(5);
 
 /// Record the beginning of the process before initializing the application.
 pub fn mark_process_start() {
@@ -30,7 +31,7 @@ impl StartupTime {
     }
 
     pub fn notice(self, enabled: bool) -> Option<String> {
-        (enabled && self.before + self.vault + self.first_frame > Duration::from_secs(5)).then(|| self.line())
+        (enabled && self.before + self.vault + self.first_frame > SLOW_START).then(|| self.line())
     }
 }
 
@@ -374,6 +375,56 @@ impl Render for Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn picker_and_loading_remain_opaque_with_translucency_in_the_file(cx: &mut gpui::TestAppContext) {
+        let fixture = crate::ui_tests::Fixture::new(&[]);
+        let file = fixture.dir.path().join("settings.json");
+        std::fs::write(&file, r#"{"translucent_window":true}"#).unwrap();
+        cx.update(|cx| {
+            olivin_ui::init(cx);
+            olivin_editor::init(cx);
+            olivin_whiteboard::init(cx);
+            crate::init(cx);
+        });
+        let registry = VaultRegistry::load_from(fixture.dir.path().join("vaults.json"));
+        let (root, cx) = cx.add_window_view(|window, cx| Root::with(Launch::default(), registry, window, cx));
+        cx.update(|window, cx| {
+            cx.set_global(crate::Translucent(true));
+            root.update(cx, |root, cx| {
+                root.settings = Some(file);
+                root.show_picker(None, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.global::<crate::Translucent>().0));
+        root.update(cx, Root::loading_for_test);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.global::<crate::Translucent>().0));
+    }
+
+    #[test]
+    fn startup_time_formats_and_notifies_only_over_the_limit() {
+        let short = StartupTime {
+            before: Duration::from_millis(200),
+            vault: Duration::from_millis(900),
+            first_frame: Duration::from_millis(300),
+        };
+        assert_eq!(short.line(), "Last start: 1.4 s (before the vault 0.2 s, vault 0.9 s, first frame 0.3 s)");
+        assert_eq!(short.notice(true), None);
+        let slow = StartupTime {
+            before: Duration::from_secs(1),
+            vault: Duration::from_secs(4),
+            first_frame: Duration::from_secs(1),
+        };
+        assert_eq!(
+            slow.notice(true),
+            Some("Last start: 6.0 s (before the vault 1.0 s, vault 4.0 s, first frame 1.0 s)".into())
+        );
+        assert_eq!(slow.notice(false), None);
+        let at_limit = StartupTime { before: SLOW_START, vault: Duration::ZERO, first_frame: Duration::ZERO };
+        assert_eq!(at_limit.notice(true), None);
+    }
 
     fn args(args: &[&str]) -> Launch {
         Launch::from_args(args.iter().map(|arg| (*arg).to_string()))
