@@ -1,0 +1,242 @@
+use gpui::{
+    Entity, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent, TestAppContext, VisualTestContext,
+    point, px,
+};
+use olivin_bases::expr::Value;
+use olivin_bases::model::View;
+use olivin_bases::query::{Group, Summary};
+use olivin_markdown::PropertyValue;
+
+use crate::selection::{Cell, Selection};
+use crate::tests::{center, events, open, paint, path, result, row};
+use crate::{BaseMenu, BaseView, BaseViewEvent};
+
+fn selection(base: &Entity<BaseView>, cx: &mut VisualTestContext) -> Option<Selection> {
+    cx.update(|_, cx| base.read(cx).table.selection)
+}
+
+fn key(base: &Entity<BaseView>, cx: &mut VisualTestContext, keys: &str) {
+    paint(base, cx);
+    cx.simulate_keystrokes(keys);
+}
+
+fn click(base: &Entity<BaseView>, cx: &mut VisualTestContext, selector: &'static str, modifiers: Modifiers) {
+    paint(base, cx);
+    let at = center(cx, selector);
+    cx.simulate_click(at, modifiers);
+}
+
+fn at(row: usize, col: usize) -> Cell {
+    Cell { row, col }
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn plain_rows(count: usize) -> Vec<olivin_bases::query::Row> {
+    (0..count).map(|i| row(&format!("{i}.md"), vec![text("Test"), Value::Number(12.), Value::Bool(false)])).collect()
+}
+
+#[gpui::test]
+fn frame_builds_only_visible_rows_and_columns_and_header_stays(cx: &mut TestAppContext) {
+    let properties = vec!["text"; 50];
+    let (base, cx) = open(View::default(), result(&properties, plain_rows(10_000)), cx);
+    assert!(cx.debug_bounds("base-row-0").is_some());
+    assert_eq!(cx.update(|_, cx| base.read(cx).table.drawn.get()), (16, 6));
+    assert!(cx.debug_bounds("base-row-9999").is_none());
+    assert!(cx.debug_bounds("base-cell-0-5").is_some());
+    let header = cx.debug_bounds("base-table-head");
+    let position = center(cx, "base-row-1");
+    cx.simulate_event(ScrollWheelEvent {
+        position: point(px(450.), position.y),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+        ..Default::default()
+    });
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-row-100").is_some());
+    assert_eq!(cx.update(|_, cx| base.read(cx).table.drawn.get()), (16, 6));
+    assert!(cx.debug_bounds("base-row-116").is_none());
+    let position = point(px(450.), px(100.));
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(-1800.), px(0.))),
+        ..Default::default()
+    });
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-cell-100-10").is_some());
+    assert_eq!(cx.update(|_, cx| base.read(cx).table.drawn.get()), (16, 6));
+    assert!(cx.debug_bounds("base-head-10").is_some());
+    assert_eq!(cx.debug_bounds("base-table-head"), header);
+}
+
+#[gpui::test]
+fn resize_groups_summary_and_menus(cx: &mut TestAppContext) {
+    let mut view = View::default();
+    view.set_option_text("rowHeight", "tall");
+    let mut results = result(&["file.name", "score"], plain_rows(4));
+    results.grouped = true;
+    results.summaries = vec![None, Some(Summary { name: "Total".into(), value: Value::Number(48.) })];
+    let group = results.groups.first_mut().unwrap();
+    group.key = text("North");
+    group.summaries = vec![None, Some(Summary { name: "Total".into(), value: Value::Number(24.) })];
+    let rows = group.rows.split_off(2);
+    results.groups.push(Group { key: Value::Null, rows, summaries: Vec::new() });
+    let (base, cx) = open(view, results, cx);
+    let log = events(&base, cx);
+    assert_eq!(cx.debug_bounds("base-row-0").unwrap().size.height, px(72.));
+    assert_eq!(cx.debug_bounds("base-group-0").unwrap().size.height, px(32.));
+    assert!(cx.debug_bounds("base-group-1").is_some());
+    let group_value = cx.debug_bounds("base-summary-value-24").unwrap();
+    assert!(cx.debug_bounds("base-group-0").unwrap().contains(&group_value.center()));
+    let summary = cx.debug_bounds("base-table-summary").unwrap();
+    assert_eq!(summary.origin.y, px(470.));
+    assert!(summary.contains(&center(cx, "base-summary-value-48")));
+    click(&base, cx, "base-summary-1", Modifiers::none());
+    let head = center(cx, "base-head-1");
+    cx.simulate_mouse_down(head, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(head, MouseButton::Right, Modifiers::none());
+    let grab = center(cx, "base-width-0");
+    let drop = grab + point(px(75.), px(100.));
+    cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(drop, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(drop, MouseButton::Left, Modifiers::none());
+    paint(&base, cx);
+    assert_eq!(cx.debug_bounds("base-head-0").unwrap().size.width, px(255.));
+    assert!(matches!(log.borrow().as_slice(), [
+        BaseViewEvent::Menu { menu: BaseMenu::Summary(summary), .. },
+        BaseViewEvent::Menu { menu: BaseMenu::Column(column), .. },
+        BaseViewEvent::ViewChanged(view),
+    ] if summary == "score" && column == "score" && view.option_numbers("columnSize") == Some(vec![("file.name".into(), 255.)])));
+}
+
+#[gpui::test]
+fn selection_shortcuts(cx: &mut TestAppContext) {
+    let mut results = result(&["note.name", "score", "ready"], plain_rows(42));
+    results.grouped = true;
+    let rows = results.groups.first_mut().unwrap().rows.split_off(40);
+    results.groups.push(Group { key: text("B"), rows, summaries: Vec::new() });
+    let (base, cx) = open(View::default(), results, cx);
+    click(&base, cx, "base-cell-1-0", Modifiers::none());
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(1, 0), head: at(1, 0) }));
+    click(&base, cx, "base-cell-2-2", Modifiers { shift: true, ..Modifiers::none() });
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(1, 0), head: at(2, 2) }));
+    for (keys, row, col) in [
+        ("left", 2, 1),
+        ("up", 1, 1),
+        ("right", 1, 2),
+        ("down", 2, 2),
+        ("tab", 3, 0),
+        ("shift-tab", 2, 2),
+        ("home", 2, 0),
+        ("end", 2, 2),
+        ("pagedown", 17, 2),
+        ("pageup", 2, 2),
+    ] {
+        key(&base, cx, keys);
+        assert_eq!(selection(&base, cx), Some(Selection { anchor: at(row, col), head: at(row, col) }), "{keys}");
+    }
+    key(&base, cx, "shift-left");
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(2, 2), head: at(2, 1) }));
+    key(&base, cx, "secondary-a");
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(0, 0), head: at(39, 2) }));
+    key(&base, cx, "escape");
+    assert_eq!(selection(&base, cx), None);
+}
+
+#[gpui::test]
+fn edits_only_note_properties_and_keeps_invalid_input(cx: &mut TestAppContext) {
+    let (base, cx) = open(
+        View::default(),
+        result(
+            &["note.label", "score", "ready", "file.name", "formula.answer"],
+            vec![
+                row("A.md", vec![text("Alpha"), Value::Number(12.), Value::Bool(false), text("A"), Value::Number(5.)]),
+                row("B.md", vec![Value::Null, Value::Null, Value::Null, text("B"), Value::Number(8.)]),
+            ],
+        ),
+        cx,
+    );
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-2", Modifiers::none());
+    key(&base, cx, "enter");
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    key(&base, cx, "enter secondary-a");
+    cx.simulate_input("Bravo");
+    key(&base, cx, "enter");
+    click(&base, cx, "base-cell-1-1", Modifiers::none());
+    key(&base, cx, "enter");
+    paint(&base, cx);
+    cx.simulate_input("x");
+    key(&base, cx, "enter");
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-cell-error").is_some());
+    key(&base, cx, "secondary-a");
+    cx.simulate_input("1.5");
+    key(&base, cx, "enter");
+    assert_eq!(log.borrow().len(), 3);
+    click(&base, cx, "base-cell-0-3", Modifiers::none());
+    key(&base, cx, "enter backspace");
+    click(&base, cx, "base-cell-0-4", Modifiers::none());
+    key(&base, cx, "enter backspace");
+    assert!(cx.update(|_, cx| base.read(cx).table.edit.is_none()));
+    let position = center(cx, "base-cell-0-0");
+    cx.simulate_event(MouseDownEvent {
+        position,
+        modifiers: Modifiers::none(),
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+    });
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-cell-editor").is_some());
+    key(&base, cx, "escape");
+    assert!(cx.update(|_, cx| base.read(cx).table.edit.is_none()));
+    assert!(
+        matches!(log.borrow().as_slice(), [
+        BaseViewEvent::SetProperty { path: a, key: ready, value: Some(PropertyValue::Checkbox(true)) },
+        BaseViewEvent::SetProperty { path: b, key: label, value: Some(PropertyValue::Text(bravo)) },
+        BaseViewEvent::SetProperty { path: c, key: score, value: Some(PropertyValue::Number(n)) },
+    ] if a == &path("A.md") && b == a && c == &path("B.md") && ready == "ready" && label == "label" && bravo == "Bravo" && score == "score" && *n == 1.5),
+        "{:?}",
+        log.borrow()
+    );
+}
+
+#[gpui::test]
+fn copy_paste_backspace_and_files_menu(cx: &mut TestAppContext) {
+    let rows = vec![
+        row("A.md", vec![text("one"), Value::Number(2.)]),
+        row("B.md", vec![text("two"), Value::Number(3.)]),
+        row("C.md", vec![Value::Null, Value::Null]),
+        row("D.md", vec![Value::Null, Value::Null]),
+    ];
+    let (base, cx) = open(View::default(), result(&["title", "points"], rows), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    click(&base, cx, "base-cell-1-1", Modifiers { shift: true, ..Modifiers::none() });
+    let position = center(cx, "base-cell-0-1");
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    key(&base, cx, "secondary-c backspace");
+    cx.update(|_, app| {
+        assert_eq!(app.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some("one\t2\ntwo\t3"))
+    });
+    click(&base, cx, "base-cell-2-0", Modifiers::none());
+    key(&base, cx, "secondary-v");
+    let log = log.borrow();
+    assert!(
+        matches!(log.first(), Some(BaseViewEvent::Menu { menu: BaseMenu::Files(paths), .. }) if paths == &[path("A.md"), path("B.md")])
+    );
+    assert_eq!(log.len(), 9);
+    assert!(log.iter().skip(1).take(4).all(|event| matches!(event, BaseViewEvent::SetProperty { value: None, .. })));
+    for (event, (note, name, expected)) in log.iter().skip(5).zip([
+        ("C.md", "title", PropertyValue::Text("one".into())),
+        ("C.md", "points", PropertyValue::Number(2.)),
+        ("D.md", "title", PropertyValue::Text("two".into())),
+        ("D.md", "points", PropertyValue::Number(3.)),
+    ]) {
+        assert!(matches!(event, BaseViewEvent::SetProperty { path: source, key, value: Some(value) }
+            if source == &path(note) && key == name && value == &expected));
+    }
+}

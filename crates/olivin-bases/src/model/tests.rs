@@ -1,4 +1,4 @@
-//! Tests of the model: the example files of the Obsidian pages, unknown keys, errors and edits.
+//! Tests of the model: example files, unknown keys, errors and edits.
 
 use super::*;
 
@@ -23,272 +23,221 @@ fn error_place(text: &str) -> String {
     }
 }
 
-const SYNTAX_PAGE: &str = r#"filters:
-  or:
-    - file.hasTag("tag")
-    - and:
-        - file.hasTag("book")
-        - file.hasLink("Textbook")
+#[test]
+fn observatory_catalog_round_trips() {
+    let base = round_trip(
+        r#"filters:
+  and:
+    - file.inFolder("Observatory")
+    - or:
+        - file.hasTag("nebula")
+        - file.hasLink("Winter Sky")
     - not:
-        - file.hasTag("book")
-        - file.inFolder("Required Reading")
+        - 'verified == false'
+        - file.hasTag("calibration")
 formulas:
-  formatted_price: 'if(price, price.toFixed(2) + " dollars")'
-  ppu: "(price / age).toFixed(2)"
+  integration: 'frames * exposure'
+  label: 'constellation + " survey"'
 properties:
-  status:
-    displayName: Status
-  formula.formatted_price:
-    displayName: "Price"
-  file.ext:
-    displayName: Extension
+  note.telescope:
+    displayName: Instrument
+  formula.integration:
+    displayName: Exposure seconds
+  file.folder:
+    displayName: Field log
 summaries:
-  customAverage: 'values.mean().round(3)'
+  longest: 'values.max()'
 views:
   - type: table
-    name: "My table"
-    limit: 10
+    name: Deep Sky
+    limit: 18
     groupBy:
-      property: note.age
+      property: note.constellation
       direction: DESC
     filters:
-      and:
-        - 'status != "done"'
-        - or:
-            - "formula.ppu > 5"
-            - "price > 2.1"
-    order:
-      - file.name
-      - file.ext
-      - note.age
-      - formula.ppu
-      - formula.formatted_price
+      or:
+        - 'note.season == "winter"'
+        - and:
+            - 'frames >= 12'
+            - 'exposure > 20'
+    order: [file.name, file.folder, note.telescope, formula.integration, formula.label]
     summaries:
-      formula.ppu: Average
-"#;
-
-#[test]
-fn syntax_page_example() {
-    let base = round_trip(SYNTAX_PAGE);
-
-    let filter = base.filters.as_ref().unwrap();
-    assert_eq!(
-        filter,
-        &Filter::Or(vec![
-            Filter::Expr("file.hasTag(\"tag\")".to_string()),
-            Filter::And(vec![
-                Filter::Expr("file.hasTag(\"book\")".to_string()),
-                Filter::Expr("file.hasLink(\"Textbook\")".to_string()),
-            ]),
-            Filter::Not(vec![
-                Filter::Expr("file.hasTag(\"book\")".to_string()),
-                Filter::Expr("file.inFolder(\"Required Reading\")".to_string()),
-            ]),
-        ])
+      formula.integration: longest
+"#,
     );
-
+    let expr = |text: &str| Filter::Expr(text.to_owned());
+    assert_eq!(
+        base.filters,
+        Some(Filter::And(vec![
+            expr("file.inFolder(\"Observatory\")"),
+            Filter::Or(vec![expr("file.hasTag(\"nebula\")"), expr("file.hasLink(\"Winter Sky\")")]),
+            Filter::Not(vec![expr("verified == false"), expr("file.hasTag(\"calibration\")")]),
+        ]))
+    );
     assert_eq!(
         base.formulas,
         [
-            ("formatted_price".to_string(), "if(price, price.toFixed(2) + \" dollars\")".to_string()),
-            ("ppu".to_string(), "(price / age).toFixed(2)".to_string()),
+            ("integration".to_owned(), "frames * exposure".to_owned()),
+            ("label".to_owned(), "constellation + \" survey\"".to_owned()),
         ]
     );
     assert_eq!(
         base.properties,
-        [
-            ("status".to_string(), Property { display_name: Some("Status".to_string()), extra: Vec::new() }),
-            (
-                "formula.formatted_price".to_string(),
-                Property { display_name: Some("Price".to_string()), extra: Vec::new() },
-            ),
-            ("file.ext".to_string(), Property { display_name: Some("Extension".to_string()), extra: Vec::new() }),
-        ]
+        [("note.telescope", "Instrument"), ("formula.integration", "Exposure seconds"), ("file.folder", "Field log"),]
+            .map(|(key, name)| (key.to_owned(), Property { display_name: Some(name.to_owned()), extra: Vec::new() }))
     );
-    assert_eq!(base.summaries, [("customAverage".to_string(), "values.mean().round(3)".to_string())]);
+    assert_eq!(base.summaries, [("longest".to_owned(), "values.max()".to_owned())]);
     assert_eq!(base.extra, []);
 
     let view = base.views.first().unwrap();
     assert_eq!(view.kind.as_deref(), Some("table"));
-    assert_eq!(view.name.as_deref(), Some("My table"));
-    assert_eq!(view.limit, Some(10));
+    assert_eq!(view.name.as_deref(), Some("Deep Sky"));
+    assert_eq!(view.limit, Some(18));
     assert_eq!(
         view.filters,
-        Some(Filter::And(vec![
-            Filter::Expr("status != \"done\"".to_string()),
-            Filter::Or(vec![Filter::Expr("formula.ppu > 5".to_string()), Filter::Expr("price > 2.1".to_string()),]),
+        Some(Filter::Or(vec![
+            expr("note.season == \"winter\""),
+            Filter::And(vec![expr("frames >= 12"), expr("exposure > 20")]),
         ]))
     );
-    assert_eq!(view.group_by, Some(Sort { property: "note.age".to_string(), direction: Direction::Desc }));
+    assert_eq!(view.group_by, Some(Sort { property: "note.constellation".to_owned(), direction: Direction::Desc }));
     assert_eq!(view.group_order, None);
     assert_eq!(view.sort, []);
-    assert_eq!(
-        view.order,
-        ["file.name", "file.ext", "note.age", "formula.ppu", "formula.formatted_price"].map(str::to_string).to_vec()
-    );
-    assert_eq!(view.summaries, [("formula.ppu".to_string(), "Average".to_string())]);
+    assert_eq!(view.order, ["file.name", "file.folder", "note.telescope", "formula.integration", "formula.label"]);
+    assert_eq!(view.summaries, [("formula.integration".to_owned(), "longest".to_owned())]);
     assert_eq!(view.extra, []);
 
-    assert_eq!(base.display_name("status"), Some("Status"));
-    assert_eq!(base.display_name("file.ext"), Some("Extension"));
-    assert_eq!(base.display_name("note.age"), None);
-    assert_eq!(base.formula("ppu"), Some("(price / age).toFixed(2)"));
+    assert_eq!(base.display_name("note.telescope"), Some("Instrument"));
+    assert_eq!(base.display_name("file.folder"), Some("Field log"));
+    assert_eq!(base.display_name("note.constellation"), None);
+    assert_eq!(base.formula("integration"), Some("frames * exposure"));
     assert_eq!(base.formula("missing"), None);
 }
 
 #[test]
-fn task_tracker_file_round_trips() {
+fn hatchery_inventory_round_trips() {
     let base = round_trip(
         r#"filters:
   and:
-    - file.hasTag("task")
-    - 'file.ext == "md"'
-
+    - file.inFolder("River Hatchery")
+    - file.hasTag("tank")
 formulas:
-  days_until_due: 'if(due, (date(due) - today()).days, "")'
-  is_overdue: 'if(due, date(due) < today() && status != "done", false)'
-  priority_label: 'if(priority == 1, "🔴 High", if(priority == 2, "🟡 Medium", "🟢 Low"))'
-
+  survival: 'if(stocked, alive / stocked, 0)'
+  remaining_feed: 'daily_feed * days_left'
+  weight_kg: 'mean_grams * alive / 1000'
 properties:
-  note.status:
-    displayName: Status
-  formula.days_until_due:
-    displayName: "Days Until Due"
-  formula.priority_label:
-    displayName: Priority
-
+  note.species:
+    displayName: Species
+  formula.remaining_feed:
+    displayName: Feed to reserve
+  formula.weight_kg:
+    displayName: Total mass
 views:
   - type: table
-    name: "Active Tasks"
+    name: Occupied tanks
     filters:
       and:
-        - 'status != "done"'
-    order:
-      - file.name
-      - status
-      - formula.priority_label
-      - due
-      - formula.days_until_due
+        - 'alive > 0'
+    order: [file.name, species, formula.weight_kg, days_left, formula.remaining_feed]
     groupBy:
-      property: status
+      property: species
       direction: ASC
     sort:
-      - property: due
-        direction: ASC
-      - property: file.name
+      - property: alive
+        direction: DESC
+      - property: days_left
         direction: ASC
     summaries:
-      formula.days_until_due: Average
-
+      formula.weight_kg: Sum
   - type: table
-    name: "Completed"
+    name: Tanks to clean
     filters:
       and:
-        - 'status == "done"'
-    order:
-      - file.name
-      - completed_date
+        - 'alive == 0'
+    order: [file.name, last_cleaned]
 "#,
     );
 
     assert_eq!(base.formulas.len(), 3);
     assert_eq!(base.views.len(), 2);
-    let active = base.views.first().unwrap();
-    assert_eq!(active.group_by.as_ref().map(|group| group.property.as_str()), Some("status"));
-    assert_eq!(active.group_by.as_ref().map(|group| group.direction), Some(Direction::Asc));
+    let occupied = base.views.first().unwrap();
+    assert_eq!(occupied.group_by.as_ref().map(|group| group.property.as_str()), Some("species"));
+    assert_eq!(occupied.group_by.as_ref().map(|group| group.direction), Some(Direction::Asc));
     assert_eq!(
-        active.sort.iter().map(|sort| (sort.property.as_str(), sort.direction)).collect::<Vec<_>>(),
-        [("due", Direction::Asc), ("file.name", Direction::Asc)]
+        occupied.sort.iter().map(|sort| (sort.property.as_str(), sort.direction)).collect::<Vec<_>>(),
+        [("alive", Direction::Desc), ("days_left", Direction::Asc)]
     );
-    assert_eq!(active.summaries, [("formula.days_until_due".to_string(), "Average".to_string())]);
-    assert_eq!(base.views.get(1).and_then(|view| view.name.as_deref()), Some("Completed"));
+    assert_eq!(occupied.summaries, [("formula.weight_kg".to_owned(), "Sum".to_owned())]);
+    assert_eq!(base.views.get(1).and_then(|view| view.name.as_deref()), Some("Tanks to clean"));
 }
 
 #[test]
-fn reading_list_file_round_trips() {
+fn glaze_samples_round_trip() {
     let base = round_trip(
         r#"filters:
   or:
-    - file.hasTag("book")
-    - file.hasTag("article")
-
+    - file.hasTag("porcelain")
+    - file.hasTag("stoneware")
 formulas:
-  reading_time: 'if(pages, (pages * 2).toString() + " min", "")'
-  status_icon: 'if(status == "reading", "📖", if(status == "done", "✅", "📚"))'
-  year_read: 'if(finished_date, date(finished_date).year, "")'
-
+  firing: 'cone.toString() + " cone"'
+  body_label: 'body + " / " + pigment'
+  base_grams: 'batch_grams - oxide_grams'
 properties:
-  note.author:
-    displayName: Author
-  formula.status_icon:
-    displayName: "Status"
-  formula.reading_time:
-    displayName: "Est. Time"
-
+  note.pigment:
+    displayName: Pigment
+  formula.firing:
+    displayName: Firing schedule
+  formula.base_grams:
+    displayName: Base weight
 views:
   - type: cards
-    name: "Library"
-    order:
-      - cover
-      - file.name
-      - author
-      - formula.status_icon
+    name: Fired tiles
+    image: tile_photo
+    order: [file.name, note.pigment, formula.firing]
     filters:
       not:
-        - 'status == "dropped"'
-
+        - 'surface == "cracked"'
   - type: table
-    name: "Reading List"
+    name: Mixing bench
     filters:
       and:
-        - 'status == "to-read"'
-    order:
-      - file.name
-      - author
-      - pages
-      - formula.reading_time
+        - 'mixed == false'
+    order: [file.name, formula.body_label, batch_grams, formula.base_grams]
 "#,
     );
 
     assert_eq!(base.formulas.len(), 3);
-    let library = base.views.first().unwrap();
-    assert_eq!(library.kind.as_deref(), Some("cards"));
-    assert_eq!(library.filters, Some(Filter::Not(vec![Filter::Expr("status == \"dropped\"".to_string())])));
+    let tiles = base.views.first().unwrap();
+    assert_eq!(tiles.kind.as_deref(), Some("cards"));
+    assert_eq!(tiles.filters, Some(Filter::Not(vec![Filter::Expr("surface == \"cracked\"".to_owned())])));
     assert_eq!(base.views.get(1).and_then(|view| view.kind.as_deref()), Some("table"));
 }
 
 #[test]
-fn daily_notes_file_round_trips() {
+fn choir_rehearsals_round_trip() {
     let base = round_trip(
         r#"filters:
   and:
-    - file.inFolder("Daily Notes")
-    - '/^\d{4}-\d{2}-\d{2}$/.matches(file.basename)'
-
+    - file.inFolder("Choir Records")
+    - '/^take-[0-9]+$/.matches(file.basename)'
 formulas:
-  word_estimate: '(file.size / 5).round(0)'
-  day_of_week: 'date(file.basename).format("dddd")'
-
+  rehearsal_month: 'date(rehearsed).format("MMMM")'
+  tempo_half: 'bpm / 2'
 properties:
-  formula.day_of_week:
-    displayName: "Day"
-  formula.word_estimate:
-    displayName: "~Words"
-
+  formula.rehearsal_month:
+    displayName: Month
+  formula.tempo_half:
+    displayName: Practice tempo
 views:
   - type: table
-    name: "Recent Notes"
-    limit: 30
-    order:
-      - file.name
-      - formula.day_of_week
-      - formula.word_estimate
-      - file.mtime
+    name: Listening notes
+    limit: 12
+    order: [file.name, formula.rehearsal_month, conductor, formula.tempo_half]
 "#,
     );
 
     let view = base.views.first().unwrap();
-    assert_eq!(view.limit, Some(30));
+    assert_eq!(view.limit, Some(12));
     assert_eq!(view.order.len(), 4);
     assert_eq!(view.group_order, None);
 }
@@ -359,19 +308,45 @@ fn set_option_replaces_and_adds() {
 }
 
 #[test]
+fn typed_view_options_round_trip() {
+    let mut base = read("views:\n  - cardSize: 200\n    badMap: {flag: true}\n");
+    let view = base.views.first_mut().unwrap();
+    assert_eq!(view.option_number("cardSize"), Some(200.));
+    assert_eq!(view.option_numbers("badMap"), None);
+    view.set_option_text("rowHeight", "tall");
+    view.set_option_number("cardSize", 180.);
+    view.set_option_bool("indentProperties", false);
+    let sizes = [("file.name".to_owned(), 140.), ("status".to_owned(), 95.5)];
+    view.set_option_numbers("columnSize", &sizes);
+
+    let written = base.to_yaml();
+    let again = round_trip(&written);
+    assert_eq!(base, again);
+    let view = again.views.first().unwrap();
+    assert_eq!(view.option_text("rowHeight"), Some("tall"));
+    assert_eq!(view.option_number("cardSize"), Some(180.));
+    assert_eq!(view.option_bool("indentProperties"), Some(false));
+    assert_eq!(view.option_numbers("columnSize"), Some(sizes.to_vec()));
+    assert_eq!(view.option_text("indentProperties"), None);
+    assert_eq!(view.option_number("rowHeight"), None);
+    assert_eq!(view.option_bool("columnSize"), None);
+    assert_eq!(view.option_numbers("cardSize"), None);
+}
+
+#[test]
 fn a_filter_text_keeps_its_quotes() {
     let base = round_trip(
         r#"filters:
   and:
-    - 'status != "done"'
-    - 'if(price, price.toFixed(2) + " dollars")'
+    - 'room == "east wing"'
+    - 'if(lux > 150, "bright", "dim")'
 "#,
     );
     assert_eq!(
         base.filters,
         Some(Filter::And(vec![
-            Filter::Expr("status != \"done\"".to_string()),
-            Filter::Expr("if(price, price.toFixed(2) + \" dollars\")".to_string()),
+            Filter::Expr("room == \"east wing\"".to_owned()),
+            Filter::Expr("if(lux > 150, \"bright\", \"dim\")".to_owned()),
         ]))
     );
 }
@@ -437,7 +412,7 @@ fn errors_name_the_place() {
     );
     assert_eq!(error_place("views:\n  - type: 5\n"), "views[0].type");
     assert_eq!(error_place("views:\n  - type: table\n    limit: -1\n"), "views[0].limit");
-    assert_eq!(error_place("formulas:\n  ppu: [1]\n"), "formulas.ppu");
+    assert_eq!(error_place("formulas:\n  pressure: [1]\n"), "formulas.pressure");
 
     // The message says the same place as the error's `place`.
     let error =
@@ -518,47 +493,47 @@ fn set_the_filter_sort_group_group_order_order_limit_and_summaries() {
 fn add_rename_and_remove_a_formula() {
     let mut base = read(
         r#"formulas:
-  ppu: '(price / age).toFixed(2)'
+  load: 'kilowatts * hours'
 properties:
-  formula.ppu:
-    displayName: "Price per unit"
+  formula.load:
+    displayName: Energy use
 views:
   - type: table
     name: A
     groupBy:
-      property: formula.ppu
+      property: formula.load
       direction: ASC
     sort:
-      - property: formula.ppu
+      - property: formula.load
         direction: DESC
     order:
       - file.name
-      - formula.ppu
+      - formula.load
       - total
     summaries:
-      formula.ppu: Average
+      formula.load: Average
 "#,
     );
 
-    base.add_formula("total", "price * age").unwrap();
-    assert_eq!(base.formula("total"), Some("price * age"));
+    base.add_formula("total", "occupied + vacant").unwrap();
+    assert_eq!(base.formula("total"), Some("occupied + vacant"));
     assert_eq!(base.add_formula("total", "1").unwrap_err().place, "formulas.total");
 
-    // A rename follows `formula.ppu` into the order, the sort, the group, the summaries and the properties.
-    base.rename_formula("ppu", "unit_price").unwrap();
-    assert_eq!(base.formula("ppu"), None);
-    assert_eq!(base.formula("unit_price"), Some("(price / age).toFixed(2)"));
+    // A rename follows `formula.load` into the order, the sort, the group, the summaries and the properties.
+    base.rename_formula("load", "energy").unwrap();
+    assert_eq!(base.formula("load"), None);
+    assert_eq!(base.formula("energy"), Some("kilowatts * hours"));
     let view = base.views.first().unwrap();
-    assert_eq!(view.order, ["file.name", "formula.unit_price", "total"].map(str::to_string).to_vec());
-    assert_eq!(view.sort.first().map(|sort| sort.property.as_str()), Some("formula.unit_price"));
-    assert_eq!(view.group_by.as_ref().map(|group| group.property.as_str()), Some("formula.unit_price"));
-    assert_eq!(view.summaries, [("formula.unit_price".to_string(), "Average".to_string())]);
-    assert_eq!(base.properties.first().map(|(name, _)| name.as_str()), Some("formula.unit_price"));
-    assert_eq!(base.display_name("formula.unit_price"), Some("Price per unit"));
+    assert_eq!(view.order, ["file.name", "formula.energy", "total"].map(str::to_string).to_vec());
+    assert_eq!(view.sort.first().map(|sort| sort.property.as_str()), Some("formula.energy"));
+    assert_eq!(view.group_by.as_ref().map(|group| group.property.as_str()), Some("formula.energy"));
+    assert_eq!(view.summaries, [("formula.energy".to_string(), "Average".to_string())]);
+    assert_eq!(base.properties.first().map(|(name, _)| name.as_str()), Some("formula.energy"));
+    assert_eq!(base.display_name("formula.energy"), Some("Energy use"));
 
     let error = base.rename_formula("missing", "other").unwrap_err();
     assert_eq!(error.place, "formulas.missing");
-    assert_eq!(base.rename_formula("total", "unit_price").unwrap_err().place, "formulas.unit_price");
+    assert_eq!(base.rename_formula("total", "energy").unwrap_err().place, "formulas.energy");
 
     base.remove_formula("total");
     assert_eq!(base.formula("total"), None);
@@ -566,7 +541,7 @@ views:
 
     let base = round_trip(&base.to_yaml());
     let view = base.views.first().unwrap();
-    assert_eq!(view.order, ["file.name", "formula.unit_price", "total"].map(str::to_string).to_vec());
+    assert_eq!(view.order, ["file.name", "formula.energy", "total"].map(str::to_string).to_vec());
 }
 
 #[test]
@@ -587,19 +562,19 @@ fn set_a_display_name() {
 
 #[test]
 fn add_rename_and_remove_a_top_level_summary() {
-    let mut base = read("summaries:\n  customAverage: 'values.mean().round(3)'\n");
+    let mut base = read("summaries:\n  least: 'values.min()'\n");
     base.add_summary("total", "values.sum()").unwrap();
     assert_eq!(base.add_summary("total", "1").unwrap_err().place, "summaries.total");
 
-    base.rename_summary("customAverage", "mean").unwrap();
+    base.rename_summary("least", "minimum").unwrap();
     assert_eq!(
         base.summaries,
-        [("mean".to_string(), "values.mean().round(3)".to_string()), ("total".to_string(), "values.sum()".to_string()),]
+        [("minimum".to_string(), "values.min()".to_string()), ("total".to_string(), "values.sum()".to_string()),]
     );
 
-    base.remove_summary("mean");
+    base.remove_summary("minimum");
     assert_eq!(base.summaries, [("total".to_string(), "values.sum()".to_string())]);
-    assert_eq!(base.rename_summary("mean", "mean2").unwrap_err().place, "summaries.mean");
+    assert_eq!(base.rename_summary("minimum", "minimum2").unwrap_err().place, "summaries.minimum");
 }
 
 #[test]

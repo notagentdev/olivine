@@ -4601,6 +4601,7 @@ dependencies = [
  "olivin-editor",
  "olivin-markdown",
  "olivin-ui",
+ "olivin-vault",
 ]
 
 [[package]]
