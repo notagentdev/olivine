@@ -4641,6 +4641,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-cli"
+version = "0.1.0"
+dependencies = [
+ "olivin-agent-api",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "olivin-core"
 version = "0.1.0"
 dependencies = [

@@ -396,6 +396,22 @@ edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a
   chips makes them "Press a key…" in `accent_text` until the next key press; a cross (`Close`, a button of 22)
   after the chips gives the default back and shows only when the key is not the default. A key that two commands
   have is drawn in `error` in both rows.
+- Agents (c): the first row is "Agent API" with a switch and the line "Programs on this computer can steer Olivine.
+  Off: no port is open."; while the server runs a second line in `text_faint`, "Listening on 127.0.0.1:" and the
+  port; a start that failed has its sentence there in `error`. Below it one block per profile, 16 apart:
+  `background`, a border of 1 in `border`, `RADIUS_M`, padding 12.
+  - The head of a block: the name in a text field at the left; at the right three plain buttons, 8 apart: "Copy
+    token", "New token", "Remove" (its text in `error`). After a click "Remove" reads "Really remove?" until the
+    pointer leaves the block; the second click removes. A token is never drawn.
+  - A row "Otherwise" with the line "A call that no rule names." and the choice "Deny", "Ask".
+  - Three rows "Allow", "Ask", "Deny": the word in a column of 64 in `text_muted`, `FONT_UI_SMALL`; right of it the
+    rules as chips that wrap, 6 apart: `control`, `RADIUS_S`, padding 2 and 6, the rule in `text` at
+    `FONT_UI_SMALLER`, and behind it a cross (`Close`, a button of 16) that takes the rule away; after the last chip
+    a text field of 180 with the placeholder "Add a rule…". A rule the app refuses: the border of the field in
+    `error` and the reason below the row in `error`, `FONT_UI_SMALLER`.
+  - Below the last block a plain button "Add profile", and 12 below it, in `text_faint`, `FONT_UI_SMALLER`, wrapped:
+    "A rule is a method (files.read), a group (files.*) or a class (@read, @write, @control, @admin). Brackets limit
+    it to a path or a command: files.write(Projects/**). Deny wins over Ask, Ask over Allow."
 
 **File tree: drag and drop.** A row that is dragged follows the pointer as a chip: `surface_hover`, `RADIUS_S`,
 padding 2 and 8, its name in `text`, 12 right of and below the pointer (c). The folder it would go into has an
@@ -701,3 +717,13 @@ picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version
 `text_muted` at `FONT_UI_SMALL`; 12 below "A local-first knowledge base. Your notes stay plain Markdown files."
 in `text_muted` at `FONT_UI_SMALL`, wrapped, centred; 20 below two buttons side by side, 8 apart: "Copy version"
 and "Close", the look of the buttons of the dialog that deletes a file (c).
+
+**The question of an agent** (c). The modal of the quick switcher with the same sizes, without a field, drawn above
+every other modal. At the top, padding 16: "Agent", the name of the profile and "asks for permission" in `text`,
+semibold, `FONT_UI_MEDIUM`; 4 below, "Client: " and the name the program gave in `text_faint`, `FONT_UI_SMALLER`,
+one line, cut with "…" (not drawn for an empty name); 12 below, the summary of the method in `text`,
+`FONT_UI_SMALL`; 4 below, the rule of the call (`files.delete(Projects/plan.md)`) in `text_muted`, `FONT_UI_SMALL`,
+wrapped, at most three lines, then cut with "…". Below a border of 1 the three rows, as the results of the quick
+switcher: "Deny", "Allow once", "Always allow"; behind "Always allow" in `text_faint`: "adds this rule to the
+profile". "Deny" is the row it starts on. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
+right the number of questions that wait behind this one ("2 more"), when there is one.
