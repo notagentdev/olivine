@@ -1,5 +1,6 @@
 //! Draws a base result and reports interactions to the host without changing the vault.
 
+mod cards;
 mod list;
 mod selection;
 mod table;
@@ -45,6 +46,7 @@ pub struct BaseView {
     view: View,
     result: Rc<ViewResult>,
     shown: Vec<usize>,
+    cover_column: Option<usize>,
     sources: Vec<String>,
     pictures: HashMap<String, WebPicture>,
     table: table::Table,
@@ -58,6 +60,7 @@ impl BaseView {
             view: View::default(),
             result: Rc::default(),
             shown: Vec::new(),
+            cover_column: None,
             sources: Vec::new(),
             pictures: HashMap::new(),
             table: table::Table::default(),
@@ -69,6 +72,8 @@ impl BaseView {
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
+        self.cover_column = Self::image_property(&self.view)
+            .and_then(|property| self.result.columns.iter().position(|column| column.property == property));
         if self.kind() == "table" {
             self.table.reset(&self.view, &self.result, &self.shown, same_view);
         }
@@ -79,7 +84,11 @@ impl BaseView {
             .iter()
             .flat_map(|group| &group.rows)
             .flat_map(|row| {
-                self.shown.iter().filter_map(|index| row.cells.get(*index)).filter_map(values::image_address)
+                self.shown
+                    .iter()
+                    .filter_map(|index| row.cells.get(*index))
+                    .filter_map(values::image_address)
+                    .chain(self.cover(row).and_then(cards::Cover::address))
             })
             .filter(|address| seen.insert(*address))
             .map(str::to_owned)
@@ -92,8 +101,19 @@ impl BaseView {
         &self.view
     }
 
-    pub fn extra(_view: &View) -> Vec<String> {
-        Vec::new()
+    pub fn extra(view: &View) -> Vec<String> {
+        Self::image_property(view)
+            .filter(|property| !view.order.iter().any(|shown| shown == property))
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    }
+
+    fn image_property(view: &View) -> Option<&str> {
+        match view.kind.as_deref() {
+            Some("cards" | "kanban") => view.option_text("image").filter(|property| !property.is_empty()),
+            _ => None,
+        }
     }
 
     pub fn web_pictures(&self) -> Vec<String> {
@@ -139,6 +159,9 @@ impl Render for BaseView {
         if self.kind() == "list" {
             return body.child(self.render_list(cx));
         }
+        if self.kind() == "cards" {
+            return body.child(self.render_cards(cx));
+        }
         body.child(
             div()
                 .px(px(16.))
@@ -150,6 +173,8 @@ impl Render for BaseView {
     }
 }
 
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
