@@ -12,6 +12,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
 use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, match_names};
 use olivin_markdown::parse;
@@ -377,6 +378,25 @@ impl Session {
             }
         }
 
+        // A whiteboard holds links too: a file card's path and the links of its
+        // text cards. Its new text is made before the move, like a note's.
+        let mut canvases: BTreeMap<VaultPath, (String, String)> = BTreeMap::new();
+        let boards: Vec<VaultPath> = self
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Canvas)
+            .map(|entry| entry.path.clone())
+            .collect();
+        for path in boards {
+            match self.retargeted_canvas(&path, &moves) {
+                Ok(Some((text, replacement))) => {
+                    canvases.insert(path, (text, replacement));
+                }
+                Ok(None) => {}
+                Err(reason) => failed.push((path, reason)),
+            }
+        }
+
         // The files move as one: moving a folder takes everything below it along.
         self.vault.rename(from, to)?;
         written.retain(|path, (expected, text)| match self.vault.replace(path, expected, text) {
@@ -384,6 +404,16 @@ impl Session {
             Err(error) => {
                 failed.push((path.clone(), error.to_string()));
                 false
+            }
+        });
+        canvases.retain(|old, (expected, text)| {
+            let path = moved_to(&moves, old);
+            match self.vault.replace(&path, expected, text) {
+                Ok(()) => true,
+                Err(error) => {
+                    failed.push((path, error.to_string()));
+                    false
+                }
             }
         });
 
@@ -403,6 +433,10 @@ impl Session {
         for (path, (_, text)) in &written {
             touched.insert(path.clone());
             self.set_note(path.clone(), text);
+        }
+        for old in canvases.keys() {
+            touched.insert(old.clone());
+            touched.insert(moved_to(&moves, old));
         }
         for (_, new) in &moves {
             if new.kind() != FileKind::Note {
@@ -608,6 +642,44 @@ impl Session {
             stale = true;
         }
         if stale { self.index.rename_edits(moves) } else { edits }
+    }
+
+    /// A whiteboard's text as `path` holds it now, and that text with the links
+    /// of its cards moved, or `None` when `moves` change nothing in it.
+    ///
+    /// The old text comes first so the caller can write the new one with a
+    /// compare-and-swap after the move.
+    fn retargeted_canvas(
+        &self,
+        path: &VaultPath,
+        moves: &[(VaultPath, VaultPath)],
+    ) -> Result<Option<(String, String)>, String> {
+        let text = self.vault.read(path).map_err(|error| error.to_string())?;
+        let mut doc = CanvasDoc::from_json(&text).map_err(|error| error.to_string())?;
+        let flat: Vec<(&str, &str)> = moves.iter().map(|(old, new)| (old.as_str(), new.as_str())).collect();
+        let mut changed = doc.retarget_files(&flat);
+        let cards: Vec<(String, String)> = doc
+            .nodes
+            .iter()
+            .filter(|node| node.kind == NodeType::Text)
+            .filter_map(|node| node.text.clone().map(|text| (node.id.clone(), text)))
+            .collect();
+        for (id, card) in cards {
+            let edits = self.index.rename_edits_in(path, &parse(&card).links, moves);
+            if edits.is_empty() {
+                continue;
+            }
+            let Some(new_card) = rewritten(&card, &edits) else {
+                return Err(format!("the link ranges do not fit the card {id}"));
+            };
+            doc.set_text(&id, &new_card);
+            changed += 1;
+        }
+        if changed == 0 {
+            return Ok(None);
+        }
+        let replacement = doc.to_json().map_err(|error| error.to_string())?;
+        Ok(Some((text, replacement)))
     }
 
     /// Adds `path` and its missing parent folders to the entries. True if any of
