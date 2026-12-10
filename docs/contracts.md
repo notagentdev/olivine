@@ -4218,3 +4218,44 @@ is a whole number that is held inside 10 to 30.
 - Three commands change the same setting and save it: "Increase font size" (`app:font-size-increase`,
   `secondary-=`), "Decrease font size" (`app:font-size-decrease`, `secondary--`), "Reset font size"
   (`app:font-size-reset`, `secondary-0`). An open settings dialog shows the new value.
+
+### Stage 8, second set: the accent colour
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `accent` | `"default"` | Appearance | Accent colour | nine round swatches | The colour of buttons, switches and links. "Default" is the colour of the theme. |
+
+**olivin-ui: an accent the user picks.**
+
+```rust
+/// The accent the user picked; `None` is the accent of the theme.
+pub fn accent(cx: &App) -> Option<Hue>;
+/// Picks the accent and redraws every window. `None` gives the accent of the theme back.
+pub fn set_accent(accent: Option<Hue>, cx: &mut App);
+
+impl Theme {
+    /// This theme with the accent `hue`: the four accent fields are replaced, nothing else.
+    pub fn with_accent(&self, hue: Hue) -> Theme;
+}
+```
+
+- `with_accent` sets four fields, from the theme's own palette, so every theme of the catalog gets a fitting tone:
+  - `accent`: `self.hue(hue)`.
+  - `on_accent`: black or white, the one with the higher `contrast` to `accent` (one of them reaches 4.5 for
+    every colour).
+  - `accent_hover`: `accent` with its lightness moved by 0.05 away from `on_accent` (lighter with black on it,
+    darker with white on it), held inside 0 to 1.
+  - `accent_text`: `accent`, with its lightness moved towards the lightness of `self.text` in steps of 0.02 until
+    `contrast(accent_text, self.background) >= 4.5`; it stops at the lightness of `self.text`.
+- While an accent is picked, `theme(cx)` is the theme of the mode with that accent. The pick outlasts
+  `set_theme_mode` and `system_appearance_changed`: the next theme gets the accent from its own palette.
+- `set_accent` with the value it has does nothing; a new value redraws every window.
+- For every theme of the built-in catalog and every hue, the rules of the theme tests hold: `on_accent` on
+  `accent` and on `accent_hover` at least 4.5, `accent_text` on `background` at least 4.5.
+
+**The wiring (in the task that wires the second set).** `Settings::accent: Option<Hue>`, in `settings.json`
+`"default"` or the name of a hue (`Hue::as_str`; anything else reads as the default);
+`SettingsEvent::Accent(Option<Hue>)`; `settings.set` takes the key. The row stands on the page Appearance after
+the theme, before "Font size": the swatch `settings-accent-default`, then one per hue in the order of `Hue::ALL`
+(`settings-accent-<name>`). A click picks, saves and recolours at once. The pick is applied when the settings are
+read at the start.
