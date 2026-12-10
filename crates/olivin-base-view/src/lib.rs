@@ -1,5 +1,7 @@
 //! Draws a base result and reports interactions to the host without changing the vault.
 
+mod selection;
+mod table;
 mod values;
 
 use std::collections::{HashMap, HashSet};
@@ -7,8 +9,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, ParentElement, Pixels, Point,
-    Render, Styled, Window, div, px,
+    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement,
+    Pixels, Point, Render, Styled, Window, div, px,
 };
 use olivin_bases::model::View;
 use olivin_bases::query::ViewResult;
@@ -44,6 +46,7 @@ pub struct BaseView {
     shown: Vec<usize>,
     sources: Vec<String>,
     pictures: HashMap<String, WebPicture>,
+    table: table::Table,
 }
 
 impl BaseView {
@@ -56,13 +59,18 @@ impl BaseView {
             shown: Vec::new(),
             sources: Vec::new(),
             pictures: HashMap::new(),
+            table: table::Table::default(),
         }
     }
 
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>) {
+        let same_view = self.view.kind == view.kind && self.view.name == view.name;
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
+        if self.kind() == "table" {
+            self.table.reset(&self.view, &self.result, &self.shown, same_view);
+        }
         let mut seen = HashSet::new();
         self.sources = self
             .result
@@ -113,7 +121,7 @@ impl Focusable for BaseView {
 }
 
 impl Render for BaseView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(cx);
         let body = div()
             .size_full()
@@ -123,16 +131,9 @@ impl Render for BaseView {
             .text_size(FONT_UI_SMALL)
             .track_focus(&self.focus);
         if self.kind() == "table" {
-            return body.children(self.result.groups.iter().flat_map(|group| &group.rows).enumerate().map(
-                |(index, row)| {
-                    div().id(("base-value-row", index)).flex().h(px(30.)).children(
-                        self.shown
-                            .iter()
-                            .filter_map(|index| row.cells.get(*index))
-                            .map(|value| div().w(px(180.)).child(self.value(value, &row.path, false, cx))),
-                    )
-                },
-            ));
+            return body
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.table_key(e, window, cx)))
+                .child(self.render_table(window, cx));
         }
         body.child(
             div()
@@ -145,6 +146,8 @@ impl Render for BaseView {
     }
 }
 
+#[cfg(test)]
+mod table_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
