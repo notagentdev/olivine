@@ -359,6 +359,32 @@ fn set_option_replaces_and_adds() {
 }
 
 #[test]
+fn typed_view_options_round_trip() {
+    let mut base = read("views:\n  - cardSize: 200\n    badMap: {flag: true}\n");
+    let view = base.views.first_mut().unwrap();
+    assert_eq!(view.option_number("cardSize"), Some(200.));
+    assert_eq!(view.option_numbers("badMap"), None);
+    view.set_option_text("rowHeight", "tall");
+    view.set_option_number("cardSize", 180.);
+    view.set_option_bool("indentProperties", false);
+    let sizes = [("file.name".to_owned(), 140.), ("status".to_owned(), 95.5)];
+    view.set_option_numbers("columnSize", &sizes);
+
+    let written = base.to_yaml();
+    let again = round_trip(&written);
+    assert_eq!(base, again);
+    let view = again.views.first().unwrap();
+    assert_eq!(view.option_text("rowHeight"), Some("tall"));
+    assert_eq!(view.option_number("cardSize"), Some(180.));
+    assert_eq!(view.option_bool("indentProperties"), Some(false));
+    assert_eq!(view.option_numbers("columnSize"), Some(sizes.to_vec()));
+    assert_eq!(view.option_text("indentProperties"), None);
+    assert_eq!(view.option_number("rowHeight"), None);
+    assert_eq!(view.option_bool("columnSize"), None);
+    assert_eq!(view.option_numbers("cardSize"), None);
+}
+
+#[test]
 fn a_filter_text_keeps_its_quotes() {
     let base = round_trip(
         r#"filters:

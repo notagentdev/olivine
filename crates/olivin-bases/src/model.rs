@@ -344,6 +344,51 @@ impl View {
         put_extra(&mut map, &self.extra);
         YamlOwned::Mapping(map)
     }
+
+    pub fn option_text(&self, key: &str) -> Option<&str> {
+        self.option(key)?.as_str()
+    }
+
+    pub fn option_number(&self, key: &str) -> Option<f64> {
+        option_number(self.option(key)?)
+    }
+
+    pub fn option_bool(&self, key: &str) -> Option<bool> {
+        self.option(key)?.as_bool()
+    }
+
+    pub fn option_numbers(&self, key: &str) -> Option<Vec<(String, f64)>> {
+        self.option(key)?
+            .as_mapping()?
+            .iter()
+            .map(|(key, value)| Some((key.as_str()?.to_owned(), option_number(value)?)))
+            .collect()
+    }
+
+    pub fn set_option_text(&mut self, key: &str, value: &str) {
+        self.set_option(key, yaml_text(value));
+    }
+
+    pub fn set_option_number(&mut self, key: &str, value: f64) {
+        self.set_option(key, yaml_number(value));
+    }
+
+    pub fn set_option_bool(&mut self, key: &str, value: bool) {
+        self.set_option(key, YamlOwned::Value(ScalarOwned::Boolean(value)));
+    }
+
+    pub fn set_option_numbers(&mut self, key: &str, values: &[(String, f64)]) {
+        let map = values.iter().map(|(key, value)| (yaml_text(key), yaml_number(*value))).collect();
+        self.set_option(key, YamlOwned::Mapping(map));
+    }
+}
+
+fn option_number(value: &YamlOwned) -> Option<f64> {
+    value.as_floating_point().or_else(|| value.as_integer().map(|value| value as f64))
+}
+
+fn yaml_number(value: f64) -> YamlOwned {
+    YamlOwned::Value(ScalarOwned::FloatingPoint(value.into()))
 }
 
 impl Sort {
