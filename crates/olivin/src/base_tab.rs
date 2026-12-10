@@ -154,12 +154,7 @@ impl Workspace {
                     .child("This base has no view")
                     .child(
                         named(
-                            div()
-                                .cursor_pointer()
-                                .px(px(8.))
-                                .py(px(4.))
-                                .bg(theme(cx).surface)
-                                .child("Add view"),
+                            div().cursor_pointer().px(px(8.)).py(px(4.)).bg(theme(cx).surface).child("Add view"),
                             "base-add-view",
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.add_base_view(id, cx))),

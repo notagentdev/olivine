@@ -9,6 +9,8 @@
 mod about;
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "base_records.rs"]
+mod base_records;
 #[path = "base_tab.rs"]
 mod base_tab;
 #[path = "board_menu.rs"]
@@ -325,6 +327,7 @@ struct SplitterDrag {
 pub struct Workspace {
     title_bar: TitleBar,
     session: Session,
+    base_records: base_records::BaseRecords,
     passages: passages::Passages,
     sidebar: Entity<Sidebar>,
     groups: Groups,
@@ -564,6 +567,7 @@ impl Workspace {
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
             session,
+            base_records: base_records::BaseRecords::default(),
             passages: passages::Passages::default(),
             sidebar,
             groups,
@@ -846,9 +850,13 @@ impl Workspace {
                 .detach();
             }
             TabKind::Web(web) => web.connect(cx),
-            TabKind::Base(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Empty | TabKind::File(_) | TabKind::Parked | TabKind::Base(_) => {}
         }
+        let base = matches!(kind, TabKind::Base(_));
         let path = target.path().cloned();
+        if base {
+            self.start_base_records(cx);
+        }
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
@@ -1032,6 +1040,7 @@ impl Workspace {
 
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.base_records_changed(&change.paths, cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             let entries = change.entries.then(|| self.session.entries().to_vec());
@@ -2424,7 +2433,9 @@ impl Workspace {
     /// Folds a batch from the watcher into one session change and one refresh.
     fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
         let mut combined = Change::default();
+        let mut rescan = false;
         for event in events {
+            rescan |= matches!(event, VaultEvent::Rescan);
             let paths: Vec<VaultPath> = match &event {
                 VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
                 VaultEvent::Rescan => self.open_file_paths(),
@@ -2440,6 +2451,9 @@ impl Workspace {
             for path in paths {
                 self.disk_event(&path, cx);
             }
+        }
+        if rescan {
+            self.queue_base_rescan();
         }
         self.changed(combined, cx);
     }

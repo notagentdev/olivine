@@ -10,6 +10,7 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use olivin_core::{FileKind, GraphData, ParsedNote, VaultPath};
 use olivin_index::{FileFacts, FileTimes, GraphOptions, LinkEdit, LinkIndex, Query, SearchIndex, match_names};
@@ -76,7 +77,7 @@ pub struct Session {
     config: VaultConfig,
     /// Every file and folder below the root, sorted by path.
     entries: Vec<Entry>,
-    index: LinkIndex,
+    index: Arc<LinkIndex>,
     /// What the index holds for each note.
     notes: BTreeMap<VaultPath, NoteState>,
     /// The text of every note, for full-text search.
@@ -123,7 +124,7 @@ impl Session {
             }
         }
         let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
-        Ok((Self { vault, config, entries, index, notes, texts, files }, warnings))
+        Ok((Self { vault, config, entries, index: Arc::new(index), notes, texts, files }, warnings))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
@@ -153,6 +154,14 @@ impl Session {
     /// What every known note says.
     pub fn index(&self) -> &LinkIndex {
         &self.index
+    }
+
+    pub(crate) fn file_paths(&self) -> &[VaultPath] {
+        &self.files
+    }
+
+    pub(crate) fn link_snapshot(&self) -> Arc<LinkIndex> {
+        self.index.clone()
     }
 
     /// The graph of the vault, for the graph view.
@@ -245,7 +254,7 @@ impl Session {
             return self.wrote(path, text);
         }
         let is_new = self.insert_entry(path.clone(), false);
-        self.index.add_file(path.clone());
+        Arc::make_mut(&mut self.index).add_file(path.clone());
         Change { entries: is_new, graph: is_new, paths: vec![path.clone()] }
     }
 
@@ -375,7 +384,7 @@ impl Session {
         }
         for (_, new) in &moves {
             if new.kind() != FileKind::Note {
-                self.index.add_file(new.clone());
+                Arc::make_mut(&mut self.index).add_file(new.clone());
             } else if !written.contains_key(new) {
                 // Not rewritten, so what it says is what the file holds now.
                 match self.vault.read(new) {
@@ -469,7 +478,7 @@ impl Session {
         if is_dir {
             return Ok(change);
         }
-        self.index.add_file(path.clone());
+        Arc::make_mut(&mut self.index).add_file(path.clone());
         if path.kind() == FileKind::Note {
             let text = self.vault.read(path)?;
             change.graph |= self.set_note(path.clone(), &text);
@@ -509,7 +518,7 @@ impl Session {
                 change.paths.push(entry.path.clone());
                 if !entry.is_dir {
                     change.graph = true;
-                    self.index.add_file(entry.path.clone());
+                    Arc::make_mut(&mut self.index).add_file(entry.path.clone());
                 }
             }
         }
@@ -536,7 +545,7 @@ impl Session {
         let state = NoteState { graph: graph_key(&parsed), text: text_key(text) };
         self.texts.set_tags(&path, parsed.tags.clone());
         self.texts.set_properties(&path, facts(text));
-        self.index.set_note(path.clone(), parsed);
+        Arc::make_mut(&mut self.index).set_note(path.clone(), parsed);
         self.texts.set(path.clone(), text);
         let times = self.vault.times(&path);
         self.texts.set_times(&path, FileTimes { modified: times.modified, created: times.created });
@@ -550,7 +559,7 @@ impl Session {
 
     /// Forgets everything the session holds about `path`: a file that went away.
     fn forget(&mut self, path: &VaultPath) {
-        self.index.remove(path);
+        Arc::make_mut(&mut self.index).remove(path);
         self.notes.remove(path);
         self.texts.remove(path);
         if let Ok(at) = self.files.binary_search(path) {

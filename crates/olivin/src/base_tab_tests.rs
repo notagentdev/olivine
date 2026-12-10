@@ -1,6 +1,8 @@
 use std::fs;
 
 use gpui::{TestAppContext, VisualTestContext, px, size};
+use olivin_bases::Files;
+use olivin_markdown::PropertyValue;
 
 use super::*;
 use crate::root::Launch;
@@ -43,6 +45,49 @@ fn invalid_base_is_not_written_and_recovers_on_disk_change(cx: &mut TestAppConte
     let saved = BaseFile::parse(&disk(&fixture, "Broken.base")).unwrap();
     assert_eq!(saved.views.first().unwrap().name.as_deref(), Some("Table"));
     cx.read(|app| assert_eq!(active_base(ws.read(app)).file.as_ref().unwrap(), &saved));
+}
+
+#[gpui::test]
+fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppContext) {
+    let note = "---\nscore: 4\n---\n#work [[Target|here]]\n";
+    let fixture =
+        Fixture::new(&[("Report.base", "views: [{type: table}]\n"), ("Note.md", note), ("Target.md", "target")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    cx.run_until_parked();
+    cx.read(|app| {
+        let records = ws.read(app).base_records.snapshot.as_ref().unwrap();
+        let row = records.get(&path("Note.md")).unwrap();
+        assert_eq!(row.properties, [("score".into(), PropertyValue::Number(4.))]);
+        assert_eq!(row.tags, ["work"]);
+        assert_eq!(row.links.first().unwrap().path, Some(path("Target.md")));
+        assert_eq!(records.backlinks(&path("Target.md")), [path("Note.md")]);
+        assert_eq!(row.size, note.len() as u64);
+        assert!(row.modified.is_some());
+    });
+    fs::write(fixture.root.join("Note.md"), "---\nscore: 9\n---\n[[Target]]\n").unwrap();
+    fs::write(fixture.root.join("New.md"), "new").unwrap();
+    fs::remove_file(fixture.root.join("Target.md")).unwrap();
+    cx.update(|_, app| {
+        ws.update(app, |ws, cx| {
+            ws.apply_events(
+                vec![
+                    VaultEvent::Changed(path("Note.md")),
+                    VaultEvent::Changed(path("New.md")),
+                    VaultEvent::Removed(path("Target.md")),
+                ],
+                cx,
+            )
+        })
+    });
+    cx.run_until_parked();
+    cx.read(|app| {
+        let records = ws.read(app).base_records.snapshot.as_ref().unwrap();
+        let row = records.get(&path("Note.md")).unwrap();
+        assert_eq!(row.properties, [("score".into(), PropertyValue::Number(9.))]);
+        assert_eq!(row.links.first().unwrap().path, None);
+        assert!(records.get(&path("New.md")).is_some());
+        assert!(records.get(&path("Target.md")).is_none());
+    });
 }
 
 #[gpui::test]
