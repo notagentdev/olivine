@@ -3414,6 +3414,8 @@ impl Editor {
   after an edit, and after `set_host_languages`. `set_host_views` never sends it. While the list is the same,
   every view stays with its block, also when the block moves because text above it changed.
 - The host writes into a block with `Editor::edit`, with an `Edit` over the `range` of the block.
+  `text` and `range` are the lines between the two fences, without the line break before the closing fence. An
+  empty block has an empty range at the start of its closing fence: a text written there ends with a line break.
 - In the text of an embedded note the blocks stay code blocks.
 
 ### olivin-editor and olivin (the app): a base inside a note
