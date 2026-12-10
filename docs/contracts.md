@@ -4678,3 +4678,60 @@ chosen.
 - The two buttons change the number by one and stop at the ends of the range, as the buttons of "Font size" do.
 - A change reaches every open note tab at once (`Editor::set_strict_line_breaks`, `Editor::set_tab_width`); a new
   tab and a second tab of a note have the values from their first frame.
+
+### Stage 8, ninth set: Vim key bindings (olivin-editor)
+
+Obsidian's option "Vim key bindings" (o: "Use Vim key bindings when editing."), as a behaviour of the editor. The
+app switches it in a later set. What a command does is what Vim's own help says for it (`motion.txt`,
+`change.txt`, `insert.txt`, `visual.txt`, `undo.txt`). Which commands exist here is chosen (c).
+
+```rust
+/// The mode of an editor with Vim keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VimMode { Normal, Insert, Visual, VisualLine }
+
+impl Editor {
+    /// Turns the Vim keys on or off. On: the editor is in `VimMode::Normal`. Off: every key works as today.
+    pub fn set_vim_keys(&mut self, on: bool, cx: &mut Context<Self>);
+    pub fn vim_keys(&self) -> bool;
+    /// The mode; `None` while the Vim keys are off.
+    pub fn vim_mode(&self) -> Option<VimMode>;
+}
+pub enum EditorEvent {
+    // …
+    /// The Vim mode changed, also when the Vim keys were turned on or off.
+    VimModeChanged,
+}
+```
+
+- *Where.* A note in Live Preview and in Source mode. A field of one line, a passage, the Reading view and the
+  search bar never have Vim keys (c).
+- *Normal mode.* A typed character is a command and is never put into the text, text of the input method
+  included. The caret is a block as wide as the character it stands on.
+- *Insert mode.* The editor of today: every key and every typed character works as without Vim keys. `escape`
+  goes to Normal mode.
+- *Visual mode and Visual line mode.* The motions extend a selection of characters or of whole lines.
+- *The commands* (c), each as Vim's help describes it, with a count where Vim takes one (`3j`, `2dd`, `d2w`):
+
+| Group | Keys |
+|---|---|
+| Motions | `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G`, `{` `}` |
+| To Insert mode | `i` `a` `I` `A` `o` `O` |
+| Operators | `d` `c` `y` with a motion, `dd` `cc` `yy`, `D` `C`, `x`, `p` `P` |
+| Visual | `v` `V`; a motion extends; `d` `c` `y` `x` act on the selection; `escape` goes to Normal mode |
+| Undo | `u` |
+| Search | `/` opens the search of the editor; `n` and `N` go to the next and the previous match |
+
+- `escape` in Normal mode drops a count and an operator that wait for a motion.
+- *Redo.* `ctrl-r` is not bound: no key of this project names `ctrl` directly (`AGENTS.md`, rule 6). Redo keeps
+  the keys of the editor.
+- *The register* (c). There is one. `y`, `d`, `c` and `x` fill it and write the same text to the clipboard of the
+  system; `p` and `P` put it back, as whole lines when a command of whole lines filled it.
+- Every key with a modifier that the editor binds today (copy, paste, undo, save, the arrows with `shift`) works in
+  every mode as today. The arrow keys move in Normal mode as `h` `j` `k` `l` do.
+- *Several carets.* Normal mode has one caret: the Vim keys, when turned on, and `escape` keep the main caret only.
+- *The mouse.* A click puts the caret and keeps the mode. A drag that selects text goes to Visual mode.
+- A motion moves over what is drawn: a folded part and hidden front matter are passed as the arrow keys pass them.
+- Typing in Insert mode, and typing with the Vim keys off, is as fast as today.
+- Not in this set (c): text objects (`iw`, `a"`), `f` `t` `;` `,`, `r` `J` `~` `.`, marks, named registers, macros,
+  commands with `:`.
