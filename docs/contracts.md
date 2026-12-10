@@ -4652,8 +4652,11 @@ line breaks visible.").
   selection is copied as the source with its line breaks, the search marks every match, and the place in the note
   stays when the mode changes.
 - Live Preview and Source mode never join lines.
-- `olivin-markdown` may gain one read-only way to tell where the soft breaks of a text are; its name goes into
-  this section afterwards.
+- `olivin-markdown` tells where the soft breaks of a text are:
+  `olivin_markdown::syntax::soft_breaks(text: &str) -> Vec<Range<usize>>` (the byte ranges of the soft breaks, in
+  the order of the text; the front matter has none). The editor asks only while it joins lines.
+- Known limit: a tab inside a table cell in Live Preview and in Reading view keeps the width the font gives it
+  (a table shapes the text of its cells itself). The source of a table uses the tab stops.
 - Both values reach what a note draws inside itself, a passage and an embed, as the code font does
   (`set_code_font`).
 
@@ -4670,7 +4673,8 @@ chosen.
 - `strict-line-breaks` stands after `readable-line-length`, `indent-visual-width` after `indent-with-tabs` (o: the
   order of the help page).
 - Events: `SettingsEvent::StrictLineBreaks(bool)`, `SettingsEvent::IndentVisualWidth(u8)`. `settings.get` and
-  `settings.set` of the agent API know both keys; a number outside `1..=16` is refused by `settings.set`.
+  `settings.set` of the agent API know both keys; a number outside `1..=16` is kept within the range, as
+  `font_size` is.
 - The two buttons change the number by one and stop at the ends of the range, as the buttons of "Font size" do.
 - A change reaches every open note tab at once (`Editor::set_strict_line_breaks`, `Editor::set_tab_width`); a new
   tab and a second tab of a note have the values from their first frame.
