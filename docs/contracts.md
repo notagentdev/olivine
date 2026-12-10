@@ -4787,3 +4787,23 @@ A value marked (c) is chosen.
 - While the option is on, the status bar shows the Vim mode of the active note (selector `status-vim-mode`) beside
   the editing mode: "NORMAL", "INSERT", "VISUAL", "V-LINE" (c). It follows `EditorEvent::VimModeChanged`. With no
   active note, and where the editor has no Vim mode (`Editor::vim_mode` is `None`), nothing is shown.
+
+### Stage 8, twelfth set: the rebuild of the vault index
+
+Obsidian's row "Rebuild vault cache" (o: "Rebuilds the vault's metadata cache. [...] Select Rebuild to start the
+process."). Olivine keeps no cache on disk: the index is built from the files each time a vault is opened. The
+counterpart is to build it again now. A value marked (c) is chosen.
+
+| Page, row key | Title | Control |
+|---|---|---|
+| Files and links, `rebuild-index` | "Rebuild vault index" | button `settings-rebuild-index` "Rebuild" |
+
+- `rebuild-index` is the last row of the page "Files and links". It is an action: no key in the settings file, no
+  method of the agent API (c).
+- The button writes every unsaved tab, closes the dialog, and loads the vault again from its files, as a start of
+  the app with this vault does: the loading screen, then the workspace with the tabs and the layout it had.
+- No text is lost: when a tab cannot be written, the vault is not loaded again and the status bar says why.
+- Events: `SettingsEvent::RebuildIndex`, then `WorkspaceEvent::ReloadVault`; the root of the window opens the path
+  of the vault again (`Root::open`).
+- The agent API server of the vault stops before the load and starts again with the new workspace, as at a close
+  and a new open of the vault.
