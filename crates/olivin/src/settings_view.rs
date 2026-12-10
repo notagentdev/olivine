@@ -96,6 +96,7 @@ pub(crate) enum SettingsEvent {
     AllFileTypes(bool),
     PropertiesHidden(bool),
     StrictLineBreaks(bool),
+    VimKeys(bool),
     IndentVisualWidth(u8),
     Accent(Option<Hue>),
     DeletedFiles(Trash),
@@ -137,6 +138,7 @@ pub(crate) struct Initial {
     pub all_file_types: bool,
     pub properties_hidden: bool,
     pub strict_line_breaks: bool,
+    pub vim_keys: bool,
     pub indent_visual_width: u8,
     pub deleted_files: Trash,
     pub config: VaultConfig,
@@ -450,6 +452,7 @@ pub(crate) struct SettingsView {
     all_file_types: bool,
     properties_hidden: bool,
     strict_line_breaks: bool,
+    vim_keys: bool,
     indent_visual_width: u8,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -524,6 +527,7 @@ impl SettingsView {
             all_file_types: initial.all_file_types,
             properties_hidden: initial.properties_hidden,
             strict_line_breaks: initial.strict_line_breaks,
+            vim_keys: initial.vim_keys,
             indent_visual_width: initial.indent_visual_width,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -717,6 +721,7 @@ impl SettingsView {
         self.font_size = settings.font_size;
         self.properties_hidden = settings.properties_hidden;
         self.strict_line_breaks = settings.strict_line_breaks;
+        self.vim_keys = settings.vim_keys;
         self.indent_visual_width = settings.indent_visual_width;
         cx.notify();
     }
@@ -1261,6 +1266,11 @@ impl SettingsView {
     #[cfg(test)]
     pub(crate) fn strict_line_breaks_for_test(&self) -> bool {
         self.strict_line_breaks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vim_keys_for_test(&self) -> bool {
+        self.vim_keys
     }
 
     pub(crate) fn section_for_test(&self) -> Section {

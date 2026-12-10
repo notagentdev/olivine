@@ -170,6 +170,8 @@ pub(crate) struct Settings {
     pub indent_visual_width: u8,
     /// Whether a soft line break is drawn as a space in the Reading view.
     pub strict_line_breaks: bool,
+    /// Whether the note editors take Vim keys.
+    pub vim_keys: bool,
     /// Whether a delete asks before a file or a folder goes.
     pub confirm_delete: bool,
     /// Whether every tab shows its header.
@@ -229,6 +231,7 @@ impl Default for Settings {
             indent_with_tabs: options.indent_with_tabs,
             indent_visual_width: DEFAULT_INDENT_WIDTH,
             strict_line_breaks: false,
+            vim_keys: false,
             confirm_delete: false,
             tab_header: true,
             ribbon: true,
@@ -364,6 +367,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
                 as u8
         }),
         strict_line_breaks: flag("strict_line_breaks", false),
+        vim_keys: flag("vim_keys", false),
         confirm_delete: flag("confirm_delete", false),
         tab_header: flag("tab_header", true),
         ribbon: flag("ribbon", true),
@@ -486,6 +490,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("inline_title".into(), settings.inline_title.into());
         fields.insert("indent_visual_width".into(), settings.indent_visual_width.into());
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
+        fields.insert("vim_keys".into(), settings.vim_keys.into());
         if !settings.ribbon_hidden.is_empty() {
             let hidden: Vec<_> = RIBBON_BUTTONS
                 .iter()
@@ -683,12 +688,13 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 13] = [
+    const SWITCHES: [Switch; 14] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
         ("indent_with_tabs", true, |settings| settings.indent_with_tabs),
         ("strict_line_breaks", false, |settings| settings.strict_line_breaks),
+        ("vim_keys", false, |settings| settings.vim_keys),
         ("confirm_delete", false, |settings| settings.confirm_delete),
         ("tab_header", true, |settings| settings.tab_header),
         ("ribbon", true, |settings| settings.ribbon),
@@ -863,6 +869,7 @@ mod tests {
             smart_lists: false,
             indent_with_tabs: false,
             strict_line_breaks: true,
+            vim_keys: true,
             confirm_delete: true,
             tab_header: false,
             ribbon: false,
