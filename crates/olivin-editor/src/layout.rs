@@ -104,6 +104,7 @@ pub fn paragraph_metrics(level: Option<u8>, body: Pixels) -> (Pixels, Pixels) {
 pub struct Style {
     pub font: Font,
     pub(crate) code_font: SharedString,
+    pub(crate) tab_width: u8,
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
@@ -164,6 +165,24 @@ struct Shaped {
     colours: Vec<Hsla>,
     #[cfg(test)]
     families: Vec<SharedString>,
+}
+
+impl Shaped {
+    fn closest_index(&self, position: Point<Pixels>, height: Pixels) -> usize {
+        let (Ok(index) | Err(index)) = self.line.closest_index_for_position(position, height);
+        // gpui may return the end of a run for all its trailing blank space.
+        if let Some(tab) = index.checked_sub(1)
+            && self.display.text().as_bytes().get(tab) == Some(&b'\t')
+            && let Some(start) = self.line.object_baseline(tab, height)
+            && let Some(end) = self.line.position_for_index(index, height)
+            && position.y >= end.y
+            && position.y < end.y + height
+            && position.x <= (start.x + end.x) / 2.
+        {
+            return tab;
+        }
+        index
+    }
 }
 
 /// One source paragraph: the text between two `\n`s.
@@ -1052,7 +1071,7 @@ impl Layout {
                 }
                 let offset = |x| {
                     let Some(shaped) = &paragraph.shaped else { return paragraph.start };
-                    let (Ok(index) | Err(index)) = shaped.line.closest_index_for_position(
+                    let index = shaped.closest_index(
                         point(x - paragraph.inset, y + paragraph.line_height / 2.),
                         paragraph.line_height,
                     );
@@ -1099,9 +1118,7 @@ impl Layout {
         // Keep the point on the paragraph: below it, gpui reports the start of the paragraph.
         let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.text_height() - px(1.)).max(px(0.)));
         let x = position.x - paragraph.inset;
-        let local = match shaped.line.closest_index_for_position(point(x, y), paragraph.line_height) {
-            Ok(index) | Err(index) => index,
-        };
+        let local = shaped.closest_index(point(x, y), paragraph.line_height);
         let len = shaped.display.text().len();
         // Hidden syntax collapses to its start: a click on the first glyph of an
         // element lands at the element's left edge, which reveals its marks.
@@ -1896,10 +1913,18 @@ fn shape(
     let len = text.len();
     let objects: Vec<_> =
         formulas.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).collect();
-    let (line, boundaries) = if !breaks.is_empty() || faces_of_runs.iter().any(|(_, face)| face.small) {
+    let tabs = text.contains('\t');
+    let (line, boundaries) = if tabs || !breaks.is_empty() || faces_of_runs.iter().any(|(_, face)| face.small) {
         let small: Vec<_> = faces_of_runs.iter().map(|(_, face)| face.small).collect();
-        let shaping =
-            crate::html::Shaping { runs: &runs, small: &small, objects: &objects, breaks, font_size, wrap: wrap_width };
+        let shaping = crate::html::Shaping {
+            runs: &runs,
+            small: &small,
+            objects: &objects,
+            breaks,
+            font_size,
+            wrap: wrap_width,
+            tab_width: tabs.then_some(pass.style.tab_width),
+        };
         let line = crate::html::Mixed::new(&text, &shaping, text_system);
         let boundaries = line.boundaries(len);
         (crate::html::TextLine::Mixed(line), boundaries)

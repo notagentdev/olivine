@@ -63,6 +63,8 @@ pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]
+mod tab_width_tests;
+#[cfg(test)]
 mod timing;
 
 use std::borrow::Cow;
@@ -300,6 +302,7 @@ pub struct Editor {
     options: EditorOptions,
     scale: f32,
     code_font: Option<SharedString>,
+    tab_width: u8,
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
@@ -350,6 +353,7 @@ impl Editor {
             options: EditorOptions::default(),
             scale: 1.,
             code_font: None,
+            tab_width: 4,
             center_vertically: false,
             find: None,
             suggest: suggest::State::default(),
@@ -436,6 +440,20 @@ impl Editor {
     /// The configured code family, before applying the platform default.
     pub fn code_font(&self) -> Option<&SharedString> {
         self.code_font.as_ref()
+    }
+
+    /// Sets the visual tab stop interval in spaces, without changing the source.
+    pub fn set_tab_width(&mut self, columns: u8, cx: &mut Context<Self>) {
+        let columns = columns.clamp(1, 16);
+        if self.tab_width != columns {
+            self.tab_width = columns;
+            self.set_passage_tab_width(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn tab_width(&self) -> u8 {
+        self.tab_width
     }
 
     /// The inherited family used in the most recent text layout.
@@ -1458,6 +1476,7 @@ impl Render for Editor {
                         let style = Style {
                             font: if editor.heading_input { text_style.font().bold() } else { text_style.font() },
                             code_font,
+                            tab_width: editor.tab_width,
                             // An ordinary field keeps the size of the text around it.
                             size: if single_line && !editor.heading_input {
                                 text_style.font_size.to_pixels(window.rem_size())

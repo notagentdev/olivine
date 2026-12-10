@@ -734,6 +734,7 @@ mod tests {
         let style = Style {
             font: gpui::font("Inter"),
             code_font: crate::layout::MONOSPACE.into(),
+            tab_width: 4,
             size: px(16.),
             color: gpui::black(),
             error: gpui::red(),
