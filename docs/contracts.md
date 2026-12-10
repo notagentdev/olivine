@@ -4856,3 +4856,14 @@ impl Editor {
   Windows and X11. Known limit: a Wayland session without XWayland gives no HTML, so the plain text is pasted.
 - `main.rs` installs the reader for the process. A test never reads the system clipboard: tests install their own
   reader, and without an installed reader nothing converts.
+
+### Stage 8: the help text of a row
+
+The title of a row may be the name of the option as Obsidian shows it. The help text under the title is written
+for Olivine in own words: no sentence of Obsidian's help pages is copied. Three rows are corrected for this:
+
+| Row | Help text |
+|---|---|
+| `translucent-window` | "The ribbon, the sidebars, the header and the status bar let the desktop show through." |
+| `vim-keys` | "Move and edit in notes with the modal keys of Vim." |
+| `convert-pasted-html` | "A paste of HTML from a web page goes into the note as Markdown. Hold Shift with the paste key to paste the plain text." |
