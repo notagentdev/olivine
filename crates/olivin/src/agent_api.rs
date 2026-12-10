@@ -6,12 +6,23 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
-use gpui::{AnyWindowHandle, AppContext, Context, Task, Window};
+use gpui::{AnyWindowHandle, App, AppContext, Context, Global, Task, Window};
 use olivin_agent_api::{Agents, Answer, ApiError, Call, ErrorCode, Event, Incoming, Server};
 use olivin_core::VaultPath;
 use serde_json::{Map, Value};
 
 use super::{Tab, TabKind, Target, Workspace, base_tab};
+
+/// Signal that the agent API switch changed in the profiles file:
+/// every open workspace observes it and starts or stops its own server.
+pub(super) struct AgentsSwitch;
+
+impl Global for AgentsSwitch {}
+
+/// Notifies every open workspace to re-read the agent API switch.
+pub(super) fn notify_agents_switch(cx: &mut App) {
+    cx.set_global(AgentsSwitch);
+}
 
 /// A running agent API server owned by an open [`Workspace`].
 /// Dropping it stops the server, deletes its endpoint file and joins its receiver thread.
@@ -26,7 +37,6 @@ impl AgentHost {
         self.server.emit(event);
     }
 
-    #[cfg(test)]
     pub(super) fn port(&self) -> u16 {
         self.server.port()
     }
@@ -110,21 +120,69 @@ impl Workspace {
     /// Tells the workspace where the agent profiles file lives and starts the server when enabled.
     pub fn set_agents_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         self.agent_host = None;
+        self.agent_error = None;
+        self.agents_file = Some(file);
+        self.sync_agent_server(cx);
+    }
+
+    /// Starts or stops this workspace's server to match `enabled` in the profiles file.
+    pub(super) fn sync_agent_server(&mut self, cx: &mut Context<Self>) {
+        let Some(file) = self.agents_file.clone() else {
+            self.agent_host = None;
+            self.agent_error = None;
+            return;
+        };
         let agents = Agents::load_from(&file);
         if !agents.enabled {
+            self.agent_host = None;
+            self.agent_error = None;
+            return;
+        }
+        if self.agent_host.is_some() {
             return;
         }
         let run_dir = file.parent().map_or_else(|| PathBuf::from("run"), |parent| parent.join("run"));
         let vault = self.session.vault().root();
         match start(file, &run_dir, vault, self.window, cx) {
-            Ok(host) => self.agent_host = Some(host),
-            Err(error) => self.report(format!("cannot start the agent API: {error}"), cx),
+            Ok(host) => {
+                self.agent_host = Some(host);
+                self.agent_error = None;
+            }
+            Err(error) => {
+                let message = format!("cannot start the agent API: {error}");
+                self.agent_error = Some(message.clone());
+                self.report(message, cx);
+            }
         }
+    }
+
+    /// Follows a switch change from any window and refreshes an open settings modal.
+    pub(super) fn on_agents_switch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_agent_server(cx);
+        if let Some(view) = self.settings_view.clone() {
+            let port = self.agent_port();
+            let error = self.agent_error().map(str::to_owned);
+            view.update(cx, |view, cx| view.refresh_agents(port, error, window, cx));
+        }
+        cx.notify();
     }
 
     /// Stops the running agent API server, if any.
     pub(crate) fn stop_agent_server(&mut self) {
         self.agent_host = None;
+        self.agent_error = None;
+    }
+
+    pub(super) fn agents_file(&self) -> Option<&Path> {
+        self.agents_file.as_deref()
+    }
+
+    pub(super) fn agent_port(&self) -> Option<u16> {
+        self.agent_host.as_ref().map(AgentHost::port)
+    }
+
+    pub(super) fn agent_error(&self) -> Option<&str> {
+        self.agent_error.as_deref()
     }
 
     pub(super) fn handle_incoming(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
@@ -233,6 +291,6 @@ impl Workspace {
 
     #[cfg(test)]
     pub(crate) fn agent_port_for_test(&self) -> Option<u16> {
-        self.agent_host.as_ref().map(AgentHost::port)
+        self.agent_port()
     }
 }

@@ -120,7 +120,7 @@ use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::properties_all::AllPropertiesEvent;
 use crate::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use crate::settings;
-use crate::settings_view::{Initial, SettingsEvent, SettingsView};
+use crate::settings_view::{AgentsInitial, Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
@@ -465,12 +465,18 @@ pub struct Workspace {
     _live: Option<LiveVault>,
     /// The window hosting this workspace, so background tasks can dispatch on it.
     window: gpui::AnyWindowHandle,
+    /// Where the agent profiles file lives, once told by [`Workspace::set_agents_file`].
+    agents_file: Option<PathBuf>,
     /// The agent API server and its receiver thread, while the API is on.
     agent_host: Option<agent_api::AgentHost>,
+    /// The last error from starting the agent API server, cleared on start or switch-off.
+    agent_error: Option<String>,
     /// The active tab last announced over the agent API, to avoid duplicate events.
     agent_active_tab: Option<(groups::GroupId, Target, &'static str)>,
     /// Recolours the groups when the theme changes.
     _theme: Subscription,
+    /// Starts or stops the agent API server when the switch changes in any window.
+    _agents_switch: Subscription,
     /// What the graph view was given, for the tests only.
     #[cfg(test)]
     graph_trace: GraphTrace,
@@ -577,6 +583,9 @@ impl Workspace {
 
         let mut status = warnings_line(&warnings);
         let recolour = cx.observe_global::<Theme>(|this, cx| this.set_groups(cx));
+        let agents_switch = cx.observe_global_in::<agent_api::AgentsSwitch>(window, |this, window, cx| {
+            this.on_agents_switch(window, cx);
+        });
         let this = cx.weak_entity();
         let live = match live::watch(session.vault(), cx, move |events, app| {
             this.update(app, |workspace, cx| workspace.apply_watched_events(events, cx)).ok();
@@ -663,9 +672,12 @@ impl Workspace {
             board_open: false,
             _live: live,
             window: window.window_handle(),
+            agents_file: None,
             agent_host: None,
+            agent_error: None,
             agent_active_tab: None,
             _theme: recolour,
+            _agents_switch: agents_switch,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
             #[cfg(test)]
@@ -2163,6 +2175,11 @@ impl Workspace {
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
+            agents: self.agents_file().map(|file| AgentsInitial {
+                file: file.to_path_buf(),
+                port: self.agent_port(),
+                error: self.agent_error().map(str::to_owned),
+            }),
         };
         let view = cx.new(|cx| SettingsView::new(initial, window, cx));
         cx.subscribe_in(&view, window, |this, _, event: &SettingsEvent, window, cx| {
@@ -2186,6 +2203,10 @@ impl Workspace {
             SettingsEvent::Close => return self.close_settings(window, cx),
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
+            SettingsEvent::AgentsToggled => {
+                agent_api::notify_agents_switch(cx);
+                return;
+            }
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
             SettingsEvent::EditorOptions(options) => self.apply_editor_options(*options, cx),
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
