@@ -4141,3 +4141,66 @@ default is what the app does today, so nothing changes for a user who touches no
 reading and writing `settings.json`, the events, the keys of `settings.set`, the rows on their pages and the page
 Interface. Then three tasks run side by side, each in files of its own: the editor crate (the four editor
 switches), `file_actions.rs` (`confirm_delete`), `workspace.rs` and `groups.rs` (`tab_header`, `ribbon`).
+
+### Stage 8, second set: the form of new links, links at a rename, the size of the text
+
+Three more settings. The default of each is what the app does today.
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `link_format` | `"shortest"` | Files and links | New link format | three buttons: "Shortest", "Relative", "Absolute" | How the app writes a link it makes: the shortest name that works, the path from the note, or the path from the vault folder. |
+| `update_links` | true | Files and links | Automatically update internal links | switch | Rewrite the links to a file when it is renamed or moved. |
+| `font_size` | 16 | Appearance | Font size | number field, 10 to 30 | The size of the text of a note, in pixels. |
+
+**olivin-index: the form of a link.**
+
+```rust
+/// How `link_text_as` writes the target of a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkFormat {
+    /// The file name when that is enough, else the path from the vault root. What `link_text` gives.
+    #[default]
+    Shortest,
+    /// The path from the folder of the linking note.
+    Relative,
+    /// The path from the vault root, always.
+    Absolute,
+}
+
+impl LinkIndex {
+    pub fn link_text_as(&self, to: &VaultPath, from: &VaultPath, format: LinkFormat) -> String;
+}
+```
+
+- `link_text(to, from)` stays and equals `link_text_as(to, from, LinkFormat::Shortest)`.
+- A note is written without `.md`, every other file with its extension, in every format (as `link_text` does).
+- `Absolute`: the path from the vault root: `folder/Note`.
+- `Relative`: the path from the folder of `from`: `Note` in the same folder, `sub/Note` below it, `../other/Note`
+  beside it, one `../` per folder up. When the text without a leading `./` does not resolve to `to` from `from`
+  (another file answers to that name first), it is written with a leading `./`.
+- For every format and every pair of files of the index: `resolve(link_text_as(to, from, format), from) == Some(to)`.
+- For that, `resolve` learns relative targets: a target whose first segment is `.` or `..` is read as a path from
+  the folder of `from` (`..` goes one folder up; above the vault root there is nothing). The file at that path
+  wins. When there is none, the target resolves as it does today. No other target changes its result.
+- `rename_edits` does not change: a link that is rewritten at a rename is written as a bare name or as a path from
+  the vault root, as today.
+
+**olivin (the app), `Session`: a rename that leaves the links alone.**
+
+```rust
+impl Session {
+    /// Whether `rename` rewrites the links to what it moves. `true` at the start.
+    pub fn set_update_links(&mut self, on: bool);
+}
+```
+
+- On: `rename` as today.
+- Off: `rename` moves the files and rewrites nothing: no note and no whiteboard gets a new text, and
+  `Renamed::failed` is empty. The index and the entries follow the move as today, so a link that named the old
+  path is unresolved afterwards, or means another file that answers to the name.
+
+**The wiring (a later task, after the two above).** `link_format`, `update_links` and `font_size` get their fields,
+their rows and their events as the seven switches did. Every place of the app that calls `link_text` calls
+`link_text_as` with the format of the settings. `update_links` reaches `Session::set_update_links` at the start
+and at every change. `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for
+open notes and for every note opened later; a presentation keeps its own scale.
