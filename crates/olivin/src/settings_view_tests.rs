@@ -379,6 +379,91 @@ fn search_finds_the_ribbon_and_its_switch_writes_the_setting(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn search_finds_new_switches_and_they_save(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "translucent window");
+    assert!(cx.debug_bounds("settings-row-translucent-window").is_some());
+    click_on(cx, "settings-translucent-window");
+    assert_eq!(saved(&setup)["translucent_window"], true);
+}
+
+#[gpui::test]
+fn translucent_switch_changes_chrome_colors_immediately(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let colors = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).chrome_colors_for_test(app));
+    let opaque = colors(cx);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "translucent window");
+    click_on(cx, "settings-translucent-window");
+    assert_eq!(saved(&setup)["translucent_window"], true);
+    let translucent = colors(cx);
+    for color in translucent.iter().take(5) {
+        assert_eq!(color.a, crate::TRANSLUCENT_ALPHA);
+    }
+    assert_eq!(translucent[5], opaque[5]);
+    assert_eq!(translucent[5].a, 1.);
+    click_on(cx, "settings-translucent-window");
+    assert_eq!(saved(&setup)["translucent_window"], false);
+    assert_eq!(colors(cx), opaque);
+}
+
+#[gpui::test]
+fn saved_translucency_and_startup_notice_load(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"translucent_window": true, "startup_notice": true})));
+    cx.read(|app| {
+        let workspace = setup.workspace.read(app);
+        for color in workspace.chrome_colors_for_test(app).iter().take(5) {
+            assert_eq!(color.a, crate::TRANSLUCENT_ALPHA);
+        }
+        assert!(workspace.startup_notice_for_test());
+    });
+}
+
+#[gpui::test]
+fn startup_notice_is_reported_once_and_its_row_is_shown_either_way(cx: &mut TestAppContext) {
+    use std::time::{Duration, Instant};
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"startup_notice": true})));
+    let now = Instant::now();
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.startup_pending =
+            Some((now - Duration::from_secs(7), now - Duration::from_secs(6), now - Duration::from_secs(1)));
+        cx.notify();
+    });
+    repaint(cx);
+    assert!(cx.read(|app| setup.workspace.read(app).status_for_test().is_some_and(|s| s.contains("Last start:"))));
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.clear_status_for_test();
+        cx.notify();
+    });
+    repaint(cx);
+    assert!(cx.read(|app| setup.workspace.read(app).status_for_test().is_none()));
+    open_settings(cx, &setup);
+    section(cx, "general");
+    bounds(cx, "startup-time");
+    click_on(cx, "settings-startup-notice");
+    bounds(cx, "startup-time");
+    press(cx, "escape");
+    setup.workspace.update(cx, |workspace, cx| {
+        workspace.startup_pending =
+            Some((now - Duration::from_secs(7), now - Duration::from_secs(6), now - Duration::from_secs(1)));
+        cx.notify();
+    });
+    repaint(cx);
+    assert!(cx.read(|app| setup.workspace.read(app).status_for_test().is_none()));
+}
+
+#[gpui::test]
+fn search_finds_startup_notice_and_it_saves(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "notify if startup takes longer than expected");
+    assert!(cx.debug_bounds("settings-row-startup-notice").is_some());
+    click_on(cx, "settings-startup-notice");
+    assert_eq!(saved(&setup)["startup_notice"], true);
+}
+
+#[gpui::test]
 fn the_theme_is_chosen(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let folder = setup.file.with_file_name("themes");

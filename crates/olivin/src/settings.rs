@@ -152,6 +152,8 @@ pub(crate) struct Settings {
     pub tab_header: bool,
     /// Whether the strip of buttons at the left edge of the window is drawn.
     pub ribbon: bool,
+    pub translucent_window: bool,
+    pub startup_notice: bool,
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub mode_in_status: bool,
     pub inline_title: bool,
@@ -202,6 +204,8 @@ impl Default for Settings {
             confirm_delete: false,
             tab_header: true,
             ribbon: true,
+            translucent_window: false,
+            startup_notice: false,
             ribbon_hidden: BTreeSet::new(),
             mode_in_status: false,
             inline_title: false,
@@ -329,6 +333,8 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         confirm_delete: flag("confirm_delete", false),
         tab_header: flag("tab_header", true),
         ribbon: flag("ribbon", true),
+        translucent_window: flag("translucent_window", false),
+        startup_notice: flag("startup_notice", false),
         ribbon_hidden: json
             .get("ribbon_hidden")
             .and_then(serde_json::Value::as_array)
@@ -432,6 +438,8 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "accent": accent_name(settings.accent),
     });
     if let Some(fields) = json.as_object_mut() {
+        fields.insert("translucent_window".into(), settings.translucent_window.into());
+        fields.insert("startup_notice".into(), settings.startup_notice.into());
         fields.insert("inline_title".into(), settings.inline_title.into());
         if !settings.ribbon_hidden.is_empty() {
             let hidden: Vec<_> = RIBBON_BUTTONS
@@ -630,7 +638,7 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 10] = [
+    const SWITCHES: [Switch; 12] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
@@ -638,6 +646,8 @@ mod tests {
         ("confirm_delete", false, |settings| settings.confirm_delete),
         ("tab_header", true, |settings| settings.tab_header),
         ("ribbon", true, |settings| settings.ribbon),
+        ("translucent_window", false, |settings| settings.translucent_window),
+        ("startup_notice", false, |settings| settings.startup_notice),
         ("mode_in_status", false, |settings| settings.mode_in_status),
         ("inline_title", false, |settings| settings.inline_title),
         ("focus_new_tabs", true, |settings| settings.focus_new_tabs),
@@ -663,6 +673,17 @@ mod tests {
                 assert_eq!(get(&load_from(&file)), value, "{key}");
             }
         }
+    }
+
+    #[test]
+    fn translucent_and_startup_notice_settings_round_trip() {
+        let (_dir, file) = temporary();
+        let settings = Settings { translucent_window: true, startup_notice: true, ..Settings::default() };
+        save_to(&file, &settings).unwrap();
+        let saved = read_json(&file);
+        assert_eq!(saved["translucent_window"], true);
+        assert_eq!(saved["startup_notice"], true);
+        assert_eq!(load_from(&file), settings);
     }
 
     #[test]
@@ -763,6 +784,8 @@ mod tests {
             mode_in_status: true,
             inline_title: true,
             focus_new_tabs: false,
+            translucent_window: true,
+            startup_notice: true,
             ..Settings::default()
         };
         let json = to_json(&settings);

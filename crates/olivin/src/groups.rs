@@ -1079,7 +1079,7 @@ impl Workspace {
             .any(|(index, tab)| matches!(tab.kind, TabKind::Web(_)) && self.tab_is_shown(index, tab));
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
-        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full();
+        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(first) = column.first() else { continue };
