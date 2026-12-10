@@ -259,9 +259,10 @@ impl Workspace {
     }
 
     /// The native page lives above gpui, so every content overlay and drag belongs here.
-    fn content_covered(&self, cx: &App) -> bool {
+    pub(super) fn content_covered(&self, cx: &App) -> bool {
         self.palette.is_some()
             || self.switcher.is_some()
+            || self.about.is_some()
             || self.settings_view.is_some()
             || self.move_file.is_some()
             || self.delete_file.is_some()

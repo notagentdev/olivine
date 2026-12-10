@@ -74,6 +74,7 @@ commands! {
     Quit, "app:quit", "Quit Olivin", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
     OpenSettings, "app:open-settings", "Open settings", Some("secondary-,");
+    About, "app:about", "About Olivin", None;
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
     CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
     CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;

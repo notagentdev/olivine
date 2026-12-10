@@ -17,7 +17,7 @@ use crate::named;
 const APP_ICON: &[u8] = include_bytes!("../assets/app-icon-256.png");
 
 /// The icon above the name of the app, 96 × 96 as `docs/design.md` says.
-fn app_icon() -> Stateful<Img> {
+pub(crate) fn app_icon() -> Stateful<Img> {
     static ICON: LazyLock<Arc<Image>> =
         LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON.to_vec())));
     img(ImageSource::Image(ICON.clone()))

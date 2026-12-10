@@ -5,6 +5,8 @@
 //! a link means, when a save is due) are plain functions at the bottom of this
 //! file, tested below them. The view only wires them to gpui.
 
+#[path = "about.rs"]
+mod about;
 #[path = "attachments.rs"]
 mod attachments;
 #[path = "board_menu.rs"]
@@ -404,6 +406,8 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// The about dialog, while it is on screen.
+    about: Option<Entity<about::AboutDialog>>,
     /// The menu of the board in front, while it is on screen.
     board_menu: Option<board_menu::BoardMenu>,
     /// The picker of the board in front, while it is on screen.
@@ -607,6 +611,7 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            about: None,
             board_menu: None,
             board_picker: None,
             #[cfg(test)]
@@ -1976,6 +1981,7 @@ impl Workspace {
         let property_rename = self.property_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
+        let about = self.about.take();
         let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
             && switcher.is_none()
@@ -1983,6 +1989,7 @@ impl Workspace {
             && property_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
+            && about.is_none()
             && board_picker.is_none()
         {
             return;
@@ -2871,6 +2878,7 @@ impl Render for Workspace {
                     && self.property_rename.dialog.is_none()
                     && self.move_file.is_none()
                     && self.delete_file.is_none()
+                    && self.about.is_none()
                     && self.board_picker.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
@@ -2979,6 +2987,9 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
+                this.open_about(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
                 this.start_slides(this.active_note(), window, cx);
             }))
@@ -3058,6 +3069,7 @@ impl Render for Workspace {
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
+            .children(self.about.clone())
             .children(self.preview_element(cx))
             .when_some(modal, |this, modal| {
                 this.child(gpui::deferred(
