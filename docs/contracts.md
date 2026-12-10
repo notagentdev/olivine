@@ -3395,3 +3395,6 @@ to the vault and ad blocking of the web viewer; a page inside a whiteboard card;
   `std::env::consts::OS` and `ARCH`. "Close", Escape and a press outside the panel close the dialog; the focus
   goes back to where it was.
 - While it is open it counts in `Workspace::content_covered`.
+- The menu bar (`keys.rs`): "About Olivin" is the first entry of the application menu "Olivin", a separator below
+  it, then "Quit Olivin". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
+  menus and the app draws none, so there the command palette is the way to the dialog.
