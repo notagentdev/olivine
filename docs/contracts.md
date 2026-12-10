@@ -3917,11 +3917,39 @@ and fails for a method without one. Rules for all of them:
 - `olivin-cli methods` prints the method list (name, class, params, summary) from the list it is built with, so it
   needs no running app. `olivin-cli vaults` prints the endpoints that run. `olivin-cli events [<kind> ...]`
   subscribes and prints one line of JSON per event until the connection ends.
-- `olivin-cli mcp` is the MCP server on standard input and output: one tool per method. It is the last task of this
-  stage and its section is written then, from the text of the MCP specification.
+- `olivin-cli mcp` is the MCP server on standard input and output: one tool per method. Its section follows.
+
+### olivin-cli mcp: the MCP server
+
+`olivin-cli [--vault <path>] [--profile <name> | --token <token>] mcp` speaks the Model Context Protocol over the
+stdio transport, so an agent program that knows MCP gets the agent API as tools without a shell. It is built from the
+text of the specification, not from memory: revision `2026-07-28` dropped the `initialize` handshake, and programs
+of both kinds are in use.
+
+- **Revisions.** A dual-era server, as the page "Versioning and Compatibility" of revision `2026-07-28` defines it:
+  the modern revision `2026-07-28`, and the legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and
+  `2024-11-05` with their handshake.
+- **Features.** Tools only: `server/discover` (modern), `initialize`, `notifications/initialized` and `ping`
+  (legacy), `tools/list`, `tools/call`. Every other method gets the error the specification names for a method a
+  server does not have. Nothing but protocol messages goes to standard output; a note for a person goes to standard
+  error.
+- **Tools.** One per method of the method list, in its order, without `events.subscribe` (a stream is no tool call)
+  and without `app.methods` (the tool list says the same). The name is the method name with `_` for the `.`
+  (`files_read`): every revision and the tool name limits of the model APIs take it; a dot is named only from
+  `2025-11-25` on. The description is the summary of the method and its class. The input schema is an object with one
+  property per param: text is `string`, integer is `integer`, flag is `boolean`, list is an array of `string`, json
+  is any value; the required params are `required`. A tool of the class `read` says so with `readOnlyHint` in the
+  revisions that have tool annotations.
+- **A call.** `tools/call` connects to the app on the first call (the choice of app and token is that of the other
+  words of the program) and keeps the connection; a connection that broke is made again on the next call. The result
+  of the method is the JSON as text content, and also `structuredContent` in the revisions that have it. An error of
+  the API, and `no_app`, `no_token` and `io`, are a tool result with `isError` and the error JSON as text, so the
+  model reads `needs` and can tell the user which rule is missing. A tool name the list does not have, or arguments
+  that do not fit the method list, are the protocol error the specification names for it.
+- `tools/list` needs no running app.
 
 ### Still to write in this stage
 
 The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
-profiles, their tokens and rules), with their paragraphs in `docs/design.md`; the MCP server; and `olivin-cli` in the
-packages of the three systems (`packaging/`).
+profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and `olivin-cli` in the packages of
+the three systems (`packaging/`).
