@@ -194,6 +194,8 @@ const SWITCHER_LIMIT: usize = 50;
 pub enum WorkspaceEvent {
     /// The user wants to leave this vault.
     CloseVault,
+    /// The user wants the vault read again from its files.
+    ReloadVault,
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -1796,6 +1798,11 @@ impl Workspace {
         settings::font_family(&self.interface_font)
     }
 
+    /// The folder of the vault this workspace shows.
+    pub(crate) fn vault_root(&self) -> &std::path::Path {
+        self.session.vault().root()
+    }
+
     fn text_family(&self) -> Option<SharedString> {
         settings::font_family(&self.text_font)
     }
@@ -2510,6 +2517,14 @@ impl Workspace {
             SettingsEvent::Close => return self.close_settings(window, cx),
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
+            SettingsEvent::RebuildIndex => {
+                if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
+                    return;
+                }
+                self.close_settings(window, cx);
+                cx.emit(WorkspaceEvent::ReloadVault);
+                return;
+            }
             SettingsEvent::AgentsToggled => {
                 agent_api::notify_agents_switch(cx);
                 return;

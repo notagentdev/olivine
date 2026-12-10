@@ -197,6 +197,18 @@ impl SettingsView {
                     cx,
                 ),
             ),
+            Item::row(
+                "rebuild-index",
+                "Rebuild vault index",
+                "Build the index of the vault again from its files. Unsaved tabs are written first.",
+                self.button(
+                    "settings-rebuild-index",
+                    "Rebuild",
+                    false,
+                    |_, _, cx| cx.emit(SettingsEvent::RebuildIndex),
+                    cx,
+                ),
+            ),
         ]
     }
 }

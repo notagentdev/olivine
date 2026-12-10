@@ -274,6 +274,7 @@ impl Root {
         let workspace = cx.new(|cx| Workspace::new(session, warnings, self.title_bar.clone(), window, cx));
         cx.subscribe_in(&workspace, window, |this, _, event: &WorkspaceEvent, window, cx| match event {
             WorkspaceEvent::CloseVault => this.close_vault(window, cx),
+            WorkspaceEvent::ReloadVault => this.reload_vault(window, cx),
         })
         .detach();
         if let Some(file) = self.settings.clone() {
@@ -300,6 +301,15 @@ impl Root {
         if launch.graph {
             workspace.update(app, |workspace, cx| workspace.open_graph(window, cx));
         }
+    }
+
+    /// Reads the open vault again from its files, keeping its tabs and layout.
+    fn reload_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Workspace(workspace) = &self.phase else { return };
+        let path = workspace.read(cx).vault_root().to_path_buf();
+        self.interface_font = workspace.read(cx).interface_family();
+        self.stop_agent_server(cx);
+        self.open(path, None, window, cx);
     }
 
     /// Leaves the vault: the picker, with the vault list as it is on disk now.

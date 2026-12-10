@@ -113,6 +113,8 @@ mod properties_tests;
 #[cfg(test)]
 mod property_rename_tests;
 #[cfg(test)]
+mod rebuild_tests;
+#[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
 mod same_note_tests;
