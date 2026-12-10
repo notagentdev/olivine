@@ -24,7 +24,7 @@ mod query_tests;
 mod search;
 mod tags;
 
-pub use edits::LinkEdit;
+pub use edits::{LinkEdit, LinkFormat};
 pub use names::{NameMatch, match_names};
 pub use properties::{PropertyCount, PropertyFact, PropertyKind};
 pub use query::{FileFacts, Query};
@@ -174,7 +174,7 @@ impl LinkIndex {
             if target.is_empty() {
                 continue;
             }
-            match self.resolve_file(&target, path, None).or_else(|| self.resolve_alias(&target, path, None)) {
+            match self.resolve_nonempty(&link.target, &target, path, None) {
                 Some(file) => match file.kind() {
                     FileKind::Note | FileKind::Canvas => ids.push(file.as_str().to_string()),
                     FileKind::Other if options.attachments => ids.push(file.as_str().to_string()),
@@ -249,17 +249,32 @@ impl LinkIndex {
     }
 
     /// `resolve`, seeing the vault as it is after `moves`.
-    fn resolve_with<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
-        let target = normalize(target);
+    fn resolve_with<'a>(&'a self, raw: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
+        let target = normalize(raw);
         if target.is_empty() {
             return self.files.get(from).map(|path| moves.map_or(path, |moves| moves.apply(path)));
         }
-        self.resolve_file(&target, from, moves).or_else(|| self.resolve_alias(&target, from, moves))
+        self.resolve_nonempty(raw, &target, from, moves)
     }
 
-    /// The file whose path matches `target`, or `None`.
-    fn resolve_file<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
+    fn resolve_nonempty<'a>(
+        &'a self,
+        raw: &str,
+        target: &str,
+        from: &VaultPath,
+        moves: Option<&'a Moves>,
+    ) -> Option<&'a VaultPath> {
         let from = moves.map_or(from, |moves| moves.apply(from));
+        if let Some(relative) = relative_path(raw, from)
+            && let Some((Reverse(true), .., path)) = self.best_file(&relative, from, moves)
+        {
+            return Some(path);
+        }
+        self.best_file(target, from, moves).map(|(.., path)| path).or_else(|| self.resolve_alias(target, from, moves))
+    }
+
+    /// The best path match and its rank, which starts with whether the match is exact.
+    fn best_file<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<Rank<'a>> {
         let target_md = format!("{target}.md");
         let last = last_segment(target).unwrap_or(target);
         let mut best: Option<Rank<'a>> = None;
@@ -275,12 +290,11 @@ impl LinkIndex {
                 keep_best(&mut best, path, target, &target_md, from);
             }
         }
-        best.map(|(_, _, _, _, path)| path)
+        best
     }
 
     /// The note with an alias equal to `target`, or `None`.
     fn resolve_alias<'a>(&'a self, target: &str, from: &VaultPath, moves: Option<&'a Moves>) -> Option<&'a VaultPath> {
-        let from = moves.map_or(from, |moves| moves.apply(from));
         self.by_alias
             .get(target)?
             .iter()
@@ -480,6 +494,27 @@ fn assemble(nodes: BTreeMap<String, NodeEntry>, pairs: BTreeSet<(String, String)
         edges.push(GraphEdge { source, target });
     }
     GraphData { nodes: graph_nodes, edges }
+}
+
+/// The normalized vault path of an explicitly relative file target, if it stays in the vault.
+fn relative_path(target: &str, from: &VaultPath) -> Option<String> {
+    let target = target.trim();
+    let parts = target.split(['/', '\\']);
+    if !matches!(parts.clone().next(), Some("." | "..")) || matches!(last_segment(target), None | Some("..")) {
+        return None;
+    }
+    let mut path: Vec<_> = from.as_str().split('/').collect();
+    path.pop();
+    for segment in parts {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            segment => path.push(segment),
+        }
+    }
+    Some(path.join("/").to_lowercase())
 }
 
 /// `target` with `\` as `/`, no empty or `.` segments and lower-cased.

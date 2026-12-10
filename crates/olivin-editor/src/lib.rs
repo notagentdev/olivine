@@ -456,7 +456,7 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
-        if changed && self.renumber {
+        if changed && self.renumber && self.options.smart_lists {
             self.numbers_again(cx);
         }
         self.folds_after_edit(changed, cx);
@@ -677,9 +677,14 @@ impl Editor {
             return;
         }
         // A block that owns a container says what its next line starts with.
-        let changed = self.at_carets(|editor, _, _| match editor.keys().enter {
-            Some(edit) => editor.apply(edit),
-            None => editor.insert_raw("\n"),
+        let changed = self.at_carets(|editor, _, _| {
+            if !editor.options.smart_lists && editor.layout.borrow_mut().list_item_at(editor.text(), editor.cursor()) {
+                return editor.insert_raw("\n");
+            }
+            match editor.keys().enter {
+                Some(edit) => editor.apply(edit),
+                None => editor.insert_raw("\n"),
+            }
         });
         self.after_key(changed, cx);
     }
@@ -704,7 +709,7 @@ impl Editor {
         }
         let changed = self.at_carets(|editor, _, _| match editor.keys().tab {
             Some(edit) => editor.apply(edit),
-            None => editor.insert_raw("\t"),
+            None => editor.insert_raw(if editor.options.indent_with_tabs { "\t" } else { "    " }),
         });
         self.after_key(changed, cx);
     }

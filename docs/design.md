@@ -748,3 +748,8 @@ switcher: "Deny", "Allow once", "Always allow"; behind "Always allow" in `text_f
 profile". "Deny" is the row it starts on. For the first 500 ms the rows are `text_faint`, have no mark and take
 no input. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
 right the number of questions that wait behind this one ("2 more"), when there is one.
+
+**Settings, the row "Accent colour".** Nine round swatches of 20, 6 apart, in one line. The first is the accent of
+the theme ("Default"), the others the eight hues of the palette in the order of `Hue::ALL`, each in the colour
+`with_accent` gives as `accent`. The swatch in use has a ring: 2 wide, colour `text`, 2 away from the swatch. A
+tooltip names the swatch: "Default", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink".

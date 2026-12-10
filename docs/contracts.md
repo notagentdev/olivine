@@ -4141,3 +4141,190 @@ default is what the app does today, so nothing changes for a user who touches no
 reading and writing `settings.json`, the events, the keys of `settings.set`, the rows on their pages and the page
 Interface. Then three tasks run side by side, each in files of its own: the editor crate (the four editor
 switches), `file_actions.rs` (`confirm_delete`), `workspace.rs` and `groups.rs` (`tab_header`, `ribbon`).
+
+### Stage 8, second set: the form of new links, links at a rename, the size of the text
+
+Three more settings. The default of each is what the app does today.
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `link_format` | `"shortest"` | Files and links | New link format | three buttons: "Shortest", "Relative", "Absolute" | How the app writes a link it makes: the shortest name that works, the path from the note, or the path from the vault folder. |
+| `update_links` | true | Files and links | Automatically update internal links | switch | Rewrite the links to a file when it is renamed or moved. |
+| `font_size` | 16 | Appearance | Font size | a stepper: "−", the value, "+" | The size of the text of a note, in pixels. |
+
+**olivin-index: the form of a link.**
+
+```rust
+/// How `link_text_as` writes the target of a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkFormat {
+    /// The file name when that is enough, else the path from the vault root. What `link_text` gives.
+    #[default]
+    Shortest,
+    /// The path from the folder of the linking note.
+    Relative,
+    /// The path from the vault root, always.
+    Absolute,
+}
+
+impl LinkIndex {
+    pub fn link_text_as(&self, to: &VaultPath, from: &VaultPath, format: LinkFormat) -> String;
+}
+```
+
+- `link_text(to, from)` stays and equals `link_text_as(to, from, LinkFormat::Shortest)`.
+- A note is written without `.md`, every other file with its extension, in every format (as `link_text` does).
+- `Absolute`: the path from the vault root: `folder/Note`.
+- `Relative`: the path from the folder of `from`: `Note` in the same folder, `sub/Note` below it, `../other/Note`
+  beside it, one `../` per folder up. When the text without a leading `./` does not resolve to `to` from `from`
+  (another file answers to that name first), it is written with a leading `./`.
+- For every format and every pair of files of the index: `resolve(link_text_as(to, from, format), from) == Some(to)`.
+  Limit, as `link_text` has it today: two files that get the same spelling (a file without an extension beside a
+  note of the same name; paths that differ only in case) cannot both be reached, and `resolve` keeps its choice.
+- For that, `resolve` learns relative targets: a target whose first segment is `.` or `..` is read as a path from
+  the folder of `from` (`..` goes one folder up; above the vault root there is nothing). The file at that path
+  wins. When there is none, the target resolves as it does today. No other target changes its result.
+- `rename_edits` does not change: a link that is rewritten at a rename is written as a bare name or as a path from
+  the vault root, as today.
+
+**olivin (the app), `Session`: a rename that leaves the links alone.**
+
+```rust
+impl Session {
+    /// Whether `rename` rewrites the links to what it moves. `true` at the start.
+    pub fn set_update_links(&mut self, on: bool);
+}
+```
+
+- On: `rename` as today.
+- Off: `rename` moves the files and rewrites nothing: no note and no whiteboard gets a new text, and
+  `Renamed::failed` is empty. The index and the entries follow the move as today, so a link that named the old
+  path is unresolved afterwards, or means another file that answers to the name.
+
+**The wiring (a later task, after the two above).** `link_format`, `update_links` and `font_size` get their fields,
+their rows and their events as the seven switches did: `SettingsEvent::LinkFormat(olivin_index::LinkFormat)`,
+`SettingsEvent::UpdateLinks(bool)`, `SettingsEvent::FontSize(u32)`. In `settings.json` and in `settings.set`,
+`link_format` is `"shortest"`, `"relative"` or `"absolute"` (anything else reads as the default), and `font_size`
+is a whole number that is held inside 10 to 30.
+
+- Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
+- `update_links` reaches `Session::set_update_links` when the settings are read and at every change.
+- `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for open notes and for
+  every note opened later (where `Editor::set_options` is called today). A presentation keeps its own scale.
+- The stepper: the buttons `settings-font-size-less` and `settings-font-size-more` change the value by 1 and stop
+  at 10 and 30; the value stands between them (`settings-font-size-value`). The buttons of "New link format" are
+  `settings-link-format-shortest`, `-relative`, `-absolute`, the one in use marked as the buttons of "Default
+  editing mode" are. The switch is `settings-update-links`. Row keys: `link-format`, `update-links`, `font-size`.
+- Three commands change the same setting and save it: "Increase font size" (`app:font-size-increase`,
+  `secondary-=`), "Decrease font size" (`app:font-size-decrease`, `secondary--`), "Reset font size"
+  (`app:font-size-reset`, `secondary-0`). An open settings dialog shows the new value.
+
+### Stage 8, second set: the accent colour
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `accent` | `"default"` | Appearance | Accent colour | nine round swatches | The colour of buttons, switches and links. "Default" is the colour of the theme. |
+
+**olivin-ui: an accent the user picks.**
+
+```rust
+/// The accent the user picked; `None` is the accent of the theme.
+pub fn accent(cx: &App) -> Option<Hue>;
+/// Picks the accent and redraws every window. `None` gives the accent of the theme back.
+pub fn set_accent(accent: Option<Hue>, cx: &mut App);
+
+impl Theme {
+    /// This theme with the accent `hue`: the four accent fields are replaced, nothing else.
+    pub fn with_accent(&self, hue: Hue) -> Theme;
+}
+```
+
+- `with_accent` sets four fields, from the theme's own palette, so every theme of the catalog gets a fitting tone:
+  - `accent`: `self.hue(hue)`.
+  - `on_accent`: black or white, the one with the higher `contrast` to `accent` (one of them reaches 4.5 for
+    every colour).
+  - `accent_hover`: `accent` with its lightness moved by 0.05 away from `on_accent` (lighter with black on it,
+    darker with white on it), held inside 0 to 1.
+  - `accent_text`: `accent`, with its lightness moved towards the lightness of `self.text` in steps of 0.02 until
+    `contrast(accent_text, self.background) >= 4.5`; it stops at the lightness of `self.text`.
+- While an accent is picked, `theme(cx)` is the theme of the mode with that accent. The pick outlasts
+  `set_theme_mode` and `system_appearance_changed`: the next theme gets the accent from its own palette.
+- `set_accent` with the value it has does nothing; a new value redraws every window.
+- For every theme of the built-in catalog and every hue, the rules of the theme tests hold: `on_accent` on
+  `accent` and on `accent_hover` at least 4.5, `accent_text` on `background` at least 4.5.
+
+**The wiring (in the task that wires the second set).** `Settings::accent: Option<Hue>`, in `settings.json`
+`"default"` or the name of a hue (`Hue::as_str`; anything else reads as the default);
+`SettingsEvent::Accent(Option<Hue>)`; `settings.set` takes the key. The row stands on the page Appearance after
+the theme, before "Font size": the swatch `settings-accent-default`, then one per hue in the order of `Hue::ALL`
+(`settings-accent-<name>`). A click picks, saves and recolours at once. The pick is applied when the settings are
+read at the start.
+
+### Stage 8, third set: Markdown links, excluded files
+
+Two more settings need a part below the app first. Their rows and effects in the app are a later task.
+
+**olivin-index: the whole text of a new link.**
+
+```rust
+/// The syntax of a link the app writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkStyle {
+    /// `[[target]]`
+    #[default]
+    Wiki,
+    /// `[text](target.md)`
+    Markdown,
+}
+
+/// What a new link is made of, besides the two files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NewLink<'a> {
+    pub format: LinkFormat,
+    pub style: LinkStyle,
+    /// The part after `#`: a heading, or `^id` for a block.
+    pub heading: Option<&'a str>,
+    /// The display text.
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
+impl LinkIndex {
+    /// The whole text of a new link to `to`, written in the note `from`.
+    pub fn link_markup(&self, to: &VaultPath, from: &VaultPath, link: &NewLink) -> String;
+}
+```
+
+- `Wiki`: `[[target]]`, with `#heading` and `|alias` where given, and `!` in front for an embed. The target is
+  `link_text_as(to, from, link.format)`.
+- `Markdown`: `[text](destination)`, with `!` in front for an embed. The text is the alias; without an alias it is
+  the file name of `to`, without `.md` for a note. The destination is `link_text_as(to, from, link.format)`, with
+  `.md` added for a note, then `#heading` where given, escaped the way `rename_edits` writes the destination of a
+  Markdown link (the angle bracket form where it holds white space).
+- For every style, format, heading, alias and embed: `olivin_markdown::parse` of a note that is only this text
+  finds one link over the whole text, of the same kind, with the same heading and embed, with the alias as given
+  (for `Markdown` without an alias: the text), and its target resolves to `to` from `from`. The limit of
+  `link_text_as` holds here too.
+
+**olivin-vault: excluded files.**
+
+```rust
+pub struct VaultConfig {
+    // …
+    /// Folders and files the user keeps out of search, suggestions and the graph: paths from the vault root.
+    pub excluded: Vec<String>,
+}
+
+impl VaultConfig {
+    /// Whether `path` is one of the entries of `excluded` or lies below one.
+    pub fn is_excluded(&self, path: &VaultPath) -> bool;
+}
+```
+
+- An entry is the path of a folder or of a file from the vault root: `Archive`, `Projects/Old`, `Notes/draft.md`.
+- In the config file: the key `excluded`, an array of strings. `load` takes `\` as `/`, trims every entry and
+  the `/` at its ends, and drops empty entries and repeats; the order stays. A value that is no array reads as
+  empty; an entry that is no string is left out. `save` writes the array; an empty list writes no key. Unknown
+  keys survive as today. `PartialEq` of `VaultConfig` compares `excluded` too.
+- `is_excluded` ignores case: `Archive` excludes `Archive`, `archive/a.md` and `Archive/Sub/b.md`, and not
+  `Archives/a.md`.
