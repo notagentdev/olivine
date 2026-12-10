@@ -3853,7 +3853,12 @@ the workspace on the main thread the way `live::watch` brings the events of the 
 **Calls.** Every method of the list that the server does not answer itself has an answer here; a test walks the list
 and fails for a method without one. Rules for all of them:
 
-- A path in a result is given only when `Call::may_read` says yes. A count covers only such paths.
+- A path in a result is given only when `Call::may_read` says yes. A count covers only such paths. An error is a
+  result too: its message and its `needs` name a path only when it is a param of the call or `may_read` says yes
+  (the active file, a file inside a folder); else the error says that a file is not open to the profile, with no
+  `needs`. One thing can show: that a link of a readable note leads to a file the profile may not read, because the
+  link is in no list of unresolved links. The name is in the readable note anyway.
+- Every `line` in a result counts from 1.
 - "The current text" of a file is the text of its open tab, also with changes that are not saved; with no open tab it
   is the file. A method that edits a text (`files.append`, `files.prepend`, `files.patch`, `properties.set`,
   `properties.remove`) edits the current text and saves it: an open tab takes the new text and is saved, so an edit
@@ -3869,10 +3874,10 @@ and fails for a method without one. Rules for all of them:
 |---|---|---|
 | `app.info` | | `{"name": "Olivine", "version", "api": 1, "vault": {"name", "root"}}` |
 | `commands.list` | Every command of `commands::all()`, with the key the user's hotkeys give it. | `[{"id", "title", "key"}]` (`key` is `null` without one) |
-| `commands.run` | Runs the command as the palette does (`Workspace::run_command`). An id that `commands::find` does not know: `not_found`. | `{}` |
+| `commands.run` | Runs the command as the palette does (`Workspace::run_command`). An id that `commands::find` does not know: `not_found`. A command does what it does, also to the file that is active: a rule with a path does not bind it. So a profile gets single commands (`commands.run(graph:open)`), and all of them only when it may do everything. | `{}` |
 | `files.list` | The entries of `Session::entries()` below `folder` (missing: the root), only its direct children unless `recursive`; `ext` (without the dot) keeps files of that extension. Sorted by path. | `[{"path", "kind"}]`, kind `note`, `canvas`, `base`, `file` or `folder` |
 | `files.read` | The current text. A file that is not text: `failed`. | `{"path", "text", "unsaved"}` |
-| `files.create` | `Session::create_new` with `text` (missing: empty). `exists`. `open` then opens it. | `{"path"}` |
+| `files.create` | `Session::create_new` with `text` (missing: empty). `exists`. `open` then opens it; with `open`, `Call::decide("workspace.open", <path>)` must be `Allow` before anything is made, else `permission_denied` with `needs`. | `{"path"}` |
 | `files.write` | Replaces the whole text of a file that exists. An open tab without changes takes the new text. An open tab with changes that are not saved: `conflict`; with `force` the tab takes the new text and is saved. | `{"path"}` |
 | `files.append` | Adds `text` at the end of the current text, after a line break when the text does not end with one. | `{"path"}` |
 | `files.prepend` | Adds `text` at the start of the current text; in a note with front matter, after the front matter. | `{"path"}` |
@@ -3908,7 +3913,7 @@ and fails for a method without one. Rules for all of them:
 |---|---|---|---|
 | `file.created`, `file.changed`, `file.deleted` | A change of the vault reaches the workspace: one of its own saves, or the file watcher. | `[path]` | |
 | `file.renamed` | A rename or move. | `[from, to]` | `{"from", "to"}` |
-| `tab.active` | Another tab became the active one. | `[path]` for a file tab, else `[]` | `{"kind"}` |
+| `tab.active` | Another tab became the active one. | `[path]` for a file tab, else `[]` | `{"tab"}`: the kind of the tab, as in `workspace.tabs`. (`kind` is the name of the event.) |
 
 ### olivin-cli: the command line program
 
