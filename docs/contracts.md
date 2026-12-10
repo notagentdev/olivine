@@ -4019,10 +4019,12 @@ A section "Agents" at the end of the sections of the settings (`SECTIONS` of `se
   the rule out. The choice "Otherwise" writes `otherwise`.
 - **A token is a secret.** It is never drawn, never in a log, never in the name or the message of a test.
 
-### Still to write in this stage
+### Known limits of this stage
 
-The code of the two sections above.
-
-Known limits of what is built: a client that sent further bytes and then closed is seen as closed only when those
-bytes are read (`Ask::waiting` stays true until then, at most 120 seconds). A check the host makes while it works
-(`Call::decide`) cannot ask the user: it refuses and names the missing rule in `needs`.
+- A client that sent further bytes and then closed is seen as closed only when those bytes are read (`Ask::waiting`
+  stays true until then, at most 120 seconds).
+- A check the host makes while it works (`Call::decide`) cannot ask the user: it refuses and names the missing rule
+  in `needs`.
+- A rule with a path does not bind `commands.run`: see its row in the table of the host.
+- The window does not come to the front for a question, and the system shows no notification.
+- An empty line on the input of `olivin-cli mcp` gets a parse error and is not skipped.
