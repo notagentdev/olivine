@@ -39,6 +39,14 @@ fn permission_denied(method: &str, resource: Option<&str>) -> ApiError {
     }
 }
 
+fn hidden_or_denied(call: &Call, method: &str, path: &str) -> ApiError {
+    if call.may_read(path) {
+        permission_denied(method, Some(path))
+    } else {
+        ApiError::new(ErrorCode::PermissionDenied, "a file is not open to this profile")
+    }
+}
+
 fn req_path(call: &Call, name: &str) -> Result<VaultPath, ApiError> {
     let raw =
         call.text(name).ok_or_else(|| ApiError::new(ErrorCode::InvalidParams, format!("missing param: {name}")))?;
@@ -469,6 +477,9 @@ impl Workspace {
         let path = req_path(call, "path")?;
         let text = call.text("text").unwrap_or("");
         let open = call.flag("open");
+        if open && call.decide("workspace.open", Some(path.as_str())) != Decision::Allow {
+            return Err(permission_denied("workspace.open", Some(path.as_str())));
+        }
         self.exact_parent_exists(&path)?;
         if self.exact_entry(&path).is_some() {
             return Err(ApiError::new(ErrorCode::Exists, format!("{path} already exists")));
@@ -561,11 +572,15 @@ impl Workspace {
             for entry in self.session.entries() {
                 if !entry.is_dir && below(&entry.path, &from) {
                     if call.decide("files.move", Some(entry.path.as_str())) != Decision::Allow {
-                        return Err(permission_denied("files.move", Some(entry.path.as_str())));
+                        return Err(hidden_or_denied(call, "files.move", entry.path.as_str()));
                     }
                     let dest = moved_below(&entry.path, &from, &to);
                     if call.decide("files.move", Some(dest.as_str())) != Decision::Allow {
-                        return Err(permission_denied("files.move", Some(dest.as_str())));
+                        return Err(if call.may_read(entry.path.as_str()) && call.may_read(dest.as_str()) {
+                            permission_denied("files.move", Some(dest.as_str()))
+                        } else {
+                            ApiError::new(ErrorCode::PermissionDenied, "a file is not open to this profile")
+                        });
                     }
                 }
             }
@@ -588,7 +603,7 @@ impl Workspace {
                     && below(&entry.path, &path)
                     && call.decide("files.delete", Some(entry.path.as_str())) != Decision::Allow
                 {
-                    return Err(permission_denied("files.delete", Some(entry.path.as_str())));
+                    return Err(hidden_or_denied(call, "files.delete", entry.path.as_str()));
                 }
             }
         }
@@ -626,8 +641,11 @@ impl Workspace {
             .filter(|res| call.may_read(res.path.as_str()))
             .take(limit)
             .map(|res| {
-                let lines: Vec<Value> =
-                    res.lines.into_iter().map(|hit| json!({ "line": hit.line, "text": hit.text })).collect();
+                let lines: Vec<Value> = res
+                    .lines
+                    .into_iter()
+                    .map(|hit| json!({ "line": u64::from(hit.line) + 1, "text": hit.text }))
+                    .collect();
                 json!({
                     "path": res.path.as_str(),
                     "count": res.count,
@@ -1007,7 +1025,9 @@ impl Workspace {
         };
         let path = path.clone();
         let editor = editor.clone();
-        self.require_write(call, &path)?;
+        if call.decide("files.write", Some(path.as_str())) != Decision::Allow {
+            return Err(hidden_or_denied(call, "files.write", path.as_str()));
+        }
         let before = editor.read(cx).text().to_owned();
         editor.update(cx, |editor, cx| editor.insert(text, cx));
         if editor.read(cx).text() != before {
