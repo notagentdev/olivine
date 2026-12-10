@@ -91,6 +91,10 @@ of the base that a theme file does not replace.
 
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
 200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
+- Too little room: when the tabs of a strip do not fit at their own widths, all of them get narrower, none under the
+  least width. The title gives way and is cut with an ellipsis; the icon, the dot and the close button keep their
+  size. No tab is cut at the edge of the strip while the tabs fit at the least width. When they do not fit at the
+  least width, the strip scrolls and shows the active tab (c).
 - The active tab: a card, background `surface` with a line of 1 in `border` at its top and its sides, text `text`,
   the two top corners `RADIUS_M` (c: the strip has the colour of the page, so the tab cannot be the page). The header has no bottom
   border, so the active tab runs into the document below it (m).
