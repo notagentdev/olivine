@@ -3654,6 +3654,8 @@ impl Profile {
 }
 
 /// The rule that allows exactly this call: `files.write(Projects/x.md)`; without a resource `workspace.tabs`.
+/// `*`, `?` and `\` of the resource are written with a `\` in front, so the rule matches this one resource and no
+/// other: for the resource `**` it is `files.delete(\*\*)`. An agent cannot get a wide rule out of an `Ask`.
 pub fn rule_for(method: &str, resource: Option<&str>) -> String;
 /// `Err` with one sentence for the user when `rule` is not a rule.
 pub fn check_rule(rule: &str) -> Result<(), String>;
@@ -3665,9 +3667,11 @@ A rule is `<methods>` or `<methods>(<glob>)`.
   `<group>.*` (every method whose name starts with `<group>.`), or the full name of a method. A group or a name
   that the method list does not have is not a rule, so a typing error does not pass.
 - `<glob>` is not empty. `**` is any text, `*` is any text without `/`, `?` is one character that is not `/`, every
-  other character is itself. Both sides are compared in lower case (`str::to_lowercase`), on every system: a file
-  system that ignores case must not open a way around a `deny`. A glob that ends in `/**` also matches the text
-  before it, so `deny: ["files.*(Private/**)"]` holds for the folder `Private` itself too.
+  other character is itself. `\` before a character makes that character itself (`\*`, `\?`, `\\`). Both sides are
+  brought to the Unicode normal form NFC and then to lower case (`str::to_lowercase`) before they are compared, on
+  every system: a file system that ignores case, or that stores `Ä` as `A` and a combining mark, must not open a way
+  around a `deny`. A glob that ends in `/**` also matches the text before it, so `deny: ["files.*(Private/**)"]`
+  holds for the folder `Private` itself too.
 - A rule without a glob matches a call whatever its resource is, also a call without one. A rule with a glob matches
   only a call with a resource that the glob matches.
 - The resource of a call is the value of a param that the method list marks: a path in the form `VaultPath` writes
@@ -3804,8 +3808,101 @@ impl Client {
 pub enum ClientError { Io(io::Error), Api(ApiError), Protocol(String) }
 ```
 
-### olivin (the app) and olivin-cli
+### olivin (the app): the host of the agent API
 
-The sections of the host and of the tool follow when the core is merged into `agent-api`: what each method does
-and gives back, the dialog that asks the user, the settings page, the words of the command line program and the
-MCP server. They are written against the code of the core as it then is.
+**Life.** The workspace of an open vault owns the server. `Workspace::set_agents_file(file, cx)` tells it where the
+profiles file is, as `set_settings_file` does for the settings; the app calls it at the start with
+`Agents::default_file()`. A workspace that was never told a file starts no server, so a test opens no port unless it
+gives a file. When the file says `enabled`, the workspace starts `Server::start(file, <folder of the file>/run, <root
+of the vault>)`. A start that fails is told in the status line, as "cannot watch the vault" is. The server stops when
+the vault or the window closes.
+
+**From the server to the window.** `Server::recv` blocks, so it runs on a thread of its own. What it gives reaches
+the workspace on the main thread the way `live::watch` brings the events of the file watcher there.
+
+**Asks.** Until the dialog exists (the next task of the host), every `Incoming::Ask` is answered `Answer::Deny`.
+
+**Calls.** Every method of the list that the server does not answer itself has an answer here; a test walks the list
+and fails for a method without one. Rules for all of them:
+
+- A path in a result is given only when `Call::may_read` says yes. A count covers only such paths.
+- "The current text" of a file is the text of its open tab, also with changes that are not saved; with no open tab it
+  is the file. A method that edits a text (`files.append`, `files.prepend`, `files.patch`, `properties.set`,
+  `properties.remove`) edits the current text and saves it: an open tab takes the new text and is saved, so an edit
+  of the agent lies on top of what the user typed and never throws it away.
+- A file or folder that is not there: `not_found`. A result with nothing to tell is `{}`.
+- A path of a call names an entry of `Session::entries()` exactly, character for character. A path that only the
+  file system takes for the same file (other case, another Unicode form, a short name of Windows) is `not_found`.
+  A new path (`files.create`, `folders.create`, the target of `files.move`) needs its parent folder to be the root
+  or such an entry, else `not_found`: no method makes missing folders on the way. So a rule is always checked
+  against the name the vault has, and no second name of a folder leads around a `deny`.
+
+| Method | What it does | Result |
+|---|---|---|
+| `app.info` | | `{"name": "Olivine", "version", "api": 1, "vault": {"name", "root"}}` |
+| `commands.list` | Every command of `commands::all()`, with the key the user's hotkeys give it. | `[{"id", "title", "key"}]` (`key` is `null` without one) |
+| `commands.run` | Runs the command as the palette does (`Workspace::run_command`). An id that `commands::find` does not know: `not_found`. | `{}` |
+| `files.list` | The entries of `Session::entries()` below `folder` (missing: the root), only its direct children unless `recursive`; `ext` (without the dot) keeps files of that extension. Sorted by path. | `[{"path", "kind"}]`, kind `note`, `canvas`, `base`, `file` or `folder` |
+| `files.read` | The current text. A file that is not text: `failed`. | `{"path", "text", "unsaved"}` |
+| `files.create` | `Session::create_new` with `text` (missing: empty). `exists`. `open` then opens it. | `{"path"}` |
+| `files.write` | Replaces the whole text of a file that exists. An open tab without changes takes the new text. An open tab with changes that are not saved: `conflict`; with `force` the tab takes the new text and is saved. | `{"path"}` |
+| `files.append` | Adds `text` at the end of the current text, after a line break when the text does not end with one. | `{"path"}` |
+| `files.prepend` | Adds `text` at the start of the current text; in a note with front matter, after the front matter. | `{"path"}` |
+| `files.patch` | Replaces `old` by `new` in the current text. `old` is not there: `not_found`. It is there more than once and `all` is not set: `failed`, and the message has the count. | `{"path", "replaced"}` |
+| `files.move` | Renames or moves, with the links, as `Workspace::relocate` does. The target is there: `exists`. For a folder, every file in it needs `files.move`: `Call::decide` for each, and one that is not `Allow` is `permission_denied` with `needs`. | `{"path"}` (the new one) |
+| `files.delete` | Deletes as the command `file:delete` does after its question, to the place the setting `deleted_files` names. A folder: as `files.move`, with `files.delete`. | `{}` |
+| `folders.create` | `Session::create_folder`. `exists`. | `{"path"}` |
+| `search.query` | `SearchIndex::search(query, limit)`: the search of the search panel, with its words. `limit` missing: 50; at most 500. | `[{"path", "count", "name_match", "lines": [{"line", "text"}]}]` |
+| `search.files` | `Session::find_files(query, limit)`: the match of the quick switcher. `limit` missing: 20. | `[{"path"}]`, best first |
+| `links.outgoing` | `LinkIndex::links(path)`, each with what `LinkIndex::resolve` finds. | `[{"target", "heading", "path"}]` (`path` is `null` when nothing is found or it may not be read) |
+| `links.backlinks` | `LinkIndex::backlinks(path)`. | `[{"path"}]` |
+| `links.unresolved` | Every link of a readable note that `resolve` does not find. | `[{"target", "from": [path]}]` |
+| `tags.list` | `tags()` of the index. | `[{"tag", "notes"}]`; a tag with no readable note is left out |
+| `tags.files` | `tagged(tag)` of the index. | `[{"path"}]` |
+| `properties.read` | `olivin_markdown::properties` of the current text. | `[{"key", "value"}]`, the value as JSON: text, number, boolean or a list of texts |
+| `properties.set` | `olivin_markdown::set_property`. A `value` that is no text, number, boolean or list of texts: `invalid_params`. | `{}` |
+| `properties.remove` | `olivin_markdown::remove_property`. No such key: `not_found`. | `{}` |
+| `outline.read` | `LinkIndex::headings(path)`. | `[{"level", "text", "line"}]`, lines count from 1 |
+| `graph.read` | `Session::graph` with the default options. | `{"nodes": [{"id", "kind", "degree"}], "edges": [[id, id]]}`; a note node that may not be read is left out with its edges |
+| `bases.views` | The views of the base file. A file that does not parse: `failed` with the message of the parser. | `[{"name", "layout"}]` |
+| `bases.query` | The rows of `view` (missing: the first), by the query the base tab runs. No view of that name: `not_found`. | `{"view", "columns": [text], "rows": [{"path", "values": [json]}]}` |
+| `workspace.tabs` | Every tab, group by group. A file tab that may not be read is left out. | `[{"group", "index", "kind", "path", "url", "title", "active", "pinned", "unsaved"}]`, kind `note`, `canvas`, `base`, `graph`, `web`, `file` or `empty`; `path` and `url` are `null` where a tab has none |
+| `workspace.active` | The active tab as in `workspace.tabs`; for a note also the caret and the selection of its editor (`Editor::cursor`, `Editor::selection`). A file that may not be read: only `kind`. No tab: `null`. | the tab, plus `"cursor"` and `"selection": {"start", "end", "text"}` |
+| `workspace.open` | `Workspace::open_path`. With `new_tab`: first the command `workspace:new-tab`, then the path opens in that tab. | `{}` |
+| `editor.insert` | The active tab is a note (else `failed`) and `Call::decide("files.write", <its path>)` is `Allow` (else `permission_denied`, with `needs`): `Editor::insert`, which replaces the selection as typing does. | `{"path"}` |
+| `web.open` | `Workspace::open_web_link`. It says no: `failed`. | `{}` |
+| `settings.get` | The settings as the settings file holds them. | the JSON object of the file |
+| `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is. | `{}` |
+
+**Events.** The workspace calls `Server::emit` for:
+
+| Kind | When | `paths` | `extra` |
+|---|---|---|---|
+| `file.created`, `file.changed`, `file.deleted` | A change of the vault reaches the workspace: one of its own saves, or the file watcher. | `[path]` | |
+| `file.renamed` | A rename or move. | `[from, to]` | `{"from", "to"}` |
+| `tab.active` | Another tab became the active one. | `[path]` for a file tab, else `[]` | `{"kind"}` |
+
+### olivin-cli: the command line program
+
+`olivin-cli [--vault <path>] [--profile <name> | --token <token>] <method> [<param>=<value> ...]`
+
+- **Which app.** `--vault`, else the variable `OLIVIN_AGENT_VAULT`: the endpoint of that vault. Else the endpoint whose
+  vault holds the current folder. Else the only endpoint. Else exit 1, and the message lists the vaults that run.
+- **Which token.** `--token`, else `OLIVIN_AGENT_TOKEN`. Else the token of a profile in `Agents::default_file()`:
+  `--profile`, else `OLIVIN_AGENT_PROFILE`, else the profile `default`.
+- **Params**, by the method list. Text: as written; `<param>=@<file>` takes the text of a file, `<param>=-` takes
+  standard input. Integer: a whole number. Flag: the bare name, or `<param>=true`, `<param>=false`. List: values with
+  commas. Json: JSON. A name the method does not have, or a value of the wrong kind: wrong use.
+- **Output.** The result as JSON on standard output, exit 0. An error of the API as
+  `{"error": {"code": "<name>", "message", "needs"}}` on standard error, exit 1. Wrong use: one sentence on standard
+  error, exit 2.
+- `olivin-cli methods` prints the method list (name, class, params, summary) from the list it is built with, so it
+  needs no running app. `olivin-cli vaults` prints the endpoints that run. `olivin-cli events [<kind> ...]`
+  subscribes and prints one line of JSON per event until the connection ends.
+- `olivin-cli mcp` is the MCP server on standard input and output: one tool per method. It is the last task of this
+  stage and its section is written then, from the text of the MCP specification.
+
+### Still to write in this stage
+
+The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
+profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and the MCP server.
