@@ -16,6 +16,7 @@ olivin-core.workspace = true
 olivin-markdown.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
+htmd = "0.5.5"
 image = { version = "0.25.10", default-features = false }
 latex-rust = "2.1.1"
 mermaid-rs-renderer = { version = "0.3.1", default-features = false }

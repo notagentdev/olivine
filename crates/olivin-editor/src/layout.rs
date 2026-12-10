@@ -932,6 +932,11 @@ impl Layout {
         pairs::backspace_allowed(self.syntax.update(text), caret)
     }
 
+    /// Whether a paste at these selections may put HTML in as Markdown.
+    pub(crate) fn paste_converts(&mut self, text: &str, selections: &[Range<usize>]) -> bool {
+        crate::html_paste::converts(self.syntax.update(text), selections)
+    }
+
     /// Where the caret may go, from `from` to `to`, if a block claims the move
     /// (see `blocks`, place 4).
     pub fn allowed(&mut self, text: &str, from: usize, to: usize) -> usize {

@@ -30,6 +30,9 @@ mod html;
 mod html_block;
 #[cfg(test)]
 mod html_block_tests;
+mod html_paste;
+#[cfg(test)]
+mod html_paste_tests;
 #[cfg(test)]
 mod html_tests;
 pub mod inline;
@@ -92,6 +95,7 @@ pub use blocks::host_block::{HostBlock, HostView};
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
+pub use html_paste::HtmlSource;
 pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
@@ -126,6 +130,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PastePlain,
         Undo,
         Redo,
         Save,
@@ -174,6 +179,7 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
         KeyBinding::new("secondary-c", Copy, Some(context)),
         KeyBinding::new("secondary-x", Cut, Some(context)),
         KeyBinding::new("secondary-v", Paste, Some(context)),
+        KeyBinding::new("secondary-shift-v", PastePlain, Some(context)),
         KeyBinding::new("secondary-z", Undo, Some(context)),
         KeyBinding::new("secondary-shift-z", Redo, Some(context)),
         KeyBinding::new("secondary-y", Redo, Some(context)),
@@ -310,6 +316,8 @@ pub struct Editor {
     scale: f32,
     code_font: Option<SharedString>,
     tab_width: u8,
+    /// The reader of the HTML on the system clipboard, when Paste converts it.
+    html_paste: Option<HtmlSource>,
     strict_line_breaks: bool,
     center_vertically: bool,
     /// The find bar, once it was opened.
@@ -363,6 +371,7 @@ impl Editor {
             scale: 1.,
             code_font: None,
             tab_width: 4,
+            html_paste: None,
             strict_line_breaks: false,
             center_vertically: false,
             find: None,
@@ -924,7 +933,16 @@ impl Editor {
             return;
         }
         self.renumber = true;
-        self.paste_from_clipboard(cx);
+        self.paste_from_clipboard(false, cx);
+        self.renumber = false;
+    }
+
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
+        self.renumber = true;
+        self.paste_from_clipboard(true, cx);
         self.renumber = false;
     }
 
@@ -1452,6 +1470,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::save))
