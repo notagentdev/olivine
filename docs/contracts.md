@@ -3111,6 +3111,87 @@ One call gives everything a layout draws: `query::run(base, view, files, this, n
   `file.backlinks`. A run over 10,000 files with three filters and two formulas is measured once in a test that
   prints the time.
 
+### olivin-base-view: the four layouts
+
+A gpui crate with one view, as the graph view and the whiteboard are: it draws what it is given and reports what
+the user did. It reads no file, runs no query and draws no menu; the host does.
+
+```rust
+pub struct BaseView { /* an entity; `Render`, `Focusable` */ }
+
+impl BaseView {
+    pub fn new(cx: &mut Context<Self>) -> Self;
+    /// What to draw: one view of a base and its rows.
+    pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>);
+    pub fn view(&self) -> &View;
+}
+
+pub enum BaseViewEvent {
+    /// A file name, a file link or a card was activated; with the secondary key, in a new tab.
+    Open { path: VaultPath, new_tab: bool },
+    /// A link that resolves to no file.
+    OpenLink { target: String, from: VaultPath },
+    OpenUrl(String),
+    /// An edited cell, a checkbox, a pasted or cleared cell, a card moved to another column. `None` removes.
+    SetProperty { path: VaultPath, key: String, value: Option<PropertyValue> },
+    /// A card moved to another column of a view grouped by `file.folder`. `None` is the root.
+    MoveFile { path: VaultPath, folder: Option<VaultPath> },
+    /// The plus of a kanban column or its "New": a note that has these properties.
+    NewNote { properties: Vec<(String, PropertyValue)> },
+    /// The user changed the view itself: a column width, the order of the groups.
+    ViewChanged(View),
+    /// A menu the host draws at this point of the window.
+    Menu { menu: BaseMenu, position: Point<Pixels> },
+}
+
+pub enum BaseMenu {
+    /// The header of a column: sort, summarize, hide.
+    Column(String),
+    /// The selected rows or cards.
+    Files(Vec<VaultPath>),
+    /// A cell of the summary bar.
+    Summary(String),
+}
+```
+
+- **The layout** is `type` of the view: `table`, `cards`, `list`, `kanban`. Any other type (also `map`) shows one
+  line, "This layout is not supported: <type>", and the file is not changed.
+- **A cell** draws a value by its kind: text; number; a boolean as a checkbox; a date as `YYYY-MM-DD`, with a time
+  as `YYYY-MM-DD HH:mm`; a duration in words; a list as chips; a link and a file as a link (a press emits `Open`
+  or `OpenLink`); a URL as a link (`OpenUrl`); `image()` as the picture; `icon()` as the icon of that name if
+  `olivin_ui` has it, else its name; `html()` as its text without the tags (gpui draws no HTML); an error as its
+  message in `error`; null as nothing.
+- **Table.** One row per file, one column per property of `order`. A header that stays while the rows scroll;
+  the rows are drawn only where they are seen (10,000 rows scroll at the frame rate). A drag at the right edge of
+  a header sets the width of the column (`columnSize`, a mapping of property to width) and emits `ViewChanged`. A
+  right press on a header emits `Menu(Column)`. Row heights `rowHeight`. With groups: a header row per group, with
+  the summaries of the group in their columns. With summaries: a bar at the bottom; a press on one of its cells
+  emits `Menu(Summary)`.
+- **Table: cells and keys.** A press selects a cell; Shift and a press, or Shift and an arrow, a range; the arrows
+  move; Tab and Shift-Tab the next and the previous cell; Home and End the first and the last column; PageUp and
+  PageDown a page; secondary-A all cells of the group; Escape clears the selection. Enter on a checkbox toggles
+  it; Enter or a double press on another cell of a note property opens a text field in the cell, Enter there
+  writes (`SetProperty`, the text read as the kind the property has in that note: number, checkbox, date, list,
+  text), Escape leaves. Backspace clears the selected cells of note properties. secondary-C copies the selection
+  as lines of tab-separated text; secondary-V pastes such text from the selected cell on, one `SetProperty` per
+  cell. A cell of a file property or of a formula is not edited. A right press on a selection emits `Menu(Files)`.
+- **Cards.** A grid of cards of the width `cardSize` (200 without it). The cover is the property named by `image`:
+  a link to a picture of the vault, a URL of a picture, or a hex colour that fills it; its height is the width
+  times `imageAspectRatio` (1 without it); `imageFit` `contain` fits the picture in, anything else covers. Below:
+  the first property of `order` as the title, the others one per line. A press emits `Open`.
+- **List.** One line per file: the first property of `order`, then the others after the `separator` (", " without
+  it); with `indentProperties` true the others stand below it, indented, as "name: value". `markers` is `bullet`
+  (also without it), `number` or `none`.
+- **Kanban.** One column per group, the group with no value as "None". A card is a card of the cards layout. A
+  card dragged to another column emits `SetProperty` with the value of that column, or `MoveFile` when the view is
+  grouped by `file.folder`; a card of a file that is no note moves only between folders. The plus in the head of a
+  column and "New" at its foot emit `NewNote` with the value of the column. A head dragged to another place sets
+  `groupOrder` and emits `ViewChanged`. When the view is grouped by a formula or by a file property other than
+  `file.folder`, cards and columns do not move and the plus is not shown. Column width `columnWidth` (260 without).
+- **Keys of the settings** that have no source in Obsidian's pages and are chosen here until a file written by
+  Obsidian shows the real ones: the values of `rowHeight` (`short`, `medium`, `tall`, `extra-tall`), `image`,
+  `separator`, `indentProperties`, `markers`, `columnWidth`. A value the view does not know counts as not set.
+
 ### olivin-web-view: a web page as a gpui element
 
 A native web view of the system (WKWebView on macOS, WebView2 on Windows) is a child of the window. **It is drawn
@@ -3128,7 +3209,7 @@ pub enum WebViewEvent {
 impl WebView {
     /// Never fails: without a native web view the element shows the stand-in.
     pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self;
-    /// `address()` is the new address at once, with or without a native view.
+    /// `address()` is the new address at once, with or without a native view. A refused address changes nothing.
     pub fn load(&mut self, address: &str, cx: &mut Context<Self>);
     pub fn back(&mut self, cx: &mut Context<Self>);
     pub fn forward(&mut self, cx: &mut Context<Self>);
@@ -3198,5 +3279,6 @@ pub fn normalize_address(text: &str) -> Option<String>;
   takes them); a click outside the page gives the keyboard back. A tooltip that reaches into the page is cut by
   it. The content of a window that is not active is dimmed, the page is not. On Linux the tab shows the stand-in.
 
-**Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); the reader view, saving a page
+**Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); undo and redo of property
+changes made in a table; the filter picker with three parts (a filter row is its expression text); the reader view, saving a page
 to the vault and ad blocking of the web viewer; a page inside a whiteboard card; functions that plugins add.

@@ -648,3 +648,49 @@ high, `RADIUS_S`, fill `control`, a border of 1 in `border` and, with the focus,
 (c). At the right end: open in the browser (`LinkExternal`). Gaps of 4 between the parts, 8 to the edges (c).
 While the page loads, a line of 2 in `accent` stands at the bottom edge of the header over its full width (c).
 Back and forward have no faint state: the web view does not tell whether it can go.
+
+**Base: the toolbar.** Below the view header of a base tab, 36 high, `background`, a line of 1 in `border` at its
+bottom. Left, 8 from the edge: the view switch, a plain button with the icon of the layout (`Table` table,
+`Layout` cards, `ListUnordered` list, `SplitHorizontal` kanban), the name of the view in `text` at
+`FONT_UI_SMALL` and `ChevronDown` (c). At the right, as icon buttons with tooltips, 4 apart, 8 from the edge:
+results (`Ellipsis`), sort (`SortPrecedence`), group (`GroupByRefType`), filter (`Filter`), properties
+(`ListFlat`), search (`Search`), and "New" as a plain button with `Add` (c). A button whose setting is in use (a
+sort, a group, a filter of the view or of the base, a search text) has its icon in `accent_text` (c). Search: a
+press puts a text field of 200 wide in the place of the button, the look of the address field of the web viewer;
+Escape with an empty field closes it. Each menu of the toolbar is a menu as "Menu" gives it, 260 wide (c), below
+its button.
+
+**Base: a value.** Text `FONT_UI_SMALL` in `text`, one line, cut with an ellipsis. A checkbox: the box of a task.
+A chip of a list or a tag: the chip of the properties (`control`, `RADIUS_S`, padding 1 and 6), 4 apart. A link,
+a file and a URL: `accent_text`, underlined under the mouse. An error: `error`, its message also as the tooltip.
+An icon: 16 in `text_muted`. A picture in a cell: fit into the cell with 2 around it.
+
+**Base: table.** The header row: 30 high, `surface`, the names `FONT_UI_SMALL` in `text_muted`, padding 8; a line
+of 1 in `border` under it and between the columns. The 5 at the right edge of a header cell are the handle of
+its width (`accent` under the mouse and while dragged); a column is 180 wide without a set width and at least 60
+(c). A row: 30 high for `short` and without a setting, 44 `medium`, 72 `tall`, 120 `extra-tall` (c); a line of 1
+in `border` under it; `surface_hover` under the mouse; cells with padding 8. The selected cell: a border of 2 in
+`accent` inside it; a range: `selection` as its fill. The text field of a cell fills the cell, no border of its
+own. A group: a row of 32, `background`, the value of the group in `text` at `FONT_UI_SMALL` in bold, then the
+number of its rows in `text_faint`; its summaries stand in their columns in `text_muted`. The summary bar: 30
+high at the bottom, `surface`, a line of 1 in `border` above it; in a column with a summary its name in
+`text_faint` at `FONT_UI_SMALLER` and its value in `text_muted`. No rows: "No files match" in `text_faint` in the
+middle (c).
+
+**Base: cards.** 16 around the grid, 12 between cards. A card: `surface`, a border of 1 in `border`,
+`RADIUS_M`; under the mouse the border is `accent` (c). The cover fills the top of the card, its corners follow
+the card; without a picture and without a colour there is no cover. Below it, padding 10: the title in `text` at
+`FONT_UI_SMALL` in bold, up to two lines; then each further property as its value, with its name before it in
+`text_faint` at `FONT_UI_SMALLER`, 4 apart (c).
+
+**Base: list.** Padding 16 at the left and right, 8 at the top. A line is 28 high. The marker (a bullet or the
+number with a dot) in `text_faint`, 20 wide; the first property in the look of its value; the others in
+`text_muted` after the separator. Indented properties: lines of 24 high, 24 further in, the name in
+`text_faint`, a colon, the value (c).
+
+**Base: kanban.** 16 around the board, columns 12 apart, the board scrolls sideways. A column: its head 32 high
+with the value of the group in `text` at `FONT_UI_SMALL` in bold, the number of its cards in `text_faint`, and at
+its right end `Add` as an icon button; below it the cards, 8 apart, a column scrolls by itself; at its foot "New"
+with `Add` as a plain button in `text_muted`. A dragged card follows the mouse at 80 % opacity; the column under
+it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
+same line between two columns.
