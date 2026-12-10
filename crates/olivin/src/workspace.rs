@@ -2496,6 +2496,9 @@ impl Workspace {
     fn disk_event(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
         let Some(tab) = self.tabs.get(index) else { return };
+        if tab.parked() {
+            return;
+        }
         let dirty = tab.save.dirty;
         if matches!(tab.kind, TabKind::File(_)) {
             return self.reload_file_tabs(path, cx);

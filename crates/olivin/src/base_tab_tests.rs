@@ -3,6 +3,7 @@ use std::fs;
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use olivin_base_view::{BaseMenu, BaseViewEvent, NotePlace};
 use olivin_bases::Files;
+use olivin_bases::expr::Value;
 use olivin_bases::model::{Direction, Filter};
 use olivin_markdown::PropertyValue;
 
@@ -54,8 +55,11 @@ fn invalid_base_is_not_written_and_recovers_on_disk_change(cx: &mut TestAppConte
 #[gpui::test]
 fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppContext) {
     let note = "---\nscore: 4\n---\n#work [[Target|here]]\n";
-    let fixture =
-        Fixture::new(&[("Report.base", "views: [{type: table}]\n"), ("Note.md", note), ("Target.md", "target")]);
+    let fixture = Fixture::new(&[
+        ("Report.base", "views: [{type: table, order: [note.score, file.tags, file.links, file.size, file.mtime]}]\n"),
+        ("Note.md", note),
+        ("Target.md", "target"),
+    ]);
     let (ws, cx) = open(cx, &fixture, &["Report.base"]);
     cx.run_until_parked();
     cx.read(|app| {
@@ -67,6 +71,12 @@ fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppCon
         assert_eq!(records.backlinks(&path("Target.md")), [path("Note.md")]);
         assert_eq!(row.size, note.len() as u64);
         assert!(row.modified.is_some());
+        let cells = &result_row(ws.read(app), "Note.md").unwrap().cells;
+        assert_eq!(cells[0].display(), "4");
+        assert_eq!(cells[1].display(), "work");
+        assert!(matches!(&cells[2], Value::List(links) if matches!(&links[0], Value::Link(link) if link.path == Some(path("Target.md")))));
+        assert_eq!(cells[3].display(), note.len().to_string());
+        assert!(matches!(cells[4], Value::Date(_)));
     });
     fs::write(fixture.root.join("Note.md"), "---\nscore: 9\n---\n[[Target]]\n").unwrap();
     fs::write(fixture.root.join("New.md"), "new").unwrap();
@@ -91,7 +101,14 @@ fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppCon
         assert_eq!(row.links.first().unwrap().path, None);
         assert!(records.get(&path("New.md")).is_some());
         assert!(records.get(&path("Target.md")).is_none());
+        assert_eq!(result_row(ws.read(app), "Note.md").unwrap().cells[0].display(), "9");
+        assert!(result_row(ws.read(app), "New.md").is_some());
+        assert!(result_row(ws.read(app), "Target.md").is_none());
     });
+}
+
+fn result_row<'a>(ws: &'a Workspace, name: &str) -> Option<&'a olivin_bases::query::Row> {
+    active_base(ws).result.as_ref()?.groups.iter().flat_map(|group| &group.rows).find(|row| row.path == path(name))
 }
 
 #[gpui::test]
@@ -432,4 +449,39 @@ fn a_saved_layout_restores_a_base_without_loading_its_rows_until_selected(cx: &m
     assert_eq!(restored.read_with(view, |ws, _| ws.view_titles_for_test()), ["Note"]);
     click(view, "tab-1-label");
     view.read(|app| assert!(active_base(restored.read(app)).result.is_some()));
+}
+
+#[gpui::test]
+fn base_toolbar_and_layout_menus_cover_the_native_content(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table, order: [file.name]}]")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    assert!(!cx.read(|app| ws.read(app).content_covered(app)));
+    click(cx, "base-toolbar-views");
+    assert!(cx.read(|app| ws.read(app).content_covered(app)));
+    keys(cx, "escape");
+    assert!(!cx.read(|app| ws.read(app).content_covered(app)));
+    let view = cx.read(|app| active_base(ws.read(app)).view.clone());
+    emit(
+        cx,
+        &view,
+        BaseViewEvent::Menu { menu: BaseMenu::Column("file.name".into()), position: point(px(420.), px(130.)) },
+    );
+    assert!(cx.read(|app| ws.read(app).content_covered(app)));
+    keys(cx, "escape");
+    assert!(!cx.read(|app| ws.read(app).content_covered(app)));
+}
+
+#[gpui::test]
+fn base_urls_follow_the_web_viewer_link_setting(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table}]")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    let settings = fixture.dir.path().join("settings.json");
+    ws.update(cx, |ws, cx| ws.set_settings_file(settings, cx));
+    keys(cx, "secondary-,");
+    click(cx, "settings-section-files");
+    click(cx, "settings-web-viewer-links");
+    click(cx, "settings-close");
+    let view = cx.read(|app| active_base(ws.read(app)).view.clone());
+    emit(cx, &view, BaseViewEvent::OpenUrl("https://example.com".into()));
+    assert_eq!(titles(cx, &ws), ["Report", "example.com"]);
 }

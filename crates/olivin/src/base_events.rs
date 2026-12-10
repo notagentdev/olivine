@@ -87,7 +87,7 @@ impl Workspace {
         if new_tab {
             self.push_tab(target, kind, save, group, window, cx);
         } else if let Some(tab) = self.tabs.get_mut(index) {
-            *tab = Tab { kind, save, ..Tab::new(group, target) };
+            *tab = Tab { kind, save, pinned: tab.pinned, ..Tab::new(group, target) };
             self.connect_view(index, window, cx);
             self.activate(index, window, cx);
             self.layout_changed(cx);
