@@ -996,6 +996,7 @@ impl Workspace {
         let document = tab.and_then(|tab| match &tab.kind {
             TabKind::Note(view) => Some(view.clone().into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
+            TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Empty => Some(self.empty_tab_document(cx)),

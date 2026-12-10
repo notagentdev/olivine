@@ -4569,6 +4569,8 @@ dependencies = [
  "fastrand 2.5.0",
  "gpui",
  "image",
+ "olivin-base-view",
+ "olivin-bases",
  "olivin-canvas",
  "olivin-core",
  "olivin-editor",

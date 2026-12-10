@@ -9,6 +9,8 @@
 mod about;
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "base_tab.rs"]
+mod base_tab;
 #[path = "board_menu.rs"]
 pub(crate) mod board_menu;
 #[path = "board_picker.rs"]
@@ -194,6 +196,7 @@ enum TabKind {
     Parked,
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
+    Base(Box<base_tab::BaseTab>),
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
     Empty,
@@ -254,6 +257,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
+            TabKind::Base(base) => base.yaml().map(Ok),
             TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
         }
     }
@@ -683,6 +687,9 @@ impl Workspace {
             }
             Target::File(path) => path,
         };
+        if base_tab::is_base(path) {
+            return Some(self.build_base(path, cx));
+        }
         let peer = self.index_of(target).and_then(|index| self.tabs.get(index));
         if parked && (path.kind() == FileKind::Other || peer.is_some()) {
             let disk = path.to_fs(self.session.vault().root());
@@ -839,7 +846,7 @@ impl Workspace {
                 .detach();
             }
             TabKind::Web(web) => web.connect(cx),
-            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Base(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         let path = target.path().cloned();
         self.show_file_texts(index, &[], cx);
@@ -1660,7 +1667,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Base(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
     }
@@ -1950,6 +1957,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
             Some(Tab { kind: TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => {
                 self.chrome.clone()
             }
@@ -2444,12 +2452,18 @@ impl Workspace {
         if matches!(tab.kind, TabKind::File(_)) {
             return self.reload_file_tabs(path, cx);
         }
-        let Some(Ok(open)) = tab.document(cx) else { return };
+        let base = matches!(tab.kind, TabKind::Base(_));
+        let open = if base && !dirty {
+            tab.save.base.as_deref().map(str::to_owned)
+        } else {
+            tab.document(cx).and_then(Result::ok)
+        };
         let disk = match self.session.vault().read(path) {
             Ok(text) => text,
             Err(_) => return self.gone(path, cx),
         };
-        match live::disk_change(&open, dirty, &disk) {
+        let change = open.as_deref().map_or(DiskChange::Reload, |open| live::disk_change(open, dirty, &disk));
+        match change {
             DiskChange::Ignore => {}
             DiskChange::Reload => self.reload(index, path, &disk, cx),
             DiskChange::Conflict => self.report(format!("{} changed on disk", path.file_name()), cx),
@@ -2461,6 +2475,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else { return };
         match &tab.kind {
             TabKind::Note(_) => self.reload_note_copies(path, text, cx),
+            TabKind::Base(_) => self.reload_base(path, text, cx),
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
                     let view = view.clone();
@@ -3388,7 +3403,7 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
 /// What the tab bar calls a tab.
 fn title(target: &Target) -> String {
     match target {
-        Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
+        Target::File(path) if path.kind() == FileKind::Note || base_tab::is_base(path) => path.stem().to_string(),
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
@@ -3400,6 +3415,7 @@ fn title(target: &Target) -> String {
 fn tab_icon(target: &Target) -> Option<IconName> {
     match target {
         Target::File(path) if path.kind() == FileKind::Canvas => Some(IconName::Layout),
+        Target::File(path) if base_tab::is_base(path) => Some(IconName::Table),
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::File(_) | Target::Empty => None,
@@ -3434,8 +3450,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
         parts.push((Crumb::Folder, (*folder).to_string()));
         parts.push((Crumb::Separator, "/".to_string()));
     }
-    let name = if path.kind() == FileKind::Note { path.stem() } else { path.file_name() };
-    parts.push((Crumb::Name, name.to_string()));
+    parts.push((Crumb::Name, title(target)));
     parts
 }
 
