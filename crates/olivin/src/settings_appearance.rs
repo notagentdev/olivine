@@ -1,14 +1,14 @@
 //! The settings page "Appearance".
 
-use gpui::{Context, Div, div, prelude::*, px};
+use gpui::{Context, Div, Window, div, prelude::*, px};
 use olivin_ui::{Appearance, Hue, ThemeMode, accent, theme, theme_catalog, theme_mode, tooltip};
 
-use super::{FIELD_WIDTH, Item, SettingsEvent, SettingsView};
+use super::{FIELD_WIDTH, FieldId, Item, SettingsEvent, SettingsView};
 use crate::named;
 use crate::settings::{MAX_FONT_SIZE, MIN_FONT_SIZE, accent_name};
 
 impl SettingsView {
-    pub(super) fn appearance_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
+    pub(super) fn appearance_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
         let catalog = theme_catalog(cx);
         let modes: Vec<_> = catalog.names().map(|name| catalog.mode(name)).collect();
         let buttons = std::iter::once(ThemeMode::System).chain(modes).map(|mode| {
@@ -29,6 +29,25 @@ impl SettingsView {
                 "Accent colour",
                 "The colour of buttons, switches and links. \"Default\" is the colour of the theme.",
                 self.accent_swatches(cx),
+            ),
+            Item::Heading("Font"),
+            Item::row(
+                "interface-font",
+                "Interface font",
+                "The base font of the window.",
+                self.field(FieldId::InterfaceFont, window, cx),
+            ),
+            Item::row(
+                "text-font",
+                "Text font",
+                "The font of note text. Default: the interface font.",
+                self.field(FieldId::TextFont, window, cx),
+            ),
+            Item::row(
+                "monospace-font",
+                "Monospace font",
+                "The font of code and line numbers.",
+                self.field(FieldId::MonospaceFont, window, cx),
             ),
             Item::row("font-size", "Font size", "The size of the text of a note, in pixels.", self.font_stepper(cx)),
         ]

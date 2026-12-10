@@ -58,6 +58,7 @@ impl Live {
     ) -> Self {
         let view = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
+            editor.code_font.clone_from(&host.code_font);
             editor.passages.parent = Some(host.focus_handle.clone());
             editor.state.borrow_mut().embed.set_nested(true);
             editor.mode = host.mode;
@@ -322,6 +323,13 @@ impl Editor {
             live.set_mode(mode, cx);
         }
         self.state.borrow().embed.set_mode(mode, cx);
+    }
+
+    pub(crate) fn set_passage_code_font(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            live.view.update(cx, |editor, cx| editor.set_code_font(self.code_font.clone(), cx));
+        }
+        self.state.borrow().embed.set_code_font(&self.code_font, cx);
     }
 
     pub(crate) fn escape_passage(&mut self, _: &EscapePassage, window: &mut Window, cx: &mut Context<Self>) {

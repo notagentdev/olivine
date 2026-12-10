@@ -173,6 +173,12 @@ impl State {
         }
     }
 
+    pub(crate) fn set_code_font(&self, family: &Option<gpui::SharedString>, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_code_font(family.clone(), cx));
+        }
+    }
+
     pub(crate) fn update_focus(&mut self, window: &Window) {
         self.focused = self.live.iter().find(|(_, (_, live))| live.focus.is_focused(window)).map(|(start, _)| *start);
     }

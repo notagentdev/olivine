@@ -80,6 +80,10 @@ impl Switcher {
         Self::with_form(Form::Quick, "Find or create a note…".into(), String::new(), cx)
     }
 
+    pub(crate) fn is_quick(&self) -> bool {
+        matches!(self.form, Form::Quick)
+    }
+
     pub(crate) fn templates(cx: &mut Context<Self>) -> Self {
         Self::with_form(Form::Templates, "Insert template…".into(), String::new(), cx)
     }

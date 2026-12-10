@@ -221,6 +221,7 @@ struct Drop {
 pub struct Sidebar {
     vault_name: SharedString,
     entries: Vec<Entry>,
+    all_file_types: bool,
     /// Which folders are open. The sidebar owns this state.
     expanded: HashSet<VaultPath>,
     /// The visible rows, built when the entries or the expanded set change and
@@ -262,6 +263,7 @@ impl Sidebar {
         let mut sidebar = Self {
             vault_name: vault_name.into(),
             entries,
+            all_file_types: true,
             expanded: HashSet::new(),
             rows: Rc::new(Vec::new()),
             active: None,
@@ -470,10 +472,25 @@ impl Sidebar {
         cx.notify();
     }
 
+    pub(crate) fn set_all_file_types(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.all_file_types != show {
+            self.all_file_types = show;
+            self.refresh();
+            self.drop_hidden();
+            cx.notify();
+        }
+    }
+
     /// Rebuilds the visible rows. The only place that walks the tree.
     fn refresh(&mut self) {
         let tree = Tree::new(&self.entries, self.sort.applied, &self.sort.times);
-        self.rows = Rc::new(tree.rows(&self.expanded).iter().map(RowInfo::new).collect());
+        self.rows = Rc::new(
+            tree.rows(&self.expanded)
+                .iter()
+                .filter(|row| self.all_file_types || row.is_dir || crate::workspace::file_view::opens_in_app(row.path))
+                .map(RowInfo::new)
+                .collect(),
+        );
         self.active_index = self.active.as_ref().and_then(|path| row_index(&self.rows, path));
     }
 

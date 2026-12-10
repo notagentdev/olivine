@@ -63,8 +63,10 @@ impl Cache {
                 let embed = matches!(request.kind, SuggestKind::Embed);
                 if request.query.is_empty() {
                     let mut seen = BTreeSet::new();
-                    let mut paths: Vec<_> =
-                        recent.iter().filter(|path| *path != from && seen.insert((*path).clone())).collect();
+                    let mut paths: Vec<_> = recent
+                        .iter()
+                        .filter(|path| *path != from && session.lists_file(path) && seen.insert((*path).clone()))
+                        .collect();
                     if !session.config().excluded.is_empty() {
                         paths.sort_by_key(|path| excluded(path));
                     }
@@ -123,7 +125,7 @@ impl Cache {
                     .into_iter()
                     .filter_map(|m| {
                         let name = names.get(m.index)?;
-                        if !seen.insert(name.path.clone()) {
+                        if !session.lists_file(&name.path) || !seen.insert(name.path.clone()) {
                             return None;
                         }
                         let target = index.link_text_as(&name.path, from, link.format);

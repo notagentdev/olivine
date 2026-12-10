@@ -153,6 +153,17 @@ impl SettingsView {
                 self.field(FieldId::ExcludedFiles, window, cx),
             ),
             Item::row(
+                "all-file-types",
+                "Show all file types",
+                "List files Olivine cannot open in the file tree, quick switcher and link suggestions.",
+                self.switch(
+                    "settings-all-file-types",
+                    self.all_file_types,
+                    |this, _, cx| cx.emit(SettingsEvent::AllFileTypes(!this.all_file_types)),
+                    cx,
+                ),
+            ),
+            Item::row(
                 "confirm-delete",
                 "Confirm file deletion",
                 "Ask before a file or a folder is deleted.",

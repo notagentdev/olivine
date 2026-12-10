@@ -11,13 +11,13 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use gpui::{Hsla, SharedString, StrikethroughStyle, TextRun, UnderlineStyle, px};
+use gpui::{Hsla, StrikethroughStyle, TextRun, UnderlineStyle, px};
 use olivin_markdown::syntax::{Line, LineKind, Span, SpanKind, Syntax};
 use olivin_ui::Hue;
 
 use crate::blocks::{Caret, Patch, callout, embed};
 use crate::display::Piece;
-use crate::layout::{MONOSPACE, Style};
+use crate::layout::Style;
 
 /// The colour an element is drawn with, from the theme the editor was given.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -310,7 +310,7 @@ pub fn text_run(style: &Style, len: usize, face: Face) -> TextRun {
     let colour = face.tone.colour(style);
     let mut font = style.font.clone();
     if face.mono {
-        font.family = SharedString::new(MONOSPACE);
+        font.family = style.code_font.clone();
     }
     if face.bold {
         font = font.bold();
@@ -733,6 +733,7 @@ mod tests {
     fn a_run_is_drawn_in_its_colour_and_family() {
         let style = Style {
             font: gpui::font("Inter"),
+            code_font: crate::layout::MONOSPACE.into(),
             size: px(16.),
             color: gpui::black(),
             error: gpui::red(),
@@ -749,7 +750,7 @@ mod tests {
         let run = text_run(&style, 3, Face::mono(Tone::Muted));
         assert_eq!(run.len, 3);
         assert_eq!(run.color, gpui::red());
-        assert_eq!(run.font.family, SharedString::new(MONOSPACE));
+        assert_eq!(run.font.family, style.code_font);
 
         let run = text_run(&style, 1, Face::accent());
         assert_eq!(run.color, style.accent_text);

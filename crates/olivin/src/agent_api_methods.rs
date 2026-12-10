@@ -335,6 +335,10 @@ impl Workspace {
         current.update_links = self.session.update_links();
         current.use_wikilinks = self.use_wikilinks;
         current.font_size = self.font_size;
+        current.interface_font.clone_from(&self.interface_font);
+        current.text_font.clone_from(&self.text_font);
+        current.monospace_font.clone_from(&self.monospace_font);
+        current.all_file_types = self.session.all_file_types;
         current.properties_hidden = self.properties_hidden;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
@@ -1123,6 +1127,10 @@ impl Workspace {
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
             "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
             "font_size" => SettingsEvent::FontSize(next.font_size),
+            "interface_font" => SettingsEvent::InterfaceFont(next.interface_font),
+            "text_font" => SettingsEvent::TextFont(next.text_font),
+            "monospace_font" => SettingsEvent::MonospaceFont(next.monospace_font),
+            "all_file_types" => SettingsEvent::AllFileTypes(next.all_file_types),
             "properties_in_document" => SettingsEvent::PropertiesHidden(next.properties_hidden),
             "accent" => SettingsEvent::Accent(next.accent),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),
