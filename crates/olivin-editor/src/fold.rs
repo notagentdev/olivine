@@ -159,6 +159,7 @@ pub(crate) struct Folds {
     pub(crate) disabled: bool,
     hover: Option<(usize, bool)>,
     arrow_cache: Cell<Option<(u64, usize, bool)>>,
+    options: crate::EditorOptions,
     chip_size: Cell<Size<Pixels>>,
 }
 
@@ -236,7 +237,7 @@ pub(crate) fn each_visible_line(
     }
 }
 
-fn candidates(text: &str, syntax: &Syntax) -> Vec<Fold> {
+fn candidates(text: &str, syntax: &Syntax, options: crate::EditorOptions) -> Vec<Fold> {
     let mut folds = Vec::new();
     let eof = text.len() + usize::from(!text.ends_with('\n'));
     let mut headings = Vec::new();
@@ -259,12 +260,15 @@ fn candidates(text: &str, syntax: &Syntax) -> Vec<Fold> {
         while headings.last().is_some_and(|&(next_level, _)| next_level > level) {
             headings.pop();
         }
-        add(index, headings.last().map_or(eof, |&(_, start)| start), headings.is_empty());
+        if options.fold_headings {
+            add(index, headings.last().map_or(eof, |&(_, start)| start), headings.is_empty());
+        }
         headings.push((level, line.range.start));
     }
     let blocks = blocks_of(text, syntax);
     for block in &blocks {
-        if block.kind == BlockKind::ListItem
+        if options.fold_indent
+            && block.kind == BlockKind::ListItem
             && let Some(parent) = block.parent.and_then(|index| blocks.get(index))
             && parent.kind == BlockKind::ListItem
             && parent.whole.start < block.whole.start
@@ -308,7 +312,19 @@ impl Editor {
     fn fold_candidates(&self) -> Vec<Fold> {
         let text = self.text();
         let mut layout = self.layout.borrow_mut();
-        candidates(text, layout.syntax.update(text))
+        candidates(text, layout.syntax.update(text), self.options)
+    }
+
+    pub(crate) fn update_fold_options(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut layout = self.layout.borrow_mut();
+            layout.fold.options = self.options;
+            layout.fold.arrow_cache.set(None);
+        }
+        let candidates = self.fold_candidates();
+        let active =
+            self.layout.borrow().fold.active.iter().filter(|fold| candidates.contains(fold)).cloned().collect();
+        self.install_folds(active, true, cx);
     }
 
     fn install_folds(&mut self, active: Vec<Fold>, user: bool, cx: &mut Context<Self>) {
@@ -407,8 +423,10 @@ impl Editor {
                     syntax.lines.get(index.checked_sub(1)?).map(|line| line.range.start)
                 })
                 .collect();
-            active =
-                candidates(text, syntax).into_iter().filter(|fold| starts.binary_search(&fold.start).is_ok()).collect();
+            active = candidates(text, syntax, self.options)
+                .into_iter()
+                .filter(|fold| starts.binary_search(&fold.start).is_ok())
+                .collect();
         }
         active.retain(|fold| !fold.hidden.contains(&head) && !fold.hidden.contains(&anchor));
         let changed = !active.iter().map(|fold| fold.start).eq(layout.fold.active.iter().map(|fold| fold.start));
@@ -611,10 +629,14 @@ impl Layout {
         let syntax = self.syntax.syntax();
         let Some(line) = paragraph.line.as_ref() else { return false };
         if let LineKind::Heading(level) = line.kind {
-            return syntax.lines.get(paragraph.index + 1).is_some_and(|next| {
-                let sentinel = next.range.is_empty() && paragraph.index + 2 == syntax.lines.len();
-                !sentinel && !matches!(next.kind, LineKind::Heading(n) if n <= level)
-            });
+            return self.fold.options.fold_headings
+                && syntax.lines.get(paragraph.index + 1).is_some_and(|next| {
+                    let sentinel = next.range.is_empty() && paragraph.index + 2 == syntax.lines.len();
+                    !sentinel && !matches!(next.kind, LineKind::Heading(n) if n <= level)
+                });
+        }
+        if !self.fold.options.fold_indent {
+            return false;
         }
         let Some(depth) = line
             .prefix

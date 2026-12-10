@@ -38,6 +38,29 @@ fn the_readable_column_is_capped_at_each_scale(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn tab_uses_four_spaces_when_tabs_are_off(cx: &mut TestAppContext) {
+    let (view, cx) = open("text", cx);
+    view.update(cx, |editor, cx| {
+        editor.set_options(EditorOptions { indent_with_tabs: false, ..editor.options() }, cx);
+        editor.move_to_end(cx);
+    });
+    focus(&view, cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), "text    ");
+    view.update(cx, |editor, cx| editor.set_options(EditorOptions { indent_with_tabs: true, ..editor.options() }, cx));
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), "text    \t");
+    let (view, cx) = open("- a\n- b", cx);
+    view.update(cx, |editor, cx| {
+        editor.set_options(EditorOptions { indent_with_tabs: false, ..editor.options() }, cx);
+        editor.move_to(6, cx);
+    });
+    focus(&view, cx);
+    cx.simulate_keystrokes("tab");
+    assert_eq!(view.read_with(cx, |editor, _| editor.text().to_owned()), "- a\n  - b");
+}
+
+#[gpui::test]
 fn a_single_line_field_ignores_options(cx: &mut TestAppContext) {
     cx.update(init);
     let (view, cx) = cx.add_window_view(|_, cx| Editor::single_line(String::new(), "", cx));
