@@ -895,8 +895,8 @@ impl Workspace {
         }
     }
 
-    /// Writes every unsaved tab now. `false` when a tab stays unsaved.
-    pub fn save_all(&mut self, cx: &mut Context<Self>) -> bool {
+    /// Writes every unsaved tab now.
+    pub fn save_all(&mut self, cx: &mut Context<Self>) {
         self.flush_folds(cx);
         self.flush_graph(cx);
         self.save_passages(cx);
@@ -904,7 +904,6 @@ impl Workspace {
             self.save(index, cx);
         }
         self.flush_layouts(cx);
-        self.dirty_documents().is_empty()
     }
 
     /// A tab with a view for `target`, preferring the focused group.
@@ -2519,7 +2518,7 @@ impl Workspace {
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
             SettingsEvent::RebuildIndex => {
-                if !self.save_before_leaving(cx) {
+                if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
                     return;
                 }
                 self.close_settings(window, cx);

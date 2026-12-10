@@ -336,7 +336,8 @@ impl Workspace {
     }
 
     pub(super) fn save_before_leaving(&mut self, cx: &mut Context<Self>) -> bool {
-        self.save_all(cx) && self.passages.pending.is_empty()
+        self.save_all(cx);
+        self.passages.pending.is_empty()
     }
 
     pub(super) fn show_mentions(&mut self, cx: &mut Context<Self>) {
