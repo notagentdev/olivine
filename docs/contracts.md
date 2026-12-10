@@ -3158,12 +3158,19 @@ pub enum BaseViewEvent {
     SetProperty { path: VaultPath, key: String, value: Option<PropertyValue> },
     /// A card moved to another column of a view grouped by `file.folder`. `None` is the root.
     MoveFile { path: VaultPath, folder: Option<VaultPath> },
-    /// The plus of a kanban column or its "New": a note that has these properties.
-    NewNote { properties: Vec<(String, PropertyValue)> },
+    /// The plus of a kanban column or its "New": a note that has these properties, at this place.
+    NewNote { properties: Vec<(String, PropertyValue)>, place: NotePlace },
     /// The user changed the view itself: a column width, the order of the groups.
     ViewChanged(View),
     /// A menu the host draws at this point of the window.
     Menu { menu: BaseMenu, position: Point<Pixels> },
+}
+
+pub enum NotePlace {
+    /// The host decides: every view that is not grouped by `file.folder`.
+    Host,
+    /// A column of a view grouped by `file.folder`: that folder; `None` is the root. No properties then.
+    Folder(Option<VaultPath>),
 }
 
 pub enum BaseMenu {
@@ -3351,7 +3358,8 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **What the view reports.** `Open`, `OpenLink`, `OpenUrl`: as from a note. `SetProperty`: the front matter of
   that note is changed with `olivin_markdown::set_property` or `remove_property` and saved with the guarded save;
   a note that is open in a tab is changed in its editor instead. `MoveFile`: the move of the file tree.
-  `NewNote`: a note beside the base with these properties, opened in a new tab. `ViewChanged`: stored and saved.
+  `NewNote`: a note with these properties, beside the base for `NotePlace::Host`, else in the folder named,
+  opened in a new tab. `ViewChanged`: stored and saved.
   `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fifteen names and the formulas of the
   top-level `summaries`, "Rename header…", "Hide". `Menu(Summary)`: the same list of summaries and "None".
   `Menu(Files)`: open, open in a new tab, and the items of a file of the file tree.
