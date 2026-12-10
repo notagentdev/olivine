@@ -1,1 +1,20 @@
-//! The expression language of filters, formulas and summaries: values, parser, evaluator, functions.
+//! The expression language of filters, formulas and summaries.
+
+mod calendar;
+mod eval;
+mod functions;
+mod parser;
+mod properties;
+mod regex;
+mod value;
+
+pub use calendar::{DateValue, Duration};
+pub use eval::Scope;
+pub use parser::{Expr, ParseError, parse};
+pub use regex::RegexValue;
+pub use value::{LinkValue, UrlValue, Value};
+
+#[cfg(test)]
+mod expr_tests;
+#[cfg(test)]
+mod function_tests;
