@@ -395,7 +395,7 @@ fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn copy_puts_one_link_per_note_on_the_clipboard(cx: &mut TestAppContext) {
+fn copy_sends_each_result_path_to_the_workspace(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let events = events(&panel, cx);
     set(&panel, cx, vec![note("notes/alpha.md", 0, vec![]), note("board/beta.canvas", 0, vec![])]);
@@ -407,13 +407,8 @@ fn copy_puts_one_link_per_note_on_the_clipboard(cx: &mut TestAppContext) {
 
     assert_eq!(
         events.borrow().last(),
-        Some(&SearchPanelEvent::Notice("Copied 2 results".to_owned())),
-        "the workspace is told what was copied"
-    );
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
-        Some("- [[notes/alpha]]\n- [[board/beta.canvas]]\n"),
-        "a note keeps its folder and loses its .md, a canvas keeps its whole path"
+        Some(&SearchPanelEvent::CopyResults(vec![path("notes/alpha.md"), path("board/beta.canvas")])),
+        "the workspace receives the paths in result order"
     );
 }
 

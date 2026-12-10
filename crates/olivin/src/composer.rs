@@ -269,9 +269,9 @@ impl Workspace {
             Ok(target) => target,
             Err(error) => return self.report(format!("Cannot extract: {error}. The source is unchanged"), cx),
         };
-        let link = self.session.index().link_text_as(&target, path, self.link_format);
+        let link = self.session.index().link_markup(&target, path, &self.new_link());
         let trailing = text.trim_end_matches(['\r', '\n']).len();
-        let replacement = format!("[[{link}]]{}", text.get(trailing..).unwrap_or_default());
+        let replacement = format!("{link}{}", text.get(trailing..).unwrap_or_default());
         let edit = Edit { range: range.clone(), text: replacement };
         if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
             self.report("Cannot replace the source text; the extracted text is in the destination", cx);

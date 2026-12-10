@@ -169,7 +169,40 @@ impl Session {
 
     /// The graph of the vault, for the graph view.
     pub fn graph(&self, options: &GraphOptions) -> GraphData {
-        self.index.graph(options)
+        self.exclude_graph_files(self.index.graph(options))
+    }
+
+    pub(crate) fn local_graph(&self, center: &VaultPath, depth: u32, options: &GraphOptions) -> GraphData {
+        if self.config.is_excluded(center) {
+            return GraphData::default();
+        }
+        self.exclude_graph_files(self.index.local_graph(center, depth, options))
+    }
+
+    fn exclude_graph_files(&self, graph: GraphData) -> GraphData {
+        if self.config.excluded.is_empty() {
+            return graph;
+        }
+        let kept = graph
+            .nodes
+            .iter()
+            .map(|node| {
+                matches!(node.kind, olivin_core::NodeKind::Tag | olivin_core::NodeKind::Unresolved)
+                    || VaultPath::new(&node.id).is_none_or(|path| !self.config.is_excluded(&path))
+            })
+            .collect();
+        let mut graph = crate::graph_groups::keep_nodes(graph, kept);
+        for node in &mut graph.nodes {
+            node.degree = 0;
+        }
+        for edge in &graph.edges {
+            for id in [edge.source, edge.target] {
+                if let Some(node) = graph.nodes.get_mut(id as usize) {
+                    node.degree += 1;
+                }
+            }
+        }
+        graph
     }
 
     pub fn read_note(&self, path: &VaultPath) -> Result<String, SessionError> {
@@ -178,6 +211,17 @@ impl Session {
 
     pub(crate) fn search_index(&self) -> &SearchIndex {
         &self.texts
+    }
+
+    /// Snapshot for the search panel and unlinked mentions, before either ranks or limits results.
+    pub(crate) fn visible_search_index(&self) -> SearchIndex {
+        let mut index = self.texts.clone();
+        if !self.config.excluded.is_empty() {
+            for path in self.notes.keys().filter(|path| self.config.is_excluded(path)) {
+                index.remove(path);
+            }
+        }
+        index
     }
 
     /// The search index alone, for a search that runs off the main thread: the
@@ -218,6 +262,16 @@ impl Session {
                 Some(FileMatch { path: self.files.get(found.index)?.clone(), positions: found.positions })
             })
             .collect()
+    }
+
+    pub(crate) fn switcher_matches(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        if self.config.excluded.is_empty() {
+            return self.find_files(query, limit);
+        }
+        let mut matches = self.find_files(query, self.files.len());
+        matches.sort_by_key(|row| self.config.is_excluded(&row.path));
+        matches.truncate(limit);
+        matches
     }
 
     /// Writes a note and updates the index with what the new text says.

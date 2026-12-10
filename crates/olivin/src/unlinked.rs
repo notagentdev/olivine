@@ -52,7 +52,7 @@ impl Workspace {
         let links = self.session.index();
         let title = links.title(&target).unwrap_or_else(|| target.stem()).to_owned();
         let aliases = links.aliases(&target).to_vec();
-        let index = self.session.search_index().clone();
+        let index = self.session.visible_search_index();
         let of = target.clone();
         #[cfg(test)]
         let delay = std::mem::take(&mut self.unlinked.delay);
@@ -115,8 +115,12 @@ impl Workspace {
         let Ok(source) = self.note_text(path, cx) else { return self.report(STALE, cx) };
         let Some(range) = mention_range(&source, hit) else { return self.report(STALE, cx) };
         let Some(mention) = source.get(range.clone()) else { return self.report(STALE, cx) };
-        let target = self.session.index().link_text_as(target, path, self.link_format);
-        let link = if mention == target { format!("[[{target}]]") } else { format!("[[{target}|{mention}]]") };
+        let index = self.session.index();
+        let mut link = self.new_link();
+        if !self.use_wikilinks || mention != index.link_text_as(target, path, link.format) {
+            link.alias = Some(mention);
+        }
+        let link = index.link_markup(target, path, &link);
         let added = link.len() - range.len();
         if self.replace_passage(path, source, &Part::new(range), &link, cx).is_some() {
             self.links.update(cx, |panel, cx| panel.remove_unlinked_hit(path, hit, added, cx));

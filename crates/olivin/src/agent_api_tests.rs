@@ -459,6 +459,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("link_format", json!("relative"), json!("relative")),
         ("link_format", json!("unknown"), json!("shortest")),
         ("update_links", json!(false), json!(false)),
+        ("use_wikilinks", json!(false), json!(false)),
         ("font_size", json!(18), json!(18)),
         ("font_size", json!(31), json!(30)),
         ("accent", json!("blue"), json!("blue")),

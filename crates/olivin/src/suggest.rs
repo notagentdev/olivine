@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use olivin_core::{FileKind, VaultPath};
 use olivin_editor::{SuggestKind, SuggestRequest, Suggestion};
-use olivin_index::{LinkFormat, match_names};
+use olivin_index::{LinkStyle, NewLink, match_names};
 use olivin_markdown::{Block, block_by_id, id_edit};
 
 use crate::{Session, commands};
@@ -49,22 +49,33 @@ impl Cache {
         from: &VaultPath,
         request: &SuggestRequest,
         recent: &[VaultPath],
-        format: LinkFormat,
+        link: NewLink<'_>,
         block_text: impl FnOnce(&VaultPath) -> Option<String>,
     ) -> Vec<Suggestion> {
         let index = session.index();
+        let whole = |path: &VaultPath, heading: Option<&str>, alias: Option<&str>, embed| {
+            (link.style == LinkStyle::Markdown)
+                .then(|| index.link_markup(path, from, &NewLink { heading, alias, embed, ..link }))
+        };
+        let excluded = |path: &VaultPath| session.config().is_excluded(path);
         match &request.kind {
             SuggestKind::Link | SuggestKind::Embed => {
+                let embed = matches!(request.kind, SuggestKind::Embed);
                 if request.query.is_empty() {
                     let mut seen = BTreeSet::new();
-                    return recent
-                        .iter()
-                        .filter(|path| *path != from && seen.insert((*path).clone()))
+                    let mut paths: Vec<_> =
+                        recent.iter().filter(|path| *path != from && seen.insert((*path).clone())).collect();
+                    if !session.config().excluded.is_empty() {
+                        paths.sort_by_key(|path| excluded(path));
+                    }
+                    return paths
+                        .into_iter()
                         .take(50)
                         .map(|path| Suggestion {
                             label: name(path),
                             detail: Some(folder(path)),
-                            insert: index.link_text_as(path, from, format),
+                            insert: index.link_text_as(path, from, link.format),
+                            whole: whole(path, None, None, embed),
                         })
                         .collect();
                 }
@@ -96,13 +107,16 @@ impl Cache {
                 });
                 let labels: Vec<_> = names.iter().map(|name| name.label.as_str()).collect();
                 let mut matches = match_names(&request.query, &labels, labels.len());
-                if matches!(request.kind, SuggestKind::Embed) {
+                if embed {
                     matches.sort_by(|a, b| {
                         b.score.cmp(&a.score).then_with(|| {
                             let note = |i: usize| names.get(i).is_some_and(|n| n.path.kind() == FileKind::Note);
                             note(a.index).cmp(&note(b.index))
                         })
                     });
+                }
+                if !session.config().excluded.is_empty() {
+                    matches.sort_by_key(|m| names.get(m.index).is_some_and(|n| excluded(&n.path)));
                 }
                 let mut seen = BTreeSet::new();
                 matches
@@ -112,11 +126,12 @@ impl Cache {
                         if !seen.insert(name.path.clone()) {
                             return None;
                         }
-                        let target = index.link_text_as(&name.path, from, format);
+                        let target = index.link_text_as(&name.path, from, link.format);
                         Some(Suggestion {
                             label: name.label.clone(),
                             detail: Some(name.detail.clone()),
                             insert: if name.alias { format!("{target}|{}", name.label) } else { target },
+                            whole: whole(&name.path, None, name.alias.then_some(name.label.as_str()), embed),
                         })
                     })
                     .take(50)
@@ -134,6 +149,7 @@ impl Cache {
                         label: h.text.clone(),
                         detail: Some(format!("H{}", h.level)),
                         insert: h.text.clone(),
+                        whole: whole(path, Some(&h.text), None, false),
                     })
                     .collect()
             }
@@ -186,6 +202,7 @@ impl Cache {
                                         label: line.chars().take(80).collect(),
                                         detail: block.id.as_ref().map(|id| format!("^{id}")),
                                         insert: block.id.clone().unwrap_or_else(|| fresh_id(&blocks)),
+                                        whole: None,
                                     },
                                 })
                             })
@@ -197,7 +214,11 @@ impl Cache {
                 let labels: Vec<_> = rows.iter().map(|r| r.text.as_str()).collect();
                 match_names(&request.query, &labels, 50)
                     .into_iter()
-                    .filter_map(|m| rows.get(m.index).map(|r| r.row.clone()))
+                    .filter_map(|m| rows.get(m.index))
+                    .map(|r| Suggestion {
+                        whole: whole(path, Some(&format!("^{}", r.row.insert)), None, false),
+                        ..r.row.clone()
+                    })
                     .collect()
             }
             SuggestKind::Tag => {
@@ -213,6 +234,7 @@ impl Cache {
                         label: format!("#{}", tag.tag),
                         detail: Some(tag.notes.to_string()),
                         insert: tag.tag.clone(),
+                        whole: None,
                     })
                     .collect()
             }
@@ -231,6 +253,7 @@ pub(crate) fn command_rows(query: &str, hotkeys: &commands::Hotkeys) -> Vec<Sugg
             label: command.title.to_string(),
             detail: commands::key_of(command, hotkeys),
             insert: command.id.to_string(),
+            whole: None,
         })
         .collect()
 }

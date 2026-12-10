@@ -333,6 +333,7 @@ impl Workspace {
         current.accent = olivin_ui::accent(cx);
         current.link_format = self.link_format;
         current.update_links = self.session.update_links();
+        current.use_wikilinks = self.use_wikilinks;
         current.font_size = self.font_size;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
@@ -828,7 +829,7 @@ impl Workspace {
     }
 
     pub(super) fn api_graph_read(&self, call: &Call) -> Result<Value, ApiError> {
-        let graph = self.session.graph(&GraphOptions::default());
+        let graph = self.session.index().graph(&GraphOptions::default());
         let allowed: Vec<bool> = graph
             .nodes
             .iter()
@@ -1106,6 +1107,7 @@ impl Workspace {
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
             "link_format" => SettingsEvent::LinkFormat(next.link_format),
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
+            "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
             "font_size" => SettingsEvent::FontSize(next.font_size),
             "accent" => SettingsEvent::Accent(next.accent),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),

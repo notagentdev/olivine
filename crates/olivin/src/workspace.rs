@@ -93,15 +93,15 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful, Subscription, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful,
+    Subscription, Window, div, prelude::*, px,
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
-use olivin_index::{GraphOptions, LinkFormat, LinkIndex, Query};
+use olivin_index::{GraphOptions, LinkFormat, LinkIndex, LinkStyle, NewLink, Query};
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
@@ -381,6 +381,7 @@ pub struct Workspace {
     editor_mode: Mode,
     editor_options: EditorOptions,
     link_format: LinkFormat,
+    use_wikilinks: bool,
     font_size: u32,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
@@ -633,6 +634,7 @@ impl Workspace {
             editor_mode: Mode::default(),
             editor_options: EditorOptions::default(),
             link_format: LinkFormat::default(),
+            use_wikilinks: true,
             font_size: settings::DEFAULT_FONT_SIZE,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
@@ -1591,6 +1593,7 @@ impl Workspace {
         self.apply_editor_mode(settings.editor_mode, cx);
         self.apply_editor_options(settings.editor_options(), cx);
         self.link_format = settings.link_format;
+        self.use_wikilinks = settings.use_wikilinks;
         self.session.set_update_links(settings.update_links);
         self.apply_font_size(settings.font_size, cx);
         olivin_ui::set_accent(settings.accent, cx);
@@ -1619,6 +1622,7 @@ impl Workspace {
         settings.theme = theme_mode(cx);
         settings.accent = olivin_ui::accent(cx);
         settings.link_format = self.link_format;
+        settings.use_wikilinks = self.use_wikilinks;
         settings.update_links = self.session.update_links();
         settings.font_size = self.font_size;
         settings.editor_mode = self.editor_mode;
@@ -1690,10 +1694,32 @@ impl Workspace {
         }
     }
 
+    fn new_link(&self) -> NewLink<'static> {
+        NewLink {
+            format: self.link_format,
+            style: if self.use_wikilinks { LinkStyle::Wiki } else { LinkStyle::Markdown },
+            ..NewLink::default()
+        }
+    }
+
+    fn clipboard_link(&self) -> NewLink<'static> {
+        let mut link = self.new_link();
+        if link.format == LinkFormat::Relative {
+            link.format = LinkFormat::Absolute;
+        }
+        link
+    }
+
     fn sync_note_settings(&self, cx: &mut Context<Self>) {
         if let Some(view) = &self.settings_view {
             view.update(cx, |view, cx| {
-                view.sync_note_settings(self.link_format, self.session.update_links(), self.font_size, cx);
+                view.sync_note_settings(
+                    self.link_format,
+                    self.session.update_links(),
+                    self.use_wikilinks,
+                    self.font_size,
+                    cx,
+                );
             });
         }
     }
@@ -2150,7 +2176,7 @@ impl Workspace {
     fn switcher_event(&mut self, event: &SwitcherEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             SwitcherEvent::Query(text) => {
-                let matches = self.session.find_files(text, SWITCHER_LIMIT);
+                let matches = self.session.switcher_matches(text, SWITCHER_LIMIT);
                 if let Some(switcher) = self.switcher.clone() {
                     switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
                 }
@@ -2237,6 +2263,7 @@ impl Workspace {
             theme: theme_mode(cx),
             link_format: self.link_format,
             update_links: self.session.update_links(),
+            use_wikilinks: self.use_wikilinks,
             font_size: self.font_size,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
@@ -2307,6 +2334,10 @@ impl Workspace {
                 self.session.set_update_links(*on);
                 self.sync_note_settings(cx);
             }
+            SettingsEvent::UseWikilinks(on) => {
+                self.use_wikilinks = *on;
+                self.sync_note_settings(cx);
+            }
             SettingsEvent::FontSize(size) => {
                 self.apply_font_size(*size, cx);
                 self.sync_note_settings(cx);
@@ -2318,8 +2349,15 @@ impl Workspace {
                 }
             }
             SettingsEvent::Config(config) => {
-                if let Err(error) = self.session.set_config(config.as_ref().clone()) {
-                    self.report(format!("cannot save the vault settings: {error}"), cx);
+                let excluded_changed = config.excluded != self.session.config().excluded;
+                match self.session.set_config(config.as_ref().clone()) {
+                    Ok(()) if excluded_changed => {
+                        self.set_graph(cx);
+                        self.refresh_search(cx);
+                        self.refresh_unlinked(true, cx);
+                    }
+                    Ok(()) => {}
+                    Err(error) => self.report(format!("cannot save the vault settings: {error}"), cx),
                 }
             }
             SettingsEvent::Hotkeys(hotkeys) => {
@@ -2344,7 +2382,7 @@ impl Workspace {
             this.search_event(event, window, cx);
         })
         .detach();
-        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
+        panel.update(cx, |panel, cx| panel.set_index(self.session.visible_search_index(), cx));
         let handle = panel.read(cx).focus_handle(cx);
         self.bookmarks_shown = false;
         self.search = Some(panel);
@@ -2379,7 +2417,31 @@ impl Workspace {
                 }
                 self.save_settings(cx);
             }
-            SearchPanelEvent::Notice(text) => self.report(text.clone(), cx),
+            SearchPanelEvent::CopyResults(paths) => {
+                let link = self.clipboard_link();
+                let mut text = String::new();
+                for path in paths {
+                    text.push_str("- ");
+                    if self.use_wikilinks {
+                        // Copied wikilink lists have always used paths from the vault folder.
+                        let target = if path.kind() == FileKind::Note {
+                            path.parent()
+                                .and_then(|parent| parent.join(path.stem()))
+                                .or_else(|| VaultPath::new(path.stem()))
+                        } else {
+                            None
+                        };
+                        text.push_str("[[");
+                        text.push_str(target.as_ref().unwrap_or(path).as_str());
+                        text.push_str("]]");
+                    } else {
+                        text.push_str(&self.session.index().link_markup(path, path, &link));
+                    }
+                    text.push('\n');
+                }
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                self.report(format!("Copied {} results", paths.len()), cx);
+            }
             SearchPanelEvent::Dismiss => self.dismiss_search(window, cx),
         }
     }
@@ -2408,7 +2470,7 @@ impl Workspace {
     /// Has the panel search the index again after its text changed on disk.
     fn refresh_search(&mut self, cx: &mut Context<Self>) {
         let Some(panel) = self.search.clone() else { return };
-        panel.update(cx, |panel, cx| panel.set_index(self.session.search_index().clone(), cx));
+        panel.update(cx, |panel, cx| panel.set_index(self.session.visible_search_index(), cx));
     }
 
     /// Renames the file or folder `from` to `name`, and keeps the links to it.
@@ -2616,7 +2678,7 @@ impl Workspace {
         let graph = match (self.graph_mode, self.graph_centre.as_ref()) {
             (GraphMode::Vault, _) => self.session.graph(&self.graph_settings.options),
             (GraphMode::Note, Some(centre)) => {
-                self.session.index().local_graph(centre, self.graph_depth, &self.graph_settings.options)
+                self.session.local_graph(centre, self.graph_depth, &self.graph_settings.options)
             }
             (GraphMode::Note, None) => GraphData::default(),
         };
@@ -2997,7 +3059,7 @@ impl Workspace {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
                 let mut suggestions = std::mem::take(&mut self.suggestions);
-                let rows = suggestions.answer(&self.session, &from, request, &recent, self.link_format, |path| {
+                let rows = suggestions.answer(&self.session, &from, request, &recent, self.new_link(), |path| {
                     self.note_text(path, cx).ok()
                 });
                 self.suggestions = suggestions;

@@ -21,7 +21,7 @@ fn focus(view: &Entity<Editor>, cx: &mut VisualTestContext) {
 fn items() -> Vec<Suggestion> {
     ["First", "Second", "Third"]
         .into_iter()
-        .map(|label| Suggestion { label: label.into(), detail: None, insert: label.into() })
+        .map(|label| Suggestion { label: label.into(), detail: None, insert: label.into(), whole: None })
         .collect()
 }
 fn answer(view: &Entity<Editor>, cx: &mut VisualTestContext) {
@@ -66,6 +66,48 @@ fn typing_choosing_and_undo(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("secondary-z");
     paint(&view, cx);
     assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), "[[No]]");
+}
+
+#[gpui::test]
+fn host_markup_replaces_the_whole_link_in_one_undo_step(cx: &mut TestAppContext) {
+    for (source, input, generated) in [
+        ("", "[[No", "[Note](Note.md)"),
+        ("", "![[pic", "![picture](picture.png)"),
+        ("", "[[Note#He", "[Note](Note.md#Heading)"),
+        ("[[Note#^a", "b", "[Note](Note.md#^ab)"),
+        ("", "#pro", "#First "),
+        ("", "/ta", ""),
+    ] {
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        if !source.is_empty() {
+            cx.simulate_keystrokes("end");
+        }
+        for c in input.chars() {
+            cx.simulate_input(&c.to_string());
+            paint(&view, cx);
+        }
+        let before = view.read_with(cx, |v, _| (v.text().to_owned(), v.buffer.cursor()));
+        view.update(cx, |view, cx| {
+            let request = view.suggest.current.as_ref().unwrap().0.clone();
+            let mut item = items().remove(0);
+            item.whole = Some(generated.to_owned());
+            if input.starts_with(['#', '/']) {
+                item.whole = Some("not for a tag or command".into());
+            }
+            view.set_suggestions(&request, vec![item], cx);
+        });
+        paint(&view, cx);
+        cx.simulate_keystrokes("enter");
+        paint(&view, cx);
+        assert_eq!(
+            view.read_with(cx, |v, _| (v.text().to_owned(), v.buffer.cursor())),
+            (generated.into(), generated.len())
+        );
+        cx.simulate_keystrokes("secondary-z");
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |v, _| (v.text().to_owned(), v.buffer.cursor())), before);
+    }
 }
 
 #[gpui::test]

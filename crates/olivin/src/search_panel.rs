@@ -10,11 +10,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render,
-    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions,
-    deferred, div, prelude::*, px, relative, uniform_list,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render, ScrollStrategy,
+    SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, deferred, div,
+    prelude::*, px, relative, uniform_list,
 };
-use olivin_core::{FileKind, VaultPath};
+use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorEvent};
 #[cfg(test)]
 use olivin_index::SearchOutcome;
@@ -116,8 +116,8 @@ pub enum SearchPanelEvent {
     Dismiss,
     /// A switch or the order changed: keep it in the settings file.
     Preferences(SearchPreferences),
-    /// Something to say in the status bar.
-    Notice(String),
+    /// Copy the result paths as a list of links.
+    CopyResults(Vec<VaultPath>),
 }
 
 /// What a row shows.
@@ -423,10 +423,7 @@ impl SearchPanel {
 
     /// Puts one link per note of the results on the clipboard, and says how many.
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = copied(&self.results);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let notes = self.results.len();
-        cx.emit(SearchPanelEvent::Notice(format!("Copied {notes} results")));
+        cx.emit(SearchPanelEvent::CopyResults(self.results.iter().map(|result| result.path.clone()).collect()));
         self.menu = None;
         cx.notify();
     }
@@ -725,28 +722,6 @@ fn cut(line: &str) -> &str {
         end -= 1;
     }
     line.get(..end).unwrap_or_default()
-}
-
-/// The results as a list of links, one per note, for the clipboard.
-fn copied(results: &[SearchResult]) -> String {
-    let mut text = String::new();
-    for result in results {
-        text.push_str("- [[");
-        text.push_str(link(&result.path).as_str());
-        text.push_str("]]\n");
-    }
-    text
-}
-
-/// The path a link to `path` names: a note without its `.md`, anything else whole.
-fn link(path: &VaultPath) -> VaultPath {
-    if path.kind() != FileKind::Note {
-        return path.clone();
-    }
-    path.parent()
-        .and_then(|parent| parent.join(path.stem()))
-        .or_else(|| VaultPath::new(path.stem()))
-        .unwrap_or_else(|| path.clone())
 }
 
 /// One row of an options menu: its label, and a check in `accent` while it is on.
