@@ -3369,10 +3369,56 @@ pub fn normalize_address(text: &str) -> Option<String>;
   view" (in a base tab). The menu of a folder in the file tree gets "New base".
 - **Covering.** The menus of the toolbar and the menus the view asks for count in `Workspace::content_covered`.
 
+### olivin-editor: a view of the host inside a note
+
+The editor shows a view that the app made, in the place of an embed or of a fenced code block. The editor does
+not know what the view is. The first use is a base inside a note.
+
+```rust
+/// A view of the host and the height it gets in the note.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostView { pub view: AnyView, pub height: Pixels }
+
+pub enum Embed { Image(PathBuf), Note { name: String, text: String }, File { name: String }, View(HostView) }
+
+/// A fenced code block the host draws.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HostBlock { pub language: String, pub text: String, pub range: Range<usize> }
+
+pub enum EditorEvent { /* as before */, HostBlocksChanged }
+
+impl Editor {
+    /// The languages of the fenced code blocks the host draws, compared without case. None at first.
+    pub fn set_host_languages(&mut self, languages: Vec<String>, cx: &mut Context<Self>);
+    /// The blocks of these languages in the order of the text. `text` is what stands between the two fences,
+    /// `range` its place in the text of the note, in bytes.
+    pub fn host_blocks(&self) -> Vec<HostBlock>;
+    /// One answer for every block of `host_blocks()`, in its order. `None` leaves a block a code block.
+    pub fn set_host_views(&mut self, views: Vec<Option<HostView>>, cx: &mut Context<Self>);
+}
+```
+
+- `Embed::View` is drawn as a picture is: for an embed alone on its line in place of the line, as wide as the
+  column and as high as the answer says; the text of the line shows while the caret or the selection is on the
+  line. Inside other text the embed stays a link, with the view below the text.
+- A host block follows the rule of a Mermaid diagram: Source mode shows the code; Reading shows the view in
+  place of the block; Live Preview shows the view while the caret and the selection are outside the block, and
+  the code while the caret is in it. An arrow key moves the caret into the block as into a diagram.
+- The pointer inside a view belongs to the view: a press there moves no caret and starts no selection of the
+  note. The keys belong to the view while it, or something in it, has the focus. A press on the text of the note
+  gives the focus back to the editor.
+- `HostBlocksChanged` is sent when the list of `host_blocks()` is another one, compared by language and text:
+  after an edit, and after `set_host_languages`. `set_host_views` never sends it. While the list is the same,
+  every view stays with its block, also when the block moves because text above it changed.
+- The host writes into a block with `Editor::edit`, with an `Edit` over the `range` of the block.
+- In the text of an embedded note the blocks stay code blocks.
+
 ### olivin-editor and olivin (the app): a base inside a note
 
 - `![[File.base]]` shows the first view of that base below its line, `![[File.base#View]]` the view of that name.
   A code block with the language `base` shows the base its text describes; `this` is the note.
+- The app answers the embed with `Embed::View`, and names `base` in `set_host_languages` and answers every
+  block with `set_host_views`.
 - The embedded base is a `BaseView` of the host inside the note, 400 high (c), with the view switch and the
   search of the toolbar and no other button. What it reports is handled as in a base tab. A change of the view
   itself (a column width, a group order) is saved to the `.base` file, or into the code block.
