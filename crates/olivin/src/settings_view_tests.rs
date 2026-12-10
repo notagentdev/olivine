@@ -833,6 +833,57 @@ fn indent_width_buttons_stop_at_the_ends_and_reach_every_note(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn vim_keys_is_the_last_editor_row_and_reaches_open_and_new_notes(cx: &mut TestAppContext) {
+    let files = [("a.md", "one"), ("b.md", "two")];
+    let (setup, cx) = setup(cx, &files, &["a.md", "b.md"]);
+    let vim = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_vim_keys_for_test(app));
+    assert_eq!(vim(cx), [false; 2]);
+    let view = open_settings(cx, &setup);
+    section(cx, "editor");
+    let rows = view.update(cx, |view, cx| view.editor_rows_for_test(cx));
+    assert_eq!(rows.last(), Some(&"vim-keys"));
+    reveal(cx, "settings-row-vim-keys");
+    let width = bounds(cx, "settings-row-indent-visual-width");
+    let row = bounds(cx, "settings-row-vim-keys");
+    assert!(width.top() < row.top());
+    click_on(cx, "settings-vim-keys");
+    assert_eq!(saved(&setup)["vim_keys"], true);
+    assert_eq!(vim(cx), [true; 2]);
+    assert!(cx.read(|app| view.read(app).vim_keys_for_test()));
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(vim(cx), [true; 3]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(vim(cx), [true; 4]);
+
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-vim-keys");
+    click_on(cx, "settings-vim-keys");
+    press(cx, "escape");
+    assert_eq!(saved(&setup)["vim_keys"], false);
+    assert_eq!(vim(cx), [false; 4]);
+}
+
+#[gpui::test]
+fn vim_keys_in_the_file_reach_a_note_from_its_first_frame(cx: &mut TestAppContext) {
+    let files = [("a.md", "one")];
+    let (setup, cx) = setup_from(cx, &files, &["a.md"], Some(json!({"vim_keys": true})));
+    let vim = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_vim_keys_for_test(app));
+    assert_eq!(vim(cx), [true]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(vim(cx), [true; 2]);
+    press(cx, "secondary-n");
+    assert_eq!(vim(cx), [true; 3]);
+}
+
+#[gpui::test]
 fn the_window_frame_is_the_last_interface_row_and_saves_both_styles(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &setup);

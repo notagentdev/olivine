@@ -212,6 +212,10 @@ fn status_mode(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<&'static s
     cx.read(|app| ws.read(app).status_mode())
 }
 
+fn status_vim_mode(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<&'static str> {
+    cx.read(|app| ws.read(app).status_vim_mode(app))
+}
+
 #[gpui::test]
 fn the_status_mode_switch_exposes_the_mode_button_on_notes_only(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
@@ -235,6 +239,35 @@ fn the_status_mode_switch_exposes_the_mode_button_on_notes_only(cx: &mut TestApp
     click(cx, "ribbon-graph");
     repaint(cx);
     assert_eq!(status_mode(cx, &ws), None);
+}
+
+#[gpui::test]
+fn the_status_bar_says_the_vim_mode_of_the_active_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one\ntwo")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md"], "{}");
+    assert_eq!(status_vim_mode(cx, &ws), None);
+
+    open_settings(cx);
+    flip(cx, "editor", "settings-vim-keys");
+    assert_eq!(saved(&fixture)["vim_keys"], true);
+    press(cx, "escape");
+    assert_eq!(status_vim_mode(cx, &ws), Some("NORMAL"));
+    bounds(cx, "status-vim-mode");
+    for (keys, mode) in [
+        ("i", "INSERT"),
+        ("escape", "NORMAL"),
+        ("v", "VISUAL"),
+        ("escape", "NORMAL"),
+        ("V", "V-LINE"),
+        ("escape", "NORMAL"),
+    ] {
+        press(cx, keys);
+        assert_eq!(status_vim_mode(cx, &ws), Some(mode), "{keys}");
+    }
+
+    click(cx, "ribbon-graph");
+    repaint(cx);
+    assert_eq!(status_vim_mode(cx, &ws), None);
 }
 
 fn open_in_new_tab(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str) {

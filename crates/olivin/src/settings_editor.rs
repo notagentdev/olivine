@@ -8,6 +8,17 @@ use crate::named;
 use crate::settings::{MAX_INDENT_WIDTH, MIN_INDENT_WIDTH};
 
 impl SettingsView {
+    #[cfg(test)]
+    pub(crate) fn editor_rows_for_test(&self, cx: &mut Context<Self>) -> Vec<&'static str> {
+        self.editor_items(cx)
+            .into_iter()
+            .filter_map(|item| match item {
+                Item::Row { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(super) fn editor_items(&self, cx: &mut Context<Self>) -> Vec<Item> {
         let mode = self.editor_mode;
         let buttons = vec![
@@ -190,6 +201,21 @@ impl SettingsView {
                 "Indent visual width",
                 "Indent visual width: the number of spaces a tab character is drawn as.",
                 self.indent_stepper(cx),
+            ),
+            Item::row(
+                "vim-keys",
+                "Vim key bindings",
+                "Use Vim key bindings when editing.",
+                self.switch(
+                    "settings-vim-keys",
+                    self.vim_keys,
+                    |this, _, cx| {
+                        this.vim_keys = !this.vim_keys;
+                        cx.emit(SettingsEvent::VimKeys(this.vim_keys));
+                        cx.notify();
+                    },
+                    cx,
+                ),
             ),
         ]
     }
