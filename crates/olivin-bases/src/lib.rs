@@ -3,6 +3,7 @@
 
 pub mod expr;
 pub mod model;
+pub mod query;
 
 use olivin_core::VaultPath;
 use olivin_markdown::PropertyValue;

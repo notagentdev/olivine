@@ -3085,7 +3085,22 @@ variant, `Scope` (the row's file, `this`, the formulas, the `Files`, the clock),
 
 ### olivin-bases: the rows of a view (`query`)
 
-One call gives everything a layout draws: `query::run(base, view, files, this, now, search) -> ViewResult`.
+One call gives everything a layout draws:
+
+```rust
+pub fn run(
+    base: &BaseFile,
+    view: &View,
+    /// Properties to evaluate beyond `order`, for the layout: the cover of a card.
+    extra: &[String],
+    files: &dyn Files,
+    this: Option<&FileRecord>,
+    now: Moment,
+    search: &str,
+) -> ViewResult;
+```
+
+`ViewResult`, `Column`, `Group`, `Row`, `Summary` and `Problem` are declared in `query.rs`.
 
 - **Rows.** Every file of `files` for which the filter of the base and the filter of the view are both true (a
   missing filter is true; `and`, `or`, `not` as the file gives them; a value counts as true by `isTruthy`).
@@ -3107,8 +3122,8 @@ One call gives everything a layout draws: `query::run(base, view, files, this, n
 - **Errors do not stop a view.** An expression that does not parse (a filter, a formula, a summary) is reported
   once in `ViewResult::problems` with its place (`filters`, `views[0].filters`, `formulas.ppu`) and its message. A
   filter that does not parse lets every row pass; a formula that does not parse gives an error value in its cells.
-- **Cost.** Each expression is parsed once per run. The work is linear in the number of files for a base without
-  `file.backlinks`. A run over 10,000 files with three filters and two formulas is measured once in a test that
+- **Cost.** Each expression is parsed once per run and a formula is evaluated at most once per row. The
+  evaluation is linear in the number of files for a base without `file.backlinks`; the sort adds its n log n. A run over 10,000 files with three filters and two formulas is measured once in a test that
   prints the time.
 
 ### olivin-base-view: the four layouts
@@ -3120,10 +3135,17 @@ the user did. It reads no file, runs no query and draws no menu; the host does.
 pub struct BaseView { /* an entity; `Render`, `Focusable` */ }
 
 impl BaseView {
-    pub fn new(cx: &mut Context<Self>) -> Self;
+    /// `root` is the folder of the vault: a picture of the vault is read from there.
+    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self;
     /// What to draw: one view of a base and its rows.
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>);
     pub fn view(&self) -> &View;
+    /// The properties the layout needs beyond `order` of this view: the host gives them to `query::run`.
+    pub fn extra(view: &View) -> Vec<String>;
+    /// The addresses of the pictures on the web this view wants to draw. The host loads them and answers, as it
+    /// does for the editor (`olivin_editor::WebPicture`); until then the place of the picture is empty.
+    pub fn web_pictures(&self) -> Vec<String>;
+    pub fn set_web_pictures(&mut self, answers: Vec<(String, WebPicture)>, cx: &mut Context<Self>);
 }
 
 pub enum BaseViewEvent {
@@ -3188,6 +3210,9 @@ pub enum BaseMenu {
   column and "New" at its foot emit `NewNote` with the value of the column. A head dragged to another place sets
   `groupOrder` and emits `ViewChanged`. When the view is grouped by a formula or by a file property other than
   `file.folder`, cards and columns do not move and the plus is not shown. Column width `columnWidth` (260 without).
+- **Settings of a view** are read and written through typed calls on `View` in `olivin-bases` (`option_text`,
+  `option_number`, `option_bool`, `option_numbers` for a mapping of text to number, and the four `set_option_…`),
+  so that no other crate names a type of the YAML library.
 - **Keys of the settings** that have no source in Obsidian's pages and are chosen here until a file written by
   Obsidian shows the real ones: the values of `rowHeight` (`short`, `medium`, `tall`, `extra-tall`), `image`,
   `separator`, `indentProperties`, `markers`, `columnWidth`. A value the view does not know counts as not set.
@@ -3247,6 +3272,9 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **Linux has no native web view yet.** The child view of the library takes only an Xlib window; gpui 0.2.2 gives
   an XCB window on X11 and a Wayland surface on Wayland. There `unavailable()` says so and the element shows the
   stand-in; the library is not a dependency on Linux. The same stand-in shows when Windows has no WebView2 runtime.
+- **A test window has no native view.** gpui's test window has no window handle (asking for it is a panic). With
+  the feature `test-support`, and in the tests of this crate, `new` builds no native view and `unavailable()`
+  says so; a crate that tests with a `WebView` turns the feature on in its dev-dependencies.
 - **Tests** are headless: the address rule, the three-way rule of being shown (with the native view behind a small
   trait so that a test counts the calls), the stand-in, the events. A native view cannot be built in a test window.
 
@@ -3280,6 +3308,67 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **Known limits.** While a page has the keyboard, the keys of Olivin do not reach it (the web view of the system
   takes them); a click outside the page gives the keyboard back. A tooltip that reaches into the page is cut by
   it. The content of a window that is not active is dimmed, the page is not. On Linux the tab shows the stand-in.
+
+### olivin (the app): the base tab
+
+- **A file with the extension `base` opens as a base tab**: `TabKind::Base`, recognised by the extension in one
+  function of the app (`FileKind` stays as it is). Title: the name without `.base`. Icon: `Table`. The tab holds
+  the `BaseFile`, the shown view (the first one; a tab remembers its view while it is open) and one `BaseView`.
+- **A file that does not read** shows the message of `ModelError` with its place in the tab, and nothing is
+  written. A base without a view shows "This base has no view" and the button "Add view" (c).
+- **Saving.** Every change of the base made in the tab is written at once with the guarded save of a note
+  (`write_tab`): the text is `BaseFile::to_yaml`. A change of the file from outside is read again; the tab keeps
+  its shown view if a view of that name is still there.
+- **The files a base sees.** One `FileRecord` per file of the vault: for a note its front matter, its tags and its
+  links (resolved by the index); for every file path, size and times. They are built off the main thread when the
+  first base tab opens, kept for the session, and rebuilt only for the files a change of the vault names. `Files`
+  answers `resolve` and `backlinks` from the index.
+- **The rows.** `query::run` runs off the main thread: when the tab opens, when the records change, when the base
+  or the shown view changes, and 150 ms (c) after the last key in the search field. Until it ends the rows of
+  before stay. `this` is the record of the base file; `now` is the clock at the start of the run. `problems` of
+  the result show in the status box as "N problems", with the first message (c).
+- **The toolbar** (`docs/design.md`, "Base: the toolbar") and its menus:
+  - *Views*: the views of the base, a check at the shown one; for each: rename, duplicate, delete; "Add view"
+    (a table named "Table", with a number if the name is taken). Below: the layout of the shown view (table,
+    cards, list, kanban) and its settings: table, the row height; cards, the card size, the image property, the
+    image fit, the aspect ratio; list, the markers, indented properties, the separator; kanban, the column width
+    and the three image settings.
+  - *Results*: the limit (a number, empty for none); "Copy rows" (the shown rows as tab-separated text with a
+    header line (c)); "Export CSV" (a file `<base> - <view>.csv` beside the base, with a number if the name is
+    taken (c)).
+  - *Sort*: the sorts of the view in order, each with its direction, move up, move down and remove; "Add sort".
+  - *Group*: the property (or none), the direction, and "Manual": then the groups of the result with a check each
+    (shown or not), move up and move down, "Show all" and "Hide all"; this writes `groupOrder`.
+  - *Filter*: two parts, "All views" (the filter of the base) and "This view". A part is a group: its conjunction
+    ("All the following are true", "Any of the following are true", "None of the following are true") and its
+    rows; a row is an expression in a text field, or a group again; "Add filter", "Add filter group", remove. An
+    expression that does not parse is drawn in `error` with its message as the tooltip and is still saved.
+  - *Properties*: a search field; the properties shown in the view first, in their order, with a check, move up
+    and move down; then all other properties: the note properties the index knows, the thirteen file properties,
+    the formulas of the base. A check adds to `order` or removes. A formula has edit (name and expression) and
+    delete; "Add formula". A row has "Rename header…" (`displayName`).
+  - *Search*: the text of `query::run`. *New*: a new note beside the base file, opened in a new tab (c).
+- **What the view reports.** `Open`, `OpenLink`, `OpenUrl`: as from a note. `SetProperty`: the front matter of
+  that note is changed with `olivin_markdown::set_property` or `remove_property` and saved with the guarded save;
+  a note that is open in a tab is changed in its editor instead. `MoveFile`: the move of the file tree.
+  `NewNote`: a note beside the base with these properties, opened in a new tab. `ViewChanged`: stored and saved.
+  `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fifteen names and the formulas of the
+  top-level `summaries`, "Rename header…", "Hide". `Menu(Summary)`: the same list of summaries and "None".
+  `Menu(Files)`: open, open in a new tab, and the items of a file of the file tree.
+- **Pictures from the web** go through the loader of the editor's pictures, under its setting.
+- **Commands and the file tree.** `bases:create` "Bases: Create new base" (a file `Untitled.base` beside the
+  active file, with one table view; with a number if the name is taken; opened); `bases:add-view` "Bases: Add
+  view" (in a base tab). The menu of a folder in the file tree gets "New base".
+- **Covering.** The menus of the toolbar and the menus the view asks for count in `Workspace::content_covered`.
+
+### olivin-editor and olivin (the app): a base inside a note
+
+- `![[File.base]]` shows the first view of that base below its line, `![[File.base#View]]` the view of that name.
+  A code block with the language `base` shows the base its text describes; `this` is the note.
+- The embedded base is a `BaseView` of the host inside the note, 400 high (c), with the view switch and the
+  search of the toolbar and no other button. What it reports is handled as in a base tab. A change of the view
+  itself (a column width, a group order) is saved to the `.base` file, or into the code block.
+- `bases:insert` "Bases: Insert new base": a new base beside the note and its embed at the cursor.
 
 **Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); undo and redo of property
 changes made in a table; the filter picker with three parts (a filter row is its expression text); the reader view, saving a page
