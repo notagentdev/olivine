@@ -66,6 +66,9 @@ mod suggest_tests;
 mod tab_width_tests;
 #[cfg(test)]
 mod timing;
+mod vim;
+#[cfg(test)]
+mod vim_tests;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -92,6 +95,7 @@ pub use hover::HoveredLink;
 pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
+pub use vim::VimMode;
 
 actions!(
     editor,
@@ -145,6 +149,7 @@ pub fn init(cx: &mut App) {
     keys.extend(passage::bindings());
     keys.extend(reading::bindings());
     keys.extend(fold::bindings());
+    keys.extend(vim::bindings());
     cx.bind_keys(keys);
 }
 
@@ -254,6 +259,8 @@ pub enum EditorEvent {
     OpenMention(String),
     /// The internal link under the pointer changed: `None` when there is none.
     LinkHovered(Option<HoveredLink>),
+    /// The Vim mode changed, also when the Vim keys were turned on or off.
+    VimModeChanged,
 }
 
 /// How much of the Markdown source the editor draws.
@@ -311,6 +318,7 @@ pub struct Editor {
     passages: passage::State,
     reading: reading::State,
     hover: hover::State,
+    vim: vim::State,
     /// Set while a key of the user changes the text: the lists it touched are numbered again.
     renumber: bool,
 }
@@ -362,6 +370,7 @@ impl Editor {
             passages: passage::State::default(),
             reading: reading::State::default(),
             hover: hover::State::default(),
+            vim: vim::State::default(),
             renumber: false,
         };
         editor.web_pictures();
@@ -403,7 +412,9 @@ impl Editor {
             return;
         }
         let joins_change = self.strict_line_breaks && (reading::on(self.mode) || reading::on(mode));
+        let previous_vim = self.vim_mode();
         self.mode = mode;
+        self.vim_view_changed(previous_vim, cx);
         self.set_passage_modes(mode, cx);
         self.column_x.reset();
         // Preserve the text at the top when switching between joined and source lines.
@@ -572,6 +583,10 @@ impl Editor {
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
         self.reveal_folds(cx);
+        self.finish_move(cx);
+    }
+
+    fn finish_move(&mut self, cx: &mut Context<Self>) {
         self.marked = None;
         self.column_x.reset();
         self.buffer.reset_columns();
@@ -933,7 +948,7 @@ impl Editor {
         if self.in_gutter(event.position.x) {
             return;
         }
-        let can_add = !reading::on(self.mode) && !self.passages.is_child();
+        let can_add = !reading::on(self.mode) && !self.passages.is_child() && !self.vim_command_mode();
         if event.button == MouseButton::Middle {
             if can_add {
                 self.passage_mouse_down(window, cx);
@@ -1004,6 +1019,7 @@ impl Editor {
             self.buffer.move_to(offset, false);
         }
         self.moved(from, cx);
+        self.vim_mouse(false, cx);
     }
 
     /// A right click: the block of the line under the pointer may claim it.
@@ -1074,6 +1090,7 @@ impl Editor {
         let offset = self.offset_for(event.position);
         self.buffer.move_to(offset, true);
         self.moved(from, cx);
+        self.vim_mouse(true, cx);
     }
 
     fn select_rectangle(&mut self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1269,6 +1286,9 @@ impl EntityInputHandler for Editor {
         if reading::on(self.mode) {
             return;
         }
+        if self.vim_drop_input() {
+            return;
+        }
         if range_utf16.is_none() && self.marked.is_none() {
             // Text typed at the caret: the block of the line may claim it.
             let changed = self.insert_typed(new_text, self.pair_options());
@@ -1299,7 +1319,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if reading::on(self.mode) {
+        if reading::on(self.mode) || self.vim_drop_input() {
             return;
         }
         let range = match range_utf16 {
@@ -1399,12 +1419,13 @@ impl Render for Editor {
             .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() });
         let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
-            .key_context(context)
+            .key_context(self.vim_context(context))
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
             .size_full()
             .when(!nested, |view| view.bg(background))
             .on_action(cx.listener(Self::escape_passage))
+            .on_action(cx.listener(Self::vim_key))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1637,12 +1658,12 @@ impl Render for Editor {
                         }
                         if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let editor = paint_entity.read(cx);
+                            let caret_colour =
+                                if editor.vim_command_mode() { caret_colour.opacity(0.55) } else { caret_colour };
                             for cursor in editor.buffer.carets().map(|caret| caret.head) {
-                                let caret = layout.caret(cursor);
-                                let rect = Bounds::new(
-                                    point(origin.x + caret.x, origin.y + caret.y),
-                                    size(px(1.5), layout.line_height_at(cursor)),
-                                );
+                                let (caret, width, height) = editor.vim_caret(cursor, &layout);
+                                let rect =
+                                    Bounds::new(point(origin.x + caret.x, origin.y + caret.y), size(width, height));
                                 #[cfg(test)]
                                 editor.drawn_carets.borrow_mut().push(rect);
                                 window.paint_quad(fill(rect, caret_colour));

@@ -34,6 +34,7 @@ impl Editor {
             || self.buffer.multiple()
             || self.buffer.has_selection()
             || crate::reading::on(self.mode)
+            || self.vim_command_mode()
         {
             None
         } else {

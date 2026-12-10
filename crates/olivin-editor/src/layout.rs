@@ -1083,6 +1083,23 @@ impl Layout {
             })
     }
 
+    pub(crate) fn block_caret(&self, start: usize, end: usize) -> (Point<Pixels>, Pixels) {
+        let from = self.caret(start);
+        let to = self.caret(end);
+        let (position, width) = if from.y == to.y {
+            (from, (to.x - from.x).abs())
+        } else if let Some(paragraph) = self.paragraph_at(start)
+            && end <= paragraph.text_end
+        {
+            // At a wrap the ordinary caret sits after the preceding glyph.
+            // The block belongs on the new row, over its first glyph.
+            (point(paragraph.inset, to.y), (to.x - paragraph.inset).abs())
+        } else {
+            (from, px(0.))
+        };
+        (position, if width > px(0.) { width } else { px(8.) })
+    }
+
     pub(crate) fn blocks_extra_caret(&self, position: Point<Pixels>) -> bool {
         let Some(paragraph) = self.paragraphs.iter().find(|p| position.y < p.top + p.height) else {
             return false;
