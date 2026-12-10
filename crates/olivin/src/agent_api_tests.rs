@@ -639,17 +639,15 @@ fn every_error_named_in_the_contract_table(cx: &mut TestAppContext) {
         ErrorCode::Failed
     );
 
-    // web.open: web_viewer_links off -> failed; non-http scheme -> failed
-    assert_eq!(
-        call_host(cx, &ws, &p, "web.open", params(&[("url", json!("https://example.com"))])).unwrap_err().code,
-        ErrorCode::Failed
-    );
+    // web.open: web_viewer_links off -> failed with the setting named; non-http scheme -> failed naming the address
+    let err = call_host(cx, &ws, &p, "web.open", params(&[("url", json!("https://example.com"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+    assert_eq!(err.message, "web pages in the app are off (the setting web_viewer_links)");
     call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("web_viewer_links")), ("value", json!(true))]))
         .unwrap();
-    assert_eq!(
-        call_host(cx, &ws, &p, "web.open", params(&[("url", json!("file:///etc/passwd"))])).unwrap_err().code,
-        ErrorCode::Failed
-    );
+    let err = call_host(cx, &ws, &p, "web.open", params(&[("url", json!("file:///etc/passwd"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::Failed);
+    assert_eq!(err.message, "not an http or https address: file:///etc/passwd");
 
     // settings.set: unknown key -> not_found; invalid value -> invalid_params; non-page key -> failed
     assert_eq!(
@@ -733,12 +731,11 @@ fn deny_on_private_folder_leaks_nothing_across_all_methods(cx: &mut TestAppConte
         call_host(cx, &ws, &restricted, "links.backlinks", params(&[("path", json!("Public/pub.md"))])).unwrap(),
         json!([])
     );
-    assert_eq!(
-        call_host(cx, &ws, &restricted, "links.backlinks", params(&[("path", json!("Private/secret.md"))]))
-            .unwrap_err()
-            .code,
-        ErrorCode::PermissionDenied
-    );
+    let err = call_host(cx, &ws, &restricted, "links.backlinks", params(&[("path", json!("Private/secret.md"))]))
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.message, "a deny rule of the profile refuses files.read");
+    assert_eq!(err.needs, None, "a deny rule needs no rule to be opened");
 
     // links.unresolved: PrivMissing from Private/secret.md must not appear
     assert_eq!(call_host(cx, &ws, &restricted, "links.unresolved", Map::new()).unwrap(), json!([]));
@@ -1034,7 +1031,7 @@ fn folder_move_or_delete_with_denied_child_is_permission_denied_and_leaves_all_i
     assert!(fixture.root.join("Work/ok.md").exists());
     assert!(fixture.root.join("Work/Private/secret.md").exists());
 
-    // Readable child (may_read is true, only move/delete denied): keeps needs.
+    // Readable child (may_read is true, only move/delete denied): the deny rule is named, so no needs.
     let readable_profile = Profile {
         name: "readable".to_owned(),
         token: new_token().expect("token"),
@@ -1053,12 +1050,14 @@ fn folder_move_or_delete_with_denied_child_is_permission_denied_and_leaves_all_i
     )
     .unwrap_err();
     assert_eq!(move_err.code, ErrorCode::PermissionDenied);
-    assert_eq!(move_err.needs.as_deref(), Some("files.move(Work/ok.md)"));
+    assert_eq!(move_err.message, "a deny rule of the profile refuses files.move");
+    assert_eq!(move_err.needs, None);
 
     let del_err =
         call_host(cx, &ws, &readable_profile, "files.delete", params(&[("path", json!("Work"))])).unwrap_err();
     assert_eq!(del_err.code, ErrorCode::PermissionDenied);
-    assert_eq!(del_err.needs.as_deref(), Some("files.delete(Work/ok.md)"));
+    assert_eq!(del_err.message, "a deny rule of the profile refuses files.delete");
+    assert_eq!(del_err.needs, None);
 }
 
 #[gpui::test]

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gpui::{App, Context, Window};
-use olivin_agent_api::{API_VERSION, ApiError, Call, Decision, ErrorCode, rule_for};
+use olivin_agent_api::{API_VERSION, ApiError, Call, Decision, ErrorCode};
 use olivin_bases::Files as _;
 use olivin_bases::expr::Value as BaseValue;
 use olivin_bases::model::BaseFile;
@@ -31,17 +31,9 @@ fn not_found(what: impl std::fmt::Display) -> ApiError {
     ApiError::new(ErrorCode::NotFound, format!("{what} not found"))
 }
 
-fn permission_denied(method: &str, resource: Option<&str>) -> ApiError {
-    ApiError {
-        code: ErrorCode::PermissionDenied,
-        message: format!("permission denied for {method}"),
-        needs: Some(rule_for(method, resource)),
-    }
-}
-
 fn hidden_or_denied(call: &Call, method: &str, path: &str) -> ApiError {
     if call.may_read(path) {
-        permission_denied(method, Some(path))
+        call.refusal(method, Some(path))
     } else {
         ApiError::new(ErrorCode::PermissionDenied, "a file is not open to this profile")
     }
@@ -244,14 +236,14 @@ impl Workspace {
     }
 
     fn require_read(&self, call: &Call, path: &VaultPath) -> Result<(), ApiError> {
-        if call.may_read(path.as_str()) { Ok(()) } else { Err(permission_denied("files.read", Some(path.as_str()))) }
+        if call.may_read(path.as_str()) { Ok(()) } else { Err(call.refusal("files.read", Some(path.as_str()))) }
     }
 
     fn require_write(&self, call: &Call, path: &VaultPath) -> Result<(), ApiError> {
         if call.decide("files.write", Some(path.as_str())) == Decision::Allow {
             Ok(())
         } else {
-            Err(permission_denied("files.write", Some(path.as_str())))
+            Err(call.refusal("files.write", Some(path.as_str())))
         }
     }
 
@@ -478,7 +470,7 @@ impl Workspace {
         let text = call.text("text").unwrap_or("");
         let open = call.flag("open");
         if open && call.decide("workspace.open", Some(path.as_str())) != Decision::Allow {
-            return Err(permission_denied("workspace.open", Some(path.as_str())));
+            return Err(call.refusal("workspace.open", Some(path.as_str())));
         }
         self.exact_parent_exists(&path)?;
         if self.exact_entry(&path).is_some() {
@@ -577,7 +569,7 @@ impl Workspace {
                     let dest = moved_below(&entry.path, &from, &to);
                     if call.decide("files.move", Some(dest.as_str())) != Decision::Allow {
                         return Err(if call.may_read(entry.path.as_str()) && call.may_read(dest.as_str()) {
-                            permission_denied("files.move", Some(dest.as_str()))
+                            call.refusal("files.move", Some(dest.as_str()))
                         } else {
                             ApiError::new(ErrorCode::PermissionDenied, "a file is not open to this profile")
                         });
@@ -1043,8 +1035,14 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<Value, ApiError> {
         let url = req_text(call, "url")?;
+        if !self.web_links_enabled() {
+            return Err(ApiError::new(
+                ErrorCode::Failed,
+                "web pages in the app are off (the setting web_viewer_links)",
+            ));
+        }
         if !self.open_web_link(url, window, cx) {
-            return Err(ApiError::new(ErrorCode::Failed, format!("cannot open web link: {url}")));
+            return Err(ApiError::new(ErrorCode::Failed, format!("not an http or https address: {url}")));
         }
         Ok(json!({}))
     }
