@@ -4484,8 +4484,18 @@ What each option does is Obsidian's help, page "Settings" (o); a value marked (c
 impl Editor {
     /// The family code is drawn in. `None`: the monospace family of the platform.
     pub fn set_code_font(&mut self, family: Option<SharedString>, cx: &mut Context<Self>);
+    /// The family that was set, before the family of the platform stands in for `None`.
+    pub fn code_font(&self) -> Option<&SharedString>;
+    /// The family the text of the note was shaped in at the last layout: what the place of the editor in the
+    /// window gave it. `None` before the first layout.
+    pub fn shaped_text_family(&self) -> Option<SharedString>;
 }
 ```
+
+- The setter passes the family on to the editors inside the editor (an embed, a passage); a new one takes the
+  family of its host when it is made.
+- A list of link suggestions that is open while "Show all file types" changes follows at its next request, as it
+  does for "Excluded files".
 
 **What "Show all file types" off does** (o). A file the app cannot open itself is a file that is no note, no
 whiteboard, no base and no picture (`file_view::is_picture`). While the switch is off, such a file is not listed in
