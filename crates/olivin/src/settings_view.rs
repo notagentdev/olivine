@@ -35,6 +35,8 @@ mod files;
 mod general;
 #[path = "settings_hotkeys.rs"]
 mod hotkeys;
+#[path = "settings_interface.rs"]
+mod interface;
 
 pub(crate) use agents::AgentsInitial;
 #[cfg(test)]
@@ -71,6 +73,9 @@ pub(crate) enum SettingsEvent {
     PagePreview(bool),
     LoadWebPictures(bool),
     WebViewerLinks(bool),
+    ConfirmDelete(bool),
+    TabHeader(bool),
+    Ribbon(bool),
     Theme(ThemeMode),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
@@ -88,6 +93,9 @@ pub(crate) struct Initial {
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub web_viewer_links: bool,
+    pub confirm_delete: bool,
+    pub tab_header: bool,
+    pub ribbon: bool,
     pub theme: ThemeMode,
     pub deleted_files: Trash,
     pub config: VaultConfig,
@@ -101,6 +109,7 @@ pub(crate) enum Section {
     Editor,
     Files,
     Appearance,
+    Interface,
     Hotkeys,
     Daily,
     Templates,
@@ -116,11 +125,12 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 10] = [
+const SECTIONS: [SectionEntry; 11] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
     (Section::Appearance, "appearance", "Appearance", IconName::ColorMode, Group::Options),
+    (Section::Interface, "interface", "Interface", IconName::Window, Group::Options),
     (Section::Hotkeys, "hotkeys", "Hotkeys", IconName::Code, Group::Options),
     (Section::Agents, "agents", "Agents", IconName::CircuitBoard, Group::Options),
     (Section::Daily, "daily", "Daily notes", IconName::Calendar, Group::CoreFeatures),
@@ -355,6 +365,9 @@ pub(crate) struct SettingsView {
     page_preview: bool,
     load_web_pictures: bool,
     web_viewer_links: bool,
+    confirm_delete: bool,
+    tab_header: bool,
+    ribbon: bool,
     theme: ThemeMode,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -405,6 +418,9 @@ impl SettingsView {
             page_preview: initial.page_preview,
             load_web_pictures: initial.load_web_pictures,
             web_viewer_links: initial.web_viewer_links,
+            confirm_delete: initial.confirm_delete,
+            tab_header: initial.tab_header,
+            ribbon: initial.ribbon,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -600,6 +616,24 @@ impl SettingsView {
         cx.notify();
     }
 
+    fn toggle_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete = !self.confirm_delete;
+        cx.emit(SettingsEvent::ConfirmDelete(self.confirm_delete));
+        cx.notify();
+    }
+
+    fn toggle_tab_header(&mut self, cx: &mut Context<Self>) {
+        self.tab_header = !self.tab_header;
+        cx.emit(SettingsEvent::TabHeader(self.tab_header));
+        cx.notify();
+    }
+
+    fn toggle_ribbon(&mut self, cx: &mut Context<Self>) {
+        self.ribbon = !self.ribbon;
+        cx.emit(SettingsEvent::Ribbon(self.ribbon));
+        cx.notify();
+    }
+
     fn wait_for_key(&mut self, id: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         self.waiting = Some(id);
         window.focus(&self.capture);
@@ -778,6 +812,7 @@ impl SettingsView {
             Section::Editor => self.editor_items(cx),
             Section::Files => self.files_items(window, cx),
             Section::Appearance => self.appearance_items(cx),
+            Section::Interface => self.interface_items(cx),
             Section::Hotkeys => self.hotkey_items(window, cx),
             Section::Daily => self.daily_items(window, cx),
             Section::Templates => self.templates_items(window, cx),

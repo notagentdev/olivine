@@ -149,6 +149,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
                 ("editor", Section::Editor),
                 ("files", Section::Files),
                 ("appearance", Section::Appearance),
+                ("interface", Section::Interface),
                 ("hotkeys", Section::Hotkeys),
                 ("agents", Section::Agents),
             ][..],
@@ -287,14 +288,20 @@ fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestApp
     open_settings(cx, &setup);
     section(cx, "editor");
     type Flag = fn(&mut EditorOptions) -> &mut bool;
-    let switches: [(&str, Flag); 5] = [
+    let switches: [(&str, Flag); 9] = [
         ("readable_line_length", |o| &mut o.readable_line_length),
         ("line_numbers", |o| &mut o.line_numbers),
         ("indentation_guides", |o| &mut o.indentation_guides),
         ("pair_brackets", |o| &mut o.pair_brackets),
         ("pair_markdown", |o| &mut o.pair_markdown),
+        ("fold_headings", |o| &mut o.fold_headings),
+        ("fold_indent", |o| &mut o.fold_indent),
+        ("smart_lists", |o| &mut o.smart_lists),
+        ("indent_with_tabs", |o| &mut o.indent_with_tabs),
     ];
     for (key, field) in switches {
+        let row = format!("settings-row-{}", key.replace('_', "-"));
+        reveal(cx, &row);
         click_on(cx, &format!("settings-{}", key.replace('_', "-")));
         let field = field(&mut expected);
         *field = !*field;
@@ -305,6 +312,39 @@ fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestApp
     press(cx, "escape");
     press(cx, "secondary-n");
     assert_eq!(options(cx), [expected; 3]);
+}
+
+#[gpui::test]
+fn the_seven_new_switches_flip_twice_on_their_pages(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    for (page, control, key, default) in [
+        ("editor", "settings-fold-headings", "fold_headings", true),
+        ("editor", "settings-fold-indent", "fold_indent", true),
+        ("editor", "settings-smart-lists", "smart_lists", true),
+        ("editor", "settings-indent-with-tabs", "indent_with_tabs", true),
+        ("files", "settings-confirm-delete", "confirm_delete", false),
+        ("interface", "settings-tab-header", "tab_header", true),
+        ("interface", "settings-ribbon", "ribbon", true),
+    ] {
+        section(cx, page);
+        let row = format!("settings-row-{}", key.replace('_', "-"));
+        reveal(cx, &row);
+        click_on(cx, control);
+        assert_eq!(saved(&setup)[key], !default, "{key}");
+        click_on(cx, control);
+        assert_eq!(saved(&setup)[key], default, "{key}");
+    }
+}
+
+#[gpui::test]
+fn search_finds_the_ribbon_and_its_switch_writes_the_setting(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "show ribbon");
+    assert!(cx.debug_bounds("settings-row-ribbon").is_some());
+    click_on(cx, "settings-ribbon");
+    assert_eq!(saved(&setup)["ribbon"], false);
 }
 
 #[gpui::test]
@@ -631,6 +671,20 @@ fn scroll_settings_body(cx: &mut VisualTestContext, dy: f32) {
         touch_phase: TouchPhase::Moved,
     });
     repaint(cx);
+}
+
+/// Scrolls the settings body until the row is inside it: a page longer than the modal
+/// keeps painting the rows below the fold, but a click there reaches nothing.
+fn reveal(cx: &mut VisualTestContext, key: &str) {
+    for _ in 0..10 {
+        let body = bounds(cx, "settings-body");
+        let center = bounds(cx, key).center();
+        if body.contains(&center) {
+            return;
+        }
+        let dy = if center.y < body.origin.y { 400. } else { -400. };
+        scroll_settings_body(cx, dy);
+    }
 }
 
 #[gpui::test]

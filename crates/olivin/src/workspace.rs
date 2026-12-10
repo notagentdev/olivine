@@ -2168,6 +2168,9 @@ impl Workspace {
             .map(|(_, settings)| (settings.mentions_in_note, settings.hotkeys.clone()))
             .unwrap_or((true, Default::default()));
         let page_preview = self.preview_enabled();
+        let flags =
+            self.settings.as_ref().map(|(_, settings)| (settings.confirm_delete, settings.tab_header, settings.ribbon));
+        let (confirm_delete, tab_header, ribbon) = flags.unwrap_or((false, true, true));
         let initial = Initial {
             editor_mode: self.editor_mode,
             editor_options: self.editor_options,
@@ -2175,6 +2178,9 @@ impl Workspace {
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
             web_viewer_links: self.web_links_enabled(),
+            confirm_delete,
+            tab_header,
+            ribbon,
             theme: theme_mode(cx),
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
@@ -2219,6 +2225,21 @@ impl Workspace {
             SettingsEvent::WebViewerLinks(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.web_viewer_links = *on;
+                }
+            }
+            SettingsEvent::ConfirmDelete(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.confirm_delete = *on;
+                }
+            }
+            SettingsEvent::TabHeader(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.tab_header = *on;
+                }
+            }
+            SettingsEvent::Ribbon(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.ribbon = *on;
                 }
             }
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(mode.clone(), cx),

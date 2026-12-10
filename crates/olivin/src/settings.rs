@@ -107,6 +107,20 @@ pub(crate) struct Settings {
     pub indentation_guides: bool,
     pub pair_brackets: bool,
     pub pair_markdown: bool,
+    /// Whether the text under a heading folds away.
+    pub fold_headings: bool,
+    /// Whether the items under a list item fold away.
+    pub fold_indent: bool,
+    /// Whether Enter continues a list and keeps the numbers of an ordered one right.
+    pub smart_lists: bool,
+    /// Whether Tab puts a tab character instead of four spaces.
+    pub indent_with_tabs: bool,
+    /// Whether a delete asks before a file or a folder goes.
+    pub confirm_delete: bool,
+    /// Whether every tab shows its header.
+    pub tab_header: bool,
+    /// Whether the strip of buttons at the left edge of the window is drawn.
+    pub ribbon: bool,
 }
 
 impl Default for Settings {
@@ -135,6 +149,13 @@ impl Default for Settings {
             indentation_guides: options.indentation_guides,
             pair_brackets: options.pair_brackets,
             pair_markdown: options.pair_markdown,
+            fold_headings: options.fold_headings,
+            fold_indent: options.fold_indent,
+            smart_lists: options.smart_lists,
+            indent_with_tabs: options.indent_with_tabs,
+            confirm_delete: false,
+            tab_header: true,
+            ribbon: true,
         }
     }
 }
@@ -147,6 +168,10 @@ impl Settings {
             indentation_guides: self.indentation_guides,
             pair_brackets: self.pair_brackets,
             pair_markdown: self.pair_markdown,
+            fold_headings: self.fold_headings,
+            fold_indent: self.fold_indent,
+            smart_lists: self.smart_lists,
+            indent_with_tabs: self.indent_with_tabs,
         }
     }
 
@@ -156,6 +181,10 @@ impl Settings {
         self.indentation_guides = options.indentation_guides;
         self.pair_brackets = options.pair_brackets;
         self.pair_markdown = options.pair_markdown;
+        self.fold_headings = options.fold_headings;
+        self.fold_indent = options.fold_indent;
+        self.smart_lists = options.smart_lists;
+        self.indent_with_tabs = options.indent_with_tabs;
     }
 }
 
@@ -233,6 +262,13 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         indentation_guides: flag("indentation_guides", options.indentation_guides),
         pair_brackets: flag("pair_brackets", options.pair_brackets),
         pair_markdown: flag("pair_markdown", options.pair_markdown),
+        fold_headings: flag("fold_headings", options.fold_headings),
+        fold_indent: flag("fold_indent", options.fold_indent),
+        smart_lists: flag("smart_lists", options.smart_lists),
+        indent_with_tabs: flag("indent_with_tabs", options.indent_with_tabs),
+        confirm_delete: flag("confirm_delete", false),
+        tab_header: flag("tab_header", true),
+        ribbon: flag("ribbon", true),
     }
 }
 
@@ -278,6 +314,13 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "indentation_guides": settings.indentation_guides,
         "pair_brackets": settings.pair_brackets,
         "pair_markdown": settings.pair_markdown,
+        "fold_headings": settings.fold_headings,
+        "fold_indent": settings.fold_indent,
+        "smart_lists": settings.smart_lists,
+        "indent_with_tabs": settings.indent_with_tabs,
+        "confirm_delete": settings.confirm_delete,
+        "tab_header": settings.tab_header,
+        "ribbon": settings.ribbon,
     })
 }
 
@@ -462,5 +505,60 @@ mod tests {
         let settings = load_from(&file);
         assert_eq!(settings.sidebar_width, MIN_PANEL_WIDTH);
         assert_eq!(settings.links_width, MAX_PANEL_WIDTH);
+    }
+
+    /// The seven switches added with the page Interface: their key, their default, and where it is kept.
+    type Switch = (&'static str, bool, fn(&Settings) -> bool);
+    const SWITCHES: [Switch; 7] = [
+        ("fold_headings", true, |settings| settings.fold_headings),
+        ("fold_indent", true, |settings| settings.fold_indent),
+        ("smart_lists", true, |settings| settings.smart_lists),
+        ("indent_with_tabs", true, |settings| settings.indent_with_tabs),
+        ("confirm_delete", false, |settings| settings.confirm_delete),
+        ("tab_header", true, |settings| settings.tab_header),
+        ("ribbon", true, |settings| settings.ribbon),
+    ];
+
+    #[test]
+    fn a_file_without_the_seven_switches_has_their_defaults() {
+        let (_dir, file) = temporary();
+        written(&file, "{}");
+        let settings = load_from(&file);
+        for (key, default, get) in SWITCHES {
+            assert_eq!(get(&settings), default, "{key}");
+            assert_eq!(get(&Settings::default()), default, "{key}");
+        }
+    }
+
+    #[test]
+    fn each_of_the_seven_switches_reads_back_both_ways() {
+        let (_dir, file) = temporary();
+        for (key, default, get) in SWITCHES {
+            for value in [!default, default] {
+                written(&file, &format!("{{\"{key}\": {value}}}"));
+                assert_eq!(get(&load_from(&file)), value, "{key}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_seven_switches_round_trip_through_json() {
+        let settings = Settings {
+            fold_headings: false,
+            fold_indent: false,
+            smart_lists: false,
+            indent_with_tabs: false,
+            confirm_delete: true,
+            tab_header: false,
+            ribbon: false,
+            ..Settings::default()
+        };
+        let json = to_json(&settings);
+        let back = from_json(&json, &ThemeCatalog::default());
+        for (key, default, get) in SWITCHES {
+            assert_eq!(get(&settings), !default, "{key}");
+            assert_eq!(json[key], !default, "{key}");
+            assert_eq!(get(&back), !default, "{key}");
+        }
     }
 }

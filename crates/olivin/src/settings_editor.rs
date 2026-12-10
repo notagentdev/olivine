@@ -80,6 +80,30 @@ impl SettingsView {
                 "Wrap selected text in Markdown marks and close backticks as you type.",
                 self.editor_switch("settings-pair-markdown", |o| &mut o.pair_markdown, cx),
             ),
+            Item::row(
+                "fold-headings",
+                "Fold heading",
+                "Fold the text under a heading.",
+                self.editor_switch("settings-fold-headings", |o| &mut o.fold_headings, cx),
+            ),
+            Item::row(
+                "fold-indent",
+                "Fold indent",
+                "Fold the items under a list item.",
+                self.editor_switch("settings-fold-indent", |o| &mut o.fold_indent, cx),
+            ),
+            Item::row(
+                "smart-lists",
+                "Smart lists",
+                "Continue a list at Enter and keep the numbers of an ordered list right.",
+                self.editor_switch("settings-smart-lists", |o| &mut o.smart_lists, cx),
+            ),
+            Item::row(
+                "indent-with-tabs",
+                "Indent using tabs",
+                "Tab puts a tab character. Off: four spaces.",
+                self.editor_switch("settings-indent-with-tabs", |o| &mut o.indent_with_tabs, cx),
+            ),
         ]
     }
 }
