@@ -155,6 +155,9 @@ impl Fold {
 pub(crate) struct Folds {
     active: Vec<Fold>,
     hidden: Vec<Range<usize>>,
+    properties_hidden: bool,
+    /// End of the invisible prefix, or zero when it is drawn.
+    properties_end: usize,
     pub(crate) dirty: bool,
     pub(crate) disabled: bool,
     hover: Option<(usize, bool)>,
@@ -173,7 +176,14 @@ impl Folds {
             return;
         }
         self.active = active;
+        self.rebuild_hidden();
+    }
+
+    fn rebuild_hidden(&mut self) {
         self.hidden.clear();
+        if self.properties_end != 0 {
+            self.hidden.push(0..self.properties_end);
+        }
         for fold in &self.active {
             if let Some(last) = self.hidden.last_mut().filter(|last| fold.hidden.start <= last.end) {
                 last.end = last.end.max(fold.hidden.end);
@@ -188,9 +198,32 @@ impl Folds {
         self.active.binary_search_by_key(&start, |fold| fold.start).ok().and_then(|i| self.active.get(i))
     }
 
+    /// Is the offset in a user fold, rather than in the properties prefix?
     fn hides(&self, offset: usize) -> bool {
         let index = self.hidden.partition_point(|range| range.end <= offset);
-        self.hidden.get(index).is_some_and(|range| range.contains(&offset))
+        offset >= self.properties_end && self.hidden.get(index).is_some_and(|range| range.contains(&offset))
+    }
+
+    pub(crate) fn visible_offset(&self, offset: usize) -> usize {
+        offset.max(self.properties_end)
+    }
+
+    pub(crate) fn update_properties(&mut self, syntax: &Syntax, buffer: &crate::Buffer, mode: Mode) {
+        let end = if self.properties_hidden && !self.disabled && mode != Mode::Source {
+            let end = properties_end(syntax, buffer.text().len());
+            // Select All anchors at zero but leaves the caret outside the block.
+            if buffer.carets().any(|caret| caret.head < end || (caret.anchor != 0 && caret.anchor < end)) {
+                0
+            } else {
+                end
+            }
+        } else {
+            0
+        };
+        if self.properties_end != end {
+            self.properties_end = end;
+            self.rebuild_hidden();
+        }
     }
 
     pub(crate) fn vertical_end(&self, end: usize, extend: bool) -> usize {
@@ -199,6 +232,14 @@ impl Folds {
         }
         self.active.iter().find(|fold| fold.hidden.contains(&end)).map_or(end, |fold| fold.head_end)
     }
+}
+
+fn properties_end(syntax: &Syntax, len: usize) -> usize {
+    syntax
+        .lines
+        .iter()
+        .find(|line| !matches!(line.kind, LineKind::FrontMatterEdge | LineKind::FrontMatter))
+        .map_or(len, |line| line.range.start)
 }
 
 /// Skip entire collapsed stretches rather than visiting their source rows.
@@ -286,6 +327,39 @@ fn candidates(text: &str, syntax: &Syntax, options: crate::EditorOptions) -> Vec
 impl Editor {
     fn can_fold(&self) -> bool {
         !self.is_input() && !self.passages.is_child()
+    }
+
+    /// Hides the front matter in Live Preview and Reading view. Source mode always draws it.
+    pub fn set_properties_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if !self.can_fold() || self.properties_hidden() == hidden {
+            return;
+        }
+        self.layout.borrow_mut().fold.properties_hidden = hidden;
+        self.place_initial_caret_after_properties();
+        cx.notify();
+    }
+
+    /// Whether front matter is set to be hidden outside Source mode. Defaults to `false`.
+    pub fn properties_hidden(&self) -> bool {
+        self.layout.borrow().fold.properties_hidden
+    }
+
+    /// A newly opened or reloaded note starts at zero; start it on the first visible line instead.
+    pub(crate) fn place_initial_caret_after_properties(&mut self) {
+        if self.mode != Mode::Source
+            && !self.buffer.multiple()
+            && self.buffer.cursor() == 0
+            && !self.buffer.has_selection()
+            && self.properties_hidden()
+        {
+            let text = self.buffer.text();
+            let end = properties_end(self.layout.borrow_mut().syntax.update(text), text.len());
+            if end != 0 {
+                self.buffer.move_to(end, false);
+                self.column_x.reset();
+                self.reveal.set(true);
+            }
+        }
     }
 
     /// The byte offsets of the starts of the folded lines, sorted.
@@ -689,9 +763,10 @@ impl Layout {
         offset: usize,
     ) -> (Option<Point<Pixels>>, Option<Point<Pixels>>, Option<IconName>) {
         let paragraph = self.paragraph_at(offset).unwrap();
+        let chip = self.fold.at(paragraph.start).and_then(|_| self.chip(paragraph));
         (
             self.arrow(paragraph).map(|bounds| bounds.center()),
-            self.chip(paragraph).map(|bounds| bounds.center()),
+            chip.map(|bounds| bounds.center()),
             self.arrow_icon(paragraph).map(|(icon, _)| icon),
         )
     }

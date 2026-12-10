@@ -92,16 +92,25 @@ impl Editor {
     pub(crate) fn move_carets(&mut self, move_one: impl Fn(&mut Buffer), cx: &mut gpui::Context<Self>) {
         if !self.buffer.multiple() {
             let from = self.buffer.cursor();
-            move_one(&mut self.buffer);
+            self.navigate(&move_one);
             self.moved(from, cx);
             return;
         }
         self.at_carets(|editor, _, _| {
             let from = editor.buffer.cursor();
-            move_one(&mut editor.buffer);
+            editor.navigate(&move_one);
             editor.clamped(from);
             false
         });
         self.after_move(cx);
+    }
+
+    fn navigate(&mut self, move_one: &impl Fn(&mut Buffer)) {
+        move_one(&mut self.buffer);
+        let target = self.buffer.cursor();
+        let visible = self.layout.borrow().fold.visible_offset(target);
+        if visible != target {
+            self.buffer.move_to(visible, self.buffer.has_selection());
+        }
     }
 }
