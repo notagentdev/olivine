@@ -1767,7 +1767,7 @@ impl Snapshots {
 
 ## Stage 5, wave 6
 
-Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivin.
+Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivine.
 
 ### olivin (the app): a tab dragged to another group
 
@@ -1907,7 +1907,7 @@ impl Editor {
 - Off: nothing is requested, and a picture from the web is the box with its address, as before.
 - On: the app asks each editor whose embeds it answers (the tabs, the slides) for its `web_pictures` and answers
   them. An address is requested once in a session, when a note that shows it is first shown.
-- The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivin`; an address
+- The request: `GET`, `https` and `http` only, no cookies, no referrer, the user agent `Olivine`; an address
   with a user name or a password in it is not requested; at most 5 redirects, each to `https` or `http`; 20 s
   for the whole answer; at most 20 MiB, refused while it arrives when it is more (c).
 - An address whose host is `localhost`, a name that ends with `.localhost`, or an IP address of the loopback,
@@ -2088,7 +2088,7 @@ pub enum GraphViewEvent {
 
 ## Stage 5, wave 7
 
-Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivin, m = measured on `main`.
+Sources as before: o = the page of that name in Obsidian's help, c = chosen for Olivine, m = measured on `main`.
 
 ### olivin-editor: an escaped pipe in a cell of a table
 
@@ -2614,7 +2614,7 @@ impl Vault {
   explorer", "Rename", "Delete". The empty part of the tree keeps its two rows.
 - **Deleted files** (o: "Manage notes", "Delete a note"). The settings file gets `deleted_files` ("vault",
   "system", "permanent"; first value "vault" (c): the tests of the app and a first delete never reach outside
-  the vault). The settings view, "Files and links", gets the choice "Deleted files" with "Olivin trash (.trash
+  the vault). The settings view, "Files and links", gets the choice "Deleted files" with "Olivine trash (.trash
   folder)", "System trash" and "Permanently delete". `Trash::System` uses the crate `trash` 5.4 (m: needs Rust
   1.87; not in the lock file yet). With "Permanently delete", a delete first opens a list with the question
   "Delete <name> for good?" and the rows "Cancel" (marked first) and "Delete" (c). The status line says "Moved
@@ -2865,7 +2865,7 @@ The look is `docs/design.md`, "Window", "Themes".
 - `olivin-ui` gives the list of names and, for a name, the `Theme` (both without a gpui context, so tests can call
   them), and sets the theme of the app by name. The fields of `Theme` and `theme(cx)` stay as they are: no view
   changes for this.
-- The `Theme` of a file: the base is Olivin's dark theme when the page colour is dark (lightness 0.5 or less), else
+- The `Theme` of a file: the base is Olivine's dark theme when the page colour is dark (lightness 0.5 or less), else
   the light one. Then these fields are replaced; every other field keeps the value of the base. "n %" is the page
   colour mixed with n % of the text colour, per channel in RGB, opaque.
 
@@ -2896,8 +2896,8 @@ The look is `docs/design.md`, "Window", "Themes".
 
 ## Stage 5, wave 10
 
-Four rules that the developer documentation of Obsidian states for its own app, checked against Olivin
-(2026-12-10). What Olivin did already is named, so that nobody builds it twice.
+Four rules that the developer documentation of Obsidian states for its own app, checked against Olivine
+(2026-12-10). What Olivine did already is named, so that nobody builds it twice.
 
 ### olivin-vault and olivin (the app): no write over a version the app has not seen
 
@@ -2968,10 +2968,10 @@ becomes active or stops being active. One rule without gpui gives the opacity fo
 
 ## Stage 6: Bases and the web viewer
 
-Two things Obsidian ships as core plugins and Olivin did not have. The behaviour is taken from Obsidian's help pages
+Two things Obsidian ships as core plugins and Olivine did not have. The behaviour is taken from Obsidian's help pages
 "Bases syntax", "Views", "Formulas", "Functions", "Table view", "Cards view", "List view", "Kanban view",
-"Create a base" and "Web viewer" (state 2026-11-29). A `.base` file that Obsidian wrote opens in Olivin, and a
-`.base` file that Olivin wrote opens in Obsidian.
+"Create a base" and "Web viewer" (state 2026-11-29). A `.base` file that Obsidian wrote opens in Olivine, and a
+`.base` file that Olivine wrote opens in Obsidian.
 
 Two new crates: `olivin-bases` (no gpui) and `olivin-web-view` (gpui). The waves:
 
@@ -3312,7 +3312,7 @@ pub fn normalize_address(text: &str) -> Option<String>;
   of an editor, a drag of a tab, of a file or of a splitter, and any drag gpui knows. In every frame the workspace
   says to each web view it holds: `set_shown(its tab is the shown tab of its group && !content_covered)`. A new
   overlay of the app is added to this one function.
-- **Known limits.** While a page has the keyboard, the keys of Olivin do not reach it (the web view of the system
+- **Known limits.** While a page has the keyboard, the keys of Olivine do not reach it (the web view of the system
   takes them); a click outside the page gives the keyboard back. A tooltip that reaches into the page is cut by
   it. The content of a window that is not active is dimmed, the page is not. On Linux the tab shows the stand-in.
 
@@ -3386,15 +3386,15 @@ to the vault and ad blocking of the web viewer; a page inside a whiteboard card;
 
 ### olivin (the app): the about dialog
 
-- Command `app:about` "About Olivin", no key at first. It opens a dialog (`docs/design.md`, "About"): the app
-  icon, the name "Olivin", "Version <version>" with the version of the package (`CARGO_PKG_VERSION`), and one
+- Command `app:about` "About Olivine", no key at first. It opens a dialog (`docs/design.md`, "About"): the app
+  icon, the name "Olivine", "Version <version>" with the version of the package (`CARGO_PKG_VERSION`), and one
   line of text.
 - The icon is the picture the program already holds for the vault picker (`assets/app-icon-256.png`, the green
   crystal). It is in the program once.
-- "Copy version" puts `Olivin <version> (<system> <architecture>)` on the clipboard, from
+- "Copy version" puts `Olivine <version> (<system> <architecture>)` on the clipboard, from
   `std::env::consts::OS` and `ARCH`. "Close", Escape and a press outside the panel close the dialog; the focus
   goes back to where it was.
 - While it is open it counts in `Workspace::content_covered`.
-- The menu bar (`keys.rs`): "About Olivin" is the first entry of the application menu "Olivin", a separator below
-  it, then "Quit Olivin". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
+- The menu bar (`keys.rs`): "About Olivine" is the first entry of the application menu "Olivine", a separator below
+  it, then "Quit Olivine". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
   menus and the app draws none, so there the command palette is the way to the dialog.

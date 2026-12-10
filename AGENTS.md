@@ -1,9 +1,13 @@
-# Olivin
+# Olivine
 
 A local-first knowledge base like Obsidian: vaults of Markdown notes, a knowledge graph, whiteboards.
 Rust 1.95.0 + gpui 0.2.2, one code base for macOS, Windows and Linux.
 
 Project language is English: code, comments, commit messages, docs.
+
+The name people read is **Olivine**, the English name of the mineral: window titles, menus, dialogs, docs, comments.
+Identifiers keep `olivin`: crate and package names, the program file, folders, bundle and desktop ids, icon file
+names, environment variables. Do not rename them.
 
 ## Hard rules
 
