@@ -84,6 +84,27 @@ fn wheel(view: &Entity<Editor>, cx: &mut VisualTestContext, dy: f32) {
 }
 
 #[gpui::test]
+fn an_embedded_note_inherits_tab_width_and_reshapes_when_it_changes(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    host.update(cx, |editor, cx| editor.set_tab_width(2, cx));
+    set_embed(&host, cx, "\ttext");
+    let (_, child) = embed(&host, cx);
+    let width = |cx: &mut TestAppContext| {
+        child.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            layout.caret(1).x - layout.caret(0).x
+        })
+    };
+    let before = width(cx);
+    assert!(before > px(0.));
+    assert_eq!(child.read_with(cx, |editor, _| editor.tab_width()), 2);
+    host.update(cx, |editor, cx| editor.set_tab_width(8, cx));
+    paint(&host, cx);
+    assert_eq!(child.read_with(cx, |editor, _| editor.tab_width()), 8);
+    assert!((width(cx) - before * 4.).abs() < px(0.05));
+}
+
+#[gpui::test]
 fn embed_input_undo_escape_and_save_stay_with_the_focused_buffer(cx: &mut TestAppContext) {
     let (host, cx) = open(NOTE, cx);
     focus(&host, cx);

@@ -348,9 +348,11 @@ pub(crate) fn error_face(drawn: &mut Drawn, range: &Range<usize>) {
     drawn.faces.push((range.clone(), Face::mono(Tone::Error)));
 }
 
-/// The text system shapes the object replacement character. Give its glyph the
-/// formula's advance before wrapping so it behaves like one indivisible glyph.
-pub(crate) fn fit_advances(layout: &LineLayout, objects: impl Iterator<Item = (usize, Pixels)>) -> LineLayout {
+/// Override individual advances before wrapping, without changing glyph indices.
+pub(crate) fn fit_advances(
+    layout: &LineLayout,
+    mut advance: impl FnMut(usize, Pixels, Pixels) -> Option<Pixels>,
+) -> LineLayout {
     let mut layout = LineLayout {
         font_size: layout.font_size,
         width: layout.width,
@@ -360,15 +362,13 @@ pub(crate) fn fit_advances(layout: &LineLayout, objects: impl Iterator<Item = (u
         len: layout.len,
     };
     let mut delta = px(0.);
-    let mut spans = objects.peekable();
     let mut glyphs = layout.runs.iter_mut().flat_map(|run| &mut run.glyphs).peekable();
     while let Some(glyph) = glyphs.next() {
         let x = glyph.position.x;
         glyph.position.x += delta;
-        if spans.peek().is_some_and(|(index, _)| *index == glyph.index)
-            && let Some((_, width)) = spans.next()
-        {
-            delta += width - (glyphs.peek().map_or(layout.width, |next| next.position.x) - x);
+        let old_width = glyphs.peek().map_or(layout.width, |next| next.position.x) - x;
+        if let Some(width) = advance(glyph.index, glyph.position.x, old_width) {
+            delta += width - old_width;
         }
     }
     layout.width += delta;
@@ -376,13 +376,21 @@ pub(crate) fn fit_advances(layout: &LineLayout, objects: impl Iterator<Item = (u
 }
 
 pub(crate) fn fit_objects(line: &mut WrappedLine, text: &str, objects: &[(usize, Pixels)], wrap: Option<Pixels>) {
-    let layout = fit_advances(&line.unwrapped_layout, objects.iter().copied());
+    let mut objects = objects.iter().peekable();
+    let layout = fit_advances(&line.unwrapped_layout, |index, _, _| width_at(&mut objects, index));
     let boundaries = wrap.map(|width| object_wraps(&layout, text, width));
     **line = Arc::new(WrappedLineLayout {
         unwrapped_layout: Arc::new(layout),
         wrap_boundaries: boundaries.into_iter().flatten().collect(),
         wrap_width: wrap,
     });
+}
+
+pub(crate) fn width_at<'a>(
+    widths: &mut std::iter::Peekable<impl Iterator<Item = &'a (usize, Pixels)>>,
+    index: usize,
+) -> Option<Pixels> {
+    widths.next_if(|(at, _)| *at == index).map(|(_, width)| *width)
 }
 
 fn object_wraps(layout: &LineLayout, text: &str, width: Pixels) -> Vec<WrapBoundary> {

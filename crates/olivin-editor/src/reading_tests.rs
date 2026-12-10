@@ -383,6 +383,125 @@ fn switching_keeps_the_scroll_and_gives_the_caret_back(cx: &mut TestAppContext) 
     assert_eq!(scroll(&view, cx), at, "from Source");
 }
 
+fn strict(view: &Entity<Editor>, cx: &mut VisualTestContext, on: bool) {
+    view.update(cx, |view, cx| view.set_strict_line_breaks(on, cx));
+    paint(view, cx);
+}
+
+#[gpui::test]
+fn strict_joins_soft_breaks_only_in_reading(cx: &mut TestAppContext) {
+    let (view, cx) = reading("one \r\n  two\nthree", cx);
+    assert!(!view.read_with(cx, |view, _| view.strict_line_breaks()));
+    assert_eq!(heights(&view, cx).len(), 3);
+    strict(&view, cx, true);
+    assert_eq!(drawn(&view, cx), [Some("one two three".into())]);
+    assert_eq!(heights(&view, cx), [line_height(&view, cx)]);
+    for mode in [Mode::LivePreview, Mode::Source] {
+        set_mode(&view, cx, mode);
+        assert_eq!(heights(&view, cx).len(), 3, "{mode:?}");
+    }
+    set_mode(&view, cx, Mode::Reading);
+    strict(&view, cx, false);
+    assert_eq!(heights(&view, cx).len(), 3);
+}
+
+#[gpui::test]
+fn strict_joins_item_and_quote_continuations_but_not_block_boundaries(cx: &mut TestAppContext) {
+    let source = "---\na: 1\nb: 2\n---\n\
+One\n# Heading\n- first\n  continued\n- second\n\n\
+> quote\n> continued\n\n\
+| a |\n|---|\n| b |\n\n\
+```\ncode one\ncode two\n```\n\n\
+$$\nx +\ny\n$$";
+    let (view, cx) = reading(source, cx);
+    let rows = heights(&view, cx).len();
+    strict(&view, cx, true);
+    assert_eq!(heights(&view, cx).len(), rows - 2);
+    let strings = drawn(&view, cx);
+    assert!(strings.contains(&Some("first continued".into())), "{strings:?}");
+    assert!(strings.contains(&Some("second".into())), "{strings:?}");
+    assert!(strings.contains(&Some("quote continued".into())), "{strings:?}");
+}
+
+#[gpui::test]
+fn strict_keeps_all_three_hard_breaks(cx: &mut TestAppContext) {
+    let source = "one  \ntwo\\\nthree<br>\nfour\nfive";
+    let (view, cx) = reading(source, cx);
+    strict(&view, cx, true);
+    let y: Vec<_> = ["one", "two", "three", "four", "five"]
+        .into_iter()
+        .map(|word| point_at(&view, cx, offset_of(source, word) + 1).y)
+        .collect();
+    let line = line_height(&view, cx);
+    assert_eq!(y, [y[0], y[0] + line, y[0] + line * 2., y[0] + line * 3., y[0] + line * 3.]);
+}
+
+#[gpui::test]
+fn joined_text_follows_links_toggles_tasks_copies_source_and_marks_find(cx: &mut TestAppContext) {
+    let source = "- [ ] first\n  see [[Note]] second";
+    let (view, cx) = reading(source, cx);
+    strict(&view, cx, true);
+    assert_eq!(heights(&view, cx).len(), 1);
+    let log = events(&view, cx);
+    click(&view, cx, offset_of(source, "Note") + 1);
+    assert!(matches!(log.borrow().as_slice(), [EditorEvent::OpenLink(link)] if link.target == "Note"));
+    click_in(&view, cx, 0, px(12.), px(8.));
+    assert_eq!(text(&view, cx), source.replacen("[ ]", "[x]", 1));
+    paint(&view, cx);
+
+    let start = point_at(&view, cx, offset_of(source, "first") + 1);
+    let end = point_at(&view, cx, source.len());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    let range = selection(&view, cx).unwrap();
+    let updated = text(&view, cx);
+    let copied = updated.get(range).unwrap();
+    assert!(copied.contains("\n  see [[Note]]"));
+    press(&view, cx, "secondary-c");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(copied));
+
+    press(&view, cx, "secondary-f");
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("second");
+    paint(&view, cx);
+    let start = offset_of(source, "second");
+    assert_eq!(selection(&view, cx), Some(start..source.len()));
+    let rects = view.read_with(cx, |view, _| {
+        let ranges = view.find_matches();
+        assert_eq!(ranges.as_slice(), std::slice::from_ref(&(start..source.len())));
+        view.layout.borrow().selection_rects(ranges[0].clone(), point(px(0.), px(0.)))
+    });
+    assert_eq!(rects.len(), 1);
+    assert_eq!(rects[0].origin.y, px(0.));
+    assert!(rects[0].size.width > px(0.));
+}
+
+#[gpui::test]
+fn switching_with_strict_keeps_the_same_part_of_the_note_in_view(cx: &mut TestAppContext) {
+    let source: String = (0..100).map(|i| format!("first line of section {i}\nsecond line\n\n")).collect();
+    let (view, cx) = open(&source, cx);
+    strict(&view, cx, true);
+    cx.simulate_event(gpui::ScrollWheelEvent {
+        position: point(px(200.), px(220.)),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1450.))),
+        modifiers: Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+    });
+    paint(&view, cx);
+    let at = scroll(&view, cx);
+    assert!(at > px(1000.));
+    let offset = view.read_with(cx, |view, _| view.layout.borrow().index_for_point(point(px(0.), at)));
+    let y = point_at(&view, cx, offset).y;
+    for mode in [Mode::Reading, Mode::LivePreview, Mode::Reading, Mode::Source, Mode::Reading] {
+        set_mode(&view, cx, mode);
+        let new_y = point_at(&view, cx, offset).y;
+        let line = line_height(&view, cx);
+        assert!(new_y >= y - line && new_y <= y + line, "{mode:?}: {new_y:?}, was {y:?}");
+        assert_eq!(caret(&view, cx), 0);
+    }
+}
+
 #[gpui::test]
 fn a_field_of_one_line_has_no_reading_mode(cx: &mut TestAppContext) {
     cx.update(init);
