@@ -996,6 +996,7 @@ impl Workspace {
         let document = tab.and_then(|tab| match &tab.kind {
             TabKind::Note(view) => Some(view.clone().into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
+            TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
@@ -1051,6 +1052,10 @@ impl Workspace {
                 )
             })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
+            .children(tab.and_then(|tab| match &tab.kind {
+                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, cx)),
+                _ => None,
+            }))
             .child(body);
         self.group_focus_listener(pane, group.id, cx)
     }

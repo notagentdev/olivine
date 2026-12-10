@@ -9,6 +9,22 @@
 mod about;
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "base_config.rs"]
+mod base_config;
+#[path = "base_events.rs"]
+mod base_events;
+#[path = "base_filters.rs"]
+mod base_filters;
+#[path = "base_menus.rs"]
+mod base_menus;
+#[path = "base_properties.rs"]
+mod base_properties;
+#[path = "base_records.rs"]
+mod base_records;
+#[path = "base_tab.rs"]
+mod base_tab;
+#[path = "base_toolbar.rs"]
+mod base_toolbar;
 #[path = "board_menu.rs"]
 pub(crate) mod board_menu;
 #[path = "board_picker.rs"]
@@ -194,6 +210,7 @@ enum TabKind {
     Parked,
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
+    Base(Box<base_tab::BaseTab>),
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
     Empty,
@@ -254,6 +271,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
+            TabKind::Base(base) => base.yaml().map(Ok),
             TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
         }
     }
@@ -321,6 +339,7 @@ struct SplitterDrag {
 pub struct Workspace {
     title_bar: TitleBar,
     session: Session,
+    base_records: base_records::BaseRecords,
     passages: passages::Passages,
     sidebar: Entity<Sidebar>,
     groups: Groups,
@@ -410,6 +429,7 @@ pub struct Workspace {
     about: Option<Entity<about::AboutDialog>>,
     /// The menu of the board in front, while it is on screen.
     board_menu: Option<board_menu::BoardMenu>,
+    base_menu: Option<base_menus::Menu>,
     /// The picker of the board in front, while it is on screen.
     board_picker: Option<Entity<board_picker::BoardPicker>>,
     /// What the commands asked the system to show or open, which a test window cannot.
@@ -560,6 +580,7 @@ impl Workspace {
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
             session,
+            base_records: base_records::BaseRecords::default(),
             passages: passages::Passages::default(),
             sidebar,
             groups,
@@ -613,6 +634,7 @@ impl Workspace {
             delete_file: None,
             about: None,
             board_menu: None,
+            base_menu: None,
             board_picker: None,
             #[cfg(test)]
             system_requests: Vec::new(),
@@ -683,6 +705,9 @@ impl Workspace {
             }
             Target::File(path) => path,
         };
+        if base_tab::is_base(path) {
+            return Some(self.build_base(path, cx));
+        }
         let peer = self.index_of(target).and_then(|index| self.tabs.get(index));
         if parked && (path.kind() == FileKind::Other || peer.is_some()) {
             let disk = path.to_fs(self.session.vault().root());
@@ -839,9 +864,23 @@ impl Workspace {
                 .detach();
             }
             TabKind::Web(web) => web.connect(cx),
+            TabKind::Base(base) => {
+                cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
+                    this.base_event(view.entity_id(), event, window, cx);
+                })
+                .detach();
+            }
             TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
+        let base = match kind {
+            TabKind::Base(base) => Some(base.view.entity_id()),
+            _ => None,
+        };
         let path = target.path().cloned();
+        if let Some(base) = base {
+            self.start_base_records(cx);
+            self.query_base(base, cx);
+        }
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
@@ -1025,6 +1064,7 @@ impl Workspace {
 
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
+        self.base_records_changed(&change.paths, cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             let entries = change.entries.then(|| self.session.entries().to_vec());
@@ -1660,6 +1700,16 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
+            TabKind::Base(base) => {
+                if let Some(result) = base.result.as_ref().filter(|_| base.current().is_some())
+                    && let Some(problem) = result.problems.first()
+                {
+                    entries.push((
+                        format!("{} problems: {}: {}", result.problems.len(), problem.place, problem.message),
+                        true,
+                    ));
+                }
+            }
             TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
@@ -1950,6 +2000,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
             Some(Tab { kind: TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => {
                 self.chrome.clone()
             }
@@ -2416,7 +2467,9 @@ impl Workspace {
     /// Folds a batch from the watcher into one session change and one refresh.
     fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
         let mut combined = Change::default();
+        let mut rescan = false;
         for event in events {
+            rescan |= matches!(event, VaultEvent::Rescan);
             let paths: Vec<VaultPath> = match &event {
                 VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
                 VaultEvent::Rescan => self.open_file_paths(),
@@ -2433,6 +2486,9 @@ impl Workspace {
                 self.disk_event(&path, cx);
             }
         }
+        if rescan {
+            self.queue_base_rescan();
+        }
         self.changed(combined, cx);
     }
 
@@ -2440,16 +2496,25 @@ impl Workspace {
     fn disk_event(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(&Target::File(path.clone())) else { return };
         let Some(tab) = self.tabs.get(index) else { return };
+        if tab.parked() {
+            return;
+        }
         let dirty = tab.save.dirty;
         if matches!(tab.kind, TabKind::File(_)) {
             return self.reload_file_tabs(path, cx);
         }
-        let Some(Ok(open)) = tab.document(cx) else { return };
+        let base = matches!(tab.kind, TabKind::Base(_));
+        let open = if base && !dirty {
+            tab.save.base.as_deref().map(str::to_owned)
+        } else {
+            tab.document(cx).and_then(Result::ok)
+        };
         let disk = match self.session.vault().read(path) {
             Ok(text) => text,
             Err(_) => return self.gone(path, cx),
         };
-        match live::disk_change(&open, dirty, &disk) {
+        let change = open.as_deref().map_or(DiskChange::Reload, |open| live::disk_change(open, dirty, &disk));
+        match change {
             DiskChange::Ignore => {}
             DiskChange::Reload => self.reload(index, path, &disk, cx),
             DiskChange::Conflict => self.report(format!("{} changed on disk", path.file_name()), cx),
@@ -2461,6 +2526,7 @@ impl Workspace {
         let Some(tab) = self.tabs.get(index) else { return };
         match &tab.kind {
             TabKind::Note(_) => self.reload_note_copies(path, text, cx),
+            TabKind::Base(_) => self.reload_base(path, text, cx),
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
                     let view = view.clone();
@@ -2591,6 +2657,7 @@ impl Workspace {
             SidebarEvent::OpenDefaultApp(path) => self.open_in_default_app(path, cx),
             SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
             SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
+            SidebarEvent::NewBaseIn(folder) => self.create_base(Some(folder), window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -2695,16 +2762,7 @@ impl Workspace {
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
                 let Some(from) = self.link_origin(index, view, source, cx) else { return };
-                let modifiers = window.modifiers();
-                let right = modifiers.secondary() && modifiers.alt;
-                match link_action(self.session.index(), &from, link) {
-                    LinkAction::Open(path) => self.open_at_part(&path, link, right, window, cx),
-                    LinkAction::Create(target) => {
-                        let folder = self.configured_note_folder();
-                        self.create_named(folder.as_ref(), &target, right, window, cx);
-                    }
-                    LinkAction::Nothing => {}
-                }
+                self.follow_note_link(&from, link, window, cx);
             }
             EditorEvent::Pasted(attachment) => {
                 if let Some(note) = self.tabs.get(index).and_then(Tab::path).cloned() {
@@ -2737,6 +2795,19 @@ impl Workspace {
             EditorEvent::Command(id) => self.run_command(id, window, cx),
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
+        }
+    }
+
+    fn follow_note_link(&mut self, from: &VaultPath, link: &Link, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = window.modifiers();
+        let right = modifiers.secondary() && modifiers.alt;
+        match link_action(self.session.index(), from, link) {
+            LinkAction::Open(path) => self.open_at_part(&path, link, right, window, cx),
+            LinkAction::Create(target) => {
+                let folder = self.configured_note_folder();
+                self.create_named(folder.as_ref(), &target, right, window, cx);
+            }
+            LinkAction::Nothing => {}
         }
     }
 
@@ -2858,12 +2929,13 @@ impl Render for Workspace {
         let tab_menu = self.tab_menu(cx);
         let graph_menu = self.graph_menu(cx);
         let board_menu = self.board_menu(cx);
+        let base_menu = self.base_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
             self.splitter(Splitter::Links, "splitter-right", cx),
         );
 
-        Self::web_actions(div(), cx)
+        Self::base_actions(Self::web_actions(div(), cx), cx)
             .flex()
             .flex_col()
             .size_full()
@@ -3066,6 +3138,7 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
             .children(graph_menu)
             .children(board_menu)
+            .children(base_menu)
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
@@ -3388,7 +3461,7 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
 /// What the tab bar calls a tab.
 fn title(target: &Target) -> String {
     match target {
-        Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
+        Target::File(path) if path.kind() == FileKind::Note || base_tab::is_base(path) => path.stem().to_string(),
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
@@ -3400,6 +3473,7 @@ fn title(target: &Target) -> String {
 fn tab_icon(target: &Target) -> Option<IconName> {
     match target {
         Target::File(path) if path.kind() == FileKind::Canvas => Some(IconName::Layout),
+        Target::File(path) if base_tab::is_base(path) => Some(IconName::Table),
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::File(_) | Target::Empty => None,
@@ -3434,8 +3508,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
         parts.push((Crumb::Folder, (*folder).to_string()));
         parts.push((Crumb::Separator, "/".to_string()));
     }
-    let name = if path.kind() == FileKind::Note { path.stem() } else { path.file_name() };
-    parts.push((Crumb::Name, name.to_string()));
+    parts.push((Crumb::Name, title(target)));
     parts
 }
 

@@ -1,8 +1,8 @@
 //! The active note's menu and the menu styling shared with the file tree.
 
 use gpui::{
-    AnyElement, BoxShadow, Context, Div, FocusHandle, Hsla, ScrollHandle, Stateful, Subscription, Window, deferred,
-    div, point, prelude::*, px, relative,
+    AnyElement, BoxShadow, Context, Div, FocusHandle, Hsla, ScrollHandle, SharedString, Stateful, Subscription, Window,
+    deferred, div, point, prelude::*, px, relative,
 };
 use olivin_ui::{IconName, RADIUS_M, RADIUS_S, Theme, theme, tooltip};
 
@@ -32,7 +32,7 @@ pub(crate) fn menu_surface(theme: &Theme) -> Div {
         }])
 }
 
-pub(crate) fn menu_item(id: String, label: &'static str, text: Hsla, theme: &Theme) -> Stateful<Div> {
+pub(crate) fn menu_item(id: String, label: impl Into<SharedString>, text: Hsla, theme: &Theme) -> Stateful<Div> {
     let hover = theme.surface_hover;
     named(
         div().h(px(MENU_ITEM_HEIGHT)).px(px(MENU_PADDING)).flex().items_center().rounded(RADIUS_S).cursor_pointer(),
@@ -40,7 +40,7 @@ pub(crate) fn menu_item(id: String, label: &'static str, text: Hsla, theme: &The
     )
     .text_color(text)
     .hover(move |style| style.bg(hover))
-    .child(label)
+    .child(label.into())
 }
 
 /// The rows of the menu, part by part: a line runs between two parts.

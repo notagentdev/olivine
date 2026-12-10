@@ -118,6 +118,15 @@ fn observatory_example() {
 }
 
 #[test]
+fn manual_group_order_keeps_hidden_keys_in_automatic_order() {
+    let files = vault([note("A.md", &[], &[("state", text("a"))]), note("B.md", &[], &[("state", text("b"))])]);
+    let result = query("views: [{groupBy: {property: state, direction: DESC}, groupOrder: [a, unused]}]", &files);
+    assert_eq!(result.groups.iter().map(label).collect::<Vec<_>>(), ["a", "unused"]);
+    assert_eq!(result.group_keys.iter().map(Value::display).collect::<Vec<_>>(), ["b", "a"]);
+    assert!(query("views: [{}]", &files).group_keys.is_empty());
+}
+
+#[test]
 fn kiln_example() {
     let firing = |path, kiln, hours, trays, released| {
         note(

@@ -150,6 +150,7 @@ impl Workspace {
             TabKind::Canvas(view) => Some(view.clone()),
             TabKind::Note(_)
             | TabKind::File(_)
+            | TabKind::Base(_)
             | TabKind::Graph(_)
             | TabKind::Web(_)
             | TabKind::Empty

@@ -25,6 +25,9 @@ pub struct ViewResult {
     /// False for a view without `groupBy`: then `groups` is one group with the key null.
     pub grouped: bool,
     pub groups: Vec<Group>,
+    /// Group keys in their automatic order, including ones hidden by `groupOrder`.
+    /// Empty when the view has no `groupBy`.
+    pub group_keys: Vec<Value>,
     /// One per column: the summary over all rows, where the view names one.
     pub summaries: Vec<Option<Summary>>,
     /// The rows that passed filter and search, before the limit.
@@ -145,6 +148,11 @@ pub fn run(
         rows.truncate(limit as usize);
     }
     let mut groups = groups(rows, view);
+    let group_keys =
+        if view.group_by.is_some() { groups.iter().map(|group| group.key.clone()).collect() } else { Vec::new() };
+    if let Some(order) = view.group_order.as_ref().filter(|_| view.group_by.is_some()) {
+        groups = manual_groups(groups, order);
+    }
     let overall = summarize(groups.iter().flat_map(|group| &group.rows), &summaries, &scope);
     for group in &mut groups {
         group.summaries = summarize(group.rows.iter(), &summaries, &scope);
@@ -153,6 +161,7 @@ pub fn run(
         columns,
         grouped: view.group_by.is_some(),
         groups,
+        group_keys,
         summaries: overall,
         total,
         problems: expressions.problems,
@@ -305,24 +314,29 @@ fn groups(mut rows: Vec<CandidateRow>, view: &View) -> Vec<Group> {
             _ => groups.push(group(key, vec![row])),
         }
     }
-    if let Some(order) = &view.group_order {
-        let mut by_label = HashMap::<_, Vec<_>>::new();
-        for group in groups {
-            let label = (!matches!(group.key, Value::Null)).then(|| group.key.display());
-            by_label.entry(label).or_default().push(group);
-        }
-        let mut seen = HashSet::new();
-        groups = order
-            .iter()
-            .filter(|label| seen.insert(*label))
-            .flat_map(|label| {
-                by_label
-                    .remove(label)
-                    .unwrap_or_else(|| vec![group(label.clone().map_or(Value::Null, Value::Text), Vec::new())])
-            })
-            .collect();
-    }
     groups
+}
+
+fn manual_groups(groups: Vec<Group>, order: &[Option<String>]) -> Vec<Group> {
+    let mut by_label = HashMap::<_, Vec<_>>::new();
+    for group in groups {
+        let label = (!matches!(group.key, Value::Null)).then(|| group.key.display());
+        by_label.entry(label).or_default().push(group);
+    }
+    let mut seen = HashSet::new();
+    order
+        .iter()
+        .filter(|label| seen.insert(*label))
+        .flat_map(|label| {
+            by_label.remove(label).unwrap_or_else(|| {
+                vec![Group {
+                    key: label.clone().map_or(Value::Null, Value::Text),
+                    rows: Vec::new(),
+                    summaries: Vec::new(),
+                }]
+            })
+        })
+        .collect()
 }
 
 fn summarize<'a>(

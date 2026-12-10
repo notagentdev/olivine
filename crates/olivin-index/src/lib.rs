@@ -51,7 +51,7 @@ impl Default for GraphOptions {
 }
 
 /// The links of a vault: resolution, backlinks and the graph.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct LinkIndex {
     /// Every file the index was told about, of any kind.
     files: BTreeSet<VaultPath>,

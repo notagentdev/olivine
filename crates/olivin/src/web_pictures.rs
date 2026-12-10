@@ -1,4 +1,4 @@
-//! Opt-in loading for visible note and slide editors. Only the host sees the network.
+//! Opt-in loading for visible editors and bases. Only the host sees the network.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 
 use gpui::{App, AppContext, Context, Entity, EntityId, Global, WeakEntity};
 use image::{AnimationDecoder, ImageDecoder, codecs::gif::GifDecoder, codecs::webp::WebPDecoder};
+use olivin_base_view::BaseView;
 use olivin_editor::{Editor, WebPicture};
 use reqwest::{Client, StatusCode, Url, header::LOCATION, redirect::Policy};
 use sha2::{Digest, Sha256};
@@ -322,8 +323,48 @@ pub(super) struct Shown {
     editors: HashSet<EntityId>,
 }
 
+#[derive(Clone)]
+enum PictureView {
+    Editor(WeakEntity<Editor>),
+    Base(WeakEntity<BaseView>),
+}
+
+impl PictureView {
+    fn id(&self) -> EntityId {
+        match self {
+            Self::Editor(view) => view.entity_id(),
+            Self::Base(view) => view.entity_id(),
+        }
+    }
+
+    fn addresses(&self, cx: &App) -> Option<Vec<String>> {
+        match self {
+            Self::Editor(view) => Some(view.upgrade()?.read(cx).web_pictures()),
+            Self::Base(view) => Some(view.upgrade()?.read(cx).web_pictures()),
+        }
+    }
+
+    fn is_alive(&self) -> bool {
+        match self {
+            Self::Editor(view) => view.upgrade().is_some(),
+            Self::Base(view) => view.upgrade().is_some(),
+        }
+    }
+
+    fn set(&self, answers: Vec<(String, WebPicture)>, cx: &mut App) {
+        match self {
+            Self::Editor(view) => {
+                let _ = view.update(cx, |view, cx| view.set_web_pictures(answers, cx));
+            }
+            Self::Base(view) => {
+                let _ = view.update(cx, |view, cx| view.set_web_pictures(answers, cx));
+            }
+        }
+    }
+}
+
 struct Subscriber {
-    editor: WeakEntity<Editor>,
+    view: PictureView,
     addresses: Vec<String>,
     #[cfg(test)]
     delivered: Vec<(String, WebPicture)>,
@@ -352,9 +393,9 @@ impl Store {
         self.editors.get(&id).map_or(&[], |subscriber| &subscriber.delivered)
     }
 
-    fn show(editor: &Entity<Editor>, cx: &mut App) {
-        let id = editor.entity_id();
-        let addresses = editor.read(cx).web_pictures();
+    fn show(view: PictureView, cx: &mut App) {
+        let id = view.id();
+        let Some(addresses) = view.addresses(cx) else { return };
         let store = cx.default_global::<Self>();
         if store.editors.get(&id).is_some_and(|subscriber| subscriber.addresses == addresses) {
             return;
@@ -372,7 +413,7 @@ impl Store {
         store.editors.insert(
             id,
             Subscriber {
-                editor: editor.downgrade(),
+                view: view.clone(),
                 addresses,
                 #[cfg(test)]
                 delivered: Vec::new(),
@@ -386,22 +427,20 @@ impl Store {
             })
             .detach();
         }
-        Self::apply(editor, cx);
+        Self::apply(&view, cx);
         Self::pump(cx);
     }
 
     fn hide(id: EntityId, cx: &mut App) {
-        if let Some(subscriber) = cx.default_global::<Self>().editors.remove(&id)
-            && let Some(editor) = subscriber.editor.upgrade()
-        {
-            editor.update(cx, |editor, cx| editor.set_web_pictures(Vec::new(), cx));
+        if let Some(subscriber) = cx.default_global::<Self>().editors.remove(&id) {
+            subscriber.view.set(Vec::new(), cx);
         }
     }
 
     fn pump(cx: &mut App) {
         let store = cx.default_global::<Self>();
         let mut jobs = Vec::new();
-        store.editors.retain(|_, subscriber| subscriber.editor.upgrade().is_some());
+        store.editors.retain(|_, subscriber| subscriber.view.is_alive());
         while store.in_flight < MAX_IN_FLIGHT {
             let Some(address) = store.pending.pop_front() else { break };
             if !store.editors.values().any(|subscriber| subscriber.addresses.contains(&address)) {
@@ -437,7 +476,7 @@ impl Store {
             .editors
             .values()
             .filter(|subscriber| subscriber.addresses.contains(&address))
-            .filter_map(|subscriber| subscriber.editor.upgrade())
+            .map(|subscriber| subscriber.view.clone())
             .collect();
         for editor in editors {
             Self::apply(&editor, cx);
@@ -445,8 +484,8 @@ impl Store {
         Self::pump(cx);
     }
 
-    fn apply(editor: &Entity<Editor>, cx: &mut App) {
-        let addresses = editor.read(cx).web_pictures();
+    fn apply(view: &PictureView, cx: &mut App) {
+        let Some(addresses) = view.addresses(cx) else { return };
         let store = cx.default_global::<Self>();
         let answers: Vec<_> = addresses
             .into_iter()
@@ -456,10 +495,10 @@ impl Store {
             })
             .collect();
         #[cfg(test)]
-        if let Some(subscriber) = store.editors.get_mut(&editor.entity_id()) {
+        if let Some(subscriber) = store.editors.get_mut(&view.id()) {
             subscriber.delivered.clone_from(&answers);
         }
-        editor.update(cx, |editor, cx| editor.set_web_pictures(answers, cx));
+        view.set(answers, cx);
     }
 }
 
@@ -478,7 +517,7 @@ impl Workspace {
 
     pub(super) fn refresh_web_pictures(&self, editor: &Entity<Editor>, cx: &mut Context<Self>) {
         if self.web_pictures.editors.contains(&editor.entity_id()) {
-            Store::show(editor, cx);
+            Store::show(PictureView::Editor(editor.downgrade()), cx);
         }
     }
 
@@ -489,7 +528,7 @@ impl Workspace {
         let mut visible = Vec::new();
         if self.web_pictures.enabled {
             if let Some(slides) = &self.slides {
-                visible.push(slides.editor.clone());
+                visible.push(PictureView::Editor(slides.editor.downgrade()));
             } else {
                 let mut local_indexes = Vec::new();
                 for tab in &self.tabs {
@@ -501,21 +540,25 @@ impl Workspace {
                             local_indexes.push((tab.group, 0));
                             0
                         };
-                    if self.groups.active(tab.group) == Some(local)
-                        && let TabKind::Note(view) = &tab.kind
-                    {
-                        visible.push(view.clone());
+                    if self.groups.active(tab.group) == Some(local) {
+                        match &tab.kind {
+                            TabKind::Note(view) => visible.push(PictureView::Editor(view.downgrade())),
+                            TabKind::Base(base) if base.current().is_some() => {
+                                visible.push(PictureView::Base(base.view.downgrade()))
+                            }
+                            _ => {}
+                        }
                     }
                 }
             }
         }
-        let shown = visible.iter().map(Entity::entity_id).collect();
+        let shown = visible.iter().map(PictureView::id).collect();
         for id in self.web_pictures.editors.difference(&shown) {
             Store::hide(*id, cx);
         }
         self.web_pictures.editors = shown;
         for editor in visible {
-            Store::show(&editor, cx);
+            Store::show(editor, cx);
         }
     }
 }
