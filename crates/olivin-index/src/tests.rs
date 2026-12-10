@@ -84,6 +84,85 @@ fn resolves_every_target_form() {
 }
 
 #[test]
+fn link_formats_write_their_paths_for_notes_and_attachments() {
+    let from = path("area/here/From.md");
+    let cases = [
+        ("area/here/Same", "Same", "Same"),
+        ("area/here/sub/Below", "Below", "sub/Below"),
+        ("area/beside/Beside", "Beside", "../beside/Beside"),
+        ("area/Above", "Above", "../Above"),
+        ("Root", "Root", "../../Root"),
+    ];
+    let mut index = LinkIndex::new();
+    index.add_file(from.clone());
+    for (absolute, shortest, relative) in cases {
+        for (extension, suffix) in [(".MD", ""), (".png", ".png")] {
+            let to = path(&format!("{absolute}{extension}"));
+            index.add_file(to.clone());
+            for (format, expected) in
+                [(LinkFormat::Shortest, shortest), (LinkFormat::Relative, relative), (LinkFormat::Absolute, absolute)]
+            {
+                let target = index.link_text_as(&to, &from, format);
+                assert_eq!(target, format!("{expected}{suffix}"));
+                assert_eq!(index.resolve(&target, &from), Some(&to));
+            }
+        }
+    }
+}
+
+#[test]
+fn all_link_formats_round_trip_between_files_with_shared_names() {
+    let index = index_of(&["x.md", "a/x.md", "a/sub/x.md", "sub/x.md", "b/x.md", "a/x.png", "b/x.png"], &[]);
+    for (to, target) in [("a/x.md", "./x"), ("a/sub/x.md", "./sub/x")] {
+        assert_eq!(index.link_text_as(&path(to), &path("a/x.png"), LinkFormat::Relative), target);
+    }
+    for from in &index.files {
+        for to in &index.files {
+            for format in [LinkFormat::Shortest, LinkFormat::Relative, LinkFormat::Absolute] {
+                let target = index.link_text_as(to, from, format);
+                assert_eq!(index.resolve(&target, from), Some(to), "{format:?} target `{target}` from {from} to {to}");
+                if format == LinkFormat::Shortest {
+                    assert_eq!(index.link_text(to, from), target);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn explicit_relative_targets_prefer_local_paths_and_keep_the_old_fallback() {
+    let index = index_of(
+        &["x.md", "a/x.md", "a/b/x.md", "c/Fallback.md", "deep/a/b/Loose.md", "a/b/start.md"],
+        &[("alias.md", note_with(&["../Alias"], &[], &[]))],
+    );
+    let from = path("a/b/start.md");
+    for (target, expected) in [
+        ("./x", "a/b/x.md"),
+        ("../x", "a/x.md"),
+        ("../../x", "x.md"),
+        (" .\\sub\\..\\X.MD ", "a/b/x.md"),
+        ("./Fallback", "c/Fallback.md"),
+        ("../Alias", "alias.md"),
+        ("x", "x.md"),
+    ] {
+        assert_eq!(index.resolve(target, &from), Some(&path(expected)), "target {target}");
+    }
+    for target in ["../../../x", "../b/Loose", "./Missing", "c/../x"] {
+        assert_eq!(index.resolve(target, &from), None, "target {target}");
+    }
+}
+
+#[test]
+fn relative_resolution_uses_both_paths_after_a_move() {
+    let index = index_of(&["x.md", "a/x.md", "a/start.md", "b/old.md"], &[]);
+    let moves = Moves::new(&index, &path_moves(&[("a/start.md", "c/start.md"), ("b/old.md", "c/x.md")]));
+    let from = path("a/start.md");
+    assert_eq!(index.resolve_with("./x", &from, Some(&moves)), Some(&path("c/x.md")));
+    assert_eq!(index.resolve_with("../a/x", &from, Some(&moves)), Some(&path("a/x.md")));
+    assert_eq!(index.resolve_with("./x", &path("b/start.md"), Some(&moves)), Some(&path("x.md")));
+}
+
+#[test]
 fn attachments_need_their_extension_and_canvases_need_theirs() {
     let index = index_of(&["img/photo.png", "Board.canvas", "start.md"], &[]);
     let from = path("start.md");
@@ -199,6 +278,17 @@ fn graph_has_one_edge_per_linked_pair() {
     assert_eq!(kind_of(&graph, "a.md").map(|node| node.degree), Some(2));
     assert_eq!(kind_of(&graph, "c.md").map(|node| node.degree), Some(0));
     assert_degrees(&graph);
+}
+
+#[test]
+fn relative_links_agree_in_graphs_and_backlinks() {
+    let index = index_of(&["x.md", "a/x.md"], &[("a/start.md", note(&["./x", "../x"]))]);
+    let options = GraphOptions::default();
+    let from = path("a/start.md");
+    assert_eq!(index.outgoing(&from), [&path("a/x.md"), &path("x.md")]);
+    assert_eq!(index.backlinks(&path("a/x.md")), [&from]);
+    assert_eq!(edge_pairs(&index.graph(&options)), [("a/start.md", "a/x.md"), ("a/start.md", "x.md")]);
+    assert_eq!(edge_pairs(&index.local_graph(&path("a/x.md"), 1, &options)), [("a/start.md", "a/x.md")]);
 }
 
 #[test]
@@ -591,6 +681,18 @@ fn rename_edits_are_sorted_and_only_for_notes_that_change() {
     assert_eq!(edits.iter().map(|(note_path, _)| note_path.as_str()).collect::<Vec<_>>(), ["x.md", "z.md"]);
     assert_eq!(edit_texts(&edits, "x.md"), ["[[Renamed]]", "[[Also]]"]);
     assert_eq!(edit_ranges(&edits, "x.md"), [6..13, 19..26]);
+}
+
+#[test]
+fn rename_edits_still_write_a_vault_root_path_for_a_relative_path_that_breaks() {
+    let notes = [("a/b/Start.md", "[[../X]]")];
+    let files = ["a/X.md"];
+    let moves = [("a/X.md", "new/X.md")];
+    check_rename(&notes, &files, &moves);
+
+    let index = vault_index(&notes, &files);
+    let edits = index.rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "a/b/Start.md"), ["[[new/X]]"]);
 }
 
 #[test]
