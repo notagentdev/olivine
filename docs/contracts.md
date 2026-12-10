@@ -4120,15 +4120,22 @@ default is what the app does today, so nothing changes for a user who touches no
   with items under it.
 - `smart_lists` off: Enter in a list item puts a plain line break, with no marker; the editor does not renumber an
   ordered list. On: as today.
-- `indent_with_tabs` off: every place where the editor puts a tab character to indent puts four spaces, and where
-  it takes one tab away to outdent it takes up to four spaces away. On: as today.
-- `confirm_delete` on: every delete from the app asks first, also when the file goes to a trash; the question is
-  the one "Permanently delete" asks today, with the name of the file. Off: as today, only a permanent delete asks.
-  `files.delete` of the agent API never asks: the access rules are its guard.
-- `tab_header` off: the header of a tab (`view_header`: back, forward, the path) is not drawn, in every group; the
-  content of the tab takes its place. The commands and keys of the header go on working.
-- `ribbon` off: the ribbon is not drawn and the sidebar starts at the edge of the window. The commands and keys of
-  its buttons go on working.
+- `indent_with_tabs` off: the Tab key puts four spaces where it puts a tab character today, which is on a line
+  whose block does not claim the key (`Editor::tab` with `Keys::tab` `None`). On: as today. The inset of a list
+  item is spaces today and stays spaces with either value. Four is a chosen value.
+- `confirm_delete` on: every delete the user starts in the app (`delete_path`) asks first, also when the file goes
+  to a trash. The question is the list a permanent delete opens today (`DeleteFileDialog`). For a trash it reads
+  "Move <name> to the trash?" with the rows "Cancel" (marked first) and "Move to trash"; for a permanent delete it
+  keeps "Delete <name> for good?", "Cancel", "Delete". The confirmed delete goes where the setting "Deleted files"
+  says. Off: as today, only a permanent delete asks. `files.delete` of the agent API never asks: the access rules
+  are its guard.
+- `tab_header` off: the header of a tab (`view_header`: back, forward, the path, the note menu, the mode button)
+  is not drawn, in every group; the content of the tab takes its place. The header of a web tab stays: it holds
+  the address field. The commands and keys go on working, and the keys of the workspace still work when no note
+  has the focus (the header carries the focus of the chrome today).
+- `ribbon` off: the ribbon is not drawn and the sidebar starts at the edge of the window: every width that counts
+  `RIBBON_WIDTH` today (the centre of the groups, the left part of the window header, the limit of the sidebar
+  splitter) counts 0. The commands and keys of its buttons go on working.
 
 **Order of work.** First one task gives every setting its whole way except its effect: the fields, the defaults,
 reading and writing `settings.json`, the events, the keys of `settings.set`, the rows on their pages and the page
