@@ -1,0 +1,679 @@
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+use serde_json::{Map, Value, json};
+use tempfile::{TempDir, tempdir};
+
+use crate::{
+    API_VERSION, Agents, Answer, ApiError, Client, ClientError, Decision, Endpoint, ErrorCode, Event, Incoming,
+    Otherwise, Profile, Server, endpoints, new_token,
+};
+
+struct Harness {
+    _dir: TempDir,
+    agents_file: PathBuf,
+    run_dir: PathBuf,
+    vault_dir: PathBuf,
+    token: String,
+    server: Arc<Server>,
+}
+
+impl Harness {
+    fn new(allow: &[&str], ask: &[&str], deny: &[&str], otherwise: Otherwise) -> Self {
+        Self::with_timeouts(allow, ask, deny, otherwise, Duration::from_secs(5), Duration::from_secs(5))
+    }
+
+    fn with_timeouts(
+        allow: &[&str],
+        ask: &[&str],
+        deny: &[&str],
+        otherwise: Otherwise,
+        ask_timeout: Duration,
+        call_timeout: Duration,
+    ) -> Self {
+        let dir = tempdir().unwrap();
+        let agents_file = dir.path().join("agents.json");
+        let run_dir = dir.path().join("run");
+        let vault_dir = dir.path().join("vault");
+        fs::create_dir_all(&vault_dir).unwrap();
+
+        let token = new_token().unwrap();
+        let agents = Agents {
+            enabled: true,
+            profiles: vec![Profile {
+                name: "tester".to_string(),
+                token: token.clone(),
+                allow: allow.iter().map(|s| (*s).to_string()).collect(),
+                ask: ask.iter().map(|s| (*s).to_string()).collect(),
+                deny: deny.iter().map(|s| (*s).to_string()).collect(),
+                otherwise,
+            }],
+        };
+        agents.save_to(&agents_file).unwrap();
+
+        let server = Arc::new(
+            Server::start_with_timeouts(agents_file.clone(), &run_dir, &vault_dir, ask_timeout, call_timeout).unwrap(),
+        );
+        Self { _dir: dir, agents_file, run_dir, vault_dir, token, server }
+    }
+
+    fn connect(&self) -> Client {
+        Client::connect(self.server.port(), &self.token, "test-client").unwrap()
+    }
+}
+
+fn params(pairs: &[(&str, Value)]) -> Map<String, Value> {
+    pairs.iter().map(|(k, v)| ((*k).to_string(), v.clone())).collect()
+}
+
+fn raw_exchange(port: u16, lines: &[&[u8]]) -> Vec<Value> {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut replies = Vec::new();
+    for line in lines {
+        stream.write_all(line).unwrap();
+        stream.flush().unwrap();
+        let mut resp = String::new();
+        let n = reader.read_line(&mut resp).unwrap();
+        if n == 0 {
+            break;
+        }
+        replies.push(serde_json::from_str(&resp).unwrap());
+    }
+    replies
+}
+
+#[test]
+fn auth_success_wrong_token_and_method_before_auth() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+
+    let client = h.connect();
+    assert_eq!(client.profile(), "tester");
+
+    let err = Client::connect(h.server.port(), "wrong-token", "test").unwrap_err();
+    match err {
+        ClientError::Api(api) => assert_eq!(api.code, ErrorCode::Unauthorized),
+        other => panic!("expected Unauthorized, got {other:?}"),
+    }
+
+    // Another method before auth gets Unauthorized and then the server closes the connection.
+    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"app.info\"}\n").unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    let msg: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(msg["error"]["code"], ErrorCode::Unauthorized.number());
+    assert_eq!(msg["error"]["data"]["code"], ErrorCode::Unauthorized.name());
+
+    let mut next = String::new();
+    let n = reader.read_line(&mut next).unwrap();
+    assert_eq!(n, 0, "server must close connection after unauthorized");
+}
+
+#[test]
+fn step_1_to_4_errors_have_exact_codes_and_names() {
+    let h = Harness::new(&["@read"], &[], &["files.read(Private/**)"], Otherwise::Deny);
+    let auth = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{{\"token\":\"{}\",\"client\":\"raw\"}}}}\n",
+        h.token
+    );
+
+    let replies = raw_exchange(
+        h.server.port(),
+        &[
+            auth.as_bytes(),
+            // Step 1: parse_error
+            b"not json at all\n",
+            // Step 1: invalid_request
+            b"{\"jsonrpc\":\"1.0\",\"id\":2,\"method\":\"app.info\"}\n",
+            // Step 2: method_not_found
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"nope.missing\"}\n",
+            // Step 3: invalid_params (missing required)
+            b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"files.read\",\"params\":{}}\n",
+            // Step 3: invalid_params (wrong kind: float for integer)
+            b"{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"search.query\",\"params\":{\"query\":\"a\",\"limit\":1.5}}\n",
+            // Step 3: invalid_params (unknown param)
+            b"{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"app.info\",\"params\":{\"extra\":1}}\n",
+            // Step 3: invalid_params (path with ..)
+            b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"files.read\",\"params\":{\"path\":\"a/../b.md\"}}\n",
+            // Step 4: permission_denied with needs
+            b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"files.read\",\"params\":{\"path\":\"Private/x.md\"}}\n",
+        ],
+    );
+
+    let checks = [
+        (1, ErrorCode::ParseError),
+        (2, ErrorCode::InvalidRequest),
+        (3, ErrorCode::MethodNotFound),
+        (4, ErrorCode::InvalidParams),
+        (5, ErrorCode::InvalidParams),
+        (6, ErrorCode::InvalidParams),
+        (7, ErrorCode::InvalidParams),
+        (8, ErrorCode::PermissionDenied),
+    ];
+    for (idx, code) in checks {
+        let err = &replies[idx]["error"];
+        assert_eq!(err["code"], code.number(), "idx {idx}");
+        assert_eq!(err["data"]["code"], code.name(), "idx {idx}");
+    }
+    assert_eq!(replies[8]["error"]["data"]["needs"], "files.read(Private/x.md)");
+}
+
+#[test]
+fn path_is_normalized_and_call_accessors_work() {
+    let h = Harness::new(&["@read", "@write"], &[], &["files.read(Secret/**)"], Otherwise::Deny);
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        let Incoming::Call(call) = server.recv().unwrap() else {
+            panic!("expected Call");
+        };
+        assert_eq!(call.profile(), "tester");
+        assert_eq!(call.client(), "test-client");
+        assert_eq!(call.method().name, "files.write");
+        assert_eq!(call.text("path"), Some("Notes/sub/a.md"));
+        assert_eq!(call.text("text"), Some("hello"));
+        assert!(call.flag("force"));
+        assert!(call.may_read("Notes/sub/a.md"));
+        assert!(!call.may_read("Secret/top.md"));
+        assert_eq!(call.decide("files.read", Some("Secret/top.md")), Decision::Deny);
+        call.reply(Ok(json!({ "ok": true })));
+
+        let Incoming::Call(call2) = server.recv().unwrap() else {
+            panic!("expected Call");
+        };
+        assert_eq!(call2.integer("limit"), Some(10));
+        assert!(!call2.flag("missing_flag"));
+        assert_eq!(call2.list("missing_list"), Vec::<String>::new());
+        call2.reply(Err(ApiError::new(ErrorCode::NotFound, "missing")));
+
+        let Incoming::Call(call3) = server.recv().unwrap() else {
+            panic!("expected Call");
+        };
+        assert_eq!(call3.text("path"), Some("Notes/a.md"));
+        assert_eq!(call3.text("name"), Some("tags"));
+        assert_eq!(call3.json("value"), Some(&json!(["x", "y"])));
+        call3.reply(Ok(json!(null)));
+    });
+
+    let mut client = h.connect();
+    let res = client
+        .call(
+            "files.write",
+            params(&[("path", json!("Notes\\sub//./a.md")), ("text", json!("hello")), ("force", json!(true))]),
+        )
+        .unwrap();
+    assert_eq!(res, json!({ "ok": true }));
+
+    let err = client.call("search.query", params(&[("query", json!("rust")), ("limit", json!(10))])).unwrap_err();
+    match err {
+        ClientError::Api(api) => assert_eq!(api.code, ErrorCode::NotFound),
+        other => panic!("expected NotFound, got {other:?}"),
+    }
+
+    let prop_res = client
+        .call(
+            "properties.set",
+            params(&[("path", json!("Notes/a.md")), ("name", json!("tags")), ("value", json!(["x", "y"]))]),
+        )
+        .unwrap();
+    assert_eq!(prop_res, json!(null));
+
+    // Path with `..` never reaches host.
+    let err = client.call("files.read", params(&[("path", json!("../outside.md"))])).unwrap_err();
+    match err {
+        ClientError::Api(api) => assert_eq!(api.code, ErrorCode::InvalidParams),
+        other => panic!("expected InvalidParams, got {other:?}"),
+    }
+
+    host.join().unwrap();
+}
+
+#[test]
+fn ask_once_always_deny_dropped_and_timeout() {
+    let h = Harness::with_timeouts(
+        &["@read"],
+        &[],
+        &[],
+        Otherwise::Ask,
+        Duration::from_millis(150),
+        Duration::from_secs(5),
+    );
+    let server = Arc::clone(&h.server);
+
+    let host = thread::spawn(move || {
+        // 1. Answer::Once -> call runs, rule not saved.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.profile(), "tester");
+        assert_eq!(ask.client(), "test-client");
+        assert_eq!(ask.method().name, "files.delete");
+        assert_eq!(ask.resource(), Some("a.md"));
+        assert_eq!(ask.rule(), "files.delete(a.md)");
+        ask.answer(Answer::Once);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "deleted": "a.md" })));
+
+        // 2. Same call asks again -> Answer::Deny.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        ask.answer(Answer::Deny);
+
+        // 3. Dropped Ask -> treated as Deny.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        drop(ask);
+
+        // 4. Ask not answered in time -> times out as PermissionDenied.
+        let Incoming::Ask(_held_ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        thread::sleep(Duration::from_millis(250));
+        drop(_held_ask);
+
+        // 5. Answer::Always -> saved to file, call runs.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.rule(), "files.delete(b.md)");
+        ask.answer(Answer::Always);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "deleted": "b.md" })));
+
+        // 6. Second call for b.md passes WITHOUT Ask!
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call without Ask") };
+        call.reply(Ok(json!({ "deleted": "b.md-again" })));
+    });
+
+    let mut client = h.connect();
+
+    // 1. Once
+    assert_eq!(client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap(), json!({ "deleted": "a.md" }));
+
+    // 2. Deny
+    match client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err() {
+        ClientError::Api(api) => {
+            assert_eq!(api.code, ErrorCode::PermissionDenied);
+            assert_eq!(api.needs.as_deref(), Some("files.delete(a.md)"));
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+
+    // 3. Dropped
+    match client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err() {
+        ClientError::Api(api) => {
+            assert_eq!(api.code, ErrorCode::PermissionDenied);
+            assert_eq!(api.needs.as_deref(), Some("files.delete(a.md)"));
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+
+    // 4. Timed out
+    match client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err() {
+        ClientError::Api(api) => {
+            assert_eq!(api.code, ErrorCode::PermissionDenied);
+            assert_eq!(api.needs.as_deref(), Some("files.delete(a.md)"));
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+
+    // 5. Always
+    assert_eq!(client.call("files.delete", params(&[("path", json!("b.md"))])).unwrap(), json!({ "deleted": "b.md" }));
+
+    // Verify agents file contains the new rule.
+    let saved = Agents::load_from(&h.agents_file);
+    assert!(saved.profiles[0].allow.contains(&"files.delete(b.md)".to_string()));
+
+    // 6. Next call passes without Ask.
+    assert_eq!(
+        client.call("files.delete", params(&[("path", json!("b.md"))])).unwrap(),
+        json!({ "deleted": "b.md-again" })
+    );
+
+    host.join().unwrap();
+
+    // Restart server with the same agents file: b.md still passes without Ask!
+    h.server.stop();
+    let restarted = Arc::new(Server::start(h.agents_file.clone(), &h.run_dir, &h.vault_dir).unwrap());
+    let s2 = Arc::clone(&restarted);
+    let host2 = thread::spawn(move || {
+        let Incoming::Call(call) = s2.recv().unwrap() else { panic!("expected Call without Ask after restart") };
+        call.reply(Ok(json!({ "restarted": true })));
+    });
+    let mut client2 = Client::connect(restarted.port(), &h.token, "after-restart").unwrap();
+    assert_eq!(client2.call("files.delete", params(&[("path", json!("b.md"))])).unwrap(), json!({ "restarted": true }));
+    host2.join().unwrap();
+}
+
+#[test]
+fn call_dropped_and_call_timeout() {
+    let h = Harness::with_timeouts(
+        &["@read"],
+        &[],
+        &[],
+        Otherwise::Deny,
+        Duration::from_secs(5),
+        Duration::from_millis(150),
+    );
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        drop(call);
+
+        let Incoming::Call(_slow) = server.recv().unwrap() else { panic!("expected Call") };
+        thread::sleep(Duration::from_millis(250));
+    });
+
+    let mut client = h.connect();
+
+    match client.call("app.info", Map::new()).unwrap_err() {
+        ClientError::Api(api) => assert_eq!(api.code, ErrorCode::Internal),
+        other => panic!("expected Internal, got {other:?}"),
+    }
+
+    match client.call("app.info", Map::new()).unwrap_err() {
+        ClientError::Api(api) => assert_eq!(api.code, ErrorCode::Failed),
+        other => panic!("expected Failed, got {other:?}"),
+    }
+
+    host.join().unwrap();
+}
+
+#[test]
+fn built_in_methods_and_event_filtering_and_queuing() {
+    // Even with `deny: ["*"]`, `app.access` is never refused and hides the token.
+    let h_denied = Harness::new(&[], &[], &["*"], Otherwise::Deny);
+    let mut c_denied = h_denied.connect();
+    let access = c_denied.call("app.access", Map::new()).unwrap();
+    assert_eq!(access["profile"], "tester");
+    assert!(access.get("token").is_none());
+    assert_eq!(access["deny"], json!(["*"]));
+    assert_eq!(access["otherwise"], "deny");
+    assert!(matches!(
+        c_denied.call("app.methods", Map::new()),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    // `app.methods` and `events.subscribe` with filtering and queuing during `call`.
+    let h = Harness::new(&["@read"], &[], &["files.read(Private/**)"], Otherwise::Deny);
+    let mut client = h.connect();
+
+    let list = client.call("app.methods", Map::new()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 37);
+
+    // Unknown event kind refused.
+    assert!(matches!(
+        client.call("events.subscribe", params(&[("kinds", json!(["nope.kind"]))])),
+        Err(ClientError::Api(ApiError { code: ErrorCode::InvalidParams, .. }))
+    ));
+
+    // Missing or empty `kinds` subscribes to all 5 event kinds; a later call replaces it.
+    let sub_all = client.call("events.subscribe", Map::new()).unwrap();
+    assert_eq!(sub_all["kinds"].as_array().unwrap().len(), 5);
+
+    // Subscribe to file.changed only.
+    let sub = client.call("events.subscribe", params(&[("kinds", json!(["file.changed"]))])).unwrap();
+    assert_eq!(sub, json!({ "kinds": ["file.changed"] }));
+
+    // Emit unsubscribed kind and denied path, plus allowed path while a `call` waits.
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        // Unsubscribed kind: must NOT arrive.
+        server.emit(&Event { kind: "tab.active", paths: vec!["a.md".into()], extra: Map::new() });
+        // Denied path: must NOT arrive.
+        server.emit(&Event { kind: "file.changed", paths: vec!["Private/secret.md".into()], extra: Map::new() });
+        // One allowed + one denied path: must NOT arrive.
+        server.emit(&Event {
+            kind: "file.changed",
+            paths: vec!["a.md".into(), "Private/secret.md".into()],
+            extra: Map::new(),
+        });
+        // Two allowed events while `call` is still waiting: must be kept in order.
+        let mut extra = Map::new();
+        extra.insert("seq".into(), json!(1));
+        server.emit(&Event { kind: "file.changed", paths: vec!["a.md".into()], extra });
+        let mut extra2 = Map::new();
+        extra2.insert("seq".into(), json!(2));
+        server.emit(&Event { kind: "file.changed", paths: vec!["b.md".into()], extra: extra2 });
+        call.reply(Ok(json!({ "done": true })));
+    });
+
+    assert_eq!(client.call("app.info", Map::new()).unwrap(), json!({ "done": true }));
+    let ev1 = client.next_event().unwrap();
+    assert_eq!(ev1["kind"], "file.changed");
+    assert_eq!(ev1["paths"], json!(["a.md"]));
+    assert_eq!(ev1["seq"], 1);
+
+    let ev2 = client.next_event().unwrap();
+    assert_eq!(ev2["paths"], json!(["b.md"]));
+    assert_eq!(ev2["seq"], 2);
+
+    host.join().unwrap();
+}
+
+#[test]
+fn changed_agents_file_takes_effect_without_restart() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Deny);
+    let mut client = h.connect();
+
+    assert!(matches!(
+        client.call("app.methods", Map::new()),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    // Update agents.json on disk without restarting the server.
+    let mut agents = Agents::load_from(&h.agents_file);
+    agents.profiles[0].allow.push("@read".to_string());
+    agents.save_to(&h.agents_file).unwrap();
+
+    let list = client.call("app.methods", Map::new()).unwrap();
+    assert_eq!(list.as_array().unwrap().len(), 37);
+}
+
+#[test]
+fn seventeenth_connection_is_closed_at_once() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let mut clients = Vec::new();
+    for i in 0..16 {
+        let client = Client::connect(h.server.port(), &h.token, &format!("c{i}")).unwrap();
+        clients.push(client);
+    }
+
+    // 17th connection must fail with an IO error (closed immediately).
+    let err = Client::connect(h.server.port(), &h.token, "c17").unwrap_err();
+    assert!(matches!(err, ClientError::Io(_)), "expected closed 17th connection, got {err:?}");
+
+    // Existing clients still work.
+    assert_eq!(clients[0].call("app.access", Map::new()).unwrap()["profile"], "tester");
+}
+
+#[test]
+fn stop_unblocks_recv_closes_idle_clients_and_removes_endpoint() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let endpoint_file = h.run_dir.join(format!("{}.json", std::process::id()));
+    assert!(endpoint_file.exists());
+
+    let mut idle_client = h.connect();
+    let server_for_recv = Arc::clone(&h.server);
+    let recv_thread = thread::spawn(move || server_for_recv.recv());
+
+    // Give recv thread a moment to block.
+    thread::sleep(Duration::from_millis(30));
+    h.server.stop();
+
+    assert!(recv_thread.join().unwrap().is_none(), "recv must return None after stop");
+    assert!(!endpoint_file.exists(), "endpoint file must be deleted by stop");
+
+    let err = idle_client.call("app.access", Map::new()).unwrap_err();
+    assert!(matches!(err, ClientError::Io(_)), "idle client must see closed connection, got {err:?}");
+}
+
+#[test]
+fn endpoints_lists_running_server_and_deletes_dead_file() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+
+    // Pick an unused port by binding and dropping a listener.
+    let dead_port = {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let dead_file = h.run_dir.join("999999.json");
+    let dead = Endpoint { pid: 999_999, port: dead_port, vault: PathBuf::from("/dead"), api: API_VERSION };
+    fs::write(&dead_file, serde_json::to_vec(&dead).unwrap()).unwrap();
+
+    let found = endpoints(&h.run_dir);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].pid, std::process::id());
+    assert_eq!(found[0].port, h.server.port());
+    assert_eq!(found[0].vault, h.vault_dir);
+    assert_eq!(found[0].api, API_VERSION);
+    assert!(!dead_file.exists(), "dead endpoint file must be deleted");
+}
+
+#[test]
+fn bad_input_and_disconnect_during_host_wait_never_end_server() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let port = h.server.port();
+
+    // 1. Non-UTF-8 line, JSON array, number as method, non-object params, notification without id.
+    let auth = format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\",\"params\":{{\"token\":\"{}\",\"client\":\"bad\"}}}}\n",
+        h.token
+    );
+    let replies = raw_exchange(
+        port,
+        &[
+            auth.as_bytes(),
+            &[0xff, 0xfe, b'\n'],
+            b"[1, 2, 3]\n",
+            b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":123}\n",
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"app.info\",\"params\":[1,2]}\n",
+            b"{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"app.info\",\"params\":42}\n",
+        ],
+    );
+    assert_eq!(replies[1]["error"]["data"]["code"], "parse_error");
+    assert_eq!(replies[2]["error"]["data"]["code"], "invalid_request");
+    assert_eq!(replies[3]["error"]["data"]["code"], "invalid_request");
+    assert_eq!(replies[4]["error"]["data"]["code"], "invalid_request");
+    assert_eq!(replies[5]["error"]["data"]["code"], "invalid_request");
+
+    // 2. Notification without id gets no answer; follow-up request still gets its answer.
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        s.write_all(auth.as_bytes()).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"method\":\"app.access\"}\n").unwrap();
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"app.access\"}\n").unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        let msg: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(msg["id"], 99);
+    }
+
+    // 3. Half a line then closed socket.
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1").unwrap();
+    }
+
+    // 4. Client closes while the server waits for the host to reply.
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        thread::sleep(Duration::from_millis(50));
+        call.reply(Ok(json!({ "late": true })));
+    });
+    {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let mut reader = BufReader::new(s.try_clone().unwrap());
+        s.write_all(auth.as_bytes()).unwrap();
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        s.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":10,\"method\":\"app.info\"}\n").unwrap();
+        // Close immediately without waiting for reply.
+    }
+    host.join().unwrap();
+
+    // Server is still completely healthy.
+    let mut healthy = h.connect();
+    assert_eq!(healthy.call("app.access", Map::new()).unwrap()["profile"], "tester");
+}
+
+#[test]
+fn multi_resource_deny_short_circuits_before_ask() {
+    // `from` is Ask, `to` is Deny -> must return PermissionDenied with `needs` for `to` without asking.
+    let h = Harness::new(&[], &["files.move(Inbox/**)"], &["files.move(Private/**)"], Otherwise::Deny);
+    let mut client = h.connect();
+
+    let err =
+        client.call("files.move", params(&[("from", json!("Inbox/a.md")), ("to", json!("Private/a.md"))])).unwrap_err();
+    match err {
+        ClientError::Api(api) => {
+            assert_eq!(api.code, ErrorCode::PermissionDenied);
+            assert_eq!(api.needs.as_deref(), Some("files.move(Private/a.md)"));
+        }
+        other => panic!("expected PermissionDenied, got {other:?}"),
+    }
+}
+
+#[test]
+fn ask_always_for_wildcard_resource_only_allows_that_exact_resource() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Ask);
+    let server = Arc::clone(&h.server);
+
+    let host = thread::spawn(move || {
+        // 1. `files.delete` for literal path `**` -> Always saves `files.delete(\*\*)`.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.resource(), Some("**"));
+        assert_eq!(ask.rule(), r"files.delete(\*\*)");
+        ask.answer(Answer::Always);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "deleted": "**" })));
+
+        // 2. Another path MUST ask again (saved rule must not match it).
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask for other.md") };
+        assert_eq!(ask.resource(), Some("other.md"));
+        ask.answer(Answer::Deny);
+
+        // 3. `commands.run` for literal id `*` -> Always saves `commands.run(\*)`.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.resource(), Some("*"));
+        assert_eq!(ask.rule(), r"commands.run(\*)");
+        ask.answer(Answer::Always);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "ran": "*" })));
+
+        // 4. Another command id MUST ask again (saved rule must not match it).
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask for app:quit") };
+        assert_eq!(ask.resource(), Some("app:quit"));
+        ask.answer(Answer::Deny);
+    });
+
+    let mut client = h.connect();
+
+    assert_eq!(client.call("files.delete", params(&[("path", json!("**"))])).unwrap(), json!({ "deleted": "**" }));
+    let saved = Agents::load_from(&h.agents_file);
+    assert!(saved.profiles[0].allow.contains(&r"files.delete(\*\*)".to_string()));
+
+    assert!(matches!(
+        client.call("files.delete", params(&[("path", json!("other.md"))])),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    assert_eq!(client.call("commands.run", params(&[("id", json!("*"))])).unwrap(), json!({ "ran": "*" }));
+    let saved = Agents::load_from(&h.agents_file);
+    assert!(saved.profiles[0].allow.contains(&r"commands.run(\*)".to_string()));
+
+    assert!(matches!(
+        client.call("commands.run", params(&[("id", json!("app:quit"))])),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    host.join().unwrap();
+}

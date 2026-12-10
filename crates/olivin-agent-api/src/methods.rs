@@ -1,0 +1,363 @@
+use serde_json::{Value, json};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Control,
+    Admin,
+}
+
+impl Access {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+            Self::Control => "control",
+            Self::Admin => "admin",
+        }
+    }
+
+    pub(crate) fn from_class_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "@read" => Some(Self::Read),
+            "@write" => Some(Self::Write),
+            "@control" => Some(Self::Control),
+            "@admin" => Some(Self::Admin),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind {
+    Text,
+    Integer,
+    Flag,
+    List,
+    Json,
+}
+
+impl ParamKind {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Integer => "integer",
+            Self::Flag => "flag",
+            Self::List => "list",
+            Self::Json => "json",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resource {
+    Path,
+    Command,
+    Url,
+    Key,
+}
+
+impl Resource {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Path => "path",
+            Self::Command => "command",
+            Self::Url => "url",
+            Self::Key => "key",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Param {
+    pub name: &'static str,
+    pub kind: ParamKind,
+    pub required: bool,
+    pub resource: Option<Resource>,
+    pub summary: &'static str,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Method {
+    pub name: &'static str,
+    pub access: Access,
+    pub summary: &'static str,
+    pub params: &'static [Param],
+}
+
+pub const EVENT_KINDS: &[&str] = &["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"];
+
+const fn param(
+    name: &'static str,
+    kind: ParamKind,
+    required: bool,
+    resource: Option<Resource>,
+    summary: &'static str,
+) -> Param {
+    Param { name, kind, required, resource, summary }
+}
+
+const METHODS: &[Method] = &[
+    Method { name: "app.info", access: Access::Read, summary: "Read app and vault information", params: &[] },
+    Method { name: "app.methods", access: Access::Read, summary: "List available API methods", params: &[] },
+    Method { name: "app.access", access: Access::Read, summary: "Read the active profile permissions", params: &[] },
+    Method { name: "commands.list", access: Access::Read, summary: "List available palette commands", params: &[] },
+    Method {
+        name: "commands.run",
+        access: Access::Control,
+        summary: "Run a palette command",
+        params: &[param("id", ParamKind::Text, true, Some(Resource::Command), "Command identifier")],
+    },
+    Method {
+        name: "files.list",
+        access: Access::Read,
+        summary: "List files in the vault or a folder",
+        params: &[
+            param("folder", ParamKind::Text, false, Some(Resource::Path), "Folder path to list"),
+            param("ext", ParamKind::Text, false, None, "Filter by file extension"),
+            param("recursive", ParamKind::Flag, false, None, "Include nested folders"),
+        ],
+    },
+    Method {
+        name: "files.read",
+        access: Access::Read,
+        summary: "Read the text of a file",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "File path")],
+    },
+    Method {
+        name: "files.create",
+        access: Access::Write,
+        summary: "Create a new file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("text", ParamKind::Text, false, None, "Initial file text"),
+            param("open", ParamKind::Flag, false, None, "Open the created file"),
+        ],
+    },
+    Method {
+        name: "files.write",
+        access: Access::Write,
+        summary: "Replace the text of a file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("text", ParamKind::Text, true, None, "New file text"),
+            param("force", ParamKind::Flag, false, None, "Overwrite even with unsaved changes"),
+        ],
+    },
+    Method {
+        name: "files.append",
+        access: Access::Write,
+        summary: "Append text to a file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("text", ParamKind::Text, true, None, "Text to append"),
+        ],
+    },
+    Method {
+        name: "files.prepend",
+        access: Access::Write,
+        summary: "Prepend text to a file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("text", ParamKind::Text, true, None, "Text to prepend"),
+        ],
+    },
+    Method {
+        name: "files.patch",
+        access: Access::Write,
+        summary: "Replace text inside a file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("old", ParamKind::Text, true, None, "Text to replace"),
+            param("new", ParamKind::Text, true, None, "Replacement text"),
+            param("all", ParamKind::Flag, false, None, "Replace every occurrence"),
+        ],
+    },
+    Method {
+        name: "files.move",
+        access: Access::Write,
+        summary: "Move or rename a file or folder",
+        params: &[
+            param("from", ParamKind::Text, true, Some(Resource::Path), "Current path"),
+            param("to", ParamKind::Text, true, Some(Resource::Path), "New path"),
+        ],
+    },
+    Method {
+        name: "files.delete",
+        access: Access::Write,
+        summary: "Delete a file or folder",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Path to delete")],
+    },
+    Method {
+        name: "folders.create",
+        access: Access::Write,
+        summary: "Create a folder",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Folder path")],
+    },
+    Method {
+        name: "search.query",
+        access: Access::Read,
+        summary: "Search notes by content and operators",
+        params: &[
+            param("query", ParamKind::Text, true, None, "Search query"),
+            param("limit", ParamKind::Integer, false, None, "Maximum number of results"),
+        ],
+    },
+    Method {
+        name: "search.files",
+        access: Access::Read,
+        summary: "Find files by name",
+        params: &[
+            param("query", ParamKind::Text, true, None, "Name query"),
+            param("limit", ParamKind::Integer, false, None, "Maximum number of results"),
+        ],
+    },
+    Method {
+        name: "links.outgoing",
+        access: Access::Read,
+        summary: "List outgoing links from a note",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Note path")],
+    },
+    Method {
+        name: "links.backlinks",
+        access: Access::Read,
+        summary: "List backlinks to a file",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Target path")],
+    },
+    Method { name: "links.unresolved", access: Access::Read, summary: "List unresolved links", params: &[] },
+    Method { name: "tags.list", access: Access::Read, summary: "List all tags in the vault", params: &[] },
+    Method {
+        name: "tags.files",
+        access: Access::Read,
+        summary: "List notes carrying a tag",
+        params: &[param("tag", ParamKind::Text, true, None, "Tag name")],
+    },
+    Method {
+        name: "properties.read",
+        access: Access::Read,
+        summary: "Read front matter properties of a note",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Note path")],
+    },
+    Method {
+        name: "properties.set",
+        access: Access::Write,
+        summary: "Set a front matter property on a note",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "Note path"),
+            param("name", ParamKind::Text, true, None, "Property name"),
+            param("value", ParamKind::Json, true, None, "Property value"),
+        ],
+    },
+    Method {
+        name: "properties.remove",
+        access: Access::Write,
+        summary: "Remove a front matter property from a note",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "Note path"),
+            param("name", ParamKind::Text, true, None, "Property name"),
+        ],
+    },
+    Method {
+        name: "outline.read",
+        access: Access::Read,
+        summary: "Read the heading outline of a note",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Note path")],
+    },
+    Method { name: "graph.read", access: Access::Read, summary: "Read the vault link graph", params: &[] },
+    Method {
+        name: "bases.views",
+        access: Access::Read,
+        summary: "List views of a base file",
+        params: &[param("path", ParamKind::Text, true, Some(Resource::Path), "Base file path")],
+    },
+    Method {
+        name: "bases.query",
+        access: Access::Read,
+        summary: "Query rows of a base file",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "Base file path"),
+            param("view", ParamKind::Text, false, None, "View name"),
+        ],
+    },
+    Method { name: "workspace.tabs", access: Access::Read, summary: "List open workspace tabs", params: &[] },
+    Method { name: "workspace.active", access: Access::Read, summary: "Read the active tab", params: &[] },
+    Method {
+        name: "workspace.open",
+        access: Access::Control,
+        summary: "Open a file in the workspace",
+        params: &[
+            param("path", ParamKind::Text, true, Some(Resource::Path), "File path"),
+            param("new_tab", ParamKind::Flag, false, None, "Open in a new tab"),
+        ],
+    },
+    Method {
+        name: "editor.insert",
+        access: Access::Control,
+        summary: "Insert text at the active editor caret",
+        params: &[param("text", ParamKind::Text, true, None, "Text to insert")],
+    },
+    Method {
+        name: "web.open",
+        access: Access::Control,
+        summary: "Open a URL in the web view",
+        params: &[param("url", ParamKind::Text, true, Some(Resource::Url), "URL to open")],
+    },
+    Method { name: "settings.get", access: Access::Read, summary: "Read app settings", params: &[] },
+    Method {
+        name: "settings.set",
+        access: Access::Admin,
+        summary: "Change an app setting",
+        params: &[
+            param("key", ParamKind::Text, true, Some(Resource::Key), "Setting key"),
+            param("value", ParamKind::Json, true, None, "Setting value"),
+        ],
+    },
+    Method {
+        name: "events.subscribe",
+        access: Access::Read,
+        summary: "Subscribe to server event notifications",
+        params: &[param("kinds", ParamKind::List, false, None, "Event kinds to subscribe to")],
+    },
+];
+
+pub fn methods() -> &'static [Method] {
+    METHODS
+}
+
+pub fn method(name: &str) -> Option<&'static Method> {
+    METHODS.iter().find(|entry| entry.name == name)
+}
+
+pub(crate) fn has_group(group: &str) -> bool {
+    !group.is_empty() && METHODS.iter().any(|entry| entry.name.split_once('.').is_some_and(|(g, _)| g == group))
+}
+
+pub(crate) fn methods_json() -> Value {
+    Value::Array(
+        METHODS
+            .iter()
+            .map(|entry| {
+                let params: Vec<Value> = entry
+                    .params
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "kind": p.kind.as_str(),
+                            "required": p.required,
+                            "resource": p.resource.map(Resource::as_str),
+                            "summary": p.summary,
+                        })
+                    })
+                    .collect();
+                json!({
+                    "name": entry.name,
+                    "access": entry.access.as_str(),
+                    "summary": entry.summary,
+                    "params": params,
+                })
+            })
+            .collect(),
+    )
+}
