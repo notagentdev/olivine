@@ -3381,3 +3381,17 @@ pub fn normalize_address(text: &str) -> Option<String>;
 **Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); undo and redo of property
 changes made in a table; the filter picker with three parts (a filter row is its expression text); the reader view, saving a page
 to the vault and ad blocking of the web viewer; a page inside a whiteboard card; functions that plugins add.
+
+## Stage 6, beside the waves: the about dialog
+
+### olivin (the app): the about dialog
+
+- Command `app:about` "About Olivin", no key at first. It opens a dialog (`docs/design.md`, "About"): the app
+  icon, the name "Olivin", "Version <version>" with the version of the package (`CARGO_PKG_VERSION`), and one
+  line of text.
+- The icon is the picture the program already holds for the vault picker (`assets/app-icon-256.png`, the green
+  crystal). It is in the program once.
+- "Copy version" puts `Olivin <version> (<system> <architecture>)` on the clipboard, from
+  `std::env::consts::OS` and `ARCH`. "Close", Escape and a press outside the panel close the dialog; the focus
+  goes back to where it was.
+- While it is open it counts in `Workspace::content_covered`.

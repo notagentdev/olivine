@@ -694,3 +694,10 @@ its right end `Add` as an icon button; below it the cards, 8 apart, a column scr
 with `Add` as a plain button in `text_muted`. A dragged card follows the mouse at 80 % opacity; the column under
 it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
 same line between two columns.
+
+**About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
+`border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
+picker; 16 below it "Olivin" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in
+`text_muted` at `FONT_UI_SMALL`; 12 below "A local-first knowledge base. Your notes stay plain Markdown files."
+in `text_muted` at `FONT_UI_SMALL`, wrapped, centred; 20 below two buttons side by side, 8 apart: "Copy version"
+and "Close", the look of the buttons of the dialog that deletes a file (c).
