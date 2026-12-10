@@ -4807,3 +4807,52 @@ counterpart is to build it again now. A value marked (c) is chosen.
   of the vault again (`Root::open`).
 - The agent API server of the vault stops before the load and starts again with the new workspace, as at a close
   and a new open of the vault.
+
+### Stage 8, thirteenth set: pasted HTML as Markdown (olivin-editor)
+
+Obsidian's option "Convert pasted HTML to Markdown" (o: "Automatically convert HTML to Markdown when pasting and
+drag-and-drop from web pages." and "Use `Ctrl/Cmd+Shift+V` to paste HTML without converting."). gpui's clipboard
+item holds text and pictures only, so the HTML comes from a reader the host gives to the editor. A value marked (c)
+is chosen.
+
+```rust
+/// Reads the HTML the system clipboard holds now, or `None` when it holds none.
+pub type HtmlSource = std::rc::Rc<dyn Fn() -> Option<String>>;
+
+impl Editor {
+    /// With a source, Paste asks it first and puts HTML in as Markdown. `None` turns the conversion off.
+    pub fn set_html_paste(&mut self, source: Option<HtmlSource>, cx: &mut Context<Self>);
+    pub fn html_paste(&self) -> bool;
+}
+```
+
+- Default: no source, so Paste works as before. The source reaches passages and embeds, as the width of a tab does.
+  A one-line field (`is_input`) never converts.
+- Paste (`secondary-v`) with a source that returns HTML: the HTML is converted and the Markdown goes in at the caret
+  as one edit (one undo step), without a line break at its end. Otherwise Paste does what it did: the plain text, or
+  the picture.
+- The plain text goes in, also with a source (c): with more than one caret; with the caret or the selection in code
+  (a fenced code block, inline code) or in the front matter; when the conversion gives an error or no text.
+- New action `PastePlain`, key `secondary-shift-v`: the plain text of the clipboard, never converted. Reading view
+  pastes nothing, as before.
+- The conversion (c): headings as `#`, list items with `-`, fenced code blocks with three backticks, links and
+  pictures inline (`[text](address)`, `![alt](address)`), tables as pipe tables, `<br>` as a line break; the content
+  of `script`, `style` and `head` is left out. The crate `htmd` (Apache-2.0) does it; it is a dependency of
+  `olivin-editor`.
+- Not in the set: HTML that is dragged into the note. gpui's drop holds file paths only (`ExternalPaths`).
+
+### Stage 8, thirteenth set: pasted HTML as Markdown in the app
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `convert_pasted_html` | bool, `true` (c) | Editor, `convert-pasted-html` | "Convert pasted HTML to Markdown" (o) | switch `settings-convert-pasted-html` |
+
+- The row stands after `indent-visual-width` (o: the option follows "Indent using tabs"). Event:
+  `SettingsEvent::ConvertPastedHtml(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+- A change reaches every open note tab at once (`Editor::set_html_paste`); a new tab and a second tab of a note have
+  the value from their first frame.
+- The reader of the system clipboard is the crate `arboard` (MIT OR Apache-2.0, `default-features = false`), a
+  dependency of `olivin`: `Clipboard::new()`, then `get().html()`; every error is `None`. It reads HTML on macOS,
+  Windows and X11. Known limit: a Wayland session without XWayland gives no HTML, so the plain text is pasted.
+- `main.rs` installs the reader for the process. A test never reads the system clipboard: tests install their own
+  reader, and without an installed reader nothing converts.
