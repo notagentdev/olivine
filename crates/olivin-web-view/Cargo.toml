@@ -8,10 +8,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[example]]
+name = "page"
+test = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 
 [dependencies]
+async-channel = "2"
 olivin-ui.workspace = true
 gpui.workspace = true
 

@@ -4708,6 +4708,7 @@ dependencies = [
 name = "olivin-web-view"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "gpui",
  "lb-wry",
  "olivin-ui",
