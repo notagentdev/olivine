@@ -3528,7 +3528,7 @@ switch, on or off, and no rule per agent. The release build of `olivin` has no c
 | `invalid_params` | -32602 | A required param is missing, a param has the wrong kind, a name is not a param of the method, a path is one `VaultPath::new` refuses, an event kind is unknown. |
 | `internal` | -32603 | The host dropped the call without an answer. |
 | `unauthorized` | -32001 | See `auth`. |
-| `permission_denied` | -32002 | The profile may not make this call. `error.data.needs` is the rule that allows it. |
+| `permission_denied` | -32002 | The profile may not make this call. `error.data.needs` is the rule that allows it. It is missing when a new rule would not help or must not be named: a `deny` rule of the profile refuses the call, or the rule would name a file the profile may not read. |
 | `not_found` | -32003 | The file, folder, view or command of the call does not exist. |
 | `exists` | -32004 | The file or folder to make exists. |
 | `conflict` | -32005 | The call would throw away work: an open tab has changes that are not saved. |
@@ -3659,6 +3659,15 @@ impl Profile {
 pub fn rule_for(method: &str, resource: Option<&str>) -> String;
 /// `Err` with one sentence for the user when `rule` is not a rule.
 pub fn check_rule(rule: &str) -> Result<(), String>;
+
+impl Profile {
+    /// True when a rule of `deny` matches the call: no rule in `allow` can open it.
+    pub fn denied_by_rule(&self, method: &str, resource: Option<&str>) -> bool;
+}
+/// The `permission_denied` error of a call that `decide` does not allow. `denied_by_rule` is true: the message is
+/// "a deny rule of the profile refuses <method>" and `needs` is `None`, because a new rule would change nothing.
+/// Else: "permission denied for <method>" with `needs` = `rule_for(method, resource)`.
+pub fn refusal(profile: &Profile, method: &str, resource: Option<&str>) -> ApiError;
 ```
 
 A rule is `<methods>` or `<methods>(<glob>)`.
@@ -3759,6 +3768,8 @@ impl Call {
     pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision;
     /// `decide("files.read", Some(path)) == Decision::Allow`: for every path in a result.
     pub fn may_read(&self, path: &str) -> bool;
+    /// `refusal` of the access rules with the profile of this call: the error for a resource `decide` did not allow.
+    pub fn refusal(&self, method: &str, resource: Option<&str>) -> ApiError;
     /// Sends the answer. A `Call` that is dropped without one answers `internal`.
     pub fn reply(self, result: Result<serde_json::Value, ApiError>);
 }
@@ -3788,8 +3799,8 @@ What the server does with a request after `auth`, in this order. The host never 
 3. The params against the method list: `invalid_params`. A param with the resource `Path` goes through
    `VaultPath::new`; the form it writes replaces the value.
 4. The decision. The resources of the call are its marked params that are present, in the order of the method
-   list; a call without one has the one resource `None`. `decide` runs for each. One `Deny`: `permission_denied`,
-   with `needs` = `rule_for` of the first denied resource. Else, for each `Ask` in order: an `Incoming::Ask`, and
+   list; a call without one has the one resource `None`. `decide` runs for each. One `Deny`: the `refusal` of the
+   first denied resource. Else, for each `Ask` in order: an `Incoming::Ask`, and
    the server waits for its answer for at most 120 seconds. `Deny` or no answer: `permission_denied` with `needs`.
    `Always`: the rule goes to the end of the profile's `allow` and the file is saved. `Once`: nothing is kept.
 5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
@@ -3856,7 +3867,7 @@ and fails for a method without one. Rules for all of them:
 - A path in a result is given only when `Call::may_read` says yes. A count covers only such paths. An error is a
   result too: its message and its `needs` name a path only when it is a param of the call or `may_read` says yes
   (the active file, a file inside a folder); else the error says that a file is not open to the profile, with no
-  `needs`. One thing can show: that a link of a readable note leads to a file the profile may not read, because the
+  `needs`. Every `permission_denied` of the host that may name its path is `Call::refusal`. One thing can show: that a link of a readable note leads to a file the profile may not read, because the
   link is in no list of unresolved links. The name is in the readable note anyway.
 - Every `line` in a result counts from 1.
 - "The current text" of a file is the text of its open tab, also with changes that are not saved; with no open tab it
@@ -3903,7 +3914,7 @@ and fails for a method without one. Rules for all of them:
 | `workspace.active` | The active tab as in `workspace.tabs`; for a note also the caret and the selection of its editor (`Editor::cursor`, `Editor::selection`). A file that may not be read: only `kind`. No tab: `null`. | the tab, plus `"cursor"` and `"selection": {"start", "end", "text"}` |
 | `workspace.open` | `Workspace::open_path`. With `new_tab`: first the command `workspace:new-tab`, then the path opens in that tab. | `{}` |
 | `editor.insert` | The active tab is a note (else `failed`) and `Call::decide("files.write", <its path>)` is `Allow` (else `permission_denied`, with `needs`): `Editor::insert`, which replaces the selection as typing does. | `{"path"}` |
-| `web.open` | `Workspace::open_web_link`. It says no: `failed`. | `{}` |
+| `web.open` | `Workspace::open_web_link`. `failed` with the cause in the message: "web pages in the app are off (the setting web_viewer_links)" when `Workspace::web_links_enabled` is false, else "not an http or https address: <url>" when the address is none. | `{}` |
 | `settings.get` | The settings as the settings file holds them. | the JSON object of the file |
 | `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is (`Workspace::settings_event`). A key the settings page cannot change, so that no `SettingsEvent` fits: `failed`. | `{}` |
 
