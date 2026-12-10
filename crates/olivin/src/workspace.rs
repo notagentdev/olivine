@@ -101,7 +101,7 @@ use gpui::{
 };
 use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
-use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
+use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind, VimMode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkFormat, LinkIndex, LinkStyle, NewLink, Query};
 use olivin_ui::{self, Theme, theme};
@@ -406,6 +406,8 @@ pub struct Workspace {
     indent_visual_width: u8,
     /// Whether a soft line break is drawn as a space in the Reading view.
     strict_line_breaks: bool,
+    /// Whether the note editors take Vim keys.
+    vim_keys: bool,
     inline_title: bool,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
@@ -672,6 +674,7 @@ impl Workspace {
             properties_hidden: false,
             indent_visual_width: settings::DEFAULT_INDENT_WIDTH,
             strict_line_breaks: false,
+            vim_keys: false,
             inline_title: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
@@ -867,6 +870,7 @@ impl Workspace {
                     editor.set_properties_hidden(self.properties_hidden, cx);
                     editor.set_tab_width(self.indent_visual_width, cx);
                     editor.set_strict_line_breaks(self.strict_line_breaks, cx);
+                    editor.set_vim_keys(self.vim_keys, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -1671,6 +1675,7 @@ impl Workspace {
         self.apply_all_file_types(settings.all_file_types, cx);
         self.apply_properties_hidden(settings.properties_hidden, cx);
         self.apply_line_settings(settings.strict_line_breaks, settings.indent_visual_width, cx);
+        self.apply_vim_keys(settings.vim_keys, cx);
         self.apply_inline_title(settings.inline_title, cx);
         olivin_ui::set_accent(settings.accent, cx);
         self.sync_note_settings(cx);
@@ -1716,6 +1721,7 @@ impl Workspace {
         settings.properties_hidden = self.properties_hidden;
         settings.indent_visual_width = self.indent_visual_width;
         settings.strict_line_breaks = self.strict_line_breaks;
+        settings.vim_keys = self.vim_keys;
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -1891,6 +1897,16 @@ impl Workspace {
                     view.set_strict_line_breaks(strict, cx);
                     view.set_tab_width(width, cx);
                 });
+            }
+        }
+    }
+
+    /// Gives every open note the Vim keys, or takes them away.
+    fn apply_vim_keys(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.vim_keys = on;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_vim_keys(on, cx));
             }
         }
     }
@@ -2266,6 +2282,18 @@ impl Workspace {
         .then(|| self.editor_mode_control().1)
     }
 
+    /// The Vim mode of the active note, while it takes Vim keys.
+    fn status_vim_mode(&self, cx: &App) -> Option<&'static str> {
+        let tab = self.active.and_then(|index| self.tabs.get(index))?;
+        let TabKind::Note(view) = &tab.kind else { return None };
+        view.read(cx).vim_mode().map(|mode| match mode {
+            VimMode::Normal => "NORMAL",
+            VimMode::Insert => "INSERT",
+            VimMode::Visual => "VISUAL",
+            VimMode::VisualLine => "V-LINE",
+        })
+    }
+
     /// What the active tab holds. Keep the box outside a native page's bounds.
     fn status_box(&self, footer: bool, height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = theme(cx).clone();
@@ -2290,7 +2318,10 @@ impl Workspace {
                 .child(label)
                 .on_click(cx.listener(|this, _, window, cx| this.click_editor_mode(window, cx)))
         });
-        if footer && entries.is_empty() && mode.is_none() {
+        let vim = self
+            .status_vim_mode(cx)
+            .map(|label| named(div(), "status-vim-mode").flex_none().text_color(theme.text_muted).child(label));
+        if footer && entries.is_empty() && mode.is_none() && vim.is_none() {
             return None;
         }
         Some(
@@ -2313,6 +2344,7 @@ impl Workspace {
             )
             .children(entries)
             .children(mode)
+            .children(vim)
             .into_any_element(),
         )
     }
@@ -2485,6 +2517,7 @@ impl Workspace {
             all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
             strict_line_breaks: self.strict_line_breaks,
+            vim_keys: self.vim_keys,
             indent_visual_width: self.indent_visual_width,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
@@ -2631,6 +2664,10 @@ impl Workspace {
             }
             SettingsEvent::IndentVisualWidth(width) => {
                 self.apply_line_settings(self.strict_line_breaks, *width, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::VimKeys(on) => {
+                self.apply_vim_keys(*on, cx);
                 self.sync_note_settings(cx);
             }
             SettingsEvent::Accent(hue) => olivin_ui::set_accent(*hue, cx),
@@ -3371,6 +3408,8 @@ impl Workspace {
                 self.block_id_taken(&from, request, suggestion, cx);
             }
             EditorEvent::Command(id) => self.run_command(id, window, cx),
+            // The status bar says which Vim mode the note is in.
+            EditorEvent::VimModeChanged => cx.notify(),
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
         }
@@ -3903,6 +3942,17 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match &tab.kind {
                 TabKind::Note(view) => Some(view.read(cx).properties_hidden()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether every open note editor takes Vim keys, in tab order.
+    pub(crate) fn note_vim_keys_for_test(&self, cx: &App) -> Vec<bool> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).vim_keys()),
                 _ => None,
             })
             .collect()
