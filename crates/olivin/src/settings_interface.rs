@@ -2,9 +2,9 @@
 
 use gpui::Context;
 
-use crate::settings::RIBBON_BUTTONS;
+use crate::settings::{RIBBON_BUTTONS, WindowFrame, window_frame_name};
 
-use super::{Item, SettingsEvent, SettingsView};
+use super::{Item, SettingsEvent, SettingsView, button_group};
 
 impl SettingsView {
     #[cfg(test)]
@@ -57,6 +57,28 @@ impl SettingsView {
                 )
             }));
         }
+        let frames = [(WindowFrame::Custom, "Olivine frame"), (WindowFrame::Native, "Native frame")]
+            .into_iter()
+            .map(|(frame, label)| {
+                self.button(
+                    &format!("settings-frame-{}", window_frame_name(frame)),
+                    label,
+                    self.window_frame == frame,
+                    move |this, _, cx| {
+                        this.window_frame = frame;
+                        cx.emit(SettingsEvent::WindowFrame(frame));
+                        cx.notify();
+                    },
+                    cx,
+                )
+            })
+            .collect();
+        items.push(Item::row(
+            "window-frame",
+            "Window frame style",
+            "The frame of the window: the one of Olivine, or the one of the operating system above the header. Takes effect at the next start of the app.",
+            button_group(frames),
+        ));
         items
     }
 }

@@ -833,6 +833,20 @@ fn indent_width_buttons_stop_at_the_ends_and_reach_every_note(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_window_frame_is_the_last_interface_row_and_saves_both_styles(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let view = open_settings(cx, &setup);
+    section(cx, "interface");
+    let interface = view.update(cx, |view, cx| view.interface_rows_for_test(cx));
+    assert_eq!(interface.last(), Some(&"window-frame"));
+    reveal(cx, "settings-row-window-frame");
+    click_on(cx, "settings-frame-native");
+    assert_eq!(saved(&setup)["window_frame"], "native");
+    click_on(cx, "settings-frame-custom");
+    assert_eq!(saved(&setup)["window_frame"], "custom");
+}
+
+#[gpui::test]
 fn link_format_reaches_suggestions_and_unlinked_mentions(cx: &mut TestAppContext) {
     let files = [
         ("topics/Topic.md", ""),

@@ -479,6 +479,8 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("translucent_window", json!(true), json!(true)),
         ("startup_notice", json!(true), json!(true)),
         ("ribbon_hidden", json!(["theme", "switcher"]), json!(["switcher", "theme"])),
+        ("window_frame", json!("native"), json!("native")),
+        ("window_frame", json!("unknown"), json!("custom")),
     ] {
         call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap();
         let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
@@ -501,6 +503,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("focus_new_tabs", json!(0)),
         ("ribbon_hidden", json!("switcher")),
         ("ribbon_hidden", json!(["switcher", "other"])),
+        ("window_frame", json!(true)),
     ] {
         let error =
             call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap_err();

@@ -1086,6 +1086,7 @@ impl Workspace {
         // These settings use the file loader's fallback or bounds even when changed by the API.
         let valid = match key {
             "link_format" => value.is_string(),
+            "window_frame" => value.is_string(),
             "properties_in_document" => value.is_string(),
             "font_size" => value.is_i64() || value.is_u64(),
             "indent_visual_width" => value.is_i64() || value.is_u64(),
@@ -1131,6 +1132,7 @@ impl Workspace {
                 return Ok(json!({}));
             }
             "link_format" => SettingsEvent::LinkFormat(next.link_format),
+            "window_frame" => SettingsEvent::WindowFrame(next.window_frame),
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
             "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
             "font_size" => SettingsEvent::FontSize(next.font_size),
