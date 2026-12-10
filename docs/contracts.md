@@ -3988,6 +3988,10 @@ an agent".
   `Answer::Once`, "Always allow" is `Answer::Always`. Escape is `Answer::Deny`. A click beside the dialog does
   nothing: a click that was meant for the window below must not answer. "Deny" is the marked row of every new
   question, also when the one before ended on another row.
+- **No answer by accident.** For the first 500 ms after a question shows (a chosen number), the dialog takes no
+  answer: no key and no click. A person who was pressing Down and Enter in a list, or who clicks twice, must not
+  allow a call that way. In that time the three rows are drawn in `text_faint`; the keys Up and Down do nothing
+  either.
 - **What it shows is text of a stranger.** The name of the client and the resource come from the program that asks.
   They are drawn as plain text, never as Markdown or as a link, on the lines and with the cuts the design gives.
 - The window does not come to the front for a question.

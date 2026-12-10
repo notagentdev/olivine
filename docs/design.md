@@ -726,5 +726,6 @@ one line, cut with "…" (not drawn for an empty name); 12 below, the summary of
 `FONT_UI_SMALL`; 4 below, the rule of the call (`files.delete(Projects/plan.md)`) in `text_muted`, `FONT_UI_SMALL`,
 wrapped, at most three lines, then cut with "…". Below a border of 1 the three rows, as the results of the quick
 switcher: "Deny", "Allow once", "Always allow"; behind "Always allow" in `text_faint`: "adds this rule to the
-profile". "Deny" is the row it starts on. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
+profile". "Deny" is the row it starts on. For the first 500 ms the rows are `text_faint`, have no mark and take
+no input. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
 right the number of questions that wait behind this one ("2 more"), when there is one.
