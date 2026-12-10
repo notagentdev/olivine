@@ -24,7 +24,7 @@ mod vault_files_tests;
 
 pub use config::{AttachmentPlace, DailyNotes, NewNotePlace, Recovery, Templates, UniqueNotes, VaultConfig};
 pub use daily::{daily_note_date, daily_note_path};
-pub use dates::{Date, Moment, format, moment_at, now, parse_date};
+pub use dates::{Date, Moment, days_in_month, format, moment_at, now, parse_date};
 pub use error::VaultError;
 pub use registry::{KnownVault, VaultRegistry};
 pub use snapshots::{Snapshot, Snapshots};
