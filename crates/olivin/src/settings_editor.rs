@@ -205,7 +205,7 @@ impl SettingsView {
             Item::row(
                 "convert-pasted-html",
                 "Convert pasted HTML to Markdown",
-                "Automatically convert HTML to Markdown when pasting from web pages. Use the paste-plain key to paste HTML without converting.",
+                "A paste of HTML from a web page goes into the note as Markdown. Hold Shift with the paste key to paste the plain text.",
                 self.switch(
                     "settings-convert-pasted-html",
                     self.convert_pasted_html,
@@ -220,7 +220,7 @@ impl SettingsView {
             Item::row(
                 "vim-keys",
                 "Vim key bindings",
-                "Use Vim key bindings when editing.",
+                "Move and edit in notes with the modal keys of Vim.",
                 self.switch(
                     "settings-vim-keys",
                     self.vim_keys,
