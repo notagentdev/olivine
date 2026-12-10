@@ -155,7 +155,7 @@ fn step_1_to_4_errors_have_exact_codes_and_names() {
             b"{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"app.info\",\"params\":{\"extra\":1}}\n",
             // Step 3: invalid_params (path with ..)
             b"{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"files.read\",\"params\":{\"path\":\"a/../b.md\"}}\n",
-            // Step 4: permission_denied with needs
+            // Step 4: permission_denied by a deny rule, so no needs
             b"{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"files.read\",\"params\":{\"path\":\"Private/x.md\"}}\n",
         ],
     );
@@ -175,7 +175,9 @@ fn step_1_to_4_errors_have_exact_codes_and_names() {
         assert_eq!(err["code"], code.number(), "idx {idx}");
         assert_eq!(err["data"]["code"], code.name(), "idx {idx}");
     }
-    assert_eq!(replies[8]["error"]["data"]["needs"], "files.read(Private/x.md)");
+    let error = &replies[8]["error"];
+    assert_eq!(error["message"], "a deny rule of the profile refuses files.read");
+    assert_eq!(error["data"].get("needs"), None, "a deny rule needs no rule to be opened");
 }
 
 #[test]
@@ -793,7 +795,8 @@ fn bad_input_and_disconnect_during_host_wait_never_end_server() {
 
 #[test]
 fn multi_resource_deny_short_circuits_before_ask() {
-    // `from` is Ask, `to` is Deny -> must return PermissionDenied with `needs` for `to` without asking.
+    // `from` is Ask, `to` is Deny -> must return PermissionDenied for `to` without asking. A deny rule matched, so
+    // there is no rule to suggest.
     let h = Harness::new(&[], &["files.move(Inbox/**)"], &["files.move(Private/**)"], Otherwise::Deny);
     let mut client = h.connect();
 
@@ -802,7 +805,8 @@ fn multi_resource_deny_short_circuits_before_ask() {
     match err {
         ClientError::Api(api) => {
             assert_eq!(api.code, ErrorCode::PermissionDenied);
-            assert_eq!(api.needs.as_deref(), Some("files.move(Private/a.md)"));
+            assert_eq!(api.message, "a deny rule of the profile refuses files.move");
+            assert_eq!(api.needs, None);
         }
         other => panic!("expected PermissionDenied, got {other:?}"),
     }
@@ -887,10 +891,11 @@ fn local_call_runs_steps_2_to_4_and_returns_answer() {
     let err = local_call(&profile, "files.read", params(&[("path", json!("../secret.md"))])).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidParams);
 
-    // Explicit deny returns PermissionDenied with needs.
+    // Explicit deny returns PermissionDenied; a deny rule matched, so no needs.
     let err = local_call(&profile, "files.read", params(&[("path", json!("Private/x.md"))])).unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    assert_eq!(err.needs.as_deref(), Some("files.read(Private/x.md)"));
+    assert_eq!(err.message, "a deny rule of the profile refuses files.read");
+    assert_eq!(err.needs, None);
 
     // Ask is counted as Deny, with needs.
     let err =
@@ -903,7 +908,8 @@ fn local_call_runs_steps_2_to_4_and_returns_answer() {
         local_call(&profile, "files.move", params(&[("from", json!("Drafts/a.md")), ("to", json!("Private/a.md"))]))
             .unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    assert_eq!(err.needs.as_deref(), Some("files.move(Private/a.md)"));
+    assert_eq!(err.message, "a deny rule of the profile refuses files.move");
+    assert_eq!(err.needs, None);
 
     // Allowed call normalizes path and delivers reply via Answered.
     let (call, answered) = local_call(&profile, "files.read", params(&[("path", json!("Notes\\./a.md"))])).unwrap();

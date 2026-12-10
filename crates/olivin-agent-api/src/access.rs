@@ -1,6 +1,7 @@
 use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 
+use crate::error::{ApiError, ErrorCode};
 use crate::methods::{Access, has_group, method as lookup_method};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,7 +35,7 @@ pub struct Profile {
 
 impl Profile {
     pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision {
-        if self.deny.iter().any(|rule| rule_matches(rule, method, resource)) {
+        if self.denied_by_rule(method, resource) {
             return Decision::Deny;
         }
         if self.ask.iter().any(|rule| rule_matches(rule, method, resource)) {
@@ -47,6 +48,11 @@ impl Profile {
             Otherwise::Deny => Decision::Deny,
             Otherwise::Ask => Decision::Ask,
         }
+    }
+
+    /// True when a rule of `deny` matches the call: no rule in `allow` can open it.
+    pub fn denied_by_rule(&self, method: &str, resource: Option<&str>) -> bool {
+        self.deny.iter().any(|rule| rule_matches(rule, method, resource))
     }
 
     /// Why the server does not take this profile: an empty name, a token shorter than 32 characters,
@@ -83,6 +89,17 @@ pub fn rule_for(method: &str, resource: Option<&str>) -> String {
             format!("{method}({escaped})")
         }
         None => method.to_string(),
+    }
+}
+
+/// The `permission_denied` error of a call that `decide` does not allow. `denied_by_rule` is true: the message is
+/// "a deny rule of the profile refuses <method>" and `needs` is `None`, because a new rule would change nothing.
+/// Else: "permission denied for <method>" with `needs` = `rule_for(method, resource)`.
+pub fn refusal(profile: &Profile, method: &str, resource: Option<&str>) -> ApiError {
+    if profile.denied_by_rule(method, resource) {
+        ApiError::new(ErrorCode::PermissionDenied, format!("a deny rule of the profile refuses {method}"))
+    } else {
+        ApiError::permission_denied(format!("permission denied for {method}"), rule_for(method, resource))
     }
 }
 

@@ -19,7 +19,7 @@ mod profiles_tests;
 #[cfg(test)]
 mod server_tests;
 
-pub use access::{Decision, Otherwise, Profile, check_rule, rule_for};
+pub use access::{Decision, Otherwise, Profile, check_rule, refusal, rule_for};
 pub use client::{Client, ClientError};
 pub use endpoint::{Endpoint, default_run_dir, endpoints};
 pub use error::{API_VERSION, ApiError, ErrorCode};
