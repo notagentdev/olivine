@@ -4591,6 +4591,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-base-view"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "olivin-bases",
+ "olivin-core",
+ "olivin-editor",
+ "olivin-markdown",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-bases"
 version = "0.1.0"
 dependencies = [
@@ -4696,6 +4708,7 @@ dependencies = [
 name = "olivin-web-view"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "gpui",
  "lb-wry",
  "olivin-ui",
