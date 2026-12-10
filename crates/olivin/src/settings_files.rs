@@ -1,0 +1,128 @@
+//! The settings page "Files".
+
+use gpui::{Context, Div, Stateful, Window, div, prelude::*};
+use olivin_vault::Trash;
+
+use super::{FieldId, Item, Place, SettingsView, button_group};
+
+impl SettingsView {
+    pub(super) fn files_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let stack = |buttons: Div, field: Option<Stateful<Div>>| {
+            div().flex().flex_col().items_end().gap_2().child(buttons).children(field)
+        };
+        let place = self.new_place;
+        let new = vec![
+            self.button(
+                "settings-new-vault",
+                "Vault folder",
+                place == Place::Vault,
+                |this, _, cx| this.choose_new(Place::Vault, cx),
+                cx,
+            ),
+            self.button(
+                "settings-new-same",
+                "Same folder as current file",
+                place == Place::Same,
+                |this, _, cx| this.choose_new(Place::Same, cx),
+                cx,
+            ),
+            self.button(
+                "settings-new-folder",
+                "A folder",
+                place == Place::Folder,
+                |this, _, cx| this.choose_new(Place::Folder, cx),
+                cx,
+            ),
+        ];
+        let place = self.attachment_place;
+        let attachments = vec![
+            self.button(
+                "settings-attachments-vault",
+                "Vault folder",
+                place == Place::Vault,
+                |this, _, cx| this.choose_attachments(Place::Vault, cx),
+                cx,
+            ),
+            self.button(
+                "settings-attachments-same",
+                "Same folder as current file",
+                place == Place::Same,
+                |this, _, cx| this.choose_attachments(Place::Same, cx),
+                cx,
+            ),
+            self.button(
+                "settings-attachments-sub",
+                "Subfolder under current folder",
+                place == Place::Sub,
+                |this, _, cx| this.choose_attachments(Place::Sub, cx),
+                cx,
+            ),
+            self.button(
+                "settings-attachments-folder",
+                "A folder",
+                place == Place::Folder,
+                |this, _, cx| this.choose_attachments(Place::Folder, cx),
+                cx,
+            ),
+        ];
+        let new_field = (self.new_place == Place::Folder).then(|| self.field(FieldId::NewFolder, window, cx));
+        let attachment_field = match self.attachment_place {
+            Place::Sub => Some(self.field(FieldId::AttachSub, window, cx)),
+            Place::Folder => Some(self.field(FieldId::AttachFolder, window, cx)),
+            _ => None,
+        };
+        let deleted = [
+            ("settings-deleted-vault", "Olivine trash (.trash folder)", Trash::Vault),
+            ("settings-deleted-system", "System trash", Trash::System),
+            ("settings-deleted-permanent", "Permanently delete", Trash::Permanent),
+        ]
+        .into_iter()
+        .map(|(key, label, trash)| {
+            self.button(
+                key,
+                label,
+                self.deleted_files == trash,
+                move |this, _, cx| this.set_deleted_files(trash, cx),
+                cx,
+            )
+        })
+        .collect::<Vec<_>>();
+        vec![
+            Item::row(
+                "new-note-location",
+                "Default location for new notes",
+                "Where a new note is made.",
+                stack(button_group(new), new_field),
+            ),
+            Item::row(
+                "attachment-location",
+                "Default location for new attachments",
+                "Where pasted and dropped files are put.",
+                stack(button_group(attachments), attachment_field),
+            ),
+            Item::row("deleted-files", "Deleted files", "Where a deleted file goes.", button_group(deleted)),
+            Item::row(
+                "web-pictures",
+                "Load pictures from the web",
+                "The server of a picture learns that the note was opened.",
+                self.switch(
+                    "settings-web-pictures",
+                    self.load_web_pictures,
+                    |this, _, cx| this.toggle_web_pictures(cx),
+                    cx,
+                ),
+            ),
+            Item::row(
+                "web-viewer-links",
+                "Open web links in the web viewer",
+                "Open web pages in a tab instead of in the default browser.",
+                self.switch(
+                    "settings-web-viewer-links",
+                    self.web_viewer_links,
+                    |this, _, cx| this.toggle_web_viewer_links(cx),
+                    cx,
+                ),
+            ),
+        ]
+    }
+}

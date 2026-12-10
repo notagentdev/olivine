@@ -277,6 +277,8 @@ fn the_switch_of_the_settings_shows_and_hides_mentions(cx: &mut TestAppContext) 
     repaint(cx);
     assert_eq!(mentions(cx, &ws).len(), 1);
     press(cx, "secondary-,");
+    click(cx, "settings-section-editor");
+    repaint(cx);
     click(cx, "settings-mentions");
     repaint(cx);
     assert!(mentions(cx, &ws).is_empty());

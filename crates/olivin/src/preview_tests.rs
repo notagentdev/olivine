@@ -237,6 +237,8 @@ fn the_setting_turns_the_popover_off_and_the_switch_writes_it(cx: &mut TestAppCo
 
     cx.simulate_keystrokes("secondary-,");
     repaint(cx);
+    click(cx, "settings-section-editor");
+    repaint(cx);
     click(cx, "settings-page-preview");
     repaint(cx);
     assert_eq!(saved(&_fixture)["page_preview"], true);
@@ -247,6 +249,8 @@ fn the_setting_turns_the_popover_off_and_the_switch_writes_it(cx: &mut TestAppCo
     assert!(shown(cx, &ws).is_some());
 
     cx.simulate_keystrokes("secondary-,");
+    repaint(cx);
+    click(cx, "settings-section-editor");
     repaint(cx);
     click(cx, "settings-page-preview");
     repaint(cx);
