@@ -831,7 +831,8 @@ impl Workspace {
 
     fn centre_width(&self, window: &Window) -> f32 {
         let right = if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
-        (f32::from(window.viewport_size().width) - RIBBON_WIDTH - self.sidebar_width - SPLITTER_WIDTH - right).max(0.)
+        let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
+        (f32::from(window.viewport_size().width) - ribbon - self.sidebar_width - SPLITTER_WIDTH - right).max(0.)
     }
 
     fn group_widths(&self, window: &Window) -> Vec<f32> {
@@ -1055,6 +1056,10 @@ impl Workspace {
                         .border_color(theme.border)
                         .child(group.bar.clone()),
                 )
+            })
+            .when(!self.tab_header_shown() && !self.groups.is_split(), |pane| {
+                // No header carries the chrome's focus, so the pane does.
+                pane.track_focus(&self.chrome)
             })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {

@@ -42,6 +42,9 @@ pub(crate) mod board_menu;
 pub(crate) mod board_picker;
 #[path = "bookmarks.rs"]
 mod bookmarks;
+#[cfg(test)]
+#[path = "chrome_switch_tests.rs"]
+mod chrome_switch_tests;
 #[path = "composer.rs"]
 mod composer;
 #[path = "counts.rs"]
@@ -1590,6 +1593,16 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Whether the header of a tab is drawn; the settings file says, the default is yes.
+    fn tab_header_shown(&self) -> bool {
+        self.settings.as_ref().is_none_or(|(_, settings)| settings.tab_header)
+    }
+
+    /// Whether the ribbon is drawn; the settings file says, the default is yes.
+    fn ribbon_shown(&self) -> bool {
+        self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
+    }
+
     /// Writes the workspace's current settings, keeping the hotkeys it read.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some((file, settings)) = &mut self.settings else { return };
@@ -1848,7 +1861,7 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(RIBBON_WIDTH
+                    .w(px(if self.ribbon_shown() { RIBBON_WIDTH } else { 0. }
                         + self.sidebar_width
                         + title.left_inset
                         + if split { SPLITTER_WIDTH } else { 0. }))
@@ -1927,6 +1940,10 @@ impl Workspace {
     fn view_header(&self, tab: Option<&Tab>, focused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if let Some(Tab { kind: TabKind::Web(web), .. }) = tab {
             return web.header(window, cx);
+        }
+        if !self.tab_header_shown() {
+            // No header: the document takes its place, and the pane carries the chrome's focus.
+            return div().into_any_element();
         }
         let theme = theme(cx).clone();
         let back_colour = if self.history.can_back() { theme.text_muted } else { theme.text_faint };
@@ -2480,7 +2497,10 @@ impl Workspace {
             return;
         }
         let minimum = self.groups.minimum_width().max(DOCUMENT_MIN_WIDTH);
-        let fixed = f32::from(window.bounds().size.width) - RIBBON_WIDTH - SPLITTER_WIDTH - minimum;
+        let fixed = f32::from(window.bounds().size.width)
+            - if self.ribbon_shown() { RIBBON_WIDTH } else { 0. }
+            - SPLITTER_WIDTH
+            - minimum;
         // The links panel is to the right of its splitter: it grows leftwards.
         let (delta, taken) = match drag.panel {
             Splitter::Sidebar => {
@@ -3076,8 +3096,11 @@ impl Workspace {
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
         let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
-        let (header, ribbon, centre) =
-            (self.header(&widths, window, cx), self.ribbon(cx), self.group_documents(&widths, window, cx));
+        let (header, ribbon, centre) = (
+            self.header(&widths, window, cx),
+            self.ribbon_shown().then(|| self.ribbon(cx)),
+            self.group_documents(&widths, window, cx),
+        );
         let tab_menu = self.tab_menu(cx);
         let graph_menu = self.graph_menu(cx);
         let board_menu = self.board_menu(cx);
@@ -3260,7 +3283,7 @@ impl Workspace {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_hidden()
-                    .child(ribbon)
+                    .children(ribbon)
                     .child(
                         div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
                     )
