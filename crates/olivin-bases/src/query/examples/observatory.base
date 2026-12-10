@@ -1,0 +1,29 @@
+filters:
+  and:
+    - file.inFolder("Observations")
+    - or:
+        - file.hasTag("survey")
+        - file.hasLink("Calibration")
+    - not:
+        - file.hasTag("simulated")
+        - file.hasTag("duplicate")
+formulas:
+  exposure: frames * seconds
+  caption: 'formula.exposure.toString() + " seconds captured"'
+properties:
+  note.station:
+    displayName: Observing station
+  formula.exposure:
+    displayName: Shutter time
+summaries:
+  framesRecorded: values.reduce(acc + value, 0)
+views:
+  - type: table
+    name: Exposure ledger
+    filters: frames >= 2
+    limit: 3
+    groupBy: {property: station, direction: DESC}
+    groupOrder: [Ridge, null, Basin, Coast]
+    sort: [{property: formula.exposure, direction: DESC}]
+    order: [file.name, note.station, frames, formula.exposure, formula.caption]
+    summaries: {frames: framesRecorded, formula.exposure: Sum}

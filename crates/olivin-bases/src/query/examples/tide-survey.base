@@ -1,0 +1,19 @@
+filters:
+  and:
+    - file.inFolder("Harbor logs")
+    - '/^Pier-[0-9]{2}$/.matches(file.basename)'
+formulas:
+  pole: 'number(file.basename.split("-")[1])'
+  waterline: '((heightCm - referenceCm) / 100).round(2)'
+properties:
+  formula.pole:
+    displayName: Gauge number
+  formula.waterline:
+    displayName: Waterline in meters
+views:
+  - type: table
+    name: Outer harbor gauges
+    limit: 2
+    sort: [{property: formula.pole, direction: DESC}]
+    order: [file.name, formula.pole, formula.waterline, file.ctime]
+    summaries: {formula.waterline: Max}

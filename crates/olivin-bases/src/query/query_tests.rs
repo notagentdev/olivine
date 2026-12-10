@@ -75,87 +75,121 @@ fn label(group: &Group) -> String {
 }
 
 #[test]
-fn bases_syntax_example() {
-    let mut book = note("Required Reading/Book.md", &["book"], &[("price", Number(12.0)), ("age", Number(2.0))]);
-    book.links.push(LinkRef {
-        target: "Textbook".into(),
+fn observatory_example() {
+    let observation = |path, tags: &[&str], station, frames, seconds| {
+        let mut properties = vec![("frames", Number(frames)), ("seconds", Number(seconds))];
+        if let Some(station) = station {
+            properties.push(("station", text(station)));
+        }
+        note(path, tags, &properties)
+    };
+    let mut receiver = observation("Observations/Receiver.md", &[], Some("Basin"), 3.0, 5.0);
+    receiver.links.push(LinkRef {
+        target: "Calibration".into(),
         display: None,
-        path: VaultPath::new("Textbook.md"),
+        path: VaultPath::new("Calibration.md"),
         embed: false,
     });
     let files = vault([
-        book,
-        note("Required Reading/Tagged.md", &["tag"], &[("price", Number(15.0)), ("age", Number(3.0))]),
-        note("Required Reading/Untagged.md", &[], &[("price", Number(11.0)), ("age", Number(5.0))]),
-        note("Archived.md", &[], &[("price", Number(9.0)), ("status", text("done"))]),
-        note("Textbook.md", &[], &[]),
+        observation("Observations/Array.md", &["survey"], Some("Ridge"), 4.0, 6.0),
+        receiver,
+        observation("Observations/Roaming.md", &["survey"], None, 2.0, 6.0),
+        observation("Observations/Coast.md", &["survey"], Some("Coast"), 2.0, 4.0),
+        observation("Observations/Model.md", &["survey", "simulated"], None, 50.0, 6.0),
+        observation("Observations/Draft.md", &["survey", "duplicate"], None, 50.0, 6.0),
+        observation("Observations/Blink.md", &["survey"], None, 1.0, 6.0),
+        observation("Observations/Unlisted.md", &[], None, 50.0, 6.0),
+        observation("Storage/Array.md", &["survey"], None, 50.0, 6.0),
+        note("Calibration.md", &[], &[]),
     ]);
-    let result = query(include_str!("examples/syntax.base"), &files);
+    let result = query(include_str!("examples/observatory.base"), &files);
     assert!(result.problems.is_empty(), "{:?}", result.problems);
-    assert_eq!(result.total, 2);
-    assert_eq!(result.groups.iter().map(label).collect::<Vec<_>>(), ["3", "2"]);
-    assert_eq!(rows(&result.groups[0]), ["Required Reading/Tagged.md"]);
-    assert_eq!(rows(&result.groups[1]), ["Required Reading/Book.md"]);
-    assert_eq!(result.columns[1].name, "Extension");
-    assert_eq!(result.columns[4].name, "Price");
-    assert_eq!(result.groups[0].rows[0].cells[4].display(), "15.00 dollars");
+    assert_eq!(result.total, 4);
+    assert_eq!(result.groups.iter().map(label).collect::<Vec<_>>(), ["Ridge", "", "Basin", "Coast"]);
+    assert_eq!(rows(&result.groups[0]), ["Observations/Array.md"]);
+    assert_eq!(rows(&result.groups[1]), ["Observations/Roaming.md"]);
+    assert_eq!(rows(&result.groups[2]), ["Observations/Receiver.md"]);
+    assert!(result.groups[3].rows.is_empty());
+    assert_eq!(result.columns[1].name, "Observing station");
+    assert_eq!(result.columns[3].name, "Shutter time");
+    assert_eq!(result.groups[0].rows[0].cells[4].display(), "24 seconds captured");
+    assert_eq!(result.summaries[2].as_ref().unwrap().value, Value::Number(9.0));
+    assert_eq!(result.summaries[3].as_ref().unwrap().value, Value::Number(51.0));
 }
 
 #[test]
-fn task_tracker_example() {
+fn kiln_example() {
+    let firing = |path, kiln, hours, trays, released| {
+        note(
+            path,
+            &["ceramics"],
+            &[
+                ("kiln", text(kiln)),
+                ("started", text("2026-01-05")),
+                ("fireHours", Number(hours)),
+                ("shelves", Number(2.0)),
+                ("traysPerShelf", Number(trays)),
+                ("released", Checkbox(released)),
+            ],
+        )
+    };
     let files = vault([
-        note(
-            "Alpha.md",
-            &["task"],
-            &[("status", text("planned")), ("due", text("2026-01-16")), ("priority", Number(2.0))],
-        ),
-        note(
-            "Beta.md",
-            &["task"],
-            &[("status", text("planned")), ("due", text("2026-01-06")), ("priority", Number(1.0))],
-        ),
-        note("Gamma.md", &["task"], &[("status", text("active")), ("due", text("2026-01-10"))]),
-        note("Finished.md", &["task"], &[("status", text("done"))]),
-        note("Other.md", &[], &[("status", text("planned"))]),
-        note("NotANote.pdf", &["task"], &[("status", text("planned"))]),
+        firing("Anise.md", "Brick", 4.0, 4.0, false),
+        firing("Saffron.md", "Brick", 4.0, 6.0, false),
+        firing("Indigo.md", "Porcelain", 2.0, 1.0, false),
+        firing("Juniper.md", "Brick", 3.0, 2.0, true),
+        firing("Duplicate.pdf", "Brick", 2.0, 1.0, false),
     ]);
-    let base = BaseFile::parse(include_str!("examples/tasks.base")).unwrap();
-    let active = run(&base, &base.views[0], &[], &files, None, now(), "");
-    assert!(active.problems.is_empty());
-    assert_eq!(active.groups.iter().map(label).collect::<Vec<_>>(), ["active", "planned"]);
-    assert_eq!(rows(&active.groups[0]), ["Gamma.md"]);
-    assert_eq!(rows(&active.groups[1]), ["Beta.md", "Alpha.md"]);
-    assert_eq!(active.columns[1].name, "Status");
-    assert_eq!(active.groups[1].rows[0].cells[2].display(), "🔴 High");
-    assert_eq!(active.groups[1].summaries[4].as_ref().unwrap().value, Value::Number(6.0));
-    let done = run(&base, &base.views[1], &[], &files, None, now(), "");
-    assert_eq!(rows(&done.groups[0]), ["Finished.md"]);
+    let base = BaseFile::parse(include_str!("examples/kiln.base")).unwrap();
+    let queue = run(&base, &base.views[0], &[], &files, None, now(), "");
+    assert!(queue.problems.is_empty());
+    assert_eq!(queue.groups.iter().map(label).collect::<Vec<_>>(), ["Brick", "Porcelain"]);
+    assert_eq!(rows(&queue.groups[0]), ["Saffron.md", "Anise.md"]);
+    assert_eq!(rows(&queue.groups[1]), ["Indigo.md"]);
+    assert_eq!(queue.columns[2].name, "Loading plan");
+    assert_eq!(queue.groups[0].rows[0].cells[2].display(), "Full load");
+    assert_eq!(queue.groups[0].rows[0].cells[3].display(), "2026-01-05 04:00:00");
+    assert_eq!(queue.groups[0].summaries[4].as_ref().unwrap().value, Value::Number(20.0));
+    let dispatch = run(&base, &base.views[1], &[], &files, None, now(), "");
+    assert_eq!(rows(&dispatch.groups[0]), ["Juniper.md"]);
 }
 
 #[test]
-fn reading_list_and_daily_notes_examples() {
-    let files = vault([
-        note("Zebra.md", &["book"], &[("status", text("to-read")), ("pages", Number(100.0))]),
-        note("Ant.md", &["article"], &[("status", text("reading")), ("pages", Number(5.0))]),
-        note("Dropped.md", &["book"], &[("status", text("dropped"))]),
-        note("Daily Notes/2026-01-02.md", &[], &[]),
-        note("Daily Notes/2026-01-01.md", &[], &[]),
-        note("Daily Notes/Template.md", &[], &[]),
-        note("2026-01-01.md", &[], &[]),
+fn seed_bank_and_tide_survey_examples() {
+    let seeds = vault([
+        note(
+            "Yarrow.md",
+            &["seed"],
+            &[("refrigerated", Checkbox(true)), ("packets", Number(3.0)), ("seedsPerPacket", Number(14.0))],
+        ),
+        note("Aspen.md", &[], &[("collector", text("Town nursery"))]),
+        note("Alder.md", &["seed"], &[("retired", Checkbox(true)), ("refrigerated", Checkbox(true))]),
     ]);
-    let base = BaseFile::parse(include_str!("examples/reading.base")).unwrap();
-    let library = run(&base, &base.views[0], &[], &files, None, now(), "");
-    assert!(library.problems.is_empty());
-    assert!(!library.grouped);
-    assert_eq!(rows(&library.groups[0]), ["Ant.md", "Zebra.md"]);
-    assert_eq!(library.groups[0].rows[0].cells[3].display(), "📖");
-    let reading = run(&base, &base.views[1], &[], &files, None, now(), "");
-    assert_eq!(rows(&reading.groups[0]), ["Zebra.md"]);
-    assert_eq!(reading.groups[0].rows[0].cells[3].display(), "200 min");
-    let daily = query(include_str!("examples/daily.base"), &files);
-    assert!(daily.problems.is_empty());
-    assert_eq!(rows(&daily.groups[0]), ["Daily Notes/2026-01-01.md", "Daily Notes/2026-01-02.md"]);
-    assert_eq!(daily.groups[0].rows[0].cells[2], Value::Number(5.0));
+    let base = BaseFile::parse(include_str!("examples/seed-bank.base")).unwrap();
+    let drawers = run(&base, &base.views[0], &[], &seeds, None, now(), "");
+    assert!(drawers.problems.is_empty());
+    assert!(!drawers.grouped);
+    assert_eq!(rows(&drawers.groups[0]), ["Aspen.md", "Yarrow.md"]);
+    assert_eq!(drawers.groups[0].rows[0].cells[2].display(), "Dry cabinet");
+    let cold_stock = run(&base, &base.views[1], &[], &seeds, None, now(), "");
+    assert_eq!(rows(&cold_stock.groups[0]), ["Yarrow.md"]);
+    assert_eq!(cold_stock.groups[0].rows[0].cells[2], Value::Number(42.0));
+
+    let gauge =
+        |path, height, reference| note(path, &[], &[("heightCm", Number(height)), ("referenceCm", Number(reference))]);
+    let gauges = vault([
+        gauge("Harbor logs/Pier-03.md", 250.0, 80.0),
+        gauge("Harbor logs/Pier-07.md", 222.0, 98.0),
+        gauge("Harbor logs/Pier-05.md", 193.0, 81.0),
+        gauge("Harbor logs/Pier-Guide.md", 200.0, 100.0),
+        gauge("Draft gauges/Pier-08.md", 220.0, 100.0),
+    ]);
+    let survey = query(include_str!("examples/tide-survey.base"), &gauges);
+    assert!(survey.problems.is_empty());
+    assert_eq!(survey.total, 3);
+    assert_eq!(rows(&survey.groups[0]), ["Harbor logs/Pier-07.md", "Harbor logs/Pier-05.md"]);
+    assert_eq!(survey.groups[0].rows[0].cells[1], Value::Number(7.0));
+    assert_eq!(survey.summaries[2].as_ref().unwrap().value, Value::Number(1.24));
 }
 
 #[test]
