@@ -10,11 +10,14 @@ use olivin_agent_api::{
 };
 use serde_json::{Map, Value, json};
 
+mod mcp;
+
 const CLIENT_NAME: &str = "olivin-cli";
 
 const USAGE: &str = "\
 usage: olivin-cli [--vault <path>] [--profile <name> | --token <token>] <method> [<param>=<value> ...]
        olivin-cli methods | vaults | events [<kind> ...]
+       olivin-cli [--vault <path>] [--profile <name> | --token <token>] mcp
 a text param written @<file> reads a file, - reads standard input
 ";
 
@@ -97,6 +100,7 @@ enum Request {
     Methods,
     Vaults,
     Events(Vec<String>),
+    Mcp,
     Call { method: &'static Method, params: Map<String, Value> },
 }
 
@@ -127,6 +131,7 @@ fn execute(
             Ok(())
         }
         Request::Events(kinds) => events(run_dir, agents_file, &surroundings, &kinds, stdout),
+        Request::Mcp => mcp::serve(run_dir, agents_file, &surroundings, stdin, stdout).map_err(io_failure),
         Request::Call { method, params } => {
             let mut client = client_for(run_dir, agents_file, &surroundings)?;
             let result = client.call(method.name, params).map_err(client_failure)?;
@@ -166,6 +171,8 @@ fn parse(args: &[String], stdin: &mut dyn Read) -> Result<(Options, Request), Fa
         "methods" => Ok((options, Request::Methods)),
         "vaults" => Ok((options, Request::Vaults)),
         "events" => Ok((options, Request::Events(rest.to_vec()))),
+        "mcp" if rest.is_empty() => Ok((options, Request::Mcp)),
+        "mcp" => Err(wrong_use("mcp takes no arguments")),
         other => {
             let Some(found) = method(other) else {
                 return Err(wrong_use(format!("olivin-cli has no method \"{other}\"")));
