@@ -4563,3 +4563,94 @@ impl Editor {
 
 - A name that holds `/` or `\` is refused by every rename of a file (`rename_target`), in the title and in the
   file tree: a rename never moves a file into another folder.
+
+### Stage 8, seventh set: the translucent window, the notice of a slow start
+
+Obsidian's options "Translucent window" and "Notify if startup takes longer than expected" (o). A value marked (c)
+is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `translucent_window` | bool, `false` (o: an effect that is turned on) | Appearance, `translucent-window` | "Translucent window" | switch `settings-translucent-window` |
+| `startup_notice` | bool, `false` (c: no notice, as today) | General, `startup-notice` | "Notify if startup takes longer than expected" | switch `settings-startup-notice` |
+
+- `translucent-window` is the last row of the page Appearance, after "Font size". `startup-notice` is the last row
+  of the page General, after the row `version`.
+- Events: `SettingsEvent::TranslucentWindow(bool)`, `SettingsEvent::StartupNotice(bool)`. `settings.get` and
+  `settings.set` of the agent API know both keys.
+
+**Translucent window** (o: "Turn on translucency effect to enhance a sense of depth."; the help names macOS as the
+system the effect is made for).
+
+- On: the window asks the system for `WindowBackgroundAppearance::Blurred` (`Window::set_background_appearance`),
+  and the app draws the ribbon, the sidebar, the header, the right panel and the status bar with their theme
+  colour at the alpha `TRANSLUCENT_ALPHA = 0.75` (c). What shows behind them is the part of the system.
+- The content of the tabs (the centre under the header) stays opaque (c): the text of a note keeps its contrast.
+- Between the desktop and a translucent part there is one layer with the alpha, not two above each other: the root
+  of the window paints no opaque colour under a translucent part.
+- Off: `WindowBackgroundAppearance::Opaque`, and every colour as the theme gives it: the look of today.
+- A change takes effect at once, with no restart. A start with the setting on has it from the first frame of the
+  workspace. The vault picker and the loading screen stay opaque (c). Dialogs, menus and floating lists stay opaque.
+
+**The notice of a slow start** (o: "displays a notification if startup is unusually slow. The notification
+includes diagnostic information about what's causing the delay"; a control beside the setting shows the time).
+
+- The app measures every start of a vault: from the start of the process (for a vault chosen in the picker: from
+  that choice) to the first frame that shows the workspace. It keeps the whole time and its parts: the time before
+  the load of the vault, the load of the vault (`Session::load`), and the time from the loaded vault to that frame.
+- The row `startup-notice` shows the last measured start as a line of its own (selector `startup-time`), with the
+  switch on or off: the whole time and the parts in seconds with one decimal place, for example
+  "Last start: 1.4 s (before the vault 0.2 s, vault 0.9 s, first frame 0.3 s)".
+- With the switch on, a start that took longer than `SLOW_START = 5 s` (c) is reported once in the status bar
+  (`Workspace::report`), with the same times. With the switch off nothing is reported.
+- Nothing of the measure is written to a file.
+
+### Stage 8, seventh set: the width of a tab, strict line breaks (olivin-editor)
+
+Obsidian's options "Indent visual width" and "Strict line breaks" (o), as two behaviours of the editor. The app
+switches them in a later set. A value marked (c) is chosen.
+
+```rust
+impl Editor {
+    /// How many spaces wide a tab character is drawn, kept within `1..=16` (c). A new editor has 4 (c: the
+    /// editor counts a tab as four columns today, `renumber.rs`).
+    pub fn set_tab_width(&mut self, columns: u8, cx: &mut Context<Self>);
+    pub fn tab_width(&self) -> u8;
+    /// Whether the Reading view draws a single line break inside a paragraph as a space. A new editor has
+    /// `false`.
+    pub fn set_strict_line_breaks(&mut self, strict: bool, cx: &mut Context<Self>);
+    pub fn strict_line_breaks(&self) -> bool;
+}
+```
+
+**The width of a tab** (o: "Number of spaces a tab character will render as.").
+
+- A tab character is drawn as empty room up to the next tab stop. Tab stops stand every `columns` widths of a
+  space, in the face of that place, counted from the start of the text of the line. So a tab at the start of a
+  line is as wide as `columns` spaces.
+- It holds wherever a tab is drawn as text, in all three modes: in Source mode, in a code block, inside a line of
+  running text.
+- The caret, a click, a selection, the marks of the search and the input method treat the tab as one character: a
+  click on its left half puts the caret before it, a click on its right half behind it.
+- The inset of a list level in Live Preview and in Reading view stays `blocks::list::INDENT` (c), and the nesting
+  level of a line stays what Markdown gives (a tab counts as four columns there).
+- A changed width makes the layout again once. The text, the caret, the selection, the scroll position and the
+  undo history stay.
+
+**Strict line breaks** (o: "Markdown specs ignore single line breaks in reading view. Turn this off to make single
+line breaks visible.").
+
+- Off: every line of the source is a line of its own in every mode: the look of today.
+- On, in Reading view only: a line break that Markdown reads as a soft break (the next line goes on with the same
+  paragraph: in running text, in a list item, in a quote) is drawn as one space. The paragraph runs on and wraps at
+  the column.
+- A hard break still starts a new row (o): two or more spaces at the end of the line, a backslash at the end of
+  the line, `<br>`.
+- What is no soft break stays as it is: a blank line, a heading, the start of a list item, a table row, a code
+  line, the front matter, math.
+- In the joined text everything works as in Reading view today: a click follows a link, a task box is ticked, a
+  selection is copied as the source with its line breaks, the search marks every match, and the place in the note
+  stays when the mode changes.
+- Live Preview and Source mode never join lines.
+- `olivin-markdown` may gain one read-only way to tell where the soft breaks of a text are; its name goes into
+  this section afterwards.
