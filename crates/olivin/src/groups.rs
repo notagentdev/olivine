@@ -1053,7 +1053,7 @@ impl Workspace {
             })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {
-                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, cx)),
+                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, false, cx)),
                 _ => None,
             }))
             .child(body);

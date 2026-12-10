@@ -42,6 +42,7 @@ commands! {
     NewNote, "file:new-note", "New note", Some("secondary-n");
     NewWhiteboard, "file:new-whiteboard", "New whiteboard", Some("secondary-shift-n");
     CreateBase, "bases:create", "Bases: Create new base", None;
+    InsertBase, "bases:insert", "Bases: Insert new base", None;
     AddBaseView, "bases:add-view", "Bases: Add view", None;
     CloseTab, "workspace:close", "Close tab", Some("secondary-w");
     CloseVault, "app:close-vault", "Close vault", None;

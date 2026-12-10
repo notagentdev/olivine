@@ -86,7 +86,9 @@ impl Workspace {
         let Some((kind, save)) = self.build_view(&target, false, window, cx) else { return };
         if new_tab {
             self.push_tab(target, kind, save, group, window, cx);
-        } else if let Some(tab) = self.tabs.get_mut(index) {
+        } else {
+            self.forget_passage_tab(index);
+            let Some(tab) = self.tabs.get_mut(index) else { return };
             *tab = Tab { kind, save, pinned: tab.pinned, ..Tab::new(group, target) };
             self.connect_view(index, window, cx);
             self.activate(index, window, cx);
@@ -125,13 +127,7 @@ impl Workspace {
             Ok(result) => result,
             Err(error) => return self.report(format!("cannot save {path}: {error}"), cx),
         };
-        let change = self.session.saved_document(path, &text);
-        if matches!(result, TabWrite::Protected) {
-            self.report(format!("{} changed on disk; that version is in the file recovery", path.file_name()), cx);
-        } else {
-            self.take_snapshot(path.clone(), text, cx);
-        }
-        self.changed(change, cx);
+        self.saved_document(path.clone(), text, result, cx);
     }
 
     pub(super) fn new_base_note(

@@ -255,6 +255,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "web-viewer:copy-address",
         "web-viewer:open-in-browser",
         "bases:create",
+        "bases:insert",
         "bases:add-view",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();

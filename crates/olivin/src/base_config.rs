@@ -75,7 +75,13 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let Some(view) = base.current() else { return vec![] };
         match bar {
-            Bar::Views => Self::base_views_rows(owner, base, view, cx),
+            Bar::Views => {
+                let embedded = self
+                    .base_index(owner)
+                    .and_then(|index| self.tabs.get(index))
+                    .is_some_and(|tab| matches!(tab.kind, TabKind::Note(_)));
+                Self::base_views_rows(owner, base, view, embedded, cx)
+            }
             Bar::Results => Self::base_results_rows(owner, view, cx),
             Bar::Sort => Self::base_sort_rows(owner, view, cx),
             Bar::Group => Self::base_group_rows(owner, base, view, cx),
@@ -83,7 +89,13 @@ impl Workspace {
         }
     }
 
-    fn base_views_rows(owner: EntityId, base: &BaseTab, view: &View, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn base_views_rows(
+        owner: EntityId,
+        base: &BaseTab,
+        view: &View,
+        embedded: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let Ok(file) = &base.file else { return vec![] };
         let colors = theme(cx).clone();
         let mut rows = vec![heading("Views", &colors).into_any_element()];
@@ -99,7 +111,14 @@ impl Workspace {
                     },
                     cx,
                 );
+                if embedded {
+                    this.dismiss_base_menu(cx);
+                }
             });
+            if embedded {
+                rows.push(element(main));
+                continue;
+            }
             rows.push(actions(
                 main,
                 [
@@ -138,6 +157,9 @@ impl Workspace {
                     }),
                 ],
             ));
+        }
+        if embedded {
+            return rows;
         }
         rows.push(element(row("base-views-add", "Add view", false, cx, move |this, _, cx| {
             this.add_base_view(owner, cx)

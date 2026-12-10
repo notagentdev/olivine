@@ -24,7 +24,7 @@ fn beneath(click: &ClickEvent) -> Point<Pixels> {
 }
 
 impl Workspace {
-    pub(super) fn base_toolbar(base: &BaseTab, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn base_toolbar(base: &BaseTab, embedded: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let owner = base.view.entity_id();
         let colors = theme(cx).clone();
         let view = base.current();
@@ -103,7 +103,7 @@ impl Workspace {
         )
         .child(switch)
         .child(div().flex_1())
-        .children(buttons.into_iter().map(|(bar, key, label, icon, active)| {
+        .children(buttons.into_iter().filter(|_| !embedded).map(|(bar, key, label, icon, active)| {
             let id = format!("base-toolbar-{key}");
             let color = if active { colors.accent_text } else { colors.text_muted };
             chrome_icon_button(id.clone(), icon, &colors, color, colors.text)
@@ -114,29 +114,31 @@ impl Workspace {
                 }))
         }))
         .child(search_control)
-        .child(
-            named(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .px_1()
-                    .rounded(RADIUS_S)
-                    .cursor_pointer()
-                    .hover(|style| style.bg(colors.surface_hover))
-                    .child(icon(IconName::Add).size(px(16.)))
-                    .child("New"),
-                "base-toolbar-new",
+        .when(!embedded, |toolbar| {
+            toolbar.child(
+                named(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .px_1()
+                        .rounded(RADIUS_S)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(colors.surface_hover))
+                        .child(icon(IconName::Add).size(px(16.)))
+                        .child("New"),
+                    "base-toolbar-new",
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let folder = this
+                        .base_index(owner)
+                        .and_then(|i| this.tabs.get(i))
+                        .and_then(Tab::path)
+                        .and_then(VaultPath::parent);
+                    this.new_base_note(folder.as_ref(), &[], window, cx);
+                })),
             )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                let folder = this
-                    .base_index(owner)
-                    .and_then(|i| this.tabs.get(i))
-                    .and_then(Tab::path)
-                    .and_then(VaultPath::parent);
-                this.new_base_note(folder.as_ref(), &[], window, cx);
-            })),
-        )
+        })
     }
 
     fn open_base_bar(
