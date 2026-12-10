@@ -7,12 +7,12 @@ use gpui::{
     Entity, Keystroke, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point,
     px,
 };
-use olivin_vault::{Snapshots, format, moment_at};
+use olivin_vault::{Snapshots, VaultEvent, format, moment_at};
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, click, disk, double_click, drag, opening, path, repaint, row_of, start,
-    status, text, titles, workspace,
+    Fixture, active_path, advance, apply, bounds, click, disk, double_click, drag, opening, path, repaint, row_of,
+    start, status, tabs, text, titles, workspace,
 };
 use crate::workspace::{Workspace, recovery::RecoveryView};
 
@@ -96,6 +96,8 @@ fn a_save_takes_snapshots_only_at_the_configured_interval(cx: &mut TestAppContex
     press(cx, "secondary-s");
     let second = disk(&fixture, "a.md");
     assert_ne!(first, second);
+    assert_eq!(text(cx, &workspace), Some(second.clone()));
+    assert_eq!(status(cx, &workspace), None);
     assert_eq!(history(&store, "a.md"), [(NOW, first.clone())]);
 
     workspace.update(cx, |workspace, _| workspace.set_snapshot_time(NOW + 301));
@@ -115,6 +117,118 @@ fn disabling_recovery_leaves_saves_working_without_snapshots(cx: &mut TestAppCon
     assert_ne!(disk(&fixture, "a.md"), "one");
     assert_eq!(text(cx, &workspace), Some(disk(&fixture, "a.md")));
     assert!(copies(&fixture).notes().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn a_save_keeps_an_outside_edit_even_when_recovery_is_off(cx: &mut TestAppContext) {
+    for recovery_on in [true, false] {
+        let fixture = Fixture::new(&[("a.md", "one")]);
+        let store = copies(&fixture);
+        seed(&store, "a.md", NOW - 1, "one");
+        let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+        if !recovery_on {
+            recovery_settings(cx);
+            click_on(cx, "settings-recovery-on");
+            press(cx, "escape");
+        }
+        input(cx, "z");
+        fs::write(fixture.root.join("a.md"), "outside").unwrap();
+        // Save before applying any watcher event.
+        press(cx, "secondary-s");
+        assert_eq!(disk(&fixture, "a.md"), "zone");
+        assert_eq!(history(&store, "a.md"), [(NOW, "outside".to_owned()), (NOW - 1, "one".to_owned())]);
+        assert_eq!(
+            status(cx, &workspace).as_deref(),
+            Some("a.md changed on disk; that version is in the file recovery")
+        );
+        assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+        if !recovery_on {
+            let view = open_recovery(cx, &workspace);
+            assert_eq!(selected(cx, &view), (Some("a.md".into()), Some("outside".into())));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_save_waits_for_a_snapshot_before_overwriting_an_outside_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let folder = fixture.dir.path().join("copies");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    fs::write(&folder, "not a folder").unwrap();
+    input(cx, "z");
+    fs::write(fixture.root.join("a.md"), "outside").unwrap();
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "outside");
+    assert_eq!(text(cx, &workspace).as_deref(), Some("zone"));
+    assert_eq!(tabs(cx, &workspace), [("a".into(), true)]);
+    let message = status(cx, &workspace).unwrap();
+    assert!(message.starts_with("cannot save a.md: cannot keep the version on disk in file recovery:"), "{message}");
+
+    fs::remove_file(folder).unwrap();
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zone");
+    assert_eq!(history(&copies(&fixture), "a.md"), [(NOW, "outside".to_owned())]);
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+}
+
+#[gpui::test]
+fn saving_an_identical_disk_version_does_not_write_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    input(cx, "z");
+    fs::write(fixture.root.join("a.md"), "zone").unwrap();
+    press(cx, "secondary-s");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.note_writes_for_test()), 0);
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+    assert_eq!(status(cx, &workspace), None);
+
+    input(cx, "z");
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zzone");
+    assert_eq!(status(cx, &workspace), None);
+    assert_eq!(history(&copies(&fixture), "a.md"), [(NOW, "zone".to_owned())]);
+}
+
+#[gpui::test]
+fn saving_in_both_tabs_uses_the_same_disk_base(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    press(cx, "secondary-p");
+    input(cx, "Split right");
+    press(cx, "enter");
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 1, "one");
+
+    input(cx, "z");
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zone");
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false), ("a".into(), false)]);
+    assert_eq!(status(cx, &workspace), None);
+
+    click_on(cx, "group-0-tab-0-label");
+    input(cx, "x");
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zxone");
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false), ("a".into(), false)]);
+    assert_eq!(status(cx, &workspace), None);
+    assert_eq!(history(&store, "a.md"), [(NOW - 1, "one".to_owned())]);
+}
+
+#[gpui::test]
+fn saving_after_a_reload_uses_the_reloaded_base(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 1, "one");
+    fs::write(fixture.root.join("a.md"), "outside").unwrap();
+    apply(cx, &workspace, vec![VaultEvent::Changed(path("a.md"))]);
+    assert_eq!(text(cx, &workspace).as_deref(), Some("outside"));
+    input(cx, "z");
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zoutside");
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+    assert_eq!(status(cx, &workspace), None);
+    assert_eq!(history(&store, "a.md"), [(NOW - 1, "one".to_owned())]);
 }
 
 #[gpui::test]

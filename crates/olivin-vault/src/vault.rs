@@ -106,6 +106,16 @@ impl Vault {
         self.write_bytes(path, text.as_bytes())
     }
 
+    /// Writes `text` as [`Vault::write`] does, but only if the file holds `expected`.
+    /// A missing file returns the original read error. A change by another program
+    /// between the read and the write is not detected.
+    pub fn replace(&self, path: &VaultPath, expected: &str, text: &str) -> Result<(), VaultError> {
+        if self.read(path)? != expected {
+            return Err(VaultError::Changed(path.clone()));
+        }
+        self.write(path, text)
+    }
+
     /// Writes `bytes` atomically, as [`Vault::write`] does.
     pub fn write_bytes(&self, path: &VaultPath, bytes: &[u8]) -> Result<(), VaultError> {
         Ok(atomic_write(&path.to_fs(&self.root), bytes)?)

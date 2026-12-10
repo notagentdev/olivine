@@ -13,6 +13,8 @@ pub enum VaultError {
     NotADirectory(PathBuf),
     /// A rename or creation target is already taken.
     AlreadyExists(VaultPath),
+    /// A replacement found a different version on disk.
+    Changed(VaultPath),
     /// A note name that cannot be a file name.
     InvalidName(String),
 }
@@ -23,6 +25,7 @@ impl fmt::Display for VaultError {
             Self::Io(error) => write!(f, "{error}"),
             Self::NotADirectory(path) => write!(f, "not a directory: {}", path.display()),
             Self::AlreadyExists(path) => write!(f, "already exists: {path}"),
+            Self::Changed(path) => write!(f, "{path} changed on disk"),
             Self::InvalidName(name) => write!(f, "invalid note name: {name:?}"),
         }
     }

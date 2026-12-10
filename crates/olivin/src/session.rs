@@ -214,7 +214,7 @@ impl Session {
         Ok(self.wrote(path, text))
     }
 
-    /// Tells the entries and the index about a note that was just written.
+    /// Updates the entries and index with a note's current text.
     fn wrote(&mut self, path: &VaultPath, text: &str) -> Change {
         let mut change = Change { paths: vec![path.clone()], ..Change::default() };
         change.entries = self.insert_entry(path.clone(), false);
@@ -236,9 +236,17 @@ impl Session {
             return self.save_note(path, text);
         }
         self.vault.write(path, text)?;
+        Ok(self.saved_document(path, text))
+    }
+
+    /// Records a tab save, including when its text was already on disk.
+    pub(crate) fn saved_document(&mut self, path: &VaultPath, text: &str) -> Change {
+        if path.kind() == FileKind::Note {
+            return self.wrote(path, text);
+        }
         let is_new = self.insert_entry(path.clone(), false);
         self.index.add_file(path.clone());
-        Ok(Change { entries: is_new, graph: is_new, paths: vec![path.clone()] })
+        Change { entries: is_new, graph: is_new, paths: vec![path.clone()] }
     }
 
     /// Creates an empty note under a free name.
@@ -318,7 +326,7 @@ impl Session {
             moves.push((entry.path.clone(), target));
         }
 
-        // The rewritten texts, by the path each note has after the move.
+        // The original and rewritten texts, by the path each note has after the move.
         let mut failed = Vec::new();
         let mut written = BTreeMap::new();
         for (path, edits) in self.link_edits(&moves) {
@@ -331,8 +339,8 @@ impl Session {
                 }
             };
             match rewritten(&text, &edits) {
-                Some(text) => {
-                    written.insert(new_path, text);
+                Some(replacement) => {
+                    written.insert(new_path, (text, replacement));
                 }
                 None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
             }
@@ -340,7 +348,7 @@ impl Session {
 
         // The files move as one: moving a folder takes everything below it along.
         self.vault.rename(from, to)?;
-        written.retain(|path, text| match self.vault.write(path, text) {
+        written.retain(|path, (expected, text)| match self.vault.replace(path, expected, text) {
             Ok(()) => true,
             Err(error) => {
                 failed.push((path.clone(), error.to_string()));
@@ -361,7 +369,7 @@ impl Session {
             }
             self.insert_entry(new_path, entry.is_dir);
         }
-        for (path, text) in &written {
+        for (path, (_, text)) in &written {
             touched.insert(path.clone());
             self.set_note(path.clone(), text);
         }
