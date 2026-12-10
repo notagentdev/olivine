@@ -63,9 +63,16 @@ toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel 
 - The picker and the loading screen have the same strip at their top, 40 high, with nothing in it but the caption
   buttons where the app draws them: the window can be moved, minimised and closed on every screen.
 
+**Themes.** The colours come from a theme file (the format and the twelve built-in themes of NotMux; the rule is
+in `docs/contracts.md`, "Stage 5, wave 9"). The page, the header and the title bar have one colour: the page colour
+of the theme. Panels, hovered rows, buttons and lines are that colour mixed with a share of the text colour, so
+every theme gives the same steps. Where this file names a hex value of the dark or the light theme, it is the value
+of the base that a theme file does not replace.
+
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
 200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
-- The active tab: background `background`, text `text`, the two top corners `RADIUS_M` (m). The header has no bottom
+- The active tab: a card, background `surface` with a line of 1 in `border` at its top and its sides, text `text`,
+  the two top corners `RADIUS_M` (c: the strip has the colour of the page, so the tab cannot be the page). The header has no bottom
   border, so the active tab runs into the document below it (m).
 - Other tabs: no background, text `text_muted` (m); under the pointer `surface_hover` with `RADIUS_S` (c). Between two
   tabs that are both not active: a divider 1 wide, 16 high (m).

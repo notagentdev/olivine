@@ -2848,3 +2848,48 @@ The look is `docs/design.md`, "Window", "Title bar".
   Windows and Linux; the window menu on a right click. Known: gpui 0.2.2 has no `start_window_move` on macOS, so
   there the system alone moves the window, and a drag that starts on a tab inside the strip of the system may move
   the window (to be looked at in a window).
+
+### olivin-ui and olivin (the app): themes from theme files
+
+The look is `docs/design.md`, "Window", "Themes".
+
+- A theme is a JSON file in the format of the NotMux themes: `name`, `vars` (a name and its colour), `colors` (a
+  role and its colour), `export` (`pageBg`, `cardBg`, `infoBg`). A colour is `#rrggbb`, the name of a var, or the
+  empty text (the default text colour).
+- Built in, in this order: `dark`, `light`, `one-dark`, `one-light`, `tokyo-night`, `dracula`, `alucard`,
+  `anysphere`, `nord-midnight`, `nord-light`, `poimandres-dark`, `poimandres-light`. Their files are the files of
+  NotMux, unchanged, in `crates/olivin-ui/assets/themes/`, compiled into the app.
+- Custom: every `*.json` in the folder `themes` beside `settings.json`, listed after the built-in ones, sorted by
+  name. A built-in theme wins over a custom file of the same name. A file that cannot be read or resolved is not
+  listed, and the app says why on the error stream once.
+- `olivin-ui` gives the list of names and, for a name, the `Theme` (both without a gpui context, so tests can call
+  them), and sets the theme of the app by name. The fields of `Theme` and `theme(cx)` stay as they are: no view
+  changes for this.
+- The `Theme` of a file: the base is Olivin's dark theme when the page colour is dark (lightness 0.5 or less), else
+  the light one. Then these fields are replaced; every other field keeps the value of the base. "n %" is the page
+  colour mixed with n % of the text colour, per channel in RGB, opaque.
+
+  | Field | Value |
+  |---|---|
+  | `background`, `tab_strip` | `export.pageBg` |
+  | `surface` | 5 % |
+  | `surface_hover`, `control`, `badge` | 9 % |
+  | `border` | 12 % |
+  | `control_hover` | 14 % |
+  | `text` | `colors.text`; when that is empty, the text of the base |
+  | `text_muted`, `text_faint` | `colors.muted`, `colors.dim` |
+  | `accent`, `accent_text` | `colors.accent` |
+  | `accent_hover` | the accent mixed with 15 % of the text colour (c) |
+  | `on_accent` | the page colour |
+  | `selection` | the accent with alpha 0.4 |
+  | `error`, `warning`, `success` | the roles of the same name |
+
+- The setting `theme` holds `system` or a name. `system` is `light` while the system is light, else `dark`. A name
+  that is not in the list is `dark`. A settings file written before this (`system`, `dark`, `light`) means what it
+  meant.
+- The settings view lists "System" and every name of the list, one row each, built from the list
+  (`settings-theme-<name>`); a click sets the theme at once and saves it. The button of the ribbon goes on as
+  before: system, dark, light.
+- Not built: a selector with a preview on the arrow keys; the colours of a theme file for Markdown and code
+  (`md…`, `syntax…`) in the editor; colours of the graph, of the whiteboard and of the eight hues from a theme
+  file; reading a custom file again while the app runs.
