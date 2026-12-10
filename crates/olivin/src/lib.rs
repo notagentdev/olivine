@@ -21,6 +21,21 @@ fn chrome_color(mut color: Hsla, cx: &App) -> Hsla {
     color
 }
 
+/// The reader of the system clipboard's HTML, when the host installed one.
+struct HtmlPaste(Option<olivin_editor::HtmlSource>);
+impl gpui::Global for HtmlPaste {}
+
+/// Installs the reader of the system clipboard's HTML for the process: every
+/// note pastes HTML as Markdown while it is there, and none does without it.
+pub fn set_html_paste(source: Option<olivin_editor::HtmlSource>, cx: &mut App) {
+    cx.set_global(HtmlPaste(source));
+}
+
+/// The installed reader, for a note tab that keeps up with the setting.
+pub(crate) fn html_paste(cx: &App) -> Option<olivin_editor::HtmlSource> {
+    cx.try_global::<HtmlPaste>().and_then(|state| state.0.clone())
+}
+
 pub mod commands;
 pub mod footnotes;
 pub mod graph_bar;

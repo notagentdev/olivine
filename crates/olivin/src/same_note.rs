@@ -119,6 +119,7 @@ impl Workspace {
             editor.set_properties_hidden(self.properties_hidden, cx);
             editor.set_tab_width(self.indent_visual_width, cx);
             editor.set_strict_line_breaks(self.strict_line_breaks, cx);
+            editor.set_html_paste(self.html_source(cx), cx);
             editor.set_vim_keys(self.vim_keys, cx);
             editor.set_folds(&folds, cx);
             editor.set_scroll_top(scroll, cx);

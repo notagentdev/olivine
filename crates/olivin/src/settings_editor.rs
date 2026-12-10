@@ -203,6 +203,21 @@ impl SettingsView {
                 self.indent_stepper(cx),
             ),
             Item::row(
+                "convert-pasted-html",
+                "Convert pasted HTML to Markdown",
+                "Automatically convert HTML to Markdown when pasting from web pages. Use the paste-plain key to paste HTML without converting.",
+                self.switch(
+                    "settings-convert-pasted-html",
+                    self.convert_pasted_html,
+                    |this, _, cx| {
+                        this.convert_pasted_html = !this.convert_pasted_html;
+                        cx.emit(SettingsEvent::ConvertPastedHtml(this.convert_pasted_html));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "vim-keys",
                 "Vim key bindings",
                 "Use Vim key bindings when editing.",

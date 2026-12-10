@@ -341,6 +341,7 @@ impl Workspace {
         current.all_file_types = self.session.all_file_types;
         current.properties_hidden = self.properties_hidden;
         current.strict_line_breaks = self.strict_line_breaks;
+        current.convert_pasted_html = self.convert_pasted_html;
         current.vim_keys = self.vim_keys;
         current.indent_visual_width = self.indent_visual_width;
         current.inline_title = self.inline_title;
@@ -1143,6 +1144,7 @@ impl Workspace {
             "all_file_types" => SettingsEvent::AllFileTypes(next.all_file_types),
             "properties_in_document" => SettingsEvent::PropertiesHidden(next.properties_hidden),
             "strict_line_breaks" => SettingsEvent::StrictLineBreaks(next.strict_line_breaks),
+            "convert_pasted_html" => SettingsEvent::ConvertPastedHtml(next.convert_pasted_html),
             "vim_keys" => SettingsEvent::VimKeys(next.vim_keys),
             "indent_visual_width" => SettingsEvent::IndentVisualWidth(next.indent_visual_width),
             "accent" => SettingsEvent::Accent(next.accent),

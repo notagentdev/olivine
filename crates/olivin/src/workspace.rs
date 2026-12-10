@@ -406,6 +406,8 @@ pub struct Workspace {
     indent_visual_width: u8,
     /// Whether a soft line break is drawn as a space in the Reading view.
     strict_line_breaks: bool,
+    /// Whether Paste turns the HTML of the clipboard into Markdown.
+    convert_pasted_html: bool,
     /// Whether the note editors take Vim keys.
     vim_keys: bool,
     inline_title: bool,
@@ -674,6 +676,7 @@ impl Workspace {
             properties_hidden: false,
             indent_visual_width: settings::DEFAULT_INDENT_WIDTH,
             strict_line_breaks: false,
+            convert_pasted_html: true,
             vim_keys: false,
             inline_title: false,
             splitter_drag: None,
@@ -870,6 +873,7 @@ impl Workspace {
                     editor.set_properties_hidden(self.properties_hidden, cx);
                     editor.set_tab_width(self.indent_visual_width, cx);
                     editor.set_strict_line_breaks(self.strict_line_breaks, cx);
+                    editor.set_html_paste(self.html_source(cx), cx);
                     editor.set_vim_keys(self.vim_keys, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
@@ -1675,6 +1679,7 @@ impl Workspace {
         self.apply_all_file_types(settings.all_file_types, cx);
         self.apply_properties_hidden(settings.properties_hidden, cx);
         self.apply_line_settings(settings.strict_line_breaks, settings.indent_visual_width, cx);
+        self.apply_convert_pasted_html(settings.convert_pasted_html, cx);
         self.apply_vim_keys(settings.vim_keys, cx);
         self.apply_inline_title(settings.inline_title, cx);
         olivin_ui::set_accent(settings.accent, cx);
@@ -1722,6 +1727,7 @@ impl Workspace {
         settings.indent_visual_width = self.indent_visual_width;
         settings.strict_line_breaks = self.strict_line_breaks;
         settings.vim_keys = self.vim_keys;
+        settings.convert_pasted_html = self.convert_pasted_html;
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -1909,6 +1915,23 @@ impl Workspace {
                 view.update(cx, |view, cx| view.set_vim_keys(on, cx));
             }
         }
+    }
+
+    /// Gives every open note the reader of the clipboard's HTML, or takes it away.
+    fn apply_convert_pasted_html(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.convert_pasted_html = on;
+        let source = self.html_source(cx);
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_html_paste(source.clone(), cx));
+            }
+        }
+    }
+
+    /// The reader of the clipboard's HTML, when the setting asks for it and a
+    /// host installed one.
+    fn html_source(&self, cx: &App) -> Option<olivin_editor::HtmlSource> {
+        if self.convert_pasted_html { crate::html_paste(cx) } else { None }
     }
 
     fn new_link(&self) -> NewLink<'static> {
@@ -2517,6 +2540,7 @@ impl Workspace {
             all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
             strict_line_breaks: self.strict_line_breaks,
+            convert_pasted_html: self.convert_pasted_html,
             vim_keys: self.vim_keys,
             indent_visual_width: self.indent_visual_width,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
@@ -2668,6 +2692,10 @@ impl Workspace {
             }
             SettingsEvent::VimKeys(on) => {
                 self.apply_vim_keys(*on, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::ConvertPastedHtml(on) => {
+                self.apply_convert_pasted_html(*on, cx);
                 self.sync_note_settings(cx);
             }
             SettingsEvent::Accent(hue) => olivin_ui::set_accent(*hue, cx),
@@ -3953,6 +3981,17 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match &tab.kind {
                 TabKind::Note(view) => Some(view.read(cx).vim_keys()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Whether every open note editor converts pasted HTML, in tab order.
+    pub(crate) fn note_html_paste_for_test(&self, cx: &App) -> Vec<bool> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).html_paste()),
                 _ => None,
             })
             .collect()

@@ -96,6 +96,7 @@ pub(crate) enum SettingsEvent {
     AllFileTypes(bool),
     PropertiesHidden(bool),
     StrictLineBreaks(bool),
+    ConvertPastedHtml(bool),
     VimKeys(bool),
     IndentVisualWidth(u8),
     Accent(Option<Hue>),
@@ -138,6 +139,7 @@ pub(crate) struct Initial {
     pub all_file_types: bool,
     pub properties_hidden: bool,
     pub strict_line_breaks: bool,
+    pub convert_pasted_html: bool,
     pub vim_keys: bool,
     pub indent_visual_width: u8,
     pub deleted_files: Trash,
@@ -452,6 +454,7 @@ pub(crate) struct SettingsView {
     all_file_types: bool,
     properties_hidden: bool,
     strict_line_breaks: bool,
+    convert_pasted_html: bool,
     vim_keys: bool,
     indent_visual_width: u8,
     config: VaultConfig,
@@ -527,6 +530,7 @@ impl SettingsView {
             all_file_types: initial.all_file_types,
             properties_hidden: initial.properties_hidden,
             strict_line_breaks: initial.strict_line_breaks,
+            convert_pasted_html: initial.convert_pasted_html,
             vim_keys: initial.vim_keys,
             indent_visual_width: initial.indent_visual_width,
             new_place: new_place(&initial.config),
@@ -721,6 +725,7 @@ impl SettingsView {
         self.font_size = settings.font_size;
         self.properties_hidden = settings.properties_hidden;
         self.strict_line_breaks = settings.strict_line_breaks;
+        self.convert_pasted_html = settings.convert_pasted_html;
         self.vim_keys = settings.vim_keys;
         self.indent_visual_width = settings.indent_visual_width;
         cx.notify();
@@ -1266,6 +1271,11 @@ impl SettingsView {
     #[cfg(test)]
     pub(crate) fn strict_line_breaks_for_test(&self) -> bool {
         self.strict_line_breaks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn convert_pasted_html_for_test(&self) -> bool {
+        self.convert_pasted_html
     }
 
     #[cfg(test)]

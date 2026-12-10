@@ -469,6 +469,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("properties_in_document", json!("hidden"), json!("hidden")),
         ("properties_in_document", json!("other"), json!("source")),
         ("strict_line_breaks", json!(true), json!(true)),
+        ("convert_pasted_html", json!(false), json!(false)),
         ("vim_keys", json!(true), json!(true)),
         ("indent_visual_width", json!(8), json!(8)),
         ("indent_visual_width", json!(40), json!(16)),
@@ -497,6 +498,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("all_file_types", json!("false")),
         ("properties_in_document", json!(true)),
         ("strict_line_breaks", json!("true")),
+        ("convert_pasted_html", json!("false")),
         ("vim_keys", json!("true")),
         ("indent_visual_width", json!(4.5)),
         ("indent_visual_width", json!("4")),
@@ -514,6 +516,17 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     let titles = cx.read(|app| ws.read(app).note_inline_titles_for_test());
     assert!(!titles.is_empty());
     assert!(titles.into_iter().all(|show| show));
+    // The option reaches every open note: with a reader installed, turning it on and
+    // off again shows in the editors of the tabs this test opened.
+    let reader: olivin_editor::HtmlSource = std::rc::Rc::new(|| Some("<h1>Title</h1>".to_owned()));
+    cx.update(|_, cx| crate::set_html_paste(Some(reader), cx));
+    for (on, convert) in [(json!(true), true), (json!(false), false)] {
+        call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("convert_pasted_html")), ("value", on.clone())]))
+            .unwrap();
+        let notes = cx.read(|app| ws.read(app).note_html_paste_for_test(app));
+        assert!(!notes.is_empty());
+        assert!(notes.into_iter().all(|paste| paste == convert), "{on}");
+    }
     call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("ribbon_hidden")), ("value", json!([]))])).unwrap();
     let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
     let saved: Value = serde_json::from_slice(&fs::read(&settings_file).unwrap()).unwrap();
