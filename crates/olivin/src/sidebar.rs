@@ -12,6 +12,7 @@ use olivin_editor::Editor;
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, icon_button, theme, tooltip};
 use olivin_vault::Entry;
 
+use crate::keys;
 use crate::named;
 use crate::tree::{Row as TreeRow, Tree, inside};
 use crate::tree_sort::{SortState, TreeSort, read_times};
@@ -1060,12 +1061,34 @@ impl Render for Sidebar {
                     .px(px(PADDING))
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(self.vault_name.clone()))
                     .child(
-                        icon_button("Close vault", IconName::ArrowSwap, cx)
-                            .debug_selector(|| "Close vault".to_owned())
-                            .tooltip(tooltip("Close vault"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseVault))),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(self.vault_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_none()
+                            .items_center()
+                            .gap(px(BUTTON_GAP))
+                            .child(
+                                icon_button("Settings", IconName::Gear, cx)
+                                    .debug_selector(|| "Settings".to_owned())
+                                    .tooltip(tooltip("Settings"))
+                                    .on_click(cx.listener(|_, _, window, cx| {
+                                        window.dispatch_action(Box::new(keys::OpenSettings), cx);
+                                    })),
+                            )
+                            .child(
+                                icon_button("Close vault", IconName::ArrowSwap, cx)
+                                    .debug_selector(|| "Close vault".to_owned())
+                                    .tooltip(tooltip("Close vault"))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseVault))),
+                            ),
                     ),
             )
             .when_some(chip, |sidebar, (at, name)| {
@@ -1787,3 +1810,7 @@ mod ui_tests {
         assert!(emitted(&log).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "settings_entry_tests.rs"]
+mod settings_entry_tests;

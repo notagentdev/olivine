@@ -67,7 +67,7 @@ fn set_menus(cx: &App) {
 /// because the test platform drops what `set_menus` hands it.
 pub(crate) fn menus() -> Vec<Menu> {
     vec![
-        menu("Olivine", &["app:about", "", "app:quit"]),
+        menu("Olivine", &["app:about", "", "app:open-settings", "", "app:quit"]),
         menu(
             "File",
             &[

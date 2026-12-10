@@ -114,8 +114,9 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
   down each open folder (m). A folder has `ChevronRight` or `ChevronDown` (14, `text_faint`) before its name; a file
   has no icon (m). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
   10, semibold, `badge` behind, `text_muted`, `RADIUS_S`, padding 1 and 4 (m).
-- Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right an icon button to close the vault
-  (`ArrowSwap`) (m).
+- Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right two icon buttons with a gap of
+  4: the settings (`Gear`, tooltip "Settings"), then the one to close the vault (`ArrowSwap`) (m). The gear is the
+  way into the settings that a person sees: on Windows and Linux the app draws no menu bar.
 
 **Splitters.** The sidebar (or the search panel in its place) and the links panel can be made wider and narrower.
 On the border between such a panel and the document lies a splitter: the 1 px border line, with 4 on each side of
