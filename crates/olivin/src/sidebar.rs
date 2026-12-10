@@ -115,7 +115,7 @@ impl RowInfo {
 
 /// One entry of an open context menu, with what choosing it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum MenuAction {
+pub(crate) enum MenuAction {
     OpenNewTab(VaultPath),
     OpenRight(VaultPath),
     Rename(VaultPath),
@@ -143,7 +143,7 @@ enum MenuAction {
 }
 
 impl MenuAction {
-    fn label(&self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::OpenNewTab(_) => "Open in new tab",
             Self::OpenRight(_) => "Open to the right",
@@ -714,8 +714,12 @@ impl Sidebar {
         cx.notify();
     }
 
+    pub(crate) fn file_menu_actions(&self, path: &VaultPath) -> Vec<MenuAction> {
+        menu_actions(Some((path, false)), self.board_open, &self.bookmarked)
+    }
+
     /// What choosing `action` asks the app for.
-    fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         match action {
             MenuAction::OpenNewTab(path) => cx.emit(SidebarEvent::OpenNewTab(path.clone())),

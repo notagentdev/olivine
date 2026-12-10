@@ -231,11 +231,33 @@ impl Session {
         change
     }
 
-    /// Writes a note that is not there yet, as `save_note` does, and refuses with
-    /// `AlreadyExists` when a file has the path.
+    /// Writes a file that is not there yet and refuses with `AlreadyExists` if the path is taken.
     pub fn create_new(&mut self, path: &VaultPath, text: &str) -> Result<Change, SessionError> {
         self.vault.create_new(path, text)?;
-        Ok(self.wrote(path, text))
+        Ok(self.saved_document(path, text))
+    }
+
+    pub(crate) fn create_numbered(
+        &mut self,
+        folder: Option<&VaultPath>,
+        stem: &str,
+        extension: &str,
+        text: &str,
+    ) -> Result<(VaultPath, Change), SessionError> {
+        for suffix in 0.. {
+            let name = if suffix == 0 { format!("{stem}.{extension}") } else { format!("{stem} {suffix}.{extension}") };
+            let path = match folder {
+                Some(folder) => folder.join(&name),
+                None => VaultPath::new(&name),
+            }
+            .ok_or_else(|| VaultError::InvalidName(name.clone()))?;
+            match self.create_new(&path, text) {
+                Ok(change) => return Ok((path, change)),
+                Err(SessionError::Vault(VaultError::AlreadyExists(_))) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Err(VaultError::InvalidName(stem.to_owned()).into())
     }
 
     /// Writes a file that is not a note, such as a canvas: it joins the entries

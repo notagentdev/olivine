@@ -729,7 +729,7 @@ impl BookmarksPanel {
         let theme = theme(cx).clone();
         let items = MENU.iter().enumerate().map(|(item, label)| {
             let path = path.clone();
-            menu_item(format!("bookmark-menu-{item}"), label, theme.text, &theme)
+            menu_item(format!("bookmark-menu-{item}"), *label, theme.text, &theme)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose(&path, item, window, cx)))
         });
         Some(

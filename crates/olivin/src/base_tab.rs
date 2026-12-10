@@ -170,7 +170,8 @@ impl Workspace {
     }
 
     fn base_mut(&mut self, id: EntityId) -> Option<&mut BaseTab> {
-        let TabKind::Base(base) = &mut self.tabs.get_mut(self.base_index(id)?)?.kind else { return None };
+        let index = self.base_index(id)?;
+        let TabKind::Base(base) = &mut self.tabs.get_mut(index)?.kind else { return None };
         Some(base)
     }
 
@@ -236,6 +237,7 @@ impl Workspace {
                 let Some(base) = this.base_mut(id).filter(|base| base.query_job == job) else { return };
                 base.result = Some(result);
                 base.view.update(cx, |base, cx| base.set(view, rows, cx));
+                this.sync_web_pictures(cx);
                 cx.notify();
             });
         })

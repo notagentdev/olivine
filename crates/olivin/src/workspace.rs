@@ -9,6 +9,10 @@
 mod about;
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "base_events.rs"]
+mod base_events;
+#[path = "base_menus.rs"]
+mod base_menus;
 #[path = "base_records.rs"]
 mod base_records;
 #[path = "base_tab.rs"]
@@ -417,6 +421,7 @@ pub struct Workspace {
     about: Option<Entity<about::AboutDialog>>,
     /// The menu of the board in front, while it is on screen.
     board_menu: Option<board_menu::BoardMenu>,
+    base_menu: Option<base_menus::Menu>,
     /// The picker of the board in front, while it is on screen.
     board_picker: Option<Entity<board_picker::BoardPicker>>,
     /// What the commands asked the system to show or open, which a test window cannot.
@@ -621,6 +626,7 @@ impl Workspace {
             delete_file: None,
             about: None,
             board_menu: None,
+            base_menu: None,
             board_picker: None,
             #[cfg(test)]
             system_requests: Vec::new(),
@@ -850,7 +856,13 @@ impl Workspace {
                 .detach();
             }
             TabKind::Web(web) => web.connect(cx),
-            TabKind::Empty | TabKind::File(_) | TabKind::Parked | TabKind::Base(_) => {}
+            TabKind::Base(base) => {
+                cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
+                    this.base_event(view.entity_id(), event, window, cx);
+                })
+                .detach();
+            }
+            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -2738,16 +2750,7 @@ impl Workspace {
             EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. } => {
                 let source = if let EditorEvent::OpenLinkFrom { from, .. } = event { Some(from) } else { None };
                 let Some(from) = self.link_origin(index, view, source, cx) else { return };
-                let modifiers = window.modifiers();
-                let right = modifiers.secondary() && modifiers.alt;
-                match link_action(self.session.index(), &from, link) {
-                    LinkAction::Open(path) => self.open_at_part(&path, link, right, window, cx),
-                    LinkAction::Create(target) => {
-                        let folder = self.configured_note_folder();
-                        self.create_named(folder.as_ref(), &target, right, window, cx);
-                    }
-                    LinkAction::Nothing => {}
-                }
+                self.follow_note_link(&from, link, window, cx);
             }
             EditorEvent::Pasted(attachment) => {
                 if let Some(note) = self.tabs.get(index).and_then(Tab::path).cloned() {
@@ -2780,6 +2783,19 @@ impl Workspace {
             EditorEvent::Command(id) => self.run_command(id, window, cx),
             // The editor's events grow with its features; what the workspace does not serve yet is not for it.
             _ => {}
+        }
+    }
+
+    fn follow_note_link(&mut self, from: &VaultPath, link: &Link, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = window.modifiers();
+        let right = modifiers.secondary() && modifiers.alt;
+        match link_action(self.session.index(), from, link) {
+            LinkAction::Open(path) => self.open_at_part(&path, link, right, window, cx),
+            LinkAction::Create(target) => {
+                let folder = self.configured_note_folder();
+                self.create_named(folder.as_ref(), &target, right, window, cx);
+            }
+            LinkAction::Nothing => {}
         }
     }
 
@@ -2901,6 +2917,7 @@ impl Render for Workspace {
         let tab_menu = self.tab_menu(cx);
         let graph_menu = self.graph_menu(cx);
         let board_menu = self.board_menu(cx);
+        let base_menu = self.base_menu(cx);
         let (left_splitter, right_splitter) = (
             self.splitter(Splitter::Sidebar, "splitter-left", cx),
             self.splitter(Splitter::Links, "splitter-right", cx),
@@ -3109,6 +3126,7 @@ impl Render for Workspace {
             .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
             .children(graph_menu)
             .children(board_menu)
+            .children(base_menu)
             .children(tab_menu)
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())

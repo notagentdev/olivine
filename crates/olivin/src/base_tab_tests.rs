@@ -1,6 +1,7 @@
 use std::fs;
 
-use gpui::{TestAppContext, VisualTestContext, px, size};
+use gpui::{TestAppContext, VisualTestContext, point, px, size};
+use olivin_base_view::{BaseMenu, BaseViewEvent, NotePlace};
 use olivin_bases::Files;
 use olivin_markdown::PropertyValue;
 
@@ -115,4 +116,80 @@ fn reloading_a_base_keeps_the_view_by_name(cx: &mut TestAppContext) {
     fs::write(fixture.root.join("Report.base"), "views: [{name: Other}, {name: First}]\n").unwrap();
     cx.update(|_, app| ws.update(app, |ws, cx| ws.apply_events(vec![VaultEvent::Changed(path("Report.base"))], cx)));
     cx.read(|app| assert_eq!(active_base(ws.read(app)).current().unwrap().name.as_deref(), Some("First")));
+}
+
+fn emit(cx: &mut VisualTestContext, view: &Entity<BaseView>, event: BaseViewEvent) {
+    cx.update(|_, app| view.update(app, |_, cx| cx.emit(event)));
+    repaint(cx);
+}
+
+#[gpui::test]
+fn layout_events_edit_notes_and_open_them_in_the_requested_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Folder/Report.base", "views: [{type: table, name: Table}]\n"),
+        ("Closed.md", "Closed"),
+        ("Open.md", "Open"),
+    ]);
+    let (ws, cx) = open(cx, &fixture, &["Open.md", "Folder/Report.base"]);
+    let (view, editor) = cx.read(|app| {
+        let ws = ws.read(app);
+        (active_base(ws).view.clone(), ws.open_editor(&path("Open.md")).unwrap().clone())
+    });
+    for name in ["Closed.md", "Open.md"] {
+        emit(
+            cx,
+            &view,
+            BaseViewEvent::SetProperty {
+                path: path(name),
+                key: "amount".into(),
+                value: Some(PropertyValue::Number(12.)),
+            },
+        );
+    }
+    assert!(disk(&fixture, "Closed.md").contains("amount: 12"));
+    cx.read(|app| assert!(editor.read(app).text().contains("amount: 12")));
+    emit(cx, &view, BaseViewEvent::MoveFile { path: path("Closed.md"), folder: Some(path("Folder")) });
+    assert!(!fixture.root.join("Closed.md").exists());
+    assert!(fixture.root.join("Folder/Closed.md").exists());
+    emit(
+        cx,
+        &view,
+        BaseViewEvent::NewNote {
+            properties: vec![("amount".into(), PropertyValue::Number(7.))],
+            place: NotePlace::Host,
+        },
+    );
+    assert!(disk(&fixture, "Folder/Untitled.md").contains("amount: 7"));
+    emit(cx, &view, BaseViewEvent::OpenLink { target: "Closed".into(), from: path("Folder/Report.base") });
+    assert!(titles(cx, &ws).iter().any(|title| title == "Closed"));
+    emit(cx, &view, BaseViewEvent::Open { path: path("Open.md"), new_tab: true });
+    assert_eq!(titles(cx, &ws).iter().filter(|title| *title == "Open").count(), 2);
+    emit(cx, &view, BaseViewEvent::Open { path: path("Folder/Untitled.md"), new_tab: false });
+    assert!(!titles(cx, &ws).iter().any(|title| title == "Report"));
+}
+
+#[gpui::test]
+fn layout_view_change_and_context_actions_save(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Report.base", "views: [{type: table, name: Table, order: [file.name]}]\n"),
+        ("Note.md", "Note"),
+    ]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    let (view, mut layout) = cx.read(|app| {
+        let base = active_base(ws.read(app));
+        (base.view.clone(), base.current().unwrap().clone())
+    });
+    layout.set_option_text("rowHeight", "tall");
+    emit(cx, &view, BaseViewEvent::ViewChanged(layout));
+    assert!(disk(&fixture, "Report.base").contains("rowHeight: tall"));
+    let position = point(px(420.), px(130.));
+    emit(cx, &view, BaseViewEvent::Menu { menu: BaseMenu::Column("file.name".into()), position });
+    click(cx, "base-column-asc");
+    assert!(disk(&fixture, "Report.base").contains("direction: ASC"));
+    emit(cx, &view, BaseViewEvent::Menu { menu: BaseMenu::Summary("file.name".into()), position });
+    click(cx, "base-summary-4");
+    assert!(disk(&fixture, "Report.base").contains("file.name: Sum"));
+    emit(cx, &view, BaseViewEvent::Menu { menu: BaseMenu::Files(vec![path("Note.md")]), position });
+    click(cx, "base-file-open-0-true");
+    assert_eq!(titles(cx, &ws), ["Report", "Note"]);
 }
