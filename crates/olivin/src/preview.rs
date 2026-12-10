@@ -262,6 +262,7 @@ impl Workspace {
         let height = height_of(&text);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
+            editor.set_code_font(self.code_family(), cx);
             editor.set_mode(Mode::Reading, cx);
             editor
         });
@@ -354,6 +355,14 @@ impl Workspace {
         self.open_at_part(&path, &link, false, window, cx);
     }
 
+    /// The visible note preview, if any.
+    pub(super) fn preview_editor(&self) -> Option<&Entity<Editor>> {
+        match &self.preview.shown.as_ref()?.body {
+            Body::Note(editor) => Some(editor),
+            Body::Image(_) => None,
+        }
+    }
+
     /// The popover, drawn over the window as a menu is.
     pub(super) fn preview_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let shown = self.preview.shown.as_ref()?;
@@ -384,7 +393,11 @@ impl Workspace {
                     .map(|part| div().font_weight(FontWeight::NORMAL).text_color(theme.text_muted).child(part)),
             );
         let body = match &shown.body {
-            Body::Note(editor) => div().flex_1().min_h(px(0.)).child(editor.clone()),
+            Body::Note(editor) => div()
+                .flex_1()
+                .min_h(px(0.))
+                .when_some(self.text_family(), |body, family| body.font_family(family))
+                .child(editor.clone()),
             Body::Image(file) => div()
                 .flex_1()
                 .min_h(px(0.))
@@ -433,10 +446,7 @@ impl Workspace {
     /// The editor in the popover, when it shows a note.
     #[cfg(test)]
     pub(crate) fn preview_editor_for_test(&self) -> Option<Entity<Editor>> {
-        match &self.preview.shown.as_ref()?.body {
-            Body::Note(editor) => Some(editor.clone()),
-            Body::Image(_) => None,
-        }
+        self.preview_editor().cloned()
     }
 
     /// Makes the read of a note from disk take `delay` on the background thread.

@@ -14,6 +14,11 @@ use olivin_vault::Trash;
 use crate::search_panel::{sort_from_key, sort_key};
 use crate::tree_sort::TreeSort;
 
+pub(crate) fn font_family(name: &str) -> Option<gpui::SharedString> {
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_owned().into())
+}
+
 /// The default width of the sidebar (or the search panel in its place).
 pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
 /// The default width of the links panel.
@@ -153,6 +158,10 @@ pub(crate) struct Settings {
     pub link_format: LinkFormat,
     pub update_links: bool,
     pub use_wikilinks: bool,
+    pub interface_font: String,
+    pub text_font: String,
+    pub monospace_font: String,
+    pub all_file_types: bool,
     pub font_size: u32,
     /// Whether the front matter block is hidden in the note editors.
     pub properties_hidden: bool,
@@ -198,6 +207,10 @@ impl Default for Settings {
             link_format: LinkFormat::default(),
             update_links: true,
             use_wikilinks: true,
+            interface_font: String::new(),
+            text_font: String::new(),
+            monospace_font: String::new(),
+            all_file_types: true,
             font_size: DEFAULT_FONT_SIZE,
             properties_hidden: false,
             accent: None,
@@ -333,6 +346,10 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         },
         update_links: flag("update_links", true),
         use_wikilinks: flag("use_wikilinks", true),
+        interface_font: json.get("interface_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        text_font: json.get("text_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        monospace_font: json.get("monospace_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        all_file_types: flag("all_file_types", true),
         font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, font_size),
         properties_hidden: json.get("properties_in_document").and_then(serde_json::Value::as_str) == Some("hidden"),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
@@ -403,6 +420,10 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "link_format": link_format_name(settings.link_format),
         "update_links": settings.update_links,
         "use_wikilinks": settings.use_wikilinks,
+        "interface_font": settings.interface_font,
+        "text_font": settings.text_font,
+        "monospace_font": settings.monospace_font,
+        "all_file_types": settings.all_file_types,
         "font_size": settings.font_size,
         "properties_in_document": if settings.properties_hidden { "hidden" } else { "source" },
         "accent": accent_name(settings.accent),

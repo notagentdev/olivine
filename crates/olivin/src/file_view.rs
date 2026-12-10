@@ -10,7 +10,7 @@ use gpui::{
     App, Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, RenderImage, Subscription, Window,
     canvas, div, img, prelude::*, px,
 };
-use olivin_core::VaultPath;
+use olivin_core::{FileKind, VaultPath};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
@@ -30,6 +30,11 @@ pub(super) const CANNOT_READ: &str = "Cannot read this file";
 /// Whether the ending of `path` is one of a picture.
 pub(crate) fn is_picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+/// Whether Olivine has its own view for this file type.
+pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
+    matches!(path.kind(), FileKind::Note | FileKind::Canvas) || super::base_tab::is_base(path) || is_picture(path)
 }
 
 /// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large

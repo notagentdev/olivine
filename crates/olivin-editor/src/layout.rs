@@ -103,6 +103,7 @@ pub fn paragraph_metrics(level: Option<u8>, body: Pixels) -> (Pixels, Pixels) {
 #[derive(Clone, PartialEq)]
 pub struct Style {
     pub font: Font,
+    pub(crate) code_font: SharedString,
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
@@ -161,6 +162,8 @@ struct Shaped {
     /// taken in another style was not kept.
     #[cfg(test)]
     colours: Vec<Hsla>,
+    #[cfg(test)]
+    families: Vec<SharedString>,
 }
 
 /// One source paragraph: the text between two `\n`s.
@@ -1634,6 +1637,10 @@ impl Layout {
         Some(line.unwrapped_layout.font_size)
     }
 
+    pub(crate) fn text_family(&self) -> Option<SharedString> {
+        self.style.as_ref().map(|style| style.font.family.clone())
+    }
+
     /// How many paragraphs keep a shape between frames.
     #[cfg(test)]
     pub fn shaped_paragraphs(&self) -> usize {
@@ -1645,6 +1652,11 @@ impl Layout {
     #[cfg(test)]
     pub fn run_colours(&self, index: usize) -> Option<&[Hsla]> {
         self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.colours.as_slice())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_families(&self, index: usize) -> Option<&[SharedString]> {
+        self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.families.as_slice())
     }
 
     #[cfg(test)]
@@ -1890,6 +1902,8 @@ fn shape(
     };
     #[cfg(test)]
     let colours = runs.iter().map(|run| run.color).collect();
+    #[cfg(test)]
+    let families = runs.iter().map(|run| run.font.family.clone()).collect();
     Some(Shaped {
         line,
         display,
@@ -1900,6 +1914,8 @@ fn shape(
         font_size,
         #[cfg(test)]
         colours,
+        #[cfg(test)]
+        families,
     })
 }
 

@@ -112,6 +112,7 @@ impl Workspace {
             (editor.text().to_owned(), editor.mode(), editor.scroll_top(), editor.folds());
         cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
+            editor.set_code_font(self.code_family(), cx);
             editor.set_mode(mode, cx);
             editor.set_options(self.editor_options, cx);
             editor.set_scale(self.note_scale(), cx);

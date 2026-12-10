@@ -85,6 +85,10 @@ pub(crate) enum SettingsEvent {
     UpdateLinks(bool),
     UseWikilinks(bool),
     FontSize(u32),
+    InterfaceFont(String),
+    TextFont(String),
+    MonospaceFont(String),
+    AllFileTypes(bool),
     PropertiesHidden(bool),
     Accent(Option<Hue>),
     DeletedFiles(Trash),
@@ -114,6 +118,10 @@ pub(crate) struct Initial {
     pub update_links: bool,
     pub use_wikilinks: bool,
     pub font_size: u32,
+    pub interface_font: String,
+    pub text_font: String,
+    pub monospace_font: String,
+    pub all_file_types: bool,
     pub properties_hidden: bool,
     pub deleted_files: Trash,
     pub config: VaultConfig,
@@ -179,6 +187,9 @@ pub(crate) enum FieldId {
     AttachFolder,
     AttachSub,
     ExcludedFiles,
+    InterfaceFont,
+    TextFont,
+    MonospaceFont,
     DailyFormat,
     DailyFolder,
     DailyTemplate,
@@ -194,11 +205,14 @@ pub(crate) enum FieldId {
     Search,
 }
 
-const FIELDS: [FieldId; 17] = [
+const FIELDS: [FieldId; 20] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
     FieldId::ExcludedFiles,
+    FieldId::InterfaceFont,
+    FieldId::TextFont,
+    FieldId::MonospaceFont,
     FieldId::DailyFormat,
     FieldId::DailyFolder,
     FieldId::DailyTemplate,
@@ -222,6 +236,9 @@ impl FieldId {
             Self::AttachFolder => ("attachments-folder", "Folder, e.g. Files"),
             Self::AttachSub => ("attachments-sub", "Name, e.g. attachments"),
             Self::ExcludedFiles => ("excluded-files", "Archive, Projects/Old"),
+            Self::InterfaceFont => ("interface-font", "Default"),
+            Self::TextFont => ("text-font", "Default"),
+            Self::MonospaceFont => ("monospace-font", "Default"),
             Self::DailyFormat => ("daily-format", "YYYY-MM-DD"),
             Self::DailyFolder => ("daily-folder", "Vault folder"),
             Self::DailyTemplate => ("daily-template", "No template"),
@@ -303,7 +320,9 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         FieldId::UniqueTemplate => path(&config.unique.template),
         FieldId::RecoveryEvery => config.recovery.every_minutes.to_string(),
         FieldId::RecoveryKeep => config.recovery.keep_days.to_string(),
-        FieldId::Filter | FieldId::Search => String::new(),
+        FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::Filter | FieldId::Search => {
+            String::new()
+        }
     }
 }
 
@@ -342,7 +361,7 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::UniqueTemplate => set(optional(), |template| config.unique.template = template),
         FieldId::RecoveryEvery => set(count(), |count| config.recovery.every_minutes = count),
         FieldId::RecoveryKeep => set(count(), |count| config.recovery.keep_days = count),
-        FieldId::Filter | FieldId::Search => true,
+        FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::Filter | FieldId::Search => true,
     }
 }
 
@@ -408,6 +427,7 @@ pub(crate) struct SettingsView {
     update_links: bool,
     use_wikilinks: bool,
     font_size: u32,
+    all_file_types: bool,
     properties_hidden: bool,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -437,7 +457,12 @@ impl SettingsView {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
         for id in FIELDS {
-            let text = text_of(id, &initial.config);
+            let text = match id {
+                FieldId::InterfaceFont => initial.interface_font.clone(),
+                FieldId::TextFont => initial.text_font.clone(),
+                FieldId::MonospaceFont => initial.monospace_font.clone(),
+                _ => text_of(id, &initial.config),
+            };
             let editor = cx.new(|cx| Editor::single_line(text, id.name().1, cx));
             let handle = editor.read(cx).focus_handle(cx);
             // The preview and the border follow the field.
@@ -469,6 +494,7 @@ impl SettingsView {
             update_links: initial.update_links,
             use_wikilinks: initial.use_wikilinks,
             font_size: initial.font_size,
+            all_file_types: initial.all_file_types,
             properties_hidden: initial.properties_hidden,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -497,8 +523,20 @@ impl SettingsView {
         if !id.is_saved() {
             return;
         }
-        let mut config = self.config.clone();
         let text = self.text(id, cx);
+        let font_event: Option<fn(String) -> SettingsEvent> = match id {
+            FieldId::InterfaceFont => Some(SettingsEvent::InterfaceFont),
+            FieldId::TextFont => Some(SettingsEvent::TextFont),
+            FieldId::MonospaceFont => Some(SettingsEvent::MonospaceFont),
+            _ => None,
+        };
+        if let Some(event) = font_event {
+            let family = text.trim().to_owned();
+            self.sync_font(id, &family, cx);
+            cx.emit(event(family));
+            return;
+        }
+        let mut config = self.config.clone();
         if apply(id, &text, &mut config) {
             if id == FieldId::ExcludedFiles
                 && let Some(editor) = self.editor(id)
@@ -657,6 +695,19 @@ impl SettingsView {
         self.use_wikilinks = use_wikilinks;
         self.font_size = font_size;
         self.properties_hidden = properties_hidden;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_font(&mut self, id: FieldId, family: &str, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor(id)
+            && editor.read(cx).text() != family
+        {
+            editor.update(cx, |editor, cx| editor.set_text(family.to_owned(), cx));
+        }
+    }
+
+    pub(crate) fn sync_all_file_types(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.all_file_types = show;
         cx.notify();
     }
 
@@ -833,7 +884,11 @@ impl SettingsView {
         } else {
             theme.border
         };
-        named(div(), format!("settings-field-{}", id.name().0))
+        let prefix = match id {
+            FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont => "settings",
+            _ => "settings-field",
+        };
+        named(div(), format!("{prefix}-{}", id.name().0))
             .flex()
             .items_center()
             .w(px(FIELD_WIDTH))
@@ -885,7 +940,7 @@ impl SettingsView {
             Section::General => self.general_items(cx),
             Section::Editor => self.editor_items(cx),
             Section::Files => self.files_items(window, cx),
-            Section::Appearance => self.appearance_items(cx),
+            Section::Appearance => self.appearance_items(window, cx),
             Section::Interface => self.interface_items(cx),
             Section::Hotkeys => self.hotkey_items(window, cx),
             Section::Daily => self.daily_items(window, cx),

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div, prelude::*, px};
+use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
 use olivin_ui::{ThemeCatalog, theme, theme_catalog};
 use olivin_vault::VaultRegistry;
@@ -57,6 +57,7 @@ pub struct Root {
     phase: Phase,
     title_bar: TitleBar,
     registry: VaultRegistry,
+    interface_font: Option<SharedString>,
     /// The file the theme mode lives in, when this window may write it.
     settings: Option<PathBuf>,
     /// The profiles file of the agent API, when this window may start its server.
@@ -81,6 +82,7 @@ impl Root {
                 workspace.set_agents_file(agents.clone(), cx);
             });
         }
+        root.interface_font = settings::font_family(&settings.interface_font);
         root.settings = Some(file);
         root.agents = Some(agents);
         root
@@ -107,6 +109,7 @@ impl Root {
             phase: Phase::Loading(String::new()),
             title_bar,
             registry,
+            interface_font: None,
             settings: None,
             agents: None,
             _appearance: appearance,
@@ -230,6 +233,9 @@ impl Root {
 
     /// Leaves the vault: the picker, with the vault list as it is on disk now.
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Phase::Workspace(workspace) = &self.phase {
+            self.interface_font = workspace.read(cx).interface_family();
+        }
         self.save_all(cx);
         self.stop_agent_server(cx);
         self.show_picker(None, window, cx);
@@ -309,6 +315,7 @@ impl Render for Root {
             .flex()
             .flex_col()
             .size_full()
+            .when_some(self.interface_font.clone(), |root, family| root.font_family(family))
             .child(self.title_bar.strip(theme).child(header))
             .child(div().flex_1().min_h(px(0.)).child(content))
             .into_any_element()

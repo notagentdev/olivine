@@ -15,6 +15,8 @@ mod find_tests;
 pub mod format;
 use layout::fold;
 #[cfg(test)]
+mod code_font_tests;
+#[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
 mod format_tests;
@@ -76,7 +78,7 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, PADDING, Style, scaled_text_width};
+use crate::layout::{Column, Layout, MONOSPACE, PADDING, Style, scaled_text_width};
 
 pub use blocks::embed::{Embed, WebPicture};
 pub use blocks::host_block::{HostBlock, HostView};
@@ -291,6 +293,7 @@ pub struct Editor {
     mode: Mode,
     options: EditorOptions,
     scale: f32,
+    code_font: Option<SharedString>,
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
@@ -338,6 +341,7 @@ impl Editor {
             mode: Mode::LivePreview,
             options: EditorOptions::default(),
             scale: 1.,
+            code_font: None,
             center_vertically: false,
             find: None,
             suggest: suggest::State::default(),
@@ -400,6 +404,26 @@ impl Editor {
 
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// The family code is drawn in. `None`: the monospace family of the platform.
+    pub fn set_code_font(&mut self, family: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.code_font == family {
+            return;
+        }
+        self.code_font = family;
+        self.set_passage_code_font(cx);
+        cx.notify();
+    }
+
+    /// The configured code family, before applying the platform default.
+    pub fn code_font(&self) -> Option<&SharedString> {
+        self.code_font.as_ref()
+    }
+
+    /// The inherited family used in the most recent text layout.
+    pub fn shaped_text_family(&self) -> Option<SharedString> {
+        self.layout.borrow().text_family()
     }
 
     /// Centers a short note vertically. Longer notes scroll as usual.
@@ -1376,11 +1400,12 @@ impl Render for Editor {
                         let options = editor.options();
                         let mut layout = prepaint_layout.borrow_mut();
                         let available = (bounds.size.width - px(2. * PADDING)).max(px(0.));
+                        let code_font = editor.code_font.clone().unwrap_or_else(|| MONOSPACE.into());
                         let gutter = layout.configure_gutter(
                             editor.text(),
                             !single_line && !nested && options.line_numbers && !reading::on(editor.mode),
                             !single_line && options.indentation_guides && reading::formats(editor.mode),
-                            editor.scale,
+                            (editor.scale, &code_font),
                             (available - px(1.)).max(px(0.)),
                             window.text_system(),
                         );
@@ -1398,6 +1423,7 @@ impl Render for Editor {
                         let colors = theme(cx);
                         let style = Style {
                             font: text_style.font(),
+                            code_font,
                             // A note is body text; a field keeps the size of the text around it.
                             size: if single_line {
                                 text_style.font_size.to_pixels(window.rem_size())

@@ -196,7 +196,7 @@ impl Workspace {
         self.palette = None;
         let active = self.active.and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned();
         let queue = self.recovery.queue.clone();
-        let view = cx.new(|cx| RecoveryView::new(queue, active, cx));
+        let view = cx.new(|cx| RecoveryView::new(queue, active, self.code_family(), cx));
         cx.subscribe_in(&view, window, |this, view, event: &RecoveryEvent, window, cx| {
             if this.recovery.view.as_ref() != Some(view) {
                 return;
@@ -213,6 +213,15 @@ impl Workspace {
         window.focus(&view.read(cx).field.read(cx).focus_handle(cx));
         self.recovery.view = Some(view);
         cx.notify();
+    }
+
+    pub(super) fn refresh_recovery_font(&self, family: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(view) = &self.recovery.view {
+            view.update(cx, |view, cx| {
+                view.code_font = family;
+                cx.notify();
+            });
+        }
     }
 
     fn close_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -393,6 +402,7 @@ pub(crate) struct RecoveryView {
     snapshots: Rc<Vec<SnapshotRow>>,
     taken: Option<u64>,
     text: Option<SharedString>,
+    code_font: Option<SharedString>,
     loading: bool,
     restoring: bool,
     selection_job: usize,
@@ -406,7 +416,12 @@ pub(crate) struct RecoveryView {
 impl EventEmitter<RecoveryEvent> for RecoveryView {}
 
 impl RecoveryView {
-    fn new(queue: Option<Queue>, active: Option<VaultPath>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        queue: Option<Queue>,
+        active: Option<VaultPath>,
+        code_font: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| Editor::single_line(String::new(), "Filter notes…", cx));
         let changed = cx.subscribe(&field, |view: &mut Self, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
@@ -449,6 +464,7 @@ impl RecoveryView {
             snapshots: Rc::default(),
             taken: None,
             text: None,
+            code_font,
             restoring: false,
             selection_job: 0,
             filter_job: 0,
@@ -725,7 +741,7 @@ impl Render for RecoveryView {
                             .track_scroll(&self.text_scroll)
                             .p(px(16.))
                             .pr(px(40.))
-                            .font_family(MONOSPACE)
+                            .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
                             .children(self.text.clone()),
                     )
                     .child(

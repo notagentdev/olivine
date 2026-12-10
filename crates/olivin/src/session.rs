@@ -88,6 +88,7 @@ pub struct Session {
     files: Vec<VaultPath>,
     /// Whether [`Session::rename`] rewrites the links to what it moves.
     update_links: bool,
+    pub(crate) all_file_types: bool,
 }
 
 impl Session {
@@ -127,7 +128,20 @@ impl Session {
             }
         }
         let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
-        Ok((Self { vault, config, entries, index: Arc::new(index), notes, texts, files, update_links: true }, warnings))
+        Ok((
+            Self {
+                vault,
+                config,
+                entries,
+                index: Arc::new(index),
+                notes,
+                texts,
+                files,
+                update_links: true,
+                all_file_types: true,
+            },
+            warnings,
+        ))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
@@ -264,11 +278,16 @@ impl Session {
             .collect()
     }
 
+    pub(crate) fn lists_file(&self, path: &VaultPath) -> bool {
+        self.all_file_types || crate::workspace::file_view::opens_in_app(path)
+    }
+
     pub(crate) fn switcher_matches(&self, query: &str, limit: usize) -> Vec<FileMatch> {
-        if self.config.excluded.is_empty() {
+        if self.all_file_types && self.config.excluded.is_empty() {
             return self.find_files(query, limit);
         }
         let mut matches = self.find_files(query, self.files.len());
+        matches.retain(|row| self.lists_file(&row.path));
         matches.sort_by_key(|row| self.config.is_excluded(&row.path));
         matches.truncate(limit);
         matches

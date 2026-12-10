@@ -489,6 +489,91 @@ fn font_size_buttons_and_keys_change_the_note_scale_and_the_file(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn font_fields_load_trim_commit_and_clear(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(
+        cx,
+        &[],
+        &[],
+        Some(json!({"interface_font": "Initial UI", "text_font": "Initial Text", "monospace_font": "Initial Mono"})),
+    );
+    cx.update(|window, _| window.activate_window());
+    let view = open_settings(cx, &setup);
+    section(cx, "appearance");
+    for (row, key, field, initial) in [
+        ("interface-font", "interface_font", FieldId::InterfaceFont, "Initial UI"),
+        ("text-font", "text_font", FieldId::TextFont, "Initial Text"),
+        ("monospace-font", "monospace_font", FieldId::MonospaceFont, "Initial Mono"),
+    ] {
+        let shown = |cx: &VisualTestContext| cx.read(|app| view.read(app).text(field, app));
+        let selector = format!("settings-{row}");
+        reveal(cx, &format!("settings-row-{row}"));
+        assert_eq!(shown(cx), initial);
+        click_on(cx, &selector);
+        press(cx, "secondary-a");
+        cx.simulate_input("  Blurred Family  ");
+        repaint(cx);
+        assert_eq!(shown(cx), "  Blurred Family  ");
+        click_on(cx, "settings-field-search");
+        assert_eq!(saved(&setup)[key], "Blurred Family");
+        assert_eq!(shown(cx), "Blurred Family");
+
+        click_on(cx, &selector);
+        press(cx, "secondary-a");
+        cx.simulate_input("  Entered Family  ");
+        press(cx, "enter");
+        assert_eq!(saved(&setup)[key], "Entered Family");
+        assert_eq!(shown(cx), "Entered Family");
+
+        press(cx, "secondary-a backspace enter");
+        assert_eq!(saved(&setup)[key], "");
+        assert_eq!(shown(cx), "");
+    }
+}
+
+#[gpui::test]
+fn fonts_reach_open_and_new_note_tabs_and_empty_text_inherits_interface(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(
+        cx,
+        &[("a.md", "one"), ("b.md", "two")],
+        &["a.md", "b.md"],
+        Some(json!({"interface_font": "Initial UI", "text_font": "Initial Text", "monospace_font": "Initial Mono"})),
+    );
+    let check = |cx: &VisualTestContext, interface, text, monospace| {
+        cx.read(|app| {
+            let workspace = setup.workspace.read(app);
+            let note = workspace.note_for_test().unwrap().read(app);
+            assert_eq!(workspace.interface_family().as_ref().map(gpui::SharedString::as_str), Some(interface));
+            assert_eq!(note.shaped_text_family().as_ref().map(gpui::SharedString::as_str), Some(text));
+            assert_eq!(note.code_font().map(gpui::SharedString::as_str), Some(monospace));
+        });
+    };
+    for shortcut in ["secondary-1", "secondary-2"] {
+        press(cx, shortcut);
+        check(cx, "Initial UI", "Initial Text", "Initial Mono");
+    }
+    open_settings(cx, &setup);
+    section(cx, "appearance");
+    for (row, family) in [("interface-font", "Live UI"), ("text-font", "Live Text"), ("monospace-font", "Live Mono")] {
+        reveal(cx, &format!("settings-row-{row}"));
+        click_on(cx, &format!("settings-{row}"));
+        press(cx, "secondary-a");
+        cx.simulate_input(family);
+        press(cx, "enter");
+    }
+    press(cx, "escape");
+    for shortcut in ["secondary-1", "secondary-2", "secondary-n"] {
+        press(cx, shortcut);
+        check(cx, "Live UI", "Live Text", "Live Mono");
+    }
+    open_settings(cx, &setup);
+    section(cx, "appearance");
+    reveal(cx, "settings-row-text-font");
+    click_on(cx, "settings-text-font");
+    press(cx, "secondary-a backspace enter escape");
+    check(cx, "Live UI", "Live UI", "Live Mono");
+}
+
+#[gpui::test]
 fn properties_in_document_buttons_reach_every_note_and_the_file(cx: &mut TestAppContext) {
     let files = [("a.md", "---\ntag: one\n---\none"), ("b.md", "two")];
     let (setup, cx) = setup(cx, &files, &["a.md", "b.md"]);
@@ -750,6 +835,76 @@ fn excluded_files_refresh_open_views_and_move_to_the_end_of_file_pickers(cx: &mu
     check_graph(cx, true);
     switch_to(cx, "enter", "Archive/Match.md");
     take_link(cx, "enter", "[[Match]]");
+}
+
+#[gpui::test]
+fn all_file_types_filters_the_tree_switcher_and_link_suggestions(cx: &mut TestAppContext) {
+    let known = ["NoteMatch.md", "BoardMatch.canvas", "BaseMatch.base", "PictureMatch.png"];
+    let (setup, cx) = setup(
+        cx,
+        &[
+            ("main.md", ""),
+            (known[0], ""),
+            (known[1], ""),
+            (known[2], ""),
+            (known[3], ""),
+            ("Misc/UnknownMatch.xyz", ""),
+        ],
+        &["main.md"],
+    );
+    let folder = row_of(cx, &setup.workspace, "Misc");
+    click_on(cx, &folder);
+    let take_link = |cx: &mut VisualTestContext, query, expected| {
+        press(cx, "secondary-a backspace");
+        type_suggestion(cx, query);
+        press(cx, "enter");
+        let actual = text(cx, &setup.workspace).unwrap();
+        assert!(actual.ends_with(expected), "{actual:?}");
+    };
+    let check = |cx: &mut VisualTestContext, all| {
+        cx.read(|app| {
+            let workspace = setup.workspace.read(app);
+            let rows = workspace.sidebar_for_test().read(app).rows_for_test();
+            for path in known.into_iter().chain(["Misc"]) {
+                assert!(rows.iter().any(|row| row == path), "{rows:?}");
+            }
+            assert_eq!(rows.iter().any(|row| row == "Misc/UnknownMatch.xyz"), all);
+            assert!(
+                workspace
+                    .session_for_test()
+                    .entries()
+                    .iter()
+                    .any(|entry| entry.path.as_str() == "Misc/UnknownMatch.xyz")
+            );
+        });
+        press(cx, "secondary-o");
+        cx.simulate_input("Match");
+        repaint(cx);
+        let count = cx.read(|app| setup.workspace.read(app).switcher_for_test().unwrap().read(app).count_for_test());
+        assert_eq!(count, known.len() + usize::from(all));
+        press(cx, "escape secondary-1");
+        take_link(cx, "[[UnknownMatch", if all { "UnknownMatch.xyz]]" } else { "[[UnknownMatch\n]]" });
+    };
+    check(cx, true);
+    for all in [false, true] {
+        open_settings(cx, &setup);
+        section(cx, "files");
+        reveal(cx, "settings-row-all-file-types");
+        click_on(cx, "settings-all-file-types");
+        assert_eq!(saved(&setup)["all_file_types"], all);
+        press(cx, "escape");
+        check(cx, all);
+        if !all {
+            for (query, expected) in [
+                ("[[NoteMatch", "[[NoteMatch]]"),
+                ("[[BoardMatch", "[[BoardMatch.canvas]]"),
+                ("[[BaseMatch", "[[BaseMatch.base]]"),
+                ("[[PictureMatch", "[[PictureMatch.png]]"),
+            ] {
+                take_link(cx, query, expected);
+            }
+        }
+    }
 }
 
 #[gpui::test]

@@ -125,7 +125,7 @@ use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::properties_all::AllPropertiesEvent;
 use crate::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use crate::settings;
-use crate::settings_view::{AgentsInitial, Initial, SettingsEvent, SettingsView};
+use crate::settings_view::{AgentsInitial, FieldId, Initial, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
@@ -391,6 +391,9 @@ pub struct Workspace {
     link_format: LinkFormat,
     use_wikilinks: bool,
     font_size: u32,
+    interface_font: String,
+    text_font: String,
+    monospace_font: String,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
     /// The splitter being dragged, while one is.
@@ -646,6 +649,9 @@ impl Workspace {
             link_format: LinkFormat::default(),
             use_wikilinks: true,
             font_size: settings::DEFAULT_FONT_SIZE,
+            interface_font: String::new(),
+            text_font: String::new(),
+            monospace_font: String::new(),
             properties_hidden: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
@@ -829,6 +835,7 @@ impl Workspace {
                 let folds = self.folds.offsets(path, &text);
                 TabKind::Note(cx.new(|cx| {
                     let mut editor = Editor::new(text, cx);
+                    editor.set_code_font(self.code_family(), cx);
                     editor.set_mode(mode, cx);
                     editor.set_options(self.editor_options, cx);
                     editor.set_scale(self.note_scale(), cx);
@@ -1628,6 +1635,11 @@ impl Workspace {
         self.use_wikilinks = settings.use_wikilinks;
         self.session.set_update_links(settings.update_links);
         self.apply_font_size(settings.font_size, cx);
+        self.interface_font.clone_from(&settings.interface_font);
+        self.text_font.clone_from(&settings.text_font);
+        self.monospace_font.clone_from(&settings.monospace_font);
+        self.refresh_code_font(cx);
+        self.apply_all_file_types(settings.all_file_types, cx);
         self.apply_properties_hidden(settings.properties_hidden, cx);
         olivin_ui::set_accent(settings.accent, cx);
         self.sync_note_settings(cx);
@@ -1666,6 +1678,10 @@ impl Workspace {
         settings.use_wikilinks = self.use_wikilinks;
         settings.update_links = self.session.update_links();
         settings.font_size = self.font_size;
+        settings.interface_font.clone_from(&self.interface_font);
+        settings.text_font.clone_from(&self.text_font);
+        settings.monospace_font.clone_from(&self.monospace_font);
+        settings.all_file_types = self.session.all_file_types;
         settings.properties_hidden = self.properties_hidden;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -1733,6 +1749,48 @@ impl Workspace {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_options(options, cx));
             }
+        }
+    }
+
+    pub(crate) fn interface_family(&self) -> Option<SharedString> {
+        settings::font_family(&self.interface_font)
+    }
+
+    fn text_family(&self) -> Option<SharedString> {
+        settings::font_family(&self.text_font)
+    }
+
+    fn code_family(&self) -> Option<SharedString> {
+        settings::font_family(&self.monospace_font)
+    }
+
+    fn refresh_code_font(&self, cx: &mut Context<Self>) {
+        let family = self.code_family();
+        let notes = self.tabs.iter().filter_map(|tab| match &tab.kind {
+            TabKind::Note(editor) => Some(editor),
+            _ => None,
+        });
+        for editor in notes.chain(self.preview_editor()).chain(self.slides.as_ref().map(|slides| &slides.editor)) {
+            editor.update(cx, |editor, cx| editor.set_code_font(family.clone(), cx));
+        }
+        self.refresh_recovery_font(family, cx);
+    }
+
+    fn apply_all_file_types(&mut self, show: bool, cx: &mut Context<Self>) {
+        if self.session.all_file_types == show {
+            return;
+        }
+        self.session.all_file_types = show;
+        self.sidebar.update(cx, |sidebar, cx| sidebar.set_all_file_types(show, cx));
+        if let Some(switcher) = &self.switcher
+            && switcher.read(cx).is_quick()
+        {
+            let query = switcher.read(cx).query(cx);
+            let matches = self.session.switcher_matches(&query, SWITCHER_LIMIT);
+            switcher.update(cx, |switcher, cx| switcher.set_matches(matches, cx));
+        }
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.sync_all_file_types(show, cx));
         }
     }
 
@@ -2344,6 +2402,10 @@ impl Workspace {
             update_links: self.session.update_links(),
             use_wikilinks: self.use_wikilinks,
             font_size: self.font_size,
+            interface_font: self.interface_font.clone(),
+            text_font: self.text_font.clone(),
+            monospace_font: self.monospace_font.clone(),
+            all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
@@ -2437,6 +2499,20 @@ impl Workspace {
                 self.use_wikilinks = *on;
                 self.sync_note_settings(cx);
             }
+            SettingsEvent::InterfaceFont(name) => {
+                self.interface_font.clone_from(name);
+                self.sync_font_field(FieldId::InterfaceFont, name, cx);
+            }
+            SettingsEvent::TextFont(name) => {
+                self.text_font.clone_from(name);
+                self.sync_font_field(FieldId::TextFont, name, cx);
+            }
+            SettingsEvent::MonospaceFont(name) => {
+                self.monospace_font.clone_from(name);
+                self.refresh_code_font(cx);
+                self.sync_font_field(FieldId::MonospaceFont, name, cx);
+            }
+            SettingsEvent::AllFileTypes(show) => self.apply_all_file_types(*show, cx),
             SettingsEvent::FontSize(size) => {
                 self.apply_font_size(*size, cx);
                 self.sync_note_settings(cx);
@@ -2472,6 +2548,12 @@ impl Workspace {
         }
         self.save_settings(cx);
         cx.notify();
+    }
+
+    fn sync_font_field(&self, field: FieldId, name: &str, cx: &mut Context<Self>) {
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.sync_font(field, name, cx));
+        }
     }
 
     /// Shows the search panel in place of the file tree, or hides it.
@@ -3282,13 +3364,16 @@ impl Render for Workspace {
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
         let content = self.slides_element(cx).unwrap_or_else(|| self.render_workspace(window, cx));
-        if let Some(dialog) = self.agent_asks.dialog() {
+        let dialog = self.agent_asks.dialog();
+        if let Some(dialog) = dialog {
             // A sibling of the workspace chrome keeps its actions and key capture out of the dialog.
             window.focus(&dialog.read(cx).focus);
-            div().size_full().child(content).child(dialog.clone()).into_any_element()
-        } else {
-            content
         }
+        div()
+            .size_full()
+            .when_some(self.interface_family(), |root, family| root.font_family(family))
+            .child(content)
+            .children(dialog.cloned())
     }
 }
 

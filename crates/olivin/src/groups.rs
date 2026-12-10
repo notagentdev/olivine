@@ -994,7 +994,13 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
         let document = tab.and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone().into_any_element()),
+            TabKind::Note(view) => Some(
+                div()
+                    .size_full()
+                    .when_some(self.text_family(), |note, family| note.font_family(family))
+                    .child(view.clone())
+                    .into_any_element(),
+            ),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
