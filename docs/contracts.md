@@ -4208,6 +4208,8 @@ their rows and their events as the seven switches did: `SettingsEvent::LinkForma
 is a whole number that is held inside 10 to 30.
 
 - Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
+  A link that goes to the clipboard (a copied link to a block or a heading) has no note it stands in: with
+  `Relative` it is written as `Absolute`.
 - `update_links` reaches `Session::set_update_links` when the settings are read and at every change.
 - `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for open notes and for
   every note opened later (where `Editor::set_options` is called today). A presentation keeps its own scale.
