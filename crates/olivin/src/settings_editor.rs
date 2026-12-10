@@ -31,6 +31,19 @@ impl SettingsView {
                 cx,
             ),
         ];
+        let properties =
+            [("settings-properties-source", "Source", false), ("settings-properties-hidden", "Hidden", true)]
+                .into_iter()
+                .map(|(key, label, hidden)| {
+                    self.button(
+                        key,
+                        label,
+                        self.properties_hidden == hidden,
+                        move |_, _, cx| cx.emit(SettingsEvent::PropertiesHidden(hidden)),
+                        cx,
+                    )
+                })
+                .collect();
         vec![
             Item::row(
                 "focus-new-tabs",
@@ -109,6 +122,12 @@ impl SettingsView {
                 "Auto-pair Markdown syntax",
                 "Wrap selected text in Markdown marks and close backticks as you type.",
                 self.editor_switch("settings-pair-markdown", |o| &mut o.pair_markdown, cx),
+            ),
+            Item::row(
+                "properties-in-document",
+                "Properties in document",
+                "Hide the front matter above a note's text. Off: show it as source.",
+                button_group(properties),
             ),
             Item::row(
                 "fold-headings",

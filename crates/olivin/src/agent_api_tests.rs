@@ -462,6 +462,8 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("use_wikilinks", json!(false), json!(false)),
         ("font_size", json!(18), json!(18)),
         ("font_size", json!(31), json!(30)),
+        ("properties_in_document", json!("hidden"), json!("hidden")),
+        ("properties_in_document", json!("other"), json!("source")),
         ("accent", json!("blue"), json!("blue")),
         ("mode_in_status", json!(true), json!(true)),
         ("focus_new_tabs", json!(false), json!(false)),
@@ -475,6 +477,7 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     }
     for (key, value) in [
         ("font_size", json!(16.0)),
+        ("properties_in_document", json!(true)),
         ("mode_in_status", json!("true")),
         ("focus_new_tabs", json!(0)),
         ("ribbon_hidden", json!("switcher")),

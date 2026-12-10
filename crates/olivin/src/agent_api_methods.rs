@@ -335,6 +335,7 @@ impl Workspace {
         current.update_links = self.session.update_links();
         current.use_wikilinks = self.use_wikilinks;
         current.font_size = self.font_size;
+        current.properties_hidden = self.properties_hidden;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
         current.sidebar_width = self.sidebar_width;
@@ -1078,6 +1079,7 @@ impl Workspace {
         // These settings use the file loader's fallback or bounds even when changed by the API.
         let valid = match key {
             "link_format" => value.is_string(),
+            "properties_in_document" => value.is_string(),
             "font_size" => value.is_i64() || value.is_u64(),
             // Every supplied name must survive cleaning; the file orders them canonically.
             "ribbon_hidden" => value.as_array().is_some_and(|names| names.len() == next.ribbon_hidden.len()),
@@ -1121,6 +1123,7 @@ impl Workspace {
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
             "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
             "font_size" => SettingsEvent::FontSize(next.font_size),
+            "properties_in_document" => SettingsEvent::PropertiesHidden(next.properties_hidden),
             "accent" => SettingsEvent::Accent(next.accent),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),
         };
