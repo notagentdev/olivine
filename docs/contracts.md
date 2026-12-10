@@ -3085,7 +3085,22 @@ variant, `Scope` (the row's file, `this`, the formulas, the `Files`, the clock),
 
 ### olivin-bases: the rows of a view (`query`)
 
-One call gives everything a layout draws: `query::run(base, view, files, this, now, search) -> ViewResult`.
+One call gives everything a layout draws:
+
+```rust
+pub fn run(
+    base: &BaseFile,
+    view: &View,
+    /// Properties to evaluate beyond `order`, for the layout: the cover of a card.
+    extra: &[String],
+    files: &dyn Files,
+    this: Option<&FileRecord>,
+    now: Moment,
+    search: &str,
+) -> ViewResult;
+```
+
+`ViewResult`, `Column`, `Group`, `Row`, `Summary` and `Problem` are declared in `query.rs`.
 
 - **Rows.** Every file of `files` for which the filter of the base and the filter of the view are both true (a
   missing filter is true; `and`, `or`, `not` as the file gives them; a value counts as true by `isTruthy`).
@@ -3120,10 +3135,15 @@ the user did. It reads no file, runs no query and draws no menu; the host does.
 pub struct BaseView { /* an entity; `Render`, `Focusable` */ }
 
 impl BaseView {
-    pub fn new(cx: &mut Context<Self>) -> Self;
+    /// `root` is the folder of the vault: a picture of the vault is read from there.
+    pub fn new(root: PathBuf, cx: &mut Context<Self>) -> Self;
     /// What to draw: one view of a base and its rows.
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>);
     pub fn view(&self) -> &View;
+    /// The properties the layout needs beyond `order` of this view: the host gives them to `query::run`.
+    pub fn extra(view: &View) -> Vec<String>;
+    /// Whether a picture with an `http` or `https` address is loaded (the setting of the app); off at first.
+    pub fn set_web_pictures(&mut self, load: bool, cx: &mut Context<Self>);
 }
 
 pub enum BaseViewEvent {
@@ -3188,6 +3208,9 @@ pub enum BaseMenu {
   column and "New" at its foot emit `NewNote` with the value of the column. A head dragged to another place sets
   `groupOrder` and emits `ViewChanged`. When the view is grouped by a formula or by a file property other than
   `file.folder`, cards and columns do not move and the plus is not shown. Column width `columnWidth` (260 without).
+- **Settings of a view** are read and written through typed calls on `View` in `olivin-bases` (`option_text`,
+  `option_number`, `option_bool`, `option_numbers` for a mapping of text to number, and the four `set_option_…`),
+  so that no other crate names a type of the YAML library.
 - **Keys of the settings** that have no source in Obsidian's pages and are chosen here until a file written by
   Obsidian shows the real ones: the values of `rowHeight` (`short`, `medium`, `tall`, `extra-tall`), `image`,
   `separator`, `indentProperties`, `markers`, `columnWidth`. A value the view does not know counts as not set.
