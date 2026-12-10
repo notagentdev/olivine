@@ -1,0 +1,303 @@
+//! A base owned by a note tab, backed by either a vault file or a fenced block.
+
+use gpui::{AnyWindowHandle, EntityId, WeakEntity};
+use olivin_bases::model::BaseFile;
+use olivin_core::Edit;
+use olivin_editor::{Embed, HostView};
+
+use super::base_tab::{BaseTab, is_base, parse};
+use super::*;
+
+const HEIGHT: f32 = 400.;
+const ERROR_HEIGHT: f32 = 28.;
+
+#[derive(Default)]
+pub(super) struct NoteBases {
+    window: Option<AnyWindowHandle>,
+    files: Vec<HostedBase>,
+    blocks: Vec<HostedBase>,
+}
+
+impl NoteBases {
+    pub(super) fn iter(&self) -> impl Iterator<Item = &HostedBase> {
+        self.files.iter().chain(&self.blocks)
+    }
+
+    pub(super) fn iter_mut(&mut self) -> impl Iterator<Item = &mut HostedBase> {
+        self.files.iter_mut().chain(&mut self.blocks)
+    }
+}
+
+pub(super) struct HostedBase {
+    pub(super) base: BaseTab,
+    source: Source,
+    view: Entity<EmbeddedBase>,
+}
+
+#[derive(PartialEq, Eq)]
+enum Source {
+    File { path: VaultPath, name: Option<String>, text: Result<String, String> },
+    Block(String),
+}
+
+impl Source {
+    fn parse(&self) -> Result<BaseFile, String> {
+        match self {
+            Self::File { text, .. } => text.as_deref().map_err(Clone::clone).and_then(parse),
+            Self::Block(text) => parse(text),
+        }
+    }
+}
+
+impl HostedBase {
+    fn new(source: Source, window: AnyWindowHandle, root: PathBuf, cx: &mut Context<Workspace>) -> Self {
+        let mut base = BaseTab::new(root, source.parse(), cx);
+        let id = base.view.entity_id();
+        let workspace = cx.weak_entity();
+        let view = cx.new(|_| EmbeddedBase { workspace: workspace.clone(), id });
+        App::subscribe(cx, &base.view, move |_, event, cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = workspace.update(cx, |this, cx| this.base_event(id, event, window, cx));
+            });
+        })
+        .detach();
+        if let Source::File { name: Some(name), .. } = &source
+            && let Ok(file) = &base.file
+            && let Some(shown) = file.views.iter().position(|view| view.name.as_ref() == Some(name))
+        {
+            base.shown = shown;
+        }
+        Self { base, source, view }
+    }
+
+    pub(super) fn id(&self) -> EntityId {
+        self.base.view.entity_id()
+    }
+
+    pub(super) fn path(&self) -> Option<&VaultPath> {
+        match &self.source {
+            Source::File { path, .. } => Some(path),
+            Source::Block(_) => None,
+        }
+    }
+
+    fn error(&self) -> Option<String> {
+        let file = match &self.base.file {
+            Ok(file) => file,
+            Err(error) => return Some(error.clone()),
+        };
+        if let Source::File { name: Some(name), .. } = &self.source
+            && !file.views.iter().any(|view| view.name.as_ref() == Some(name))
+        {
+            return Some(format!("This base has no view named {name:?}"));
+        }
+        self.base.current().is_none().then(|| "This base has no view".to_owned())
+    }
+
+    fn answer(&self) -> HostView {
+        let height = if self.error().is_some() { ERROR_HEIGHT } else { HEIGHT };
+        HostView { view: self.view.clone().into(), height: px(height) }
+    }
+
+    fn replace(&mut self, source: Source) -> bool {
+        if self.source == source {
+            return false;
+        }
+        let was_missing = self.error().is_some();
+        self.base.replace(source.parse());
+        if was_missing
+            && let Source::File { name: Some(name), .. } = &source
+            && let Ok(file) = &self.base.file
+            && let Some(shown) = file.views.iter().position(|view| view.name.as_ref() == Some(name))
+        {
+            self.base.shown = shown;
+        }
+        self.source = source;
+        true
+    }
+}
+
+struct EmbeddedBase {
+    workspace: WeakEntity<Workspace>,
+    id: EntityId,
+}
+
+impl Render for EmbeddedBase {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = self.id;
+        self.workspace
+            .update(cx, |workspace, cx| {
+                let tab = workspace.tabs.get(workspace.base_index(id)?)?;
+                let host = tab.note_bases.iter().find(|host| host.id() == id)?;
+                let pane = named(div().size_full().overflow_hidden().bg(theme(cx).background), "base-embed");
+                Some(if let Some(error) = host.error() {
+                    pane.child(named(
+                        div().px_2().truncate().text_color(theme(cx).error).child(error),
+                        "base-embed-error",
+                    ))
+                } else {
+                    pane.flex()
+                        .flex_col()
+                        .child(Workspace::base_toolbar(&host.base, true, cx))
+                        .child(div().flex_1().min_h_0().child(host.base.view.clone()))
+                })
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| named(div(), "base-embed"))
+    }
+}
+
+impl Workspace {
+    pub(super) fn connect_note_bases(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let TabKind::Note(editor) = &tab.kind else { return };
+        tab.note_bases.window = Some(window.window_handle());
+        editor.update(cx, |editor, cx| editor.set_host_languages(vec!["base".to_owned()], cx));
+    }
+
+    pub(super) fn refresh_base_embeds(&mut self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let Some(from) = tab.target.path() else { return };
+        let Some(window) = tab.note_bases.window else { return };
+        let mut previous = std::mem::take(&mut tab.note_bases.files);
+        let mut files = Vec::new();
+        let mut changed = Vec::new();
+        let vault = self.session.vault();
+        for (link, answer) in embeds {
+            let Some(path) = self.session.index().resolve(link.target.trim(), from).filter(|path| is_base(path)) else {
+                continue;
+            };
+            let name = &link.heading;
+            let match_index = previous.iter().position(|host| {
+                matches!(&host.source, Source::File { path: old, name: anchor, .. } if old == path && anchor == name)
+            });
+            let text = vault.read(path).map_err(|error| format!("{path}: {error}"));
+            let source = Source::File { path: path.clone(), name: name.clone(), text };
+            let host = if let Some(position) = match_index {
+                let mut host = previous.remove(position);
+                if host.replace(source) {
+                    changed.push(host.id());
+                }
+                host
+            } else {
+                let host = HostedBase::new(source, window, vault.root().to_owned(), cx);
+                changed.push(host.id());
+                host
+            };
+            *answer = Embed::View(host.answer());
+            files.push(host);
+        }
+        tab.note_bases.files = files;
+        self.query_host_bases(changed, cx);
+    }
+
+    pub(super) fn refresh_base_blocks(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let TabKind::Note(editor) = &tab.kind else { return };
+        let Some(window) = tab.note_bases.window else { return };
+        let mut previous = std::mem::take(&mut tab.note_bases.blocks).into_iter();
+        let mut blocks = Vec::new();
+        let mut views = Vec::new();
+        let mut changed = Vec::new();
+        let root = self.session.vault().root();
+        for block in editor.read(cx).host_blocks() {
+            let source = Source::Block(block.text);
+            let host = if let Some(mut host) = previous.next() {
+                if host.replace(source) {
+                    changed.push(host.id());
+                }
+                host
+            } else {
+                let host = HostedBase::new(source, window, root.to_owned(), cx);
+                changed.push(host.id());
+                host
+            };
+            views.push(Some(host.answer()));
+            blocks.push(host);
+        }
+        tab.note_bases.blocks = blocks;
+        editor.update(cx, |editor, cx| editor.set_host_views(views, cx));
+        self.query_host_bases(changed, cx);
+    }
+
+    fn query_host_bases(&mut self, changed: Vec<EntityId>, cx: &mut Context<Self>) {
+        if !changed.is_empty() {
+            self.start_base_records(cx);
+            for id in changed {
+                self.query_base(id, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_host_base(
+        &mut self,
+        index: usize,
+        id: EntityId,
+        file: BaseFile,
+        shown: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        if let Some(host) = tab.note_bases.files.iter().find(|host| host.id() == id)
+            && let Source::File { path, text, .. } = &host.source
+        {
+            let path = path.clone();
+            let yaml = file.to_yaml();
+            // Compare against the text this embed read, even if a newer base tab is open.
+            let result = match self.write_tab(&path, text.as_deref().ok(), &yaml, cx) {
+                Ok(result) => result,
+                Err(error) => {
+                    self.query_base(id, cx);
+                    return self.report(format!("cannot save {path}: {error}"), cx);
+                }
+            };
+            let target = Target::File(path.clone());
+            self.replace_base_copies(&path, Ok(file));
+            self.set_save_base(&target, yaml.as_str());
+            self.update_save_state(&target, |save| save.saved(true));
+            if let Some(base) = self.base_mut(id) {
+                base.shown = shown;
+            }
+            self.saved_document(path.clone(), yaml, result, cx);
+            self.query_bases(Some(&path), cx);
+            return;
+        }
+        let TabKind::Note(editor) = &tab.kind else { return };
+        let Some((ordinal, host)) = tab.note_bases.blocks.iter().enumerate().find(|(_, host)| host.id() == id) else {
+            return;
+        };
+        let Some(block) = editor.read(cx).host_blocks().into_iter().nth(ordinal) else { return };
+        if host.source != Source::Block(block.text) {
+            return;
+        }
+        let yaml = file.to_yaml();
+        let body = yaml.trim_end_matches('\n');
+        let text = if block.range.is_empty() { format!("{body}\n") } else { body.to_owned() };
+        let edit = Edit { range: block.range, text };
+        if editor.update(cx, |editor, cx| editor.edit(&edit, cx)) {
+            self.show_base_view(id, shown, cx);
+        }
+    }
+
+    pub(super) fn insert_base(&mut self, cx: &mut Context<Self>) {
+        let Some(Tab { target: Target::File(path), kind: TabKind::Note(editor), .. }) =
+            self.active.and_then(|index| self.tabs.get(index))
+        else {
+            return;
+        };
+        let folder = path.parent();
+        let editor = editor.clone();
+        if let Some(path) = self.new_base_file(folder.as_ref(), cx) {
+            editor.update(cx, |editor, cx| {
+                let at = editor.cursor();
+                editor.edit(&Edit { range: at..at, text: format!("![[{}]]", path.file_name()) }, cx);
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "base_embed_tests.rs"]
+mod base_embed_tests;

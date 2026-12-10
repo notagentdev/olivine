@@ -11,6 +11,8 @@ mod about;
 mod attachments;
 #[path = "base_config.rs"]
 mod base_config;
+#[path = "base_embed.rs"]
+mod base_embed;
 #[path = "base_events.rs"]
 mod base_events;
 #[path = "base_filters.rs"]
@@ -227,6 +229,7 @@ struct Tab {
     handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
+    note_bases: base_embed::NoteBases,
 }
 
 impl Borrow<Target> for Tab {
@@ -245,6 +248,7 @@ impl Tab {
             pinned: false,
             handled_changes: 0,
             file_texts: HashMap::new(),
+            note_bases: base_embed::NoteBases::default(),
         }
     }
 
@@ -881,6 +885,7 @@ impl Workspace {
             self.start_base_records(cx);
             self.query_base(base, cx);
         }
+        self.connect_note_bases(index, window, cx);
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
@@ -948,6 +953,10 @@ impl Workspace {
         }
         self.set_save_base(&target, text.as_str());
         self.update_save_state(&target, |save| save.saved(true));
+        self.saved_document(path, text, result, cx);
+    }
+
+    fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
         let change = self.session.saved_document(&path, &text);
         if matches!(result, TabWrite::Protected) {
             self.report(format!("{} changed on disk; that version is in the file recovery", path.file_name()), cx);
@@ -2488,6 +2497,9 @@ impl Workspace {
         }
         if rescan {
             self.queue_base_rescan();
+            combined
+                .paths
+                .extend(self.tabs.iter().flat_map(|tab| tab.note_bases.iter().filter_map(|host| host.path().cloned())));
         }
         self.changed(combined, cx);
     }
@@ -2754,6 +2766,7 @@ impl Workspace {
             EditorEvent::SaveRequested => self.save_from_editor(index, cx),
             EditorEvent::FoldsChanged => self.folds_changed(index, cx),
             EditorEvent::EmbedsChanged => self.refresh_embeds(index, false, cx),
+            EditorEvent::HostBlocksChanged => self.refresh_base_blocks(index, cx),
             EditorEvent::EmbedEdited { link, text } => self.edit_embed(index, link, text, cx),
             EditorEvent::MentionEdited { id, text } => self.edit_mention(view, id, text, cx),
             EditorEvent::OpenMention(id) => self.open_mention(view, id, window, cx),

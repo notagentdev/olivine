@@ -274,7 +274,7 @@ impl Workspace {
             || self.note_menu.is_some()
             || self.graph_menu.is_some()
             || self.board_menu.is_some()
-            || self.base_menu.is_some()
+            || self.base_menu.as_ref().is_some_and(|menu| self.base(menu.owner).is_some())
             || self.tab_menu_open()
             || self.search.as_ref().is_some_and(|panel| panel.read(cx).menu_open())
             || (self.search.is_none() && if self.bookmarks_shown {

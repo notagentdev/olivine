@@ -542,7 +542,15 @@ impl Workspace {
                         };
                     if self.groups.active(tab.group) == Some(local) {
                         match &tab.kind {
-                            TabKind::Note(view) => visible.push(PictureView::Editor(view.downgrade())),
+                            TabKind::Note(view) => {
+                                visible.push(PictureView::Editor(view.downgrade()));
+                                visible.extend(
+                                    tab.note_bases
+                                        .iter()
+                                        .filter(|host| host.base.current().is_some())
+                                        .map(|host| PictureView::Base(host.base.view.downgrade())),
+                                );
+                            }
                             TabKind::Base(base) if base.current().is_some() => {
                                 visible.push(PictureView::Base(base.view.downgrade()))
                             }

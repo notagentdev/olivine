@@ -118,11 +118,13 @@ impl Workspace {
         {
             return;
         }
-        let embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
+        let view = view.clone();
+        let mut embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
         self.passages.embed_links.insert(view.entity_id(), links);
+        self.refresh_base_embeds(index, &mut embeds, cx);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
-        view.clone().update(cx, |view, cx| view.set_embeds(embeds, cx));
+        view.update(cx, |view, cx| view.set_embeds(embeds, cx));
     }
 
     pub(super) fn forget_passage_tab(&mut self, index: usize) {
