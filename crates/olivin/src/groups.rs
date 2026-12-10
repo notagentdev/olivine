@@ -962,19 +962,13 @@ impl Workspace {
         }
     }
 
-    pub(super) fn group_strips(
-        &self,
-        widths: &[f32],
-        left_inset: f32,
-        right_inset: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn group_strips(&self, widths: &[f32], right_inset: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div().flex().h_full().flex_1().min_w(px(0.));
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(group) = column.first() else { continue };
             let last = group.column + 1 == widths.len();
-            let width = width - if index == 0 { left_inset } else { 0. } - if last { right_inset } else { 0. };
+            let width = width - if last { right_inset } else { 0. };
             let strip = self
                 .tab_drag
                 .strip_bounds(group.id, group.bar.clone(), div().flex().h_full())

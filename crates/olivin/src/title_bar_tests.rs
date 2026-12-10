@@ -1,11 +1,14 @@
 use std::cell::Cell;
+use std::fs;
 
-use gpui::{Entity, Styled, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Styled, TestAppContext, VisualTestContext, point, px, size};
 use olivin_vault::VaultRegistry;
 
 use crate::root::{Launch, Root};
 use crate::title_bar::{Layout, Platform, Request, TitleBar, content_opacity, layout};
-use crate::ui_tests::{Fixture, bounds, click, double_click, drag, opening, repaint, right_click, titles, workspace};
+use crate::ui_tests::{
+    Fixture, bounds, click, double_click, drag, opening, panel_widths, repaint, right_click, titles, workspace,
+};
 
 const BUTTONS: [&str; 3] = ["window-minimize", "window-maximize", "window-close"];
 
@@ -152,6 +155,69 @@ fn mac_traffic_lights_shift_the_content_except_in_fullscreen(cx: &mut TestAppCon
 
     double_click(cx, "header-drag");
     assert_eq!(&*requests.borrow(), &[Request::TitleBarDoubleClick]);
+}
+
+#[gpui::test]
+fn one_tab_strip_spans_the_centre_up_to_the_links_panel_or_toggle(cx: &mut TestAppContext) {
+    for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
+        let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+        let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(platform));
+        let strip = bounds(cx, "group-0-strip");
+        assert_eq!(strip.left(), bounds(cx, "splitter-left").right());
+        assert_eq!(strip.right(), bounds(cx, "splitter-right").left());
+
+        click(cx, "links-toggle");
+        repaint(cx);
+        assert_eq!(bounds(cx, "group-0-strip").right(), bounds(cx, "links-toggle").left());
+    }
+}
+
+#[gpui::test]
+fn two_tab_strips_align_with_their_documents(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac));
+    right_click(cx, "tab-1-label");
+    click(cx, "tab-menu-item-0");
+    repaint(cx);
+
+    assert_eq!(bounds(cx, "group-0-strip").left(), bounds(cx, "splitter-left").right());
+    assert_eq!(bounds(cx, "group-1-strip").right(), bounds(cx, "splitter-right").left());
+    for index in 0..2 {
+        let strip = bounds(cx, &format!("group-{index}-strip"));
+        let document = bounds(cx, &format!("group-{index}-document"));
+        assert_eq!((strip.left(), strip.right()), (document.left(), document.right()));
+    }
+}
+
+#[gpui::test]
+fn the_tab_strip_moves_with_the_left_splitter(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Windows));
+    let left = bounds(cx, "group-0-strip").left();
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(splitter.x + px(100.), splitter.y));
+    assert_eq!(bounds(cx, "group-0-strip").left(), left + px(100.));
+}
+
+#[gpui::test]
+fn mac_traffic_lights_and_left_buttons_fit_at_minimum_sidebar_width(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, r#"{"ribbon": false}"#).expect("the settings file");
+    let (root, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(Platform::Mac));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| ws.set_settings_file(file, cx));
+    repaint(cx);
+
+    let splitter = bounds(cx, "splitter-left").center();
+    drag(cx, splitter, point(px(60.), splitter.y));
+    assert_eq!(panel_widths(cx, &ws).0, 180);
+    assert_eq!(bounds(cx, "splitter-left").left(), px(180.), "no room is taken by the ribbon");
+    let files = bounds(cx, "files-toggle");
+    assert!(files.left() >= px(80.), "files: {files:?}");
+    let bookmarks = bounds(cx, "bookmarks-toggle");
+    let header = bounds(cx, "header-left");
+    assert!(bookmarks.right() <= header.right(), "bookmarks: {bookmarks:?}, header: {header:?}");
 }
 
 #[gpui::test]
