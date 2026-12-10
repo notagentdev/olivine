@@ -254,6 +254,7 @@ struct Pass<'a> {
     font_size: Pixels,
     line_height: Pixels,
     single_line: bool,
+    heading_input: bool,
     mode: Mode,
 }
 
@@ -299,7 +300,9 @@ pub struct Layout {
     gutter: gutter::Gutter,
     pub(crate) fold: fold::Folds,
     height: Pixels,
+    lead_height: Pixels,
     tail_height: Pixels,
+    pub(crate) heading_input: bool,
     hide_caret_markup: bool,
     embed_revision: u64,
     /// What the blocks keep between frames.
@@ -331,7 +334,9 @@ impl Layout {
             gutter: gutter::Gutter::default(),
             fold: fold::Folds::default(),
             height: px(0.),
+            lead_height: px(0.),
             tail_height: px(0.),
+            heading_input: false,
             hide_caret_markup: false,
             embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
@@ -389,8 +394,7 @@ impl Layout {
         let rewrap = switched || width != self.width;
 
         self.width = width;
-        self.font_size = style.size;
-        self.line_height = style.size * LINE_SPACING;
+        (self.font_size, self.line_height) = paragraph_metrics(self.heading_input.then_some(1), style.size);
         self.style = Some(style.clone());
         self.single_line = style.single_line;
         self.mode = mode;
@@ -413,6 +417,7 @@ impl Layout {
             font_size: self.font_size,
             line_height: self.line_height,
             single_line: self.single_line,
+            heading_input: self.heading_input,
             mode: self.mode,
         };
         let code_ready = state.borrow_mut().code.became_ready();
@@ -463,7 +468,7 @@ impl Layout {
             (refresh, embed.focused())
         };
         if rewrap || stale || code_ready || refresh_embeds {
-            top_up(paragraphs);
+            top_up(paragraphs, self.lead_height);
         }
 
         let from = scroll - self.line_height;
@@ -556,18 +561,22 @@ impl Layout {
             }
             let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
             let html = (!pass.single_line).then(|| self.html.line(pass.syntax, index, text, line)).flatten();
-            let mut drawn = timed!("draw", {
-                let state = state.borrow();
-                blocks::draw_with_code(
-                    pass.syntax,
-                    index,
-                    line,
-                    &caret,
-                    drawn_mode,
-                    Some(&state.code),
-                    html.map(|html| (html, &state.embed)),
-                )
-            });
+            let mut drawn = if pass.heading_input {
+                blocks::Drawn::default()
+            } else {
+                timed!("draw", {
+                    let state = state.borrow();
+                    blocks::draw_with_code(
+                        pass.syntax,
+                        index,
+                        line,
+                        &caret,
+                        drawn_mode,
+                        Some(&state.code),
+                        html.map(|html| (html, &state.embed)),
+                    )
+                })
+            };
             // A heading of a block of HTML has the look of a heading, and is no
             // heading of the note: only its size and line height change.
             if let Some(kind) = drawn
@@ -621,7 +630,9 @@ impl Layout {
             }
             // Math rows own their space even when showing only source. Otherwise
             // ask the code renderer, HTML and the remaining block painters, in order.
-            paragraph.own = if let Some(row) = &paragraph.math_row {
+            paragraph.own = if pass.heading_input {
+                None
+            } else if let Some(row) = &paragraph.math_row {
                 row.own
             } else {
                 code_own.or_else(|| {
@@ -708,8 +719,15 @@ impl Layout {
             }
         }
 
-        self.height = top_up(paragraphs);
+        self.height = top_up(paragraphs, self.lead_height);
         scroll.clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
+    }
+
+    pub(crate) fn set_lead_height(&mut self, height: Pixels) {
+        if self.lead_height != height {
+            self.lead_height = height;
+            self.height = top_up(&mut self.paragraphs, height);
+        }
     }
 
     pub(crate) fn set_passage_layout(&mut self, tail_height: Pixels, hide_caret_markup: bool) {
@@ -957,7 +975,7 @@ impl Layout {
     /// Where the caret for `offset` is, in document pixels.
     pub fn caret(&self, offset: usize) -> Point<Pixels> {
         let Some(paragraph) = self.paragraph_at(offset) else {
-            return point(px(0.), px(0.));
+            return point(px(0.), self.lead_height);
         };
         if let Some(own) = paragraph.own
             && own.instead
@@ -1786,9 +1804,10 @@ fn paragraph(
         _ => end,
     };
     let line = text.get(start..text_end).unwrap_or_default();
-    let syntax = pass.syntax.lines.get(index);
+    let syntax = if pass.heading_input { None } else { pass.syntax.lines.get(index) };
     let kind = syntax.map_or(LineKind::Text, |line| line.kind);
-    let (font_size, line_height) = blocks::metrics(kind, pass.font_size);
+    let (font_size, line_height) =
+        if pass.heading_input { (pass.font_size, pass.line_height) } else { blocks::metrics(kind, pass.font_size) };
     let (inset, bars) = match syntax {
         Some(line) if pass.live() => (blocks::live_inset(line), blocks::bars(line)),
         _ => (px(0.), 0),
@@ -1964,8 +1983,7 @@ fn relative(range: &Range<usize>, base: usize) -> Range<usize> {
     range.start.saturating_sub(base)..range.end.saturating_sub(base)
 }
 
-fn top_up(paragraphs: &mut [Paragraph]) -> Pixels {
-    let mut top = px(0.);
+fn top_up(paragraphs: &mut [Paragraph], mut top: Pixels) -> Pixels {
     for paragraph in paragraphs {
         top += paragraph.above;
         paragraph.top = top;

@@ -270,6 +270,10 @@ impl Root {
 
 #[cfg(test)]
 impl Root {
+    pub(crate) fn set_settings_path_for_test(&mut self, file: PathBuf) {
+        self.settings = Some(file);
+    }
+
     pub(crate) fn loading_for_test(&mut self, cx: &mut Context<Self>) {
         self.phase = Phase::Loading("vault".to_string());
         cx.notify();

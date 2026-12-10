@@ -78,6 +78,7 @@ pub(crate) enum SettingsEvent {
     TabHeader(bool),
     Ribbon(bool),
     ModeInStatus(bool),
+    InlineTitle(bool),
     FocusNewTabs(bool),
     RibbonButton { name: &'static str, shown: bool },
     Theme(ThemeMode),
@@ -112,6 +113,7 @@ pub(crate) struct Initial {
     pub ribbon: bool,
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub mode_in_status: bool,
+    pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub theme: ThemeMode,
     pub link_format: LinkFormat,
@@ -421,6 +423,7 @@ pub(crate) struct SettingsView {
     ribbon: bool,
     ribbon_hidden: BTreeSet<&'static str>,
     mode_in_status: bool,
+    inline_title: bool,
     focus_new_tabs: bool,
     theme: ThemeMode,
     link_format: LinkFormat,
@@ -488,6 +491,7 @@ impl SettingsView {
             ribbon: initial.ribbon,
             ribbon_hidden: initial.ribbon_hidden,
             mode_in_status: initial.mode_in_status,
+            inline_title: initial.inline_title,
             focus_new_tabs: initial.focus_new_tabs,
             theme: initial.theme,
             link_format: initial.link_format,
@@ -708,6 +712,11 @@ impl SettingsView {
 
     pub(crate) fn sync_all_file_types(&mut self, show: bool, cx: &mut Context<Self>) {
         self.all_file_types = show;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_inline_title(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.inline_title = show;
         cx.notify();
     }
 

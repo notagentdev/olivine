@@ -76,6 +76,21 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "inline-title",
+                "Inline title",
+                "Show the file name as an editable title above the note.",
+                self.switch(
+                    "settings-inline-title",
+                    self.inline_title,
+                    |this, _, cx| {
+                        this.inline_title = !this.inline_title;
+                        cx.emit(SettingsEvent::InlineTitle(this.inline_title));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "default-editing-mode",
                 "Default editing mode",
                 "How notes open: Live Preview hides the Markdown, Source shows all of it.",

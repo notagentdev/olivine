@@ -154,6 +154,7 @@ pub(crate) struct Settings {
     pub ribbon: bool,
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub mode_in_status: bool,
+    pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub link_format: LinkFormat,
     pub update_links: bool,
@@ -203,6 +204,7 @@ impl Default for Settings {
             ribbon: true,
             ribbon_hidden: BTreeSet::new(),
             mode_in_status: false,
+            inline_title: false,
             focus_new_tabs: true,
             link_format: LinkFormat::default(),
             update_links: true,
@@ -338,6 +340,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
             })
             .collect(),
         mode_in_status: flag("mode_in_status", false),
+        inline_title: flag("inline_title", false),
         focus_new_tabs: flag("focus_new_tabs", true),
         link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
             Some("relative") => LinkFormat::Relative,
@@ -428,13 +431,16 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "properties_in_document": if settings.properties_hidden { "hidden" } else { "source" },
         "accent": accent_name(settings.accent),
     });
-    if let Some(fields) = json.as_object_mut().filter(|_| !settings.ribbon_hidden.is_empty()) {
-        let hidden: Vec<_> = RIBBON_BUTTONS
-            .iter()
-            .map(|&(name, _, _)| name)
-            .filter(|name| settings.ribbon_hidden.contains(name))
-            .collect();
-        fields.insert("ribbon_hidden".into(), serde_json::json!(hidden));
+    if let Some(fields) = json.as_object_mut() {
+        fields.insert("inline_title".into(), settings.inline_title.into());
+        if !settings.ribbon_hidden.is_empty() {
+            let hidden: Vec<_> = RIBBON_BUTTONS
+                .iter()
+                .map(|&(name, _, _)| name)
+                .filter(|name| settings.ribbon_hidden.contains(name))
+                .collect();
+            fields.insert("ribbon_hidden".into(), serde_json::json!(hidden));
+        }
     }
     json
 }
@@ -624,7 +630,7 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 9] = [
+    const SWITCHES: [Switch; 10] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
@@ -633,6 +639,7 @@ mod tests {
         ("tab_header", true, |settings| settings.tab_header),
         ("ribbon", true, |settings| settings.ribbon),
         ("mode_in_status", false, |settings| settings.mode_in_status),
+        ("inline_title", false, |settings| settings.inline_title),
         ("focus_new_tabs", true, |settings| settings.focus_new_tabs),
     ];
 
@@ -754,6 +761,7 @@ mod tests {
             tab_header: false,
             ribbon: false,
             mode_in_status: true,
+            inline_title: true,
             focus_new_tabs: false,
             ..Settings::default()
         };
