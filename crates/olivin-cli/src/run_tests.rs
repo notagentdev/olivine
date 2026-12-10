@@ -19,7 +19,7 @@ use tempfile::{TempDir, tempdir};
 
 use crate::{Surroundings, run};
 
-type Reply = Arc<dyn Fn(&Call) -> Result<Value, ApiError> + Send + Sync>;
+pub(super) type Reply = Arc<dyn Fn(&Call) -> Result<Value, ApiError> + Send + Sync>;
 
 /// Answers every call with the params it was given.
 fn echo(call: &Call) -> Result<Value, ApiError> {
@@ -32,7 +32,7 @@ fn echo(call: &Call) -> Result<Value, ApiError> {
     Ok(Value::Object(out))
 }
 
-fn echo_reply() -> Reply {
+pub(super) fn echo_reply() -> Reply {
     Arc::new(echo)
 }
 
@@ -54,21 +54,21 @@ struct Recorded {
 }
 
 /// A running app: a real server, three profiles, and a thread that answers every call with `reply`.
-struct App {
+pub(super) struct App {
     dir: TempDir,
-    agents_file: PathBuf,
-    run_dir: PathBuf,
-    vault: PathBuf,
+    pub(super) agents_file: PathBuf,
+    pub(super) run_dir: PathBuf,
+    pub(super) vault: PathBuf,
     tester: String,
     alternate: String,
-    limited: String,
-    server: Arc<Server>,
+    pub(super) limited: String,
+    pub(super) server: Arc<Server>,
     recorded: Arc<Mutex<Vec<Recorded>>>,
     answers: Option<JoinHandle<()>>,
 }
 
 impl App {
-    fn start(reply: Reply) -> Self {
+    pub(super) fn start(reply: Reply) -> Self {
         Self::build(reply, true)
     }
 
@@ -124,7 +124,7 @@ impl App {
     }
 
     /// The token of the profile that may do everything, and a folder outside every vault.
-    fn surroundings(&self) -> Surroundings {
+    pub(super) fn surroundings(&self) -> Surroundings {
         Surroundings {
             vault: None,
             token: Some(self.tester.clone()),
@@ -133,7 +133,7 @@ impl App {
         }
     }
 
-    fn called(&self) -> Vec<String> {
+    pub(super) fn called(&self) -> Vec<String> {
         self.recorded.lock().unwrap().iter().map(|recorded| recorded.method.clone()).collect()
     }
 }
@@ -148,7 +148,7 @@ impl Drop for App {
 }
 
 /// A port that is open but does not speak the wire: a second endpoint of a test.
-struct Fake {
+pub(super) struct Fake {
     port: u16,
     stop: Arc<AtomicBool>,
     accepting: Option<JoinHandle<()>>,
@@ -178,13 +178,13 @@ impl Fake {
     }
 
     /// Answers with something that is not the wire.
-    fn garbage() -> Self {
+    pub(super) fn garbage() -> Self {
         Self::start(|mut stream| {
             let _ = stream.write_all(b"not the wire\n");
         })
     }
 
-    fn write_endpoint(&self, run_dir: &Path, pid: u32, vault: &Path) {
+    pub(super) fn write_endpoint(&self, run_dir: &Path, pid: u32, vault: &Path) {
         fs::create_dir_all(run_dir).unwrap();
         let endpoint = Endpoint { pid, port: self.port, vault: vault.to_path_buf(), api: API_VERSION };
         let bytes = serde_json::to_vec(&endpoint).unwrap();
@@ -201,13 +201,13 @@ impl Drop for Fake {
     }
 }
 
-struct Outcome {
-    code: i32,
-    stdout: String,
-    stderr: String,
+pub(super) struct Outcome {
+    pub(super) code: i32,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
 }
 
-fn run_cli<S: AsRef<str>>(
+pub(super) fn run_cli<S: AsRef<str>>(
     args: &[S],
     surroundings: &Surroundings,
     agents_file: &Path,
