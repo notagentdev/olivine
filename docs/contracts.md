@@ -4179,6 +4179,8 @@ impl LinkIndex {
   beside it, one `../` per folder up. When the text without a leading `./` does not resolve to `to` from `from`
   (another file answers to that name first), it is written with a leading `./`.
 - For every format and every pair of files of the index: `resolve(link_text_as(to, from, format), from) == Some(to)`.
+  Limit, as `link_text` has it today: two files that get the same spelling (a file without an extension beside a
+  note of the same name; paths that differ only in case) cannot both be reached, and `resolve` keeps its choice.
 - For that, `resolve` learns relative targets: a target whose first segment is `.` or `..` is read as a path from
   the folder of `from` (`..` goes one folder up; above the vault root there is nothing). The file at that path
   wins. When there is none, the target resolves as it does today. No other target changes its result.
