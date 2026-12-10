@@ -4551,5 +4551,15 @@ pub enum EditorEvent {
 
 - The lead takes room above the first line only: the place of a caret, a click, a fold arrow and the line numbers
   move down by its height, and nothing else changes. With no lead the editor draws what it draws today.
-- The field of the title is a field of one line of the editor crate, drawn in the face of a heading of level 1.
-  The worker may add one constructor or setter for that; its signature goes into this section afterwards.
+- The field of the title is a field of one line of the editor crate, drawn in the face of a heading of level 1:
+
+```rust
+impl Editor {
+    /// A field of one line drawn as a heading of level 1. Unlike `single_line` it follows `set_scale`, and
+    /// `set_mode(Mode::Reading)` makes it read-only.
+    pub fn single_line_heading(text: String, cx: &mut Context<Self>) -> Self;
+}
+```
+
+- A name that holds `/` or `\` is refused by every rename of a file (`rename_target`), in the title and in the
+  file tree: a rename never moves a file into another folder.
