@@ -57,6 +57,8 @@ pub enum Embed {
     Note { name: String, text: String },
     /// A file of any other kind.
     File { name: String },
+    /// A view drawn by the host.
+    View(crate::HostView),
 }
 
 /// What the host found for a picture from the web.
@@ -89,6 +91,7 @@ pub struct State {
     /// An estimate per resolved answer, and a measurement per displayed site.
     estimates: HashMap<usize, Pixels>,
     heights: HashMap<usize, Pixels>,
+    has_views: bool,
     live: HashMap<usize, (String, Live)>,
     focused: Option<usize>,
     nested: bool,
@@ -113,7 +116,7 @@ struct Placed {
 }
 
 /// What a line of this kind draws.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum Kind {
     /// A link the host did not answer for.
     Missing,
@@ -125,6 +128,8 @@ enum Kind {
     Note,
     /// Another file.
     File,
+    /// A view drawn by the host in the embed's bounds.
+    View(crate::HostView),
 }
 
 impl Placed {
@@ -176,6 +181,16 @@ impl State {
         !self.estimates.is_empty()
     }
 
+    pub(crate) fn has_views(&self) -> bool {
+        self.has_views
+    }
+
+    pub(crate) fn view_at(&self, start: usize, slot: Bounds<Pixels>) -> Option<(crate::HostView, Bounds<Pixels>)> {
+        let placed = self.placed.get(&start)?;
+        let Kind::View(view) = &placed.kind else { return None };
+        Some((view.clone(), placed.bounds(slot)))
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }
@@ -191,7 +206,10 @@ impl State {
         let span = image(syntax, line)?;
         let SpanKind::Image { target, .. } = &span.kind else { return None };
         let answer = answer_index(self, target)?;
-        let height = self.note_height(answer, target, line.range.start)?;
+        let height = match &self.embeds.get(answer)?.1 {
+            Embed::View(view) if crate::reading::formats(mode) => view.height,
+            _ => self.note_height(answer, target, line.range.start)?,
+        };
         let instead = line.prefix.is_empty()
             && crate::reading::formats(mode)
             && span.range == line.range
@@ -286,6 +304,7 @@ pub(crate) fn own_span(
                 Embed::Image(path) => Kind::Picture(path.clone()),
                 Embed::Note { .. } => Kind::Note,
                 Embed::File { .. } => Kind::File,
+                Embed::View(view) => Kind::View(view.clone()),
             };
             (kind, box_text(embed).to_owned())
         }
@@ -299,9 +318,10 @@ pub(crate) fn own_span(
         }
         _ => None,
     };
-    let size = match (&kind, answer) {
-        (Kind::Note, _) => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
-        (Kind::Picture(path) | Kind::Web(Some(path)), _) => {
+    let size = match &kind {
+        Kind::View(view) => size(available, view.height),
+        Kind::Note => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
+        Kind::Picture(path) | Kind::Web(Some(path)) => {
             let intrinsic = state.pictures.get(path).copied().flatten();
             picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, available)
                 .unwrap_or_else(|| size(available, BOX))
@@ -338,6 +358,7 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     match &placed.kind {
         Kind::Picture(path) | Kind::Web(Some(path)) => paint_picture(state, painted, &placed, path, bounds),
         Kind::Note => paint_note(painted, &placed, bounds, state.focused == Some(line.range.start)),
+        Kind::View(_) => {}
         _ => paint_box(painted, &placed, bounds),
     }
 }
@@ -518,7 +539,9 @@ impl Editor {
     pub(crate) fn reset_blocks(&mut self) {
         let mut state = self.state.borrow_mut();
         let web_answers = std::mem::take(&mut state.embed.web_answers);
+        let host = std::mem::take(&mut state.host);
         *state = super::State::default();
+        state.host = host;
         state.embed.web_answers = web_answers;
         state.embed.set_nested(self.passages.is_child());
         drop(state);
@@ -594,6 +617,7 @@ impl Editor {
             })
             .collect();
         state.names = names;
+        state.has_views = embeds.iter().any(|(_, embed)| matches!(embed, Embed::View(_)));
         state.embeds = embeds;
         state.revision = state.revision.wrapping_add(1);
         for (target, live) in state.live.values() {
@@ -718,6 +742,7 @@ fn box_text(embed: &Embed) -> &str {
     match embed {
         Embed::Image(path) => path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
         Embed::Note { name, .. } | Embed::File { name } => name,
+        Embed::View(_) => "",
     }
 }
 

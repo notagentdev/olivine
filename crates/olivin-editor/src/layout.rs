@@ -204,6 +204,7 @@ struct Paragraph {
     line: Option<Line>,
     /// What the block draws of its own, below the text or instead of it.
     own: Option<blocks::Own>,
+    host_view: bool,
     math_row: Option<Box<blocks::math::Row>>,
     formulas: Vec<SpanPicture>,
     shaped: Option<Rc<Shaped>>,
@@ -432,7 +433,8 @@ impl Layout {
         let (refresh_embeds, focused_embed) = {
             let state = state.borrow();
             let embed = &state.embed;
-            let refresh = embed.revision() != self.embed_revision || ((rewrap || stale) && embed.has_passages());
+            let refresh = embed.revision() != self.embed_revision
+                || ((rewrap || stale) && (embed.has_passages() || embed.has_views()));
             if refresh {
                 self.embed_revision = embed.revision();
                 // The height of an embed that has never been shown still contributes to scroll.
@@ -488,6 +490,7 @@ impl Layout {
                 paragraph.height
             };
             let mut on_screen = top + height > from && top < to;
+            paragraph.host_view = false;
             if let Some(line) = container
                 && blocks::callout::hides(syntax, index, line, &mut state.borrow_mut().callout, &caret)
             {
@@ -501,13 +504,22 @@ impl Layout {
             let is_code = paragraph.owner == blocks::Owner::Code;
             let math_kind =
                 is_code && live && paragraph.line.as_ref().is_some_and(|line| blocks::math::is_math(line.kind));
-            let diagram_code = is_code && !math_kind;
-            let diagram = if diagram_code {
-                paragraph.line.as_ref().and_then(|line| diagrams.own(&state, line, text, &caret, on_screen))
+            let fenced_code = is_code && !math_kind;
+            let code_own = if fenced_code {
+                let host = state.borrow().host.own(paragraph.start, drawn_mode, &caret);
+                match host {
+                    Some(own) => {
+                        paragraph.host_view = own.is_some();
+                        own
+                    }
+                    None => {
+                        paragraph.line.as_ref().and_then(|line| diagrams.own(&state, line, text, &caret, on_screen))
+                    }
+                }
             } else {
                 None
             };
-            if let Some(own) = diagram.filter(|own| own.instead) {
+            if let Some(own) = code_own.filter(|own| own.instead) {
                 height_shift += own.height - paragraph.height;
                 paragraph.own = Some(own);
                 paragraph.height = own.height;
@@ -515,19 +527,19 @@ impl Layout {
                 paragraph.shaped = None;
                 continue;
             }
-            if diagram_code && let Some(previous) = paragraph.own.take() {
+            if fenced_code && let Some(previous) = paragraph.own.take() {
                 let base = if previous.instead { paragraph.line_height } else { paragraph.height - previous.height };
-                let height = base + diagram.map_or(px(0.), |own| own.height);
+                let height = base + code_own.map_or(px(0.), |own| own.height);
                 height_shift += height - paragraph.height;
                 paragraph.height = height;
                 paragraph.band = true;
-                paragraph.own = diagram;
+                paragraph.own = code_own;
                 on_screen = top + height > from && top < to;
             }
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             let needed = on_screen
                 || at_cursor
-                || diagram.is_some()
+                || code_own.is_some()
                 || focused_embed == Some(paragraph.start)
                 || (math_kind && math_frame.needs_row(index, paragraph.math_row.as_deref(), &caret));
             if !needed {
@@ -605,11 +617,11 @@ impl Layout {
                 paragraph.band = drawn.band && !container.is_some_and(blocks::code::has_container_band);
             }
             // Math rows own their space even when showing only source. Otherwise
-            // ask the diagram, HTML and the remaining block painters, in order.
+            // ask the code renderer, HTML and the remaining block painters, in order.
             paragraph.own = if let Some(row) = &paragraph.math_row {
                 row.own
             } else {
-                diagram.or_else(|| {
+                code_own.or_else(|| {
                     timed!("own", {
                         let mut state = state.borrow_mut();
                         let own = html
@@ -687,7 +699,8 @@ impl Layout {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
             }
-            if math_kind || had_formulas || !paragraph.formulas.is_empty() || diagram.is_some() || container.is_some() {
+            if math_kind || had_formulas || !paragraph.formulas.is_empty() || code_own.is_some() || container.is_some()
+            {
                 height_shift += paragraph.height - old_height;
             }
         }
@@ -701,6 +714,10 @@ impl Layout {
         self.hide_caret_markup = hide_caret_markup;
     }
 
+    pub(crate) fn scan_host_blocks(&mut self, text: &str, languages: &[String]) -> Vec<blocks::host_block::Block> {
+        blocks::host_block::scan(self.syntax.update(text), text, languages)
+    }
+
     /// Box slots for the embed layer, in window pixels, after the text was laid out.
     pub(crate) fn embed_slots(
         &self,
@@ -708,9 +725,23 @@ impl Layout {
         viewport: Bounds<Pixels>,
         focused: Option<usize>,
     ) -> Vec<(usize, Bounds<Pixels>)> {
+        self.block_slots(origin, viewport, focused, |p| p.owner == blocks::Owner::Embed)
+    }
+
+    pub(crate) fn host_slots(&self, origin: Point<Pixels>, viewport: Bounds<Pixels>) -> Vec<(usize, Bounds<Pixels>)> {
+        self.block_slots(origin, viewport, None, |p| p.host_view)
+    }
+
+    fn block_slots(
+        &self,
+        origin: Point<Pixels>,
+        viewport: Bounds<Pixels>,
+        focused: Option<usize>,
+        placed: impl Fn(&Paragraph) -> bool,
+    ) -> Vec<(usize, Bounds<Pixels>)> {
         let slot = |p: &Paragraph| {
             let own = p.own?;
-            (p.owner == blocks::Owner::Embed).then(|| {
+            placed(p).then(|| {
                 let top = origin.y + p.top + p.height - own.height;
                 (p.start, Bounds::new(point(origin.x, top), size(self.width, own.height)))
             })
@@ -1296,7 +1327,7 @@ impl Layout {
         });
 
         for paragraph in visible {
-            if paragraph.height == px(0.) {
+            if paragraph.height == px(0.) || paragraph.host_view {
                 continue;
             }
             let top = origin.y + paragraph.top;
@@ -1779,6 +1810,7 @@ fn paragraph(
         owner: syntax.map_or(blocks::Owner::Nothing, |line| blocks::owner_of(pass.syntax, line)),
         line: syntax.cloned(),
         own: None,
+        host_view: false,
         math_row: None,
         formulas: Vec::new(),
         shaped: known,
