@@ -3894,8 +3894,12 @@ and fails for a method without one. Rules for all of them:
   standard input. Integer: a whole number. Flag: the bare name, or `<param>=true`, `<param>=false`. List: values with
   commas. Json: JSON. A name the method does not have, or a value of the wrong kind: wrong use.
 - **Output.** The result as JSON on standard output, exit 0. An error of the API as
-  `{"error": {"code": "<name>", "message", "needs"}}` on standard error, exit 1. Wrong use: one sentence on standard
-  error, exit 2.
+  `{"error": {"code": "<name>", "message", "needs"}}` on standard error, exit 1; `needs` is there only when the API
+  gives it. Wrong use (an unknown method or param, a value of the wrong kind, an unknown option): one sentence on
+  standard error, exit 2, before any connection.
+- **Failures before the call** have the same error form and exit 1, with these codes: `no_app` (no endpoint fits; the
+  message lists the vaults that run), `no_token` (no profiles file, or no profile of that name), `io` (no connection,
+  or an answer that is not the wire).
 - `olivin-cli methods` prints the method list (name, class, params, summary) from the list it is built with, so it
   needs no running app. `olivin-cli vaults` prints the endpoints that run. `olivin-cli events [<kind> ...]`
   subscribes and prints one line of JSON per event until the connection ends.
@@ -3905,4 +3909,5 @@ and fails for a method without one. Rules for all of them:
 ### Still to write in this stage
 
 The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
-profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and the MCP server.
+profiles, their tokens and rules), with their paragraphs in `docs/design.md`; the MCP server; and `olivin-cli` in the
+packages of the three systems (`packaging/`).
