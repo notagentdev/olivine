@@ -1,4 +1,4 @@
-//! What all Olivin views share: the theme and the icons, the metrics they are
+//! What all Olivine views share: the theme and the icons, the metrics they are
 //! laid out by, and the bridge between gpui's pixel types and `olivin_core`'s
 //! plain math.
 

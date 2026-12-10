@@ -114,7 +114,7 @@ fn main() {
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, window_size, cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin stress".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine stress".into()), ..Default::default() }),
             ..Default::default()
         };
         let view = cx.open_window(options, move |_, cx| {

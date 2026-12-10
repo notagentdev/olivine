@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes target/debug/Olivin.app out of the development build: the program, the
+# Makes target/debug/Olivine.app out of the development build: the program, the
 # plist, the icon of the bundle and the third-party notices. Run it from anywhere;
 # it needs no arguments.
 set -eu
@@ -7,7 +7,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 cargo build -p olivin
 
-app=target/debug/Olivin.app
+app=target/debug/Olivine.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs the desktop entry and the icons of Olivin for the current user, so
+# Installs the desktop entry and the icons of Olivine for the current user, so
 # that the app and its window carry the icon. The program itself has to be on
 # the PATH already: see packaging/README.md.
 set -eu

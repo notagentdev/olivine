@@ -135,7 +135,7 @@ impl Limits {
             .no_proxy()
             .referer(false)
             .redirect_policy(Policy::none())
-            .user_agent("Olivin")
+            .user_agent("Olivine")
             .build()
             .map_err(|_| "Cannot start the picture download")?;
         for hop in 0..=MAX_REDIRECTS {

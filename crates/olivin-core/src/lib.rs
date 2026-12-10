@@ -1,4 +1,4 @@
-//! Shared contracts of Olivin: the types every other crate agrees on.
+//! Shared contracts of Olivine: the types every other crate agrees on.
 //!
 //! No UI and no I/O here. Changing a public item in this crate changes the
 //! contract between crates that are developed independently.

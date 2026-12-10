@@ -308,7 +308,7 @@ fn a_vault_on_the_command_line_opens(cx: &mut TestAppContext) {
     let (root, cx) = start(cx, &fixture, opening(&fixture));
 
     assert!(has_workspace(cx, &root));
-    assert_eq!(cx.window_title().as_deref(), Some("Olivin — vault"));
+    assert_eq!(cx.window_title().as_deref(), Some("Olivine — vault"));
     let workspace = workspace(cx, &root);
     assert!(tabs(cx, &workspace).is_empty());
     assert_eq!(rows(cx, &workspace), ["notes", "a.md"]);
@@ -323,7 +323,7 @@ fn a_folder_that_is_not_there_shows_the_picker_with_the_reason(cx: &mut TestAppC
 
     assert!(has_picker(cx, &root));
     assert!(!has_workspace(cx, &root));
-    assert_eq!(cx.window_title().as_deref(), Some("Olivin"));
+    assert_eq!(cx.window_title().as_deref(), Some("Olivine"));
     let error = picker_error(cx, &root).expect("the picker says what went wrong");
     assert!(error.contains("is not a folder"), "{error}");
 }
@@ -340,7 +340,7 @@ fn a_known_vault_opens_from_the_picker(cx: &mut TestAppContext) {
     click(cx, &vault);
 
     assert!(has_workspace(cx, &root));
-    assert_eq!(cx.window_title().as_deref(), Some("Olivin — vault"));
+    assert_eq!(cx.window_title().as_deref(), Some("Olivine — vault"));
     assert_eq!(rows(cx, &workspace(cx, &root)), ["a.md"]);
 }
 
@@ -634,7 +634,7 @@ fn closing_the_vault_saves_the_open_tabs(cx: &mut TestAppContext) {
     click(cx, "Close vault");
     assert!(!has_workspace(cx, &root));
     assert!(has_picker(cx, &root));
-    assert_eq!(cx.window_title().as_deref(), Some("Olivin"));
+    assert_eq!(cx.window_title().as_deref(), Some("Olivine"));
     assert_eq!(picker_error(cx, &root), None);
     assert_eq!(disk(&fixture, "a.md"), typed);
 }

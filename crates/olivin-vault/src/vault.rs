@@ -39,7 +39,7 @@ pub enum Trash {
     Permanent,
 }
 
-/// A folder of notes on disk: the only place in Olivin that touches a vault's files.
+/// A folder of notes on disk: the only place in Olivine that touches a vault's files.
 #[derive(Debug)]
 pub struct Vault {
     root: PathBuf,

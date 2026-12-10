@@ -53,7 +53,7 @@ fn header(cx: &App) -> impl IntoElement {
         .bg(theme.tab_strip)
         .text_color(theme.text)
         .text_size(FONT_UI_MEDIUM)
-        .child("Olivin ui: the dark and the light theme")
+        .child("Olivine ui: the dark and the light theme")
         .child(
             icon_button("switch-theme", IconName::ColorMode, cx)
                 .tooltip(tooltip("Switch the theme"))
@@ -286,7 +286,7 @@ fn main() {
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(WIDTH), px(HEIGHT)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin ui gallery".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine ui gallery".into()), ..Default::default() }),
             ..Default::default()
         };
         if let Err(error) = cx.open_window(options, |_, cx| cx.new(|_| Gallery)) {

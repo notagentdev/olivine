@@ -315,7 +315,7 @@ fn the_switch_loads_once_and_answers_both_shown_notes_without_blocking_a_frame(c
     assert_eq!(requests.len(), 1);
     for request in requests.iter() {
         let request = request.to_ascii_lowercase();
-        assert!(request.starts_with("get /picture ") && request.contains("\r\nuser-agent: olivin\r\n"));
+        assert!(request.starts_with("get /picture ") && request.contains("\r\nuser-agent: olivine\r\n"));
         assert!(!request.contains("\r\ncookie:") && !request.contains("\r\nreferer:"));
     }
 }

@@ -95,7 +95,7 @@ fn main() {
         init(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.0), px(600.0)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin web view".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine web view".into()), ..Default::default() }),
             ..Default::default()
         };
         if let Err(error) = cx.open_window(options, |window, cx| cx.new(|cx| Demo::new(&address, window, cx))) {
