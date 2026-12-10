@@ -160,6 +160,40 @@ pub fn syntax(text: &str) -> Syntax {
     Builder::new(text).build()
 }
 
+/// The source byte ranges of CommonMark soft breaks, in document order.
+pub fn soft_breaks(text: &str) -> Vec<Range<usize>> {
+    let base = front_matter_end(text).map_or(0, |(_, end)| end);
+    let body = text.get(base..).unwrap_or_default();
+    parser(body)
+        .into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::SoftBreak).then(|| base + range.start..base + range.end))
+        .collect()
+}
+
+fn parser(text: &str) -> Parser<'_> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+    Parser::new_ext(text, options)
+}
+
+/// The closing delimiter's line index and byte end, including its line break.
+fn front_matter_end(text: &str) -> Option<(usize, usize)> {
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.trim() != "---" {
+        return None;
+    }
+    let mut end = first.len();
+    lines.enumerate().find_map(|(index, line)| {
+        end += line.len();
+        (line.trim() == "---").then_some((index + 1, end))
+    })
+}
+
 // ---------------------------------------------------------------- the cache
 
 /// A note kept between reads: `update` reads again only the part that changed.
@@ -1181,33 +1215,26 @@ impl<'a> Builder<'a> {
     // ------------------------------------------------------------ the event walk
 
     fn walk(&mut self) {
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_MATH
-            | Options::ENABLE_WIKILINKS;
-        let front = self.front_matter();
+        let front = front_matter_end(self.text);
         // Front matter is not markdown: blank it out for the parser, the offsets stay the same.
-        let blanked = front.and_then(|(first, last)| {
-            let range = self.lines.get(first)?.start..self.lines.get(last)?.end;
+        let blanked = front.and_then(|(_, end)| {
             let mut bytes = self.text.as_bytes().to_vec();
-            for byte in bytes.get_mut(range)? {
+            for byte in bytes.get_mut(..end)? {
                 if *byte != b'\n' {
                     *byte = b' ';
                 }
             }
             String::from_utf8(bytes).ok()
         });
-        if let Some((first, last)) = front {
-            self.set(first, LineKind::FrontMatterEdge);
+        if let Some((last, _)) = front {
+            self.set(0, LineKind::FrontMatterEdge);
             self.set(last, LineKind::FrontMatterEdge);
-            for line in first + 1..last {
+            for line in 1..last {
                 self.set(line, LineKind::FrontMatter);
             }
         }
         let source = blanked.as_deref().unwrap_or(self.text);
-        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        for (event, range) in parser(source).into_offset_iter() {
             if !matches!(event, Event::End(TagEnd::Link) | Event::End(TagEnd::Image))
                 && let Some(frame) = self.links.last_mut()
             {
@@ -1412,20 +1439,6 @@ impl<'a> Builder<'a> {
             self.delimited(range, SpanKind::Math);
         }
         self.claim(range);
-    }
-
-    /// The lines the front matter covers, its two edges included; only at the very start.
-    fn front_matter(&self) -> Option<(usize, usize)> {
-        let first = self.lines.first()?;
-        if self.text.get(first.clone())?.trim() != "---" {
-            return None;
-        }
-        let last = 1 + self
-            .lines
-            .iter()
-            .skip(1)
-            .position(|range| self.text.get(range.clone()).is_some_and(|text| text.trim() == "---"))?;
-        Some((0, last))
     }
 
     fn delimited(&mut self, range: &Range<usize>, kind: SpanKind) {
@@ -2305,6 +2318,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn soft_break_ranges_skip_properties_and_hard_breaks() {
+        let source = "---\r\nfoo: a\r\nbar: b\r\n---\r\none\r\ntwo  \r\nthree\\\r\nfour\r\n\r\n```\r\na\r\nb\r\n```";
+        let start = source.find("\r\ntwo").unwrap();
+        assert_eq!(soft_breaks(source).as_slice(), std::slice::from_ref(&(start..start + 2)));
+    }
 
     /// The note `tests/syntax.rs` benchmarks with: no blank line, so a read of it can only be cut at a heading.
     fn editor_note(blocks: usize) -> String {

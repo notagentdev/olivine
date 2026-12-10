@@ -179,6 +179,18 @@ impl State {
         }
     }
 
+    pub(crate) fn set_tab_width(&self, width: u8, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_tab_width(width, cx));
+        }
+    }
+
+    pub(crate) fn set_strict_line_breaks(&self, strict: bool, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_strict_line_breaks(strict, cx));
+        }
+    }
+
     pub(crate) fn update_focus(&mut self, window: &Window) {
         self.focused = self.live.iter().find(|(_, (_, live))| live.focus.is_focused(window)).map(|(start, _)| *start);
     }
