@@ -53,7 +53,7 @@ impl SettingsView {
             Item::row(
                 "translucent-window",
                 "Translucent window",
-                "Turn on translucency effect to enhance a sense of depth. Designed for macOS.",
+                "The ribbon, the sidebars, the header and the status bar let the desktop show through.",
                 self.switch(
                     "settings-translucent-window",
                     self.translucent_window,

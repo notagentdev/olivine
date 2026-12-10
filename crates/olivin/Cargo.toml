@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+arboard = { version = "3.7", default-features = false }
 olivin-core.workspace = true
 olivin-vault.workspace = true
 olivin-markdown.workspace = true

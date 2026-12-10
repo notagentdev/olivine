@@ -203,9 +203,24 @@ impl SettingsView {
                 self.indent_stepper(cx),
             ),
             Item::row(
+                "convert-pasted-html",
+                "Convert pasted HTML to Markdown",
+                "A paste of HTML from a web page goes into the note as Markdown. Hold Shift with the paste key to paste the plain text.",
+                self.switch(
+                    "settings-convert-pasted-html",
+                    self.convert_pasted_html,
+                    |this, _, cx| {
+                        this.convert_pasted_html = !this.convert_pasted_html;
+                        cx.emit(SettingsEvent::ConvertPastedHtml(this.convert_pasted_html));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "vim-keys",
                 "Vim key bindings",
-                "Use Vim key bindings when editing.",
+                "Move and edit in notes with the modal keys of Vim.",
                 self.switch(
                     "settings-vim-keys",
                     self.vim_keys,

@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use gpui::{
     ClipboardItem, Entity, Keystroke, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
     VisualTestContext, point, px,
 };
 use olivin_agent_api::{Agents, Otherwise, check_rule};
-use olivin_editor::{EditorOptions, Mode};
+use olivin_editor::{EditorOptions, HtmlSource, Mode};
 use olivin_ui::{Hue, ThemeCatalog, ThemeMode, accent, theme, theme_catalog};
 use olivin_vault::{AttachmentPlace, NewNotePlace, VaultRegistry, format, now};
 use serde_json::{Value, json};
@@ -93,6 +94,12 @@ fn type_in(cx: &mut VisualTestContext, field: &str, text: &str) {
 
 fn saved(setup: &Setup) -> Value {
     serde_json::from_slice(&fs::read(&setup.file).expect("the settings file")).expect("settings json")
+}
+
+/// Installs a reader of the clipboard's HTML, as `main.rs` does, that finds a heading.
+fn install_html(cx: &mut TestAppContext) {
+    let reader: HtmlSource = Rc::new(|| Some("<h1>Title</h1>".to_owned()));
+    cx.update(|cx| crate::set_html_paste(Some(reader), cx));
 }
 
 fn config_file(setup: &Setup) -> Value {
@@ -881,6 +888,88 @@ fn vim_keys_in_the_file_reach_a_note_from_its_first_frame(cx: &mut TestAppContex
     assert_eq!(vim(cx), [true; 2]);
     press(cx, "secondary-n");
     assert_eq!(vim(cx), [true; 3]);
+}
+
+#[gpui::test]
+fn convert_pasted_html_sits_after_indent_width_and_reaches_every_note(cx: &mut TestAppContext) {
+    install_html(cx);
+    let files = [("a.md", "one"), ("b.md", "two")];
+    let (setup, cx) = setup(cx, &files, &["a.md", "b.md"]);
+    let convert = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_html_paste_for_test(app));
+    assert_eq!(convert(cx), [true; 2]);
+    let view = open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-convert-pasted-html");
+    let width = bounds(cx, "settings-row-indent-visual-width");
+    let row = bounds(cx, "settings-row-convert-pasted-html");
+    let vim = bounds(cx, "settings-row-vim-keys");
+    assert!(width.top() < row.top() && row.top() < vim.top());
+    click_on(cx, "settings-convert-pasted-html");
+    assert_eq!(saved(&setup)["convert_pasted_html"], false);
+    assert_eq!(convert(cx), [false; 2]);
+    assert!(!cx.read(|app| view.read(app).convert_pasted_html_for_test()));
+    press(cx, "escape");
+    press(cx, "secondary-n");
+    assert_eq!(convert(cx), [false; 3]);
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(convert(cx), [false; 4]);
+
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-convert-pasted-html");
+    click_on(cx, "settings-convert-pasted-html");
+    press(cx, "escape");
+    assert_eq!(saved(&setup)["convert_pasted_html"], true);
+    assert_eq!(convert(cx), [true; 4]);
+}
+
+#[gpui::test]
+fn a_paste_of_html_becomes_markdown_until_the_option_is_turned_off(cx: &mut TestAppContext) {
+    install_html(cx);
+    let (setup, cx) = setup(cx, &[("a.md", "")], &["a.md"]);
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("plain".to_owned())));
+    press(cx, "secondary-v");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("# Title"));
+
+    open_settings(cx, &setup);
+    section(cx, "editor");
+    reveal(cx, "settings-row-convert-pasted-html");
+    click_on(cx, "settings-convert-pasted-html");
+    assert_eq!(saved(&setup)["convert_pasted_html"], false);
+    press(cx, "escape");
+    press(cx, "secondary-v");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("# Titleplain"));
+}
+
+#[gpui::test]
+fn convert_pasted_html_in_the_file_keeps_a_note_from_converting_at_its_first_frame(cx: &mut TestAppContext) {
+    install_html(cx);
+    let (setup, cx) = setup_from(cx, &[("a.md", "")], &["a.md"], Some(json!({"convert_pasted_html": false})));
+    let convert = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_html_paste_for_test(app));
+    assert_eq!(convert(cx), [false]);
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("<h1>Title</h1>".to_owned())));
+    press(cx, "secondary-v");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("<h1>Title</h1>"));
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(convert(cx), [false; 2]);
+    press(cx, "secondary-n");
+    assert_eq!(convert(cx), [false; 3]);
+}
+
+#[gpui::test]
+fn without_an_installed_reader_paste_never_converts(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "")], &["a.md"]);
+    let convert = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_html_paste_for_test(app));
+    assert_eq!(convert(cx), [false]);
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("<h1>Title</h1>".to_owned())));
+    press(cx, "secondary-v");
+    assert_eq!(text(cx, &setup.workspace).as_deref(), Some("<h1>Title</h1>"));
 }
 
 #[gpui::test]

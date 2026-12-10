@@ -3,6 +3,7 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{App, Application, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
@@ -12,6 +13,14 @@ use olivin::root::{Launch, Root};
 /// `packaging/linux/olivin.desktop`, so that Linux shows its icon for it.
 const APP_ID: &str = "olivin";
 
+/// The HTML the system clipboard holds now, or `None` when it holds none or
+/// the clipboard cannot be opened. A Wayland session without XWayland gives
+/// none, so the plain text is pasted.
+fn clipboard_html() -> Option<String> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    clipboard.get().html().ok()
+}
+
 fn main() {
     olivin::root::mark_process_start();
     Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
@@ -19,6 +28,8 @@ fn main() {
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);
         olivin::init(cx);
+        let reader: olivin_editor::HtmlSource = Rc::new(clipboard_html);
+        olivin::set_html_paste(Some(reader), cx);
 
         // `OLIVIN_QUIT_AFTER=<seconds>`: quit by itself, for scripted checks, and
         // never take the focus from whoever is using the machine.
