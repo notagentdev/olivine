@@ -3214,6 +3214,8 @@ impl WebView {
     pub fn back(&mut self, cx: &mut Context<Self>);
     pub fn forward(&mut self, cx: &mut Context<Self>);
     pub fn reload(&mut self, cx: &mut Context<Self>);
+    /// Gives the keyboard to the page; nothing while the native view is hidden or missing.
+    pub fn focus(&mut self, cx: &mut Context<Self>);
     pub fn address(&self) -> &str;
     pub fn title(&self) -> Option<&str>;
     pub fn loading(&self) -> bool;
