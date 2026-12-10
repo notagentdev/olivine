@@ -153,11 +153,11 @@ fn entries_of<'a>(menus: &'a [Menu], name: &str) -> Vec<Option<&'a str>> {
 }
 
 #[test]
-fn the_application_menu_offers_about_a_separator_then_quit() {
+fn the_application_menu_offers_about_then_settings_then_quit() {
     let menus = crate::keys::menus();
     let first = menus.first().expect("a first menu");
     assert_eq!(first.name.as_ref(), "Olivine", "the application menu comes first");
-    assert_eq!(entries(first), [Some("About Olivine"), None, Some("Quit Olivine")]);
+    assert_eq!(entries(first), [Some("About Olivine"), None, Some("Open settings"), None, Some("Quit Olivine")]);
 }
 
 #[test]
