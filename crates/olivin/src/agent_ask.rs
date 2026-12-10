@@ -15,6 +15,7 @@ use crate::modal;
 use crate::named;
 use crate::switcher::{self, DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
 
+const ANSWER_DELAY: Duration = Duration::from_millis(500);
 const HEADING_PADDING: f32 = 16.;
 const ROWS: [(Answer, &str); 3] =
     [(Answer::Deny, "Deny"), (Answer::Once, "Allow once"), (Answer::Always, "Always allow")];
@@ -105,7 +106,8 @@ pub(super) struct AgentAskDialog {
     client: Option<SharedString>,
     summary: &'static str,
     rule: SharedString,
-    marked: usize,
+    marked: Option<usize>,
+    arm_timer: Option<Task<()>>,
     more: usize,
     #[cfg(test)]
     drawn_client: Option<gpui::TextLayout>,
@@ -123,7 +125,8 @@ impl AgentAskDialog {
             client: (!ask.client().is_empty()).then(|| format!("Client: {}", ask.client()).into()),
             summary: ask.method().summary,
             rule: ask.rule().replace(char::is_control, " ").into(),
-            marked: 0,
+            marked: None,
+            arm_timer: None,
             more,
             #[cfg(test)]
             drawn_client: None,
@@ -156,6 +159,18 @@ impl AgentAskDialog {
 
 impl Render for AgentAskDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Start on the first frame, so waiting in the queue does not count towards the delay.
+        if self.arm_timer.is_none() {
+            let timer = cx.background_executor().timer(ANSWER_DELAY);
+            self.arm_timer = Some(cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |dialog, cx| {
+                    dialog.marked = Some(0);
+                    cx.notify();
+                })
+                .ok();
+            }));
+        }
         let colors = theme(cx).clone();
         let width = f32::from(window.viewport_size().width - px(32.)).clamp(0., modal::WIDTH);
         let rule = self.truncated_rule(px((width - 2. * HEADING_PADDING - 2.).max(0.)), window);
@@ -176,14 +191,20 @@ impl Render for AgentAskDialog {
                 .gap_2()
                 .items_center()
                 .rounded(RADIUS_S)
-                .cursor_pointer()
-                .when(index == self.marked, |row| row.bg(hover))
-                .hover(move |style| style.bg(hover))
                 .child(label)
                 .when(answer == Answer::Always, |row| {
                     row.child(div().text_color(colors.text_faint).child("adds this rule to the profile"))
                 })
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(answer)))
+                .when_else(
+                    self.marked.is_some(),
+                    |row| {
+                        row.cursor_pointer()
+                            .when(self.marked == Some(index), |row| row.bg(hover))
+                            .hover(move |style| style.bg(hover))
+                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(answer)))
+                    },
+                    |row| row.text_color(colors.text_faint),
+                )
         });
         let panel = named(div(), "agent-ask")
             .track_focus(&self.focus)
@@ -253,20 +274,23 @@ impl Render for AgentAskDialog {
                         line.child(named(div().ml_auto().child(format!("{} more", self.more)), "agent-ask-more"))
                     }),
             )
-            .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.marked = (this.marked + 1) % ROWS.len();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
-                this.marked = (this.marked + ROWS.len() - 1) % ROWS.len();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &OpenMarked, _, cx| {
-                if let Some((answer, _)) = ROWS.get(this.marked) {
-                    cx.emit(*answer);
-                }
-            }))
-            .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(Answer::Deny)));
+            .when(self.marked.is_some(), |panel| {
+                panel
+                    .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
+                        this.marked = this.marked.map(|marked| (marked + 1) % ROWS.len());
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
+                        this.marked = this.marked.map(|marked| (marked + ROWS.len() - 1) % ROWS.len());
+                        cx.notify();
+                    }))
+                    .on_action(cx.listener(|this, _: &OpenMarked, _, cx| {
+                        if let Some((answer, _)) = this.marked.and_then(|marked| ROWS.get(marked)) {
+                            cx.emit(*answer);
+                        }
+                    }))
+                    .on_action(cx.listener(|_, _: &DismissSwitcher, _, cx| cx.emit(Answer::Deny)))
+            });
 
         deferred(
             div()

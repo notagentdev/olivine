@@ -131,6 +131,7 @@ fn each_answer_by_click_reaches_the_client(cx: &mut TestAppContext) {
         let call = test.read("test-cli", "a.md");
         await_condition(cx, |cx| test.dialog(cx).is_some());
         assert!(cx.read(|app| test.workspace.read(app).content_covered(app)));
+        advance(cx, 500);
         click(cx, &format!("agent-ask-row-{row}"));
         if succeeds {
             assert_eq!(
@@ -158,6 +159,7 @@ fn each_answer_by_keyboard_and_escape_reaches_the_client(cx: &mut TestAppContext
     ] {
         let call = test.read("test-cli", "a.md");
         await_condition(cx, |cx| test.dialog(cx).is_some());
+        advance(cx, 500);
         if let Some(key) = move_key {
             press(cx, key);
         }
@@ -174,6 +176,35 @@ fn each_answer_by_keyboard_and_escape_reaches_the_client(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn keys_and_clicks_only_answer_after_the_dialog_has_shown_for_500_ms(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    for use_keys in [true, false] {
+        let call = test.read("test-cli", "a.md");
+        await_condition(cx, |cx| test.dialog(cx).is_some());
+        let dialog = test.dialog(cx).expect("dialog");
+        advance(cx, 499);
+        for key in ["down", "up", "down", "enter", "escape"] {
+            press(cx, key);
+        }
+        click(cx, "agent-ask-row-1");
+        assert_eq!(test.dialog(cx), Some(dialog.clone()));
+        assert_eq!(cx.read(|app| dialog.read(app).marked), None);
+        assert!(!call.is_finished());
+
+        advance(cx, 1);
+        assert_eq!(cx.read(|app| dialog.read(app).marked), Some(0));
+        if use_keys {
+            press(cx, "down");
+            press(cx, "enter");
+        } else {
+            click(cx, "agent-ask-row-1");
+        }
+        assert_eq!(finish_call(cx, call).expect("read allowed")["text"], "from vault");
+        assert!(test.dialog(cx).is_none());
+    }
+}
+
+#[gpui::test]
 fn questions_are_fifo_and_each_starts_on_deny(cx: &mut TestAppContext) {
     let (test, cx) = Setup::new(cx);
     let first = test.read("first", "a.md");
@@ -183,17 +214,24 @@ fn questions_are_fifo_and_each_starts_on_deny(cx: &mut TestAppContext) {
     await_condition(cx, |cx| cx.read(|app| first_dialog.read(app).more == 1));
     assert_eq!(test.dialog(cx), Some(first_dialog));
     assert!(cx.debug_bounds("agent-ask-more").is_some());
+    advance(cx, 500);
     press(cx, "down");
-    press(cx, "enter");
-    assert_eq!(finish_call(cx, first).expect("first allowed")["text"], "from vault");
+    click(cx, "agent-ask-row-1");
+    repaint(cx);
     let second_dialog = test.dialog(cx).expect("second dialog");
     cx.read(|app| {
         let dialog = second_dialog.read(app);
         assert_eq!(dialog.drawn_client.as_ref().map(gpui::TextLayout::text).as_deref(), Some("Client: second"));
         assert_eq!(dialog.rule.as_ref(), "files.read(b.md)");
-        assert_eq!(dialog.marked, 0);
+        assert_eq!(dialog.marked, None);
         assert_eq!(dialog.more, 0);
     });
+    click(cx, "agent-ask-row-1");
+    assert_eq!(test.dialog(cx), Some(second_dialog.clone()));
+    assert!(!second.is_finished());
+    assert_eq!(finish_call(cx, first).expect("first allowed")["text"], "from vault");
+    advance(cx, 500);
+    assert_eq!(cx.read(|app| second_dialog.read(app).marked), Some(0));
     press(cx, "enter");
     check_denied(cx, second);
     assert!(test.dialog(cx).is_none());
@@ -208,6 +246,7 @@ fn permission_question_is_above_existing_modal_and_returns_its_focus(cx: &mut Te
     let call = test.read("test-cli", "a.md");
     await_condition(cx, |cx| test.dialog(cx).is_some());
     assert!(!cx.update(|window, _| window.is_window_active()));
+    advance(cx, 500);
 
     // This would close About if it went through either scrim.
     let scrim = bounds(cx, "agent-ask-scrim");
@@ -236,6 +275,9 @@ fn losing_the_client_discards_the_question_without_allowing_it(cx: &mut TestAppC
     for attempt_answer in [false, true] {
         let client = test.disconnectable_read();
         await_condition(cx, |cx| test.dialog(cx).is_some());
+        if attempt_answer {
+            advance(cx, 500);
+        }
         disconnect_client(client);
         if attempt_answer {
             click(cx, "agent-ask-row-2");
@@ -278,6 +320,7 @@ fn client_name_and_resource_are_literal_text_not_links(cx: &mut TestAppContext) 
         assert_eq!(dialog.drawn_client.as_ref().expect("client text").text(), format!("Client: {client}"));
         assert_eq!(dialog.drawn_rule.text(), rule_for("web.open", Some(url)));
     });
+    advance(cx, 500);
     for text in ["agent-ask-client", "agent-ask-rule"] {
         click(cx, text);
         repaint(cx);
@@ -308,6 +351,7 @@ fn long_client_and_rule_have_their_own_line_limits(cx: &mut TestAppContext) {
         assert!(rule.ends_with('…'));
         assert_eq!(rule.lines().count(), 3);
     });
+    advance(cx, 500);
     press(cx, "escape");
     check_denied(cx, call);
 }

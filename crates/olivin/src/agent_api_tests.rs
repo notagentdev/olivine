@@ -11,7 +11,7 @@ use olivin_agent_api::{Agents, ApiError, Client, ErrorCode, Otherwise, Profile, 
 use serde_json::{Map, Value, json};
 
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, disk, opening, repaint, start, workspace};
+use crate::ui_tests::{Fixture, advance, disk, opening, repaint, start, workspace};
 use crate::workspace::Workspace;
 
 fn params(pairs: &[(&str, Value)]) -> Map<String, Value> {
@@ -1138,6 +1138,7 @@ fn real_server_client_calls_app_info_and_files_read(cx: &mut TestAppContext) {
     super::agent_ask::agent_ask_tests::await_condition(cx, |cx| {
         cx.read(|app| ws.read(app).agent_asks.dialog().is_some())
     });
+    advance(cx, 500);
     cx.simulate_keystrokes("escape");
     repaint(cx);
     let (info, read, ask_err) = wait_for_thread(cx, handle, Duration::from_secs(5));
