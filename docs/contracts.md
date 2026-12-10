@@ -4502,3 +4502,54 @@ whiteboard, no base and no picture (`file_view::is_picture`). While the switch i
 the file tree, in the quick switcher and in the link suggestions. Nothing else changes: the file stays in the
 vault, a link to it resolves, the search and the agent API see it, and a folder that holds only such files is still
 listed. A change takes effect at once.
+
+### Stage 8, sixth set: the inline title
+
+Obsidian's option "Inline title" (o): "Displays the filename as an editable title inline with the file contents.
+The inline title acts as a heading [...] but does not add a heading to your note." A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `inline_title` | bool, `false` (c: the look of today; Obsidian's default is on) | Editor, `inline-title` | "Inline title" | switch `settings-inline-title` |
+
+- The row stands after "Show editing mode in status bar" (o: the order of the help page). Event:
+  `SettingsEvent::InlineTitle(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+
+**What the title is.**
+
+- While the switch is on, the editor of every note tab shows the name of the file without its ending above the
+  first line of the note: inside what scrolls, as wide as the text column, in the size and the weight of a heading
+  of level 1 (`HEADING_SCALE`), in the colour `text` (selector `inline-title`).
+- It is not part of the text (o): nothing of it is written to the file, and the search in the note, the outline,
+  the word count and the folds do not hold it. It stands above the front matter, shown or hidden.
+- It is shown in Live Preview, in Source mode and in Reading view. In Reading view it cannot be edited (c: nothing
+  can be typed in that view). A passage, an embed, a field of one line and the page preview have no title (c).
+- *Editing* (o). A click puts the caret into the title. `enter`, and the loss of the focus, rename the file to the
+  typed name, in its folder and with its ending, by the rules and with the messages of a rename in the file tree
+  (`Workspace::rename_path`). An empty or unchanged name changes nothing. When the rename is refused, the title
+  shows the name of the file again. `escape` gives the name of the file back and puts the focus into the text (c).
+- *Keys* (c). `enter` and `down` in the title put the caret at the start of the text. `up` on the first drawn line
+  of the text puts the caret at the end of the title.
+- A rename from another place (the file tree, the agent API, another tab of the note) shows in the title at once.
+- A change of the switch reaches every open note tab at once; a new tab has the title from its first frame.
+
+```rust
+// olivin-editor
+impl Editor {
+    /// A view of the host that the editor draws above its first line, inside what scrolls, as wide as the text
+    /// column and as high as `lead.height`. `None` removes it.
+    pub fn set_lead(&mut self, lead: Option<HostView>, cx: &mut Context<Self>);
+    /// Puts the one caret at the start of the text and takes the focus.
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+pub enum EditorEvent {
+    // …
+    /// `up` was pressed with the caret on the first drawn line while a lead is set.
+    LeadRequested,
+}
+```
+
+- The lead takes room above the first line only: the place of a caret, a click, a fold arrow and the line numbers
+  move down by its height, and nothing else changes. With no lead the editor draws what it draws today.
+- The field of the title is a field of one line of the editor crate, drawn in the face of a heading of level 1.
+  The worker may add one constructor or setter for that; its signature goes into this section afterwards.
