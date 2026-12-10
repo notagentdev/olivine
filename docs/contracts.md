@@ -3272,6 +3272,9 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **Linux has no native web view yet.** The child view of the library takes only an Xlib window; gpui 0.2.2 gives
   an XCB window on X11 and a Wayland surface on Wayland. There `unavailable()` says so and the element shows the
   stand-in; the library is not a dependency on Linux. The same stand-in shows when Windows has no WebView2 runtime.
+- **A test window has no native view.** gpui's test window has no window handle (asking for it is a panic). With
+  the feature `test-support`, and in the tests of this crate, `new` builds no native view and `unavailable()`
+  says so; a crate that tests with a `WebView` turns the feature on in its dev-dependencies.
 - **Tests** are headless: the address rule, the three-way rule of being shown (with the native view behind a small
   trait so that a test counts the calls), the stand-in, the events. A native view cannot be built in a test window.
 
