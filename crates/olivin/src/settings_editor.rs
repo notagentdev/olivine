@@ -126,7 +126,7 @@ impl SettingsView {
             Item::row(
                 "properties-in-document",
                 "Properties in document",
-                "Hide the front matter above a note's text. Off: show it as source.",
+                "Choose how the properties at the top of a note are shown. \"Hidden\" keeps them out of the document; the properties panel still shows them.",
                 button_group(properties),
             ),
             Item::row(
