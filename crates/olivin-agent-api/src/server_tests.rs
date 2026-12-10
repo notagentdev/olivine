@@ -621,3 +621,59 @@ fn multi_resource_deny_short_circuits_before_ask() {
         other => panic!("expected PermissionDenied, got {other:?}"),
     }
 }
+
+#[test]
+fn ask_always_for_wildcard_resource_only_allows_that_exact_resource() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Ask);
+    let server = Arc::clone(&h.server);
+
+    let host = thread::spawn(move || {
+        // 1. `files.delete` for literal path `**` -> Always saves `files.delete(\*\*)`.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.resource(), Some("**"));
+        assert_eq!(ask.rule(), r"files.delete(\*\*)");
+        ask.answer(Answer::Always);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "deleted": "**" })));
+
+        // 2. Another path MUST ask again (saved rule must not match it).
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask for other.md") };
+        assert_eq!(ask.resource(), Some("other.md"));
+        ask.answer(Answer::Deny);
+
+        // 3. `commands.run` for literal id `*` -> Always saves `commands.run(\*)`.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.resource(), Some("*"));
+        assert_eq!(ask.rule(), r"commands.run(\*)");
+        ask.answer(Answer::Always);
+        let Incoming::Call(call) = server.recv().unwrap() else { panic!("expected Call") };
+        call.reply(Ok(json!({ "ran": "*" })));
+
+        // 4. Another command id MUST ask again (saved rule must not match it).
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask for app:quit") };
+        assert_eq!(ask.resource(), Some("app:quit"));
+        ask.answer(Answer::Deny);
+    });
+
+    let mut client = h.connect();
+
+    assert_eq!(client.call("files.delete", params(&[("path", json!("**"))])).unwrap(), json!({ "deleted": "**" }));
+    let saved = Agents::load_from(&h.agents_file);
+    assert!(saved.profiles[0].allow.contains(&r"files.delete(\*\*)".to_string()));
+
+    assert!(matches!(
+        client.call("files.delete", params(&[("path", json!("other.md"))])),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    assert_eq!(client.call("commands.run", params(&[("id", json!("*"))])).unwrap(), json!({ "ran": "*" }));
+    let saved = Agents::load_from(&h.agents_file);
+    assert!(saved.profiles[0].allow.contains(&r"commands.run(\*)".to_string()));
+
+    assert!(matches!(
+        client.call("commands.run", params(&[("id", json!("app:quit"))])),
+        Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))
+    ));
+
+    host.join().unwrap();
+}
