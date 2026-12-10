@@ -51,6 +51,7 @@ pub(crate) enum SettingsEvent {
     MentionsInNote(bool),
     PagePreview(bool),
     LoadWebPictures(bool),
+    WebViewerLinks(bool),
     Theme(ThemeMode),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
@@ -66,6 +67,7 @@ pub(crate) struct Initial {
     pub mentions_in_note: bool,
     pub page_preview: bool,
     pub load_web_pictures: bool,
+    pub web_viewer_links: bool,
     pub theme: ThemeMode,
     pub deleted_files: Trash,
     pub config: VaultConfig,
@@ -298,6 +300,7 @@ pub(crate) struct SettingsView {
     mentions_in_note: bool,
     page_preview: bool,
     load_web_pictures: bool,
+    web_viewer_links: bool,
     theme: ThemeMode,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -346,6 +349,7 @@ impl SettingsView {
             mentions_in_note: initial.mentions_in_note,
             page_preview: initial.page_preview,
             load_web_pictures: initial.load_web_pictures,
+            web_viewer_links: initial.web_viewer_links,
             theme: initial.theme,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -489,6 +493,12 @@ impl SettingsView {
     fn toggle_web_pictures(&mut self, cx: &mut Context<Self>) {
         self.load_web_pictures = !self.load_web_pictures;
         cx.emit(SettingsEvent::LoadWebPictures(self.load_web_pictures));
+        cx.notify();
+    }
+
+    fn toggle_web_viewer_links(&mut self, cx: &mut Context<Self>) {
+        self.web_viewer_links = !self.web_viewer_links;
+        cx.emit(SettingsEvent::WebViewerLinks(self.web_viewer_links));
         cx.notify();
     }
 
@@ -858,6 +868,17 @@ impl SettingsView {
                         "The server of a picture learns that the note was opened.",
                         self.switch("settings-web-pictures", self.load_web_pictures, Self::toggle_web_pictures, cx)
                             .into_any_element(),
+                    ),
+                    row(
+                        "Open web links in the web viewer",
+                        "Open web pages in a tab instead of in the default browser.",
+                        self.switch(
+                            "settings-web-viewer-links",
+                            self.web_viewer_links,
+                            Self::toggle_web_viewer_links,
+                            cx,
+                        )
+                        .into_any_element(),
                     ),
                 ]
             }

@@ -249,6 +249,10 @@ pub struct Sidebar {
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
 impl Sidebar {
+    pub(crate) fn covers_content(&self) -> bool {
+        self.menu.is_some() || self.sort_menu || self.drag.is_some()
+    }
+
     pub fn new(vault_name: String, entries: Vec<Entry>, cx: &mut Context<Self>) -> Self {
         let mut sidebar = Self {
             vault_name: vault_name.into(),

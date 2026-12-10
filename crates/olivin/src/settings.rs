@@ -90,6 +90,7 @@ pub(crate) struct Settings {
     /// Whether a link shows what it leads to when the pointer rests on it.
     pub page_preview: bool,
     pub load_web_pictures: bool,
+    pub web_viewer_links: bool,
     pub hotkeys: BTreeMap<String, Option<String>>,
     /// Whether the search compares the terms with their case.
     pub search_match_case: bool,
@@ -122,6 +123,7 @@ impl Default for Settings {
             mentions_in_note: true,
             page_preview: true,
             load_web_pictures: false,
+            web_viewer_links: false,
             hotkeys: BTreeMap::new(),
             search_match_case: false,
             search_sort: SearchSort::default(),
@@ -200,6 +202,7 @@ pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
         mentions_in_note: json.get("mentions_in_note").and_then(serde_json::Value::as_bool).unwrap_or(true),
         page_preview: json.get("page_preview").and_then(serde_json::Value::as_bool).unwrap_or(true),
         load_web_pictures: json.get("load_web_pictures").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        web_viewer_links: json.get("web_viewer_links").and_then(serde_json::Value::as_bool).unwrap_or(false),
         hotkeys: json
             .get("hotkeys")
             .and_then(serde_json::Value::as_object)
@@ -261,6 +264,7 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "mentions_in_note": settings.mentions_in_note,
         "page_preview": settings.page_preview,
         "load_web_pictures": settings.load_web_pictures,
+        "web_viewer_links": settings.web_viewer_links,
         "hotkeys": settings.hotkeys,
         "search_match_case": settings.search_match_case,
         "search_sort": sort_key(settings.search_sort),

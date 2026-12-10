@@ -4578,6 +4578,7 @@ dependencies = [
  "olivin-markdown",
  "olivin-ui",
  "olivin-vault",
+ "olivin-web-view",
  "olivin-whiteboard",
  "roxmltree 0.20.0",
  "serde_json",

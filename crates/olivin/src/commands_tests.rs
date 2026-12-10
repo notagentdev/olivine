@@ -199,6 +199,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:rename",
         "command-palette:open",
         "app:open-settings",
+        "app:about",
         "editor:toggle-mentions",
         "editor:copy-block-link",
         "editor:copy-block-embed",
@@ -246,6 +247,13 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:duplicate",
         "file:move",
         "canvas:jump-to-group",
+        "web-viewer:open",
+        "web-viewer:back",
+        "web-viewer:forward",
+        "web-viewer:reload",
+        "web-viewer:focus-address",
+        "web-viewer:copy-address",
+        "web-viewer:open-in-browser",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();

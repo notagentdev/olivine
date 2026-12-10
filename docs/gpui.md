@@ -1,4 +1,4 @@
-# gpui 0.2.2 in Olivin
+# gpui 0.2.2 in Olivine
 
 gpui changes between versions. What is written here was checked against the 0.2.2 source; anything else, check yourself before you use it:
 

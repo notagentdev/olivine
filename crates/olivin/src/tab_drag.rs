@@ -10,7 +10,7 @@ use gpui::{
 use olivin_ui::{RADIUS_S, theme};
 
 use super::groups::{Direction, GroupId};
-use super::{Workspace, title};
+use super::{Tab, Workspace};
 use crate::named;
 use crate::tabs::TabBar;
 
@@ -283,7 +283,7 @@ impl Workspace {
             ));
         }
         if drag.strip.is_none() {
-            let title = self.tabs.get(drag.tab).map(|tab| title(&tab.target)).unwrap_or_default();
+            let title = self.tabs.get(drag.tab).map(Tab::title).unwrap_or_default();
             layer = layer.child(named(
                 div()
                     .absolute()

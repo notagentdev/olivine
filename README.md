@@ -1,8 +1,8 @@
-# Olivin
+# Olivine
 
 A local-first knowledge base in the spirit of Obsidian: a folder of Markdown notes is a *vault*, the links
 between the notes form a knowledge graph, and free-form canvases are *whiteboards* stored in the open
-[JSON Canvas](https://jsoncanvas.org) format. Olivin is a desktop app written in Rust with
+[JSON Canvas](https://jsoncanvas.org) format. Olivine is a desktop app written in Rust with
 [gpui](https://crates.io/crates/gpui), one code base for macOS, Windows and Linux.
 
 ## What works today
@@ -137,7 +137,7 @@ cargo run -p olivin -- <vault folder> <note> --graph # … with a note and the g
 ```
 
 The app icon is in `assets/app-icon/`. A program started with `cargo run` has no icon of its own on macOS and
-Linux: `packaging/macos/bundle.sh` makes `target/debug/Olivin.app`, and `packaging/linux/install.sh` installs a
+Linux: `packaging/macos/bundle.sh` makes `target/debug/Olivine.app`, and `packaging/linux/install.sh` installs a
 desktop entry; on Windows the build puts the icon into the program file. `packaging/README.md` has the details.
 
 `OLIVIN_PERF=1` prints load, graph and frame timings to stderr. `OLIVIN_QUIT_AFTER=<seconds>` makes the app
@@ -193,5 +193,5 @@ the licence text and the source commit are in `crates/olivin-ui/assets/icons/`. 
 [syntect](https://crates.io/crates/syntect) (MIT) and the syntax definitions it ships. Formulas are typeset by
 [latex-rust](https://crates.io/crates/latex-rust) (MIT OR Apache-2.0) with the font STIX Two Math (SIL Open Font
 License 1.1). Diagrams are drawn by [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) (MIT).
-`packaging/THIRD-PARTY-NOTICES.md` has their notices. The app icon was painted for Olivin; its prompt and the
+`packaging/THIRD-PARTY-NOTICES.md` has their notices. The app icon was painted for Olivine; its prompt and the
 script that makes its sizes are in `assets/app-icon/`.

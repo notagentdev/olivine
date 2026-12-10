@@ -97,7 +97,7 @@ impl Workspace {
         let view = match &tab.kind {
             TabKind::Note(view) => Some((TabKind::Note(self.copy_note(view, cx)), tab.save.clone())),
             TabKind::Parked if target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
-                self.build_view(&target, true, cx)
+                self.build_view(&target, true, window, cx)
             }
             _ => None,
         };

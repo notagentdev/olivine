@@ -60,8 +60,14 @@ pub(crate) fn apply_hotkeys(hotkeys: &commands::Hotkeys, cx: &mut App) {
 
 /// The menu bar. On macOS the first menu is the application menu.
 fn set_menus(cx: &App) {
-    cx.set_menus(vec![
-        menu("Olivin", &["app:quit"]),
+    cx.set_menus(menus());
+}
+
+/// The menus of the menu bar, apart from setting it: a test reads them here,
+/// because the test platform drops what `set_menus` hands it.
+pub(crate) fn menus() -> Vec<Menu> {
+    vec![
+        menu("Olivin", &["app:about", "", "app:quit"]),
         menu(
             "File",
             &[
@@ -88,7 +94,7 @@ fn set_menus(cx: &App) {
                 "app:go-forward",
             ],
         ),
-    ]);
+    ]
 }
 
 fn menu(name: &'static str, ids: &[&str]) -> Menu {

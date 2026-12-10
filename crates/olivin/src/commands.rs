@@ -44,6 +44,13 @@ commands! {
     CloseTab, "workspace:close", "Close tab", Some("secondary-w");
     CloseVault, "app:close-vault", "Close vault", None;
     OpenGraph, "graph:open", "Open graph", Some("secondary-g");
+    OpenWebViewer, "web-viewer:open", "Web viewer: Open", None;
+    WebViewerBack, "web-viewer:back", "Web viewer: Go back", None;
+    WebViewerForward, "web-viewer:forward", "Web viewer: Go forward", None;
+    WebViewerReload, "web-viewer:reload", "Web viewer: Reload", None;
+    WebViewerFocusAddress, "web-viewer:focus-address", "Web viewer: Focus address", None;
+    WebViewerCopyAddress, "web-viewer:copy-address", "Web viewer: Copy address", None;
+    WebViewerOpenInBrowser, "web-viewer:open-in-browser", "Web viewer: Open in default browser", None;
     OpenQuickly, "switcher:open", "Open quick switcher", Some("secondary-o");
     Search, "global-search:open", "Search in all files", Some("secondary-shift-f");
     RenameFile, "file:rename", "Rename file", Some("f2");
@@ -67,6 +74,7 @@ commands! {
     Quit, "app:quit", "Quit Olivin", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
     OpenSettings, "app:open-settings", "Open settings", Some("secondary-,");
+    About, "app:about", "About Olivin", None;
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
     CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
     CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;

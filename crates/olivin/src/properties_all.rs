@@ -64,6 +64,10 @@ pub(crate) fn facts(text: &str) -> Vec<PropertyFact> {
 }
 
 impl AllProperties {
+    pub(crate) fn menu_open(&self) -> bool {
+        self.shown && (self.sort_menu || self.row_menu.is_some())
+    }
+
     pub(crate) fn set_index(&mut self, index: &SearchIndex) -> bool {
         let revision = Some(index.property_revision());
         if self.revision == revision {

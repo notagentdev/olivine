@@ -1,4 +1,4 @@
-# The look of Olivin
+# The look of Olivine
 
 How every part of the app looks: sizes, colours by their theme field, icons. Views are built against this file the
 same way they are built against `docs/contracts.md`.
@@ -8,7 +8,7 @@ The look follows the default look of Obsidian. The values come from three source
 - **(m)** measured in a screenshot of Obsidian (20 screenshots from obsidian.md and its public help and developer
   documentation; they are third-party material and are not in this repository);
 - **(d)** a default from Obsidian's developer documentation, "CSS variables";
-- **(c)** chosen for Olivin;
+- **(c)** chosen for Olivine;
 - **(o)** a statement of Obsidian's public help (obsidian.md/help, pages named where used).
 
 The accent is not Obsidian's purple: it is the green of olivine, measured in photos of the mineral.
@@ -159,7 +159,7 @@ from (c: Obsidian opens a free colour picker). A new group takes the first colou
 
 **Vault picker.** Two columns (m). Left, 280 wide, `surface`, a border on its right: the known vaults, each a row
 with the folder name in `text` and its path below in `FONT_UI_SMALLER`, `text_faint`. Right, `background`, centred:
-the app icon at 96 × 96 (c), "Olivin" at 20, then a row "Open folder as vault" with one line of explanation in `text_muted` and a plain button
+the app icon at 96 × 96 (c), "Olivine" at 20, then a row "Open folder as vault" with one line of explanation in `text_muted` and a plain button
 "Open" (`control`, `control_hover` under the pointer, `RADIUS_S`, padding 4 and 12).
 
 ## Editor
@@ -643,9 +643,9 @@ only when there is no native web view, the reason in `text_faint` at `FONT_UI_SM
 
 **Web viewer: the header.** The view header of a web tab (36 high, `background`). Left: back (`ArrowLeft`),
 forward (`ArrowRight`), reload (`Refresh`), each an icon button. Then the address field: it fills the rest, 26
-high, `RADIUS_S`, fill `control`, a border of 1 in `border` and, with the focus, in `accent`; its text
-`FONT_UI_SMALL` in `text`, the placeholder "Enter an address" in `text_faint`, padding 8 at the left and right
-(c). At the right end: open in the browser (`LinkExternal`). Gaps of 4 between the parts, 8 to the edges (c).
+high, `RADIUS_S`, fill `control`, a border of 1 in `border` and, with the focus, in `accent`, padding 8 at the
+left and right (c). Its text and its placeholder "Enter an address" are those of the single-line field of the
+app, as in the search panel. At the right end: open in the browser (`LinkExternal`). Gaps of 4 between the parts, 8 to the edges (c).
 While the page loads, a line of 2 in `accent` stands at the bottom edge of the header over its full width (c).
 Back and forward have no faint state: the web view does not tell whether it can go.
 
@@ -694,3 +694,10 @@ its right end `Add` as an icon button; below it the cards, 8 apart, a column scr
 with `Add` as a plain button in `text_muted`. A dragged card follows the mouse at 80 % opacity; the column under
 it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
 same line between two columns.
+
+**About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
+`border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
+picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in
+`text_muted` at `FONT_UI_SMALL`; 12 below "A local-first knowledge base. Your notes stay plain Markdown files."
+in `text_muted` at `FONT_UI_SMALL`, wrapped, centred; 20 below two buttons side by side, 8 apart: "Copy version"
+and "Close", the look of the buttons of the dialog that deletes a file (c).
