@@ -22,6 +22,13 @@ use crate::commands::{self, Command, Hotkeys};
 use crate::named;
 use crate::palette::key_chips;
 
+#[path = "settings_agents.rs"]
+mod agents;
+
+pub(crate) use agents::AgentsInitial;
+#[cfg(test)]
+pub(crate) use agents::RuleList;
+
 actions!(settings_view, [CloseSettings, CommitField]);
 
 /// The key context of the modal. While a key is awaited, `Capturing` is added.
@@ -58,6 +65,7 @@ pub(crate) enum SettingsEvent {
     Hotkeys(Hotkeys),
     ViewRecovery,
     ClearRecovery,
+    AgentsToggled,
 }
 
 /// What the modal starts from.
@@ -72,6 +80,7 @@ pub(crate) struct Initial {
     pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
+    pub agents: Option<AgentsInitial>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,9 +93,10 @@ pub(crate) enum Section {
     Templates,
     Unique,
     Recovery,
+    Agents,
 }
 
-const SECTIONS: [(Section, &str, &str); 8] = [
+const SECTIONS: [(Section, &str, &str); 9] = [
     (Section::Editor, "editor", "Editor"),
     (Section::Files, "files", "Files and links"),
     (Section::Appearance, "appearance", "Appearance"),
@@ -95,6 +105,7 @@ const SECTIONS: [(Section, &str, &str); 8] = [
     (Section::Templates, "templates", "Templates"),
     (Section::Unique, "unique", "Unique notes"),
     (Section::Recovery, "recovery", "File recovery"),
+    (Section::Agents, "agents", "Agents"),
 ];
 
 /// A text field of the modal.
@@ -313,6 +324,7 @@ pub(crate) struct SettingsView {
     /// The command whose key is awaited.
     waiting: Option<&'static str>,
     confirm_clear: bool,
+    agents: Option<agents::AgentsSection>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -360,6 +372,7 @@ impl SettingsView {
             errors: BTreeSet::new(),
             waiting: None,
             confirm_clear: false,
+            agents: initial.agents.map(|init| agents::AgentsSection::new(init, window, cx)),
             _subscriptions: subscriptions,
         }
     }
@@ -386,11 +399,23 @@ impl SettingsView {
     }
 
     /// Commits the field that has the focus: leaving a field writes it.
-    fn commit_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn commit_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.fields.iter().find(|(_, editor)| editor.read(cx).focus_handle(cx).is_focused(window));
         if let Some(id) = focused.map(|(id, _)| *id) {
             self.commit(id, cx);
+            return;
         }
+        self.commit_focused_agent_name(window, cx);
+    }
+
+    /// Commits on Enter: a vault field, a profile name, or a new agent rule.
+    fn commit_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.fields.iter().find(|(_, editor)| editor.read(cx).focus_handle(cx).is_focused(window));
+        if let Some(id) = focused.map(|(id, _)| *id) {
+            self.commit(id, cx);
+            return;
+        }
+        self.commit_focused_agent_enter(window, cx);
     }
 
     fn store(&mut self, config: VaultConfig, cx: &mut Context<Self>) {
@@ -407,18 +432,22 @@ impl SettingsView {
         self.store(config, cx);
     }
 
-    fn close(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
         cx.emit(SettingsEvent::Close);
     }
 
-    fn open(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
+    fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
         if self.section != section {
             self.confirm_clear = false;
+            self.clear_agent_confirm_remove();
         }
         self.section = section;
         self.waiting = None;
+        if section == Section::Agents {
+            self.reload_agents(window, cx);
+        }
         cx.notify();
     }
 
@@ -594,7 +623,7 @@ impl SettingsView {
         &self,
         key: &str,
         on: bool,
-        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = theme(cx);
@@ -614,7 +643,7 @@ impl SettingsView {
             } else {
                 theme.text_muted
             }))
-            .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
     }
 
     fn editor_switch(
@@ -627,7 +656,7 @@ impl SettingsView {
         self.switch(
             key,
             *option(&mut options),
-            move |this, cx| {
+            move |this, _, cx| {
                 let flag = option(&mut this.editor_options);
                 *flag = !*flag;
                 cx.emit(SettingsEvent::EditorOptions(this.editor_options));
@@ -734,7 +763,7 @@ impl SettingsView {
                         self.switch(
                             "settings-mentions",
                             self.mentions_in_note,
-                            |this, cx| this.toggle_mentions(cx),
+                            |this, _, cx| this.toggle_mentions(cx),
                             cx,
                         )
                         .into_any_element(),
@@ -745,7 +774,7 @@ impl SettingsView {
                         self.switch(
                             "settings-page-preview",
                             self.page_preview,
-                            |this, cx| this.toggle_page_preview(cx),
+                            |this, _, cx| this.toggle_page_preview(cx),
                             cx,
                         )
                         .into_any_element(),
@@ -866,8 +895,13 @@ impl SettingsView {
                     row(
                         "Load pictures from the web",
                         "The server of a picture learns that the note was opened.",
-                        self.switch("settings-web-pictures", self.load_web_pictures, Self::toggle_web_pictures, cx)
-                            .into_any_element(),
+                        self.switch(
+                            "settings-web-pictures",
+                            self.load_web_pictures,
+                            |this, _, cx| this.toggle_web_pictures(cx),
+                            cx,
+                        )
+                        .into_any_element(),
                     ),
                     row(
                         "Open web links in the web viewer",
@@ -875,7 +909,7 @@ impl SettingsView {
                         self.switch(
                             "settings-web-viewer-links",
                             self.web_viewer_links,
-                            Self::toggle_web_viewer_links,
+                            |this, _, cx| this.toggle_web_viewer_links(cx),
                             cx,
                         )
                         .into_any_element(),
@@ -929,7 +963,7 @@ impl SettingsView {
                     self.switch(
                         "settings-daily-open",
                         self.config.daily.open_at_start,
-                        |this, cx| this.write(|config| config.daily.open_at_start = !config.daily.open_at_start, cx),
+                        |this, _, cx| this.write(|config| config.daily.open_at_start = !config.daily.open_at_start, cx),
                         cx,
                     )
                     .into_any_element(),
@@ -976,7 +1010,7 @@ impl SettingsView {
                     self.switch(
                         "settings-recovery-on",
                         self.config.recovery.on,
-                        |this, cx| this.write(|config| config.recovery.on = !config.recovery.on, cx),
+                        |this, _, cx| this.write(|config| config.recovery.on = !config.recovery.on, cx),
                         cx,
                     )
                     .into_any_element(),
@@ -1023,6 +1057,7 @@ impl SettingsView {
                         .into_any_element(),
                 ),
             ],
+            Section::Agents => self.agent_rows(window, cx),
         }
     }
 
@@ -1120,28 +1155,37 @@ impl Render for SettingsView {
         let name = SECTIONS.iter().find(|(section, ..)| *section == self.section).map_or("", |(_, _, name)| name);
         let capturing = self.waiting.is_some();
 
-        let sections = SECTIONS.iter().fold(
-            div().flex().flex_col().flex_none().w(px(200.)).p(px(8.)).gap_1().border_r_1().border_color(theme.border),
-            |column, (section, key, name)| {
-                let section = *section;
-                let open = self.section == section;
-                column.child(
-                    named(div(), format!("settings-section-{key}"))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .rounded(RADIUS_S)
-                        .cursor_pointer()
-                        .text_size(FONT_UI_SMALL)
-                        .when(open, |row| row.bg(theme.control))
-                        .text_color(if open { theme.text } else { theme.text_muted })
-                        .hover(|style| style.bg(if open { theme.control } else { theme.surface_hover }))
-                        .child(*name)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open(section, window, cx))),
-                )
-            },
-        );
+        let sections =
+            SECTIONS.iter().filter(|(section, ..)| *section != Section::Agents || self.agents.is_some()).fold(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .w(px(200.))
+                    .p(px(8.))
+                    .gap_1()
+                    .border_r_1()
+                    .border_color(theme.border),
+                |column, (section, key, name)| {
+                    let section = *section;
+                    let open = self.section == section;
+                    column.child(
+                        named(div(), format!("settings-section-{key}"))
+                            .h(px(30.))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .rounded(RADIUS_S)
+                            .cursor_pointer()
+                            .text_size(FONT_UI_SMALL)
+                            .when(open, |row| row.bg(theme.control))
+                            .text_color(if open { theme.text } else { theme.text_muted })
+                            .hover(|style| style.bg(if open { theme.control } else { theme.surface_hover }))
+                            .child(*name)
+                            .on_click(cx.listener(move |this, _, window, cx| this.open(section, window, cx))),
+                    )
+                },
+            );
         let content = div()
             .relative()
             .flex_1()
@@ -1174,7 +1218,7 @@ impl Render for SettingsView {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| this.close(window, cx)))
-            .on_action(cx.listener(|this, _: &CommitField, window, cx| this.commit_focused(window, cx)))
+            .on_action(cx.listener(|this, _: &CommitField, window, cx| this.commit_enter(window, cx)))
             .occlude()
             .flex()
             .flex_row()

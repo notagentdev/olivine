@@ -5,15 +5,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
+};
+use olivin_agent_api::{Agents, Otherwise, check_rule};
 use olivin_editor::{EditorOptions, Mode};
 use olivin_ui::{ThemeCatalog, ThemeMode, theme, theme_catalog};
-use olivin_vault::{AttachmentPlace, NewNotePlace, format, now};
+use olivin_vault::{AttachmentPlace, NewNotePlace, VaultRegistry, format, now};
 use serde_json::{Value, json};
 
 use crate::keys;
-use crate::root::Launch;
-use crate::settings_view::{FieldId, Section, SettingsView};
+use crate::root::{Launch, Root};
+use crate::settings_view::{FieldId, RuleList, Section, SettingsView};
 use crate::ui_tests::{
     Fixture, bounds, click, editor_modes, opening, repaint, start, text, theme_mode, titles, workspace,
 };
@@ -487,4 +490,324 @@ fn the_reading_button_puts_the_open_note_in_the_reading_view(cx: &mut TestAppCon
     click_on(cx, "settings-mode-reading");
     assert_eq!(editor_modes(cx, &setup.workspace), [Mode::Reading]);
     assert_eq!(saved(&setup)["editor_mode"], "reading");
+}
+
+struct AgentsSetup {
+    setup: Setup,
+    agents_file: PathBuf,
+}
+
+fn setup_agents(cx: &mut TestAppContext) -> (AgentsSetup, &mut VisualTestContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    cx.update(|window, _| window.activate_window());
+    let agents_file = setup.fixture.dir.path().join("agents.json");
+    setup.workspace.update(cx, |workspace, cx| workspace.set_agents_file(agents_file.clone(), cx));
+    repaint(cx);
+    (AgentsSetup { setup, agents_file }, cx)
+}
+
+fn open_agents_section(cx: &mut VisualTestContext, setup: &AgentsSetup) -> Entity<SettingsView> {
+    let view = open_settings(cx, &setup.setup);
+    section(cx, "agents");
+    view
+}
+
+fn scroll_settings_body(cx: &mut VisualTestContext, dy: f32) {
+    let position = bounds(cx, "settings-body").center();
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    repaint(cx);
+}
+
+#[gpui::test]
+fn agents_section_only_shows_when_workspace_has_a_profiles_file(cx: &mut TestAppContext) {
+    let (plain, cx) = setup(cx, &[], &[]);
+    let view = open_settings(cx, &plain);
+    assert!(!cx.read(|app| view.read(app).has_agents_section_for_test()));
+    assert!(cx.debug_bounds("settings-section-agents").is_none());
+    press(cx, "escape");
+
+    let agents_file = plain.fixture.dir.path().join("agents.json");
+    plain.workspace.update(cx, |workspace, cx| workspace.set_agents_file(agents_file, cx));
+    repaint(cx);
+    let view = open_settings(cx, &plain);
+    assert!(cx.read(|app| view.read(app).has_agents_section_for_test()));
+    section(cx, "agents");
+    assert_eq!(cx.read(|app| view.read(app).section_for_test()), Section::Agents);
+}
+
+#[gpui::test]
+fn agents_switch_starts_and_stops_the_server_and_seeds_starter_profile(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let view = open_agents_section(cx, &agents);
+    assert!(cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test()).is_none());
+    assert_eq!(cx.read(|app| view.read(app).agent_status_for_test()), (None, None));
+
+    // Turning on with no profiles creates the starter profile and starts the server.
+    click_on(cx, "settings-agents-enabled");
+    let on_disk = Agents::load_from(&agents.agents_file);
+    assert!(on_disk.enabled);
+    assert_eq!(on_disk.profiles.len(), 1);
+    assert_eq!(on_disk.profiles[0].name, "default");
+    assert_eq!(on_disk.profiles[0].allow, ["@read"]);
+    assert_eq!(on_disk.profiles[0].otherwise, Otherwise::Ask);
+
+    let port = cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test()).expect("server running");
+    assert_eq!(cx.read(|app| view.read(app).agent_status_for_test()), (Some(port), None));
+
+    // Turning off stops the server while keeping the profiles.
+    click_on(cx, "settings-agents-enabled");
+    let after_off = Agents::load_from(&agents.agents_file);
+    assert!(!after_off.enabled);
+    assert_eq!(after_off.profiles.len(), 1);
+    assert_eq!(after_off.profiles[0].name, "default");
+    assert!(cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test()).is_none());
+    assert_eq!(cx.read(|app| view.read(app).agent_status_for_test()), (None, None));
+}
+
+#[gpui::test]
+fn agents_profile_name_writes_at_enter_and_blur_and_rejects_empty_and_duplicate(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    let mut second = Agents::starter().expect("second").profiles.remove(0);
+    second.name = "other".to_owned();
+    initial.profiles.push(second);
+    initial.save_to(&agents.agents_file).expect("save initial");
+
+    let view = open_agents_section(cx, &agents);
+    type_in(cx, "agent-name-0", "assistant");
+    assert!(!cx.read(|app| view.read(app).agent_name_error_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].name, "assistant");
+
+    // Empty name is refused and not written.
+    type_in(cx, "agent-name-0", "");
+    assert!(cx.read(|app| view.read(app).agent_name_error_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].name, "assistant");
+
+    // Duplicate name is refused and not written.
+    type_in(cx, "agent-name-0", "other");
+    assert!(cx.read(|app| view.read(app).agent_name_error_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].name, "assistant");
+
+    // Valid rename committed by losing focus (blur).
+    click_on(cx, "settings-field-agent-name-0");
+    press(cx, "secondary-a");
+    cx.simulate_input("helper");
+    repaint(cx);
+    click_on(cx, "settings-field-agent-rule-0-allow");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].name, "helper");
+    assert!(!cx.read(|app| view.read(app).agent_name_error_for_test(0)));
+}
+
+#[gpui::test]
+fn agents_copy_token_puts_token_on_clipboard_without_drawing_it(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+    let token = initial.profiles[0].token.clone();
+
+    let view = open_agents_section(cx, &agents);
+    let drawn = cx.read(|app| view.read(app).agent_drawn_texts_for_test(app));
+    assert!(drawn.iter().all(|text| !text.contains(&token)), "the page must never draw a token");
+
+    click_on(cx, "settings-agent-copy-0");
+    let clipboard = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+    assert!(clipboard.as_deref() == Some(token.as_str()), "clipboard holds the profile token");
+}
+
+#[gpui::test]
+fn agents_new_token_writes_another_token(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+    let before = initial.profiles[0].token.clone();
+
+    open_agents_section(cx, &agents);
+    click_on(cx, "settings-agent-rotate-0");
+
+    let after = Agents::load_from(&agents.agents_file).profiles[0].token.clone();
+    assert!(after != before, "a new token replaced the old one");
+    assert!(after.len() >= 32, "new token has full length");
+}
+
+#[gpui::test]
+fn agents_remove_needs_two_clicks_and_resets_when_pointer_leaves(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+
+    let view = open_agents_section(cx, &agents);
+    let remove_pos = bounds(cx, "settings-agent-remove-0").center();
+    cx.simulate_mouse_move(remove_pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "settings-agent-remove-0");
+    assert!(cx.read(|app| view.read(app).agent_confirm_remove_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles.len(), 1);
+
+    // Moving the pointer outside the profile block resets the confirmation.
+    let outside = bounds(cx, "settings-agents-enabled").center();
+    cx.simulate_mouse_move(outside, None, Modifiers::none());
+    repaint(cx);
+    assert!(!cx.read(|app| view.read(app).agent_confirm_remove_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles.len(), 1);
+
+    // Clicking twice in place removes the profile.
+    cx.simulate_mouse_move(remove_pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "settings-agent-remove-0");
+    assert!(cx.read(|app| view.read(app).agent_confirm_remove_for_test(0)));
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles.len(), 1);
+    click_on(cx, "settings-agent-remove-0");
+    assert!(Agents::load_from(&agents.agents_file).profiles.is_empty());
+}
+
+#[gpui::test]
+fn agents_add_profile_names_agent_and_agent_2(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    open_agents_section(cx, &agents);
+
+    click_on(cx, "settings-agents-add");
+    let first = Agents::load_from(&agents.agents_file);
+    assert_eq!(first.profiles.len(), 1);
+    assert_eq!(first.profiles[0].name, "agent");
+    assert_eq!(first.profiles[0].allow, ["@read"]);
+    assert_eq!(first.profiles[0].otherwise, Otherwise::Ask);
+
+    scroll_settings_body(cx, -400.);
+    click_on(cx, "settings-agents-add");
+    let second = Agents::load_from(&agents.agents_file);
+    let names: Vec<_> = second.profiles.iter().map(|profile| profile.name.as_str()).collect();
+    assert_eq!(names, ["agent", "agent-2"]);
+}
+
+#[gpui::test]
+fn agents_rules_add_validate_deduplicate_and_remove(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+
+    let view = open_agents_section(cx, &agents);
+
+    // Adding a valid rule by Enter writes it to that list.
+    type_in(cx, "agent-rule-0-deny", "files.*(Private/**)");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].deny, ["files.*(Private/**)"]);
+    assert_eq!(cx.read(|app| view.read(app).agent_rule_error_for_test(0, RuleList::Deny)), None);
+
+    // Adding the same rule again does not add it twice.
+    type_in(cx, "agent-rule-0-deny", "files.*(Private/**)");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].deny, ["files.*(Private/**)"]);
+
+    // Refused rule shows the sentence of `check_rule` and is not written.
+    let bad = "not.a.method";
+    let expected_reason = check_rule(bad).expect_err("invalid rule");
+    type_in(cx, "agent-rule-0-ask", bad);
+    assert_eq!(cx.read(|app| view.read(app).agent_rule_error_for_test(0, RuleList::Ask)), Some(expected_reason));
+    assert!(Agents::load_from(&agents.agents_file).profiles[0].ask.is_empty());
+
+    // Clicking the cross of a rule chip removes the rule.
+    click_on(cx, "settings-agent-rule-remove-0-deny-0");
+    assert!(Agents::load_from(&agents.agents_file).profiles[0].deny.is_empty());
+}
+
+#[gpui::test]
+fn agents_otherwise_choice_is_written(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+
+    open_agents_section(cx, &agents);
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].otherwise, Otherwise::Ask);
+
+    click_on(cx, "settings-agent-otherwise-deny-0");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].otherwise, Otherwise::Deny);
+
+    click_on(cx, "settings-agent-otherwise-ask-0");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].otherwise, Otherwise::Ask);
+}
+
+#[gpui::test]
+fn agents_keeps_a_rule_written_externally_between_changes(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+
+    open_agents_section(cx, &agents);
+
+    // First change through the page.
+    type_in(cx, "agent-rule-0-allow", "files.write(Notes/**)");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].allow, ["@read", "files.write(Notes/**)"]);
+
+    // Another writer (such as the server on "Always allow") adds a rule directly to the file.
+    let mut external = Agents::load_from(&agents.agents_file);
+    external.profiles[0].allow.push("workspace.open(Inbox.md)".to_owned());
+    external.save_to(&agents.agents_file).expect("external write");
+
+    // Second change through the page must preserve the externally added rule.
+    click_on(cx, "settings-agent-otherwise-deny-0");
+    let final_state = Agents::load_from(&agents.agents_file);
+    assert_eq!(final_state.profiles[0].otherwise, Otherwise::Deny);
+    assert_eq!(final_state.profiles[0].allow, ["@read", "files.write(Notes/**)", "workspace.open(Inbox.md)"]);
+}
+
+#[gpui::test]
+fn a_second_window_follows_the_agent_switch_at_once(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let second_fixture = Fixture::new(&[]);
+    let mut second_registry = VaultRegistry::load_from(second_fixture.dir.path().join("vaults.json"));
+    second_registry.touch(&second_fixture.root).expect("remember second vault");
+    let second_window = cx.add_window(|window, cx| Root::with(opening(&second_fixture), second_registry, window, cx));
+    cx.run_until_parked();
+    let second_root = second_window.entity(cx).expect("second root");
+    let second_workspace = workspace(cx, &second_root);
+    second_workspace.update(cx, |workspace, cx| workspace.set_agents_file(agents.agents_file.clone(), cx));
+    repaint(cx);
+
+    assert!(cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test()).is_none());
+    assert!(cx.read(|app| second_workspace.read(app).agent_port_for_test()).is_none());
+
+    open_agents_section(cx, &agents);
+    click_on(cx, "settings-agents-enabled");
+
+    let port_a = cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test());
+    let port_b = cx.read(|app| second_workspace.read(app).agent_port_for_test());
+    assert!(port_a.is_some(), "first window server started");
+    assert!(port_b.is_some(), "second window server started");
+    assert_ne!(port_a, port_b, "each window runs its own server");
+
+    click_on(cx, "settings-agents-enabled");
+    assert!(cx.read(|app| agents.setup.workspace.read(app).agent_port_for_test()).is_none());
+    assert!(cx.read(|app| second_workspace.read(app).agent_port_for_test()).is_none());
+}
+
+#[gpui::test]
+fn agents_failed_start_and_failed_save_show_their_errors(cx: &mut TestAppContext) {
+    // A regular file where the `run` folder must be created makes server start fail.
+    let (agents, cx) = setup_agents(cx);
+    fs::write(agents.setup.fixture.dir.path().join("run"), "not a folder").expect("block run dir");
+    let view = open_agents_section(cx, &agents);
+    click_on(cx, "settings-agents-enabled");
+    let (port, server_error) = cx.read(|app| view.read(app).agent_status_for_test());
+    assert!(port.is_none());
+    assert!(server_error.is_some(), "failed server start shows its error");
+    press(cx, "escape");
+
+    // A directory at the profiles file path makes saving fail and keeps the file state as it is.
+    let bad_file = agents.setup.fixture.dir.path().join("unwritable-agents");
+    fs::create_dir(&bad_file).expect("dir at file path");
+    agents.setup.workspace.update(cx, |workspace, cx| workspace.set_agents_file(bad_file, cx));
+    repaint(cx);
+    let view = open_agents_section(cx, &agents);
+    click_on(cx, "settings-agents-enabled");
+    assert!(cx.read(|app| view.read(app).agent_save_error_for_test()).is_some());
 }
