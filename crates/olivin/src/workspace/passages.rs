@@ -313,6 +313,7 @@ impl Workspace {
             self.take_snapshot(path.clone(), pending.text, cx);
         }
         self.changed(change, cx);
+        self.emit_file_event("file.changed", path);
         Ok(())
     }
 

@@ -25,4 +25,4 @@ pub use endpoint::{Endpoint, default_run_dir, endpoints};
 pub use error::{API_VERSION, ApiError, ErrorCode};
 pub use methods::{Access, EVENT_KINDS, Method, Param, ParamKind, Resource, method, methods};
 pub use profiles::{Agents, new_token};
-pub use server::{Answer, Ask, Call, Event, Incoming, Server};
+pub use server::{Answer, Answered, Ask, Call, Event, Incoming, Server, local_call};

@@ -59,6 +59,8 @@ pub struct Root {
     registry: VaultRegistry,
     /// The file the theme mode lives in, when this window may write it.
     settings: Option<PathBuf>,
+    /// The profiles file of the agent API, when this window may start its server.
+    agents: Option<PathBuf>,
     _appearance: Subscription,
 }
 
@@ -69,12 +71,17 @@ impl Root {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         olivin_ui::set_theme_mode(settings.theme, cx);
         crate::keys::apply_hotkeys(&settings.hotkeys, cx);
+        let agents = olivin_agent_api::Agents::default_file();
         let mut root = Self::with(launch, VaultRegistry::load(), window, cx);
         if let Phase::Workspace(workspace) = &root.phase {
             let workspace = workspace.clone();
-            workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
+            workspace.update(cx, |workspace, cx| {
+                workspace.set_settings_file(file.clone(), cx);
+                workspace.set_agents_file(agents.clone(), cx);
+            });
         }
         root.settings = Some(file);
+        root.agents = Some(agents);
         root
     }
 
@@ -95,12 +102,22 @@ impl Root {
         let appearance = cx.observe_window_appearance(window, |_: &mut Self, window, cx| {
             olivin_ui::system_appearance_changed(window.appearance(), cx)
         });
-        let mut root =
-            Self { phase: Phase::Loading(String::new()), title_bar, registry, settings: None, _appearance: appearance };
+        let mut root = Self {
+            phase: Phase::Loading(String::new()),
+            title_bar,
+            registry,
+            settings: None,
+            agents: None,
+            _appearance: appearance,
+        };
         let this = cx.weak_entity();
         crate::keys::remember_root(this.clone());
         window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |root, cx| root.save_all(cx)).ok();
+            this.update(cx, |root, cx| {
+                root.save_all(cx);
+                root.stop_agent_server(cx);
+            })
+            .ok();
             true
         });
         match launch.vault.clone() {
@@ -187,6 +204,9 @@ impl Root {
         if let Some(file) = self.settings.clone() {
             workspace.update(cx, |workspace, cx| workspace.set_settings_file(file, cx));
         }
+        if let Some(file) = self.agents.clone() {
+            workspace.update(cx, |workspace, cx| workspace.set_agents_file(file, cx));
+        }
         window.set_window_title(&format!("Olivine — {}", folder_name(&path)));
         self.phase = Phase::Workspace(workspace.clone());
         cx.notify();
@@ -210,14 +230,26 @@ impl Root {
     /// Leaves the vault: the picker, with the vault list as it is on disk now.
     fn close_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.save_all(cx);
+        self.stop_agent_server(cx);
         self.show_picker(None, window, cx);
     }
 
     pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
         if let Some(root) = window.root::<Self>().flatten() {
-            root.update(cx, Self::save_all);
+            root.update(cx, |root, cx| {
+                root.save_all(cx);
+                root.stop_agent_server(cx);
+            });
         }
         window.remove_window();
+    }
+
+    /// Stops the agent API server of the open workspace, if one is running.
+    pub(crate) fn stop_agent_server(&mut self, cx: &mut Context<Self>) {
+        if let Phase::Workspace(workspace) = &self.phase {
+            let workspace = workspace.clone();
+            workspace.update(cx, |workspace, _| workspace.stop_agent_server());
+        }
     }
 
     /// Writes every unsaved tab before the vault or the window closes.

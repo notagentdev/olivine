@@ -11,7 +11,7 @@ use tempfile::{TempDir, tempdir};
 
 use crate::{
     API_VERSION, Agents, Answer, ApiError, Client, ClientError, Decision, Endpoint, ErrorCode, Event, Incoming,
-    Otherwise, Profile, Server, endpoints, new_token,
+    Otherwise, Profile, Server, endpoints, local_call, new_token,
 };
 
 struct Harness {
@@ -676,4 +676,63 @@ fn ask_always_for_wildcard_resource_only_allows_that_exact_resource() {
     ));
 
     host.join().unwrap();
+}
+
+#[test]
+fn local_call_runs_steps_2_to_4_and_returns_answer() {
+    let profile = Profile {
+        name: "local".to_string(),
+        token: new_token().unwrap(),
+        allow: vec!["@read".to_string(), "files.move(Inbox/**)".to_string()],
+        ask: vec!["files.write".to_string(), "files.move(Drafts/**)".to_string()],
+        deny: vec!["files.read(Private/**)".to_string(), "files.move(Private/**)".to_string()],
+        otherwise: Otherwise::Deny,
+    };
+
+    // Unknown method and the three server-only methods are `method_not_found`.
+    for name in ["nope.method", "app.methods", "app.access", "events.subscribe"] {
+        let err = local_call(&profile, name, Map::new()).unwrap_err();
+        assert_eq!(err.code, ErrorCode::MethodNotFound, "{name}");
+    }
+
+    // Invalid params and invalid vault paths are rejected.
+    let err = local_call(&profile, "files.read", Map::new()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidParams);
+    let err = local_call(&profile, "files.read", params(&[("path", json!("../secret.md"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidParams);
+
+    // Explicit deny returns PermissionDenied with needs.
+    let err = local_call(&profile, "files.read", params(&[("path", json!("Private/x.md"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.needs.as_deref(), Some("files.read(Private/x.md)"));
+
+    // Ask is counted as Deny, with needs.
+    let err =
+        local_call(&profile, "files.write", params(&[("path", json!("a.md")), ("text", json!("hi"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.needs.as_deref(), Some("files.write(a.md)"));
+
+    // Deny takes precedence over Ask across multiple resources.
+    let err =
+        local_call(&profile, "files.move", params(&[("from", json!("Drafts/a.md")), ("to", json!("Private/a.md"))]))
+            .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.needs.as_deref(), Some("files.move(Private/a.md)"));
+
+    // Allowed call normalizes path and delivers reply via Answered.
+    let (call, answered) = local_call(&profile, "files.read", params(&[("path", json!("Notes\\./a.md"))])).unwrap();
+    assert_eq!(call.profile(), "local");
+    assert_eq!(call.method().name, "files.read");
+    assert_eq!(call.text("path"), Some("Notes/a.md"));
+    assert!(call.may_read("Notes/a.md"));
+    assert!(!call.may_read("Private/x.md"));
+    assert!(answered.take().is_none(), "None before reply");
+    call.reply(Ok(json!({ "text": "hello" })));
+    assert_eq!(answered.take(), Some(Ok(json!({ "text": "hello" }))));
+    assert!(answered.take().is_none(), "None after take");
+
+    // Dropped Call answers Internal.
+    let (call, answered) = local_call(&profile, "app.info", Map::new()).unwrap();
+    drop(call);
+    assert_eq!(answered.take().unwrap().unwrap_err().code, ErrorCode::Internal);
 }

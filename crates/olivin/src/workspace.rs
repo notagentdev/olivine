@@ -7,6 +7,13 @@
 
 #[path = "about.rs"]
 mod about;
+#[path = "agent_api.rs"]
+mod agent_api;
+#[path = "agent_api_methods.rs"]
+mod agent_api_methods;
+#[cfg(test)]
+#[path = "agent_api_tests.rs"]
+mod agent_api_tests;
 #[path = "attachments.rs"]
 mod attachments;
 #[path = "base_config.rs"]
@@ -456,6 +463,12 @@ pub struct Workspace {
     board_open: bool,
     /// Watching stops when this is dropped, with the workspace.
     _live: Option<LiveVault>,
+    /// The window hosting this workspace, so background tasks can dispatch on it.
+    window: gpui::AnyWindowHandle,
+    /// The agent API server and its receiver thread, while the API is on.
+    agent_host: Option<agent_api::AgentHost>,
+    /// The active tab last announced over the agent API, to avoid duplicate events.
+    agent_active_tab: Option<(groups::GroupId, Target, &'static str)>,
     /// Recolours the groups when the theme changes.
     _theme: Subscription,
     /// What the graph view was given, for the tests only.
@@ -649,6 +662,9 @@ impl Workspace {
             search: None,
             board_open: false,
             _live: live,
+            window: window.window_handle(),
+            agent_host: None,
+            agent_active_tab: None,
             _theme: recolour,
             #[cfg(test)]
             graph_trace: GraphTrace::default(),
@@ -958,12 +974,16 @@ impl Workspace {
 
     fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
         let change = self.session.saved_document(&path, &text);
+        let created = change.entries;
         if matches!(result, TabWrite::Protected) {
             self.report(format!("{} changed on disk; that version is in the file recovery", path.file_name()), cx);
         } else {
-            self.take_snapshot(path, text, cx);
+            self.take_snapshot(path.clone(), text, cx);
         }
         self.changed(change, cx);
+        if !matches!(result, TabWrite::Unchanged) {
+            self.emit_file_event(if created { "file.created" } else { "file.changed" }, &path);
+        }
     }
 
     fn write_tab(
@@ -2304,13 +2324,22 @@ impl Workspace {
     /// their history, and the links that point at it. `action` names the change in
     /// what the app says when it cannot be made.
     fn relocate(&mut self, from: &VaultPath, to: &VaultPath, action: &str, cx: &mut Context<Self>) {
-        if !self.save_before_leaving(cx) {
-            return;
+        if let Err(error) = self.relocate_result(from, to, action, cx) {
+            self.report(error, cx);
         }
-        let renamed = match self.session.rename(from, to) {
-            Ok(renamed) => renamed,
-            Err(error) => return self.report(format!("cannot {action} {from}: {error}"), cx),
-        };
+    }
+
+    pub(super) fn relocate_result(
+        &mut self,
+        from: &VaultPath,
+        to: &VaultPath,
+        action: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<crate::Renamed, String> {
+        if !self.save_before_leaving(cx) {
+            return Err(format!("cannot save pending edits before {action} {from}"));
+        }
+        let renamed = self.session.rename(from, to).map_err(|error| format!("cannot {action} {from}: {error}"))?;
         self.move_snapshots(from, to, cx);
         self.bookmarks_follow(from, to, cx);
         self.folds_moved(from, to, cx);
@@ -2324,19 +2353,33 @@ impl Workspace {
                 }
             }
         }
+        if let Some((_, Target::File(active), _)) = &mut self.agent_active_tab
+            && let Some((_, moved)) = renamed.moves.iter().find(|(old, _)| old == active)
+        {
+            *active = moved.clone();
+        }
         self.layouts_follow(from, to, cx);
         for path in &renamed.change.paths {
             self.disk_event(path, cx);
         }
         let failed = renamed.failed.len();
         let first = renamed.failed.first().map(|(path, _)| path.stem().to_string());
-        self.changed(renamed.change, cx);
+        let moves = renamed.moves.clone();
+        self.changed(renamed.change.clone(), cx);
         // A renamed note is the same note: its outline and its folds stay.
         self.set_outline(cx);
         self.set_footnotes(cx);
+        if moves.is_empty() {
+            self.emit_renamed_event(from, to);
+        } else {
+            for (old, new) in &moves {
+                self.emit_renamed_event(old, new);
+            }
+        }
         if let Some(first) = first {
             self.report(format!("{failed} notes could not be updated: {first}"), cx);
         }
+        Ok(renamed)
     }
 
     /// Shows the tab numbered `number`, counting from one. Nine is the last tab.
@@ -2477,14 +2520,46 @@ impl Workspace {
     fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
         let mut combined = Change::default();
         let mut rescan = false;
+        let mut emitted: Vec<(&'static str, VaultPath)> = Vec::new();
         for event in events {
             rescan |= matches!(event, VaultEvent::Rescan);
+            let existed = match &event {
+                VaultEvent::Changed(path) => self.exact_entry(path).is_some(),
+                VaultEvent::Removed(_) | VaultEvent::Rescan => false,
+            };
+            let before_rescan: Option<BTreeSet<VaultPath>> = matches!(event, VaultEvent::Rescan)
+                .then(|| self.session.entries().iter().map(|entry| entry.path.clone()).collect());
             let paths: Vec<VaultPath> = match &event {
                 VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
                 VaultEvent::Rescan => self.open_file_paths(),
             };
             match self.session.apply(&event) {
                 Ok(change) => {
+                    match &event {
+                        VaultEvent::Changed(path) => {
+                            if !existed {
+                                emitted.push(("file.created", path.clone()));
+                            } else if !change.is_empty() || path.kind() != FileKind::Note {
+                                emitted.push(("file.changed", path.clone()));
+                            }
+                        }
+                        VaultEvent::Removed(_) => {
+                            for removed in &change.paths {
+                                emitted.push(("file.deleted", removed.clone()));
+                            }
+                        }
+                        VaultEvent::Rescan => {
+                            if let Some(before) = &before_rescan {
+                                for touched in &change.paths {
+                                    if !before.contains(touched) {
+                                        emitted.push(("file.created", touched.clone()));
+                                    } else if self.exact_entry(touched).is_none() {
+                                        emitted.push(("file.deleted", touched.clone()));
+                                    }
+                                }
+                            }
+                        }
+                    }
                     combined.entries |= change.entries;
                     combined.graph |= change.graph;
                     combined.paths.extend(change.paths);
@@ -2502,6 +2577,9 @@ impl Workspace {
                 .extend(self.tabs.iter().flat_map(|tab| tab.note_bases.iter().filter_map(|host| host.path().cloned())));
         }
         self.changed(combined, cx);
+        for (kind, path) in &emitted {
+            self.emit_file_event(kind, path);
+        }
     }
 
     /// Compares an open file with its copy on disk.
@@ -2682,6 +2760,7 @@ impl Workspace {
             SidebarEvent::NewFolderIn(parent) => match self.session.create_folder(parent.as_ref(), "New folder") {
                 Ok(path) => {
                     self.changed(Change { entries: true, ..Change::default() }, cx);
+                    self.emit_file_event("file.created", &path);
                     let sidebar = self.sidebar.clone();
                     sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
                 }
@@ -2731,6 +2810,7 @@ impl Workspace {
     fn opened_in(&mut self, path: VaultPath, right: bool, cx: &mut Context<Self>, window: &mut Window) {
         let change = Change { entries: true, graph: true, paths: vec![path.clone()] };
         self.changed(change, cx);
+        self.emit_file_event("file.created", &path);
         self.open_file(&path, right, window, cx);
     }
 

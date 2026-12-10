@@ -22,6 +22,7 @@ olivin-web-view.workspace = true
 olivin-bases.workspace = true
 olivin-base-view.workspace = true
 olivin-editor.workspace = true
+olivin-agent-api.workspace = true
 gpui.workspace = true
 async-channel = "2"
 dirs = "6"

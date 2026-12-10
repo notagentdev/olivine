@@ -173,6 +173,11 @@ pub(crate) fn load_from(file: &Path) -> Settings {
 pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
+    from_json(&json, themes)
+}
+
+/// Parses settings from a JSON value, filling missing or invalid fields with defaults.
+pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Settings {
     let options = EditorOptions::default();
     let flag = |key, default| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
     Settings {
@@ -182,8 +187,8 @@ pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
             Some("reading") => Mode::Reading,
             _ => Mode::default(),
         },
-        sidebar_width: width(&json, "sidebar_width", SIDEBAR_WIDTH),
-        links_width: width(&json, "links_width", LINKS_WIDTH),
+        sidebar_width: width(json, "sidebar_width", SIDEBAR_WIDTH),
+        links_width: width(json, "links_width", LINKS_WIDTH),
         right_tab: json
             .get("right_tab")
             .and_then(serde_json::Value::as_str)
@@ -248,12 +253,9 @@ fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
         .map_or(default, |width| (width as f32).clamp(MIN_PANEL_WIDTH, MAX_PANEL_WIDTH))
 }
 
-/// Writes `settings` to `file`, creating the folder around it when it is not there.
-pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    let json = serde_json::json!({
+/// Serializes `settings` to the JSON object stored in the settings file.
+pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
+    serde_json::json!({
         "theme": settings.theme.as_str(),
         "editor_mode": editor_mode_name(settings.editor_mode),
         "sidebar_width": settings.sidebar_width.round(),
@@ -276,7 +278,15 @@ pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
         "indentation_guides": settings.indentation_guides,
         "pair_brackets": settings.pair_brackets,
         "pair_markdown": settings.pair_markdown,
-    });
+    })
+}
+
+/// Writes `settings` to `file`, creating the folder around it when it is not there.
+pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    let json = to_json(settings);
     std::fs::write(file, format!("{json:#}\n"))
 }
 
