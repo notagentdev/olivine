@@ -86,6 +86,8 @@ pub struct Session {
     /// Every file (not folder) of the vault, sorted by path, so a name search
     /// does not collect them on every keystroke.
     files: Vec<VaultPath>,
+    /// Whether [`Session::rename`] rewrites the links to what it moves.
+    update_links: bool,
 }
 
 impl Session {
@@ -125,7 +127,7 @@ impl Session {
             }
         }
         let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
-        Ok((Self { vault, config, entries, index: Arc::new(index), notes, texts, files }, warnings))
+        Ok((Self { vault, config, entries, index: Arc::new(index), notes, texts, files, update_links: true }, warnings))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
@@ -316,6 +318,11 @@ impl Session {
         Ok(path)
     }
 
+    /// Whether `rename` rewrites the links to what it moves. `true` at the start.
+    pub fn set_update_links(&mut self, on: bool) {
+        self.update_links = on;
+    }
+
     /// Renames or moves a file or a folder and keeps the links that point at it.
     ///
     /// A folder moves with everything below it, and every link that would
@@ -323,6 +330,9 @@ impl Session {
     /// files that moved and `failed` the notes whose links could not be kept; the
     /// rename is not undone for those. The session afterwards describes the vault
     /// as it is on disk.
+    ///
+    /// With [`Session::set_update_links`] off, nothing is rewritten and `failed`
+    /// stays empty; the links to what moved are left as they are.
     ///
     /// A name is refused before anything is touched when its last part starts
     /// with `.` or holds `/ \ | # ^ [ ] :` or a control character (it could not
@@ -361,39 +371,41 @@ impl Session {
         // The original and rewritten texts, by the path each note has after the move.
         let mut failed = Vec::new();
         let mut written = BTreeMap::new();
-        for (path, edits) in self.link_edits(&moves) {
-            let new_path = moved_to(&moves, &path);
-            let text = match self.vault.read(&path) {
-                Ok(text) => text,
-                Err(error) => {
-                    failed.push((path.clone(), error.to_string()));
-                    continue;
-                }
-            };
-            match rewritten(&text, &edits) {
-                Some(replacement) => {
-                    written.insert(new_path, (text, replacement));
-                }
-                None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
-            }
-        }
-
-        // A whiteboard holds links too: a file card's path and the links of its
-        // text cards. Its new text is made before the move, like a note's.
         let mut canvases: BTreeMap<VaultPath, (String, String)> = BTreeMap::new();
-        let boards: Vec<VaultPath> = self
-            .entries
-            .iter()
-            .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Canvas)
-            .map(|entry| entry.path.clone())
-            .collect();
-        for path in boards {
-            match self.retargeted_canvas(&path, &moves) {
-                Ok(Some((text, replacement))) => {
-                    canvases.insert(path, (text, replacement));
+        if self.update_links {
+            for (path, edits) in self.link_edits(&moves) {
+                let new_path = moved_to(&moves, &path);
+                let text = match self.vault.read(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        failed.push((path.clone(), error.to_string()));
+                        continue;
+                    }
+                };
+                match rewritten(&text, &edits) {
+                    Some(replacement) => {
+                        written.insert(new_path, (text, replacement));
+                    }
+                    None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
                 }
-                Ok(None) => {}
-                Err(reason) => failed.push((path, reason)),
+            }
+
+            // A whiteboard holds links too: a file card's path and the links of its
+            // text cards. Its new text is made before the move, like a note's.
+            let boards: Vec<VaultPath> = self
+                .entries
+                .iter()
+                .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Canvas)
+                .map(|entry| entry.path.clone())
+                .collect();
+            for path in boards {
+                match self.retargeted_canvas(&path, &moves) {
+                    Ok(Some((text, replacement))) => {
+                        canvases.insert(path, (text, replacement));
+                    }
+                    Ok(None) => {}
+                    Err(reason) => failed.push((path, reason)),
+                }
             }
         }
 
