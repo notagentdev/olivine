@@ -11,6 +11,7 @@ use crate::events::{NativeMessage, listen};
 enum Call {
     Bounds(Bounds<Pixels>),
     Visible(bool),
+    Focus,
     FocusParent,
     Load(String),
     Script(String),
@@ -30,6 +31,10 @@ impl NativeView for Fake {
     fn set_visible(&self, visible: bool) -> bool {
         self.0.borrow_mut().push(Call::Visible(visible));
         true
+    }
+
+    fn focus(&self) {
+        self.0.borrow_mut().push(Call::Focus);
     }
 
     fn focus_parent(&self) {
@@ -214,6 +219,33 @@ fn cached_page_keeps_its_child_and_releases_focus_on_an_outside_press(cx: &mut T
         calls.borrow().as_slice(),
         [Call::Bounds(cut_page_bounds()), Call::Visible(true), Call::FocusParent, Call::Visible(false),]
     );
+}
+
+#[gpui::test]
+fn focus_only_reaches_a_visible_page(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let (_send, receive) = async_channel::unbounded();
+    let (holder, cx) = cx.add_window_view(|_, cx| Holder {
+        page: Some(cx.new(|cx| fake(cx, calls.clone(), receive))),
+        include: true,
+        cached: false,
+        top: px(15.0),
+    });
+    let page = cx.update(|_, cx| holder.read(cx).page.clone().unwrap());
+    let focus = |cx: &mut VisualTestContext| cx.update(|_, cx| page.update(cx, WebView::focus));
+    frame(cx);
+    focus(cx);
+
+    shown(&page, cx, true);
+    frame(cx);
+    focus(cx);
+    assert_eq!(calls.borrow().last(), Some(&Call::Focus));
+
+    update_holder(&holder, cx, |view| view.top = px(85.0));
+    focus(cx);
+    update_holder(&holder, cx, |view| view.include = false);
+    focus(cx);
+    assert_eq!(calls.borrow().iter().filter(|call| **call == Call::Focus).count(), 1);
 }
 
 #[gpui::test]

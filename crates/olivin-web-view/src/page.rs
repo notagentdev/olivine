@@ -26,6 +26,12 @@ impl NativeHost {
         self.native.as_ref()
     }
 
+    pub(crate) fn focus(&self) {
+        if self.visible {
+            self.native.focus();
+        }
+    }
+
     pub(crate) fn hide(&mut self) {
         if self.visible {
             self.native.focus_parent();

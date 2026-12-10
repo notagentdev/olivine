@@ -77,6 +77,10 @@ impl NativeView for Child {
         self.0.set_visible(visible).is_ok()
     }
 
+    fn focus(&self) {
+        let _ = self.0.focus();
+    }
+
     fn focus_parent(&self) {
         let _ = self.0.focus_parent();
     }

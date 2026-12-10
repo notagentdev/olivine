@@ -32,6 +32,7 @@ impl EventEmitter<WebViewEvent> for WebView {}
 pub(crate) trait NativeView {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool;
     fn set_visible(&self, visible: bool) -> bool;
+    fn focus(&self);
     fn focus_parent(&self);
     fn load(&self, address: &str);
     fn evaluate(&self, script: &str);
@@ -88,6 +89,15 @@ impl WebView {
 
     pub fn reload(&mut self, _cx: &mut Context<Self>) {
         self.evaluate("location.reload();");
+    }
+
+    /// Gives the visible native page the keyboard. Does nothing while the page is hidden or unavailable.
+    pub fn focus(&mut self, _cx: &mut Context<Self>) {
+        if self.shown
+            && let Ok(host) = &self.host
+        {
+            host.borrow().focus();
+        }
     }
 
     pub fn address(&self) -> &str {
