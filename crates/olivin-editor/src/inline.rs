@@ -735,6 +735,7 @@ mod tests {
             font: gpui::font("Inter"),
             code_font: crate::layout::MONOSPACE.into(),
             tab_width: 4,
+            join_soft_breaks: false,
             size: px(16.),
             color: gpui::black(),
             error: gpui::red(),

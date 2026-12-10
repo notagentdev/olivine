@@ -303,6 +303,7 @@ pub struct Editor {
     scale: f32,
     code_font: Option<SharedString>,
     tab_width: u8,
+    strict_line_breaks: bool,
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
@@ -354,6 +355,7 @@ impl Editor {
             scale: 1.,
             code_font: None,
             tab_width: 4,
+            strict_line_breaks: false,
             center_vertically: false,
             find: None,
             suggest: suggest::State::default(),
@@ -400,11 +402,12 @@ impl Editor {
         if (self.is_input() && !self.heading_input) || self.mode == mode {
             return;
         }
+        let joins_change = self.strict_line_breaks && (reading::on(self.mode) || reading::on(mode));
         self.mode = mode;
         self.set_passage_modes(mode, cx);
         self.column_x.reset();
-        // The reading view has no caret to show.
-        self.reveal.set(!reading::on(mode));
+        // Preserve the text at the top when switching between joined and source lines.
+        self.reveal.set(!reading::on(mode) && !joins_change);
         if reading::on(mode) {
             self.update_suggestions(cx);
         }
@@ -454,6 +457,19 @@ impl Editor {
 
     pub fn tab_width(&self) -> u8 {
         self.tab_width
+    }
+
+    /// Draws CommonMark soft breaks as spaces in the Reading view only.
+    pub fn set_strict_line_breaks(&mut self, strict: bool, cx: &mut Context<Self>) {
+        if self.strict_line_breaks != strict {
+            self.strict_line_breaks = strict;
+            self.set_passage_strict_line_breaks(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn strict_line_breaks(&self) -> bool {
+        self.strict_line_breaks
     }
 
     /// The inherited family used in the most recent text layout.
@@ -1477,6 +1493,7 @@ impl Render for Editor {
                             font: if editor.heading_input { text_style.font().bold() } else { text_style.font() },
                             code_font,
                             tab_width: editor.tab_width,
+                            join_soft_breaks: editor.strict_line_breaks && reading::on(editor.mode) && !single_line,
                             // An ordinary field keeps the size of the text around it.
                             size: if single_line && !editor.heading_input {
                                 text_style.font_size.to_pixels(window.rem_size())

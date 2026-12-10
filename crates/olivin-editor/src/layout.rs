@@ -18,7 +18,7 @@ use gpui::{
     TransformationMatrix, Window, WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
-use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
+use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax, SyntaxCache};
 use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, RADIUS_S, theme};
 
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
@@ -105,6 +105,7 @@ pub struct Style {
     pub font: Font,
     pub(crate) code_font: SharedString,
     pub(crate) tab_width: u8,
+    pub(crate) join_soft_breaks: bool,
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
@@ -188,6 +189,7 @@ impl Shaped {
 /// One source paragraph: the text between two `\n`s.
 struct Paragraph {
     index: usize,
+    last_index: usize,
     start: usize,
     /// Index of the `\n` that ends the paragraph, or the text length.
     end: usize,
@@ -239,6 +241,16 @@ struct Paragraph {
 }
 
 impl Paragraph {
+    fn row_y_for_offset(&self, offset: usize) -> Pixels {
+        let row = self.shaped.as_ref().map_or(0, |shaped| {
+            let index = shaped.display.to_display(offset.saturating_sub(self.start));
+            // The final boundary is past the last row, not another row.
+            let starts = shaped.boundaries.get(..shaped.boundaries.len().saturating_sub(1)).unwrap_or_default();
+            starts.partition_point(|&start| start <= index).saturating_sub(1)
+        });
+        self.top + self.line_height * row as f32
+    }
+
     fn text_height(&self) -> Pixels {
         self.height
             - self.own.filter(|own| !own.instead && self.owner == blocks::Owner::Code).map_or(px(0.), |own| own.height)
@@ -268,6 +280,7 @@ pub(crate) enum LineTarget {
 /// What the paragraphs of a frame are laid out with.
 struct Pass<'a> {
     syntax: &'a Syntax,
+    soft_breaks: &'a [Range<usize>],
     style: &'a Style,
     width: Pixels,
     font_size: Pixels,
@@ -312,6 +325,7 @@ pub struct Layout {
     style: Option<Style>,
     /// The Markdown of the note, read when its text last changed.
     syntax: SyntaxCache,
+    soft_breaks: Option<Vec<Range<usize>>>,
     html: crate::html::Cache,
     single_line: bool,
     mode: Mode,
@@ -346,6 +360,7 @@ impl Layout {
             line_height: px(24.),
             style: None,
             syntax: SyntaxCache::new(),
+            soft_breaks: None,
             html: crate::html::Cache::default(),
             single_line: false,
             mode: Mode::default(),
@@ -411,6 +426,11 @@ impl Layout {
         let restyled = self.style.as_ref() != Some(style);
         let switched = restyled || mode != self.mode;
         let rewrap = switched || width != self.width;
+        let anchor = self.style.as_ref().is_some_and(|old| old.join_soft_breaks != style.join_soft_breaks).then(|| {
+            let offset = self.index_for_point(point(px(0.), scroll));
+            let y = self.paragraph_at(offset).map_or(px(0.), |p| p.row_y_for_offset(offset));
+            (offset, scroll - y)
+        });
 
         self.width = width;
         (self.font_size, self.line_height) = paragraph_metrics(self.heading_input.then_some(1), style.size);
@@ -425,12 +445,17 @@ impl Layout {
         // changed are read again.
         let syntax = timed!("syntax", self.syntax.update(text));
         self.fold.update_properties(syntax, buffer, mode);
-        let stale = std::mem::take(&mut self.fold.dirty) || self.version != buffer.version();
-        if stale {
-            self.version = buffer.version();
+        let edited = self.version != buffer.version();
+        let stale = std::mem::take(&mut self.fold.dirty) || edited;
+        self.version = buffer.version();
+        if !style.join_soft_breaks {
+            self.soft_breaks = None;
+        } else if edited || self.soft_breaks.is_none() {
+            self.soft_breaks = Some(olivin_markdown::syntax::soft_breaks(text));
         }
         let pass = Pass {
             syntax,
+            soft_breaks: self.soft_breaks.as_deref().unwrap_or_default(),
             style,
             width: self.width,
             font_size: self.font_size,
@@ -490,6 +515,7 @@ impl Layout {
             top_up(paragraphs, self.lead_height);
         }
 
+        let scroll = anchored_scroll(paragraphs, anchor).unwrap_or(scroll);
         let from = scroll - self.line_height;
         let to = scroll + viewport.height + self.line_height;
         let live = pass.live();
@@ -566,6 +592,7 @@ impl Layout {
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             let needed = on_screen
                 || at_cursor
+                || anchor.is_some_and(|(offset, _)| paragraph.start <= offset && offset <= paragraph.end)
                 || code_own.is_some()
                 || focused_embed == Some(paragraph.start)
                 || (math_kind && math_frame.needs_row(index, paragraph.math_row.as_deref(), &caret));
@@ -578,7 +605,12 @@ impl Layout {
             if let Some(line) = container {
                 blocks::callout::prepare(syntax, index, line, &mut state.borrow_mut().callout);
             }
-            let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+            let source = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+            let line = if paragraph.last_index == index {
+                source
+            } else {
+                paragraph.line.as_ref().and_then(|line| text.get(line.range.clone())).unwrap_or(source)
+            };
             let html = (!pass.single_line).then(|| self.html.line(pass.syntax, index, text, line)).flatten();
             let mut drawn = if pass.heading_input {
                 blocks::Drawn::default()
@@ -625,18 +657,8 @@ impl Layout {
             } else {
                 Vec::new()
             };
-            let pieces = pieces_of(&drawn, paragraph.start);
-            // Where a `<br>` is in the drawn text: a row starts there, at the same
-            // inset as the rest of the line.
-            let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
-            if !pass.single_line {
-                // A field draws its text plain: no colour and no background of the
-                // Markdown shows in it.
-                paragraph.faces = ranges_of(&drawn.faces, paragraph.start);
-                paragraph.patches = ranges_of(&drawn.patches, paragraph.start);
-            }
-            paragraph.dots = drawn.dots;
-            paragraph.label = drawn.label;
+            paragraph.dots = std::mem::take(&mut drawn.dots);
+            paragraph.label = drawn.label.take();
             paragraph.strip = drawn.strip;
             paragraph.align = drawn.align;
             paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
@@ -671,6 +693,40 @@ impl Layout {
                     })
                 })
             };
+            if paragraph.last_index > index {
+                let mut after = paragraph.start + line.len();
+                for next in index + 1..=paragraph.last_index {
+                    let Some(next_line) = syntax.lines.get(next) else { break };
+                    let next_source = text.get(next_line.range.clone()).unwrap_or_default();
+                    let mut state = state.borrow_mut();
+                    let html = self.html.line(syntax, next, text, next_source);
+                    let mut continuation = blocks::draw_with_code(
+                        syntax,
+                        next,
+                        next_source,
+                        &caret,
+                        drawn_mode,
+                        Some(&state.code),
+                        html.map(|html| (html, &state.embed)),
+                    );
+                    let base = next_line.range.start - paragraph.start;
+                    paragraph.formulas.extend(
+                        math::spans(&mut state.math, syntax, next_line, text, &space, &mut continuation, text_system)
+                            .into_iter()
+                            .map(|span| SpanPicture { range: base + span.range.start..base + span.range.end, ..span }),
+                    );
+                    append_continuation(text, after, next_line, &mut drawn, continuation);
+                    after = next_line.range.end;
+                }
+            }
+            let pieces = pieces_of(&drawn, paragraph.start);
+            // Where a `<br>` is in the drawn text: a row starts there, at the same inset.
+            let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
+            if !pass.single_line {
+                // A field draws its text plain: no colour and no background of the Markdown.
+                paragraph.faces = ranges_of(&drawn.faces, paragraph.start);
+                paragraph.patches = ranges_of(&drawn.patches, paragraph.start);
+            }
             let own = paragraph.own;
             let shape_width = pass.width - paragraph.inset - paragraph.right;
             let wrap = wrap_width(&pass, shape_width, paragraph.unwrapped);
@@ -686,7 +742,7 @@ impl Layout {
                             .iter()
                             .copied()
                             .eq(paragraph.formulas.iter().map(|span| span.picture.width))
-                        && shaped.display.drawn_from(line, &pieces)
+                        && shaped.display.drawn_from(source, &pieces)
                 });
             if let Some(own) = own
                 && own.instead
@@ -704,7 +760,7 @@ impl Layout {
                     // takes half a line.
                     paragraph.shaped = None;
                 } else {
-                    let display = timed!("display", Display::new(line, pieces));
+                    let display = timed!("display", Display::new(source, pieces));
                     let breaks: Vec<usize> = breaks.iter().map(|&at| display.to_display(at)).collect();
                     paragraph.shaped = timed!(
                         "shape",
@@ -726,20 +782,27 @@ impl Layout {
             paragraph.height = match &paragraph.shaped {
                 Some(shaped) => shaped.line.size(paragraph.line_height).height,
                 None if paragraph.strip => paragraph.line_height * 0.5,
-                None => estimated_height(line, paragraph.font_size, paragraph.line_height, &pass),
+                None => estimated_height(source, paragraph.font_size, paragraph.line_height, &pass),
             };
             if let Some(own) = own {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
             }
-            if math_kind || had_formulas || !paragraph.formulas.is_empty() || code_own.is_some() || container.is_some()
+            if math_kind
+                || had_formulas
+                || !paragraph.formulas.is_empty()
+                || code_own.is_some()
+                || container.is_some()
+                || paragraph.last_index > index
             {
                 height_shift += paragraph.height - old_height;
             }
         }
 
         self.height = top_up(paragraphs, self.lead_height);
-        scroll.clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
+        anchored_scroll(paragraphs, anchor)
+            .unwrap_or(scroll)
+            .clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
     }
 
     pub(crate) fn set_lead_height(&mut self, height: Pixels) {
@@ -1785,6 +1848,19 @@ fn rebuild(
     state.code.begin();
     state.diagram.begin();
     fold::each_visible_line(pass.syntax, text, hidden, |index, range| {
+        if !pass.soft_breaks.is_empty()
+            && let Some(previous) = paragraphs.last_mut()
+            && previous.end + 1 == range.start
+            && pass.soft_breaks.binary_search_by_key(&range.start, |range| range.end).is_ok()
+            && can_join(pass.syntax, previous.last_index)
+            && can_join(pass.syntax, index)
+        {
+            previous.last_index = index;
+            previous.end = range.end;
+            previous.text_end = text_end(text, &range);
+            previous.shaped = None;
+            return;
+        }
         let paragraph = paragraph(pass, text, index, range, kept(index));
         if !pass.single_line
             && let Some(line) = paragraph.line.as_ref().filter(|line| line.kind == LineKind::Fence)
@@ -1796,6 +1872,15 @@ fn rebuild(
         }
         paragraphs.push(paragraph);
     });
+    for paragraph in paragraphs.iter_mut().filter(|p| p.last_index > p.index) {
+        let source = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+        paragraph.shaped =
+            kept(paragraph.index).and_then(|(_, shaped)| (shaped.display.line() == source).then(|| shaped.clone()));
+        paragraph.height = paragraph.shaped.as_ref().map_or_else(
+            || estimated_height(source, paragraph.font_size, paragraph.line_height, pass),
+            |shaped| shaped.line.size(paragraph.line_height).height,
+        );
+    }
     state.code.end(hidden);
     state.diagram.end(hidden);
     // Matching shaped lines by position only holds while no line was added or removed.
@@ -1816,10 +1901,7 @@ fn paragraph(
 ) -> Paragraph {
     let start = range.start;
     let end = range.end;
-    let text_end = match text.get(start..end) {
-        Some(line) if line.ends_with('\r') => end - 1,
-        _ => end,
-    };
+    let text_end = text_end(text, &range);
     let line = text.get(start..text_end).unwrap_or_default();
     let syntax = if pass.heading_input { None } else { pass.syntax.lines.get(index) };
     let kind = syntax.map_or(LineKind::Text, |line| line.kind);
@@ -1841,6 +1923,7 @@ fn paragraph(
     };
     Paragraph {
         index,
+        last_index: index,
         start,
         end,
         text_end,
@@ -1869,6 +1952,47 @@ fn paragraph(
         align: TextAlign::Left,
         details: None,
     }
+}
+
+fn text_end(text: &str, range: &Range<usize>) -> usize {
+    match text.get(range.clone()) {
+        Some(line) if line.ends_with('\r') => range.end - 1,
+        _ => range.end,
+    }
+}
+
+fn can_join(syntax: &Syntax, index: usize) -> bool {
+    syntax.lines.get(index).is_some_and(|line| {
+        line.kind == LineKind::Text
+            && blocks::owner_of(syntax, line) != blocks::Owner::Embed
+            && !line
+                .prefix
+                .iter()
+                .any(|prefix| matches!(prefix, Prefix::Quote { callout: Some(callout), .. } if callout.title))
+    })
+}
+
+fn append_continuation(text: &str, after: usize, line: &Line, drawn: &mut Drawn, mut next: Drawn) {
+    let trailing = text.get(..after).unwrap_or_default();
+    let start = trailing.trim_end_matches([' ', '\t']).len();
+    let prefix = blocks::content_start(line);
+    let rest = text.get(prefix..line.range.end).unwrap_or_default();
+    let end = prefix + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    // If the previous source row ends with `<br>`, keep that break but do not
+    // draw a leading space on the new row. The range still maps back to source.
+    let hard = drawn.breaks.last().is_some_and(|range| range.end == start);
+    drawn.pieces.push(Piece { range: start..end, shown: (!hard).then(|| " ".to_owned()) });
+    next.pieces.retain(|piece| piece.range.end > end);
+    drawn.pieces.append(&mut next.pieces);
+    drawn.faces.append(&mut next.faces);
+    drawn.patches.append(&mut next.patches);
+    drawn.breaks.append(&mut next.breaks);
+}
+
+fn anchored_scroll(paragraphs: &[Paragraph], anchor: Option<(usize, Pixels)>) -> Option<Pixels> {
+    let (offset, delta) = anchor?;
+    let paragraph = paragraphs.get(paragraphs.partition_point(|paragraph| paragraph.end < offset))?;
+    Some(paragraph.row_y_for_offset(offset) + delta)
 }
 
 /// The height of a paragraph never shaped, from its character count.
