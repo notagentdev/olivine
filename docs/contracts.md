@@ -4086,3 +4086,51 @@ pub(crate) enum Item {
 - **Nothing else changes.** Every setting writes where it wrote before and a change holds at once; the keys of the
   Hotkeys page and of the text fields work as before; the tests of `settings_view_tests.rs` hold, changed only
   where the first section or the place of a row in the tree of elements is what they assert.
+
+### olivin (the app) and olivin-editor: seven switches for behaviour that is fixed today
+
+A survey of the code (2026-12-10) found these behaviours built in with no switch. Each becomes a setting. The
+default is what the app does today, so nothing changes for a user who touches no switch.
+
+| Key in `settings.json` | Default | Page | Row title | Description below the title |
+|---|---|---|---|---|
+| `fold_headings` | true | Editor | Fold heading | Fold the text under a heading. |
+| `fold_indent` | true | Editor | Fold indent | Fold the items under a list item. |
+| `smart_lists` | true | Editor | Smart lists | Continue a list at Enter and keep the numbers of an ordered list right. |
+| `indent_with_tabs` | true | Editor | Indent using tabs | Tab puts a tab character. Off: four spaces. |
+| `confirm_delete` | false | Files and links | Confirm file deletion | Ask before a file or a folder is deleted. |
+| `tab_header` | true | Interface | Show tab title bar | Show the header at the top of every tab. |
+| `ribbon` | true | Interface | Show ribbon | Show the strip of buttons at the left edge of the window. |
+
+- The first four are fields of `olivin_editor::EditorOptions` with the same names, and of `Settings`, mapped by
+  `Settings::editor_options` and `Settings::set_editor_options` as the five that exist. A change travels as
+  `SettingsEvent::EditorOptions`.
+- The last three are fields of `Settings`. A change travels as `SettingsEvent::ConfirmDelete(bool)`,
+  `SettingsEvent::TabHeader(bool)`, `SettingsEvent::Ribbon(bool)`; `Workspace::settings_event` stores the value,
+  saves the file and draws again.
+- `settings.set` of the agent API takes the seven keys, with the same effect as the switch.
+- The page **Interface** is new: `Section::Interface`, key `interface`, in the group "Options" between Appearance
+  and Hotkeys. The row keys (`settings-row-<key>`) are the keys of the table with `-` for `_`; the selector of a
+  switch is `settings-<key with ->`, as `settings-pair-brackets` is.
+
+**What each switch does.**
+
+- `fold_headings` off: a heading is no fold candidate: no fold marker is drawn for it and the fold commands leave
+  it alone. Headings that are folded when the switch goes off open. `fold_indent` off: the same for a list item
+  with items under it.
+- `smart_lists` off: Enter in a list item puts a plain line break, with no marker; the editor does not renumber an
+  ordered list. On: as today.
+- `indent_with_tabs` off: every place where the editor puts a tab character to indent puts four spaces, and where
+  it takes one tab away to outdent it takes up to four spaces away. On: as today.
+- `confirm_delete` on: every delete from the app asks first, also when the file goes to a trash; the question is
+  the one "Permanently delete" asks today, with the name of the file. Off: as today, only a permanent delete asks.
+  `files.delete` of the agent API never asks: the access rules are its guard.
+- `tab_header` off: the header of a tab (`view_header`: back, forward, the path) is not drawn, in every group; the
+  content of the tab takes its place. The commands and keys of the header go on working.
+- `ribbon` off: the ribbon is not drawn and the sidebar starts at the edge of the window. The commands and keys of
+  its buttons go on working.
+
+**Order of work.** First one task gives every setting its whole way except its effect: the fields, the defaults,
+reading and writing `settings.json`, the events, the keys of `settings.set`, the rows on their pages and the page
+Interface. Then three tasks run side by side, each in files of its own: the editor crate (the four editor
+switches), `file_actions.rs` (`confirm_delete`), `workspace.rs` and `groups.rs` (`tab_header`, `ribbon`).

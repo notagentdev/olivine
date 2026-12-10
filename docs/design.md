@@ -391,8 +391,8 @@ edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a
     no plugins).
   - The sections as rows of 30, padding 12, `FONT_UI_SMALL`: an icon of 16 in the colour of the text, 8, the name;
     the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer (m).
-  - "Options": General (`Info`), Editor (`Edit`), Files and links (`Files`), Appearance (`ColorMode`), Hotkeys
-    (`Code`), Agents (`CircuitBoard`, only with a profiles file). "Core features": Daily notes (`Calendar`),
+  - "Options": General (`Info`), Editor (`Edit`), Files and links (`Files`), Appearance (`ColorMode`), Interface
+    (`Window`), Hotkeys (`Code`), Agents (`CircuitBoard`, only with a profiles file). "Core features": Daily notes (`Calendar`),
     Templates (`Copy`), Unique notes (`NewFile`), File recovery (`History`) (c).
 - At the right the open section, padding 24, it scrolls: its name in `FONT_UI_MEDIUM`, semibold, 16 above the first
   card; a close icon (`Close`) at the top right of the modal.
