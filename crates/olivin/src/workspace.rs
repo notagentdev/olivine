@@ -9,14 +9,22 @@
 mod about;
 #[path = "attachments.rs"]
 mod attachments;
+#[path = "base_config.rs"]
+mod base_config;
 #[path = "base_events.rs"]
 mod base_events;
+#[path = "base_filters.rs"]
+mod base_filters;
 #[path = "base_menus.rs"]
 mod base_menus;
+#[path = "base_properties.rs"]
+mod base_properties;
 #[path = "base_records.rs"]
 mod base_records;
 #[path = "base_tab.rs"]
 mod base_tab;
+#[path = "base_toolbar.rs"]
+mod base_toolbar;
 #[path = "board_menu.rs"]
 pub(crate) mod board_menu;
 #[path = "board_picker.rs"]

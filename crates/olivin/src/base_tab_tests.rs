@@ -3,11 +3,12 @@ use std::fs;
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use olivin_base_view::{BaseMenu, BaseViewEvent, NotePlace};
 use olivin_bases::Files;
+use olivin_bases::model::{Direction, Filter};
 use olivin_markdown::PropertyValue;
 
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, bounds, click, disk, opening, path, repaint, start, titles, workspace};
+use crate::ui_tests::{Fixture, advance, bounds, click, disk, opening, path, repaint, start, titles, workspace};
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
@@ -192,4 +193,195 @@ fn layout_view_change_and_context_actions_save(cx: &mut TestAppContext) {
     emit(cx, &view, BaseViewEvent::Menu { menu: BaseMenu::Files(vec![path("Note.md")]), position });
     click(cx, "base-file-open-0-true");
     assert_eq!(titles(cx, &ws), ["Report", "Note"]);
+}
+
+fn keys(cx: &mut VisualTestContext, keys: &str) {
+    cx.simulate_keystrokes(keys);
+    repaint(cx);
+}
+
+fn replace_text(cx: &mut VisualTestContext, field: &str, text: &str) {
+    click(cx, field);
+    keys(cx, "secondary-a");
+    cx.simulate_input(text);
+    repaint(cx);
+}
+
+fn saved_base(fixture: &Fixture) -> BaseFile {
+    BaseFile::parse(&disk(fixture, "Report.base")).unwrap()
+}
+
+#[gpui::test]
+fn toolbar_edits_the_view_list_and_layout_settings(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table, name: Table}]\n")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    click(cx, "base-toolbar-views");
+    click(cx, "base-option-rowHeight-medium");
+    assert_eq!(saved_base(&fixture).views[0].option_text("rowHeight"), Some("medium"));
+    click(cx, "base-views-add");
+    assert_eq!(saved_base(&fixture).views[1].name.as_deref(), Some("Table 1"));
+    click(cx, "base-view-rename-1");
+    replace_text(cx, "base-form-value", "People");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&fixture).views[1].name.as_deref(), Some("People"));
+    click(cx, "base-view-copy-1");
+    assert_eq!(saved_base(&fixture).views[2].name.as_deref(), Some("People 1"));
+    click(cx, "base-view-delete-2");
+    assert_eq!(saved_base(&fixture).views.len(), 2);
+    click(cx, "base-view-0");
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).shown, 0));
+    click(cx, "base-layout-cards");
+    click(cx, "base-option-cardSize");
+    replace_text(cx, "base-form-value", "220");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&fixture).views[0].option_number("cardSize"), Some(220.));
+    click(cx, "base-layout-list");
+    click(cx, "base-option-markers-number");
+    assert_eq!(saved_base(&fixture).views[0].option_text("markers"), Some("number"));
+    click(cx, "base-layout-kanban");
+    click(cx, "base-option-columnWidth");
+    replace_text(cx, "base-form-value", "280");
+    click(cx, "base-form-save");
+    let base = saved_base(&fixture);
+    assert_eq!(base.views[0].kind.as_deref(), Some("kanban"));
+    assert_eq!(base.views[0].option_number("columnWidth"), Some(280.));
+}
+
+#[gpui::test]
+fn toolbar_limits_copies_exports_searches_and_creates(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, name: Names, order: [file.name]}]\n"),
+        ("Alpha.md", "Alpha"),
+        ("Beta, note.md", "Beta"),
+    ]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    click(cx, "base-toolbar-results");
+    click(cx, "base-results-limit");
+    replace_text(cx, "base-form-value", "2");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&fixture).views[0].limit, Some(2));
+    click(cx, "base-results-copy");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("file.name\nAlpha.md\nBeta, note.md\n")
+    );
+    for _ in 0..2 {
+        click(cx, "base-toolbar-results");
+        click(cx, "base-results-export");
+    }
+    assert_eq!(disk(&fixture, "Report - Names.csv"), "file.name\nAlpha.md\n\"Beta, note.md\"\n");
+    assert!(fixture.root.join("Report - Names 1.csv").exists());
+    click(cx, "base-toolbar-search");
+    bounds(cx, "base-search-field");
+    cx.simulate_input("Beta");
+    repaint(cx);
+    advance(cx, 149);
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).result.as_ref().unwrap().total, 2));
+    advance(cx, 1);
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).result.as_ref().unwrap().total, 1));
+    replace_text(cx, "base-search-field", "");
+    keys(cx, "backspace escape");
+    bounds(cx, "base-toolbar-search");
+    click(cx, "base-toolbar-new");
+    assert_eq!(titles(cx, &ws), ["Report", "Untitled"]);
+    assert!(fixture.root.join("Untitled.md").exists());
+}
+
+#[gpui::test]
+fn toolbar_sorts_and_manually_shows_and_orders_groups(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, order: [file.name]}]\n"),
+        ("Alpha.md", "---\nteam: Alpha\n---\n"),
+        ("Beta.md", "---\nteam: Beta\n---\n"),
+    ]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    click(cx, "base-toolbar-sort");
+    click(cx, "base-sort-add");
+    click(cx, "base-pick-file.name");
+    click(cx, "base-sort-add");
+    click(cx, "base-pick-note.team");
+    click(cx, "base-sort-turn-1");
+    click(cx, "base-sort-up-1");
+    let saved = saved_base(&fixture);
+    assert_eq!(saved.views[0].sort[0].property, "note.team");
+    assert_eq!(saved.views[0].sort[0].direction, Direction::Desc);
+    click(cx, "base-sort-remove-0");
+    assert_eq!(saved_base(&fixture).views[0].sort.len(), 1);
+    keys(cx, "escape");
+    click(cx, "base-toolbar-group");
+    click(cx, "base-group-property");
+    click(cx, "base-pick-note.team");
+    click(cx, "base-group-direction");
+    click(cx, "base-group-manual");
+    let saved = saved_base(&fixture);
+    assert_eq!(saved.views[0].group_by.as_ref().unwrap().direction, Direction::Desc);
+    assert_eq!(saved.views[0].group_order, Some(vec![Some("Beta".into()), Some("Alpha".into())]));
+    click(cx, "base-group-down-0");
+    click(cx, "base-group-toggle-1");
+    assert_eq!(saved_base(&fixture).views[0].group_order, Some(vec![Some("Alpha".into())]));
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).result.as_ref().unwrap().groups.len(), 1));
+    click(cx, "base-group-hide");
+    assert_eq!(saved_base(&fixture).views[0].group_order, Some(vec![]));
+    click(cx, "base-group-show");
+    assert_eq!(saved_base(&fixture).views[0].group_order.as_ref().unwrap().len(), 2);
+}
+
+#[gpui::test]
+fn toolbar_edits_filter_trees_and_keeps_invalid_expressions(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table}]\n"), ("Note.md", "Note")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    click(cx, "base-toolbar-filter");
+    click(cx, "base-filter-add-all");
+    replace_text(cx, "base-filter-expression-all-0", "file.ext == \"md\"");
+    assert_eq!(saved_base(&fixture).filters, Some(Filter::And(vec![Filter::Expr("file.ext == \"md\"".into())])));
+    click(cx, "base-filter-conjunction-all");
+    assert!(matches!(saved_base(&fixture).filters, Some(Filter::Or(_))));
+    click(cx, "base-filter-conjunction-all");
+    assert!(matches!(saved_base(&fixture).filters, Some(Filter::Not(_))));
+    click(cx, "base-filter-conjunction-all");
+    assert!(matches!(saved_base(&fixture).filters, Some(Filter::And(_))));
+    click(cx, "base-filter-group-view");
+    click(cx, "base-filter-add-view-0");
+    replace_text(cx, "base-filter-expression-view-0-0", "file.");
+    assert_eq!(
+        saved_base(&fixture).views[0].filters,
+        Some(Filter::And(vec![Filter::And(vec![Filter::Expr("file.".into())])]))
+    );
+    cx.read(|app| assert_eq!(active_base(ws.read(app)).result.as_ref().unwrap().problems.len(), 1));
+    click(cx, "base-filter-remove-view-0");
+    assert_eq!(saved_base(&fixture).views[0].filters, Some(Filter::And(vec![])));
+}
+
+#[gpui::test]
+fn toolbar_changes_properties_formulas_and_headers(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[
+        ("Report.base", "views: [{type: table, order: [file.name]}]\n"),
+        ("Alpha.md", "---\nteam: Alpha\n---\n"),
+    ]);
+    let (_, cx) = open(cx, &fixture, &["Report.base"]);
+    click(cx, "base-toolbar-properties");
+    click(cx, "base-property-toggle-note.team");
+    click(cx, "base-property-up-1");
+    assert_eq!(saved_base(&fixture).views[0].order, ["note.team", "file.name"]);
+    click(cx, "base-property-toggle-file.name");
+    assert_eq!(saved_base(&fixture).views[0].order, ["note.team"]);
+    click(cx, "base-property-header-note.team");
+    replace_text(cx, "base-header-name", "Group");
+    click(cx, "base-header-save");
+    assert_eq!(saved_base(&fixture).display_name("note.team"), Some("Group"));
+    click(cx, "base-toolbar-properties");
+    click(cx, "base-property-add-formula");
+    replace_text(cx, "base-form-value", "Double");
+    replace_text(cx, "base-form-expression", "2 * 4");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&fixture).formula("Double"), Some("2 * 4"));
+    replace_text(cx, "base-property-search", "Double");
+    click(cx, "base-formula-edit-formula.Double");
+    replace_text(cx, "base-form-value", "Triple");
+    replace_text(cx, "base-form-expression", "3 * 4");
+    click(cx, "base-form-save");
+    assert_eq!(saved_base(&fixture).formula("Triple"), Some("3 * 4"));
+    replace_text(cx, "base-property-search", "Triple");
+    click(cx, "base-formula-delete-formula.Triple");
+    assert_eq!(saved_base(&fixture).formula("Triple"), None);
 }

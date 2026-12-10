@@ -18,6 +18,7 @@ pub(super) struct BaseTab {
     pub(super) shown: usize,
     pub(super) result: Option<ViewResult>,
     pub(super) search: Entity<Editor>,
+    pub(super) search_open: bool,
     search_timer: Option<Task<()>>,
     query_job: u64,
 }
@@ -33,7 +34,7 @@ impl BaseTab {
             }
         })
         .detach();
-        Self { view, file, shown: 0, result: None, search, search_timer: None, query_job: 0 }
+        Self { view, file, shown: 0, result: None, search, search_open: false, search_timer: None, query_job: 0 }
     }
 
     pub(super) fn current(&self) -> Option<&View> {
@@ -169,7 +170,7 @@ impl Workspace {
         Some(base)
     }
 
-    fn base_mut(&mut self, id: EntityId) -> Option<&mut BaseTab> {
+    pub(super) fn base_mut(&mut self, id: EntityId) -> Option<&mut BaseTab> {
         let index = self.base_index(id)?;
         let TabKind::Base(base) = &mut self.tabs.get_mut(index)?.kind else { return None };
         Some(base)

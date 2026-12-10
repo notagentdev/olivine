@@ -5,6 +5,9 @@ use olivin_base_view::BaseMenu;
 use olivin_bases::model::{Direction, Sort, View};
 use olivin_ui::icon;
 
+use super::base_config::{Form, Pick};
+use super::base_filters::Filters;
+use super::base_toolbar::Bar;
 use super::note_menu::{menu_item, menu_surface};
 use super::*;
 use crate::sidebar::MenuAction;
@@ -30,6 +33,11 @@ pub(super) enum Page {
     Context(BaseMenu),
     Summaries(String),
     Header { property: String, field: Entity<Editor> },
+    Toolbar(Bar),
+    Pick(Pick),
+    Form(Form),
+    Properties(Entity<Editor>),
+    Filters(Filters),
 }
 
 pub(super) struct Menu {
@@ -101,6 +109,12 @@ impl Workspace {
         }
     }
 
+    pub(super) fn focus_base_menu(&self, window: &mut Window) {
+        if let Some(menu) = &self.base_menu {
+            window.focus(&menu.focus);
+        }
+    }
+
     pub(super) fn dismiss_base_menu(&mut self, cx: &mut Context<Self>) {
         if self.base_menu.take().is_some() {
             cx.notify();
@@ -112,6 +126,11 @@ impl Workspace {
         let base = self.base(menu.owner)?;
         let colors = theme(cx).clone();
         let items = match &menu.page {
+            Page::Toolbar(bar) => self.base_config_rows(menu.owner, base, *bar, cx),
+            Page::Pick(pick) => self.base_pick_rows(menu.owner, base, *pick, cx),
+            Page::Form(form) => Self::base_form_rows(menu.owner, form, cx),
+            Page::Properties(search) => self.base_property_rows(menu.owner, base, search, cx),
+            Page::Filters(filters) => self.base_filter_rows(filters, cx),
             Page::Context(BaseMenu::Column(property)) => Self::base_column_rows(menu.owner, property, cx),
             Page::Context(BaseMenu::Files(paths)) => self.base_file_rows(menu.owner, paths, cx),
             Page::Context(BaseMenu::Summary(property)) | Page::Summaries(property) => {
@@ -138,7 +157,8 @@ impl Workspace {
                 ]
             }
         };
-        let panel = named(menu_surface(&colors).w(px(250.)).max_h(px(420.)).text_size(FONT_UI_SMALL), "base-menu")
+        let width = if matches!(menu.page, Page::Context(_) | Page::Summaries(_)) { 250. } else { 260. };
+        let panel = named(menu_surface(&colors).w(px(width)).max_h(px(420.)).text_size(FONT_UI_SMALL), "base-menu")
             .track_focus(&menu.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
