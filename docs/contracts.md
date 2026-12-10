@@ -4770,3 +4770,20 @@ pub fn titlebar_options() -> gpui::TitlebarOptions; // olivin::root
 ```
 
 - `window_decorations` of the window stays `WindowDecorations::Server` in both frames.
+
+### Stage 8, eleventh set: Vim key bindings in the app
+
+The Vim keys of the editor (ninth set) become an option of the dialog (o: "Use Vim key bindings when editing.").
+A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `vim_keys` | bool, `false` (o: an option that is turned on) | Editor, `vim-keys` | "Vim key bindings" | switch `settings-vim-keys` |
+
+- `vim-keys` is the last row of the page Editor (o: the option stands last, under "Advanced"). Event:
+  `SettingsEvent::VimKeys(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+- A change reaches every open note tab at once (`Editor::set_vim_keys`); a new tab and a second tab of a note have
+  the value from their first frame.
+- While the option is on, the status bar shows the Vim mode of the active note (selector `status-vim-mode`) beside
+  the editing mode: "NORMAL", "INSERT", "VISUAL", "V-LINE" (c). It follows `EditorEvent::VimModeChanged`. With no
+  active note, and where the editor has no Vim mode (`Editor::vim_mode` is `None`), nothing is shown.
