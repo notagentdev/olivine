@@ -4735,3 +4735,38 @@ pub enum EditorEvent {
 - Typing in Insert mode, and typing with the Vim keys off, is as fast as today.
 - Not in this set (c): text objects (`iw`, `a"`), `f` `t` `;` `,`, `r` `J` `~` `.`, marks, named registers, macros,
   commands with `:`.
+
+### Stage 8, tenth set: the style of the window frame
+
+Obsidian's option "Window frame style" (o: "Determines the styling of the title bar of [the] windows. Requires a
+full restart to take effect."; its values are a frame of the app, the frame of the operating system, and a hidden
+frame). A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `window_frame` | `"custom"` or `"native"`, `"custom"` (c: the look of today) | Interface, `window-frame` | "Window frame style" | one button per value: `settings-frame-custom` "Olivine frame", `settings-frame-native` "Native frame" |
+
+- Two values (c): the header of today is already a frame with no title bar, so "hidden" would be "custom" again.
+- `window-frame` is the last row of the page Interface. Event: `SettingsEvent::WindowFrame(WindowFrame)` with
+  `settings::WindowFrame { Custom, Native }`. `settings.get` and `settings.set` of the agent API know the key, by the
+  rules of `link_format` (a text; the fallback of the loader decides about an unknown one).
+- *Olivine frame*: the look of today (`docs/design.md`, "Title bar").
+- *Native frame* (o: "Uses your operating system's default window frame."): the window has the title bar of the
+  system above the header. The header has no inset for the buttons of the system (macOS) and draws no caption
+  buttons (Windows, Linux). Exception (c): on Linux, where the system draws no decorations, the header keeps its
+  caption buttons, so that the window can always be closed.
+- The tab part of the header is the same in both frames (`docs/design.md`, "Header, the tab part").
+- The value takes effect at the next start of the app (o), and the description of the row says so. The running
+  window keeps the frame it was opened with: the header follows the frame of the window, not the value in the file.
+
+```rust
+// crate olivin
+pub(crate) fn layout(platform: Platform, frame: WindowFrame, client_decorations: bool, fullscreen: bool) -> Layout; // title_bar.rs
+impl TitleBar { pub(crate) fn new(platform: Platform, frame: WindowFrame) -> Self; }
+/// The title bar options `main.rs` opens the window with, from the value in the settings file.
+/// Custom: `appears_transparent: true` and the place of the traffic lights, as today.
+/// Native: `appears_transparent: false`, no `traffic_light_position`.
+pub fn titlebar_options() -> gpui::TitlebarOptions; // olivin::root
+```
+
+- `window_decorations` of the window stays `WindowDecorations::Server` in both frames.

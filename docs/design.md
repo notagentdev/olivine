@@ -62,7 +62,10 @@ right splitter and the links panel), with one group as with more.
 - While the links panel is hidden, the centre goes to the right edge of the window and the tab part ends at the
   toggle of the links panel.
 
-**Title bar.** The window has no title bar of the system above the header: the header is the title bar (c).
+**Title bar.** The window has no title bar of the system above the header: the header is the title bar (c). This is
+the frame "Olivine frame" of the setting "Window frame style". With "Native frame" the window has the title bar of the
+system above the header; the header then has no inset on macOS and no caption buttons, except on Linux where the
+system draws no decorations (`docs/contracts.md`, "Stage 8, tenth set").
 
 - macOS: the three buttons of the system float over the left end of the header, in the middle of its height. The
   content of the header starts 80 from the left edge of the window. In full screen the system hides its buttons and
