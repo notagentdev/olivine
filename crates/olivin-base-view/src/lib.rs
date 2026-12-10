@@ -1,5 +1,6 @@
 //! Draws a base result and reports interactions to the host without changing the vault.
 
+mod list;
 mod selection;
 mod table;
 mod values;
@@ -135,6 +136,9 @@ impl Render for BaseView {
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.table_key(e, window, cx)))
                 .child(self.render_table(window, cx));
         }
+        if self.kind() == "list" {
+            return body.child(self.render_list(cx));
+        }
         body.child(
             div()
                 .px(px(16.))
@@ -146,6 +150,8 @@ impl Render for BaseView {
     }
 }
 
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod table_tests;
 #[cfg(test)]
