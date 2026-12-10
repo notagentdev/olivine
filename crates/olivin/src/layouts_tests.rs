@@ -3,13 +3,14 @@
 use std::fs;
 
 use gpui::{Entity, TestAppContext, VisualTestContext, point, px, size};
+use olivin_vault::VaultEvent;
 use serde_json::{Value, json};
 
 use crate::root::Launch;
 use crate::sidebar::SidebarEvent;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, click, disk, drag, links_shown, opening, path, repaint, row_of, start,
-    status, text, titles, workspace,
+    Fixture, active_path, advance, bounds, click, disk, drag, links_shown, opening, path, repaint, right_click, row_of,
+    start, status, text, titles, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -60,6 +61,129 @@ fn layout(tabs: &[&str]) -> Value {
         "groups": [{"share": 1., "column": 0, "height": 1., "tabs": tabs, "active": tabs.len().checked_sub(1)}],
         "focused": 0, "sidebar_width": 260., "links_width": 240., "links_shown": true, "right_tab": "links"
     })
+}
+
+fn views(cx: &TestAppContext, ws: &Entity<Workspace>) -> Vec<String> {
+    ws.read_with(cx, |ws, _| ws.view_titles_for_test())
+}
+
+#[gpui::test]
+fn saved_tabs_build_only_as_they_are_shown(cx: &mut TestAppContext) {
+    let mut saved = layout(&["a.md", "b.md", "c.md"]);
+    saved["groups"][0]["active"] = json!(1);
+    saved["groups"][0]["pinned"] = json!(1);
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(titles(view, &ws), ["a", "b", "c"]);
+    assert_eq!(views(view, &ws), ["b"]);
+    assert_eq!(current(view, &ws), saved);
+    ws.update(view, |ws, cx| ws.save_all(cx));
+    assert_eq!(ws.read_with(view, |ws, _| ws.note_writes_for_test()), 0);
+
+    click(view, "tab-0-label");
+    assert_eq!(text(view, &ws).as_deref(), Some("one"));
+    assert_eq!(views(view, &ws), ["a", "b"]);
+    saved["groups"][0]["active"] = json!(0);
+    assert_eq!(current(view, &ws), saved);
+    click(view, "tab-1-label");
+    keys(view, "secondary-alt-right");
+    assert_eq!(text(view, &ws).as_deref(), Some("three"));
+    assert_eq!(views(view, &ws), ["a", "b", "c"]);
+}
+
+#[gpui::test]
+fn parked_tabs_follow_renames_and_read_fresh_text_when_shown(cx: &mut TestAppContext) {
+    let saved = layout(&["a.md", "b.md", "c.md"]);
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    right_click(view, &row_of(view, &ws, "a.md"));
+    click(view, "menu-item-9");
+    input(view, "renamed");
+    keys(view, "enter");
+    assert_eq!(titles(view, &ws), ["renamed", "b", "c"]);
+    fs::write(fixture.root.join("b.md"), "fresh").unwrap();
+    ws.update(view, |ws, cx| ws.apply_events_for_test(vec![VaultEvent::Changed(path("b.md"))], cx));
+    assert_eq!(views(view, &ws), ["c"]);
+
+    click(view, "tab-0-label");
+    assert_eq!(active_path(view, &ws).as_deref(), Some("renamed.md"));
+    assert_eq!(text(view, &ws).as_deref(), Some("one"));
+    keys(view, "secondary-alt-right");
+    assert_eq!(text(view, &ws).as_deref(), Some("fresh"));
+}
+
+#[gpui::test]
+fn both_shown_tabs_are_built_and_parked_tabs_can_move_pin_and_close(cx: &mut TestAppContext) {
+    let mut saved = layout(&[]);
+    saved["groups"] = json!([
+        {"share": 0.5, "column": 0, "height": 1., "tabs": ["a.md", "b.md", "c.md"], "active": 2},
+        {"share": 0.5, "column": 1, "height": 1., "tabs": ["d.md"], "active": 0}
+    ]);
+    let fixture = Fixture::new(&[
+        ("a.md", "one"),
+        ("b.md", "two"),
+        ("c.md", "three"),
+        ("d.md", "four"),
+        (LAST, &saved.to_string()),
+    ]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    assert_eq!(views(view, &ws), ["c", "d"]);
+    assert_eq!(current(view, &ws), saved);
+    right_click(view, "group-0-tab-0-label");
+    click(view, "tab-menu-item-4"); // Pin a.
+    assert_eq!(current(view, &ws)["groups"][0]["pinned"], 1);
+    assert_eq!(views(view, &ws), ["c", "d"]);
+    right_click(view, "group-0-tab-0-label");
+    click(view, "tab-menu-item-2"); // Move a right.
+    assert_eq!(current(view, &ws)["groups"][1]["tabs"], json!(["a.md", "d.md"]));
+    assert_eq!(current(view, &ws)["groups"][1]["pinned"], 1);
+    assert_eq!(views(view, &ws), ["c", "d"]);
+    right_click(view, "group-0-tab-0-label");
+    click(view, "tab-menu-item-6"); // Close b.
+    assert_eq!(current(view, &ws)["groups"][0]["tabs"], json!(["c.md"]));
+    assert_eq!(views(view, &ws), ["c", "d"]);
+
+    right_click(view, "group-1-tab-1-label");
+    click(view, "tab-menu-item-6"); // Closing the shown d builds a.
+    assert_eq!(views(view, &ws), ["c", "a"]);
+    assert_eq!(text(view, &ws).as_deref(), Some("one"));
+}
+
+#[gpui::test]
+fn a_saved_tab_that_disappears_before_activation_closes_with_an_error(cx: &mut TestAppContext) {
+    let saved = layout(&["a.md", "b.md"]);
+    let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), (LAST, &saved.to_string())]);
+    let (ws, view) = open(cx, &fixture, &[]);
+    fs::remove_file(fixture.root.join("a.md")).unwrap();
+    click(view, "tab-0-label");
+    assert_eq!(titles(view, &ws), ["b"]);
+    assert!(status(view, &ws).is_some_and(|message| message.starts_with("a.md:")));
+}
+
+#[gpui::test]
+fn lazy_copies_take_the_open_text_and_share_edits(cx: &mut TestAppContext) {
+    for first in [0, 1] {
+        let mut saved = layout(&[]);
+        saved["groups"] = json!([
+            {"share": 0.5, "column": 0, "height": 1., "tabs": ["a.md", "b.md"], "active": first},
+            {"share": 0.5, "column": 1, "height": 1., "tabs": ["a.md", "c.md"], "active": 1}
+        ]);
+        let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two"), ("c.md", "three"), (LAST, &saved.to_string())]);
+        let (ws, view) = open(cx, &fixture, &[]);
+        assert_eq!(views(view, &ws), [if first == 0 { "a" } else { "b" }, "c"]);
+        click(view, "group-0-tab-0-label");
+        keys(view, "home");
+        input(view, "x");
+        click(view, "group-1-tab-0-label");
+        assert_eq!(text(view, &ws).as_deref(), Some("xone"));
+        keys(view, "home");
+        input(view, "y");
+        click(view, "group-0-tab-0-label");
+        assert_eq!(text(view, &ws).as_deref(), Some("yxone"));
+        keys(view, "secondary-s");
+        assert_eq!(disk(&fixture, "a.md"), "yxone");
+        assert_eq!(ws.read_with(view, |ws, _| ws.note_writes_for_test()), 1);
+    }
 }
 
 fn resize(cx: &mut VisualTestContext, splitter: &str, dx: f32) {

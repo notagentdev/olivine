@@ -103,9 +103,6 @@ impl Workspace {
     pub(super) fn close_many(&mut self, index: usize, many: Many, window: &mut Window, cx: &mut Context<Self>) {
         let Some(group) = self.tabs.get(index).map(|tab| tab.group) else { return };
         let Some(anchor) = self.tab_indexes(group).position(|other| other == index) else { return };
-        if many == Many::Others {
-            self.activate(index, window, cx);
-        }
         let doomed: Vec<_> = self
             .tab_indexes(group)
             .enumerate()
@@ -116,6 +113,9 @@ impl Workspace {
             })
             .filter_map(|(_, other)| self.tabs.get(other).map(|tab| tab.target.clone()))
             .collect();
+        if many == Many::Others {
+            self.activate(index, window, cx);
+        }
         for target in doomed {
             if let Some(other) = self.index_in_group(group, &target) {
                 self.close_tab(other, window, cx);
@@ -140,9 +140,9 @@ impl Workspace {
             }
             self.focus_group(group, window, cx);
             let count = self.tabs.len();
-            match self.index_of(&closed.target) {
+            match self.tab_of(&closed.target) {
                 // A note that is open in another group is shown here too.
-                Some(source) if matches!(self.tabs.get(source).map(|tab| &tab.kind), Some(TabKind::Note(_))) => {
+                Some(source) if closed.target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
                     self.duplicate_note(source, group, window, cx);
                 }
                 Some(_) => continue,
@@ -162,7 +162,7 @@ impl Workspace {
         if let Some(index) = self.index_in_group(group, &Target::Empty) {
             return self.activate(index, window, cx);
         }
-        self.push_tab(Target::Empty, TabKind::Empty, group, window, cx);
+        self.push_tab(Target::Empty, TabKind::Empty, SaveState::default(), group, window, cx);
     }
 
     /// Takes the empty tab out of `group` when it is the active tab and `target` is a file or the graph that

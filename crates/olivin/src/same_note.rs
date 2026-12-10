@@ -92,19 +92,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(Tab { target, kind: TabKind::Note(view), .. }) = self.tabs.get(source) else { return };
-        let target = target.clone();
+        let Some(tab) = self.tabs.get(source) else { return };
+        let target = tab.target.clone();
+        let view = match &tab.kind {
+            TabKind::Note(view) => Some((TabKind::Note(self.copy_note(view, cx)), tab.save.clone())),
+            TabKind::Parked if target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
+                self.build_view(&target, true, cx)
+            }
+            _ => None,
+        };
+        if let Some((kind, save)) = view {
+            self.push_tab(target, kind, save, group, window, cx);
+        }
+    }
+
+    pub(super) fn copy_note(&self, view: &Entity<Editor>, cx: &mut Context<Self>) -> Entity<Editor> {
         let editor = view.read(cx);
         let (text, mode, scroll, folds) =
             (editor.text().to_owned(), editor.mode(), editor.scroll_top(), editor.folds());
-        let note = cx.new(|cx| {
+        cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
             editor.set_mode(mode, cx);
+            editor.set_options(self.editor_options, cx);
             editor.set_folds(&folds, cx);
             editor.set_scroll_top(scroll, cx);
             editor
-        });
-        self.push_tab(target, TabKind::Note(note), group, window, cx);
+        })
     }
 
     pub(super) fn note_changed(&mut self, index: usize, source: &Entity<Editor>, cx: &mut Context<Self>) {
@@ -140,7 +153,10 @@ impl Workspace {
 
     pub(super) fn has_other_copy(&self, index: usize) -> bool {
         self.tabs.get(index).is_some_and(|tab| {
-            self.tabs.iter().enumerate().any(|(other, copy)| other != index && tab.target == copy.target)
+            self.tabs
+                .iter()
+                .enumerate()
+                .any(|(other, copy)| other != index && tab.target == copy.target && !copy.parked())
         })
     }
 
@@ -154,7 +170,7 @@ impl Workspace {
     }
 
     pub(super) fn update_save_state(&mut self, target: &Target, mut update: impl FnMut(&mut SaveState)) {
-        for tab in self.tabs.iter_mut().filter(|tab| &tab.target == target) {
+        for tab in self.tabs.iter_mut().filter(|tab| &tab.target == target && !tab.parked()) {
             update(&mut tab.save);
         }
     }
@@ -168,13 +184,25 @@ impl Workspace {
 
     pub(super) fn open_file_paths(&self) -> Vec<VaultPath> {
         let mut seen = HashSet::new();
-        self.tabs.iter().filter_map(Tab::path).filter(|path| seen.insert(*path)).cloned().collect()
+        self.tabs
+            .iter()
+            .filter(|tab| !tab.parked())
+            .filter_map(Tab::path)
+            .filter(|path| seen.insert(*path))
+            .cloned()
+            .collect()
     }
 
     pub(super) fn close_path_tabs(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        for index in (0..self.tabs.len()).rev() {
-            let gone = self.tabs.get(index).and_then(Tab::path).is_some_and(|tab| below(tab, path));
-            if gone {
+        let doomed: Vec<_> = self
+            .tabs
+            .iter()
+            .rev()
+            .filter(|tab| tab.path().is_some_and(|file| below(file, path)))
+            .map(|tab| (tab.group, tab.target.clone()))
+            .collect();
+        for (group, target) in doomed {
+            if let Some(index) = self.index_in_group(group, &target) {
                 self.close(index, window, cx);
             }
         }

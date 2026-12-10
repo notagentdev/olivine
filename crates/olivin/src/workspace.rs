@@ -182,6 +182,7 @@ impl Target {
 
 /// The view a tab keeps alive while other tabs are shown.
 enum TabKind {
+    Parked,
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
@@ -208,6 +209,22 @@ impl Borrow<Target> for Tab {
 }
 
 impl Tab {
+    fn new(group: GroupId, target: Target) -> Self {
+        Self {
+            group,
+            target,
+            kind: TabKind::Parked,
+            save: SaveState::default(),
+            pinned: false,
+            handled_changes: 0,
+            file_texts: HashMap::new(),
+        }
+    }
+
+    fn parked(&self) -> bool {
+        matches!(self.kind, TabKind::Parked)
+    }
+
     fn path(&self) -> Option<&VaultPath> {
         self.target.path()
     }
@@ -217,7 +234,7 @@ impl Tab {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => None,
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
         }
     }
 }
@@ -605,7 +622,8 @@ impl Workspace {
     }
 
     fn open_file(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(index) = self.index_of(&Target::File(path.clone())) {
+        let target = Target::File(path.clone());
+        if let Some(index) = self.tab_of(&target) {
             if right && path.kind() == FileKind::Note {
                 let group = self.open_group(true, window, cx);
                 self.show_note_in_group(index, group, window, cx);
@@ -614,18 +632,61 @@ impl Workspace {
             }
             return;
         }
+        let Some((kind, save)) = self.build_view(&target, false, cx) else { return };
+        let group = self.open_group(right, window, cx);
+        self.push_tab(target, kind, save, group, window, cx);
+    }
+
+    fn build_view(&mut self, target: &Target, parked: bool, cx: &mut Context<Self>) -> Option<(TabKind, SaveState)> {
+        let path = match target {
+            Target::Empty => return Some((TabKind::Empty, SaveState::default())),
+            Target::Graph => {
+                let graph = self.graph_data();
+                let view = cx.new(GraphView::new);
+                self.set_graph_view(&view, graph, cx);
+                return Some((TabKind::Graph(view), SaveState::default()));
+            }
+            Target::File(path) => path,
+        };
+        let peer = self.index_of(target).and_then(|index| self.tabs.get(index));
+        if parked && (path.kind() == FileKind::Other || peer.is_some()) {
+            let disk = path.to_fs(self.session.vault().root());
+            let result = disk.metadata().and_then(|metadata| {
+                if metadata.is_file() { Ok(()) } else { Err(std::io::ErrorKind::NotFound.into()) }
+            });
+            if let Err(error) = result {
+                if !self.layouts.building || error.kind() != std::io::ErrorKind::NotFound {
+                    let message = if path.kind() == FileKind::Other {
+                        format!("{path}: {}", file_view::CANNOT_READ)
+                    } else {
+                        format!("{path}: {error}")
+                    };
+                    self.report(message, cx);
+                }
+                return None;
+            }
+        }
+        if let Some(Tab { kind: TabKind::Note(view), save, .. }) = peer {
+            return Some((TabKind::Note(self.copy_note(view, cx)), save.clone()));
+        }
         if path.kind() == FileKind::Other {
-            return self.open_file_tab(path, right, window, cx);
+            let root = self.session.vault().root().to_owned();
+            let view = cx.new(|cx| FileView::new(path.clone(), root, cx));
+            return Some((TabKind::File(view), SaveState::default()));
         }
         if !self.check_passage_source(path, cx) {
-            return;
+            return None;
         }
         let text = match self.note_text(path, cx) {
             Ok(text) => text,
-            Err(error) if self.layouts.skip_missing(&error) => return,
-            Err(error) => return self.report(format!("{path}: {error}"), cx),
+            Err(error) => {
+                if !self.layouts.skip_missing(&error) {
+                    self.report(format!("{path}: {error}"), cx);
+                }
+                return None;
+            }
         };
-        let base = Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text));
+        let base = Some(Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text)));
         let kind = match path.kind() {
             FileKind::Note => {
                 let mode = self.editor_mode;
@@ -642,15 +703,14 @@ impl Workspace {
             }
             FileKind::Canvas => match CanvasDoc::from_json(&text) {
                 Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
-                Err(error) => return self.report(format!("{path}: {error}"), cx),
+                Err(error) => {
+                    self.report(format!("{path}: {error}"), cx);
+                    return None;
+                }
             },
-            FileKind::Other => return,
+            FileKind::Other => return None,
         };
-        let group = self.open_group(right, window, cx);
-        let target = Target::File(path.clone());
-        self.push_tab(target.clone(), kind, group, window, cx);
-        self.set_save_base(&target, base);
-        self.take_passage_edits(path, cx);
+        Some((kind, SaveState { base, ..SaveState::default() }))
     }
 
     /// Shows the graph, or activates it when it is already open.
@@ -658,11 +718,9 @@ impl Workspace {
         if let Some(index) = position(&self.tabs, &Target::Graph) {
             return self.activate(index, window, cx);
         }
-        self.graph_centre = self.active_note().or_else(|| self.graph_centre.clone());
-        let graph = self.graph_data();
-        let view = cx.new(GraphView::new);
-        self.set_graph_view(&view, graph, cx);
-        self.push_tab(Target::Graph, TabKind::Graph(view), self.groups.focused(), window, cx);
+        if let Some((kind, save)) = self.build_view(&Target::Graph, false, cx) {
+            self.push_tab(Target::Graph, kind, save, self.groups.focused(), window, cx);
+        }
     }
 
     /// Writes every unsaved tab now.
@@ -676,13 +734,52 @@ impl Workspace {
         self.flush_layouts(cx);
     }
 
-    /// The tab holding `target`, when it is still open.
+    /// A tab with a view for `target`, preferring the focused group.
     fn index_of(&self, target: &Target) -> Option<usize> {
+        self.index_in_group(self.groups.focused(), target)
+            .filter(|&index| self.tabs.get(index).is_some_and(|tab| !tab.parked()))
+            .or_else(|| self.tabs.iter().position(|tab| &tab.target == target && !tab.parked()))
+    }
+
+    fn tab_of(&self, target: &Target) -> Option<usize> {
         self.index_in_group(self.groups.focused(), target).or_else(|| position(&self.tabs, target))
     }
 
-    fn push_tab(&mut self, target: Target, kind: TabKind, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
-        match &kind {
+    fn push_tab(
+        &mut self,
+        target: Target,
+        kind: TabKind,
+        save: SaveState,
+        group: GroupId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A file opened over an empty tab takes its place.
+        let index = self.take_empty_tab(group, &target);
+        self.tabs.insert(index, Tab { kind, save, ..Tab::new(group, target) });
+        self.connect_view(index, window, cx);
+        self.activate(index, window, cx);
+    }
+
+    fn load_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(index) else { return false };
+        if !tab.parked() {
+            return true;
+        }
+        let target = tab.target.clone();
+        let Some((kind, save)) = self.build_view(&target, true, cx) else { return false };
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.kind = kind;
+            tab.save = save;
+        }
+        self.connect_view(index, window, cx);
+        self.show_embeds(index, cx);
+        true
+    }
+
+    fn connect_view(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Tab { kind, target, .. }) = self.tabs.get(index) else { return };
+        match kind {
             TabKind::Note(view) => {
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
                     this.editor_event(view, event, window, cx)
@@ -702,26 +799,12 @@ impl Workspace {
                 })
                 .detach();
             }
-            TabKind::Empty | TabKind::File(_) => {}
+            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
-        let save = self.index_of(&target).and_then(|index| self.tabs.get(index)).map(|tab| tab.save.clone());
-        // A file opened over an empty tab takes its place.
-        let index = self.take_empty_tab(group, &target);
-        self.tabs.insert(
-            index,
-            Tab {
-                group,
-                target,
-                kind,
-                save: save.unwrap_or_default(),
-                pinned: false,
-                handled_changes: 0,
-                file_texts: HashMap::new(),
-            },
-        );
+        let path = target.path().cloned();
         self.show_file_texts(index, &[], cx);
-        if !self.layouts.building {
-            self.activate(index, window, cx);
+        if let Some(path) = path {
+            self.take_passage_edits(&path, cx);
         }
     }
 
@@ -756,6 +839,7 @@ impl Workspace {
         if was_active {
             self.update_active(window, cx);
         } else {
+            self.load_shown_tabs(window, cx);
             self.sync_active_index();
             self.refresh(cx);
         }
@@ -1489,7 +1573,14 @@ impl Workspace {
         match target {
             Target::Graph => true,
             Target::Empty => false,
-            Target::File(path) => self.session.entries().iter().any(|entry| !entry.is_dir && entry.path == *path),
+            Target::File(path) => {
+                let entries = self.session.entries();
+                entries
+                    .binary_search_by(|entry| entry.path.cmp(path))
+                    .ok()
+                    .and_then(|index| entries.get(index))
+                    .is_some_and(|entry| !entry.is_dir)
+            }
         }
     }
 
@@ -1528,7 +1619,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Empty | TabKind::File(_) => {}
+            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
     }
@@ -1610,8 +1701,9 @@ impl Workspace {
         let right_width = right_panel.max(right_content);
         let drag = |space| self.title_bar.drag_area(space);
 
-        self.title_bar
-            .strip(&theme)
+        let content = self
+            .title_bar
+            .content(window)
             .child(named(
                 div()
                     .flex()
@@ -1646,8 +1738,8 @@ impl Workspace {
                         |right| right.child(self.title_bar.captions(window, &theme).ml(px(CAPTION_GAP))),
                         |right| right.pr(px(FLOAT_GAP)),
                     ),
-            )
-            .into_any_element()
+            );
+        self.title_bar.strip(&theme).child(content).into_any_element()
     }
 
     /// The line between a panel and the document, 9 wide: the border line and
@@ -1810,7 +1902,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Empty | TabKind::File(_), .. }) | None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -2317,7 +2409,7 @@ impl Workspace {
                 }
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => return,
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => return,
         }
         self.set_save_base(&Target::File(path.clone()), text);
     }
@@ -2944,6 +3036,10 @@ impl Workspace {
         self.tabs.iter().map(|tab| (title(&tab.target), tab.save.dirty)).collect()
     }
 
+    pub(crate) fn view_titles_for_test(&self) -> Vec<String> {
+        self.tabs.iter().filter(|tab| !tab.parked()).map(|tab| title(&tab.target)).collect()
+    }
+
     pub(crate) fn active_for_test(&self) -> Option<usize> {
         self.active
     }
@@ -3233,11 +3329,11 @@ fn title(target: &Target) -> String {
 }
 
 /// The icon a tab shows before its title, when its kind has one.
-fn tab_icon(kind: &TabKind) -> Option<IconName> {
-    match kind {
-        TabKind::Note(_) | TabKind::Empty | TabKind::File(_) => None,
-        TabKind::Canvas(_) => Some(IconName::Layout),
-        TabKind::Graph(_) => Some(IconName::RepoForked),
+fn tab_icon(target: &Target) -> Option<IconName> {
+    match target {
+        Target::File(path) if path.kind() == FileKind::Canvas => Some(IconName::Layout),
+        Target::Graph => Some(IconName::RepoForked),
+        Target::File(_) | Target::Empty => None,
     }
 }
 
