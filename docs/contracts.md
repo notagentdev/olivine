@@ -4017,5 +4017,8 @@ A section "Agents" at the end of the sections of the settings (`SECTIONS` of `se
 
 ### Still to write in this stage
 
-The code of the two sections above; and in the server the three rules that guard the window (`Ask::waiting`, the
-pace, the denied question, the name of a client), which its section has but its code does not have yet.
+The code of the two sections above.
+
+Known limits of what is built: a client that sent further bytes and then closed is seen as closed only when those
+bytes are read (`Ask::waiting` stays true until then, at most 120 seconds). A check the host makes while it works
+(`Call::decide`) cannot ask the user: it refuses and names the missing rule in `needs`.
