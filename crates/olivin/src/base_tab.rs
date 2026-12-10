@@ -80,6 +80,31 @@ pub(super) fn free_view_name(file: &BaseFile, stem: &str) -> String {
 }
 
 impl Workspace {
+    pub(super) fn base_actions(root: Div, cx: &Context<Self>) -> Div {
+        root.on_action(cx.listener(|this, _: &keys::CreateBase, window, cx| {
+            let folder =
+                this.active.and_then(|index| this.tabs.get(index)).and_then(Tab::path).and_then(VaultPath::parent);
+            this.create_base(folder.as_ref(), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::AddBaseView, _, cx| {
+            if let Some(Tab { kind: TabKind::Base(base), .. }) = this.active.and_then(|index| this.tabs.get(index)) {
+                this.add_base_view(base.view.entity_id(), cx);
+            }
+        }))
+    }
+
+    pub(super) fn create_base(&mut self, folder: Option<&VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut file = BaseFile::default();
+        file.views.push(table_view(&file));
+        match self.session.create_numbered(folder, "Untitled", "base", &file.to_yaml()) {
+            Ok((path, change)) => {
+                self.changed(change, cx);
+                self.open_path(&path, window, cx);
+            }
+            Err(error) => self.report(format!("cannot create Untitled.base: {error}"), cx),
+        }
+    }
+
     pub(super) fn build_base(&self, path: &VaultPath, cx: &mut Context<Self>) -> (TabKind, SaveState) {
         let target = Target::File(path.clone());
         let existing = self.index_of(&target).and_then(|i| self.tabs.get(i));

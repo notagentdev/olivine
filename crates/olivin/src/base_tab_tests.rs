@@ -8,7 +8,9 @@ use olivin_markdown::PropertyValue;
 
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, advance, bounds, click, disk, opening, path, repaint, start, titles, workspace};
+use crate::ui_tests::{
+    Fixture, advance, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
+};
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
@@ -384,4 +386,50 @@ fn toolbar_changes_properties_formulas_and_headers(cx: &mut TestAppContext) {
     replace_text(cx, "base-property-search", "Triple");
     click(cx, "base-formula-delete-formula.Triple");
     assert_eq!(saved_base(&fixture).formula("Triple"), None);
+}
+
+fn command(cx: &mut VisualTestContext, title: &str) {
+    keys(cx, "secondary-p");
+    cx.simulate_input(title);
+    repaint(cx);
+    keys(cx, "enter");
+}
+
+#[gpui::test]
+fn commands_create_numbered_bases_and_the_folder_menu_creates_one_inside(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work/Note.md", "Note"), ("Plans/Idea.md", "Idea")]);
+    let (ws, cx) = open(cx, &fixture, &["Work/Note.md"]);
+    command(cx, "Bases: Add view");
+    assert_eq!(titles(cx, &ws), ["Note"]);
+    for i in ["Untitled", "Untitled 1"] {
+        command(cx, "Bases: Create new base");
+        let file = BaseFile::parse(&disk(&fixture, &format!("Work/{i}.base"))).unwrap();
+        assert_eq!(file.views.len(), 1);
+        assert_eq!(file.views[0].kind.as_deref(), Some("table"));
+    }
+    command(cx, "Bases: Add view");
+    assert_eq!(BaseFile::parse(&disk(&fixture, "Work/Untitled 1.base")).unwrap().views.len(), 2);
+    assert_eq!(titles(cx, &ws), ["Note", "Untitled", "Untitled 1"]);
+    let row = row_of(cx, &ws, "Plans");
+    right_click(cx, &row);
+    let item = cx.read(|app| {
+        let labels = ws.read(app).sidebar.read(app).menu_for_test();
+        labels.iter().position(|label| *label == "New base").unwrap()
+    });
+    click(cx, &format!("menu-item-{item}"));
+    assert!(fixture.root.join("Plans").join("Untitled.base").is_file());
+}
+
+#[gpui::test]
+fn a_saved_layout_restores_a_base_without_loading_its_rows_until_selected(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Note.md", "Note"), ("Report.base", "views: [{type: table}]")]);
+    let (ws, view) = open(cx, &fixture, &["Note.md", "Report.base"]);
+    click(view, "tab-0-label");
+    advance(view, 1000);
+    assert_eq!(titles(view, &ws), ["Note", "Report"]);
+    let (restored, view) = open(cx, &fixture, &[]);
+    assert_eq!(titles(view, &restored), ["Note", "Report"]);
+    assert_eq!(restored.read_with(view, |ws, _| ws.view_titles_for_test()), ["Note"]);
+    click(view, "tab-1-label");
+    view.read(|app| assert!(active_base(restored.read(app)).result.is_some()));
 }

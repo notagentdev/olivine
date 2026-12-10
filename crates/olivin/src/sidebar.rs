@@ -83,6 +83,7 @@ pub enum SidebarEvent {
     MoveTo(VaultPath),
     /// A whiteboard was asked for in this folder, `None` for the vault root.
     NewCanvasIn(Option<VaultPath>),
+    NewBaseIn(VaultPath),
     CopyPath(VaultPath),
     OpenDefaultApp(VaultPath),
     ShowInSystem(VaultPath),
@@ -134,6 +135,7 @@ pub(crate) enum MenuAction {
     NewNote(Option<VaultPath>),
     NewFolder(Option<VaultPath>),
     NewCanvas(Option<VaultPath>),
+    NewBase(VaultPath),
     /// Whether the row is bookmarked already decides the label.
     Bookmark {
         path: VaultPath,
@@ -163,6 +165,7 @@ impl MenuAction {
             Self::NewFolder(None) => "New folder",
             Self::NewCanvas(Some(_)) => "New whiteboard here",
             Self::NewCanvas(None) => "New whiteboard",
+            Self::NewBase(_) => "New base",
             Self::Bookmark { bookmarked: false, .. } => "Bookmark",
             Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
@@ -736,6 +739,7 @@ impl Sidebar {
             MenuAction::NewNote(path) => cx.emit(SidebarEvent::NewNoteIn(path.clone())),
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
             MenuAction::NewCanvas(path) => cx.emit(SidebarEvent::NewCanvasIn(path.clone())),
+            MenuAction::NewBase(path) => cx.emit(SidebarEvent::NewBaseIn(path.clone())),
             MenuAction::Bookmark { path, is_dir, .. } => {
                 cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
             }
@@ -889,6 +893,7 @@ fn menu_actions(
             MenuAction::ShowInSystem(path.clone()),
             MenuAction::Rename(path.clone()),
             MenuAction::Delete(path.clone()),
+            MenuAction::NewBase(path.clone()),
         ];
     }
     let mut actions = vec![
@@ -1356,6 +1361,7 @@ mod tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "New base",
             ]
         );
         assert_eq!(
@@ -1521,6 +1527,7 @@ mod ui_tests {
             SidebarEvent::Duplicate(path) => format!("copy {}", path.as_str()),
             SidebarEvent::MoveTo(path) => format!("move {}", path.as_str()),
             SidebarEvent::NewCanvasIn(path) => format!("new whiteboard in {}", place(path)),
+            SidebarEvent::NewBaseIn(path) => format!("new base in {path}"),
             SidebarEvent::CopyPath(path) => format!("copy path of {}", path.as_str()),
             SidebarEvent::OpenDefaultApp(path) => format!("open {} by default", path.as_str()),
             SidebarEvent::ShowInSystem(path) => format!("show {} in the system", path.as_str()),
@@ -1620,6 +1627,7 @@ mod ui_tests {
                 "Show in system explorer",
                 "Rename",
                 "Delete",
+                "New base",
             ]
         );
 

@@ -141,6 +141,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
             "Show in system explorer",
             "Rename",
             "Delete",
+            "New base",
         ]
     );
     click(cx, "menu-item-4");

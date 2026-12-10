@@ -2654,6 +2654,7 @@ impl Workspace {
             SidebarEvent::OpenDefaultApp(path) => self.open_in_default_app(path, cx),
             SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
             SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
+            SidebarEvent::NewBaseIn(folder) => self.create_base(Some(folder), window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -2931,7 +2932,7 @@ impl Render for Workspace {
             self.splitter(Splitter::Links, "splitter-right", cx),
         );
 
-        Self::web_actions(div(), cx)
+        Self::base_actions(Self::web_actions(div(), cx), cx)
             .flex()
             .flex_col()
             .size_full()
