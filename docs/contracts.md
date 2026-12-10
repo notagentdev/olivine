@@ -4434,3 +4434,17 @@ impl Editor {
 - A note with no front matter, a passage and a field of one line are not changed by the setter.
 - The folds of the note (`Editor::folds`, `set_folds`) do not list the block, and "fold all" and "unfold all" do not
   touch it.
+
+### Stage 8, fourth set: the setting "Properties in document" in the app
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `properties_in_document` | `"source"` (default) or `"hidden"` | Editor, `properties-in-document` | "Properties in document" | two buttons `settings-properties-source`, `settings-properties-hidden`, as the buttons of the link format are |
+
+- The row stands before "Fold heading" (o: the order of the help page). The buttons say "Source" and "Hidden". A
+  value the app does not know is read as `"source"`.
+- Event: `SettingsEvent::PropertiesHidden(bool)`. `settings.get` and `settings.set` of the agent API know the key
+  by the rules of `link_format`.
+- The app calls `Editor::set_properties_hidden` for the editor of every note tab: for the open ones at once when
+  the setting changes, and for each new one, where the font size of the settings reaches them. The properties panel
+  is not changed: it shows the properties in both cases.

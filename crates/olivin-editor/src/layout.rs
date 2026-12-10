@@ -392,17 +392,17 @@ impl Layout {
         self.single_line = style.single_line;
         self.mode = mode;
 
-        let stale = std::mem::take(&mut self.fold.dirty) || self.version != buffer.version();
-        if stale {
-            self.version = buffer.version();
-        }
-
         let text = buffer.text();
         let paragraphs = &mut self.paragraphs;
         let state = self.state.clone();
         // The syntax is read once per change of the text, and only the lines that
         // changed are read again.
         let syntax = timed!("syntax", self.syntax.update(text));
+        self.fold.update_properties(syntax, buffer, mode);
+        let stale = std::mem::take(&mut self.fold.dirty) || self.version != buffer.version();
+        if stale {
+            self.version = buffer.version();
+        }
         let pass = Pass {
             syntax,
             style,
@@ -1054,7 +1054,7 @@ impl Layout {
             .find(|paragraph| position.y < paragraph.top + paragraph.height)
             .or(self.paragraphs.last());
         let Some(paragraph) = paragraph else {
-            return 0;
+            return self.fold.visible_offset(0);
         };
         if let Some(row) = &paragraph.math_row
             && row.hidden()

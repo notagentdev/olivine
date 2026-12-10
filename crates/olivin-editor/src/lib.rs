@@ -45,6 +45,8 @@ mod passage;
 #[cfg(test)]
 mod passage_tests;
 #[cfg(test)]
+mod properties_tests;
+#[cfg(test)]
 mod random;
 mod reading;
 #[cfg(test)]
@@ -418,6 +420,7 @@ impl Editor {
         self.buffer.set_text(text);
         if self.buffer.version() != version {
             self.folds_after_edit(true, cx);
+            self.place_initial_caret_after_properties();
         }
         // The blocks keep what they drew of the text that is gone no longer.
         self.reset_blocks();
@@ -652,7 +655,7 @@ impl Editor {
                         };
                         layout.vertical_index(point(x, y), direction)
                     }
-                    None if direction < 0. => 0,
+                    None if direction < 0. => layout.fold.visible_offset(0),
                     None => layout.fold.vertical_end(editor.buffer.text().len(), extend),
                 }
             };
@@ -899,6 +902,11 @@ impl Editor {
         } else if event.click_count >= 2 {
             self.selecting = false;
             self.buffer.select_word_at(offset);
+            let selection = self.selection();
+            let start = self.layout.borrow().fold.visible_offset(selection.start);
+            if start != selection.start {
+                self.buffer.select(start..selection.end.max(start));
+            }
         } else {
             self.selecting = true;
             self.buffer.move_to(offset, false);
