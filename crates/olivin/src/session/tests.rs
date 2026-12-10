@@ -431,6 +431,102 @@ fn rename_of_a_folder_moves_everything_below_it() {
     );
 }
 
+/// A whiteboard with a file card, a text card and a web card.
+fn board_with(file: &str, text: &str) -> String {
+    format!(
+        r##"{{"nodes":[
+            {{"id":"f","x":0,"y":0,"width":250,"height":60,"type":"file","file":"{file}","subpath":"#Top"}},
+            {{"id":"t","x":300,"y":0,"width":250,"height":60,"type":"text","text":"{text}"}},
+            {{"id":"w","x":0,"y":200,"width":250,"height":60,"type":"link","url":"https://jsoncanvas.org"}}
+        ]}}"##
+    )
+}
+
+/// The whiteboard `relative` holds on disk.
+fn board_at(root: &Path, relative: &str) -> CanvasDoc {
+    CanvasDoc::from_json(&fs::read_to_string(path(relative).to_fs(root)).unwrap()).unwrap()
+}
+
+fn card_file(board: &CanvasDoc, id: &str) -> Option<String> {
+    board.node(id).and_then(|node| node.file.clone())
+}
+
+fn card_text(board: &CanvasDoc, id: &str) -> Option<String> {
+    board.node(id).and_then(|node| node.text.clone())
+}
+
+#[test]
+fn rename_retargets_the_cards_of_a_whiteboard() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/a.md", "a\n");
+    write(dir.path(), "board.canvas", &board_with("notes/a.md", "see [[notes/a]] and [[a]]"));
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("notes/a.md"), &path("notes/b.md")).unwrap();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert!(renamed.change.paths.contains(&path("board.canvas")));
+
+    let board = board_at(dir.path(), "board.canvas");
+    assert_eq!(card_file(&board, "f").as_deref(), Some("notes/b.md"));
+    assert_eq!(board.node("f").and_then(|node| node.subpath.as_deref()), Some("#Top"), "the subpath stays");
+    // A path and a bare name both follow the file.
+    assert_eq!(card_text(&board, "t").as_deref(), Some("see [[notes/b]] and [[b]]"));
+    assert_eq!(board.node("w").and_then(|node| node.url.as_deref()), Some("https://jsoncanvas.org"));
+}
+
+#[test]
+fn rename_of_a_folder_retargets_every_card_below_it() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "project/a.md", "a\n");
+    write(dir.path(), "project/deep/b.md", "b\n");
+    write(dir.path(), "project/board.canvas", &board_with("project/a.md", "[[project/deep/b]]"));
+    write(dir.path(), "outside.canvas", &board_with("project/a.md", "[[project/a]] and [[a]]"));
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("project"), &path("archive")).unwrap();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+
+    // The board that moved with its folder was written at its new path.
+    assert!(!dir.path().join("project/board.canvas").exists());
+    let inside = board_at(dir.path(), "archive/board.canvas");
+    assert_eq!(card_file(&inside, "f").as_deref(), Some("archive/a.md"));
+    assert_eq!(card_text(&inside, "t").as_deref(), Some("[[archive/deep/b]]"));
+
+    let outside = board_at(dir.path(), "outside.canvas");
+    assert_eq!(card_file(&outside, "f").as_deref(), Some("archive/a.md"));
+    assert_eq!(card_text(&outside, "t").as_deref(), Some("[[archive/a]] and [[a]]"));
+}
+
+#[test]
+fn rename_leaves_a_whiteboard_it_does_not_change_alone() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "target.md", "target\n");
+    write(dir.path(), "other.md", "other\n");
+    let board = board_with("other.md", "see [[other]]");
+    write(dir.path(), "board.canvas", &board);
+    set_modified(dir.path(), "board.canvas", 40);
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("target.md"), &path("renamed.md")).unwrap();
+    assert!(renamed.failed.is_empty(), "{:?}", renamed.failed);
+    assert_eq!(fs::read_to_string(dir.path().join("board.canvas")).unwrap(), board, "not rewritten");
+    let modified = fs::metadata(dir.path().join("board.canvas")).unwrap().modified().unwrap();
+    assert_eq!(modified, UNIX_EPOCH + Duration::from_secs(40), "not written");
+}
+
+#[test]
+fn rename_reports_a_whiteboard_it_cannot_read_and_goes_on() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "notes/a.md", "a\n");
+    write(dir.path(), "board.canvas", "{not json");
+    let mut session = loaded(dir.path());
+
+    let renamed = session.rename(&path("notes/a.md"), &path("notes/b.md")).unwrap();
+    assert_eq!(renamed.failed.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>(), vec![path("board.canvas")]);
+    assert!(dir.path().join("notes/b.md").exists(), "the rename happened anyway");
+    assert_eq!(fs::read_to_string(dir.path().join("board.canvas")).unwrap(), "{not json");
+}
+
 #[test]
 fn rename_refuses_what_the_vault_cannot_hold() {
     let dir = tempdir().unwrap();

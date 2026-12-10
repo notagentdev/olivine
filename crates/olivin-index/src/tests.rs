@@ -600,6 +600,51 @@ fn rename_edits_of_nothing_are_empty() {
     assert!(index.rename_edits(&path_moves(&[("ghost.md", "moved/ghost.md")])).is_empty());
 }
 
+// ------------------------------------------------- rename_edits_in
+
+const CARD: &str = "[[Alpha]] [[notes/Alpha]] [[Alpha|shown]] [[Alpha#Heading]] [[notes/Alpha#Heading|alias]] \
+     ![[notes/Alpha]] [[notes/Alpha.md]] [text](Alpha) [[Beta]] [[image/pic.png]]";
+
+#[test]
+fn rename_edits_in_a_text_that_is_not_a_note_keep_what_a_link_keeps() {
+    let index = vault_index(&[("notes/Alpha.md", "one"), ("notes/Beta.md", "two")], &["image/pic.png"]);
+    let moves = path_moves(&[("notes/Alpha.md", "other/Alpha.md"), ("image/pic.png", "photo/pic.png")]);
+
+    let edits = index.rename_edits_in(&path("board.canvas"), &olivin_markdown::parse(CARD).links, &moves);
+    assert_eq!(
+        edits.iter().map(|edit| edit.text.as_str()).collect::<Vec<_>>(),
+        [
+            "[[other/Alpha]]",
+            "[[other/Alpha#Heading|alias]]",
+            "![[other/Alpha]]",
+            "[[other/Alpha.md]]",
+            "[[photo/pic.png]]",
+        ]
+    );
+    // A bare name that still means the same file, and a file that did not
+    // move, keep their links as they are.
+    assert_eq!(
+        apply_edits(CARD, &edits),
+        "[[Alpha]] [[other/Alpha]] [[Alpha|shown]] [[Alpha#Heading]] [[other/Alpha#Heading|alias]] \
+         ![[other/Alpha]] [[other/Alpha.md]] [text](Alpha) [[Beta]] [[photo/pic.png]]"
+    );
+}
+
+#[test]
+fn rename_edits_in_of_a_text_below_a_moved_folder_checks_every_link() {
+    let index = vault_index(&[("notes/a.md", "a"), ("notes/b.md", "b"), ("out/a.md", "other")], &[]);
+    let moves = path_moves(&[("notes/a.md", "moved/a.md"), ("notes/b.md", "moved/b.md")]);
+    let from = path("notes/board.canvas");
+
+    // The board moved with its folder.
+    let card = "[[b]]";
+    let edits = index.rename_edits_in(&from, &olivin_markdown::parse(card).links, &moves);
+    assert_eq!(apply_edits(card, &edits), "[[b]]", "the bare name still means notes/b.md");
+
+    assert!(index.rename_edits_in(&from, &[], &moves).is_empty());
+    assert!(index.rename_edits_in(&from, &olivin_markdown::parse(card).links, &[]).is_empty());
+}
+
 // ------------------------------------------------- local_graph
 
 fn chain_index() -> LinkIndex {
