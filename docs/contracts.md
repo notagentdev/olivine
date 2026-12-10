@@ -3142,8 +3142,10 @@ impl BaseView {
     pub fn view(&self) -> &View;
     /// The properties the layout needs beyond `order` of this view: the host gives them to `query::run`.
     pub fn extra(view: &View) -> Vec<String>;
-    /// Whether a picture with an `http` or `https` address is loaded (the setting of the app); off at first.
-    pub fn set_web_pictures(&mut self, load: bool, cx: &mut Context<Self>);
+    /// The addresses of the pictures on the web this view wants to draw. The host loads them and answers, as it
+    /// does for the editor (`olivin_editor::WebPicture`); until then the place of the picture is empty.
+    pub fn web_pictures(&self) -> Vec<String>;
+    pub fn set_web_pictures(&mut self, answers: Vec<(String, WebPicture)>, cx: &mut Context<Self>);
 }
 
 pub enum BaseViewEvent {
