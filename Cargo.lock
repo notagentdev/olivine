@@ -4591,6 +4591,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-base-view"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "olivin-bases",
+ "olivin-core",
+ "olivin-editor",
+ "olivin-markdown",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-bases"
 version = "0.1.0"
 dependencies = [
