@@ -1,0 +1,24 @@
+filters: 'file.hasTag("ceramics") && file.ext == "md"'
+formulas:
+  coolAt: 'date(started) + duration(fireHours.toString() + "h")'
+  slots: shelves * traysPerShelf
+  loadLabel: 'if(formula.slots > 8, "Full load", "Shared load")'
+properties:
+  formula.loadLabel:
+    displayName: Loading plan
+  formula.coolAt:
+    displayName: Cooling begins
+views:
+  - type: table
+    name: Firings in the queue
+    filters: '!released'
+    groupBy: {property: kiln, direction: ASC}
+    sort:
+      - {property: formula.coolAt, direction: ASC}
+      - {property: formula.slots, direction: DESC}
+    order: [file.name, kiln, formula.loadLabel, formula.coolAt, formula.slots]
+    summaries: {formula.slots: Sum}
+  - type: table
+    name: Dispatch book
+    filters: released
+    order: [file.name, kiln, crateNumber]

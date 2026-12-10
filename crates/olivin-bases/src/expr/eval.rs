@@ -9,6 +9,8 @@ use super::parser::{Kind, MAX_DEPTH, Op};
 use super::value::{MAX_BYTES, MAX_ITEMS};
 use super::{Duration, Expr, Value, functions};
 
+const EVALUATION_BUDGET: usize = 1_000_000;
+
 pub struct Scope<'a> {
     pub files: &'a dyn Files,
     pub now: Moment,
@@ -36,22 +38,60 @@ struct Iteration {
     acc: Option<Value>,
 }
 
-pub(super) struct Eval<'a> {
+struct FormulaCache<'a> {
+    invalid: &'a BTreeMap<String, String>,
+    values: BTreeMap<&'a str, ResultValue>,
+}
+
+pub(crate) struct Eval<'a> {
     pub(super) scope: &'a Scope<'a>,
     formulas: Vec<&'a str>,
     iterations: Vec<Iteration>,
+    cache: Option<FormulaCache<'a>>,
     depth: usize,
     remaining: usize,
 }
 
 impl Expr {
     pub fn eval(&self, scope: &Scope<'_>) -> Value {
-        let mut eval = Eval { scope, formulas: Vec::new(), iterations: Vec::new(), depth: 0, remaining: 1_000_000 };
-        eval.value(self).unwrap_or_else(Value::Error)
+        Eval::new(scope).eval(self)
     }
 }
 
 impl<'a> Eval<'a> {
+    fn new(scope: &'a Scope<'a>) -> Self {
+        Self {
+            scope,
+            formulas: Vec::new(),
+            iterations: Vec::new(),
+            cache: None,
+            depth: 0,
+            remaining: EVALUATION_BUDGET,
+        }
+    }
+
+    pub(crate) fn for_row(scope: &'a Scope<'a>, invalid: &'a BTreeMap<String, String>) -> Self {
+        Self { cache: Some(FormulaCache { invalid, values: BTreeMap::new() }), ..Self::new(scope) }
+    }
+
+    pub(crate) fn eval(&mut self, expr: &Expr) -> Value {
+        self.remaining = EVALUATION_BUDGET;
+        self.value(expr).unwrap_or_else(Value::Error)
+    }
+
+    pub(crate) fn property(&mut self, (namespace, name): (&str, &str)) -> Value {
+        self.remaining = EVALUATION_BUDGET;
+        let value = match namespace {
+            "formula" => return self.formula(name).unwrap_or_else(Value::Error),
+            "file" => self.scope.row.map_or(Value::Null, |row| self.scope.file_field(&row.path, name)),
+            _ => self.scope.note_property(self.scope.row, name),
+        };
+        match value.check(&mut { MAX_ITEMS }, &mut { MAX_BYTES }, 0) {
+            Ok(()) => value,
+            Err(message) => Value::Error(message),
+        }
+    }
+
     pub(super) fn value(&mut self, expr: &Expr) -> ResultValue {
         if self.depth == MAX_DEPTH || self.remaining == 0 {
             return Err("expression exceeds evaluation limits".into());
@@ -190,6 +230,14 @@ impl<'a> Eval<'a> {
     }
 
     fn formula(&mut self, name: &str) -> ResultValue {
+        if let Some(cache) = &self.cache {
+            if let Some(value) = cache.values.get(name) {
+                return value.clone();
+            }
+            if let Some(message) = cache.invalid.get(name) {
+                return Err(message.clone());
+            }
+        }
         let (key, expr) = self
             .scope
             .formulas
@@ -201,8 +249,16 @@ impl<'a> Eval<'a> {
             return Err(format!("circular formula reference: {cycle}"));
         }
         self.formulas.push(key);
+        // A row formula belongs to the row, not to the list iteration that happens to read it first.
+        let iterations = self.cache.as_ref().map(|_| std::mem::take(&mut self.iterations));
         let result = self.value(expr);
+        if let Some(iterations) = iterations {
+            self.iterations = iterations;
+        }
         self.formulas.pop();
+        if let Some(cache) = &mut self.cache {
+            cache.values.insert(key, result.clone());
+        }
         result
     }
 }

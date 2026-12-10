@@ -1,0 +1,24 @@
+filters:
+  or:
+    - file.hasTag("seed")
+    - 'collector == "Town nursery"'
+formulas:
+  quantity: packets * seedsPerPacket
+  storageLabel: 'if(refrigerated, "Cold room", "Dry cabinet")'
+properties:
+  formula.quantity:
+    displayName: Seeds available
+  formula.storageLabel:
+    displayName: Storage location
+views:
+  - type: cards
+    name: Seed drawers
+    filters: '!retired'
+    order: [file.name, collector, formula.storageLabel]
+  - type: table
+    name: Refrigerated stock
+    filters:
+      and:
+        - refrigerated
+        - '!retired'
+    order: [file.name, packets, formula.quantity]
