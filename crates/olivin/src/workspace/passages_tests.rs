@@ -3,6 +3,7 @@ use std::fs;
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px};
 use olivin_editor::layout::text_width;
 use olivin_editor::{EditorEvent, Embed, Mention, PassageSource};
+use olivin_index::LinkFormat;
 use olivin_markdown::parse;
 
 use super::Workspace;
@@ -345,6 +346,23 @@ fn copy_block_commands_insert_reuse_and_undo_an_id(cx: &mut TestAppContext) {
     assert_eq!(clipboard(cx).as_deref(), Some("[[Note#Heading]]"));
     assert_eq!(status(cx, &ws).as_deref(), Some("This block cannot carry an id"));
     assert_eq!(text(cx, &ws).as_deref(), Some(source));
+}
+
+#[gpui::test]
+fn a_copied_heading_link_uses_the_vault_path_when_links_are_relative(cx: &mut TestAppContext) {
+    let note = "folder/Note.md";
+    let fixture = Fixture::new(&[(note, "# Heading\n")]);
+    let file = fixture.dir.path().join("settings.json");
+    settings::save_to(&file, &settings::Settings { link_format: LinkFormat::Relative, ..Default::default() }).unwrap();
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &[note]));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.set_settings_file(file, cx);
+        ws.move_caret(&path(note), 0, window, cx);
+    });
+    repaint(cx);
+    command(cx, "copy link to block");
+    assert_eq!(clipboard(cx).as_deref(), Some("[[folder/Note#Heading]]"));
 }
 
 #[gpui::test]
