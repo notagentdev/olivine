@@ -64,7 +64,9 @@ use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_mode};
+use olivin_ui::{
+    FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
+};
 use olivin_vault::{Trash, VaultEvent};
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
@@ -1310,7 +1312,7 @@ impl Workspace {
     /// Tells the workspace where to keep the settings, and reads the editing
     /// mode and the panel widths kept there.
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
-        let settings = settings::load_from(&file);
+        let settings = settings::load_with_themes(&file, theme_catalog(cx));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.right_tab = settings.right_tab;
@@ -1350,7 +1352,7 @@ impl Workspace {
         let mode = match theme_mode(cx) {
             ThemeMode::System => ThemeMode::Dark,
             ThemeMode::Dark => ThemeMode::Light,
-            ThemeMode::Light => ThemeMode::System,
+            ThemeMode::Light | ThemeMode::Named(_) => ThemeMode::System,
         };
         olivin_ui::set_theme_mode(mode, cx);
         self.save_settings(cx);
@@ -1486,7 +1488,8 @@ impl Workspace {
     /// The ribbon of icons at the far left: the vault, and the theme.
     fn ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
-        let mode = mode_name(theme_mode(cx));
+        let mode = theme_mode(cx);
+        let mode = mode_name(&mode);
         let switcher = ribbon_button("ribbon-switcher", IconName::GoToFile, "Quick switcher", &theme)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_switcher(window, cx)));
         let graph = ribbon_button("ribbon-graph", IconName::RepoForked, "Graph", &theme)
@@ -1560,8 +1563,7 @@ impl Workspace {
         let drag = |space| self.title_bar.drag_area(space);
 
         self.title_bar
-            .strip()
-            .bg(theme.tab_strip)
+            .strip(&theme)
             .child(named(
                 div()
                     .flex()
@@ -1916,7 +1918,7 @@ impl Workspace {
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
-            SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(*mode, cx),
+            SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(mode.clone(), cx),
             SettingsEvent::DeletedFiles(trash) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.deleted_files = *trash;
@@ -3223,11 +3225,12 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
 }
 
 /// The name of a theme mode, as the user reads it.
-fn mode_name(mode: ThemeMode) -> &'static str {
+fn mode_name(mode: &ThemeMode) -> &str {
     match mode {
         ThemeMode::System => "System",
         ThemeMode::Dark => "Dark",
         ThemeMode::Light => "Light",
+        ThemeMode::Named(name) => name,
     }
 }
 

@@ -57,7 +57,7 @@ fn header(cx: &App) -> impl IntoElement {
         .child(
             icon_button("switch-theme", IconName::ColorMode, cx)
                 .tooltip(tooltip("Switch the theme"))
-                .on_click(move |_, _, cx| set_theme_mode(next, cx)),
+                .on_click(move |_, _, cx| set_theme_mode(next.clone(), cx)),
         )
 }
 

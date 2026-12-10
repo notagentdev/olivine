@@ -129,8 +129,8 @@ impl TitleBar {
         }
     }
 
-    pub(crate) fn strip(&self) -> Div {
-        div().flex().items_center().flex_none().w_full().h(px(HEADER_HEIGHT)).when(
+    pub(crate) fn strip(&self, theme: &Theme) -> Div {
+        div().flex().items_center().flex_none().w_full().h(px(HEADER_HEIGHT)).bg(theme.tab_strip).when(
             self.platform == Platform::Linux,
             |strip| {
                 let title_bar = self.clone();

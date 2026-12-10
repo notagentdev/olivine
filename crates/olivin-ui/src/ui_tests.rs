@@ -75,24 +75,27 @@ fn clicking_the_icon_button_runs_its_handler(cx: &mut TestAppContext) {
 fn the_theme_follows_the_mode_and_the_system(cx: &mut TestAppContext) {
     cx.update(init);
     cx.update(|cx| {
+        let catalog = ThemeCatalog::default();
+        let dark = catalog.get("dark").expect("built-in dark");
+        let light = catalog.get("light").expect("built-in light");
         assert_eq!(theme_mode(cx), ThemeMode::Dark);
-        assert_eq!(theme(cx), &Theme::dark());
+        assert_eq!(theme(cx), dark);
 
         set_theme_mode(ThemeMode::Light, cx);
         assert_eq!(theme_mode(cx), ThemeMode::Light);
-        assert_eq!(theme(cx), &Theme::light());
+        assert_eq!(theme(cx), light);
 
         // A theme the user picked ignores the system.
         system_appearance_changed(WindowAppearance::Dark, cx);
-        assert_eq!(theme(cx), &Theme::light());
-        set_theme_mode(ThemeMode::Dark, cx);
+        assert_eq!(theme(cx), light);
+        set_theme_mode(ThemeMode::Named("dracula".into()), cx);
         system_appearance_changed(WindowAppearance::Light, cx);
-        assert_eq!(theme(cx), &Theme::dark());
+        assert_eq!(Some(theme(cx)), catalog.get("dracula"));
 
         set_theme_mode(ThemeMode::System, cx);
         system_appearance_changed(WindowAppearance::Dark, cx);
-        assert_eq!(theme(cx).appearance, Appearance::Dark);
+        assert_eq!(theme(cx), dark);
         system_appearance_changed(WindowAppearance::Light, cx);
-        assert_eq!(theme(cx).appearance, Appearance::Light);
+        assert_eq!(theme(cx), light);
     });
 }

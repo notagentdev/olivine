@@ -7,14 +7,16 @@ use std::path::PathBuf;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px};
 use olivin_editor::{EditorOptions, Mode};
-use olivin_ui::ThemeMode;
+use olivin_ui::{ThemeCatalog, ThemeMode, theme, theme_catalog};
 use olivin_vault::{AttachmentPlace, NewNotePlace, format, now};
 use serde_json::{Value, json};
 
 use crate::keys;
 use crate::root::Launch;
 use crate::settings_view::{FieldId, Section, SettingsView};
-use crate::ui_tests::{Fixture, click, editor_modes, opening, repaint, start, text, theme_mode, titles, workspace};
+use crate::ui_tests::{
+    Fixture, bounds, click, editor_modes, opening, repaint, start, text, theme_mode, titles, workspace,
+};
 use crate::workspace::Workspace;
 
 struct Setup {
@@ -196,14 +198,35 @@ fn the_editor_switches_reach_open_and_new_notes_and_are_written(cx: &mut TestApp
 #[gpui::test]
 fn the_theme_is_chosen(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
+    let folder = setup.file.with_file_name("themes");
+    fs::create_dir(&folder).expect("theme folder");
+    fs::write(folder.join("my-theme.json"), include_str!("../../olivin-ui/assets/themes/nord-light.json"))
+        .expect("custom theme file");
+    cx.update(|_, cx| cx.set_global(ThemeCatalog::load(&folder)));
     open_settings(cx, &setup);
     section(cx, "appearance");
+    let names = cx.read(|app| theme_catalog(app).names().map(str::to_owned).collect::<Vec<_>>());
+    let mut bottom = bounds(cx, "settings-body").top();
+    for name in std::iter::once("system").chain(names.iter().map(String::as_str)) {
+        let row = bounds(cx, &format!("settings-theme-{name}"));
+        assert!(row.top() >= bottom, "separate row for {name}");
+        bottom = row.bottom();
+    }
     click_on(cx, "settings-theme-light");
     assert_eq!(theme_mode(cx), ThemeMode::Light);
     assert_eq!(saved(&setup)["theme"], "light");
     click_on(cx, "settings-theme-dark");
     assert_eq!(theme_mode(cx), ThemeMode::Dark);
     assert_eq!(saved(&setup)["theme"], "dark");
+    click_on(cx, "settings-theme-dracula");
+    assert_eq!(theme_mode(cx), ThemeMode::Named("dracula".into()));
+    assert_eq!(cx.read(|app| theme(app).background), gpui::rgb(0x21222c).into());
+    assert_eq!(saved(&setup)["theme"], "dracula");
+    click_on(cx, "settings-theme-my-theme");
+    assert_eq!(cx.read(|app| theme(app).background), gpui::rgb(0xeceff4).into());
+    assert_eq!(saved(&setup)["theme"], "my-theme");
+    let mode = cx.read(|app| crate::settings::load_with_themes(&setup.file, theme_catalog(app)).theme);
+    assert_eq!(mode, ThemeMode::Named("my-theme".into()));
 }
 
 #[gpui::test]

@@ -1,8 +1,12 @@
-//! The two themes and the mode that picks between them.
+//! The theme bases and the mode that picks a theme file.
 
 use std::sync::LazyLock;
 
 use gpui::{App, Global, Hsla, WindowAppearance, rgb};
+
+mod files;
+
+pub use files::ThemeCatalog;
 
 /// Which of the two themes a window is drawn in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,30 +27,28 @@ impl From<WindowAppearance> for Appearance {
 }
 
 /// What the user picked: one theme, or the one the system uses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum ThemeMode {
     #[default]
     System,
     Dark,
     Light,
+    Named(String),
 }
 
 impl ThemeMode {
-    pub fn as_str(self) -> &'static str {
+    pub fn as_str(&self) -> &str {
         match self {
             Self::System => "system",
             Self::Dark => "dark",
             Self::Light => "light",
+            Self::Named(name) => name,
         }
     }
 
+    /// Picks a built-in theme or system mode by name.
     pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "system" => Some(Self::System),
-            "dark" => Some(Self::Dark),
-            "light" => Some(Self::Light),
-            _ => None,
-        }
+        DEFAULT_CATALOG.find_mode(name)
     }
 }
 
@@ -93,7 +95,7 @@ impl Hue {
 pub struct Theme {
     /// Which of the two this is.
     pub appearance: Appearance,
-    /// Editor, graph, whiteboard, the active tab.
+    /// Page: editor, graph, whiteboard.
     pub background: Hsla,
     /// Sidebars, menus, popovers, the status bar.
     pub surface: Hsla,
@@ -313,12 +315,19 @@ struct CurrentMode(ThemeMode);
 
 impl Global for CurrentMode {}
 
-static DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(Theme::dark);
+static DEFAULT_CATALOG: LazyLock<ThemeCatalog> = LazyLock::new(ThemeCatalog::default);
+static DEFAULT_THEME: LazyLock<Theme> =
+    LazyLock::new(|| DEFAULT_CATALOG.get("dark").cloned().unwrap_or_else(Theme::dark));
 
 /// Installs the theme. Call once at startup.
 pub fn init(cx: &mut App) {
-    cx.set_global(Theme::dark());
+    cx.set_global(DEFAULT_THEME.clone());
     cx.set_global(CurrentMode(ThemeMode::Dark));
+}
+
+/// The startup catalog; until the app supplies one, only built-ins are available.
+pub fn theme_catalog(cx: &App) -> &ThemeCatalog {
+    cx.try_global::<ThemeCatalog>().unwrap_or(&DEFAULT_CATALOG)
 }
 
 /// The current theme; the dark theme if [`init`] was not called.
@@ -327,13 +336,14 @@ pub fn theme(cx: &App) -> &Theme {
 }
 
 pub fn theme_mode(cx: &App) -> ThemeMode {
-    cx.try_global::<CurrentMode>().map(|mode| mode.0).unwrap_or(ThemeMode::Dark)
+    cx.try_global::<CurrentMode>().map(|mode| mode.0.clone()).unwrap_or(ThemeMode::Dark)
 }
 
 /// Picks a theme. [`ThemeMode::System`] follows the system's appearance.
 pub fn set_theme_mode(mode: ThemeMode, cx: &mut App) {
+    let mode = theme_catalog(cx).mode(mode.as_str());
+    install(resolved(&mode, cx.window_appearance()), cx);
     cx.set_global(CurrentMode(mode));
-    install(resolved(mode, cx.window_appearance()), cx);
 }
 
 /// Follows the system when the mode is [`ThemeMode::System`], and does nothing
@@ -342,20 +352,23 @@ pub fn system_appearance_changed(appearance: WindowAppearance, cx: &mut App) {
     if theme_mode(cx) != ThemeMode::System {
         return;
     }
-    install(Appearance::from(appearance), cx);
+    install(resolved(&ThemeMode::System, appearance), cx);
 }
 
-fn resolved(mode: ThemeMode, appearance: WindowAppearance) -> Appearance {
+fn resolved(mode: &ThemeMode, appearance: WindowAppearance) -> &str {
     match mode {
-        ThemeMode::System => Appearance::from(appearance),
-        ThemeMode::Dark => Appearance::Dark,
-        ThemeMode::Light => Appearance::Light,
+        ThemeMode::System => match Appearance::from(appearance) {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        },
+        _ => mode.as_str(),
     }
 }
 
 /// Swaps the theme and redraws every window in it.
-fn install(appearance: Appearance, cx: &mut App) {
-    cx.set_global(Theme::for_appearance(appearance));
+fn install(name: &str, cx: &mut App) {
+    let theme = theme_catalog(cx).get(name).unwrap_or(&DEFAULT_THEME).clone();
+    cx.set_global(theme);
     cx.refresh_windows();
 }
 
@@ -542,9 +555,11 @@ mod tests {
             WindowAppearance::Dark,
             WindowAppearance::VibrantDark,
         ] {
-            assert_eq!(resolved(ThemeMode::System, appearance), Appearance::from(appearance));
-            assert_eq!(resolved(ThemeMode::Dark, appearance), Appearance::Dark);
-            assert_eq!(resolved(ThemeMode::Light, appearance), Appearance::Light);
+            let system = if Appearance::from(appearance) == Appearance::Light { "light" } else { "dark" };
+            assert_eq!(resolved(&ThemeMode::System, appearance), system);
+            assert_eq!(resolved(&ThemeMode::Dark, appearance), "dark");
+            assert_eq!(resolved(&ThemeMode::Light, appearance), "light");
+            assert_eq!(resolved(&ThemeMode::Named("dracula".into()), appearance), "dracula");
         }
         assert_eq!(Appearance::from(WindowAppearance::VibrantLight), Appearance::Light);
         assert_eq!(Appearance::from(WindowAppearance::VibrantDark), Appearance::Dark);

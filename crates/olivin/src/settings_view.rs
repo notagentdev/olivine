@@ -14,6 +14,7 @@ use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorOptions, Mode};
 use olivin_ui::{
     FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon_button, theme,
+    theme_catalog,
 };
 use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, now};
 
@@ -462,7 +463,7 @@ impl SettingsView {
     }
 
     fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
-        self.theme = theme;
+        self.theme = theme.clone();
         cx.emit(SettingsEvent::Theme(theme));
         cx.notify();
     }
@@ -558,7 +559,7 @@ impl SettingsView {
     fn button(
         &self,
         key: &str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         chosen: bool,
         click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
@@ -574,7 +575,7 @@ impl SettingsView {
             .when(chosen, |button| button.bg(theme.control))
             .text_color(if chosen { theme.accent_text } else { theme.text_muted })
             .hover(|style| style.bg(theme.control_hover))
-            .child(label)
+            .child(label.into())
             .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
     }
 
@@ -861,31 +862,28 @@ impl SettingsView {
                 ]
             }
             Section::Appearance => {
-                let current = self.theme;
-                let buttons = vec![
-                    self.button(
-                        "settings-theme-system",
-                        "System",
-                        current == ThemeMode::System,
-                        |this, _, cx| this.set_theme(ThemeMode::System, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-theme-dark",
-                        "Dark",
-                        current == ThemeMode::Dark,
-                        |this, _, cx| this.set_theme(ThemeMode::Dark, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-theme-light",
-                        "Light",
-                        current == ThemeMode::Light,
-                        |this, _, cx| this.set_theme(ThemeMode::Light, cx),
-                        cx,
-                    ),
-                ];
-                vec![row("Theme", "System follows the appearance of the computer.", group(buttons).into_any_element())]
+                let catalog = theme_catalog(cx);
+                let modes: Vec<_> = catalog.names().map(|name| catalog.mode(name)).collect();
+                std::iter::once(ThemeMode::System)
+                    .chain(modes)
+                    .map(|mode| {
+                        let name = mode.as_str();
+                        let key = format!("settings-theme-{name}");
+                        let label = if mode == ThemeMode::System { "System" } else { name }.to_owned();
+                        self.button(
+                            &key,
+                            label,
+                            self.theme == mode,
+                            move |this, _, cx| this.set_theme(mode.clone(), cx),
+                            cx,
+                        )
+                        .w_full()
+                        .h(px(36.))
+                        .flex()
+                        .items_center()
+                        .into_any_element()
+                    })
+                    .collect()
             }
             Section::Hotkeys => self.hotkey_rows(window, cx),
             Section::Daily => vec![

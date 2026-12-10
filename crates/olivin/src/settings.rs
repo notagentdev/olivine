@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, io};
 
 use olivin_editor::{EditorOptions, Mode};
 use olivin_index::SearchSort;
-use olivin_ui::ThemeMode;
+use olivin_ui::{ThemeCatalog, ThemeMode};
 use olivin_vault::Trash;
 
 use crate::search_panel::{sort_from_key, sort_key};
@@ -162,15 +162,19 @@ pub(crate) fn path() -> PathBuf {
     dirs::config_dir().map_or_else(|| PathBuf::from("settings.json"), |dir| dir.join("olivin").join("settings.json"))
 }
 
-/// The settings in `file`, or the defaults when the file is missing, broken
-/// or holds a value no version of the app knows.
+#[cfg(test)]
 pub(crate) fn load_from(file: &Path) -> Settings {
+    load_with_themes(file, &ThemeCatalog::default())
+}
+
+/// The settings in `file`, or the defaults when the file is missing or broken.
+pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
     let text = std::fs::read_to_string(file).unwrap_or_default();
     let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_default();
     let options = EditorOptions::default();
     let flag = |key, default| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
     Settings {
-        theme: json.get("theme").and_then(|theme| theme.as_str()).and_then(ThemeMode::from_name).unwrap_or_default(),
+        theme: json.get("theme").and_then(|theme| theme.as_str()).map(|name| themes.mode(name)).unwrap_or_default(),
         editor_mode: match json.get("editor_mode").and_then(serde_json::Value::as_str) {
             Some("source") => Mode::Source,
             Some("reading") => Mode::Reading,
@@ -367,8 +371,21 @@ mod tests {
         assert_eq!(load_from(&file), Settings::default());
         written(&file, "{ not json");
         assert_eq!(load_from(&file), Settings::default());
-        written(&file, "{\"theme\": \"sepia\"}");
-        assert_eq!(load_from(&file), Settings::default());
+    }
+
+    #[test]
+    fn theme_names_are_read_from_settings() {
+        let (_dir, file) = temporary();
+        for (name, mode) in [
+            ("system", ThemeMode::System),
+            ("dark", ThemeMode::Dark),
+            ("light", ThemeMode::Light),
+            ("dracula", ThemeMode::Named("dracula".into())),
+            ("sepia", ThemeMode::Dark),
+        ] {
+            written(&file, &format!(r#"{{"theme": "{name}"}}"#));
+            assert_eq!(load_from(&file).theme, mode);
+        }
     }
 
     #[test]
