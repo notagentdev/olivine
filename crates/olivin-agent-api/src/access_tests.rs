@@ -1,4 +1,4 @@
-use crate::{Decision, Otherwise, Profile, check_rule, rule_for};
+use crate::{Decision, ErrorCode, Otherwise, Profile, check_rule, refusal, rule_for};
 
 fn profile(allow: &[&str], ask: &[&str], deny: &[&str], otherwise: Otherwise) -> Profile {
     Profile {
@@ -193,4 +193,38 @@ fn glob_normalizes_nfc_and_nfd_on_both_sides() {
     let nfd_deny = profile(&["*"], &[], &["files.*(A\u{0308}rzte/**)"], Otherwise::Deny);
     assert_eq!(nfd_deny.decide("files.read", Some("\u{00c4}rzte/note.md")), Decision::Deny);
     assert_eq!(nfd_deny.decide("files.read", Some("\u{00e4}rzte")), Decision::Deny);
+}
+
+#[test]
+fn a_deny_rule_is_what_refuses_the_call() {
+    let p = profile(&["*"], &[], &["files.read(Private/**)"], Otherwise::Ask);
+
+    assert!(p.denied_by_rule("files.read", Some("Private/x.md")));
+    assert!(!p.denied_by_rule("files.read", Some("Public/x.md")));
+    assert!(!p.denied_by_rule("files.write", Some("Private/x.md")));
+
+    let error = refusal(&p, "files.read", Some("Private/x.md"));
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.message, "a deny rule of the profile refuses files.read");
+    assert_eq!(error.needs, None);
+}
+
+#[test]
+fn without_a_deny_rule_the_refusal_names_the_rule_that_would_open_it() {
+    let p = profile(&["files.read(Public/**)"], &[], &[], Otherwise::Deny);
+
+    assert!(!p.denied_by_rule("files.read", Some("Private/x.md")));
+    let error = refusal(&p, "files.read", Some("Private/x.md"));
+    assert_eq!(error.message, "permission denied for files.read");
+    assert_eq!(error.needs, Some(rule_for("files.read", Some("Private/x.md"))));
+}
+
+#[test]
+fn an_allow_rule_does_not_open_what_a_deny_rule_closes() {
+    let p = profile(&["files.*"], &[], &["files.read(Private/**)"], Otherwise::Ask);
+
+    assert_eq!(p.decide("files.read", Some("Private/x.md")), Decision::Deny);
+    let error = refusal(&p, "files.read", Some("Private/x.md"));
+    assert_eq!(error.message, "a deny rule of the profile refuses files.read");
+    assert_eq!(error.needs, None);
 }

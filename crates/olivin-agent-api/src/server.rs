@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 use olivin_core::VaultPath;
 use serde_json::{Map, Value, json};
 
-use crate::access::{Decision, Profile, rule_for};
+use crate::access::{Decision, Profile, refusal, rule_for};
 use crate::endpoint::{Endpoint, write_endpoint};
 use crate::error::{API_VERSION, ApiError, ErrorCode};
 use crate::methods::{EVENT_KINDS, Method, ParamKind, Resource, method as lookup_method, methods_json};
@@ -139,6 +139,11 @@ impl Call {
     /// `decide("files.read", Some(path)) == Decision::Allow`: for every path in a result.
     pub fn may_read(&self, path: &str) -> bool {
         self.decide("files.read", Some(path)) == Decision::Allow
+    }
+
+    /// `refusal` of the access rules with the profile of this call: the error for a resource `decide` did not allow.
+    pub fn refusal(&self, method: &str, resource: Option<&str>) -> ApiError {
+        refusal(&self.profile, method, resource)
     }
 
     /// Sends the answer. A `Call` that is dropped without one answers `internal`.
@@ -959,10 +964,7 @@ fn decide_resources(
 
     for resource in &resources {
         match profile.decide(method_def.name, resource.as_deref()) {
-            Decision::Deny => {
-                let needs = rule_for(method_def.name, resource.as_deref());
-                return Err(ApiError::permission_denied(format!("permission denied for {}", method_def.name), needs));
-            }
+            Decision::Deny => return Err(refusal(profile, method_def.name, resource.as_deref())),
             Decision::Ask => to_ask.push(resource.clone()),
             Decision::Allow => {}
         }
