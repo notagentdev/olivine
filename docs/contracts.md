@@ -4374,3 +4374,63 @@ today. Links that exist are not rewritten, and a rename writes each link back in
 - The quick switcher and the link suggestions list it after every file that is not excluded.
 - Everything else treats it as any file: the file tree, backlinks and outgoing links, opening, links to it.
 - A change of the list takes effect at once: an open search, graph or list of mentions is made again.
+
+### Stage 8, fourth set: the mode in the status bar, new tabs in the background, the buttons of the ribbon
+
+Three more settings of the app (`settings.json`, crate `olivin`). What each option does is Obsidian's help, page
+"Settings" (o); a value marked (c) is chosen here.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `mode_in_status` | bool, `false` (c) | Editor, `mode-in-status` | "Show editing mode in status bar" | switch `settings-mode-in-status` |
+| `focus_new_tabs` | bool, `true` | Editor, `focus-new-tabs` | "Always focus new tabs" | switch `settings-focus-new-tabs` |
+| `ribbon_hidden` | list of names, empty | Interface, `ribbon-<name>` | the name of the button | switch `settings-ribbon-<name>` |
+
+- The two rows of the page Editor stand first on the page, "Always focus new tabs" above "Show editing mode in
+  status bar" (o: the order of the help page). The rows of the ribbon stand after "Show ribbon", under a heading
+  "Ribbon buttons", and only while "Show ribbon" is on (o).
+- The names of the ribbon buttons are `switcher`, `graph`, `whiteboard`, `theme`; the titles of their rows are the
+  tooltips of the buttons without a value ("Quick switcher", "Graph", "New whiteboard", "Theme"). A switch is on
+  while its name is not in `ribbon_hidden`. A name the app does not know is dropped when the file is read; the list
+  is written in the order above and the key is left out while the list is empty.
+- Events: `SettingsEvent::ModeInStatus(bool)`, `SettingsEvent::FocusNewTabs(bool)`,
+  `SettingsEvent::RibbonButton { name: &'static str, shown: bool }`. `settings.get` and `settings.set` of the agent
+  API know the three keys by the rules of the other keys.
+
+**What they do.**
+
+- *Mode in the status bar.* While the switch is on and the active tab of the focused group is a note, the status
+  bar holds one more entry at its right end (`status-mode`) with the name of the mode as the mode button of the view
+  header says it ("Live Preview", "Source mode", "Reading view"). A click on it does what a click on `editor-mode`
+  does. The status bar is drawn for this entry alone. Another kind of tab has no such entry.
+- *New tabs in the background.* While `focus_new_tabs` is off, every menu entry "Open in new tab" adds the tab and
+  leaves the active tab and the keyboard focus where they are (c: only these entries; a click in the file tree, the
+  quick switcher and a followed link switch to the tab as today). A file that already has a tab is switched to as
+  today (c).
+- *Ribbon buttons.* A button whose name is in `ribbon_hidden` is not drawn; the others close up. The commands and
+  keys behind the buttons are not touched.
+
+### Stage 8, fourth set: properties in the document (olivin-editor)
+
+Obsidian's option "Properties in document" (o) has the values visible, hidden and source. Olivine draws the front
+matter as source today and has no form for it in the document, so it gets two values: source and hidden.
+
+```rust
+impl Editor {
+    /// Hides the front matter block at the top of the note in Live Preview and in Reading view.
+    /// Source mode always draws it. `false` at the start.
+    pub fn set_properties_hidden(&mut self, hidden: bool, cx: &mut Context<Self>);
+    pub fn properties_hidden(&self) -> bool;
+}
+```
+
+- Hidden: the lines of the front matter block (its two edges and what is between them) take no height and draw
+  nothing, as the lines of a fold do, with no arrow and no chip. The first line after the block is the first line
+  of the note. The text is not changed: what is saved, copied and searched holds the block.
+- The caret does not go into the hidden block by the arrow keys, by a click or by "select all then move"; it obeys
+  the rules a fold has for its hidden lines. When the caret gets into the block by another way (a hit of the search
+  in the note, undo, an edit of the host), the block is drawn while a caret is in it, and hidden again when no caret
+  is in it.
+- A note with no front matter, a passage and a field of one line are not changed by the setter.
+- The folds of the note (`Editor::folds`, `set_folds`) do not list the block, and "fold all" and "unfold all" do not
+  touch it.
