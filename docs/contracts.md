@@ -2891,5 +2891,77 @@ The look is `docs/design.md`, "Window", "Themes".
   (`settings-theme-<name>`); a click sets the theme at once and saves it. The button of the ribbon goes on as
   before: system, dark, light.
 - Not built: a selector with a preview on the arrow keys; the colours of a theme file for Markdown and code
-  (`md…`, `syntax…`) in the editor; colours of the graph, of the whiteboard and of the eight hues from a theme
-  file; reading a custom file again while the app runs.
+  (`md…`, `syntax…`) in the editor; the eight hues, the six card colours and the nodes of tags and attachments
+  from a theme file (wave 10 says why); reading a custom file again while the app runs.
+
+## Stage 5, wave 10
+
+Four rules that the developer documentation of Obsidian states for its own app, checked against Olivin
+(2026-12-10). What Olivin did already is named, so that nobody builds it twice.
+
+### olivin-vault and olivin (the app): no write over a version the app has not seen
+
+Already so, no change: the rename of a property edits an open note through its editor and compares a note on disk
+with the text it read before it writes (`property_rename.rs`); passages and the composer compare before they write;
+a rename or a move saves every open tab first; a change on disk of an open file is `Ignore`, `Reload` or `Conflict`
+(`live::disk_change`); every write is atomic (`Vault::write`); front matter is edited by the three functions of
+`olivin-markdown` (`set_property`, `remove_property`, `rename_property`).
+
+New:
+
+- `olivin-vault`: `VaultError::Changed(VaultPath)`, shown as "<path> changed on disk". `Vault::replace(path,
+  expected, text)` reads the file; when it holds `expected` it writes `text` as `write` does; when it holds another
+  text it writes nothing and gives `Changed(path)`; a file that is not there gives the `Io` error of the read. Known:
+  a change by another program between that read and the write is not seen.
+- The app keeps, for every file that is open in a tab and that the tab can save, the **base**: the text it last
+  took from disk or wrote to disk. There is one base per file, also when the file is open in more than one tab. The
+  index of the session is no base: it follows the disk.
+- The save of a tab reads the file and then:
+  1. the file holds the base: the text of the tab is written;
+  2. the file holds the text of the tab: nothing is written, the tab is saved;
+  3. the file holds another text (it changed behind the tab, with or without a `Conflict` before): that text is
+     kept first as a snapshot (`Snapshots::take_forced`), also when file recovery is off (c: the outside version is
+     the user's data); then the text of the tab is written, and the status bar says "<file name> changed on disk;
+     that version is in the file recovery". When the snapshot cannot be taken, nothing is written, the tab stays
+     dirty and the status bar says why;
+  4. the file is not there: as before.
+  After a write or a reload the base is the text that is now on disk.
+- The link rewrite of a rename or a move writes each note with `replace` against the text it read; a note that
+  changed in between is in `failed`, as a note that cannot be written is.
+- Not built: a merge of the two versions; a dialog that asks which version to keep.
+
+### olivin-ui: the neutral colours of the graph and of the whiteboard follow the theme file
+
+More rows for the table of "themes from theme files" (wave 9). "n %" is as there.
+
+| Field | Value |
+|---|---|
+| `graph_node` | `colors.muted` |
+| `graph_node_unresolved` | `colors.dim` |
+| `graph_node_focused`, `graph_edge_highlight` | `colors.accent` |
+| `graph_text` | the text colour |
+| `graph_edge` | 17 % |
+| `canvas_dot` | on a dark page 12 % (the same as `border`), on a light page 28 % |
+| `canvas_card_border` | 30 % |
+
+The shares are those of the two bases, measured from their values (dark: 17.6, 12.8, 29.3; light: 16.7, 28.5,
+29.9). These fields keep the value of the base: `palette`, `canvas_colors`, `graph_node_tag`,
+`graph_node_attachment`, `highlight`, `scrim`, `shadow`. Why: a theme file has no set of hues (in `dark.json` the
+var `green` is `#8a8bbe`, a violet), and the card colour "1" of a whiteboard file means red in every theme.
+
+### olivin (the app): the header of a window that is not active
+
+The look is `docs/design.md`, "Window", "Title bar". The app draws the header and the strip again when the window
+becomes active or stops being active. One rule without gpui gives the opacity for "active" and "not active".
+
+### olivin (the app): a saved tab gets its view when it is shown
+
+- When a saved layout is applied (at the start, and by the commands that apply one), a tab that is not the active
+  tab of its group gets no view: its file is not read, no editor, whiteboard or graph is made for it. The strip
+  shows it with its title, its pin and its place as before.
+- The view is made when the tab is shown for the first time, as opening the file makes it. A file that is gone by
+  then is treated as a file that is gone when it is opened.
+- Everything that goes over the tabs treats a tab without a view as a tab with no unsaved text: save all, a change
+  on disk, a rename or a move (the tab follows its file), the rename of a property (its note is a note on disk),
+  closing, pinning, moving between groups, the capture of the layout (the tab stays in the layout).
+- Not built: a view that is dropped again after a time without use.

@@ -60,13 +60,16 @@ toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel 
 - Linux when the system draws the decorations: the header is as it was, below the title bar of the system.
 - Every part of the header that is no button and no tab moves the window. A double click there does what a double
   click on a title bar does on that system.
+- While the window is not the active window, everything in the header and in the strip (tabs, icons, caption
+  buttons) is drawn at an opacity of 0.5 (c). The colour of the header does not change.
 - The picker and the loading screen have the same strip at their top, 40 high, with nothing in it but the caption
   buttons where the app draws them: the window can be moved, minimised and closed on every screen.
 
 **Themes.** The colours come from a theme file (the format and the twelve built-in themes of NotMux; the rule is
 in `docs/contracts.md`, "Stage 5, wave 9"). The page, the header and the title bar have one colour: the page colour
 of the theme. Panels, hovered rows, buttons and lines are that colour mixed with a share of the text colour, so
-every theme gives the same steps. Where this file names a hex value of the dark or the light theme, it is the value
+every theme gives the same steps. The neutral colours of the graph and of the whiteboard (nodes, lines, text, dots, card
+borders) follow the same way; the hues (card colours, groups, tags) stay those of the base. Where this file names a hex value of the dark or the light theme, it is the value
 of the base that a theme file does not replace.
 
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
