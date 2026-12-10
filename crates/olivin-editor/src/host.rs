@@ -97,7 +97,13 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn paste_from_clipboard(&mut self, plain: bool, cx: &mut Context<Self>) {
+        if !plain && let Some(markdown) = self.pasted_markdown() {
+            let range = self.selection();
+            let changed = self.buffer.replace_range(range, &markdown);
+            self.after_edit(changed, cx);
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(text) = item.text() {
             let changed = if self.buffer.multiple() {

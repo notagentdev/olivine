@@ -32,7 +32,7 @@ fn empty_pair(ch: char) -> bool {
     matches!(ch, '(' | '[' | '{' | '"' | '\'' | '`')
 }
 
-fn in_code(syntax: &Syntax, selection: &Range<usize>) -> bool {
+pub(crate) fn in_code(syntax: &Syntax, selection: &Range<usize>) -> bool {
     let index = syntax.lines.partition_point(|line| line.range.end < selection.start);
     for line in syntax.lines.iter().skip(index).take_while(|line| line.range.start <= selection.end) {
         if matches!(line.kind, LineKind::Fence | LineKind::Code) {

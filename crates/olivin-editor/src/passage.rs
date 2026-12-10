@@ -60,6 +60,7 @@ impl Live {
             let mut editor = Editor::new(text, cx);
             editor.code_font.clone_from(&host.code_font);
             editor.tab_width = host.tab_width;
+            editor.html_paste.clone_from(&host.html_paste);
             editor.strict_line_breaks = host.strict_line_breaks;
             editor.passages.parent = Some(host.focus_handle.clone());
             editor.state.borrow_mut().embed.set_nested(true);
@@ -339,6 +340,14 @@ impl Editor {
             live.view.update(cx, |editor, cx| editor.set_tab_width(self.tab_width, cx));
         }
         self.state.borrow().embed.set_tab_width(self.tab_width, cx);
+    }
+
+    pub(crate) fn set_passage_html_paste(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            let source = self.html_paste.clone();
+            live.view.update(cx, |editor, cx| editor.set_html_paste(source.clone(), cx));
+        }
+        self.state.borrow().embed.set_html_paste(&self.html_paste, cx);
     }
 
     pub(crate) fn set_passage_strict_line_breaks(&self, cx: &mut App) {

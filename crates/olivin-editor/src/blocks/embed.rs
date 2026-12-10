@@ -185,6 +185,12 @@ impl State {
         }
     }
 
+    pub(crate) fn set_html_paste(&self, source: &Option<crate::HtmlSource>, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_html_paste(source.clone(), cx));
+        }
+    }
+
     pub(crate) fn set_strict_line_breaks(&self, strict: bool, cx: &mut App) {
         for (_, live) in self.live.values() {
             live.view.update(cx, |child, cx| child.set_strict_line_breaks(strict, cx));

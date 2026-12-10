@@ -139,7 +139,7 @@ fn single_line_and_passage_do_not_emit_attachments(cx: &mut TestAppContext) {
     cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, vec![1]))));
     for editor in [&child, &input] {
         editor.update(cx, |v, cx| {
-            v.paste_from_clipboard(cx);
+            v.paste_from_clipboard(false, cx);
             v.drop_paths(vec!["a.png".into()], point(px(0.), px(0.)), cx);
         });
     }
