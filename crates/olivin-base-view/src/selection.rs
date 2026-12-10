@@ -89,6 +89,27 @@ pub(crate) fn note_key(property: &str) -> Option<&str> {
     (!key.is_empty()).then_some(key)
 }
 
+/// The stored value need not be the same as the link's display label.
+fn stored_text(value: &Value) -> String {
+    match value {
+        Value::Link(link) => {
+            let heading = link.heading.as_ref().map_or_else(String::new, |heading| format!("#{heading}"));
+            let label = link.display.as_ref().map_or_else(String::new, |label| format!("|{}", label.display()));
+            format!("[[{}{heading}{label}]]", link.target)
+        }
+        Value::Url(url) => url.address.clone(),
+        _ => value.display(),
+    }
+}
+
+pub(crate) fn group_property(value: &Value) -> Option<PropertyValue> {
+    match value {
+        Value::Null => None,
+        Value::List(items) => Some(PropertyValue::List(items.iter().map(stored_text).collect())),
+        _ => Kind::of(value).parse(&stored_text(value)),
+    }
+}
+
 fn field_text(value: &Value) -> String {
     match value {
         Value::List(items) => items.iter().map(Value::display).collect::<Vec<_>>().join(", "),

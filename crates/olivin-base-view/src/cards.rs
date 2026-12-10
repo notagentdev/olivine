@@ -2,7 +2,7 @@ use std::path::Path;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    Context, Div, InteractiveElement, MouseButton, ObjectFit, ParentElement, Pixels, Stateful,
+    App, Context, Div, InteractiveElement, MouseButton, ObjectFit, ParentElement, Pixels, Stateful,
     StatefulInteractiveElement, Styled, StyledImage, div, img, px, rgb,
 };
 use olivin_bases::expr::Value;
@@ -49,6 +49,11 @@ pub(crate) fn positive_option(view: &View, key: &str, fallback: f32) -> f32 {
         .unwrap_or(fallback)
 }
 
+pub(crate) fn card_surface(cx: &App) -> Div {
+    let colors = theme(cx);
+    div().bg(colors.surface).border_1().border_color(colors.border).rounded(RADIUS_M).overflow_hidden()
+}
+
 impl BaseView {
     pub(crate) fn cover<'a>(&self, row: &'a Row) -> Option<Cover<'a>> {
         match row.cells.get(self.cover_column?)? {
@@ -86,16 +91,11 @@ impl BaseView {
         let target = row.path.clone();
         let menu = target.clone();
         let colors = theme(cx);
-        div()
+        card_surface(cx)
             .id(("base-card", index))
             .w(width)
             .flex_none()
             .debug_selector(|| format!("base-card:{}", row.path.as_str()))
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.border)
-            .rounded(RADIUS_M)
-            .overflow_hidden()
             .cursor_pointer()
             .hover(|d| d.border_color(colors.accent))
             .on_click(cx.listener(move |_, click: &gpui::ClickEvent, _, cx| {

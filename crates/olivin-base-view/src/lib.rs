@@ -1,6 +1,7 @@
 //! Draws a base result and reports interactions to the host without changing the vault.
 
 mod cards;
+mod kanban;
 mod list;
 mod selection;
 mod table;
@@ -28,9 +29,15 @@ pub enum BaseViewEvent {
     OpenUrl(String),
     SetProperty { path: VaultPath, key: String, value: Option<PropertyValue> },
     MoveFile { path: VaultPath, folder: Option<VaultPath> },
-    NewNote { properties: Vec<(String, PropertyValue)> },
+    NewNote { properties: Vec<(String, PropertyValue)>, place: NotePlace },
     ViewChanged(View),
     Menu { menu: BaseMenu, position: Point<Pixels> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotePlace {
+    Host,
+    Folder(Option<VaultPath>),
 }
 
 #[derive(Clone, Debug)]
@@ -50,6 +57,7 @@ pub struct BaseView {
     sources: Vec<String>,
     pictures: HashMap<String, WebPicture>,
     table: table::Table,
+    board: kanban::Board,
 }
 
 impl BaseView {
@@ -64,11 +72,13 @@ impl BaseView {
             sources: Vec::new(),
             pictures: HashMap::new(),
             table: table::Table::default(),
+            board: kanban::Board::default(),
         }
     }
 
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>) {
         let same_view = self.view.kind == view.kind && self.view.name == view.name;
+        self.board.reset();
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
@@ -162,6 +172,11 @@ impl Render for BaseView {
         if self.kind() == "cards" {
             return body.child(self.render_cards(cx));
         }
+        if self.kind() == "kanban" {
+            return body
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.board_key(e, window, cx)))
+                .child(self.render_board(window, cx));
+        }
         body.child(
             div()
                 .px(px(16.))
@@ -175,6 +190,8 @@ impl Render for BaseView {
 
 #[cfg(test)]
 mod cards_tests;
+#[cfg(test)]
+mod kanban_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
