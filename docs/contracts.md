@@ -4259,3 +4259,72 @@ impl Theme {
 the theme, before "Font size": the swatch `settings-accent-default`, then one per hue in the order of `Hue::ALL`
 (`settings-accent-<name>`). A click picks, saves and recolours at once. The pick is applied when the settings are
 read at the start.
+
+### Stage 8, third set: Markdown links, excluded files
+
+Two more settings need a part below the app first. Their rows and effects in the app are a later task.
+
+**olivin-index: the whole text of a new link.**
+
+```rust
+/// The syntax of a link the app writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkStyle {
+    /// `[[target]]`
+    #[default]
+    Wiki,
+    /// `[text](target.md)`
+    Markdown,
+}
+
+/// What a new link is made of, besides the two files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NewLink<'a> {
+    pub format: LinkFormat,
+    pub style: LinkStyle,
+    /// The part after `#`: a heading, or `^id` for a block.
+    pub heading: Option<&'a str>,
+    /// The display text.
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
+impl LinkIndex {
+    /// The whole text of a new link to `to`, written in the note `from`.
+    pub fn link_markup(&self, to: &VaultPath, from: &VaultPath, link: &NewLink) -> String;
+}
+```
+
+- `Wiki`: `[[target]]`, with `#heading` and `|alias` where given, and `!` in front for an embed. The target is
+  `link_text_as(to, from, link.format)`.
+- `Markdown`: `[text](destination)`, with `!` in front for an embed. The text is the alias; without an alias it is
+  the file name of `to`, without `.md` for a note. The destination is `link_text_as(to, from, link.format)`, with
+  `.md` added for a note, then `#heading` where given, escaped the way `rename_edits` writes the destination of a
+  Markdown link (the angle bracket form where it holds white space).
+- For every style, format, heading, alias and embed: `olivin_markdown::parse` of a note that is only this text
+  finds one link over the whole text, of the same kind, with the same heading and embed, with the alias as given
+  (for `Markdown` without an alias: the text), and its target resolves to `to` from `from`. The limit of
+  `link_text_as` holds here too.
+
+**olivin-vault: excluded files.**
+
+```rust
+pub struct VaultConfig {
+    // …
+    /// Folders and files the user keeps out of search, suggestions and the graph: paths from the vault root.
+    pub excluded: Vec<String>,
+}
+
+impl VaultConfig {
+    /// Whether `path` is one of the entries of `excluded` or lies below one.
+    pub fn is_excluded(&self, path: &VaultPath) -> bool;
+}
+```
+
+- An entry is the path of a folder or of a file from the vault root: `Archive`, `Projects/Old`, `Notes/draft.md`.
+- In the config file: the key `excluded`, an array of strings. `load` takes `\` as `/`, trims every entry and
+  the `/` at its ends, and drops empty entries and repeats; the order stays. A value that is no array reads as
+  empty; an entry that is no string is left out. `save` writes the array; an empty list writes no key. Unknown
+  keys survive as today. `PartialEq` of `VaultConfig` compares `excluded` too.
+- `is_excluded` ignores case: `Archive` excludes `Archive`, `archive/a.md` and `Archive/Sub/b.md`, and not
+  `Archives/a.md`.
