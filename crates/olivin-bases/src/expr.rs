@@ -9,6 +9,7 @@ mod regex;
 mod value;
 
 pub use calendar::{DateValue, Duration};
+pub(crate) use eval::Eval;
 pub use eval::Scope;
 pub use parser::{Expr, ParseError, parse};
 pub use regex::RegexValue;
