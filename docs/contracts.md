@@ -3083,6 +3083,34 @@ variant, `Scope` (the row's file, `this`, the formulas, the `Files`, the clock),
 - Order and style on write: the five top-level keys in the order above, then the unknown keys; a text is quoted
   only where YAML needs it; parse of the written text gives the same `BaseFile`.
 
+### olivin-bases: the rows of a view (`query`)
+
+One call gives everything a layout draws: `query::run(base, view, files, this, now, search) -> ViewResult`.
+
+- **Rows.** Every file of `files` for which the filter of the base and the filter of the view are both true (a
+  missing filter is true; `and`, `or`, `not` as the file gives them; a value counts as true by `isTruthy`).
+- **Columns.** The properties of `order`, in order. A cell is the value of the property for the file of the row: a
+  note property, a file property or a formula. The name of a column is its `displayName`, else the property
+  without `note.` (c).
+- **Sort.** By the entries of `sort` in order, each `ASC` or `DESC`, by `Value::compare`; rows that are equal keep
+  the order of their paths. No `sort`: by path.
+- **Search.** With a search text, only rows of which one shown cell contains the text, case ignored.
+- **Limit.** The first `limit` rows after filter, search and sort.
+- **Groups.** With `groupBy`: one group per value of the property (a list value puts the row into one group, the
+  group of the whole list (c)), ordered by the value in the direction given; rows without a value are the group
+  with no value. With `groupOrder`: only the groups listed, in that order; `null` in it is the group with no
+  value; an empty list shows no group. Without `groupBy` the result is one group without a key.
+- **Summaries.** For each property in `summaries` of the view: the named summary over the values of that column,
+  once for all rows and once per group. The fifteen names of the page (Average, Min, Max, Sum, Range, Median,
+  Stddev for numbers; Earliest, Latest, Range for dates; Checked, Unchecked for booleans; Empty, Filled, Unique
+  for all) are built in; any other name is a formula of the top-level `summaries`, with `values` as the list.
+- **Errors do not stop a view.** An expression that does not parse (a filter, a formula, a summary) is reported
+  once in `ViewResult::problems` with its place (`filters`, `views[0].filters`, `formulas.ppu`) and its message. A
+  filter that does not parse lets every row pass; a formula that does not parse gives an error value in its cells.
+- **Cost.** Each expression is parsed once per run. The work is linear in the number of files for a base without
+  `file.backlinks`. A run over 10,000 files with three filters and two formulas is measured once in a test that
+  prints the time.
+
 ### olivin-web-view: a web page as a gpui element
 
 A native web view of the system (WKWebView on macOS, WebView2 on Windows) is a child of the window. **It is drawn
