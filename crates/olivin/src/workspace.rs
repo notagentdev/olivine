@@ -1905,9 +1905,9 @@ impl Workspace {
             hover(links_shown),
         )
         .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
-        let split = self.groups.is_split();
         let title = self.title_bar.layout(window);
-        let right_panel = if split && links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
+        let right_panel = if links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
         let right_content = CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
         let right_width = right_panel.max(right_content);
         let drag = |space| self.title_bar.drag_area(space);
@@ -1923,10 +1923,7 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(if self.ribbon_shown() { RIBBON_WIDTH } else { 0. }
-                        + self.sidebar_width
-                        + title.left_inset
-                        + if split { SPLITTER_WIDTH } else { 0. }))
+                    .w(px(ribbon + self.sidebar_width + SPLITTER_WIDTH))
                     .pl(px(FLOAT_GAP + title.left_inset))
                     .child(files)
                     .child(search)
@@ -1934,7 +1931,7 @@ impl Workspace {
                     .child(named(drag(div().flex_1().h_full()), "header-drag")),
                 "header-left",
             ))
-            .child(self.group_strips(widths, title.left_inset, right_width - right_panel, cx))
+            .child(self.group_strips(widths, right_width - right_panel, cx))
             .child(
                 div()
                     .flex()
