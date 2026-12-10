@@ -463,6 +463,9 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         ("font_size", json!(18), json!(18)),
         ("font_size", json!(31), json!(30)),
         ("accent", json!("blue"), json!("blue")),
+        ("mode_in_status", json!(true), json!(true)),
+        ("focus_new_tabs", json!(false), json!(false)),
+        ("ribbon_hidden", json!(["theme", "switcher"]), json!(["switcher", "theme"])),
     ] {
         call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap();
         let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
@@ -470,9 +473,22 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
         assert_eq!(got[key], expected, "live {key}");
         assert_eq!(saved[key], expected, "saved {key}");
     }
-    let error = call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("font_size")), ("value", json!(16.0))]))
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidParams);
+    for (key, value) in [
+        ("font_size", json!(16.0)),
+        ("mode_in_status", json!("true")),
+        ("focus_new_tabs", json!(0)),
+        ("ribbon_hidden", json!("switcher")),
+        ("ribbon_hidden", json!(["switcher", "other"])),
+    ] {
+        let error =
+            call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidParams, "{key}");
+    }
+    call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("ribbon_hidden")), ("value", json!([]))])).unwrap();
+    let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(&settings_file).unwrap()).unwrap();
+    assert!(got.get("ribbon_hidden").is_none());
+    assert!(saved.get("ribbon_hidden").is_none());
 
     // 34. web.open (now that web_viewer_links is true)
     assert_eq!(

@@ -1,7 +1,10 @@
 //! The user's settings, one small JSON file beside the vault list.
 
 use std::path::{Path, PathBuf};
-use std::{collections::BTreeMap, io};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 
 use olivin_editor::{EditorOptions, Mode};
 use olivin_index::{LinkFormat, SearchSort};
@@ -21,6 +24,14 @@ pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
 pub(crate) const MAX_FONT_SIZE: u32 = 30;
+
+/// The ribbon button names, settings row keys and titles, in ribbon order.
+pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 4] = [
+    ("switcher", "ribbon-switcher", "Quick switcher"),
+    ("graph", "ribbon-graph", "Graph"),
+    ("whiteboard", "ribbon-whiteboard", "New whiteboard"),
+    ("theme", "ribbon-theme", "Theme"),
+];
 
 pub(crate) fn link_format_name(format: LinkFormat) -> &'static str {
     match format {
@@ -136,6 +147,9 @@ pub(crate) struct Settings {
     pub tab_header: bool,
     /// Whether the strip of buttons at the left edge of the window is drawn.
     pub ribbon: bool,
+    pub ribbon_hidden: BTreeSet<&'static str>,
+    pub mode_in_status: bool,
+    pub focus_new_tabs: bool,
     pub link_format: LinkFormat,
     pub update_links: bool,
     pub use_wikilinks: bool,
@@ -176,6 +190,9 @@ impl Default for Settings {
             confirm_delete: false,
             tab_header: true,
             ribbon: true,
+            ribbon_hidden: BTreeSet::new(),
+            mode_in_status: false,
+            focus_new_tabs: true,
             link_format: LinkFormat::default(),
             update_links: true,
             use_wikilinks: true,
@@ -294,6 +311,18 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         confirm_delete: flag("confirm_delete", false),
         tab_header: flag("tab_header", true),
         ribbon: flag("ribbon", true),
+        ribbon_hidden: json
+            .get("ribbon_hidden")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|value| {
+                let name = value.as_str()?;
+                RIBBON_BUTTONS.iter().find_map(|&(known, _, _)| (known == name).then_some(known))
+            })
+            .collect(),
+        mode_in_status: flag("mode_in_status", false),
+        focus_new_tabs: flag("focus_new_tabs", true),
         link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
             Some("relative") => LinkFormat::Relative,
             Some("absolute") => LinkFormat::Absolute,
@@ -335,7 +364,7 @@ fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
 
 /// Serializes `settings` to the JSON object stored in the settings file.
 pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
-    serde_json::json!({
+    let mut json = serde_json::json!({
         "theme": settings.theme.as_str(),
         "editor_mode": editor_mode_name(settings.editor_mode),
         "sidebar_width": settings.sidebar_width.round(),
@@ -365,12 +394,23 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "confirm_delete": settings.confirm_delete,
         "tab_header": settings.tab_header,
         "ribbon": settings.ribbon,
+        "mode_in_status": settings.mode_in_status,
+        "focus_new_tabs": settings.focus_new_tabs,
         "link_format": link_format_name(settings.link_format),
         "update_links": settings.update_links,
         "use_wikilinks": settings.use_wikilinks,
         "font_size": settings.font_size,
         "accent": accent_name(settings.accent),
-    })
+    });
+    if let Some(fields) = json.as_object_mut().filter(|_| !settings.ribbon_hidden.is_empty()) {
+        let hidden: Vec<_> = RIBBON_BUTTONS
+            .iter()
+            .map(|&(name, _, _)| name)
+            .filter(|name| settings.ribbon_hidden.contains(name))
+            .collect();
+        fields.insert("ribbon_hidden".into(), serde_json::json!(hidden));
+    }
+    json
 }
 
 /// Writes `settings` to `file`, creating the folder around it when it is not there.
@@ -556,9 +596,9 @@ mod tests {
         assert_eq!(settings.links_width, MAX_PANEL_WIDTH);
     }
 
-    /// The seven switches added with the page Interface: their key, their default, and where it is kept.
+    /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 7] = [
+    const SWITCHES: [Switch; 9] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
@@ -566,10 +606,12 @@ mod tests {
         ("confirm_delete", false, |settings| settings.confirm_delete),
         ("tab_header", true, |settings| settings.tab_header),
         ("ribbon", true, |settings| settings.ribbon),
+        ("mode_in_status", false, |settings| settings.mode_in_status),
+        ("focus_new_tabs", true, |settings| settings.focus_new_tabs),
     ];
 
     #[test]
-    fn a_file_without_the_seven_switches_has_their_defaults() {
+    fn a_file_without_the_switches_has_their_defaults() {
         let (_dir, file) = temporary();
         written(&file, "{}");
         let settings = load_from(&file);
@@ -580,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn each_of_the_seven_switches_reads_back_both_ways() {
+    fn each_switch_reads_back_both_ways() {
         let (_dir, file) = temporary();
         for (key, default, get) in SWITCHES {
             for value in [!default, default] {
@@ -639,7 +681,22 @@ mod tests {
     }
 
     #[test]
-    fn the_seven_switches_round_trip_through_json() {
+    fn hidden_ribbon_buttons_keep_only_known_names_in_ribbon_order() {
+        let (_dir, file) = temporary();
+        written(&file, r#"{"ribbon_hidden":["theme",1,"whiteboard","other","graph","graph","switcher"]}"#);
+        let settings = load_from(&file);
+        save_to(&file, &settings).unwrap();
+        assert_eq!(read_json(&file)["ribbon_hidden"], serde_json::json!(["switcher", "graph", "whiteboard", "theme"]));
+        assert_eq!(load_from(&file), settings);
+
+        written(&file, r#"{"ribbon_hidden":["other"]}"#);
+        let settings = load_from(&file);
+        assert!(settings.ribbon_hidden.is_empty());
+        assert!(to_json(&settings).get("ribbon_hidden").is_none());
+    }
+
+    #[test]
+    fn the_switches_round_trip_through_json() {
         let settings = Settings {
             fold_headings: false,
             fold_indent: false,
@@ -648,6 +705,8 @@ mod tests {
             confirm_delete: true,
             tab_header: false,
             ribbon: false,
+            mode_in_status: true,
+            focus_new_tabs: false,
             ..Settings::default()
         };
         let json = to_json(&settings);

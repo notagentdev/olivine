@@ -219,6 +219,14 @@ impl Target {
     }
 }
 
+/// Where to put a file that has no tab yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FileOpen {
+    Focused,
+    Right,
+    Background,
+}
+
 /// The view a tab keeps alive while other tabs are shown.
 enum TabKind {
     Parked,
@@ -714,7 +722,17 @@ impl Workspace {
         self.open_file(path, false, window, cx);
     }
 
+    fn open_menu_tab(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        let open = if self.focus_new_tabs() { FileOpen::Focused } else { FileOpen::Background };
+        self.open_file_with(path, open, window, cx);
+    }
+
     fn open_file(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_file_with(path, if right { FileOpen::Right } else { FileOpen::Focused }, window, cx);
+    }
+
+    fn open_file_with(&mut self, path: &VaultPath, open: FileOpen, window: &mut Window, cx: &mut Context<Self>) {
+        let right = open == FileOpen::Right;
         let target = Target::File(path.clone());
         if let Some(index) = self.tab_of(&target) {
             if right && path.kind() == FileKind::Note {
@@ -727,7 +745,17 @@ impl Workspace {
         }
         let Some((kind, save)) = self.build_view(&target, false, window, cx) else { return };
         let group = self.open_group(right, window, cx);
-        self.push_tab(target, kind, save, group, window, cx);
+        if open == FileOpen::Background {
+            // Do not replace an active empty tab, or change the group's selection.
+            let index = self.tabs.len();
+            self.tabs.push(Tab { kind, save, ..Tab::new(group, target) });
+            self.connect_view(index, window, cx);
+            self.refresh_group_bars(cx);
+            self.layout_changed(cx);
+            cx.notify();
+        } else {
+            self.push_tab(target, kind, save, group, window, cx);
+        }
     }
 
     fn build_view(
@@ -1616,6 +1644,14 @@ impl Workspace {
         self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
     }
 
+    fn ribbon_button_shown(&self, name: &str) -> bool {
+        self.ribbon_shown() && self.settings.as_ref().is_none_or(|(_, settings)| !settings.ribbon_hidden.contains(name))
+    }
+
+    fn focus_new_tabs(&self) -> bool {
+        self.settings.as_ref().is_none_or(|(_, settings)| settings.focus_new_tabs)
+    }
+
     /// Writes the workspace's current settings, keeping the hotkeys it read.
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some((file, settings)) = &mut self.settings else { return };
@@ -1658,6 +1694,20 @@ impl Workspace {
         self.apply_editor_mode(mode, cx);
         self.save_settings(cx);
         cx.notify();
+    }
+
+    fn editor_mode_control(&self) -> (IconName, &'static str) {
+        match self.editor_mode {
+            Mode::LivePreview => (IconName::Book, "Live Preview"),
+            Mode::Source => (IconName::Code, "Source mode"),
+            Mode::Reading => (IconName::Eye, "Reading view"),
+        }
+    }
+
+    fn click_editor_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_editor_mode(cx);
+        // Typing goes on in the note, even if the chrome took the keys.
+        self.focus_active(window, cx);
     }
 
     /// Puts every open note editor into `mode`; the ones opened later get it
@@ -1861,11 +1911,11 @@ impl Workspace {
             .bg(theme.surface)
             .border_r_1()
             .border_color(theme.border)
-            .child(switcher)
-            .child(graph)
-            .child(whiteboard)
+            .children(self.ribbon_button_shown("switcher").then_some(switcher))
+            .children(self.ribbon_button_shown("graph").then_some(graph))
+            .children(self.ribbon_button_shown("whiteboard").then_some(whiteboard))
             .child(div().flex_1())
-            .child(theme_button)
+            .children(self.ribbon_button_shown("theme").then_some(theme_button))
             .into_any_element()
     }
 
@@ -2023,20 +2073,12 @@ impl Workspace {
                 div().flex_none().text_color(colour).child(text).into_any_element()
             })
             .collect();
-        let mode = match self.editor_mode {
-            Mode::LivePreview => (IconName::Book, "Live Preview"),
-            Mode::Source => (IconName::Code, "Source mode"),
-            Mode::Reading => (IconName::Eye, "Reading view"),
-        };
+        let mode = self.editor_mode_control();
         let note = matches!(tab, Some(Tab { kind: TabKind::Note(_), .. }));
         let mode_button = note.then(|| {
             chrome_icon_button("editor-mode", mode.0, &theme, theme.text_muted, theme.text)
                 .tooltip(olivin_ui::tooltip(mode.1))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.toggle_editor_mode(cx);
-                    // The header took the keys when it was pressed; typing goes on in the note.
-                    this.focus_active(window, cx);
-                }))
+                .on_click(cx.listener(|this, _, window, cx| this.click_editor_mode(window, cx)))
                 .into_any_element()
         });
 
@@ -2074,8 +2116,15 @@ impl Workspace {
             .into_any_element()
     }
 
+    fn status_mode(&self) -> Option<&'static str> {
+        let tab = self.active.and_then(|index| self.tabs.get(index))?;
+        (matches!(tab.kind, TabKind::Note(_))
+            && self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status))
+        .then(|| self.editor_mode_control().1)
+    }
+
     /// What the active tab holds. Keep the box outside a native page's bounds.
-    fn status_box(&self, footer: bool, height: f32, cx: &App) -> Option<AnyElement> {
+    fn status_box(&self, footer: bool, height: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = theme(cx).clone();
         let entries: Vec<AnyElement> = self
             .status_entries(cx)
@@ -2089,7 +2138,16 @@ impl Workspace {
             })
             .collect();
 
-        if footer && entries.is_empty() {
+        let mode = self.status_mode().map(|label| {
+            named(div(), "status-mode")
+                .flex_none()
+                .cursor_pointer()
+                .text_color(theme.text_muted)
+                .hover(|style| style.text_color(theme.text))
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| this.click_editor_mode(window, cx)))
+        });
+        if footer && entries.is_empty() && mode.is_none() {
             return None;
         }
         Some(
@@ -2111,6 +2169,7 @@ impl Workspace {
                 "status",
             )
             .children(entries)
+            .children(mode)
             .into_any_element(),
         )
     }
@@ -2257,6 +2316,13 @@ impl Workspace {
             confirm_delete,
             tab_header,
             ribbon,
+            ribbon_hidden: self
+                .settings
+                .as_ref()
+                .map(|(_, settings)| settings.ribbon_hidden.clone())
+                .unwrap_or_default(),
+            mode_in_status: self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status),
+            focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
             link_format: self.link_format,
             update_links: self.session.update_links(),
@@ -2320,6 +2386,25 @@ impl Workspace {
             SettingsEvent::Ribbon(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.ribbon = *on;
+                }
+            }
+            SettingsEvent::ModeInStatus(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.mode_in_status = *on;
+                }
+            }
+            SettingsEvent::FocusNewTabs(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.focus_new_tabs = *on;
+                }
+            }
+            SettingsEvent::RibbonButton { name, shown } => {
+                if let Some((_, settings)) = &mut self.settings {
+                    if *shown {
+                        settings.ribbon_hidden.remove(name);
+                    } else {
+                        settings.ribbon_hidden.insert(name);
+                    }
                 }
             }
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(mode.clone(), cx),
@@ -2905,7 +2990,7 @@ impl Workspace {
         match event {
             SidebarEvent::Open(path) => self.open_path(path, window, cx),
             SidebarEvent::OpenRight(path) => self.open_file(path, true, window, cx),
-            SidebarEvent::OpenNewTab(path) => self.open_path(path, window, cx),
+            SidebarEvent::OpenNewTab(path) => self.open_menu_tab(path, window, cx),
             SidebarEvent::NewNote => self.create_default_note(window, cx),
             SidebarEvent::NewCanvas => self.create_canvas(None, "Untitled", window, cx),
             SidebarEvent::OpenGraph => self.open_graph(window, cx),

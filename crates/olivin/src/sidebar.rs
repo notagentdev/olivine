@@ -179,6 +179,7 @@ impl MenuAction {
 struct Menu {
     target: Option<(VaultPath, bool)>,
     at: Point<Pixels>,
+    previous_focus: Option<FocusHandle>,
 }
 
 /// An open rename: the row whose name a field replaced.
@@ -649,7 +650,11 @@ impl Sidebar {
         let at = menu_at(position, *self.area.borrow(), items);
         self.rename = None;
         self.sort_menu = false;
-        self.menu = Some(Menu { target, at });
+        let previous_focus = match self.menu.take() {
+            Some(menu) => menu.previous_focus,
+            None => window.focused(cx),
+        };
+        self.menu = Some(Menu { target, at, previous_focus });
         window.focus(&self.focus_handle);
         cx.notify();
     }
@@ -724,9 +729,19 @@ impl Sidebar {
 
     /// What choosing `action` asks the app for.
     pub(crate) fn choose(&mut self, action: &MenuAction, window: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        let menu = self.menu.take();
         match action {
-            MenuAction::OpenNewTab(path) => cx.emit(SidebarEvent::OpenNewTab(path.clone())),
+            MenuAction::OpenNewTab(path) => {
+                // The menu borrowed the focus for Escape. Return it before asking the workspace to open.
+                if let Some(menu) = menu {
+                    if let Some(previous) = menu.previous_focus {
+                        window.focus(&previous);
+                    } else {
+                        window.blur();
+                    }
+                }
+                cx.emit(SidebarEvent::OpenNewTab(path.clone()));
+            }
             MenuAction::OpenRight(path) => cx.emit(SidebarEvent::OpenRight(path.clone())),
             MenuAction::Rename(path) => self.begin_rename(path, window, cx),
             MenuAction::Delete(path) => cx.emit(SidebarEvent::Delete(path.clone())),

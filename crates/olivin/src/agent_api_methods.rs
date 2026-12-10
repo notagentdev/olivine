@@ -1069,7 +1069,7 @@ impl Workspace {
         let Some(map) = obj.as_object_mut() else {
             return Err(ApiError::new(ErrorCode::Failed, "settings is not an object"));
         };
-        if !map.contains_key(key) {
+        if key != "ribbon_hidden" && !map.contains_key(key) {
             return Err(ApiError::new(ErrorCode::NotFound, format!("unknown setting: {key}")));
         }
         map.insert(key.to_owned(), value.clone());
@@ -1079,6 +1079,8 @@ impl Workspace {
         let valid = match key {
             "link_format" => value.is_string(),
             "font_size" => value.is_i64() || value.is_u64(),
+            // Every supplied name must survive cleaning; the file orders them canonically.
+            "ribbon_hidden" => value.as_array().is_some_and(|names| names.len() == next.ribbon_hidden.len()),
             _ => roundtrip.get(key).is_some_and(|kept| settings_values_match(value, kept)),
         };
         if !valid {
@@ -1105,6 +1107,16 @@ impl Workspace {
             "confirm_delete" => SettingsEvent::ConfirmDelete(next.confirm_delete),
             "tab_header" => SettingsEvent::TabHeader(next.tab_header),
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
+            "mode_in_status" => SettingsEvent::ModeInStatus(next.mode_in_status),
+            "focus_new_tabs" => SettingsEvent::FocusNewTabs(next.focus_new_tabs),
+            "ribbon_hidden" => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.ribbon_hidden = next.ribbon_hidden;
+                }
+                self.save_settings(cx);
+                cx.notify();
+                return Ok(json!({}));
+            }
             "link_format" => SettingsEvent::LinkFormat(next.link_format),
             "update_links" => SettingsEvent::UpdateLinks(next.update_links),
             "use_wikilinks" => SettingsEvent::UseWikilinks(next.use_wikilinks),
