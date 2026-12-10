@@ -1,2 +1,162 @@
 //! A web page inside a gpui window: a native web view placed where its element is laid out.
 //! Contract: `docs/contracts.md`, "Stage 6: Bases and the web viewer".
+
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Task, Window};
+
+#[cfg(any(test, target_os = "macos", target_os = "windows"))]
+mod events;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod native;
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[path = "unsupported.rs"]
+mod native;
+mod page;
+
+use page::{NativeHost, Page};
+
+const BLANK: &str = "about:blank";
+
+/// Changes reported by the native page.
+#[derive(Debug, PartialEq, Eq)]
+pub enum WebViewEvent {
+    Address(String),
+    Title(String),
+    Loading(bool),
+}
+
+impl EventEmitter<WebViewEvent> for WebView {}
+
+pub(crate) trait NativeView {
+    fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool;
+    fn set_visible(&self, visible: bool) -> bool;
+    fn focus_parent(&self);
+    fn load(&self, address: &str);
+    fn evaluate(&self, script: &str);
+}
+
+type Native = (Box<dyn NativeView>, Task<()>);
+
+/// A page backed by a native window child, or a stand-in if no child can be built.
+pub struct WebView {
+    host: Result<Rc<RefCell<NativeHost>>, String>,
+    address: String,
+    title: Option<String>,
+    loading: bool,
+    shown: bool,
+}
+
+impl WebView {
+    /// Never fails. When the native child is missing, [`Self::unavailable`] explains why.
+    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let address = approved_address(address).unwrap_or_default();
+        let native = native::build(&address, window, cx);
+        Self::with_native(address, native)
+    }
+
+    fn with_native(address: String, native: Result<Native, String>) -> Self {
+        Self {
+            host: native.map(|(view, events)| Rc::new(RefCell::new(NativeHost::new(view, events)))),
+            address,
+            title: None,
+            loading: false,
+            shown: false,
+        }
+    }
+
+    /// Requests an allowed address. The requested address is available even without a native page.
+    pub fn load(&mut self, address: &str, cx: &mut Context<Self>) {
+        let Some(address) = approved_address(address) else { return };
+        if address != self.address {
+            self.address = address;
+            cx.notify();
+        }
+        if let Ok(host) = &self.host {
+            host.borrow().native().load(&self.address);
+        }
+    }
+
+    pub fn back(&mut self, _cx: &mut Context<Self>) {
+        self.evaluate("history.back();");
+    }
+
+    pub fn forward(&mut self, _cx: &mut Context<Self>) {
+        self.evaluate("history.forward();");
+    }
+
+    pub fn reload(&mut self, _cx: &mut Context<Self>) {
+        self.evaluate("location.reload();");
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
+    pub fn loading(&self) -> bool {
+        self.loading
+    }
+
+    /// Allows the native child to show when the element is painted in an unclipped area.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
+        if self.shown != shown {
+            self.shown = shown;
+            if !shown && let Ok(host) = &self.host {
+                host.borrow_mut().hide();
+            }
+            cx.notify();
+        }
+    }
+
+    /// The owner's last visibility request, not the visibility of the native child.
+    pub fn shown(&self) -> bool {
+        self.shown
+    }
+
+    pub fn unavailable(&self) -> Option<&str> {
+        self.host.as_ref().err().map(String::as_str)
+    }
+
+    fn evaluate(&self, script: &str) {
+        if let Ok(host) = &self.host {
+            host.borrow().native().evaluate(script);
+        }
+    }
+}
+
+impl Render for WebView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Page::new(self, cx)
+    }
+}
+
+/// Trims the input, prefixes an address without a scheme, and rejects empty input.
+pub fn normalize_address(text: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        None
+    } else if text.contains("://") || text.starts_with("about:") {
+        Some(text.to_owned())
+    } else {
+        Some(format!("https://{text}"))
+    }
+}
+
+fn allows_navigation(address: &str) -> bool {
+    address == BLANK
+        || address
+            .split_once("://")
+            .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+}
+
+fn approved_address(text: &str) -> Option<String> {
+    normalize_address(text).filter(|address| allows_navigation(address))
+}
+
+#[cfg(test)]
+mod web_view_tests;

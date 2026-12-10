@@ -1,0 +1,321 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use async_channel::Sender;
+use gpui::{AnyView, Entity, Modifiers, TestAppContext, VisualTestContext, div, point, prelude::*, px, size};
+
+use super::*;
+use crate::events::{NativeMessage, listen};
+
+#[derive(Debug, PartialEq, Eq)]
+enum Call {
+    Bounds(Bounds<Pixels>),
+    Visible(bool),
+    FocusParent,
+    Load(String),
+    Script(String),
+    Drop,
+}
+
+type Calls = Rc<RefCell<Vec<Call>>>;
+
+struct Fake(Calls);
+
+impl NativeView for Fake {
+    fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {
+        self.0.borrow_mut().push(Call::Bounds(bounds));
+        true
+    }
+
+    fn set_visible(&self, visible: bool) -> bool {
+        self.0.borrow_mut().push(Call::Visible(visible));
+        true
+    }
+
+    fn focus_parent(&self) {
+        self.0.borrow_mut().push(Call::FocusParent);
+    }
+
+    fn load(&self, address: &str) {
+        self.0.borrow_mut().push(Call::Load(address.to_owned()));
+    }
+
+    fn evaluate(&self, script: &str) {
+        self.0.borrow_mut().push(Call::Script(script.to_owned()));
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.0.borrow_mut().push(Call::Drop);
+    }
+}
+
+fn fake(cx: &mut Context<WebView>, calls: Calls, receive: async_channel::Receiver<NativeMessage>) -> WebView {
+    WebView::with_native(BLANK.to_owned(), Ok((Box::new(Fake(calls)), listen(receive, cx))))
+}
+
+fn message(send: &Sender<NativeMessage>, event: WebViewEvent) {
+    send.try_send(NativeMessage::Event(event)).unwrap();
+}
+
+struct Holder {
+    page: Option<Entity<WebView>>,
+    include: bool,
+    cached: bool,
+    top: Pixels,
+}
+
+impl Render for Holder {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let page = self.page.as_ref().filter(|_| self.include).map(|page| {
+            let any = AnyView::from(page.clone());
+            if self.cached { any.cached(div().size_full().style().clone()) } else { any }
+        });
+        div().size_full().relative().child(
+            div()
+                .absolute()
+                .left(px(20.0))
+                .top(px(20.0))
+                .w(px(100.0))
+                .h(px(80.0))
+                .overflow_hidden()
+                .child(div().absolute().left(px(10.0)).top(self.top).w(px(150.0)).h(px(70.0)).children(page)),
+        )
+    }
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.draw(cx).clear());
+}
+
+fn update_holder(holder: &Entity<Holder>, cx: &mut VisualTestContext, update: impl FnOnce(&mut Holder)) {
+    cx.update(|_, cx| {
+        holder.update(cx, |holder, cx| {
+            update(holder);
+            cx.notify();
+        })
+    });
+    frame(cx);
+}
+
+fn shown(page: &Entity<WebView>, cx: &mut VisualTestContext, shown: bool) {
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            page.set_shown(shown, cx);
+            assert_eq!(page.shown(), shown);
+        })
+    });
+}
+
+fn cut_page_bounds() -> Bounds<Pixels> {
+    Bounds::new(point(px(30.0), px(35.0)), size(px(90.0), px(65.0)))
+}
+
+#[test]
+fn normalize_and_filter_addresses() {
+    for (input, expected) in [
+        ("", None),
+        (" \t\n ", None),
+        (" example.com ", Some("https://example.com")),
+        ("http://a", Some("http://a")),
+        ("about:blank", Some("about:blank")),
+        ("about:other", Some("about:other")),
+        ("file:///somewhere", Some("file:///somewhere")),
+    ] {
+        assert_eq!(normalize_address(input).as_deref(), expected);
+    }
+    for address in ["http://a", "https://a", "HTTPS://a", "about:blank"] {
+        assert!(allows_navigation(address), "{address}");
+    }
+    for address in ["file:///a", "javascript:void(0)", "data:text/html,test", "mailto:a@b", "about:srcdoc", "ftp://a"] {
+        assert!(!allows_navigation(address), "{address}");
+    }
+}
+
+#[gpui::test]
+fn only_the_included_unclipped_page_is_visible(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let (_send, receive) = async_channel::unbounded();
+    let (holder, cx) = cx.add_window_view(|_, cx| Holder {
+        page: Some(cx.new(|cx| fake(cx, calls.clone(), receive))),
+        include: true,
+        cached: false,
+        top: px(15.0),
+    });
+    let page = cx.update(|_, cx| holder.read(cx).page.clone().unwrap());
+    frame(cx);
+    assert!(!cx.update(|_, cx| page.read(cx).shown()));
+    assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds())]);
+
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            page.set_shown(true, cx);
+            assert!(page.shown());
+            assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds())]);
+        })
+    });
+    frame(cx);
+    frame(cx);
+    shown(&page, cx, true);
+    frame(cx);
+    assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds()), Call::Visible(true)]);
+
+    shown(&page, cx, false);
+    frame(cx);
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [Call::Bounds(cut_page_bounds()), Call::Visible(true), Call::FocusParent, Call::Visible(false),]
+    );
+    calls.borrow_mut().clear();
+
+    shown(&page, cx, true);
+    frame(cx);
+    update_holder(&holder, cx, |view| view.include = false);
+    assert!(cx.update(|_, cx| page.read(cx).shown()));
+    assert_eq!(calls.borrow().as_slice(), [Call::Visible(true), Call::FocusParent, Call::Visible(false)]);
+    calls.borrow_mut().clear();
+
+    update_holder(&holder, cx, |view| view.include = true);
+    update_holder(&holder, cx, |view| view.top = px(85.0));
+    assert_eq!(calls.borrow().as_slice(), [Call::Visible(true), Call::FocusParent, Call::Visible(false)]);
+    assert!(cx.update(|_, cx| page.read(cx).shown()));
+    calls.borrow_mut().clear();
+
+    update_holder(&holder, cx, |view| view.top = px(15.0));
+    drop(page);
+    update_holder(&holder, cx, |view| view.page = None);
+    assert_eq!(calls.borrow().as_slice(), [Call::Visible(true), Call::FocusParent, Call::Visible(false), Call::Drop]);
+}
+
+#[gpui::test]
+fn cached_page_keeps_its_child_and_releases_focus_on_an_outside_press(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let (_send, receive) = async_channel::unbounded();
+    let (holder, cx) = cx.add_window_view(|_, cx| Holder {
+        page: Some(cx.new(|cx| {
+            let mut page = fake(cx, calls.clone(), receive);
+            page.set_shown(true, cx);
+            page
+        })),
+        include: true,
+        cached: true,
+        top: px(15.0),
+    });
+    frame(cx);
+    update_holder(&holder, cx, |_| {});
+    cx.simulate_click(cut_page_bounds().center(), Modifiers::none());
+    assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds()), Call::Visible(true)]);
+    // Inside the original layout rectangle, but outside its clipped native bounds.
+    cx.simulate_click(point(px(121.0), px(40.0)), Modifiers::none());
+    assert_eq!(calls.borrow_mut().pop(), Some(Call::FocusParent));
+    update_holder(&holder, cx, |view| view.include = false);
+    assert_eq!(
+        calls.borrow().as_slice(),
+        [Call::Bounds(cut_page_bounds()), Call::Visible(true), Call::FocusParent, Call::Visible(false),]
+    );
+}
+
+#[gpui::test]
+fn hidden_page_paints_its_title_and_address(cx: &mut TestAppContext) {
+    let (send, receive) = async_channel::unbounded();
+    let (page, cx) = cx.add_window_view(|_, cx| fake(cx, Calls::default(), receive));
+    cx.update(|_, cx| page.update(cx, |page, cx| page.set_shown(true, cx)));
+    message(&send, WebViewEvent::Title("Page title".to_owned()));
+    message(&send, WebViewEvent::Address("https://new.example".to_owned()));
+    cx.run_until_parked();
+    frame(cx);
+    assert!(cx.debug_bounds("web-title: Page title").is_none());
+    shown(&page, cx, false);
+    frame(cx);
+    let title = cx.debug_bounds("web-title: Page title").unwrap();
+    let address = cx.debug_bounds("web-address: https://new.example").unwrap();
+    assert_eq!(title.size.width, address.size.width);
+    assert!(address.size.width <= px(480.0));
+    let gap = address.top() - title.bottom();
+    assert!((px(5.0)..=px(7.0)).contains(&gap));
+}
+
+#[gpui::test]
+fn unavailable_page_paints_the_reason_and_updates_its_address(cx: &mut TestAppContext) {
+    let (page, cx) = cx.add_window_view(|_, _| WebView::with_native(String::new(), Err("No native page".to_owned())));
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            assert_eq!(page.address(), "");
+            page.set_shown(true, cx);
+            page.load("example.com", cx);
+            assert_eq!(page.address(), "https://example.com");
+            assert_eq!(page.unavailable(), Some("No native page"));
+        })
+    });
+    frame(cx);
+    assert!(cx.debug_bounds("web-address: https://example.com").is_some());
+    assert!(cx.debug_bounds("web-reason: No native page").is_some());
+}
+
+#[gpui::test]
+fn native_messages_update_state_and_emit_events(cx: &mut TestAppContext) {
+    let (send, receive) = async_channel::unbounded();
+    let (page, cx) = cx.add_window_view(|_, cx| fake(cx, Calls::default(), receive));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&page, move |page, event: &WebViewEvent, cx| {
+            let page = page.read(cx);
+            match event {
+                WebViewEvent::Address(address) => assert_eq!(page.address(), address),
+                WebViewEvent::Title(title) => assert_eq!(page.title(), Some(title.as_str())),
+                WebViewEvent::Loading(loading) => assert_eq!(page.loading(), *loading),
+            }
+            events.borrow_mut().push(format!("{event:?}"));
+        })
+    });
+    cx.update(|_, cx| page.update(cx, |page, cx| page.load("requested.example", cx)));
+    message(&send, WebViewEvent::Loading(true));
+    cx.run_until_parked();
+    assert!(cx.update(|_, cx| page.read(cx).loading()));
+    message(&send, WebViewEvent::Address("file:///a".to_owned()));
+    message(&send, WebViewEvent::Address("https://redirect.example".to_owned()));
+    message(&send, WebViewEvent::Title("Redirect".to_owned()));
+    message(&send, WebViewEvent::Loading(false));
+    cx.run_until_parked();
+    assert_eq!(
+        events.borrow().as_slice(),
+        ["Loading(true)", r#"Address("https://redirect.example")"#, r#"Title("Redirect")"#, "Loading(false)",]
+    );
+}
+
+#[gpui::test]
+fn commands_and_allowed_popups_reach_the_same_child(cx: &mut TestAppContext) {
+    let (send, receive) = async_channel::unbounded();
+    let calls = Calls::default();
+    let (page, cx) = cx.add_window_view(|_, cx| fake(cx, calls.clone(), receive));
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            page.back(cx);
+            page.forward(cx);
+            page.reload(cx);
+            page.load("example.com", cx);
+            page.load("file:///a", cx);
+            assert_eq!(page.address(), "https://example.com");
+        })
+    });
+    send.try_send(NativeMessage::Open("file:///a".to_owned())).unwrap();
+    send.try_send(NativeMessage::Open("https://popup.example".to_owned())).unwrap();
+    cx.run_until_parked();
+    let controls: Vec<_> = std::mem::take(&mut *calls.borrow_mut())
+        .into_iter()
+        .filter(|call| matches!(call, Call::Load(_) | Call::Script(_)))
+        .collect();
+    assert_eq!(
+        controls,
+        [
+            Call::Script("history.back();".to_owned()),
+            Call::Script("history.forward();".to_owned()),
+            Call::Script("location.reload();".to_owned()),
+            Call::Load("https://example.com".to_owned()),
+            Call::Load("https://popup.example".to_owned()),
+        ]
+    );
+    assert!(cx.update(|_, cx| page.read(cx).address() == "https://popup.example"));
+}
