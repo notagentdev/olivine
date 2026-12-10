@@ -3447,7 +3447,9 @@ to the vault and ad blocking of the web viewer; a page inside a whiteboard card;
   goes back to where it was.
 - While it is open it counts in `Workspace::content_covered`.
 - The menu bar (`keys.rs`): "About Olivine" is the first entry of the application menu "Olivine", a separator below
-  it, then "Quit Olivine". On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
+  it, then "Open settings" (`app:open-settings`, the place a macOS user looks for the settings), a separator, then
+  "Quit Olivine". The foot of the sidebar has a button that sends the same action (`docs/design.md`, "Foot"): a
+  click opens the settings, a click while they are open closes them, as the key does. On macOS this is the system's menu bar. On Windows and Linux gpui 0.2.2 only stores the
   menus and the app draws none, so there the command palette is the way to the dialog.
 
 ## Stage 6, beside the waves: whiteboards keep their links on a rename
