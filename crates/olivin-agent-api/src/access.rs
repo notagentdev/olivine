@@ -1,3 +1,4 @@
+use icu_normalizer::ComposingNormalizerBorrowed;
 use serde::{Deserialize, Serialize};
 
 use crate::methods::{Access, has_group, method as lookup_method};
@@ -67,9 +68,20 @@ impl Profile {
 }
 
 /// The rule that allows exactly this call: `files.write(Projects/x.md)`; without a resource `workspace.tabs`.
+/// `*`, `?` and `\` of the resource are written with a `\` in front, so the rule matches this one resource and no
+/// other: for the resource `**` it is `files.delete(\*\*)`. An agent cannot get a wide rule out of an `Ask`.
 pub fn rule_for(method: &str, resource: Option<&str>) -> String {
     match resource {
-        Some(resource) => format!("{method}({resource})"),
+        Some(resource) => {
+            let mut escaped = String::with_capacity(resource.len());
+            for ch in resource.chars() {
+                if matches!(ch, '*' | '?' | '\\') {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
+            format!("{method}({escaped})")
+        }
         None => method.to_string(),
     }
 }
@@ -147,7 +159,7 @@ fn rule_matches(rule: &str, method: &str, resource: Option<&str>) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum GlobToken {
     Any,
     Star,
@@ -160,6 +172,10 @@ fn tokenize_glob(pattern: &str) -> Vec<GlobToken> {
     let mut chars = pattern.chars().peekable();
     while let Some(ch) = chars.next() {
         match ch {
+            '\\' => match chars.next() {
+                Some(escaped) => tokens.push(GlobToken::Char(escaped)),
+                None => tokens.push(GlobToken::Char('\\')),
+            },
             '*' if chars.peek() == Some(&'*') => {
                 chars.next();
                 tokens.push(GlobToken::Any);
@@ -172,18 +188,24 @@ fn tokenize_glob(pattern: &str) -> Vec<GlobToken> {
     tokens
 }
 
+fn normalize_for_glob(text: &str) -> String {
+    let nfc = ComposingNormalizerBorrowed::new_nfc();
+    nfc.normalize(text).to_lowercase()
+}
+
 fn glob_matches(pattern: &str, value: &str) -> bool {
-    let pat_lower = pattern.to_lowercase();
-    let val_chars: Vec<char> = value.to_lowercase().chars().collect();
-    if match_tokens(&tokenize_glob(&pat_lower), &val_chars) {
+    let pat_norm = normalize_for_glob(pattern);
+    let val_chars: Vec<char> = normalize_for_glob(value).chars().collect();
+    let tokens = tokenize_glob(&pat_norm);
+    if match_tokens(&tokens, &val_chars) {
         return true;
     }
-    let mut stripped = pat_lower.as_str();
-    while let Some(prefix) = stripped.strip_suffix("/**") {
-        if match_tokens(&tokenize_glob(prefix), &val_chars) {
+    let mut slice = tokens.as_slice();
+    while let Some(prefix) = slice.strip_suffix(&[GlobToken::Char('/'), GlobToken::Any]) {
+        if match_tokens(prefix, &val_chars) {
             return true;
         }
-        stripped = prefix;
+        slice = prefix;
     }
     false
 }

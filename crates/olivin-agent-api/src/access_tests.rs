@@ -146,3 +146,51 @@ fn rule_for_and_profile_problem() {
     p.deny.push("bogus.method".to_string());
     assert!(p.problem().is_some());
 }
+
+#[test]
+fn rule_for_escapes_wildcards_and_glob_backslash_matches_literally() {
+    assert_eq!(rule_for("files.delete", Some("**")), r"files.delete(\*\*)");
+    assert_eq!(rule_for("commands.run", Some("*")), r"commands.run(\*)");
+    assert_eq!(rule_for("commands.run", Some(r"a?b\c*d")), r"commands.run(a\?b\\c\*d)");
+
+    let p = profile(
+        &[
+            r"files.read(star\*name.md)",
+            r"files.write(q\?mark.md)",
+            r"commands.run(back\\slash)",
+            r"commands.run(trail\)",
+            r"files.delete(Private/\*\*)",
+        ],
+        &[],
+        &[],
+        Otherwise::Deny,
+    );
+
+    assert_eq!(p.decide("files.read", Some("star*name.md")), Decision::Allow);
+    assert_eq!(p.decide("files.read", Some("starXname.md")), Decision::Deny);
+    assert_eq!(p.decide("files.read", Some("starname.md")), Decision::Deny);
+
+    assert_eq!(p.decide("files.write", Some("q?mark.md")), Decision::Allow);
+    assert_eq!(p.decide("files.write", Some("qamark.md")), Decision::Deny);
+
+    assert_eq!(p.decide("commands.run", Some(r"back\slash")), Decision::Allow);
+    assert_eq!(p.decide("commands.run", Some(r"back\\slash")), Decision::Deny);
+
+    assert_eq!(p.decide("commands.run", Some(r"trail\")), Decision::Allow);
+    assert_eq!(p.decide("commands.run", Some("trail")), Decision::Deny);
+
+    assert_eq!(p.decide("files.delete", Some("Private/**")), Decision::Allow);
+    assert_eq!(p.decide("files.delete", Some("Private")), Decision::Deny);
+    assert_eq!(p.decide("files.delete", Some("Private/a.md")), Decision::Deny);
+}
+
+#[test]
+fn glob_normalizes_nfc_and_nfd_on_both_sides() {
+    let nfc_deny = profile(&["*"], &[], &["files.*(\u{00c4}rzte/**)"], Otherwise::Deny);
+    assert_eq!(nfc_deny.decide("files.read", Some("A\u{0308}rzte/note.md")), Decision::Deny);
+    assert_eq!(nfc_deny.decide("files.read", Some("a\u{0308}rzte")), Decision::Deny);
+
+    let nfd_deny = profile(&["*"], &[], &["files.*(A\u{0308}rzte/**)"], Otherwise::Deny);
+    assert_eq!(nfd_deny.decide("files.read", Some("\u{00c4}rzte/note.md")), Decision::Deny);
+    assert_eq!(nfd_deny.decide("files.read", Some("\u{00e4}rzte")), Decision::Deny);
+}
