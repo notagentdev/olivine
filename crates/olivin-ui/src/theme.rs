@@ -302,6 +302,35 @@ impl Theme {
             Hue::Pink => pink,
         }
     }
+
+    /// This theme with the accent `hue`: the four accent fields are replaced,
+    /// nothing else.
+    pub fn with_accent(&self, hue: Hue) -> Theme {
+        let accent = self.hue(hue);
+        // Black or white, whichever reads better on the accent.
+        let (on_accent, shift) = if contrast(Hsla::black(), accent) >= contrast(Hsla::white(), accent) {
+            (Hsla::black(), 0.05)
+        } else {
+            (Hsla::white(), -0.05)
+        };
+        // The hover moves away from the text on the accent.
+        let accent_hover = Hsla { l: (accent.l + shift).clamp(0.0, 1.0), ..accent };
+        Theme { accent, on_accent, accent_hover, accent_text: self.readable(accent), ..self.clone() }
+    }
+
+    /// `accent` moved in steps of 0.02 towards the lightness of the text until it
+    /// reads on the page, at most as far as the text itself.
+    fn readable(&self, accent: Hsla) -> Hsla {
+        let delta = self.text.l - accent.l;
+        let steps = (delta.abs() / 0.02).ceil();
+        let mut accent_text = accent;
+        let mut step = 0.0;
+        while contrast(accent_text, self.background) < 4.5 && step < steps {
+            step += 1.0;
+            accent_text.l = accent.l + (step * 0.02).min(delta.abs()).copysign(delta);
+        }
+        accent_text
+    }
 }
 
 /// A palette colour at `alpha`, for the ones the contract fades.
@@ -314,6 +343,11 @@ fn faded(hex: u32, alpha: f32) -> Hsla {
 struct CurrentMode(ThemeMode);
 
 impl Global for CurrentMode {}
+
+/// The accent the user picked, so [`install`] keeps it while the theme changes.
+struct CurrentAccent(Option<Hue>);
+
+impl Global for CurrentAccent {}
 
 static DEFAULT_CATALOG: LazyLock<ThemeCatalog> = LazyLock::new(ThemeCatalog::default);
 static DEFAULT_THEME: LazyLock<Theme> =
@@ -337,6 +371,22 @@ pub fn theme(cx: &App) -> &Theme {
 
 pub fn theme_mode(cx: &App) -> ThemeMode {
     cx.try_global::<CurrentMode>().map(|mode| mode.0.clone()).unwrap_or(ThemeMode::Dark)
+}
+
+/// The accent the user picked; `None` is the accent of the theme.
+pub fn accent(cx: &App) -> Option<Hue> {
+    cx.try_global::<CurrentAccent>().and_then(|accent| accent.0)
+}
+
+/// Picks the accent and redraws every window. `None` gives the accent of the
+/// theme back.
+pub fn set_accent(accent: Option<Hue>, cx: &mut App) {
+    if self::accent(cx) == accent {
+        return;
+    }
+    cx.set_global(CurrentAccent(accent));
+    let mode = theme_mode(cx);
+    install(resolved(&mode, cx.window_appearance()), cx);
 }
 
 /// Picks a theme. [`ThemeMode::System`] follows the system's appearance.
@@ -368,6 +418,10 @@ fn resolved(mode: &ThemeMode, appearance: WindowAppearance) -> &str {
 /// Swaps the theme and redraws every window in it.
 fn install(name: &str, cx: &mut App) {
     let theme = theme_catalog(cx).get(name).unwrap_or(&DEFAULT_THEME).clone();
+    let theme = match accent(cx) {
+        Some(hue) => theme.with_accent(hue),
+        None => theme,
+    };
     cx.set_global(theme);
     cx.refresh_windows();
 }
@@ -631,6 +685,57 @@ mod tests {
         assert_eq!(Hue::from_name("Pink"), Some(Hue::Pink));
         assert_eq!(Hue::from_name("teal"), None);
         assert_eq!(Hue::from_name(""), None);
+    }
+
+    #[test]
+    fn an_accent_follows_the_four_rules() {
+        // Blue on the dark theme: the accent is the palette's blue, lightness 0.5039,
+        // which reads at 4.15 on the page.
+        let theme = Theme::dark();
+        let accented = theme.with_accent(Hue::Blue);
+        assert_eq!(accented.accent, hex(0x027aff));
+        // Black on the blue reaches 5.23, white only 4.01.
+        assert_eq!(accented.on_accent, Hsla::black());
+        // Lighter under black text, by 0.05.
+        assert!(close(accented.accent_hover.l, 0.5539216));
+        // Steps of 0.02 towards the text stop at the first that reads: 4.62 at 0.5439,
+        // while one step less (0.5239) is 4.38.
+        assert!(close(accented.accent_text.l, 0.5439216));
+        assert!(contrast(accented.accent_text, theme.background) >= 4.5);
+        assert!(contrast(Hsla { l: 0.52392155, ..accented.accent }, theme.background) < 4.5);
+
+        // Blue on the light theme reads on the page as it is; white goes on it, so the
+        // hover is darker.
+        let theme = Theme::light();
+        let accented = theme.with_accent(Hue::Blue);
+        assert_eq!(accented.accent, hex(0x086ddd));
+        assert_eq!(accented.on_accent, Hsla::white());
+        assert!(close(accented.accent_hover.l, accented.accent.l - 0.05));
+        assert_eq!(accented.accent_text, accented.accent);
+    }
+
+    #[test]
+    fn every_theme_takes_any_accent_and_keeps_it_readable() {
+        let catalog = ThemeCatalog::default();
+        for name in catalog.names() {
+            let theme = catalog.get(name).expect("a theme the catalog lists");
+            for hue in Hue::ALL {
+                let accented = theme.with_accent(hue);
+                let case = format!("{name} {hue:?}");
+                assert_eq!(accented.accent, theme.hue(hue), "{case}");
+                assert!(contrast(accented.on_accent, accented.accent) >= 4.5, "{case}");
+                assert!(contrast(accented.on_accent, accented.accent_hover) >= 4.5, "{case}");
+                assert!(contrast(accented.accent_text, theme.background) >= 4.5, "{case}");
+                assert_eq!(accented.palette, theme.palette, "{case}");
+                assert_eq!(accented.appearance, theme.appearance, "{case}");
+
+                for ((field, one), (_, other)) in palette(theme).iter().zip(&palette(&accented)) {
+                    if !matches!(*field, "accent" | "accent_hover" | "accent_text" | "on_accent") {
+                        assert_eq!(one, other, "{case} changed {field}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
