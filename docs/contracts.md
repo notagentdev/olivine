@@ -4328,3 +4328,47 @@ impl VaultConfig {
   keys survive as today. `PartialEq` of `VaultConfig` compares `excluded` too.
 - `is_excluded` ignores case: `Archive` excludes `Archive`, `archive/a.md` and `Archive/Sub/b.md`, and not
   `Archives/a.md`.
+
+### Stage 8, third set: the settings "Use Wikilinks" and "Excluded files" in the app
+
+| Key | Stored in | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|---|
+| `use_wikilinks` | `settings.json` | true | Files and links | Use Wikilinks | switch | Write the links the app makes as `[[wikilinks]]`. Off: as Markdown links. |
+| `excluded` | the vault configuration (`VaultConfig::excluded`) | empty | Files and links | Excluded files | text field | Folders and files to keep out of search, the graph and unlinked mentions: paths from the vault folder, separated by commas. |
+
+Both rows stand after "Automatically update internal links". Row keys `use-wikilinks`, `excluded-files`; the
+switch is `settings-use-wikilinks`; the field is a `FieldId` as "Template folder location" is, written into the
+vault configuration when it is left or Enter is pressed (`Archive, Projects/Old` gives two entries; the field
+shows the cleaned list again). `SettingsEvent::UseWikilinks(bool)`; `settings.set` takes `use_wikilinks`.
+
+**olivin-editor: a suggestion that brings its whole text.**
+
+```rust
+pub struct Suggestion {
+    pub label: String,
+    pub detail: Option<String>,
+    pub insert: String,
+    /// The whole text of the link, when the host writes it. It replaces everything from the `[[` (and the `!` of
+    /// an embed before it) to the end of the query, and a `]]` that follows. `None`: the editor writes the
+    /// wikilink from `insert`, as today.
+    pub whole: Option<String>,
+}
+```
+
+- With `whole`, taking the suggestion is one edit and one step of undo; the caret stands after the text. It
+  counts for the kinds `Link`, `Embed`, `Heading` and `Block`; a tag and a command ignore it.
+
+**What "Use Wikilinks" off changes.** Every link the app makes is `LinkIndex::link_markup` with
+`LinkStyle::Markdown` and the format of the settings: the link suggestions of the editor (`whole`), "Link the
+mention" of the unlinked mentions, the link a merged or extracted note leaves behind, a dropped or pasted
+attachment, a copied link to a block or a passage, the embed of a new base. On, all of them write what they write
+today. Links that exist are not rewritten, and a rename writes each link back in the syntax it has.
+
+**What an excluded file is.** A file for which `VaultConfig::is_excluded` is true:
+
+- The search panel lists no match in it.
+- The graph of the vault and of a note has no node for it and no edge to it.
+- The unlinked mentions list no mention in it.
+- The quick switcher and the link suggestions list it after every file that is not excluded.
+- Everything else treats it as any file: the file tree, backlinks and outgoing links, opening, links to it.
+- A change of the list takes effect at once: an open search, graph or list of mentions is made again.
