@@ -113,8 +113,18 @@ pub(crate) struct LayerItem {
 }
 
 impl LayerItem {
-    fn prepaint(mut element: AnyElement, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Self {
-        let clip = ContentMask { bounds };
+    fn prepaint(element: AnyElement, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) -> Self {
+        Self::prepaint_clipped(element, bounds, bounds, window, cx)
+    }
+
+    pub(crate) fn prepaint_clipped(
+        mut element: AnyElement,
+        bounds: Bounds<Pixels>,
+        clip: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let clip = ContentMask { bounds: clip };
         window.with_content_mask(Some(clip.clone()), |window| {
             element.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
         });
