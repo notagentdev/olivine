@@ -1,14 +1,15 @@
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpStream;
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 use tempfile::{TempDir, tempdir};
 
+use crate::server::{PACE_BURST, PACE_INTERVAL};
 use crate::{
     API_VERSION, Agents, Answer, ApiError, Client, ClientError, Decision, Endpoint, ErrorCode, Event, Incoming,
     Otherwise, Profile, Server, endpoints, local_call, new_token,
@@ -25,7 +26,15 @@ struct Harness {
 
 impl Harness {
     fn new(allow: &[&str], ask: &[&str], deny: &[&str], otherwise: Otherwise) -> Self {
-        Self::with_timeouts(allow, ask, deny, otherwise, Duration::from_secs(5), Duration::from_secs(5))
+        Self::with_timeouts(
+            allow,
+            ask,
+            deny,
+            otherwise,
+            Duration::from_secs(5),
+            Duration::from_secs(5),
+            (PACE_BURST, PACE_INTERVAL),
+        )
     }
 
     fn with_timeouts(
@@ -35,6 +44,7 @@ impl Harness {
         otherwise: Otherwise,
         ask_timeout: Duration,
         call_timeout: Duration,
+        pace: (u32, Duration),
     ) -> Self {
         let dir = tempdir().unwrap();
         let agents_file = dir.path().join("agents.json");
@@ -57,7 +67,8 @@ impl Harness {
         agents.save_to(&agents_file).unwrap();
 
         let server = Arc::new(
-            Server::start_with_timeouts(agents_file.clone(), &run_dir, &vault_dir, ask_timeout, call_timeout).unwrap(),
+            Server::start_with_timeouts(agents_file.clone(), &run_dir, &vault_dir, ask_timeout, call_timeout, pace)
+                .unwrap(),
         );
         Self { _dir: dir, agents_file, run_dir, vault_dir, token, server }
     }
@@ -245,8 +256,10 @@ fn ask_once_always_deny_dropped_and_timeout() {
         Otherwise::Ask,
         Duration::from_millis(150),
         Duration::from_secs(5),
+        (PACE_BURST, PACE_INTERVAL),
     );
     let server = Arc::clone(&h.server);
+    let (timeout_seen, after_timeout) = mpsc::channel();
 
     let host = thread::spawn(move || {
         // 1. Answer::Once -> call runs, rule not saved.
@@ -264,14 +277,21 @@ fn ask_once_always_deny_dropped_and_timeout() {
         let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
         ask.answer(Answer::Deny);
 
-        // 3. Dropped Ask -> treated as Deny.
+        // 3. Dropped Ask -> treated as Deny, but not remembered.
         let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+        assert_eq!(ask.rule(), "files.delete(c.md)");
         drop(ask);
 
-        // 4. Ask not answered in time -> times out as PermissionDenied.
-        let Incoming::Ask(_held_ask) = server.recv().unwrap() else { panic!("expected Ask") };
-        thread::sleep(Duration::from_millis(250));
-        drop(_held_ask);
+        // 4. The same rule asks again. A timeout ends waiting and ignores a late answer.
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask after drop") };
+        assert_eq!(ask.rule(), "files.delete(c.md)");
+        after_timeout.recv().unwrap();
+        assert!(!ask.waiting());
+        ask.answer(Answer::Always);
+
+        let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask after timeout") };
+        assert_eq!(ask.rule(), "files.delete(c.md)");
+        ask.answer(Answer::Deny);
 
         // 5. Answer::Always -> saved to file, call runs.
         let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
@@ -299,22 +319,18 @@ fn ask_once_always_deny_dropped_and_timeout() {
         other => panic!("expected PermissionDenied, got {other:?}"),
     }
 
-    // 3. Dropped
-    match client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err() {
-        ClientError::Api(api) => {
-            assert_eq!(api.code, ErrorCode::PermissionDenied);
-            assert_eq!(api.needs.as_deref(), Some("files.delete(a.md)"));
+    // 3. Dropped, 4. Timed out, then explicitly denied after asking again.
+    for attempt in 0..3 {
+        match client.call("files.delete", params(&[("path", json!("c.md"))])).unwrap_err() {
+            ClientError::Api(api) => {
+                assert_eq!(api.code, ErrorCode::PermissionDenied);
+                assert_eq!(api.needs.as_deref(), Some("files.delete(c.md)"));
+            }
+            other => panic!("expected PermissionDenied, got {other:?}"),
         }
-        other => panic!("expected PermissionDenied, got {other:?}"),
-    }
-
-    // 4. Timed out
-    match client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err() {
-        ClientError::Api(api) => {
-            assert_eq!(api.code, ErrorCode::PermissionDenied);
-            assert_eq!(api.needs.as_deref(), Some("files.delete(a.md)"));
+        if attempt == 1 {
+            timeout_seen.send(()).unwrap();
         }
-        other => panic!("expected PermissionDenied, got {other:?}"),
     }
 
     // 5. Always
@@ -323,6 +339,7 @@ fn ask_once_always_deny_dropped_and_timeout() {
     // Verify agents file contains the new rule.
     let saved = Agents::load_from(&h.agents_file);
     assert!(saved.profiles[0].allow.contains(&"files.delete(b.md)".to_string()));
+    assert!(!saved.profiles[0].allow.contains(&"files.delete(c.md)".to_string()));
 
     // 6. Next call passes without Ask.
     assert_eq!(
@@ -346,6 +363,174 @@ fn ask_once_always_deny_dropped_and_timeout() {
 }
 
 #[test]
+fn denied_question_is_not_asked_again_on_the_connection() {
+    let h = Harness::new(&["files.move(Allowed/**)"], &[], &[], Otherwise::Ask);
+    let server = Arc::clone(&h.server);
+    let host = thread::spawn(move || {
+        for client in ["test-client", "fresh"] {
+            let Incoming::Ask(ask) = server.recv().unwrap() else { panic!("expected Ask") };
+            assert_eq!(ask.client(), client);
+            assert_eq!(ask.rule(), "files.move(Blocked.md)");
+            ask.answer(Answer::Deny);
+        }
+    });
+    let denied = |client: &mut Client, from| {
+        let err = client.call("files.move", params(&[("from", json!(from)), ("to", json!("Blocked.md"))]));
+        let Err(ClientError::Api(err)) = err else { panic!("expected API error, got {err:?}") };
+        assert_eq!(err.code, ErrorCode::PermissionDenied);
+        assert_eq!(err.needs.as_deref(), Some("files.move(Blocked.md)"));
+    };
+    let mut client = h.connect();
+    denied(&mut client, "Allowed/a.md");
+    denied(&mut client, "Allowed/a.md");
+    // The remembered denial for `to` prevents a new question for `from` as well.
+    denied(&mut client, "Other/a.md");
+    denied(&mut Client::connect(h.server.port(), &h.token, "fresh").unwrap(), "Allowed/a.md");
+    host.join().unwrap();
+}
+
+#[test]
+fn ask_stops_waiting_on_peer_close() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Ask);
+    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":h.token}})).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.info\"}\n").unwrap();
+    let Incoming::Ask(ask) = h.server.recv().unwrap() else { panic!("expected Ask") };
+    assert!(ask.waiting());
+
+    stream.shutdown(Shutdown::Write).unwrap();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0);
+    assert!(!ask.waiting());
+    ask.answer(Answer::Always);
+    assert!(Agents::load_from(&h.agents_file).profiles[0].allow.is_empty());
+}
+
+#[test]
+fn ask_stops_waiting_when_server_stops() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Ask);
+    let mut client = h.connect();
+    let caller = thread::spawn(move || client.call("app.info", Map::new()));
+    let Incoming::Ask(ask) = h.server.recv().unwrap() else { panic!("expected Ask") };
+    assert!(ask.waiting());
+
+    h.server.stop();
+    assert!(!ask.waiting());
+    ask.answer(Answer::Always);
+    assert!(matches!(caller.join().unwrap(), Err(ClientError::Io(_))));
+    assert!(Agents::load_from(&h.agents_file).profiles[0].allow.is_empty());
+}
+
+#[test]
+fn auth_sanitizes_client_name_for_both_ask_and_call() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Ask);
+    let tail = "界".repeat(61);
+    let mut client = Client::connect(h.server.port(), &h.token, &format!("é\n\u{85}{tail}trailing")).unwrap();
+    let caller = thread::spawn(move || client.call("app.info", Map::new()));
+    let expected = format!("é  {tail}");
+    let Incoming::Ask(ask) = h.server.recv().unwrap() else { panic!("expected Ask") };
+    assert_eq!(ask.client(), expected);
+    ask.answer(Answer::Once);
+    let Incoming::Call(call) = h.server.recv().unwrap() else { panic!("expected Call") };
+    assert_eq!(call.client(), expected);
+    call.reply(Ok(Value::Null));
+    assert_eq!(caller.join().unwrap().unwrap(), Value::Null);
+}
+
+#[test]
+fn pace_counts_auth_and_waits_for_refill_without_an_error() {
+    let interval = Duration::from_millis(200);
+    let h = Harness::with_timeouts(
+        &[],
+        &[],
+        &[],
+        Otherwise::Deny,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        (2, interval),
+    );
+    let start = Instant::now();
+    let mut client = h.connect();
+    for _ in 0..3 {
+        assert_eq!(client.call("app.access", Map::new()).unwrap()["profile"], "tester");
+    }
+    assert!(start.elapsed() >= 2 * interval, "auth must spend a token from the initial burst");
+}
+
+#[test]
+fn pace_does_not_spend_another_connections_tokens() {
+    let h = Harness::with_timeouts(
+        &["@read"],
+        &[],
+        &[],
+        Otherwise::Deny,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        (2, Duration::from_secs(10)),
+    );
+    let mut first = h.connect();
+    first.call("app.access", Map::new()).unwrap();
+    let waiting = thread::spawn(move || first.call("app.info", Map::new()));
+    let mut other = Client::connect(h.server.port(), &h.token, "fresh").unwrap();
+    let caller = thread::spawn(move || other.call("app.info", Map::new()));
+    let Incoming::Call(call) = h.server.recv().unwrap() else { panic!("expected Call") };
+    assert_eq!(call.client(), "fresh", "a fresh connection should reach the host first");
+    call.reply(Ok(Value::Null));
+    assert_eq!(caller.join().unwrap().unwrap(), Value::Null);
+    h.server.stop();
+    assert!(matches!(waiting.join().unwrap(), Err(ClientError::Io(_))));
+}
+
+#[test]
+fn pace_wait_ends_on_peer_close() {
+    let h = Harness::with_timeouts(
+        &[],
+        &[],
+        &[],
+        Otherwise::Deny,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        (1, Duration::from_secs(10)),
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":h.token}})).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.access\"}\n").unwrap();
+    stream.shutdown(Shutdown::Write).unwrap();
+    assert_eq!(reader.read_line(&mut line).unwrap(), 0, "the queued request must not run after close");
+}
+
+#[test]
+fn pace_wait_ends_on_server_stop() {
+    let h = Harness::with_timeouts(
+        &[],
+        &[],
+        &[],
+        Otherwise::Deny,
+        Duration::from_secs(5),
+        Duration::from_secs(5),
+        (1, Duration::from_secs(10)),
+    );
+    let mut stream = TcpStream::connect(("127.0.0.1", h.server.port())).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    writeln!(stream, "{}", json!({"jsonrpc":"2.0","id":1,"method":"auth","params":{"token":h.token}})).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    stream.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"app.access\"}\n").unwrap();
+    h.server.stop();
+    match reader.read_line(&mut line) {
+        Ok(0) => {}
+        Err(err) if matches!(err.kind(), ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted) => {}
+        result => panic!("the queued request must not run after stop: {result:?}"),
+    }
+}
+
+#[test]
 fn call_dropped_and_call_timeout() {
     let h = Harness::with_timeouts(
         &["@read"],
@@ -354,6 +539,7 @@ fn call_dropped_and_call_timeout() {
         Otherwise::Deny,
         Duration::from_secs(5),
         Duration::from_millis(150),
+        (PACE_BURST, PACE_INTERVAL),
     );
     let server = Arc::clone(&h.server);
     let host = thread::spawn(move || {

@@ -5,8 +5,8 @@ use std::io::{self, BufReader};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, TryLockError, Weak};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime};
 
 use olivin_core::VaultPath;
@@ -25,6 +25,9 @@ use crate::wire::{
 const MAX_CONNECTIONS: usize = 16;
 const ASK_TIMEOUT: Duration = Duration::from_secs(120);
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) const PACE_BURST: u32 = 40;
+pub(crate) const PACE_INTERVAL: Duration = Duration::from_millis(1_000 / 20);
+const CLIENT_NAME_LIMIT: usize = 64;
 const READ_POLL_TIMEOUT: Duration = Duration::from_millis(100);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const WAIT_SLICE: Duration = Duration::from_millis(50);
@@ -57,13 +60,13 @@ enum SlotState<T> {
 
 struct SlotInner<T> {
     state: Mutex<SlotState<T>>,
-    ready: Arc<Condvar>,
+    waiter: Option<Thread>,
 }
 
 type Slot<T> = Arc<SlotInner<T>>;
 
-fn new_slot<T>() -> Slot<T> {
-    Arc::new(SlotInner { state: Mutex::new(SlotState::Pending), ready: Arc::new(Condvar::new()) })
+fn new_slot<T>(waiter: Option<Thread>) -> Slot<T> {
+    Arc::new(SlotInner { state: Mutex::new(SlotState::Pending), waiter })
 }
 
 enum WaitOutcome<T> {
@@ -190,7 +193,7 @@ pub fn local_call(profile: &Profile, method: &str, params: Map<String, Value>) -
             rule_for(method_def.name, resource.as_deref()),
         ));
     }
-    let slot = new_slot();
+    let slot = new_slot(None);
     let call = Call {
         profile: profile.clone(),
         client: String::new(),
@@ -212,6 +215,9 @@ pub struct Ask {
     resource: Option<String>,
     rule: String,
     slot: Option<Slot<Answer>>,
+    deadline: Instant,
+    conn: Weak<Connection>,
+    stopped: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Ask {
@@ -250,9 +256,23 @@ impl Ask {
 
     /// An `Ask` that is dropped without an answer is `Answer::Deny`.
     pub fn answer(mut self, answer: Answer) {
-        if let Some(slot) = self.slot.take() {
+        let waiting = self.waiting();
+        if let Some(slot) = self.slot.take()
+            && waiting
+        {
             complete_slot(&slot, SlotState::Ready(answer));
         }
+    }
+
+    /// False once this question times out, the connection closes or the server stops.
+    /// Late answers do nothing.
+    pub fn waiting(&self) -> bool {
+        let Some(slot) = &self.slot else { return false };
+        let Ok(state) = slot.state.lock() else { return false };
+        matches!(*state, SlotState::Pending)
+            && !self.stopped.load(Ordering::Acquire)
+            && Instant::now() < self.deadline
+            && self.conn.upgrade().is_some_and(|conn| !conn.peer_closed())
     }
 }
 
@@ -268,7 +288,9 @@ fn complete_slot<T>(slot: &Slot<T>, next: SlotState<T>) {
     if let Ok(mut guard) = slot.state.lock() {
         *guard = next;
     }
-    slot.ready.notify_all();
+    if let Some(thread) = &slot.waiter {
+        thread.unpark();
+    }
 }
 
 struct QueueState {
@@ -388,7 +410,8 @@ struct ConnState {
 struct Connection {
     writer: Mutex<TcpStream>,
     state: Mutex<ConnState>,
-    waiter: Mutex<Option<Arc<Condvar>>>,
+    closed: AtomicBool,
+    worker: OnceLock<Thread>,
 }
 
 impl Connection {
@@ -396,7 +419,8 @@ impl Connection {
         Self {
             writer: Mutex::new(stream),
             state: Mutex::new(ConnState { token: None, subscriptions: HashSet::new() }),
-            waiter: Mutex::new(None),
+            closed: AtomicBool::new(false),
+            worker: OnceLock::new(),
         }
     }
 
@@ -406,22 +430,79 @@ impl Connection {
     }
 
     fn shutdown(&self) {
+        self.mark_closed();
         if let Ok(stream) = self.writer.lock() {
             let _ = stream.shutdown(Shutdown::Both);
         }
     }
 
-    fn notify_waiter(&self) {
-        if let Ok(guard) = self.waiter.lock()
-            && let Some(cv) = guard.as_ref()
-        {
-            cv.notify_all();
+    fn mark_closed(&self) {
+        self.closed.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.get() {
+            worker.unpark();
         }
     }
 
-    fn set_waiter(&self, cv: Option<Arc<Condvar>>) {
-        if let Ok(mut guard) = self.waiter.lock() {
-            *guard = cv;
+    // Only probe while no line is being read, and restore blocking mode before any writer runs.
+    // shortcut: unread pipelined bytes can hide EOF until read; revisit if the wire supports pipelining.
+    fn peer_closed(&self) -> bool {
+        if self.closed.load(Ordering::Acquire) {
+            return true;
+        }
+        let stream = match self.writer.try_lock() {
+            Ok(stream) => stream,
+            Err(TryLockError::WouldBlock) => return self.closed.load(Ordering::Acquire),
+            Err(TryLockError::Poisoned(_)) => {
+                self.mark_closed();
+                return true;
+            }
+        };
+        let alive = if stream.set_nonblocking(true).is_ok() {
+            let peek = stream.peek(&mut [0]);
+            stream.set_nonblocking(false).is_ok()
+                && match peek {
+                    Ok(len) => len != 0,
+                    Err(err) => matches!(err.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted),
+                }
+        } else {
+            false
+        };
+        if !alive {
+            self.mark_closed();
+        }
+        !alive
+    }
+}
+
+struct Pace {
+    interval: Duration,
+    capacity: Duration,
+    budget: Duration,
+    updated: Instant,
+}
+
+impl Pace {
+    fn new((burst, interval): (u32, Duration)) -> Self {
+        let capacity = interval * burst;
+        Self { interval, capacity, budget: capacity, updated: Instant::now() }
+    }
+
+    fn take(&mut self, conn: &Connection, stopped: &AtomicBool) -> bool {
+        let mut waited = false;
+        loop {
+            let now = Instant::now();
+            self.budget = (self.budget + now.duration_since(self.updated)).min(self.capacity);
+            self.updated = now;
+            let delay = self.interval.saturating_sub(self.budget);
+            if stopped.load(Ordering::Acquire) || ((waited || !delay.is_zero()) && conn.peer_closed()) {
+                return false;
+            }
+            if delay.is_zero() {
+                self.budget -= self.interval;
+                return true;
+            }
+            waited = true;
+            thread::park_timeout(delay.min(WAIT_SLICE));
         }
     }
 }
@@ -432,9 +513,10 @@ struct ThreadEntry {
 }
 
 struct Shared {
-    stopped: AtomicBool,
+    stopped: Arc<AtomicBool>,
     ask_timeout: Duration,
     call_timeout: Duration,
+    pace: (u32, Duration),
     queue: IncomingQueue,
     agents: Mutex<AgentsCache>,
     connections: Mutex<HashMap<u64, Arc<Connection>>>,
@@ -476,7 +558,7 @@ impl Server {
     /// Reads `agents_file` now, and again when its modification time or its length changed;
     /// it looks at each `auth` and at each request.
     pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server> {
-        Self::start_with_timeouts(agents_file, run_dir, vault, ASK_TIMEOUT, CALL_TIMEOUT)
+        Self::start_with_timeouts(agents_file, run_dir, vault, ASK_TIMEOUT, CALL_TIMEOUT, (PACE_BURST, PACE_INTERVAL))
     }
 
     pub(crate) fn start_with_timeouts(
@@ -485,6 +567,7 @@ impl Server {
         vault: &Path,
         ask_timeout: Duration,
         call_timeout: Duration,
+        pace: (u32, Duration),
     ) -> io::Result<Server> {
         let listener = TcpListener::bind(("127.0.0.1", 0))?;
         let port = listener.local_addr()?.port();
@@ -494,9 +577,10 @@ impl Server {
         write_endpoint(&endpoint_file, &endpoint)?;
 
         let shared = Arc::new(Shared {
-            stopped: AtomicBool::new(false),
+            stopped: Arc::new(AtomicBool::new(false)),
             ask_timeout,
             call_timeout,
+            pace,
             queue: IncomingQueue::new(),
             agents: Mutex::new(AgentsCache::load(agents_file)),
             connections: Mutex::new(HashMap::new()),
@@ -577,7 +661,6 @@ impl Server {
         };
         for conn in conns {
             conn.shutdown();
-            conn.notify_waiter();
         }
 
         if let Ok(mut accept) = self.accept_thread.lock()
@@ -593,7 +676,6 @@ impl Server {
         };
         for conn in remaining_conns {
             conn.shutdown();
-            conn.notify_waiter();
         }
 
         let handles: Vec<JoinHandle<()>> = match self.shared.threads.lock() {
@@ -676,9 +758,17 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     }
 }
 
+struct Session {
+    token: String,
+    client: String,
+    denied: HashSet<String>,
+}
+
 fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
+    let _ = conn.worker.set(thread::current());
     let mut reader = BufReader::new(stream);
-    let mut auth_info: Option<(String, String)> = None; // (token, client)
+    let mut pace = Pace::new(shared.pace);
+    let mut session: Option<Session> = None;
 
     while let Ok(LineOutcome::Line(line)) = read_bounded_line(&mut reader, MAX_LINE_BYTES, &shared.stopped) {
         let (id, method_name, params) = match parse_request(&line) {
@@ -692,7 +782,11 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
             }
         };
 
-        if auth_info.is_none() {
+        if !pace.take(&conn, &shared.stopped) {
+            break;
+        }
+
+        let Some(session) = session.as_mut() else {
             if method_name != "auth" {
                 let _ = send_error(&conn, &id, &ApiError::new(ErrorCode::Unauthorized, "auth must be the first call"));
                 break;
@@ -701,7 +795,14 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 let _ = send_error(&conn, &id, &ApiError::new(ErrorCode::Unauthorized, "missing token"));
                 break;
             };
-            let client = params.get("client").and_then(Value::as_str).unwrap_or("").to_string();
+            let client = params
+                .get("client")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(CLIENT_NAME_LIMIT)
+                .map(|ch| if ch.is_control() { ' ' } else { ch })
+                .collect();
             let profile = match shared.agents.lock() {
                 Ok(mut cache) => cache.profile_of(token),
                 Err(_) => None,
@@ -713,7 +814,7 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
             if let Ok(mut state) = conn.state.lock() {
                 state.token = Some(token.to_string());
             }
-            auth_info = Some((token.to_string(), client));
+            session = Some(Session { token: token.to_string(), client, denied: HashSet::new() });
             let result = json!({
                 "profile": profile.name,
                 "api": API_VERSION,
@@ -722,10 +823,6 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 break;
             }
             continue;
-        }
-
-        let Some((token, client)) = auth_info.as_ref() else {
-            break;
         };
 
         // Step 2: method lookup.
@@ -750,7 +847,7 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
 
         // Refresh the agents file on every request.
         let mut profile = match shared.agents.lock() {
-            Ok(mut cache) => cache.profile_of(token),
+            Ok(mut cache) => cache.profile_of(&session.token),
             Err(_) => None,
         };
         let Some(mut current_profile) = profile.take() else {
@@ -760,7 +857,7 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
 
         // Step 4: access decision (app.access skips step 4).
         if method_def.name != "app.access" {
-            match authorize_call(method_def, &params, &mut current_profile, token, client, &conn, shared) {
+            match authorize_call(method_def, &params, &mut current_profile, session, &conn, shared) {
                 AuthOutcome::Allow => {}
                 AuthOutcome::Deny(err) => {
                     if send_error(&conn, &id, &err).is_err() {
@@ -802,10 +899,10 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 }
             }
             _ => {
-                let slot = new_slot();
+                let slot = new_slot(Some(thread::current()));
                 let call = Call {
                     profile: current_profile,
-                    client: client.clone(),
+                    client: session.client.clone(),
                     method: method_def,
                     params,
                     slot: Some(Arc::clone(&slot)),
@@ -813,7 +910,8 @@ fn serve_connection(stream: TcpStream, conn: Arc<Connection>, shared: &Shared) {
                 if !shared.queue.push(Incoming::Call(call)) {
                     break;
                 }
-                match wait_for_slot(&slot, shared.call_timeout, &conn, &shared.stopped) {
+                let deadline = Instant::now() + shared.call_timeout;
+                match wait_for_slot(&slot, deadline, &conn, &shared.stopped) {
                     WaitOutcome::Ready(Ok(value)) => {
                         if send_result(&conn, &id, &value).is_err() {
                             break;
@@ -877,9 +975,8 @@ fn authorize_call(
     method_def: &'static Method,
     params: &Map<String, Value>,
     profile: &mut Profile,
-    token: &str,
-    client: &str,
-    conn: &Connection,
+    session: &mut Session,
+    conn: &Arc<Connection>,
     shared: &Shared,
 ) -> AuthOutcome {
     let to_ask = match decide_resources(method_def, params, profile) {
@@ -887,39 +984,55 @@ fn authorize_call(
         Err(err) => return AuthOutcome::Deny(err),
     };
 
-    for resource in to_ask {
+    let questions: Vec<_> = to_ask
+        .into_iter()
+        .map(|resource| {
+            let rule = rule_for(method_def.name, resource.as_deref());
+            (resource, rule)
+        })
+        .collect();
+    let deny = |rule| {
+        AuthOutcome::Deny(ApiError::permission_denied(format!("permission denied for {}", method_def.name), rule))
+    };
+    if let Some((_, rule)) = questions.iter().find(|(_, rule)| session.denied.contains(rule)) {
+        return deny(rule.clone());
+    }
+
+    for (resource, rule) in questions {
         // Re-check in case an earlier `Answer::Always` already allowed this resource.
         if profile.decide(method_def.name, resource.as_deref()) == Decision::Allow {
             continue;
         }
-        let rule = rule_for(method_def.name, resource.as_deref());
-        let slot = new_slot();
+        let slot = new_slot(Some(thread::current()));
+        let deadline = Instant::now() + shared.ask_timeout;
         let ask = Ask {
             profile: profile.name.clone(),
-            client: client.to_string(),
+            client: session.client.clone(),
             method: method_def,
             resource,
             rule: rule.clone(),
             slot: Some(Arc::clone(&slot)),
+            deadline,
+            conn: Arc::downgrade(conn),
+            stopped: Arc::clone(&shared.stopped),
         };
         if !shared.queue.push(Incoming::Ask(ask)) {
             return AuthOutcome::Stopped;
         }
-        match wait_for_slot(&slot, shared.ask_timeout, conn, &shared.stopped) {
+        match wait_for_slot(&slot, deadline, conn, &shared.stopped) {
             WaitOutcome::Ready(Answer::Once) => {}
             WaitOutcome::Ready(Answer::Always) => {
                 if let Ok(mut cache) = shared.agents.lock()
-                    && let Some(updated) = cache.add_allow_rule(token, &rule)
+                    && let Some(updated) = cache.add_allow_rule(&session.token, &rule)
                 {
                     *profile = updated;
                 }
             }
-            WaitOutcome::Ready(Answer::Deny) | WaitOutcome::Dropped | WaitOutcome::TimedOut => {
-                return AuthOutcome::Deny(ApiError::permission_denied(
-                    format!("permission denied for {}", method_def.name),
-                    rule,
-                ));
+            WaitOutcome::Ready(Answer::Deny) => {
+                session.denied.insert(rule.clone());
+                return deny(rule);
             }
+            WaitOutcome::Dropped | WaitOutcome::TimedOut => return deny(rule),
             WaitOutcome::Stopped => return AuthOutcome::Stopped,
         }
     }
@@ -1039,42 +1152,23 @@ fn subscribe_kinds(params: &Map<String, Value>) -> Vec<String> {
     if requested.is_empty() { EVENT_KINDS.iter().map(|kind| (*kind).to_string()).collect() } else { requested }
 }
 
-fn wait_for_slot<T>(slot: &Slot<T>, timeout: Duration, conn: &Connection, stopped: &AtomicBool) -> WaitOutcome<T> {
-    conn.set_waiter(Some(Arc::clone(&slot.ready)));
-
-    let deadline = Instant::now() + timeout;
-    let Ok(mut state) = slot.state.lock() else {
-        conn.set_waiter(None);
-        return WaitOutcome::Dropped;
-    };
-
+fn wait_for_slot<T>(slot: &Slot<T>, deadline: Instant, conn: &Connection, stopped: &AtomicBool) -> WaitOutcome<T> {
     loop {
-        match std::mem::replace(&mut *state, SlotState::Pending) {
-            SlotState::Ready(value) => {
-                conn.set_waiter(None);
-                return WaitOutcome::Ready(value);
-            }
-            SlotState::Dropped => {
-                conn.set_waiter(None);
-                return WaitOutcome::Dropped;
-            }
-            SlotState::Pending => {}
-        }
-        if stopped.load(Ordering::Acquire) {
-            conn.set_waiter(None);
+        let Ok(mut state) = slot.state.lock() else { return WaitOutcome::Dropped };
+        if stopped.load(Ordering::Acquire) || conn.peer_closed() {
             return WaitOutcome::Stopped;
+        }
+        match std::mem::replace(&mut *state, SlotState::Pending) {
+            SlotState::Ready(value) => return WaitOutcome::Ready(value),
+            SlotState::Dropped => return WaitOutcome::Dropped,
+            SlotState::Pending => {}
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            conn.set_waiter(None);
             return WaitOutcome::TimedOut;
         }
-        let step = remaining.min(WAIT_SLICE);
-        let Ok((next_state, _)) = slot.ready.wait_timeout(state, step) else {
-            conn.set_waiter(None);
-            return WaitOutcome::Dropped;
-        };
-        state = next_state;
+        drop(state);
+        thread::park_timeout(remaining.min(WAIT_SLICE));
     }
 }
 
