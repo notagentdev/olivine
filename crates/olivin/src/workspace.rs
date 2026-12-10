@@ -50,7 +50,9 @@ pub(crate) mod web_pictures;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
+use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -67,7 +69,7 @@ use olivin_ui::{self, Theme, theme};
 use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
 };
-use olivin_vault::{Trash, VaultEvent};
+use olivin_vault::{Trash, VaultError, VaultEvent};
 use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
@@ -223,11 +225,19 @@ impl Tab {
 /// Unsaved edits, and the token a pending save is matched against.
 #[derive(Clone, Debug, Default)]
 struct SaveState {
+    /// Exact disk text, shared by every writable tab on this file.
+    base: Option<Rc<str>>,
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
     /// Bumped by every change of the text, not by a save: what the counts were made for.
     edits: u64,
+}
+
+enum TabWrite {
+    Unchanged,
+    Written,
+    Protected,
 }
 
 impl SaveState {
@@ -615,6 +625,7 @@ impl Workspace {
             Err(error) if self.layouts.skip_missing(&error) => return,
             Err(error) => return self.report(format!("{path}: {error}"), cx),
         };
+        let base = Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text));
         let kind = match path.kind() {
             FileKind::Note => {
                 let mode = self.editor_mode;
@@ -636,7 +647,9 @@ impl Workspace {
             FileKind::Other => return,
         };
         let group = self.open_group(right, window, cx);
-        self.push_tab(Target::File(path.clone()), kind, group, window, cx);
+        let target = Target::File(path.clone());
+        self.push_tab(target.clone(), kind, group, window, cx);
+        self.set_save_base(&target, base);
         self.take_passage_edits(path, cx);
     }
 
@@ -753,28 +766,63 @@ impl Workspace {
     fn save(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index) else { return };
         let Some(path) = tab.path().cloned() else { return };
-        let is_note = matches!(tab.kind, TabKind::Note(_));
         let text = match tab.document(cx) {
             Some(Ok(text)) => text,
             Some(Err(error)) => return self.report(format!("{path}: {error}"), cx),
             None => return,
         };
-        let result = if is_note { self.session.save_note(&path, &text) } else { self.session.save_file(&path, &text) };
-        match result {
-            Ok(change) => {
-                #[cfg(test)]
-                {
-                    self.note_writes += usize::from(is_note);
-                }
-                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
-                self.take_snapshot(path, text, cx);
-                self.changed(change, cx);
-            }
+        let target = Target::File(path.clone());
+        let result = match self.write_tab(&path, tab.save.base.as_deref(), &text, cx) {
+            Ok(result) => result,
             Err(error) => {
-                self.update_save_state(&Target::File(path.clone()), |save| save.saved(false));
-                self.report(format!("cannot save {path}: {error}"), cx);
+                self.update_save_state(&target, |save| save.saved(false));
+                return self.report(format!("cannot save {path}: {error}"), cx);
             }
+        };
+        #[cfg(test)]
+        if path.kind() == FileKind::Note && !matches!(result, TabWrite::Unchanged) {
+            self.note_writes += 1;
         }
+        self.set_save_base(&target, text.as_str());
+        self.update_save_state(&target, |save| save.saved(true));
+        let change = self.session.saved_document(&path, &text);
+        if matches!(result, TabWrite::Protected) {
+            self.report(format!("{} changed on disk; that version is in the file recovery", path.file_name()), cx);
+        } else {
+            self.take_snapshot(path, text, cx);
+        }
+        self.changed(change, cx);
+    }
+
+    fn write_tab(
+        &self,
+        path: &VaultPath,
+        base: Option<&str>,
+        text: &str,
+        cx: &Context<Self>,
+    ) -> Result<TabWrite, String> {
+        let vault = self.session.vault();
+        let disk = match vault.read(path) {
+            Ok(disk) => disk,
+            Err(VaultError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                return vault.create_new(path, text).map(|()| TabWrite::Written).map_err(|error| error.to_string());
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        if disk == text {
+            return Ok(TabWrite::Unchanged);
+        }
+        let outside = Some(disk.as_str()) != base;
+        if outside {
+            self.recovery.protect_outside_version(path, &disk, cx)?;
+        }
+        vault.replace(path, &disk, text).map_err(|error| error.to_string())?;
+        Ok(if outside { TabWrite::Protected } else { TabWrite::Written })
+    }
+
+    fn set_save_base(&mut self, target: &Target, text: impl Into<Rc<str>>) {
+        let base = text.into();
+        self.update_save_state(target, |save| save.base = Some(base.clone()));
     }
 
     /// An edit: the tab is dirty, and is written a second after the last change.
@@ -2267,10 +2315,11 @@ impl Workspace {
                     view.update(cx, |view, cx| view.set_doc(doc, cx));
                     self.show_file_texts(index, &[], cx);
                 }
-                Err(error) => self.report(format!("{path}: {error}"), cx),
+                Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => {}
+            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) => return,
         }
+        self.set_save_base(&Target::File(path.clone()), text);
     }
 
     /// Gives a whiteboard the texts of its file cards, reading only the files

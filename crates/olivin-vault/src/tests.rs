@@ -92,6 +92,25 @@ fn write_then_read_round_trip() {
 }
 
 #[test]
+fn replace_only_writes_over_the_expected_text() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/a.md");
+
+    let error = vault.replace(&note, "one", "two").unwrap_err();
+    assert!(matches!(error, VaultError::Io(error) if error.kind() == std::io::ErrorKind::NotFound));
+    assert!(!note.to_fs(vault.root()).exists());
+
+    vault.write(&note, "one").unwrap();
+    vault.replace(&note, "one", "two").unwrap();
+    assert_eq!(vault.read(&note).unwrap(), "two");
+
+    let error = vault.replace(&note, "one", "three").unwrap_err();
+    assert!(matches!(&error, VaultError::Changed(path) if path == &note));
+    assert_eq!(error.to_string(), "notes/a.md changed on disk");
+    assert_eq!(vault.read(&note).unwrap(), "two");
+}
+
+#[test]
 fn create_note_numbers_taken_names() {
     let (_dir, vault) = new_vault();
 

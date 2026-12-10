@@ -112,6 +112,23 @@ impl Recovery {
         Some(self.queue.as_ref()?.run(move |store| Ok(work(store, now))))
     }
 
+    pub(super) fn protect_outside_version(&self, path: &VaultPath, text: &str, _cx: &App) -> Result<(), String> {
+        let unavailable = "cannot keep the version on disk: file recovery is unavailable";
+        let queue = self.queue.as_ref().ok_or(unavailable)?;
+        let (path, text, now) = (path.clone(), text.to_owned(), self.now());
+        let receive = queue.run(move |store| store.take_forced(&path, &text, now));
+        // Close, move and quit depend on a synchronous save result. Wait only
+        // for an outside version, in order with the other recovery jobs.
+        #[cfg(not(test))]
+        let result = receive.recv_blocking();
+        #[cfg(test)]
+        let result = _cx.background_executor().block(receive.recv());
+        result
+            .map_err(|_| unavailable.to_owned())?
+            .map(|_| ())
+            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))
+    }
+
     fn now(&self) -> u64 {
         #[cfg(test)]
         if let Some(now) = self.now {
@@ -319,6 +336,7 @@ impl Workspace {
             };
             if let Some((board, canvas)) = board.zip(canvas) {
                 board.update(cx, |board, cx| board.set_doc(canvas, cx));
+                self.set_save_base(&Target::File(path.clone()), text);
                 if let Some(tab) = index.and_then(|index| self.tabs.get_mut(index)) {
                     tab.save.saved(true);
                 }

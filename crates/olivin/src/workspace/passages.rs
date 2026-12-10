@@ -92,6 +92,10 @@ impl Workspace {
         read_source(self.session.vault(), path, self.note_memory(path, cx))
     }
 
+    pub(super) fn pending_passage_base(&self, path: &VaultPath) -> Option<&str> {
+        self.passages.pending.get(path).map(|pending| pending.original.as_str())
+    }
+
     pub(super) fn take_passage_edits(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         if self.passages.pending.remove(path).is_some()
             && let Some(index) = self.index_of(&Target::File(path.clone()))
