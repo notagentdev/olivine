@@ -4654,3 +4654,23 @@ line breaks visible.").
 - Live Preview and Source mode never join lines.
 - `olivin-markdown` may gain one read-only way to tell where the soft breaks of a text are; its name goes into
   this section afterwards.
+- Both values reach what a note draws inside itself, a passage and an embed, as the code font does
+  (`set_code_font`).
+
+### Stage 8, eighth set: strict line breaks and the indent visual width in the app
+
+The two behaviours of the editor from the seventh set become options of the dialog (o). A value marked (c) is
+chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `strict_line_breaks` | bool, `false` (c: the look of today) | Editor, `strict-line-breaks` | "Strict line breaks" | switch `settings-strict-line-breaks` |
+| `indent_visual_width` | number `1..=16`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
+
+- `strict-line-breaks` stands after `readable-line-length`, `indent-visual-width` after `indent-with-tabs` (o: the
+  order of the help page).
+- Events: `SettingsEvent::StrictLineBreaks(bool)`, `SettingsEvent::IndentVisualWidth(u8)`. `settings.get` and
+  `settings.set` of the agent API know both keys; a number outside `1..=16` is refused by `settings.set`.
+- The two buttons change the number by one and stop at the ends of the range, as the buttons of "Font size" do.
+- A change reaches every open note tab at once (`Editor::set_strict_line_breaks`, `Editor::set_tab_width`); a new
+  tab and a second tab of a note have the values from their first frame.
