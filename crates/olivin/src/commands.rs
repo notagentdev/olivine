@@ -71,10 +71,10 @@ commands! {
     Tab7, "workspace:goto-tab-7", "Go to tab 7", Some("secondary-7");
     Tab8, "workspace:goto-tab-8", "Go to tab 8", Some("secondary-8");
     Tab9, "workspace:goto-tab-9", "Go to tab 9", Some("secondary-9");
-    Quit, "app:quit", "Quit Olivin", Some("secondary-q");
+    Quit, "app:quit", "Quit Olivine", Some("secondary-q");
     OpenPalette, "command-palette:open", "Command palette", Some("secondary-p");
     OpenSettings, "app:open-settings", "Open settings", Some("secondary-,");
-    About, "app:about", "About Olivin", None;
+    About, "app:about", "About Olivine", None;
     ToggleMentions, "editor:toggle-mentions", "Toggle linked mentions in the note", None;
     CopyBlockLink, "editor:copy-block-link", "Copy link to block", None;
     CopyBlockEmbed, "editor:copy-block-embed", "Copy embed of block", None;

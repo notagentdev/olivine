@@ -57,7 +57,7 @@ fn the_command_shows_the_icon_the_name_the_version_and_the_tagline_centred(cx: &
 
     let dialog = dialog(cx, &ws).expect("the dialog is open");
     let texts = cx.read(|app| dialog.read(app).texts_for_test());
-    assert_eq!(texts, ["Olivin".to_owned(), version_line()]);
+    assert_eq!(texts, ["Olivine".to_owned(), version_line()]);
     assert_eq!(version_line(), format!("Version {}", env!("CARGO_PKG_VERSION")));
 }
 
@@ -71,7 +71,7 @@ fn copy_version_puts_the_name_the_version_the_system_and_its_architecture_on_the
 
     click(cx, "about-copy");
     let expected =
-        format!("Olivin {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        format!("Olivine {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
     assert_eq!(clipboard(cx).as_deref(), Some(expected.as_str()));
     assert_eq!(copy_text(), expected);
     assert!(dialog(cx, &ws).is_some(), "copying keeps the dialog open");
@@ -156,15 +156,15 @@ fn entries_of<'a>(menus: &'a [Menu], name: &str) -> Vec<Option<&'a str>> {
 fn the_application_menu_offers_about_a_separator_then_quit() {
     let menus = crate::keys::menus();
     let first = menus.first().expect("a first menu");
-    assert_eq!(first.name.as_ref(), "Olivin", "the application menu comes first");
-    assert_eq!(entries(first), [Some("About Olivin"), None, Some("Quit Olivin")]);
+    assert_eq!(first.name.as_ref(), "Olivine", "the application menu comes first");
+    assert_eq!(entries(first), [Some("About Olivine"), None, Some("Quit Olivine")]);
 }
 
 #[test]
 fn the_file_and_view_menus_keep_their_entries() {
     let menus = crate::keys::menus();
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["Olivin", "File", "View"]);
+    assert_eq!(names, ["Olivine", "File", "View"]);
     assert_eq!(
         entries_of(&menus, "File"),
         [

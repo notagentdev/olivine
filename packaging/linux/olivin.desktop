@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Olivin
+Name=Olivine
 GenericName=Note editor
 Comment=A local-first knowledge base of Markdown notes
 Exec=olivin %F

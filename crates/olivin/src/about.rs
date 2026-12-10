@@ -26,7 +26,7 @@ fn version_line() -> String {
 /// What "Copy version" puts on the clipboard: the name, the version, the system
 /// and its architecture, which is what a bug report needs.
 fn copy_text() -> String {
-    format!("Olivin {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
+    format!("Olivine {} ({} {})", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH)
 }
 
 pub(super) enum AboutEvent {
@@ -105,7 +105,7 @@ impl Render for AboutDialog {
         .key_context(crate::switcher::CONTEXT)
         .child(app_icon())
         .child(named(
-            div().mt(px(16.)).text_size(FONT_TEXT).font_weight(FontWeight::BOLD).child("Olivin"),
+            div().mt(px(16.)).text_size(FONT_TEXT).font_weight(FontWeight::BOLD).child("Olivine"),
             "about-name",
         ))
         .child(named(div().mt(px(4.)).text_color(colors.text_muted).child(version_line()), "about-version"))
@@ -149,7 +149,7 @@ impl Render for AboutDialog {
 impl AboutDialog {
     /// The lines the panel shows, under the icon.
     pub(crate) fn texts_for_test(&self) -> [String; 2] {
-        ["Olivin".to_owned(), version_line()]
+        ["Olivine".to_owned(), version_line()]
     }
 }
 

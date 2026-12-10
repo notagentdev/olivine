@@ -1,6 +1,6 @@
 # Third-party notices
 
-What other projects give to the program of Olivin beyond the code of its Rust crates, with the notice each one
+What other projects give to the program of Olivine beyond the code of its Rust crates, with the notice each one
 asks for. A package of the app carries this file: `packaging/macos/bundle.sh` puts it into `Contents/Resources/`
 of the bundle.
 
@@ -13,7 +13,7 @@ their licence text in `crates/olivin-ui/assets/icons/`.
 The crate [`latex-rust`](https://crates.io/crates/latex-rust) 2.1.1 (MIT OR Apache-2.0) typesets the formulas of
 a note. Its code holds the font STIX Two Math, version 2.13 (`fonts/stix-two-math/STIXTwoMath-Regular.otf`, SIL
 Open Font License 1.1) and a table of the dvips colour names (`data/dvipsnames.tsv`, LaTeX Project Public License
-1.3c), so both are in the program. Olivin changes neither of them.
+1.3c), so both are in the program. Olivine changes neither of them.
 
 The notice of the crate, unchanged (`NOTICE`):
 
@@ -178,7 +178,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Syntax definitions (the colours of code blocks)
 
-The crate [`syntect`](https://crates.io/crates/syntect) 5.3.0 (MIT) gives code blocks their colours. Olivin
+The crate [`syntect`](https://crates.io/crates/syntect) 5.3.0 (MIT) gives code blocks their colours. Olivine
 builds it with the feature `default-syntaxes`, so the syntax definitions that syntect ships are in the program;
 its themes are not. syntect makes these definitions from its folder `testdata/Packages` (`src/dumps.rs`), which
 is the repository <https://github.com/sublimehq/Packages> (`.gitmodules` of syntect).

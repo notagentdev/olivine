@@ -32,7 +32,7 @@ fn main() {
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(900.), px(600.)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin board".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine board".into()), ..Default::default() }),
             ..Default::default()
         };
         let window = cx.open_window(options, move |_, cx| {

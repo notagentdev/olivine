@@ -127,7 +127,7 @@ fn main() {
 
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(700.), px(500.)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin editor".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine editor".into()), ..Default::default() }),
             ..Default::default()
         };
         let opened = cx.open_window(options, move |_, cx| {

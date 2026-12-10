@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>Olivin</string>
+    <string>Olivine</string>
     <key>CFBundleDisplayName</key>
-    <string>Olivin</string>
+    <string>Olivine</string>
     <key>CFBundleIdentifier</key>
     <string>org.olivin.Olivin</string>
     <key>CFBundleExecutable</key>

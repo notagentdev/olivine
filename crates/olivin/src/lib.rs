@@ -1,4 +1,4 @@
-//! The Olivin app as a library: one module per concern, so each part can be
+//! The Olivine app as a library: one module per concern, so each part can be
 //! built and tested on its own. `main.rs` only starts it.
 //!
 //! [`Session`] is the app's brain: an open vault with its files, links and

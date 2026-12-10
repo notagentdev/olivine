@@ -130,7 +130,7 @@ impl Render for VaultPicker {
                     .gap_3()
                     .p(px(16.0))
                     .child(app_icon())
-                    .child(named(div(), "app-title").text_size(px(20.0)).child("Olivin"))
+                    .child(named(div(), "app-title").text_size(px(20.0)).child("Olivine"))
                     .child(
                         div()
                             .flex()
@@ -141,7 +141,7 @@ impl Render for VaultPicker {
                                     div()
                                         .text_size(FONT_UI_SMALLER)
                                         .text_color(muted)
-                                        .child("Olivin keeps the notes of a vault in the folder you pick."),
+                                        .child("Olivine keeps the notes of a vault in the folder you pick."),
                                 ),
                             )
                             .child(
@@ -251,6 +251,8 @@ mod packaging {
     fn the_macos_bundle_names_the_program_and_the_icon() {
         let plist = read("packaging/macos/Info.plist");
 
+        assert_eq!(plist_value(&plist, "CFBundleName").as_deref(), Some("Olivine"));
+        assert_eq!(plist_value(&plist, "CFBundleDisplayName").as_deref(), Some("Olivine"));
         assert_eq!(plist_value(&plist, "CFBundleExecutable").as_deref(), Some("olivin"));
         assert_eq!(plist_value(&plist, "CFBundleIconFile").as_deref(), Some("Olivin"));
         assert_eq!(plist_value(&plist, "CFBundleIdentifier").as_deref(), Some("org.olivin.Olivin"));

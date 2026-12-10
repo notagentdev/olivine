@@ -122,7 +122,7 @@ impl Root {
             PickerEvent::Open(path) => this.open(path.clone(), None, window, cx),
         })
         .detach();
-        window.set_window_title("Olivin");
+        window.set_window_title("Olivine");
         self.phase = Phase::Picker(picker);
         cx.notify();
     }
@@ -187,7 +187,7 @@ impl Root {
         if let Some(file) = self.settings.clone() {
             workspace.update(cx, |workspace, cx| workspace.set_settings_file(file, cx));
         }
-        window.set_window_title(&format!("Olivin — {}", folder_name(&path)));
+        window.set_window_title(&format!("Olivine — {}", folder_name(&path)));
         self.phase = Phase::Workspace(workspace.clone());
         cx.notify();
 

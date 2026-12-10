@@ -9,10 +9,10 @@ no signing, no release profile.
 
 ```sh
 packaging/macos/bundle.sh
-open target/debug/Olivin.app
+open target/debug/Olivine.app
 ```
 
-`bundle.sh` builds the app in the dev profile and writes `target/debug/Olivin.app`: the program in
+`bundle.sh` builds the app in the dev profile and writes `target/debug/Olivine.app`: the program in
 `Contents/MacOS/olivin`, `Info.plist` (`org.olivin.Olivin`, the icon file `Olivin`), and
 `assets/app-icon/Olivin.icns` and `packaging/THIRD-PARTY-NOTICES.md` in `Contents/Resources/`. The bundle
 carries the icon of the app in the Dock and in the Finder.

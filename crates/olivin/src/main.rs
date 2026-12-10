@@ -1,4 +1,4 @@
-//! The Olivin desktop app.
+//! The Olivine desktop app.
 
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -36,7 +36,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Olivin".into()),
+                title: Some("Olivine".into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(13.), px(13.))),
             }),

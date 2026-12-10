@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         let name = vault.name();
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(300.), px(700.)), cx))),
-            titlebar: Some(TitlebarOptions { title: Some("Olivin sidebar".into()), ..Default::default() }),
+            titlebar: Some(TitlebarOptions { title: Some("Olivine sidebar".into()), ..Default::default() }),
             ..Default::default()
         };
         // The first folder open, so the tree shows more than its root level.

@@ -840,7 +840,7 @@ impl SettingsView {
                     _ => None,
                 };
                 let deleted = [
-                    ("settings-deleted-vault", "Olivin trash (.trash folder)", Trash::Vault),
+                    ("settings-deleted-vault", "Olivine trash (.trash folder)", Trash::Vault),
                     ("settings-deleted-system", "System trash", Trash::System),
                     ("settings-deleted-permanent", "Permanently delete", Trash::Permanent),
                 ]
