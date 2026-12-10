@@ -4041,3 +4041,48 @@ A section "Agents" at the end of the sections of the settings (`SECTIONS` of `se
 - A rule with a path does not bind `commands.run`: see its row in the table of the host.
 - The window does not come to the front for a question, and the system shows no notification.
 - An empty line on the input of `olivin-cli mcp` gets a parse error and is not skipped.
+
+## Stage 8: the settings dialog
+
+Goal: the settings have the structure of the settings window of Obsidian 1.15 and hold, page by page, the options of
+Obsidian's settings that have a meaning in Olivine. The references (three screenshots and the help page "Settings")
+are third-party material and are not in this repository. The stage starts with the structure; the options follow
+page by page, each as a task that edits one page file.
+
+### olivin (the app): the structure of the settings
+
+- **Sections and groups.** `Section` gains `General`, the first one, with the key `general`; the settings open on
+  it. `SECTIONS` holds for each section its key, name, icon and group, in the order of `docs/design.md`,
+  "Settings". The other keys stay, and `settings-section-<key>` stays the selector of a row of the list.
+- **One file per page.** `settings_view.rs` keeps the modal, the list of sections, the search and the controls. The
+  rows of each page move, unchanged in what they do, to a file of their own: `settings_general.rs`,
+  `settings_editor.rs`, `settings_files.rs`, `settings_appearance.rs`, `settings_hotkeys.rs`,
+  `settings_features.rs` (Daily notes, Templates, Unique notes, File recovery); `settings_agents.rs` stays. A later
+  task adds options to one page and edits one of these files and no other.
+- **A row is data.**
+
+```rust
+// settings_view.rs
+pub(crate) enum Item {
+    /// Starts a new card; the text stands above it.
+    Heading(&'static str),
+    /// One setting. `key` names it: `settings-row-<key>` is its selector.
+    Row { key: &'static str, title: &'static str, help: &'static str, control: AnyElement },
+    /// What is no row: the list of hotkeys with its filter, the blocks of the page "Agents".
+    Custom(AnyElement),
+}
+```
+
+  Each page gives a `Vec<Item>`. The view draws the rows up to the next heading as one card.
+- **Search.** A field at the top of the list of sections; `secondary-f` puts the focus in it while the settings are
+  open. With text in it (trimmed, case ignored) the right part shows every `Item::Row` of every section whose
+  `title` or `help` holds the text, grouped by section; a control in a result works as on its page. `Custom` items
+  are not searched: a section that has only `Custom` items and whose name holds the text shows as one row with its
+  name and the plain button "Open", which opens the section and clears the search. `escape` clears a search that
+  has text; with no text it closes the settings as before. A click on a section clears the search and opens the
+  section.
+- **General.** The row "Version" shows `env!("CARGO_PKG_VERSION")` of the app crate; its button "About" runs what
+  the command `app:about` runs.
+- **Nothing else changes.** Every setting writes where it wrote before and a change holds at once; the keys of the
+  Hotkeys page and of the text fields work as before; the tests of `settings_view_tests.rs` hold, changed only
+  where the first section or the place of a row in the tree of elements is what they assert.

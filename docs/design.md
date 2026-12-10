@@ -382,13 +382,31 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
 
 **Settings.** A modal over `scrim`, in the middle of the window: 860 wide and 600 high, never nearer than 32 to an
 edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu (c; o: "Settings").
-- At the left a column of 200 with a border at its right: the sections as rows of 30, padding 12, `FONT_UI_SMALL`;
-  the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer.
+- At the left a column of 220 with a border at its right, padding 8; it scrolls when it is too high (m: the
+  settings window of Obsidian 1.15).
+  - At the top a search field: the field of the search panel, as wide as the column, the icon `Search` in it, the
+    placeholder "Search settings…" (m).
+  - Below it two groups, 12 apart. A group starts with its name in a row of 24, padding 12, `FONT_UI_SMALLER`,
+    `text_faint`: "Options", then "Core features" (m; Obsidian names its second group "Core plugins", Olivine has
+    no plugins).
+  - The sections as rows of 30, padding 12, `FONT_UI_SMALL`: an icon of 16 in the colour of the text, 8, the name;
+    the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer (m).
+  - "Options": General (`Info`), Editor (`Edit`), Files and links (`Files`), Appearance (`ColorMode`), Hotkeys
+    (`Code`), Agents (`CircuitBoard`, only with a profiles file). "Core features": Daily notes (`Calendar`),
+    Templates (`Copy`), Unique notes (`NewFile`), File recovery (`History`) (c).
 - At the right the open section, padding 24, it scrolls: its name in `FONT_UI_MEDIUM`, semibold, 16 above the first
-  row; a close icon (`Close`) at the top right of the modal.
-- One setting per row, at least 44 high, a line of 1 in `border` between rows: at the left its name in `text`,
-  `FONT_UI_SMALL`, and below it one line that says what it does in `text_muted`, `FONT_UI_SMALLER`; at the right
-  its control.
+  card; a close icon (`Close`) at the top right of the modal.
+- The rows of a section stand in cards: `background`, a border of 1 in `border`, `RADIUS_M`, 16 between two cards
+  (m). A card can have a heading above it: `FONT_UI_SMALL`, semibold, `text`, 8 above the card (m).
+- One setting per row, at least 44 high, padding 12 at the left and the right, a line of 1 in `border` between the
+  rows of a card: at the left its name in `text`, `FONT_UI_SMALL`, and below it one line that says what it does in
+  `text_muted`, `FONT_UI_SMALLER`; at the right its control.
+- Search: while the field holds text, the right part shows, in place of the open section, every row whose name or
+  description holds the text: per section one card under the name of the section as heading, in the order of the
+  list; no section is marked open at the left. Nothing found: the line "No settings found." in `text_muted` (o:
+  "Settings": "search for settings by name or description").
+- General (c): one card with the row "Version", the line "Olivine " and the version below it, and at the right the
+  plain button "About", which opens the About dialog.
 - Controls: a switch (the switch of the graph filters); a choice between a few values as plain buttons in a row
   (the look of the buttons of the find bar; the chosen one `accent_text` on `control`); a text field (the field
   of the search panel, 220 wide).
