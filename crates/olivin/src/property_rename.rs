@@ -13,7 +13,7 @@ use olivin_vault::{Snapshots, Vault, VaultEvent};
 use crate::modal::{Modal, ModalChrome};
 use crate::switcher::{DismissSwitcher, OpenMarked};
 
-use super::{Target, Workspace};
+use super::{TabKind, Target, Workspace};
 
 const RENAMING: &str = "Renaming property…";
 const BUSY: &str = "A property rename is already in progress";
@@ -250,7 +250,12 @@ impl Workspace {
         let work = Work {
             root: self.session.vault().root().to_owned(),
             paths: self.session.search_index().with_property(&from),
-            open: self.tabs.iter().filter_map(|tab| tab.path().cloned()).collect(),
+            open: self
+                .tabs
+                .iter()
+                .filter(|tab| matches!(tab.kind, TabKind::Note(_)))
+                .filter_map(|tab| tab.path().cloned())
+                .collect(),
             from,
             to,
             written: written.clone(),

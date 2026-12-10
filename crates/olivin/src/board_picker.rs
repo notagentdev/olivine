@@ -148,7 +148,7 @@ impl Workspace {
         let tab = self.active.and_then(|index| self.tabs.get(index))?;
         match &tab.kind {
             TabKind::Canvas(view) => Some(view.clone()),
-            TabKind::Note(_) | TabKind::File(_) | TabKind::Graph(_) | TabKind::Empty => None,
+            TabKind::Note(_) | TabKind::File(_) | TabKind::Graph(_) | TabKind::Empty | TabKind::Parked => None,
         }
     }
 

@@ -433,25 +433,34 @@ impl Workspace {
             let start = self.tabs.len();
             let mut active = None;
             for (local, target) in group.tabs.into_iter().enumerate() {
+                if !self.target_exists(&target) {
+                    continue;
+                }
                 let index = if let Some(index) = self.index_in_group(id, &target) {
-                    Some(index)
+                    index
                 } else {
-                    let before = self.tabs.len();
-                    if let Some(source) = self.index_of(&target) {
-                        self.duplicate_note(source, id, window, cx);
-                    } else {
-                        self.show_target(target, window, cx);
+                    if !target.path().is_some_and(|path| path.kind() == FileKind::Note)
+                        && position(&self.tabs, &target).is_some()
+                    {
+                        continue;
                     }
-                    (self.tabs.len() > before).then_some(before)
+                    let index = self.tabs.len();
+                    self.tabs.push(Tab::new(id, target));
+                    index
                 };
                 if group.active == Some(local) {
-                    active = index.map(|index| index - start);
+                    active = Some(index);
                 }
                 if local < group.pinned
-                    && let Some(tab) = index.and_then(|index| self.tabs.get_mut(index))
+                    && let Some(tab) = self.tabs.get_mut(index)
                 {
                     tab.pinned = true;
                 }
+            }
+            let mut active = active.unwrap_or(start);
+            while active < self.tabs.len() && !self.load_tab(active, window, cx) {
+                self.tabs.remove(active);
+                active = start;
             }
             if self.tabs.len() > start {
                 if previous_column != Some(group.column) {
@@ -459,7 +468,7 @@ impl Workspace {
                     columns.push(Column::new(group.share));
                 }
                 let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
-                built.active = active.or(Some(0));
+                built.active = Some(active - start);
                 ordered.push(built);
                 if let Some(slot) = ids.get_mut(index) {
                     *slot = Some(id);
@@ -518,7 +527,30 @@ impl Workspace {
         self.active = self.groups.active(group).and_then(|local| self.tab_index(group, local));
     }
 
+    /// Keep a view in every shown slot, even in a group that does not have focus.
+    pub(super) fn load_shown_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut removed = false;
+        let mut at = 0;
+        while let Some(group) = self.groups.ordered.get(at) {
+            let id = group.id;
+            let shown = group.active.and_then(|local| self.tab_index(id, local));
+            if let Some(index) = shown
+                && !self.load_tab(index, window, cx)
+            {
+                self.take_group_tab(index);
+                self.groups.remove_empty(id);
+                removed = true;
+            } else {
+                at += 1;
+            }
+        }
+        if removed {
+            self.layout_changed(cx);
+        }
+    }
+
     pub(super) fn update_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_shown_tabs(window, cx);
         self.sync_active_index();
         self.groups.reveal = true;
         if !self.history_hold
@@ -594,11 +626,12 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(tab) = self.tabs.get(index) else { return };
-        let (origin, note) = (tab.group, matches!(tab.kind, TabKind::Note(_)));
+        let (origin, note) = (tab.group, tab.path().is_some_and(|path| path.kind() == FileKind::Note));
         let neighbour = (!split).then(|| self.groups.neighbour(origin, direction, window)).flatten();
         let destination = neighbour.unwrap_or_else(|| self.groups.insert(origin, direction, window, cx));
         if split && note {
             self.duplicate_note(index, destination, window, cx);
+            self.groups.remove_empty(destination);
         } else if split && direction == Direction::Right && self.tab_indexes(origin).count() == 1 {
             self.focus_group(destination, window, cx);
         } else {
@@ -619,9 +652,13 @@ impl Workspace {
         if origin == destination {
             return;
         }
-        if let Some(existing) = self.index_in_group(destination, &tab.target) {
+        let parked = tab.parked();
+        let target = tab.target.clone();
+        if self.index_in_group(destination, &target).is_some() {
             self.close(index, window, cx);
-            self.activate(existing - usize::from(index < existing), window, cx);
+            if !parked && let Some(existing) = self.index_in_group(destination, &target) {
+                self.activate(existing, window, cx);
+            }
             return;
         }
         let mut tab = self.take_group_tab(index);
@@ -636,7 +673,13 @@ impl Workspace {
         let insert = self.tab_index(destination, place).unwrap_or(self.tabs.len());
         self.tabs.insert(insert, tab);
         self.groups.remove_empty(origin);
-        self.activate(insert, window, cx);
+        if parked && let Some(active) = self.groups.active(destination) {
+            self.groups.set_active(destination, Some(active + usize::from(place <= active)));
+            self.sync_active_index();
+            self.refresh(cx);
+        } else {
+            self.activate(insert, window, cx);
+        }
         self.layout_changed(cx);
     }
 
@@ -711,7 +754,7 @@ impl Workspace {
                 .map(|tab| TabLabel {
                     title: title(&tab.target),
                     dirty: tab.save.dirty,
-                    icon: tab_icon(&tab.kind),
+                    icon: tab_icon(&tab.target),
                     pinned: tab.pinned,
                 })
                 .collect();
@@ -936,12 +979,13 @@ impl Workspace {
 
     fn group_document(&self, group: &Group, index: usize, lower: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
-        let document = tab.map(|tab| match &tab.kind {
-            TabKind::Note(view) => view.clone().into_any_element(),
-            TabKind::Canvas(view) => view.clone().into_any_element(),
-            TabKind::Graph(view) => view.clone().into_any_element(),
-            TabKind::Empty => self.empty_tab_document(cx),
-            TabKind::File(view) => view.clone().into_any_element(),
+        let document = tab.and_then(|tab| match &tab.kind {
+            TabKind::Note(view) => Some(view.clone().into_any_element()),
+            TabKind::Canvas(view) => Some(view.clone().into_any_element()),
+            TabKind::Graph(view) => Some(view.clone().into_any_element()),
+            TabKind::Empty => Some(self.empty_tab_document(cx)),
+            TabKind::File(view) => Some(view.clone().into_any_element()),
+            TabKind::Parked => None,
         });
         let graph = matches!(tab, Some(Tab { kind: TabKind::Graph(_), .. }));
         let selector = if self.groups.is_split() { format!("group-{index}-document") } else { "document".to_string() };

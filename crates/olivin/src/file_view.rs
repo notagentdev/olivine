@@ -14,7 +14,7 @@ use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
-use super::{TabKind, Target, Workspace};
+use super::{TabKind, Workspace};
 use crate::named;
 
 /// The space around a picture that is fitted to its tab.
@@ -25,7 +25,7 @@ const MAX_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_DECODED: u64 = 128 * 1024 * 1024;
 const ENDINGS: [&str; 7] = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 const CANNOT_SHOW: &str = "Cannot show this picture";
-const CANNOT_READ: &str = "Cannot read this file";
+pub(super) const CANNOT_READ: &str = "Cannot read this file";
 
 /// Whether the ending of `path` is one of a picture.
 pub(crate) fn is_picture(path: &VaultPath) -> bool {
@@ -314,18 +314,6 @@ impl Render for FileView {
 }
 
 impl Workspace {
-    /// Opens `path` in a tab of its own: no text is read, the view reads the file itself.
-    pub(super) fn open_file_tab(&mut self, path: &VaultPath, right: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let root = self.session.vault().root().to_owned();
-        // A layout that is restored leaves out a file that is gone.
-        if self.layouts.building && !path.to_fs(&root).is_file() {
-            return;
-        }
-        let view = cx.new(|cx| FileView::new(path.clone(), root, cx));
-        let group = self.open_group(right, window, cx);
-        self.push_tab(Target::File(path.clone()), TabKind::File(view), group, window, cx);
-    }
-
     /// Reads the file of every tab that shows `path` again.
     pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
         for tab in &self.tabs {
