@@ -2046,8 +2046,11 @@ mod ui_tests {
     fn a_theme_change_repaints_the_graph_in_the_new_colours(cx: &mut TestAppContext) {
         let (view, cx) = open(triangle(), cx);
         paint(&view, cx);
+        // The colour the app draws with, not a base theme's: the test app starts
+        // in the catalog's dark theme.
+        let dark_color = cx.update(|_, app| olivin_ui::theme(app).graph_node);
         let (dark, appearance) = view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.colors_for));
-        assert_eq!((dark.clone(), appearance), (vec![Theme::dark().graph_node; 3], Some(Appearance::Dark)));
+        assert_eq!((dark.clone(), appearance), (vec![dark_color; 3], Some(Appearance::Dark)));
 
         let before = view.read_with(cx, |view, _| view.node_colors.clone());
         paint(&view, cx);
@@ -2056,10 +2059,12 @@ mod ui_tests {
 
         cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app));
         paint(&view, cx);
+        let light_color = cx.update(|_, app| olivin_ui::theme(app).graph_node);
+        assert_ne!(dark_color, light_color, "the two themes colour a note differently");
         let (light, appearance) = view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.colors_for));
         assert_eq!(
             (light, appearance),
-            (vec![Theme::light().graph_node; 3], Some(Appearance::Light)),
+            (vec![light_color; 3], Some(Appearance::Light)),
             "the next frame is drawn in the light theme"
         );
 
@@ -2345,16 +2350,19 @@ mod ui_tests {
         let (view, cx) = open(triangle(), cx);
         view.update(cx, |view, cx| view.set_groups(vec![group(red(), &["b.md"])], cx));
         paint(&view, cx);
+        let dark_color = cx.update(|_, app| olivin_ui::theme(app).graph_node);
         let (kind, groups) =
             view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.group_colors.clone()));
-        assert_eq!(kind, vec![Theme::dark().graph_node; 3], "the kind colours of the dark theme");
+        assert_eq!(kind, vec![dark_color; 3], "the kind colours of the dark theme");
         assert_eq!(groups.as_ref().clone(), vec![None, Some(red()), None], "the group colour of `b.md`");
 
         cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Light, app));
         paint(&view, cx);
+        let light_color = cx.update(|_, app| olivin_ui::theme(app).graph_node);
+        assert_ne!(dark_color, light_color, "the two themes colour a note differently");
         let (kind, groups) =
             view.read_with(cx, |view, _| (view.node_colors.as_ref().clone(), view.group_colors.clone()));
-        assert_eq!(kind, vec![Theme::light().graph_node; 3], "the node colours follow the theme");
+        assert_eq!(kind, vec![light_color; 3], "the node colours follow the theme");
         assert_eq!(groups.as_ref().clone(), vec![None, Some(red()), None], "the group colours do not");
 
         cx.update(|_, app| olivin_ui::set_theme_mode(olivin_ui::ThemeMode::Dark, app));
