@@ -2520,14 +2520,15 @@ impl Workspace {
     fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
         let mut combined = Change::default();
         let mut rescan = false;
+        let has_agent = self.agent_host.is_some();
         let mut emitted: Vec<(&'static str, VaultPath)> = Vec::new();
         for event in events {
             rescan |= matches!(event, VaultEvent::Rescan);
             let existed = match &event {
-                VaultEvent::Changed(path) => self.exact_entry(path).is_some(),
-                VaultEvent::Removed(_) | VaultEvent::Rescan => false,
+                VaultEvent::Changed(path) if has_agent => self.exact_entry(path).is_some(),
+                _ => false,
             };
-            let before_rescan: Option<BTreeSet<VaultPath>> = matches!(event, VaultEvent::Rescan)
+            let before_rescan: Option<BTreeSet<VaultPath>> = (has_agent && matches!(event, VaultEvent::Rescan))
                 .then(|| self.session.entries().iter().map(|entry| entry.path.clone()).collect());
             let paths: Vec<VaultPath> = match &event {
                 VaultEvent::Changed(path) | VaultEvent::Removed(path) => vec![path.clone()],
@@ -2535,26 +2536,28 @@ impl Workspace {
             };
             match self.session.apply(&event) {
                 Ok(change) => {
-                    match &event {
-                        VaultEvent::Changed(path) => {
-                            if !existed {
-                                emitted.push(("file.created", path.clone()));
-                            } else if !change.is_empty() || path.kind() != FileKind::Note {
-                                emitted.push(("file.changed", path.clone()));
+                    if has_agent {
+                        match &event {
+                            VaultEvent::Changed(path) => {
+                                if !existed {
+                                    emitted.push(("file.created", path.clone()));
+                                } else if !change.is_empty() || path.kind() != FileKind::Note {
+                                    emitted.push(("file.changed", path.clone()));
+                                }
                             }
-                        }
-                        VaultEvent::Removed(_) => {
-                            for removed in &change.paths {
-                                emitted.push(("file.deleted", removed.clone()));
+                            VaultEvent::Removed(_) => {
+                                for removed in &change.paths {
+                                    emitted.push(("file.deleted", removed.clone()));
+                                }
                             }
-                        }
-                        VaultEvent::Rescan => {
-                            if let Some(before) = &before_rescan {
-                                for touched in &change.paths {
-                                    if !before.contains(touched) {
-                                        emitted.push(("file.created", touched.clone()));
-                                    } else if self.exact_entry(touched).is_none() {
-                                        emitted.push(("file.deleted", touched.clone()));
+                            VaultEvent::Rescan => {
+                                if let Some(before) = &before_rescan {
+                                    for touched in &change.paths {
+                                        if !before.contains(touched) {
+                                            emitted.push(("file.created", touched.clone()));
+                                        } else if self.exact_entry(touched).is_none() {
+                                            emitted.push(("file.deleted", touched.clone()));
+                                        }
                                     }
                                 }
                             }

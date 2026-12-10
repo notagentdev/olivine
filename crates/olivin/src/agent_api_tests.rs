@@ -280,14 +280,17 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     assert!(!fixture.root.join("Archive/moved.md").exists());
     assert!(fixture.root.join(".trash/moved.md").exists());
 
-    // 14. search.query
+    // 14. search.query (lines count from 1)
     let search = call_host(cx, &ws, &p, "search.query", params(&[("query", json!("hello"))])).unwrap();
     let hits = search.as_array().unwrap();
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0]["path"], "a.md");
     assert_eq!(hits[0]["count"], 1);
     assert_eq!(hits[0]["name_match"], false);
-    assert!(!hits[0]["lines"].as_array().unwrap().is_empty());
+    assert_eq!(hits[0]["lines"][0]["line"], 14);
+    let first_line = call_host(cx, &ws, &p, "search.query", params(&[("query", json!("nested"))])).unwrap();
+    assert_eq!(first_line[0]["path"], "Notes/c.md");
+    assert_eq!(first_line[0]["lines"][0]["line"], 1);
 
     // 15. search.files
     let found =
@@ -811,11 +814,27 @@ fn deny_on_private_folder_leaks_nothing_across_all_methods(cx: &mut TestAppConte
     let active = call_host(cx, &ws, &restricted, "workspace.active", Map::new()).unwrap();
     assert_eq!(active, json!({"kind": "note"}));
 
-    // editor.insert on active denied note -> permission_denied with needs
+    // editor.insert on active hidden note -> permission_denied with no needs and no hidden path in message
     let err = call_host(cx, &ws, &restricted, "editor.insert", params(&[("text", json!("hack"))])).unwrap_err();
     assert_eq!(err.code, ErrorCode::PermissionDenied);
-    assert_eq!(err.needs.as_deref(), Some("files.write(Private/secret.md)"));
+    assert_eq!(err.needs, None);
+    assert_eq!(err.message, "a file is not open to this profile");
+    assert!(!err.message.contains("Private"));
     assert!(!disk(&fixture, "Private/secret.md").contains("hack"));
+
+    // editor.insert on active readable note without files.write -> keeps needs
+    let read_only_insert = Profile {
+        name: "ro-insert".to_owned(),
+        token: new_token().expect("token"),
+        allow: vec!["@read".to_owned(), "workspace.open".to_owned(), "editor.insert".to_owned()],
+        ask: Vec::new(),
+        deny: Vec::new(),
+        otherwise: Otherwise::Deny,
+    };
+    call_host(cx, &ws, &read_only_insert, "workspace.open", params(&[("path", json!("Public/pub.md"))])).unwrap();
+    let err = call_host(cx, &ws, &read_only_insert, "editor.insert", params(&[("text", json!("x"))])).unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.needs.as_deref(), Some("files.write(Public/pub.md)"));
 }
 
 #[gpui::test]
@@ -944,35 +963,102 @@ fn exact_path_case_mismatch_and_missing_parent_are_not_found(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn folder_move_or_delete_with_denied_child_is_permission_denied_and_leaves_all_intact(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(&[("Work/ok.md", "ok"), ("Work/secret.md", "secret")]);
+fn files_create_with_open_requires_workspace_open(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "hello")]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));
     let ws = workspace(cx, &root);
     repaint(cx);
 
-    let profile = Profile {
-        name: "partial".to_owned(),
+    let write_only = Profile {
+        name: "write-only".to_owned(),
+        token: new_token().expect("token"),
+        allow: vec!["@read".to_owned(), "@write".to_owned()],
+        ask: Vec::new(),
+        deny: Vec::new(),
+        otherwise: Otherwise::Deny,
+    };
+
+    // With open: true and no workspace.open permission -> permission_denied and no file created.
+    let err = call_host(
+        cx,
+        &ws,
+        &write_only,
+        "files.create",
+        params(&[("path", json!("nope.md")), ("text", json!("x")), ("open", json!(true))]),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ErrorCode::PermissionDenied);
+    assert_eq!(err.needs.as_deref(), Some("workspace.open(nope.md)"));
+    assert!(!fixture.root.join("nope.md").exists());
+
+    // Without open -> unchanged, creates the file.
+    let ok = call_host(cx, &ws, &write_only, "files.create", params(&[("path", json!("ok.md")), ("text", json!("y"))]))
+        .unwrap();
+    assert_eq!(ok, json!({"path": "ok.md"}));
+    assert_eq!(disk(&fixture, "ok.md"), "y");
+}
+
+#[gpui::test]
+fn folder_move_or_delete_with_denied_child_is_permission_denied_and_leaves_all_intact(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work/ok.md", "ok"), ("Work/Private/secret.md", "secret")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+
+    // Hidden child (may_read is false): no needs and no hidden path in error message.
+    let hidden_profile = Profile {
+        name: "hidden".to_owned(),
         token: new_token().expect("token"),
         allow: vec!["*".to_owned()],
         ask: Vec::new(),
-        deny: vec!["files.*(Work/secret.md)".to_owned()],
+        deny: vec!["files.*(Work/Private/**)".to_owned()],
         otherwise: Otherwise::Deny,
     };
 
     let move_err =
-        call_host(cx, &ws, &profile, "files.move", params(&[("from", json!("Work")), ("to", json!("Archive"))]))
+        call_host(cx, &ws, &hidden_profile, "files.move", params(&[("from", json!("Work")), ("to", json!("Archive"))]))
             .unwrap_err();
     assert_eq!(move_err.code, ErrorCode::PermissionDenied);
-    assert_eq!(move_err.needs.as_deref(), Some("files.move(Work/secret.md)"));
+    assert_eq!(move_err.needs, None);
+    assert_eq!(move_err.message, "a file is not open to this profile");
+    assert!(!move_err.message.contains("Private"));
     assert!(fixture.root.join("Work/ok.md").exists());
-    assert!(fixture.root.join("Work/secret.md").exists());
+    assert!(fixture.root.join("Work/Private/secret.md").exists());
     assert!(!fixture.root.join("Archive").exists());
 
-    let del_err = call_host(cx, &ws, &profile, "files.delete", params(&[("path", json!("Work"))])).unwrap_err();
+    let del_err = call_host(cx, &ws, &hidden_profile, "files.delete", params(&[("path", json!("Work"))])).unwrap_err();
     assert_eq!(del_err.code, ErrorCode::PermissionDenied);
-    assert_eq!(del_err.needs.as_deref(), Some("files.delete(Work/secret.md)"));
+    assert_eq!(del_err.needs, None);
+    assert_eq!(del_err.message, "a file is not open to this profile");
+    assert!(!del_err.message.contains("Private"));
     assert!(fixture.root.join("Work/ok.md").exists());
-    assert!(fixture.root.join("Work/secret.md").exists());
+    assert!(fixture.root.join("Work/Private/secret.md").exists());
+
+    // Readable child (may_read is true, only move/delete denied): keeps needs.
+    let readable_profile = Profile {
+        name: "readable".to_owned(),
+        token: new_token().expect("token"),
+        allow: vec!["*".to_owned()],
+        ask: Vec::new(),
+        deny: vec!["files.move(Work/ok.md)".to_owned(), "files.delete(Work/ok.md)".to_owned()],
+        otherwise: Otherwise::Deny,
+    };
+
+    let move_err = call_host(
+        cx,
+        &ws,
+        &readable_profile,
+        "files.move",
+        params(&[("from", json!("Work")), ("to", json!("Archive"))]),
+    )
+    .unwrap_err();
+    assert_eq!(move_err.code, ErrorCode::PermissionDenied);
+    assert_eq!(move_err.needs.as_deref(), Some("files.move(Work/ok.md)"));
+
+    let del_err =
+        call_host(cx, &ws, &readable_profile, "files.delete", params(&[("path", json!("Work"))])).unwrap_err();
+    assert_eq!(del_err.code, ErrorCode::PermissionDenied);
+    assert_eq!(del_err.needs.as_deref(), Some("files.delete(Work/ok.md)"));
 }
 
 #[gpui::test]
@@ -1166,5 +1252,6 @@ fn real_server_emits_created_renamed_deleted_and_tab_active_events(cx: &mut Test
     assert_eq!(events[2]["paths"], json!(["moved.md"]));
     assert_eq!(events[3]["kind"], "tab.active");
     assert_eq!(events[3]["paths"], json!(["a.md"]));
+    assert_eq!(events[3]["tab"], "note");
     ws.update(cx, |ws, _| ws.stop_agent_server());
 }
