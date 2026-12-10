@@ -3773,6 +3773,9 @@ impl Ask {
     pub fn rule(&self) -> &str;
     /// An `Ask` that is dropped without an answer is `Answer::Deny`.
     pub fn answer(self, answer: Answer);
+    /// False as soon as the server waits no more for the answer: the 120 seconds are over, the connection closed or
+    /// the server stopped. An answer after that does nothing. A dialog asks this to take a dead question away.
+    pub fn waiting(&self) -> bool;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer { Once, Always, Deny }
@@ -3791,6 +3794,17 @@ What the server does with a request after `auth`, in this order. The host never 
    `Always`: the rule goes to the end of the profile's `allow` and the file is saved. `Once`: nothing is kept.
 5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
    method becomes an `Incoming::Call`, and the server waits for `reply` for at most 30 seconds.
+
+Three rules guard the window and the user against a client that runs wild. The numbers are chosen, not measured.
+
+- **Pace.** Every call runs on the main thread of the window, so the server takes at most 20 requests a second from
+  one connection, after a first 40 that pass at once (a bucket of 40 that fills with 20 a second). A request over
+  that waits for its turn and then runs: it gets no error, so a client needs no retry. `auth` counts too.
+- **A denied question is not asked again.** After an `Answer::Deny` the server remembers the rule of that `Ask` for
+  the connection: a later call that would ask for the same rule gets `permission_denied` with `needs` at once, with
+  no `Incoming::Ask`. No answer in 120 seconds is not remembered. A new connection may ask again.
+- **The name of a client is text of a stranger.** `auth` keeps at most 64 characters of `client`, and a control
+  character in it becomes a space. `Call::client` and `Ask::client` give that form.
 
 A call that does not come over the wire, for the tests of a host and for a caller inside the app:
 
@@ -3928,7 +3942,9 @@ of both kinds are in use.
 
 - **Revisions.** A dual-era server, as the page "Versioning and Compatibility" of revision `2026-07-28` defines it:
   the modern revision `2026-07-28`, and the legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and
-  `2024-11-05` with their handshake.
+  `2024-11-05` with their handshake. `initialize` with a version the server does not have is answered with
+  `2025-11-25`. A modern request with such a version gets the error `-32022` with all five in `supported`. A JSON-RPC
+  batch is taken only after `2025-03-26` was negotiated, the one revision that has it.
 - **Features.** Tools only: `server/discover` (modern), `initialize`, `notifications/initialized` and `ping`
   (legacy), `tools/list`, `tools/call`. Every other method gets the error the specification names for a method a
   server does not have. Nothing but protocol messages goes to standard output; a note for a person goes to standard
@@ -3941,15 +3957,60 @@ of both kinds are in use.
   is any value; the required params are `required`. A tool of the class `read` says so with `readOnlyHint` in the
   revisions that have tool annotations.
 - **A call.** `tools/call` connects to the app on the first call (the choice of app and token is that of the other
-  words of the program) and keeps the connection; a connection that broke is made again on the next call. The result
-  of the method is the JSON as text content, and also `structuredContent` in the revisions that have it. An error of
+  words of the program) and keeps the connection; a connection that broke is made again on the next call. One call
+  runs at a time. The result of the method is the JSON as text content. `structuredContent` holds the same value in
+  `2026-07-28`; in `2025-11-25` and `2025-06-18`, where it must be an object, only when the result is one; in the
+  two older revisions never. An error of
   the API, and `no_app`, `no_token` and `io`, are a tool result with `isError` and the error JSON as text, so the
-  model reads `needs` and can tell the user which rule is missing. A tool name the list does not have, or arguments
-  that do not fit the method list, are the protocol error the specification names for it.
+  model reads `needs` and can tell the user which rule is missing. Arguments that do not fit the method list (an
+  unknown name, a missing required param, a wrong kind) are such a tool result too, with the sentence that names the
+  param: the specification counts them as input the model can correct. The protocol error `-32602` is for a tool
+  name the list does not have and for a request that is no tool call of the schema (arguments that are no object).
+  A modern request that names a legacy revision gets `-32602` with the hint to start with `initialize`.
 - `tools/list` needs no running app.
+
+### olivin (the app): the question to the user
+
+What the host does with an `Incoming::Ask` in place of `Answer::Deny`. Its look: `docs/design.md`, "The question of
+an agent".
+
+- **One at a time.** The questions wait in the order they came. The dialog shows the first; after its answer the
+  next. A question for which `Ask::waiting` is false is taken away without an answer: the dialog looks once a second
+  and before it gives an answer.
+- **Above everything.** The dialog is drawn above every other modal and closes none of them. While it shows it has
+  the keys. When the last question is gone, the keys go back to what had them before the first one came.
+- **The answer.** A click on a row, or Enter on the marked row: "Deny" is `Answer::Deny`, "Allow once" is
+  `Answer::Once`, "Always allow" is `Answer::Always`. Escape is `Answer::Deny`. A click beside the dialog does
+  nothing: a click that was meant for the window below must not answer. "Deny" is the marked row of every new
+  question, also when the one before ended on another row.
+- **What it shows is text of a stranger.** The name of the client and the resource come from the program that asks.
+  They are drawn as plain text, never as Markdown or as a link, on the lines and with the cuts the design gives.
+- The window does not come to the front for a question.
+
+### olivin (the app): the settings page "Agents"
+
+A section "Agents" at the end of the sections of the settings (`SECTIONS` of `settings_view.rs`). Its look:
+`docs/design.md`, "Settings", the item "Agents". A workspace that was never told a profiles file
+(`Workspace::set_agents_file`) has no such section.
+
+- **The file is the state.** The page holds no copy that it writes back later. Every change is: `Agents::load_from`,
+  the one change, `Agents::save_to`, then the page shows what it wrote. So a rule the server added for an "Always
+  allow" in the meantime is kept. A save that fails: its sentence in `error` at the top of the section, and the page
+  shows the file as it is.
+- **The switch.** On: `enabled` is written; a file with no profile gets the profile of `Agents::starter` first. Off:
+  `enabled: false`; the profiles stay. Every open window of the app follows at once: its workspace starts or stops
+  its server (the way every workspace follows a new `Theme`).
+- **A profile.** The name: written at Enter and when the field loses the keys; an empty name and a name another
+  profile has are drawn in `error` and not written. "Copy token" puts the token on the clipboard. "New token" writes
+  `new_token()`: the old token is refused from the next request on, as the server reads the file again. "Remove"
+  takes the profile out of the file at its second click. "Add profile" adds one as `Agents::starter` makes it, named
+  `agent`, `agent-2`, … (the first name no profile has).
+- **Rules.** Enter in the field of a list adds its text to that list when `check_rule` takes it; else nothing is
+  written and the sentence of `check_rule` shows. A rule the list has is not added twice. The cross of a chip takes
+  the rule out. The choice "Otherwise" writes `otherwise`.
+- **A token is a secret.** It is never drawn, never in a log, never in the name or the message of a test.
 
 ### Still to write in this stage
 
-The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
-profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and `olivin-cli` in the packages of
-the three systems (`packaging/`).
+The code of the two sections above; and in the server the three rules that guard the window (`Ask::waiting`, the
+pace, the denied question, the name of a client), which its section has but its code does not have yet.
