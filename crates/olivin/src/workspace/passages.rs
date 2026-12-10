@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, ClipboardItem, Context, Entity, EntityId, Window};
 use olivin_core::{Edit, FileKind, Link, VaultPath};
 use olivin_editor::{Editor, Mention, PassageSource, SuggestKind, SuggestRequest, Suggestion};
-use olivin_index::LinkFormat;
+use olivin_index::NewLink;
 use olivin_markdown::{BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs_of, id_edit, parse, syntax};
 use olivin_vault::{DailyNotes, Vault, VaultError, daily_note_date};
 
@@ -574,10 +574,9 @@ impl Workspace {
             format!("^{id}")
         };
         // The clipboard link may be pasted in any note, so it has no source folder.
-        let format = if self.link_format == LinkFormat::Relative { LinkFormat::Absolute } else { self.link_format };
-        let name = self.session.index().link_text_as(&path, &path, format);
-        let prefix = if embed { "!" } else { "" };
-        cx.write_to_clipboard(ClipboardItem::new_string(format!("{prefix}[[{name}#{anchor}]]")));
+        let link = NewLink { heading: Some(&anchor), embed, ..self.clipboard_link() };
+        let text = self.session.index().link_markup(&path, &path, &link);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 

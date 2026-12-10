@@ -287,12 +287,19 @@ impl Workspace {
         else {
             return;
         };
-        let folder = path.parent();
+        let from = path.clone();
+        let folder = from.parent();
         let editor = editor.clone();
         if let Some(path) = self.new_base_file(folder.as_ref(), cx) {
+            let text = if self.use_wikilinks {
+                format!("![[{}]]", path.file_name())
+            } else {
+                let link = olivin_index::NewLink { embed: true, ..self.new_link() };
+                self.session.index().link_markup(&path, &from, &link)
+            };
             editor.update(cx, |editor, cx| {
                 let at = editor.cursor();
-                editor.edit(&Edit { range: at..at, text: format!("![[{}]]", path.file_name()) }, cx);
+                editor.edit(&Edit { range: at..at, text }, cx);
             });
         }
     }

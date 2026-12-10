@@ -80,6 +80,7 @@ pub(crate) enum SettingsEvent {
     Theme(ThemeMode),
     LinkFormat(LinkFormat),
     UpdateLinks(bool),
+    UseWikilinks(bool),
     FontSize(u32),
     Accent(Option<Hue>),
     DeletedFiles(Trash),
@@ -104,6 +105,7 @@ pub(crate) struct Initial {
     pub theme: ThemeMode,
     pub link_format: LinkFormat,
     pub update_links: bool,
+    pub use_wikilinks: bool,
     pub font_size: u32,
     pub deleted_files: Trash,
     pub config: VaultConfig,
@@ -168,6 +170,7 @@ pub(crate) enum FieldId {
     NewFolder,
     AttachFolder,
     AttachSub,
+    ExcludedFiles,
     DailyFormat,
     DailyFolder,
     DailyTemplate,
@@ -183,10 +186,11 @@ pub(crate) enum FieldId {
     Search,
 }
 
-const FIELDS: [FieldId; 16] = [
+const FIELDS: [FieldId; 17] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
+    FieldId::ExcludedFiles,
     FieldId::DailyFormat,
     FieldId::DailyFolder,
     FieldId::DailyTemplate,
@@ -209,6 +213,7 @@ impl FieldId {
             Self::NewFolder => ("new-folder", "Folder, e.g. Inbox"),
             Self::AttachFolder => ("attachments-folder", "Folder, e.g. Files"),
             Self::AttachSub => ("attachments-sub", "Name, e.g. attachments"),
+            Self::ExcludedFiles => ("excluded-files", "Archive, Projects/Old"),
             Self::DailyFormat => ("daily-format", "YYYY-MM-DD"),
             Self::DailyFolder => ("daily-folder", "Vault folder"),
             Self::DailyTemplate => ("daily-template", "No template"),
@@ -278,6 +283,7 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
             AttachmentPlace::Subfolder(name) => name.clone(),
             _ => String::new(),
         },
+        FieldId::ExcludedFiles => config.excluded.join(", "),
         FieldId::DailyFormat => config.daily.format.clone(),
         FieldId::DailyFolder => path(&config.daily.folder),
         FieldId::DailyTemplate => path(&config.daily.template),
@@ -306,6 +312,16 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::AttachFolder => set(path(), |folder| config.attachments = AttachmentPlace::Folder(folder)),
         FieldId::AttachSub => {
             set(path(), |name| config.attachments = AttachmentPlace::Subfolder(name.as_str().to_string()))
+        }
+        FieldId::ExcludedFiles => {
+            let mut seen = std::collections::BTreeSet::new();
+            config.excluded = text
+                .split(',')
+                .map(|entry| entry.replace('\\', "/"))
+                .map(|entry| entry.trim_matches(|c: char| c == '/' || c.is_whitespace()).to_owned())
+                .filter(|entry| !entry.is_empty() && seen.insert(entry.clone()))
+                .collect();
+            true
         }
         FieldId::DailyFormat => set(format(), |format| config.daily.format = format),
         FieldId::DailyFolder => set(optional(), |folder| config.daily.folder = folder),
@@ -379,6 +395,7 @@ pub(crate) struct SettingsView {
     theme: ThemeMode,
     link_format: LinkFormat,
     update_links: bool,
+    use_wikilinks: bool,
     font_size: u32,
     config: VaultConfig,
     hotkeys: Hotkeys,
@@ -435,6 +452,7 @@ impl SettingsView {
             theme: initial.theme,
             link_format: initial.link_format,
             update_links: initial.update_links,
+            use_wikilinks: initial.use_wikilinks,
             font_size: initial.font_size,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
@@ -464,7 +482,16 @@ impl SettingsView {
             return;
         }
         let mut config = self.config.clone();
-        if apply(id, &self.text(id, cx), &mut config) {
+        let text = self.text(id, cx);
+        if apply(id, &text, &mut config) {
+            if id == FieldId::ExcludedFiles
+                && let Some(editor) = self.editor(id)
+            {
+                let cleaned = text_of(id, &config);
+                if text != cleaned {
+                    editor.update(cx, |editor, cx| editor.set_text(cleaned, cx));
+                }
+            }
             self.errors.remove(&id);
             self.follow(id);
             self.store(config, cx);
@@ -604,11 +631,13 @@ impl SettingsView {
         &mut self,
         format: LinkFormat,
         update_links: bool,
+        use_wikilinks: bool,
         font_size: u32,
         cx: &mut Context<Self>,
     ) {
         self.link_format = format;
         self.update_links = update_links;
+        self.use_wikilinks = use_wikilinks;
         self.font_size = font_size;
         cx.notify();
     }

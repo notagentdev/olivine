@@ -19,8 +19,8 @@ use crate::keys;
 use crate::root::{Launch, Root};
 use crate::settings_view::{FieldId, RuleList, Section, SettingsView};
 use crate::ui_tests::{
-    Fixture, advance, bounds, click, disk, editor_modes, opening, repaint, right_click, row_of, start, text,
-    theme_mode, titles, workspace,
+    Fixture, active_path, advance, bounds, click, disk, editor_modes, opening, path, repaint, right_click, row_of,
+    start, text, theme_mode, titles, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -511,6 +511,178 @@ fn link_format_reaches_suggestions_and_unlinked_mentions(cx: &mut TestAppContext
             assert_eq!(disk(&setup.fixture, mentioned_in), format!("Before [[{spelling}|Topic]] after\n"));
         }
     }
+}
+
+fn type_suggestion(cx: &mut VisualTestContext, input: &str) {
+    for key in input.chars() {
+        cx.simulate_input(&key.to_string());
+        repaint(cx);
+    }
+}
+
+#[gpui::test]
+fn use_wikilinks_changes_generated_links_and_one_undo_restores_the_query(cx: &mut TestAppContext) {
+    let files = [
+        ("topics/Topic.md", "## Heading\nneedle"),
+        ("notes/from.md", ""),
+        ("assets/picture.png", ""),
+        ("phrases/A.md", "Before Topic after\n"),
+        ("phrases/B.md", "Before Topic after\n"),
+    ];
+    let (setup, cx) = setup(cx, &files, &["topics/Topic.md", "notes/from.md"]);
+    for (wiki, mentioned_in) in [(false, "phrases/A.md"), (true, "phrases/B.md")] {
+        open_settings(cx, &setup);
+        section(cx, "files");
+        reveal(cx, "settings-row-use-wikilinks");
+        click_on(cx, "settings-use-wikilinks");
+        assert_eq!(saved(&setup)["use_wikilinks"], wiki);
+        press(cx, "escape");
+        press(cx, "secondary-2");
+        for (input, wiki_text, markdown, file) in [
+            ("[[to", "[[Topic]]", "[Topic](Topic.md)", "topics/Topic.md"),
+            ("[[Topic#He", "[[Topic#Heading]]", "[Topic](Topic.md#Heading)", "topics/Topic.md"),
+            ("![[pic", "![[picture.png]]", "![picture.png](picture.png)", "assets/picture.png"),
+        ] {
+            press(cx, "secondary-a backspace");
+            type_suggestion(cx, input);
+            let typed = text(cx, &setup.workspace);
+            press(cx, "enter");
+            let generated = text(cx, &setup.workspace).expect("the edited note");
+            assert_eq!(generated, if wiki { wiki_text } else { markdown });
+            let parsed = olivin_markdown::parse(&generated);
+            assert_eq!(parsed.links.len(), 1);
+            let link = &parsed.links[0];
+            assert_eq!(link.embed, input.starts_with('!'));
+            assert_eq!(link.heading.as_deref(), input.contains('#').then_some("Heading"));
+            cx.read(|app| {
+                let index = setup.workspace.read(app).session_for_test().index();
+                assert_eq!(index.resolve(&link.target, &path("notes/from.md")), Some(&path(file)));
+            });
+            press(cx, "secondary-z");
+            assert_eq!(text(cx, &setup.workspace), typed);
+        }
+        press(cx, "secondary-a backspace");
+        press(cx, "secondary-1");
+        if !wiki {
+            click_on(cx, "unlinked-heading");
+        }
+        click_on(cx, "unlinked-link-1");
+        advance(cx, 1100);
+        let mention = if wiki { "[[Topic]]" } else { "[Topic](Topic.md)" };
+        assert_eq!(disk(&setup.fixture, mentioned_in), format!("Before {mention} after\n"));
+
+        click_on(cx, "search-toggle");
+        cx.simulate_input("needle");
+        repaint(cx);
+        click_on(cx, "search-more");
+        click_on(cx, "search-more-copy");
+        let copied = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some(if wiki { "- [[topics/Topic]]\n" } else { "- [Topic](Topic.md)\n" }));
+        click_on(cx, "search-toggle");
+    }
+}
+
+#[gpui::test]
+fn excluded_files_refresh_open_views_and_move_to_the_end_of_file_pickers(cx: &mut TestAppContext) {
+    let files = [
+        ("Topic.md", "[[Archive/Match]] [[Visible/Matchmore]]"),
+        ("Archive/Match.md", "Topic needle"),
+        ("Visible/Matchmore.md", "Topic needle"),
+    ];
+    let (setup, cx) = setup(cx, &files, &["Topic.md"]);
+    cx.update(|window, _| window.activate_window());
+    let check_search = |cx: &VisualTestContext, expected| {
+        cx.read(|app| {
+            let panel = setup.workspace.read(app).search_for_test().expect("the search stays open");
+            assert_eq!(panel.read(app).count_for_test().as_deref(), Some(expected));
+        });
+    };
+    let check_graph = |cx: &VisualTestContext, included| {
+        cx.read(|app| {
+            let workspace = setup.workspace.read(app);
+            let nodes = workspace.graph_ids_for_test();
+            let edges = workspace.graph_edges_for_test();
+            assert_eq!(nodes.contains(&"Archive/Match.md".into()), included, "{nodes:?}");
+            assert_eq!(edges.contains(&("Archive/Match.md".into(), "Topic.md".into())), included);
+            assert!(edges.contains(&("Topic.md".into(), "Visible/Matchmore.md".into())));
+        });
+    };
+    let check_mentions = |cx: &VisualTestContext, expected, archived| {
+        cx.read(|app| {
+            let workspace = setup.workspace.read(app);
+            let (count, rows) = workspace.links_for_test().read(app).unlinked_for_test().expect("open mentions");
+            assert_eq!(count, expected);
+            assert_eq!(rows.contains(&"Match".into()), archived);
+        });
+    };
+    click_on(cx, "Graph");
+    check_graph(cx, true);
+    press(cx, "secondary-1");
+    click_on(cx, "unlinked-heading");
+    check_mentions(cx, 2, true);
+    click_on(cx, "search-toggle");
+    cx.simulate_input("needle");
+    repaint(cx);
+    check_search(cx, "2 notes");
+
+    let settings = open_settings(cx, &setup);
+    section(cx, "files");
+    reveal(cx, "settings-row-excluded-files");
+    type_in(cx, "excluded-files", " /Archive/, \\Other\\Folder\\ , Archive, ,, ");
+    assert_eq!(config_file(&setup)["excluded"], json!(["Archive", "Other/Folder"]));
+    let field = |cx: &VisualTestContext, settings: &Entity<SettingsView>| {
+        cx.read(|app| settings.read(app).text(FieldId::ExcludedFiles, app))
+    };
+    assert_eq!(field(cx, &settings), "Archive, Other/Folder");
+    press(cx, "escape");
+    check_mentions(cx, 1, false);
+    check_search(cx, "1 note");
+    check_graph(cx, false);
+    press(cx, "secondary-2");
+    click_on(cx, "graph-controls");
+    click_on(cx, "graph-note");
+    check_graph(cx, false);
+    click_on(cx, "graph-controls");
+    press(cx, "secondary-1");
+
+    let switch_to = |cx: &mut VisualTestContext, keys, expected| {
+        press(cx, "secondary-o");
+        cx.simulate_input("Match");
+        repaint(cx);
+        press(cx, keys);
+        assert_eq!(active_path(cx, &setup.workspace).as_deref(), Some(expected));
+        press(cx, "secondary-1");
+    };
+    let take_link = |cx: &mut VisualTestContext, keys, spelling| {
+        press(cx, "end");
+        type_suggestion(cx, "\n[[Match");
+        press(cx, keys);
+        assert!(text(cx, &setup.workspace).expect("Topic note").ends_with(spelling));
+        press(cx, "secondary-a");
+        cx.simulate_input(files[0].1);
+        repaint(cx);
+    };
+    switch_to(cx, "enter", "Visible/Matchmore.md");
+    switch_to(cx, "down enter", "Archive/Match.md");
+    take_link(cx, "enter", "[[Matchmore]]");
+    take_link(cx, "down enter", "[[Match]]");
+
+    let settings = open_settings(cx, &setup);
+    section(cx, "files");
+    reveal(cx, "settings-row-excluded-files");
+    assert_eq!(field(cx, &settings), "Archive, Other/Folder");
+    click_on(cx, "settings-field-excluded-files");
+    press(cx, "secondary-a");
+    press(cx, "backspace");
+    assert_eq!(field(cx, &settings), "");
+    click_on(cx, "settings-field-search"); // Commit on blur, not Enter.
+    assert!(config_file(&setup).get("excluded").is_none());
+    press(cx, "escape");
+    check_search(cx, "2 notes");
+    check_mentions(cx, 2, true);
+    check_graph(cx, true);
+    switch_to(cx, "enter", "Archive/Match.md");
+    take_link(cx, "enter", "[[Match]]");
 }
 
 #[gpui::test]

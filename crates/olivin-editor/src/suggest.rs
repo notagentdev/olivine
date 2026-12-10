@@ -91,23 +91,28 @@ impl Editor {
         let Some((request, query)) = self.suggest.current.clone() else { return false };
         let text = self.buffer.text();
         let end = query.end;
-        let (start, replacement, cursor_extra) = match &request.kind {
+        let (start, end, replacement, cursor_extra) = match &request.kind {
             SuggestKind::Link | SuggestKind::Embed | SuggestKind::Heading { .. } | SuggestKind::Block { .. } => {
                 let Some(before) = text.get(..query.start) else { return false };
                 let Some(open) = before.rfind("[[") else { return false };
                 let start =
                     if before.get(..open).is_some_and(|s| s.ends_with('!')) { open.saturating_sub(1) } else { open };
-                let body = match &request.kind {
-                    SuggestKind::Embed => format!("![[{}", item.insert),
-                    SuggestKind::Heading { target } => format!("[[{}#{}", target, item.insert),
-                    SuggestKind::Block { target } => format!("[[{}#^{}", target, item.insert),
-                    _ => format!("[[{}", item.insert),
-                };
                 let existing = text.get(end..).is_some_and(|s| s.starts_with("]]"));
-                (start, if existing { body } else { format!("{body}]]") }, if existing { 2 } else { 0 })
+                let close = if existing { 2 } else { 0 };
+                if let Some(whole) = &item.whole {
+                    (start, end + close, whole.clone(), 0)
+                } else {
+                    let body = match &request.kind {
+                        SuggestKind::Embed => format!("![[{}", item.insert),
+                        SuggestKind::Heading { target } => format!("[[{}#{}", target, item.insert),
+                        SuggestKind::Block { target } => format!("[[{}#^{}", target, item.insert),
+                        _ => format!("[[{}", item.insert),
+                    };
+                    (start, end, if existing { body } else { format!("{body}]]") }, close)
+                }
             }
-            SuggestKind::Tag => (query.start.saturating_sub(1), format!("#{} ", item.insert), 0),
-            SuggestKind::Command => (query.start.saturating_sub(1), String::new(), 0),
+            SuggestKind::Tag => (query.start.saturating_sub(1), end, format!("#{} ", item.insert), 0),
+            SuggestKind::Command => (query.start.saturating_sub(1), end, String::new(), 0),
         };
         let changed = self.buffer.replace_range(start..end, &replacement);
         if cursor_extra > 0 {
@@ -238,6 +243,8 @@ pub struct Suggestion {
     pub label: String,
     pub detail: Option<String>,
     pub insert: String,
+    /// A whole link from the host, including its punctuation. `None` writes a wikilink from `insert`.
+    pub whole: Option<String>,
 }
 
 pub(crate) fn allowed(caret: usize, syntax: &Syntax) -> bool {

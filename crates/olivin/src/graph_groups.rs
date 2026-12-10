@@ -277,10 +277,15 @@ pub(crate) fn keep_matching(graph: GraphData, notes: &BTreeSet<String>) -> Graph
             }
         }
     }
+    keep_nodes(graph, kept)
+}
+
+/// Removes unwanted nodes and remaps edges to the remaining indices.
+pub(crate) fn keep_nodes(graph: GraphData, kept: Vec<bool>) -> GraphData {
     let mut index: Vec<Option<u32>> = Vec::with_capacity(kept.len());
     let mut nodes = Vec::new();
-    for (node, keep) in graph.nodes.into_iter().zip(&kept) {
-        index.push(if *keep {
+    for (node, keep) in graph.nodes.into_iter().zip(kept) {
+        index.push(if keep {
             nodes.push(node);
             Some(nodes.len() as u32 - 1)
         } else {

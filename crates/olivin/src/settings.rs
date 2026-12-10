@@ -138,6 +138,7 @@ pub(crate) struct Settings {
     pub ribbon: bool,
     pub link_format: LinkFormat,
     pub update_links: bool,
+    pub use_wikilinks: bool,
     pub font_size: u32,
     pub accent: Option<Hue>,
 }
@@ -177,6 +178,7 @@ impl Default for Settings {
             ribbon: true,
             link_format: LinkFormat::default(),
             update_links: true,
+            use_wikilinks: true,
             font_size: DEFAULT_FONT_SIZE,
             accent: None,
         }
@@ -298,6 +300,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
             _ => LinkFormat::default(),
         },
         update_links: flag("update_links", true),
+        use_wikilinks: flag("use_wikilinks", true),
         font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, font_size),
         accent: json.get("accent").and_then(serde_json::Value::as_str).and_then(Hue::from_name),
     }
@@ -364,6 +367,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "ribbon": settings.ribbon,
         "link_format": link_format_name(settings.link_format),
         "update_links": settings.update_links,
+        "use_wikilinks": settings.use_wikilinks,
         "font_size": settings.font_size,
         "accent": accent_name(settings.accent),
     })

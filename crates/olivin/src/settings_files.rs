@@ -136,6 +136,23 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "use-wikilinks",
+                "Use Wikilinks",
+                "Write the links the app makes as `[[wikilinks]]`. Off: as Markdown links.",
+                self.switch(
+                    "settings-use-wikilinks",
+                    self.use_wikilinks,
+                    |this, _, cx| cx.emit(SettingsEvent::UseWikilinks(!this.use_wikilinks)),
+                    cx,
+                ),
+            ),
+            Item::row(
+                "excluded-files",
+                "Excluded files",
+                "Folders and files to keep out of search, the graph and unlinked mentions: paths from the vault folder, separated by commas.",
+                self.field(FieldId::ExcludedFiles, window, cx),
+            ),
+            Item::row(
                 "confirm-delete",
                 "Confirm file deletion",
                 "Ask before a file or a folder is deleted.",
