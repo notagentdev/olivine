@@ -4150,7 +4150,7 @@ Three more settings. The default of each is what the app does today.
 |---|---|---|---|---|---|
 | `link_format` | `"shortest"` | Files and links | New link format | three buttons: "Shortest", "Relative", "Absolute" | How the app writes a link it makes: the shortest name that works, the path from the note, or the path from the vault folder. |
 | `update_links` | true | Files and links | Automatically update internal links | switch | Rewrite the links to a file when it is renamed or moved. |
-| `font_size` | 16 | Appearance | Font size | number field, 10 to 30 | The size of the text of a note, in pixels. |
+| `font_size` | 16 | Appearance | Font size | a stepper: "−", the value, "+" | The size of the text of a note, in pixels. |
 
 **olivin-index: the form of a link.**
 
@@ -4202,7 +4202,19 @@ impl Session {
   path is unresolved afterwards, or means another file that answers to the name.
 
 **The wiring (a later task, after the two above).** `link_format`, `update_links` and `font_size` get their fields,
-their rows and their events as the seven switches did. Every place of the app that calls `link_text` calls
-`link_text_as` with the format of the settings. `update_links` reaches `Session::set_update_links` at the start
-and at every change. `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for
-open notes and for every note opened later; a presentation keeps its own scale.
+their rows and their events as the seven switches did: `SettingsEvent::LinkFormat(olivin_index::LinkFormat)`,
+`SettingsEvent::UpdateLinks(bool)`, `SettingsEvent::FontSize(u32)`. In `settings.json` and in `settings.set`,
+`link_format` is `"shortest"`, `"relative"` or `"absolute"` (anything else reads as the default), and `font_size`
+is a whole number that is held inside 10 to 30.
+
+- Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
+- `update_links` reaches `Session::set_update_links` when the settings are read and at every change.
+- `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for open notes and for
+  every note opened later (where `Editor::set_options` is called today). A presentation keeps its own scale.
+- The stepper: the buttons `settings-font-size-less` and `settings-font-size-more` change the value by 1 and stop
+  at 10 and 30; the value stands between them (`settings-font-size-value`). The buttons of "New link format" are
+  `settings-link-format-shortest`, `-relative`, `-absolute`, the one in use marked as the buttons of "Default
+  editing mode" are. The switch is `settings-update-links`. Row keys: `link-format`, `update-links`, `font-size`.
+- Three commands change the same setting and save it: "Increase font size" (`app:font-size-increase`,
+  `secondary-=`), "Decrease font size" (`app:font-size-decrease`, `secondary--`), "Reset font size"
+  (`app:font-size-reset`, `secondary-0`). An open settings dialog shows the new value.
