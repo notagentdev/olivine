@@ -3654,6 +3654,8 @@ impl Profile {
 }
 
 /// The rule that allows exactly this call: `files.write(Projects/x.md)`; without a resource `workspace.tabs`.
+/// `*`, `?` and `\` of the resource are written with a `\` in front, so the rule matches this one resource and no
+/// other: for the resource `**` it is `files.delete(\*\*)`. An agent cannot get a wide rule out of an `Ask`.
 pub fn rule_for(method: &str, resource: Option<&str>) -> String;
 /// `Err` with one sentence for the user when `rule` is not a rule.
 pub fn check_rule(rule: &str) -> Result<(), String>;
@@ -3665,9 +3667,11 @@ A rule is `<methods>` or `<methods>(<glob>)`.
   `<group>.*` (every method whose name starts with `<group>.`), or the full name of a method. A group or a name
   that the method list does not have is not a rule, so a typing error does not pass.
 - `<glob>` is not empty. `**` is any text, `*` is any text without `/`, `?` is one character that is not `/`, every
-  other character is itself. Both sides are compared in lower case (`str::to_lowercase`), on every system: a file
-  system that ignores case must not open a way around a `deny`. A glob that ends in `/**` also matches the text
-  before it, so `deny: ["files.*(Private/**)"]` holds for the folder `Private` itself too.
+  other character is itself. `\` before a character makes that character itself (`\*`, `\?`, `\\`). Both sides are
+  brought to the Unicode normal form NFC and then to lower case (`str::to_lowercase`) before they are compared, on
+  every system: a file system that ignores case, or that stores `Ä` as `A` and a combining mark, must not open a way
+  around a `deny`. A glob that ends in `/**` also matches the text before it, so `deny: ["files.*(Private/**)"]`
+  holds for the folder `Private` itself too.
 - A rule without a glob matches a call whatever its resource is, also a call without one. A rule with a glob matches
   only a call with a resource that the glob matches.
 - The resource of a call is the value of a param that the method list marks: a path in the form `VaultPath` writes
@@ -3827,6 +3831,11 @@ and fails for a method without one. Rules for all of them:
   `properties.remove`) edits the current text and saves it: an open tab takes the new text and is saved, so an edit
   of the agent lies on top of what the user typed and never throws it away.
 - A file or folder that is not there: `not_found`. A result with nothing to tell is `{}`.
+- A path of a call names an entry of `Session::entries()` exactly, character for character. A path that only the
+  file system takes for the same file (other case, another Unicode form, a short name of Windows) is `not_found`.
+  A new path (`files.create`, `folders.create`, the target of `files.move`) needs its parent folder to be the root
+  or such an entry, else `not_found`: no method makes missing folders on the way. So a rule is always checked
+  against the name the vault has, and no second name of a folder leads around a `deny`.
 
 | Method | What it does | Result |
 |---|---|---|
