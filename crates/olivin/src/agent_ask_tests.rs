@@ -1,0 +1,313 @@
+//! The permission dialog with real questions from the local server.
+
+use std::io::{BufRead, BufReader, Write};
+use std::net::{Shutdown, TcpStream};
+use std::path::PathBuf;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use olivin_agent_api::{Agents, ApiError, Client, ClientError, ErrorCode, Otherwise, rule_for};
+use serde_json::{Map, Value, json};
+
+use super::super::Workspace;
+use super::AgentAskDialog;
+use crate::ui_tests::{Fixture, advance, bounds, click, opening, repaint, start, workspace};
+
+struct Setup {
+    _fixture: Fixture,
+    workspace: Entity<Workspace>,
+    profiles: PathBuf,
+    port: u16,
+    token: String,
+}
+
+impl Setup {
+    fn new(cx: &mut TestAppContext) -> (Self, &mut VisualTestContext) {
+        let fixture = Fixture::new(&[("a.md", "from vault"), ("b.md", "second")]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let workspace = workspace(cx, &root);
+        let profiles = fixture.dir.path().join("agents.json");
+        let mut agents = Agents::starter().expect("starter profiles");
+        let profile = agents.profiles.first_mut().expect("starter profile");
+        profile.allow.clear();
+        profile.otherwise = Otherwise::Ask;
+        let token = profile.token.clone();
+        agents.save_to(&profiles).expect("save profiles");
+        workspace.update(cx, |ws, cx| ws.set_agents_file(profiles.clone(), cx));
+        let port = cx.read(|app| workspace.read(app).agent_port_for_test()).expect("server started");
+        cx.simulate_resize(size(px(1000.), px(800.)));
+        repaint(cx);
+        (Self { _fixture: fixture, workspace, profiles, port, token }, cx)
+    }
+
+    fn call(
+        &self,
+        client: &str,
+        method: &'static str,
+        key: &str,
+        value: &str,
+    ) -> JoinHandle<Result<Value, ClientError>> {
+        let (port, token, client) = (self.port, self.token.clone(), client.to_owned());
+        let params = Map::from_iter([(key.to_owned(), json!(value))]);
+        thread::spawn(move || Client::connect(port, &token, &client).expect("connect").call(method, params))
+    }
+
+    fn read(&self, client: &str, path: &str) -> JoinHandle<Result<Value, ClientError>> {
+        self.call(client, "files.read", "path", path)
+    }
+
+    fn allow(&self) -> Vec<String> {
+        Agents::load_from(&self.profiles).profiles.remove(0).allow
+    }
+
+    fn dialog(&self, cx: &VisualTestContext) -> Option<Entity<AgentAskDialog>> {
+        cx.read(|app| self.workspace.read(app).agent_asks.dialog().cloned())
+    }
+
+    fn disconnectable_read(&self) -> BufReader<TcpStream> {
+        let stream = TcpStream::connect(("127.0.0.1", self.port)).expect("connect");
+        stream.set_read_timeout(Some(Duration::from_secs(5))).expect("socket timeout");
+        let mut reader = BufReader::new(stream);
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "auth", "params": {"token": self.token, "client": "disconnecting"}
+            })
+        )
+        .expect("write auth");
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read auth");
+        assert!(serde_json::from_str::<Value>(&line).expect("auth response").get("result").is_some());
+        writeln!(
+            reader.get_mut(),
+            "{}",
+            json!({
+                "jsonrpc": "2.0", "id": 2, "method": "files.read", "params": {"path": "a.md"}
+            })
+        )
+        .expect("write request");
+        reader
+    }
+}
+
+pub(in crate::workspace) fn await_condition(
+    cx: &mut VisualTestContext,
+    mut ready: impl FnMut(&VisualTestContext) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        repaint(cx);
+        if ready(cx) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for the server or client");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn finish_call(
+    cx: &mut VisualTestContext,
+    handle: JoinHandle<Result<Value, ClientError>>,
+) -> Result<Value, ClientError> {
+    await_condition(cx, |_| handle.is_finished());
+    handle.join().expect("client thread panicked")
+}
+
+fn press(cx: &mut VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(key);
+    repaint(cx);
+}
+
+fn check_denied(cx: &mut VisualTestContext, call: JoinHandle<Result<Value, ClientError>>) {
+    assert!(matches!(finish_call(cx, call), Err(ClientError::Api(ApiError { code: ErrorCode::PermissionDenied, .. }))));
+}
+
+#[gpui::test]
+fn each_answer_by_click_reaches_the_client(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    for (row, succeeds) in [(0, false), (1, true), (2, true)] {
+        let call = test.read("test-cli", "a.md");
+        await_condition(cx, |cx| test.dialog(cx).is_some());
+        assert!(cx.read(|app| test.workspace.read(app).content_covered(app)));
+        click(cx, &format!("agent-ask-row-{row}"));
+        if succeeds {
+            assert_eq!(
+                finish_call(cx, call).expect("read allowed"),
+                json!({"path":"a.md","text":"from vault","unsaved":false})
+            );
+        } else {
+            check_denied(cx, call);
+        }
+        let rules = if row == 2 { &["files.read(a.md)"][..] } else { &[] };
+        assert_eq!(test.allow(), rules);
+        assert!(test.dialog(cx).is_none());
+        assert!(!cx.read(|app| test.workspace.read(app).content_covered(app)));
+    }
+}
+
+#[gpui::test]
+fn each_answer_by_keyboard_and_escape_reaches_the_client(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    for (move_key, answer_key, succeeds, persists) in [
+        (Some("up"), "escape", false, false),
+        (None, "enter", false, false),
+        (Some("down"), "enter", true, false),
+        (Some("up"), "enter", true, true),
+    ] {
+        let call = test.read("test-cli", "a.md");
+        await_condition(cx, |cx| test.dialog(cx).is_some());
+        if let Some(key) = move_key {
+            press(cx, key);
+        }
+        press(cx, answer_key);
+        if succeeds {
+            assert_eq!(finish_call(cx, call).expect("read allowed")["text"], "from vault");
+        } else {
+            check_denied(cx, call);
+        }
+        let rules = if persists { &["files.read(a.md)"][..] } else { &[] };
+        assert_eq!(test.allow(), rules);
+        assert!(test.dialog(cx).is_none());
+    }
+}
+
+#[gpui::test]
+fn questions_are_fifo_and_each_starts_on_deny(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    let first = test.read("first", "a.md");
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    let first_dialog = test.dialog(cx).expect("first dialog");
+    let second = test.read("second", "b.md");
+    await_condition(cx, |cx| cx.read(|app| first_dialog.read(app).more == 1));
+    assert_eq!(test.dialog(cx), Some(first_dialog));
+    assert!(cx.debug_bounds("agent-ask-more").is_some());
+    press(cx, "down");
+    press(cx, "enter");
+    assert_eq!(finish_call(cx, first).expect("first allowed")["text"], "from vault");
+    let second_dialog = test.dialog(cx).expect("second dialog");
+    cx.read(|app| {
+        let dialog = second_dialog.read(app);
+        assert_eq!(dialog.drawn_client.as_ref().map(gpui::TextLayout::text).as_deref(), Some("Client: second"));
+        assert_eq!(dialog.rule.as_ref(), "files.read(b.md)");
+        assert_eq!(dialog.marked, 0);
+        assert_eq!(dialog.more, 0);
+    });
+    press(cx, "enter");
+    check_denied(cx, second);
+    assert!(test.dialog(cx).is_none());
+}
+
+#[gpui::test]
+fn permission_question_is_above_existing_modal_and_returns_its_focus(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    test.workspace.update_in(cx, |ws, window, cx| ws.open_about(window, cx));
+    let before = cx.update(|window, app| window.focused(app)).expect("About focus");
+    cx.deactivate_window();
+    let call = test.read("test-cli", "a.md");
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    assert!(!cx.update(|window, _| window.is_window_active()));
+
+    // This would close About if it went through either scrim.
+    let scrim = bounds(cx, "agent-ask-scrim");
+    cx.simulate_click(scrim.origin + point(px(4.), px(4.)), Modifiers::none());
+    repaint(cx);
+    assert!(!call.is_finished());
+    assert!(test.dialog(cx).is_some());
+    assert!(cx.read(|app| test.workspace.read(app).about.is_some()));
+
+    press(cx, "escape");
+    check_denied(cx, call);
+    assert!(cx.read(|app| test.workspace.read(app).about.is_some()));
+    assert_eq!(cx.update(|window, app| window.focused(app)), Some(before));
+    press(cx, "escape");
+    assert!(cx.read(|app| test.workspace.read(app).about.is_none()));
+}
+
+fn disconnect_client(mut client: BufReader<TcpStream>) {
+    client.get_ref().shutdown(Shutdown::Write).expect("close client write side");
+    assert_eq!(client.read_line(&mut String::new()).expect("wait for server to close"), 0);
+}
+
+#[gpui::test]
+fn losing_the_client_discards_the_question_without_allowing_it(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    for attempt_answer in [false, true] {
+        let client = test.disconnectable_read();
+        await_condition(cx, |cx| test.dialog(cx).is_some());
+        disconnect_client(client);
+        if attempt_answer {
+            click(cx, "agent-ask-row-2");
+            repaint(cx);
+        } else {
+            advance(cx, 1_000);
+        }
+        assert!(test.dialog(cx).is_none());
+        assert!(test.allow().is_empty());
+    }
+}
+
+#[gpui::test]
+fn losing_a_queued_client_updates_the_count_without_replacing_the_dialog(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    let first = test.read("first", "b.md");
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    let dialog = test.dialog(cx).expect("first dialog");
+    let queued = test.disconnectable_read();
+    await_condition(cx, |cx| cx.read(|app| dialog.read(app).more == 1));
+    disconnect_client(queued);
+    advance(cx, 1_000);
+    assert_eq!(test.dialog(cx), Some(dialog.clone()));
+    assert_eq!(cx.read(|app| dialog.read(app).more), 0);
+    press(cx, "escape");
+    check_denied(cx, first);
+    assert!(test.dialog(cx).is_none());
+}
+
+#[gpui::test]
+fn client_name_and_resource_are_literal_text_not_links(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    let client = "**agent** [label](https://example.test/)";
+    let url = "https://example.test/**spoof**/[label](relative)";
+    let call = test.call(client, "web.open", "url", url);
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    let dialog = test.dialog(cx).expect("dialog");
+    cx.read(|app| {
+        let dialog = dialog.read(app);
+        assert_eq!(dialog.drawn_client.as_ref().expect("client text").text(), format!("Client: {client}"));
+        assert_eq!(dialog.drawn_rule.text(), rule_for("web.open", Some(url)));
+    });
+    for text in ["agent-ask-client", "agent-ask-rule"] {
+        click(cx, text);
+        repaint(cx);
+        assert_eq!(test.dialog(cx), Some(dialog.clone()));
+        assert!(!call.is_finished());
+    }
+    press(cx, "escape");
+    check_denied(cx, call);
+}
+
+#[gpui::test]
+fn long_client_and_rule_have_their_own_line_limits(cx: &mut TestAppContext) {
+    let (test, cx) = Setup::new(cx);
+    cx.simulate_resize(size(px(360.), px(800.)));
+    let client = "W".repeat(64);
+    let url = format!("https://example.test/{}", "long-word-and-more-words/".repeat(40));
+    let call = test.call(&client, "web.open", "url", &url);
+    await_condition(cx, |cx| test.dialog(cx).is_some());
+    let dialog = test.dialog(cx).expect("dialog");
+    cx.read(|app| {
+        let dialog = dialog.read(app);
+        let client = dialog.drawn_client.as_ref().expect("client text").wrapped_text();
+        assert!(client.starts_with("Client: W"));
+        assert!(client.ends_with('…'));
+        assert_eq!(client.lines().count(), 1);
+        let rule = dialog.drawn_rule.wrapped_text();
+        assert!(rule.starts_with("web.open(https:"));
+        assert!(rule.ends_with('…'));
+        assert_eq!(rule.lines().count(), 3);
+    });
+    press(cx, "escape");
+    check_denied(cx, call);
+}

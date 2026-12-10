@@ -213,13 +213,12 @@ fn make_profile_fields(id: u64, name: &str, window: &mut Window, cx: &mut Contex
 }
 
 /// Finds the profile on disk matching the one shown, even if another writer modified the file.
-fn find_profile_index(profiles: &[Profile], target: &Profile, fallback: usize) -> Option<usize> {
+fn find_profile_index(profiles: &[Profile], target: &Profile) -> Option<usize> {
     profiles
         .iter()
         .position(|profile| profile.token == target.token && profile.name == target.name)
         .or_else(|| profiles.iter().position(|profile| profile.token == target.token))
         .or_else(|| profiles.iter().position(|profile| profile.name == target.name))
-        .or_else(|| (fallback < profiles.len()).then_some(fallback))
 }
 
 /// First unused name in the sequence `agent`, `agent-2`, `agent-3`, …
@@ -359,7 +358,7 @@ impl SettingsView {
         }
 
         let mut agents = Agents::load_from(&section.file);
-        let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index) else {
+        let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile) else {
             section.shown = agents;
             section.sync_fields(window, cx);
             cx.notify();
@@ -394,7 +393,7 @@ impl SettingsView {
         let Some(index) = section.index_of(id) else { return };
         let Some(shown_profile) = section.shown.profiles.get(index) else { return };
         let agents = Agents::load_from(&section.file);
-        let token = find_profile_index(&agents.profiles, shown_profile, index)
+        let token = find_profile_index(&agents.profiles, shown_profile)
             .and_then(|disk_index| agents.profiles.get(disk_index))
             .map(|profile| profile.token.clone())
             .unwrap_or_else(|| shown_profile.token.clone());
@@ -414,7 +413,7 @@ impl SettingsView {
             }
         };
         let mut agents = Agents::load_from(&section.file);
-        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index)
+        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile)
             && let Some(profile) = agents.profiles.get_mut(disk_index)
         {
             profile.token = token;
@@ -436,7 +435,7 @@ impl SettingsView {
         }
         let Some(shown_profile) = section.shown.profiles.get(index).cloned() else { return };
         let mut agents = Agents::load_from(&section.file);
-        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index) {
+        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile) {
             agents.profiles.remove(disk_index);
             match agents.save_to(&section.file) {
                 Ok(()) => {
@@ -471,7 +470,7 @@ impl SettingsView {
         let Some(index) = section.index_of(id) else { return };
         let Some(shown_profile) = section.shown.profiles.get(index).cloned() else { return };
         let mut agents = Agents::load_from(&section.file);
-        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index)
+        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile)
             && let Some(profile) = agents.profiles.get_mut(disk_index)
         {
             profile.otherwise = otherwise;
@@ -504,7 +503,7 @@ impl SettingsView {
         }
         let Some(shown_profile) = section.shown.profiles.get(index).cloned() else { return };
         let mut agents = Agents::load_from(&section.file);
-        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index)
+        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile)
             && let Some(profile) = agents.profiles.get_mut(disk_index)
         {
             let rules = list.of_mut(profile);
@@ -534,7 +533,7 @@ impl SettingsView {
         let Some(index) = section.index_of(id) else { return };
         let Some(shown_profile) = section.shown.profiles.get(index).cloned() else { return };
         let mut agents = Agents::load_from(&section.file);
-        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile, index)
+        if let Some(disk_index) = find_profile_index(&agents.profiles, &shown_profile)
             && let Some(profile) = agents.profiles.get_mut(disk_index)
         {
             let rules = list.of_mut(profile);
