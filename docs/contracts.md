@@ -292,6 +292,7 @@ pub enum Alignment { None, Left, Centre, Right }
 ## olivin-index
 
 ```rust
+#[derive(Clone)] // a copy for work off the main thread
 pub struct LinkIndex { /* private */ }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -3101,6 +3102,8 @@ pub fn run(
 ```
 
 `ViewResult`, `Column`, `Group`, `Row`, `Summary` and `Problem` are declared in `query.rs`.
+`ViewResult::group_keys` has every key the rows of the view have, before `groupOrder` hides a group, in the order
+the groups have without `groupOrder`; it is empty when the view has no `groupBy`. The menu of the groups reads it.
 
 - **Rows.** Every file of `files` for which the filter of the base and the filter of the view are both true (a
   missing filter is true; `and`, `or`, `not` as the file gives them; a value counts as true by `isTruthy`).
@@ -3116,9 +3119,9 @@ pub fn run(
   with no value. With `groupOrder`: only the groups listed, in that order; `null` in it is the group with no
   value; an empty list shows no group. Without `groupBy` the result is one group without a key.
 - **Summaries.** For each property in `summaries` of the view: the named summary over the values of that column,
-  once for all rows and once per group. The fifteen names of the page (Average, Min, Max, Sum, Range, Median,
-  Stddev for numbers; Earliest, Latest, Range for dates; Checked, Unchecked for booleans; Empty, Filled, Unique
-  for all) are built in; any other name is a formula of the top-level `summaries`, with `values` as the list.
+  once for all rows and once per group. The fifteen rows of the page are fourteen names (Average, Min, Max, Sum,
+  Range, Median, Stddev for numbers; Earliest, Latest, Range for dates; Checked, Unchecked for booleans; Empty,
+  Filled, Unique for all; Range is one name for numbers and for dates). They are built in; any other name is a formula of the top-level `summaries`, with `values` as the list.
 - **Errors do not stop a view.** An expression that does not parse (a filter, a formula, a summary) is reported
   once in `ViewResult::problems` with its place (`filters`, `views[0].filters`, `formulas.ppu`) and its message. A
   filter that does not parse lets every row pass; a formula that does not parse gives an error value in its cells.
@@ -3360,7 +3363,7 @@ pub fn normalize_address(text: &str) -> Option<String>;
   a note that is open in a tab is changed in its editor instead. `MoveFile`: the move of the file tree.
   `NewNote`: a note with these properties, beside the base for `NotePlace::Host`, else in the folder named,
   opened in a new tab. `ViewChanged`: stored and saved.
-  `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fifteen names and the formulas of the
+  `Menu(Column)`: sort ascending, sort descending, "Summarize…" with the fourteen names and the formulas of the
   top-level `summaries`, "Rename header…", "Hide". `Menu(Summary)`: the same list of summaries and "None".
   `Menu(Files)`: open, open in a new tab, and the items of a file of the file tree.
 - **Pictures from the web** go through the loader of the editor's pictures, under its setting.
