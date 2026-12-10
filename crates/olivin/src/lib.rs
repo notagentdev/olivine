@@ -9,6 +9,18 @@ use gpui::{App, Div, Hsla, SharedString, Stateful, div, px};
 use olivin_ui::Theme;
 use olivin_ui::{IconName, RADIUS_S, icon};
 
+pub(crate) const TRANSLUCENT_ALPHA: f32 = 0.75;
+
+struct Translucent(bool);
+impl gpui::Global for Translucent {}
+
+fn chrome_color(mut color: Hsla, cx: &App) -> Hsla {
+    if cx.try_global::<Translucent>().is_some_and(|state| state.0) {
+        color.a = TRANSLUCENT_ALPHA;
+    }
+    color
+}
+
 pub mod commands;
 pub mod footnotes;
 pub mod graph_bar;

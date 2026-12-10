@@ -16,6 +16,7 @@ use olivin::root::{Launch, Root};
 const APP_ID: &str = "olivin";
 
 fn main() {
+    olivin::root::mark_process_start();
     Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
         olivin_ui::init(cx);
         olivin_editor::init(cx);

@@ -1,7 +1,38 @@
 //! The window's root view: picker, then loading, then workspace. Contract: `docs/contracts.md`.
 
 use std::path::PathBuf;
-use std::time::Instant;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+static PROCESS_START: OnceLock<Instant> = OnceLock::new();
+
+/// Record the beginning of the process before initializing the application.
+pub fn mark_process_start() {
+    PROCESS_START.get_or_init(Instant::now);
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct StartupTime {
+    pub before: Duration,
+    pub vault: Duration,
+    pub first_frame: Duration,
+}
+
+impl StartupTime {
+    pub fn line(self) -> String {
+        format!(
+            "Last start: {:.1} s (before the vault {:.1} s, vault {:.1} s, first frame {:.1} s)",
+            (self.before + self.vault + self.first_frame).as_secs_f64(),
+            self.before.as_secs_f64(),
+            self.vault.as_secs_f64(),
+            self.first_frame.as_secs_f64()
+        )
+    }
+
+    pub fn notice(self, enabled: bool) -> Option<String> {
+        (enabled && self.before + self.vault + self.first_frame > Duration::from_secs(5)).then(|| self.line())
+    }
+}
 
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
@@ -133,6 +164,8 @@ impl Root {
 
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
+        cx.set_global(crate::Translucent(false));
         let vaults = self.registry.vaults().to_vec();
         let picker = cx.new(|cx| {
             let mut picker = VaultPicker::new(vaults, cx);
@@ -155,9 +188,12 @@ impl Root {
             self.show_picker(Some(format!("{} is not a folder", path.display())), window, cx);
             return;
         }
+        window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
         self.phase = Phase::Loading(folder_name(&path));
         cx.notify();
 
+        let start =
+            if launch.is_some() { PROCESS_START.get().copied().unwrap_or_else(Instant::now) } else { Instant::now() };
         let load_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -165,18 +201,27 @@ impl Root {
                 .spawn(async move {
                     let started = Instant::now();
                     let result = Session::load(&load_path);
+                    let loaded = Instant::now();
                     if let Ok((session, _)) = &result
                         && std::env::var_os("OLIVIN_PERF").is_some()
                     {
                         eprintln!("olivin perf: load {:?}, {} entries", started.elapsed(), session.entries().len());
                     }
-                    result
+                    (result, started, loaded)
                 })
                 .await;
+            let (result, load_started, loaded) = result;
             match result {
                 Ok((session, warnings)) => {
-                    this.update_in(cx, |this, window, cx| this.opened(path, session, warnings, launch, window, cx))
-                        .ok();
+                    this.update_in(cx, |this, window, cx| {
+                        this.opened(path, session, warnings, launch, window, cx);
+                        if let Phase::Workspace(workspace) = &this.phase {
+                            workspace.update(cx, |workspace, _| {
+                                workspace.startup_pending = Some((start, load_started, loaded))
+                            });
+                        }
+                    })
+                    .ok();
                 }
                 Err(error) => {
                     let message = format!("{}: {error}", path.display());

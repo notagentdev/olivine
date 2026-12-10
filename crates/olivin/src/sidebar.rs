@@ -1008,7 +1008,7 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
+            .bg(crate::chrome_color(theme.surface, cx))
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             .overflow_hidden()

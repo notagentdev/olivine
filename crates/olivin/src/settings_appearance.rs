@@ -50,6 +50,21 @@ impl SettingsView {
                 self.field(FieldId::MonospaceFont, window, cx),
             ),
             Item::row("font-size", "Font size", "The size of the text of a note, in pixels.", self.font_stepper(cx)),
+            Item::row(
+                "translucent-window",
+                "Translucent window",
+                "Turn on translucency effect to enhance a sense of depth. Designed for macOS.",
+                self.switch(
+                    "settings-translucent-window",
+                    self.translucent_window,
+                    |this, _, cx| {
+                        this.translucent_window = !this.translucent_window;
+                        cx.emit(SettingsEvent::TranslucentWindow(this.translucent_window));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
         ]
     }
 

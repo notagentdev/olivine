@@ -1114,6 +1114,8 @@ impl Workspace {
             "confirm_delete" => SettingsEvent::ConfirmDelete(next.confirm_delete),
             "tab_header" => SettingsEvent::TabHeader(next.tab_header),
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
+            "translucent_window" => SettingsEvent::TranslucentWindow(next.translucent_window),
+            "startup_notice" => SettingsEvent::StartupNotice(next.startup_notice),
             "mode_in_status" => SettingsEvent::ModeInStatus(next.mode_in_status),
             "inline_title" => SettingsEvent::InlineTitle(next.inline_title),
             "focus_new_tabs" => SettingsEvent::FocusNewTabs(next.focus_new_tabs),

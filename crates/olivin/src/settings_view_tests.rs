@@ -379,6 +379,26 @@ fn search_finds_the_ribbon_and_its_switch_writes_the_setting(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn search_finds_new_switches_and_they_save(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "translucent window");
+    assert!(cx.debug_bounds("settings-row-translucent-window").is_some());
+    click_on(cx, "settings-translucent-window");
+    assert_eq!(saved(&setup)["translucent_window"], true);
+}
+
+#[gpui::test]
+fn search_finds_startup_notice_and_it_saves(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    type_in(cx, "search", "notify if startup takes longer than expected");
+    assert!(cx.debug_bounds("settings-row-startup-notice").is_some());
+    click_on(cx, "settings-startup-notice");
+    assert_eq!(saved(&setup)["startup_notice"], true);
+}
+
+#[gpui::test]
 fn the_theme_is_chosen(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let folder = setup.file.with_file_name("themes");

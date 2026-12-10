@@ -453,6 +453,8 @@ pub struct Workspace {
     web_pictures: web_pictures::Shown,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
+    pub(crate) startup_pending: Option<(std::time::Instant, std::time::Instant, std::time::Instant)>,
+    startup_time: Option<crate::root::StartupTime>,
     /// The quick switcher, while it is on screen.
     switcher: Option<Entity<Switcher>>,
     palette: Option<Entity<Palette>>,
@@ -687,6 +689,8 @@ impl Workspace {
             settings: None,
             web_pictures: web_pictures::Shown::default(),
             status,
+            startup_pending: None,
+            startup_time: None,
             switcher: None,
             palette: None,
             palette_recent: Vec::new(),
@@ -1626,6 +1630,7 @@ impl Workspace {
     /// mode and the panel widths kept there.
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
+        cx.set_global(crate::Translucent(settings.translucent_window));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.right_tab = settings.right_tab;
@@ -2002,7 +2007,7 @@ impl Workspace {
             .h_full()
             .py(px(FLOAT_GAP))
             .gap_2()
-            .bg(theme.surface)
+            .bg(crate::chrome_color(theme.surface, cx))
             .border_r_1()
             .border_color(theme.border)
             .children(self.ribbon_button_shown("switcher").then_some(switcher))
@@ -2091,7 +2096,7 @@ impl Workspace {
                         |right| right.pr(px(FLOAT_GAP)),
                     ),
             );
-        self.title_bar.strip(&theme).child(content).into_any_element()
+        self.title_bar.strip(&theme).bg(crate::chrome_color(theme.tab_strip, cx)).child(content).into_any_element()
     }
 
     /// The line between a panel and the document, 9 wide: the border line and
@@ -2254,7 +2259,7 @@ impl Workspace {
                     .gap_3()
                     .py(px(4.))
                     .px(px(10.))
-                    .bg(theme.surface)
+                    .bg(crate::chrome_color(theme.surface, cx))
                     .border_t_1()
                     .border_l_1()
                     .border_color(theme.border)
@@ -2410,6 +2415,9 @@ impl Workspace {
             confirm_delete,
             tab_header,
             ribbon,
+            translucent_window: self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window),
+            startup_notice: self.settings.as_ref().is_some_and(|(_, settings)| settings.startup_notice),
+            startup_time: self.startup_time.map(crate::root::StartupTime::line),
             ribbon_hidden: self
                 .settings
                 .as_ref()
@@ -2486,6 +2494,17 @@ impl Workspace {
             SettingsEvent::Ribbon(on) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.ribbon = *on;
+                }
+            }
+            SettingsEvent::TranslucentWindow(on) => {
+                cx.set_global(crate::Translucent(*on));
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.translucent_window = *on;
+                }
+            }
+            SettingsEvent::StartupNotice(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.startup_notice = *on;
                 }
             }
             SettingsEvent::ModeInStatus(on) => {
@@ -3386,6 +3405,25 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((start, load_started, loaded)) = self.startup_pending.take() {
+            let time = crate::root::StartupTime {
+                before: load_started.saturating_duration_since(start),
+                vault: loaded.saturating_duration_since(load_started),
+                first_frame: loaded.elapsed(),
+            };
+            if let Some(notice) =
+                time.notice(self.settings.as_ref().is_some_and(|(_, settings)| settings.startup_notice))
+            {
+                self.report(notice, cx);
+            }
+            self.startup_time = Some(time);
+        }
+        let translucent = self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window);
+        window.set_background_appearance(if translucent {
+            gpui::WindowBackgroundAppearance::Blurred
+        } else {
+            gpui::WindowBackgroundAppearance::Opaque
+        });
         self.preview_check();
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
@@ -3443,7 +3481,9 @@ impl Workspace {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.background)
+            .when(!self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window), |root| {
+                root.bg(theme.background)
+            })
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             // The keys of the workspace are off while the settings are open.
