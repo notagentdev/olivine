@@ -4448,3 +4448,47 @@ impl Editor {
 - The app calls `Editor::set_properties_hidden` for the editor of every note tab: for the open ones at once when
   the setting changes, and for each new one, where the font size of the settings reaches them. The properties panel
   is not changed: it shows the properties in both cases.
+
+### Stage 8, fifth set: the three fonts, all file types
+
+What each option does is Obsidian's help, page "Settings" (o); a value marked (c) is chosen here.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `interface_font` | text, `""` | Appearance, `interface-font` | "Interface font" | text field `settings-interface-font` |
+| `text_font` | text, `""` | Appearance, `text-font` | "Text font" | text field `settings-text-font` |
+| `monospace_font` | text, `""` | Appearance, `monospace-font` | "Monospace font" | text field `settings-monospace-font` |
+| `all_file_types` | bool, `true` (c: what the app does today) | Files and links, `all-file-types` | "Show all file types" | switch `settings-all-file-types` |
+
+- The three font rows stand under a heading "Font", before "Font size" (o: the order of the help page). A field
+  holds the name of a font family; the empty field means the font of today and shows the placeholder "Default" (c).
+  A field is stored when it loses the focus or `enter` is pressed, as the text fields of the dialog are; leading
+  and trailing spaces are dropped.
+- "Show all file types" stands after "Excluded files".
+- Events: `SettingsEvent::InterfaceFont(String)`, `SettingsEvent::TextFont(String)`,
+  `SettingsEvent::MonospaceFont(String)`, `SettingsEvent::AllFileTypes(bool)`. `settings.get` and `settings.set` of
+  the agent API know the four keys; a font is any text.
+
+**What the fonts do** (o).
+
+- *Interface font*: the base font of the whole window: every text of the app that names no family of its own.
+- *Text font*: the font of the text of a note in every mode of the editor of a note tab, a passage and an embed
+  included. Empty: the interface font.
+- *Monospace font*: the font of code in the editor (inline code, code blocks, front matter, the line numbers) and
+  of every other place the app draws in a monospace family. Empty: the family of the platform, as today.
+- A name the system does not know draws in gpui's fallback font; the app does not check the name.
+- A change takes effect at once in every open window part; no restart.
+
+```rust
+// olivin-editor
+impl Editor {
+    /// The family code is drawn in. `None`: the monospace family of the platform.
+    pub fn set_code_font(&mut self, family: Option<SharedString>, cx: &mut Context<Self>);
+}
+```
+
+**What "Show all file types" off does** (o). A file the app cannot open itself is a file that is no note, no
+whiteboard, no base and no picture (`file_view::is_picture`). While the switch is off, such a file is not listed in
+the file tree, in the quick switcher and in the link suggestions. Nothing else changes: the file stays in the
+vault, a link to it resolves, the search and the agent API see it, and a folder that holds only such files is still
+listed. A change takes effect at once.
