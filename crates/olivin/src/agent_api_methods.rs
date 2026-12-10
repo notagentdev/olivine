@@ -330,6 +330,10 @@ impl Workspace {
     fn current_settings(&self, cx: &App) -> settings::Settings {
         let mut current = self.settings.as_ref().map(|(_, s)| s.clone()).unwrap_or_default();
         current.theme = theme_mode(cx);
+        current.accent = olivin_ui::accent(cx);
+        current.link_format = self.link_format;
+        current.update_links = self.session.update_links();
+        current.font_size = self.font_size;
         current.editor_mode = self.editor_mode;
         current.set_editor_options(self.editor_options);
         current.sidebar_width = self.sidebar_width;
@@ -1070,7 +1074,13 @@ impl Workspace {
         map.insert(key.to_owned(), value.clone());
         let next = settings::from_json(&obj, theme_catalog(cx));
         let roundtrip = settings::to_json(&next);
-        if !roundtrip.get(key).is_some_and(|kept| settings_values_match(value, kept)) {
+        // These settings use the file loader's fallback or bounds even when changed by the API.
+        let valid = match key {
+            "link_format" => value.is_string(),
+            "font_size" => value.is_i64() || value.is_u64(),
+            _ => roundtrip.get(key).is_some_and(|kept| settings_values_match(value, kept)),
+        };
+        if !valid {
             return Err(ApiError::new(ErrorCode::InvalidParams, format!("invalid value for setting {key}")));
         }
         let event = match key {
@@ -1094,6 +1104,10 @@ impl Workspace {
             "confirm_delete" => SettingsEvent::ConfirmDelete(next.confirm_delete),
             "tab_header" => SettingsEvent::TabHeader(next.tab_header),
             "ribbon" => SettingsEvent::Ribbon(next.ribbon),
+            "link_format" => SettingsEvent::LinkFormat(next.link_format),
+            "update_links" => SettingsEvent::UpdateLinks(next.update_links),
+            "font_size" => SettingsEvent::FontSize(next.font_size),
+            "accent" => SettingsEvent::Accent(next.accent),
             _ => return Err(ApiError::new(ErrorCode::Failed, format!("setting {key} cannot be changed"))),
         };
         self.settings_event(&event, window, cx);

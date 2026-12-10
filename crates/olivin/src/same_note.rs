@@ -114,6 +114,7 @@ impl Workspace {
             let mut editor = Editor::new(text, cx);
             editor.set_mode(mode, cx);
             editor.set_options(self.editor_options, cx);
+            editor.set_scale(self.note_scale(), cx);
             editor.set_folds(&folds, cx);
             editor.set_scroll_top(scroll, cx);
             editor

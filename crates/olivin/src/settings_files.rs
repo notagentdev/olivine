@@ -1,9 +1,11 @@
 //! The settings page "Files".
 
 use gpui::{Context, Div, Stateful, Window, div, prelude::*};
+use olivin_index::LinkFormat;
 use olivin_vault::Trash;
 
-use super::{FieldId, Item, Place, SettingsView, button_group};
+use super::{FieldId, Item, Place, SettingsEvent, SettingsView, button_group};
+use crate::settings::link_format_name;
 
 impl SettingsView {
     pub(super) fn files_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
@@ -87,6 +89,22 @@ impl SettingsView {
             )
         })
         .collect::<Vec<_>>();
+        let formats = [
+            ("Shortest", LinkFormat::Shortest),
+            ("Relative", LinkFormat::Relative),
+            ("Absolute", LinkFormat::Absolute),
+        ]
+        .into_iter()
+        .map(|(label, format)| {
+            self.button(
+                &format!("settings-link-format-{}", link_format_name(format)),
+                label,
+                self.link_format == format,
+                move |_, _, cx| cx.emit(SettingsEvent::LinkFormat(format)),
+                cx,
+            )
+        })
+        .collect();
         vec![
             Item::row(
                 "new-note-location",
@@ -99,6 +117,23 @@ impl SettingsView {
                 "Default location for new attachments",
                 "Where pasted and dropped files are put.",
                 stack(button_group(attachments), attachment_field),
+            ),
+            Item::row(
+                "link-format",
+                "New link format",
+                "How the app writes a link it makes: the shortest name that works, the path from the note, or the path from the vault folder.",
+                button_group(formats),
+            ),
+            Item::row(
+                "update-links",
+                "Automatically update internal links",
+                "Rewrite the links to a file when it is renamed or moved.",
+                self.switch(
+                    "settings-update-links",
+                    self.update_links,
+                    |this, _, cx| cx.emit(SettingsEvent::UpdateLinks(!this.update_links)),
+                    cx,
+                ),
             ),
             Item::row(
                 "confirm-delete",

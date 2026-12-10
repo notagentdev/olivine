@@ -455,6 +455,24 @@ fn every_method_returns_contract_result_on_small_vault(cx: &mut TestAppContext) 
     assert!(!settings.ribbon);
     assert!(!settings.fold_headings);
 
+    for (key, value, expected) in [
+        ("link_format", json!("relative"), json!("relative")),
+        ("link_format", json!("unknown"), json!("shortest")),
+        ("update_links", json!(false), json!(false)),
+        ("font_size", json!(18), json!(18)),
+        ("font_size", json!(31), json!(30)),
+        ("accent", json!("blue"), json!("blue")),
+    ] {
+        call_host(cx, &ws, &p, "settings.set", params(&[("key", json!(key)), ("value", value)])).unwrap();
+        let got = call_host(cx, &ws, &p, "settings.get", Map::new()).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&settings_file).unwrap()).unwrap();
+        assert_eq!(got[key], expected, "live {key}");
+        assert_eq!(saved[key], expected, "saved {key}");
+    }
+    let error = call_host(cx, &ws, &p, "settings.set", params(&[("key", json!("font_size")), ("value", json!(16.0))]))
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+
     // 34. web.open (now that web_viewer_links is true)
     assert_eq!(
         call_host(cx, &ws, &p, "web.open", params(&[("url", json!("https://example.com"))])).unwrap(),

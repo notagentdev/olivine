@@ -12,9 +12,10 @@ use gpui::{
 };
 use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorOptions, Mode};
+use olivin_index::LinkFormat;
 use olivin_ui::{
-    FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon, icon_button,
-    theme,
+    FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon,
+    icon_button, theme,
 };
 use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, now};
 
@@ -77,6 +78,10 @@ pub(crate) enum SettingsEvent {
     TabHeader(bool),
     Ribbon(bool),
     Theme(ThemeMode),
+    LinkFormat(LinkFormat),
+    UpdateLinks(bool),
+    FontSize(u32),
+    Accent(Option<Hue>),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
@@ -97,6 +102,9 @@ pub(crate) struct Initial {
     pub tab_header: bool,
     pub ribbon: bool,
     pub theme: ThemeMode,
+    pub link_format: LinkFormat,
+    pub update_links: bool,
+    pub font_size: u32,
     pub deleted_files: Trash,
     pub config: VaultConfig,
     pub hotkeys: Hotkeys,
@@ -369,6 +377,9 @@ pub(crate) struct SettingsView {
     tab_header: bool,
     ribbon: bool,
     theme: ThemeMode,
+    link_format: LinkFormat,
+    update_links: bool,
+    font_size: u32,
     config: VaultConfig,
     hotkeys: Hotkeys,
     new_place: Place,
@@ -422,6 +433,9 @@ impl SettingsView {
             tab_header: initial.tab_header,
             ribbon: initial.ribbon,
             theme: initial.theme,
+            link_format: initial.link_format,
+            update_links: initial.update_links,
+            font_size: initial.font_size,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
             deleted_files: initial.deleted_files,
@@ -583,6 +597,19 @@ impl SettingsView {
     fn set_theme(&mut self, theme: ThemeMode, cx: &mut Context<Self>) {
         self.theme = theme.clone();
         cx.emit(SettingsEvent::Theme(theme));
+        cx.notify();
+    }
+
+    pub(crate) fn sync_note_settings(
+        &mut self,
+        format: LinkFormat,
+        update_links: bool,
+        font_size: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.link_format = format;
+        self.update_links = update_links;
+        self.font_size = font_size;
         cx.notify();
     }
 
@@ -1092,6 +1119,10 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 impl SettingsView {
+    pub(crate) fn font_size_for_test(&self) -> u32 {
+        self.font_size
+    }
+
     pub(crate) fn section_for_test(&self) -> Section {
         self.section
     }

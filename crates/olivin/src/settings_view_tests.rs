@@ -6,12 +6,12 @@ use std::fs;
 use std::path::PathBuf;
 
 use gpui::{
-    ClipboardItem, Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext,
-    point, px,
+    ClipboardItem, Entity, Keystroke, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
+    VisualTestContext, point, px,
 };
 use olivin_agent_api::{Agents, Otherwise, check_rule};
 use olivin_editor::{EditorOptions, Mode};
-use olivin_ui::{ThemeCatalog, ThemeMode, theme, theme_catalog};
+use olivin_ui::{Hue, ThemeCatalog, ThemeMode, accent, theme, theme_catalog};
 use olivin_vault::{AttachmentPlace, NewNotePlace, VaultRegistry, format, now};
 use serde_json::{Value, json};
 
@@ -19,7 +19,8 @@ use crate::keys;
 use crate::root::{Launch, Root};
 use crate::settings_view::{FieldId, RuleList, Section, SettingsView};
 use crate::ui_tests::{
-    Fixture, bounds, click, editor_modes, opening, repaint, start, text, theme_mode, titles, workspace,
+    Fixture, advance, bounds, click, disk, editor_modes, opening, repaint, right_click, row_of, start, text,
+    theme_mode, titles, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -32,9 +33,21 @@ struct Setup {
 
 /// A window on a vault with these files and notes open, whose settings are kept in a temporary file.
 fn setup<'a>(cx: &'a mut TestAppContext, files: &[(&str, &str)], open: &[&str]) -> (Setup, &'a mut VisualTestContext) {
+    setup_from(cx, files, open, None)
+}
+
+fn setup_from<'a>(
+    cx: &'a mut TestAppContext,
+    files: &[(&str, &str)],
+    open: &[&str],
+    initial: Option<Value>,
+) -> (Setup, &'a mut VisualTestContext) {
     let fixture = Fixture::new(files);
     let launch = Launch { open: open.iter().map(|path| path.to_string()).collect(), ..opening(&fixture) };
     let file = fixture.dir.path().join("settings.json");
+    if let Some(initial) = initial {
+        fs::write(&file, initial.to_string()).expect("initial settings");
+    }
     let (root, cx) = start(cx, &fixture, launch);
     let workspace = workspace(cx, &root);
     workspace.update(cx, |workspace, cx| workspace.set_settings_file(file.clone(), cx));
@@ -382,6 +395,152 @@ fn the_theme_is_chosen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_accent_swatch_recolours_and_saves(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"theme": "dark", "accent": "purple"})));
+    let assert_accent = |cx: &VisualTestContext, picked| {
+        cx.read(|app| {
+            let base = theme_catalog(app).get("dark").expect("dark theme");
+            assert_eq!(accent(app), picked);
+            assert_eq!(theme(app).accent, picked.map_or(base.accent, |hue| base.hue(hue)));
+        });
+    };
+    assert_accent(cx, Some(Hue::Purple));
+    open_settings(cx, &setup);
+    section(cx, "appearance");
+    reveal(cx, "settings-row-accent");
+    for picked in Hue::ALL.map(Some).into_iter().chain([None]) {
+        let name = picked.map_or("default", Hue::as_str);
+        click_on(cx, &format!("settings-accent-{name}"));
+        assert_eq!(saved(&setup)["accent"], name);
+        assert_accent(cx, picked);
+    }
+}
+
+#[gpui::test]
+fn font_size_buttons_and_keys_change_the_note_scale_and_the_file(cx: &mut TestAppContext) {
+    let files = [("a.md", "one"), ("b.md", "two")];
+    let (setup, cx) = setup_from(cx, &files, &["a.md", "b.md"], Some(json!({"font_size": 20})));
+    let scales = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_scales_for_test(app));
+    assert_eq!(scales(cx), [1.25; 2]);
+    let view = open_settings(cx, &setup);
+    section(cx, "appearance");
+    reveal(cx, "settings-row-font-size");
+    let assert_size = |cx: &mut VisualTestContext, size| {
+        assert_eq!(saved(&setup)["font_size"], size);
+        assert_eq!(cx.read(|app| view.read(app).font_size_for_test()), size);
+        assert!(cx.debug_bounds("settings-font-size-value").is_some());
+        assert_eq!(scales(cx), [size as f32 / 16.; 2]);
+    };
+    for size in (21..=30).chain([30]) {
+        click_on(cx, "settings-font-size-more");
+        assert_size(cx, size);
+    }
+    for size in (10..30).rev().chain([10]) {
+        click_on(cx, "settings-font-size-less");
+        assert_size(cx, size);
+    }
+    for (shortcut, key, size) in [("secondary-=", "=", 11), ("secondary--", "-", 10), ("secondary-0", "0", 16)] {
+        let parsed = Keystroke::parse(shortcut).expect("valid font size shortcut");
+        assert_eq!(parsed.key, key);
+        assert_eq!(parsed.modifiers, Modifiers::secondary_key());
+        press(cx, shortcut);
+        assert_size(cx, size);
+    }
+    press(cx, "escape");
+    press(cx, "secondary-=");
+    assert_eq!(saved(&setup)["font_size"], 17);
+    press(cx, "secondary-n");
+    assert_eq!(scales(cx), [17. / 16.; 3]);
+
+    press(cx, "secondary-1");
+    press(cx, "secondary-p");
+    cx.simulate_input("Start presentation");
+    repaint(cx);
+    press(cx, "enter");
+    let slide_scale = cx.read(|app| {
+        let (editor, _) = setup.workspace.read(app).slides_for_test().expect("presentation");
+        editor.read(app).scale()
+    });
+    assert_eq!(slide_scale, 1.5);
+
+    press(cx, "escape");
+    press(cx, "secondary-p");
+    cx.simulate_input("Split right");
+    repaint(cx);
+    press(cx, "enter");
+    assert_eq!(scales(cx), [17. / 16.; 4]);
+}
+
+#[gpui::test]
+fn link_format_reaches_suggestions_and_unlinked_mentions(cx: &mut TestAppContext) {
+    let files = [
+        ("topics/Topic.md", ""),
+        ("notes/from.md", ""),
+        ("phrases/A.md", "Before Topic after\n"),
+        ("phrases/B.md", "Before Topic after\n"),
+    ];
+    let (setup, cx) = setup(cx, &files, &["topics/Topic.md", "notes/from.md"]);
+    for (format, spelling, mentioned_in) in [
+        ("shortest", "Topic", None),
+        ("relative", "../topics/Topic", Some("phrases/A.md")),
+        ("absolute", "topics/Topic", Some("phrases/B.md")),
+    ] {
+        open_settings(cx, &setup);
+        section(cx, "files");
+        reveal(cx, "settings-row-link-format");
+        click_on(cx, &format!("settings-link-format-{format}"));
+        assert_eq!(saved(&setup)["link_format"], format);
+        press(cx, "escape");
+        press(cx, "secondary-2");
+        press(cx, "secondary-a backspace");
+        for input in ["[", "[", "t", "o"] {
+            cx.simulate_input(input);
+            repaint(cx);
+        }
+        press(cx, "enter");
+        let link = format!("[[{spelling}]]");
+        assert_eq!(text(cx, &setup.workspace).as_deref(), Some(link.as_str()));
+
+        if let Some(mentioned_in) = mentioned_in {
+            press(cx, "secondary-1");
+            if cx.debug_bounds("unlinked-link-1").is_none() {
+                click_on(cx, "unlinked-heading");
+            }
+            click_on(cx, "unlinked-link-1");
+            advance(cx, 1100);
+            assert_eq!(disk(&setup.fixture, mentioned_in), format!("Before [[{spelling}|Topic]] after\n"));
+        }
+    }
+}
+
+#[gpui::test]
+fn update_links_controls_renames_in_the_file_tree(cx: &mut TestAppContext) {
+    let files = [("a.md", "one"), ("b.md", "two"), ("links.md", "see [[a]] and [[b]]")];
+    let (setup, cx) = setup_from(cx, &files, &["a.md"], Some(json!({"update_links": false})));
+    let rename = |cx: &mut VisualTestContext, old, new| {
+        right_click(cx, &row_of(cx, &setup.workspace, old));
+        click_on(cx, "menu-item-9");
+        cx.simulate_input(new);
+        repaint(cx);
+        press(cx, "enter");
+        assert!(setup.fixture.root.join(format!("{new}.md")).is_file());
+    };
+    rename(cx, "a.md", "z");
+    assert_eq!(disk(&setup.fixture, "links.md"), "see [[a]] and [[b]]");
+
+    open_settings(cx, &setup);
+    section(cx, "files");
+    reveal(cx, "settings-row-update-links");
+    for enabled in [true, false, true] {
+        click_on(cx, "settings-update-links");
+        assert_eq!(saved(&setup)["update_links"], enabled);
+    }
+    press(cx, "escape");
+    rename(cx, "b.md", "y");
+    assert_eq!(disk(&setup.fixture, "links.md"), "see [[a]] and [[y]]");
+}
+
+#[gpui::test]
 fn new_notes_go_where_the_setting_says(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &setup);
@@ -406,6 +565,7 @@ fn deleted_files_go_where_the_setting_says(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);
     section(cx, "files");
+    reveal(cx, "settings-row-deleted-files");
     click_on(cx, "settings-deleted-system");
     assert_eq!(saved(&setup)["deleted_files"], "system");
     click_on(cx, "settings-deleted-permanent");
@@ -675,7 +835,7 @@ fn scroll_settings_body(cx: &mut VisualTestContext, dy: f32) {
 
 /// Scrolls the settings body until the row is inside it: a page longer than the modal
 /// keeps painting the rows below the fold, but a click there reaches nothing.
-fn reveal(cx: &mut VisualTestContext, key: &str) {
+pub(crate) fn reveal(cx: &mut VisualTestContext, key: &str) {
     for _ in 0..10 {
         let body = bounds(cx, "settings-body");
         let center = bounds(cx, key).center();

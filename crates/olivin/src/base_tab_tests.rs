@@ -479,6 +479,7 @@ fn base_urls_follow_the_web_viewer_link_setting(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| ws.set_settings_file(settings, cx));
     keys(cx, "secondary-,");
     click(cx, "settings-section-files");
+    crate::settings_view_tests::reveal(cx, "settings-web-viewer-links");
     click(cx, "settings-web-viewer-links");
     click(cx, "settings-close");
     let view = cx.read(|app| active_base(ws.read(app)).view.clone());

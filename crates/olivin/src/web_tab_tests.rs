@@ -199,6 +199,7 @@ fn the_setting_routes_only_web_links_and_reuses_the_tab(cx: &mut TestAppContext)
 
     keys(cx, "secondary-,");
     click(cx, "settings-section-files");
+    crate::settings_view_tests::reveal(cx, "settings-web-viewer-links");
     click(cx, "settings-web-viewer-links");
     click(cx, "settings-close");
     let file: Value = serde_json::from_str(&fs::read_to_string(settings).unwrap()).unwrap();

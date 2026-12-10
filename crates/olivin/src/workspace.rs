@@ -101,7 +101,7 @@ use olivin_canvas::{CanvasDoc, NodeType};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
-use olivin_index::{GraphOptions, LinkIndex, Query};
+use olivin_index::{GraphOptions, LinkFormat, LinkIndex, Query};
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
@@ -380,6 +380,8 @@ pub struct Workspace {
     /// Live Preview or the source, for every note editor.
     editor_mode: Mode,
     editor_options: EditorOptions,
+    link_format: LinkFormat,
+    font_size: u32,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
     /// The tab being dragged, while one is.
@@ -630,6 +632,8 @@ impl Workspace {
             links_width: settings::LINKS_WIDTH,
             editor_mode: Mode::default(),
             editor_options: EditorOptions::default(),
+            link_format: LinkFormat::default(),
+            font_size: settings::DEFAULT_FONT_SIZE,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
             links_shown: true,
@@ -794,6 +798,7 @@ impl Workspace {
                     let mut editor = Editor::new(text, cx);
                     editor.set_mode(mode, cx);
                     editor.set_options(self.editor_options, cx);
+                    editor.set_scale(self.note_scale(), cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -1585,6 +1590,11 @@ impl Workspace {
         // started on, take the mode from it too.
         self.apply_editor_mode(settings.editor_mode, cx);
         self.apply_editor_options(settings.editor_options(), cx);
+        self.link_format = settings.link_format;
+        self.session.set_update_links(settings.update_links);
+        self.apply_font_size(settings.font_size, cx);
+        olivin_ui::set_accent(settings.accent, cx);
+        self.sync_note_settings(cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.settings = Some((file, settings));
@@ -1607,6 +1617,10 @@ impl Workspace {
     fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some((file, settings)) = &mut self.settings else { return };
         settings.theme = theme_mode(cx);
+        settings.accent = olivin_ui::accent(cx);
+        settings.link_format = self.link_format;
+        settings.update_links = self.session.update_links();
+        settings.font_size = self.font_size;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
         settings.sidebar_width = self.sidebar_width;
@@ -1659,6 +1673,28 @@ impl Workspace {
             if let TabKind::Note(view) = &tab.kind {
                 view.update(cx, |view, cx| view.set_options(options, cx));
             }
+        }
+    }
+
+    fn note_scale(&self) -> f32 {
+        self.font_size as f32 / settings::DEFAULT_FONT_SIZE as f32
+    }
+
+    fn apply_font_size(&mut self, size: u32, cx: &mut Context<Self>) {
+        self.font_size = size.clamp(settings::MIN_FONT_SIZE, settings::MAX_FONT_SIZE);
+        let scale = self.note_scale();
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| view.set_scale(scale, cx));
+            }
+        }
+    }
+
+    fn sync_note_settings(&self, cx: &mut Context<Self>) {
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| {
+                view.sync_note_settings(self.link_format, self.session.update_links(), self.font_size, cx);
+            });
         }
     }
 
@@ -2199,6 +2235,9 @@ impl Workspace {
             tab_header,
             ribbon,
             theme: theme_mode(cx),
+            link_format: self.link_format,
+            update_links: self.session.update_links(),
+            font_size: self.font_size,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
@@ -2260,6 +2299,19 @@ impl Workspace {
                 }
             }
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(mode.clone(), cx),
+            SettingsEvent::LinkFormat(format) => {
+                self.link_format = *format;
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::UpdateLinks(on) => {
+                self.session.set_update_links(*on);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::FontSize(size) => {
+                self.apply_font_size(*size, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::Accent(hue) => olivin_ui::set_accent(*hue, cx),
             SettingsEvent::DeletedFiles(trash) => {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.deleted_files = *trash;
@@ -2945,8 +2997,9 @@ impl Workspace {
                 let Some(from) = self.tabs.get(index).and_then(Tab::path).cloned() else { return };
                 let recent: Vec<_> = self.history.recent().filter_map(Target::path).cloned().collect();
                 let mut suggestions = std::mem::take(&mut self.suggestions);
-                let rows =
-                    suggestions.answer(&self.session, &from, request, &recent, |path| self.note_text(path, cx).ok());
+                let rows = suggestions.answer(&self.session, &from, request, &recent, self.link_format, |path| {
+                    self.note_text(path, cx).ok()
+                });
                 self.suggestions = suggestions;
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
             }
@@ -3228,6 +3281,15 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
+            .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
+                this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::FontSizeDecrease, window, cx| {
+                this.settings_event(&SettingsEvent::FontSize(this.font_size - 1), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &keys::FontSizeReset, window, cx| {
+                this.settings_event(&SettingsEvent::FontSize(settings::DEFAULT_FONT_SIZE), window, cx);
+            }))
             .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
             .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
@@ -3413,6 +3475,16 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match &tab.kind {
                 TabKind::Note(view) => Some(view.read(cx).options()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn note_scales_for_test(&self, cx: &App) -> Vec<f32> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).scale()),
                 _ => None,
             })
             .collect()
