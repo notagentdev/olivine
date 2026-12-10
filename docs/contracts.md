@@ -3773,6 +3773,9 @@ impl Ask {
     pub fn rule(&self) -> &str;
     /// An `Ask` that is dropped without an answer is `Answer::Deny`.
     pub fn answer(self, answer: Answer);
+    /// False as soon as the server waits no more for the answer: the 120 seconds are over, the connection closed or
+    /// the server stopped. An answer after that does nothing. A dialog asks this to take a dead question away.
+    pub fn waiting(&self) -> bool;
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Answer { Once, Always, Deny }
@@ -3791,6 +3794,17 @@ What the server does with a request after `auth`, in this order. The host never 
    `Always`: the rule goes to the end of the profile's `allow` and the file is saved. `Once`: nothing is kept.
 5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
    method becomes an `Incoming::Call`, and the server waits for `reply` for at most 30 seconds.
+
+Three rules guard the window and the user against a client that runs wild. The numbers are chosen, not measured.
+
+- **Pace.** Every call runs on the main thread of the window, so the server takes at most 20 requests a second from
+  one connection, after a first 40 that pass at once (a bucket of 40 that fills with 20 a second). A request over
+  that waits for its turn and then runs: it gets no error, so a client needs no retry. `auth` counts too.
+- **A denied question is not asked again.** After an `Answer::Deny` the server remembers the rule of that `Ask` for
+  the connection: a later call that would ask for the same rule gets `permission_denied` with `needs` at once, with
+  no `Incoming::Ask`. No answer in 120 seconds is not remembered. A new connection may ask again.
+- **The name of a client is text of a stranger.** `auth` keeps at most 64 characters of `client`, and a control
+  character in it becomes a space. `Call::client` and `Ask::client` give that form.
 
 A call that does not come over the wire, for the tests of a host and for a caller inside the app:
 
@@ -3958,7 +3972,6 @@ of both kinds are in use.
 ### Still to write in this stage
 
 The dialog that asks the user (`Incoming::Ask`: once, always, deny) and the settings page "Agents" (the switch, the
-profiles, their tokens and rules), with their paragraphs in `docs/design.md`; `olivin-cli` in the packages of the
-three systems (`packaging/`); and a limit of calls per second and connection in the server, with an error
-`rate_limited`: the MCP specification asks a server to limit tool calls, and every call runs on the main thread of
-the window.
+profiles, their tokens and rules), with their paragraphs in `docs/design.md`; and in the server the three rules that
+guard the window (`Ask::waiting`, the pace, the denied question, the name of a client), which its section has but
+its code does not have yet.
