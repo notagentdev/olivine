@@ -3489,3 +3489,323 @@ impl LinkIndex {
 - The path of a written whiteboard is in `Renamed::change`, and an open tab of it is treated as an open tab of a
   rewritten note is: it shows the new text, and what the user changed and did not save is not lost.
 
+
+## Stage 7: the agent API
+
+An agent (a coding agent in a terminal, a script) steers the running app through a local connection: it reads and
+changes the vault, runs every command of the palette and reads the state of the window. The user decides per agent
+what it may do, and can widen or narrow that at any time. The work of this stage is on the branch `agent-api`.
+
+| Part | Crate | What |
+|---|---|---|
+| Core | `olivin-agent-api` (new, no gpui) | The wire, the method list, the access rules, the profiles file, the endpoint files, the server, the client. |
+| Host | `olivin` (the app) | Starts the server, answers every method, asks the user, the settings page. |
+| Tool | `olivin-cli` (new, a program) | The command line program for agents and people; it is also the MCP server. |
+
+Facts this design rests on: Obsidian's command line tool (help page "Obsidian CLI") steers the running app and has one
+switch, on or off, and no rule per agent. The release build of `olivin` has no console on Windows
+(`windows_subsystem = "windows"` in `crates/olivin/src/main.rs`), so the command line program is a program of its own.
+
+### olivin-agent-api: the wire
+
+- A TCP connection to `127.0.0.1:<port>`. The server binds port 0, so the system picks the port.
+- JSON-RPC 2.0. One message is one JSON object in one line, UTF-8, ended by `\n`. A line longer than 8 MiB ends the
+  connection.
+- The first request of a client is `auth` with the params `{"token": "<token>", "client": "<free text>"}`. The
+  result is `{"profile": "<name>", "api": 1}`. A wrong token, or another method before `auth`: the error
+  `unauthorized`, then the server closes the connection.
+- A message without `id` from a client is not run and gets no answer.
+- An event is a notification from the server: `{"jsonrpc":"2.0","method":"event","params":{"kind":"file.changed","paths":["a.md"]}}`.
+- One request at a time per connection: the server reads the next line after it has answered. At most 16 connections;
+  one more is closed at once.
+- An error has a number in `error.code` and its name in `error.data.code`:
+
+| Name | Number | When |
+|---|---|---|
+| `parse_error` | -32700 | The line is not JSON. |
+| `invalid_request` | -32600 | The line is JSON and is not a JSON-RPC 2.0 request. |
+| `method_not_found` | -32601 | The method is not in the method list. |
+| `invalid_params` | -32602 | A required param is missing, a param has the wrong kind, a name is not a param of the method, a path is one `VaultPath::new` refuses, an event kind is unknown. |
+| `internal` | -32603 | The host dropped the call without an answer. |
+| `unauthorized` | -32001 | See `auth`. |
+| `permission_denied` | -32002 | The profile may not make this call. `error.data.needs` is the rule that allows it. |
+| `not_found` | -32003 | The file, folder, view or command of the call does not exist. |
+| `exists` | -32004 | The file or folder to make exists. |
+| `conflict` | -32005 | The call would throw away work: an open tab has changes that are not saved. |
+| `failed` | -32006 | The app could not do it; the message says why. Also: no answer of the app within 30 seconds. |
+
+```rust
+pub const API_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode { ParseError, InvalidRequest, MethodNotFound, InvalidParams, Internal, Unauthorized, PermissionDenied, NotFound, Exists, Conflict, Failed }
+impl ErrorCode {
+    pub fn name(self) -> &'static str;   // "permission_denied"
+    pub fn number(self) -> i64;          // -32002
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiError { pub code: ErrorCode, pub message: String, pub needs: Option<String> }
+impl ApiError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self;
+}
+```
+
+### olivin-agent-api: the method list
+
+One list is the source for the server's checks, for the help of the command line program and for the tools of the
+MCP server. The host answers every method of it that the server does not answer itself.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access { Read, Write, Control, Admin }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind { Text, Integer, Flag, List, Json }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resource { Path, Command, Url, Key }
+
+#[derive(Debug)]
+pub struct Param { pub name: &'static str, pub kind: ParamKind, pub required: bool, pub resource: Option<Resource>, pub summary: &'static str }
+#[derive(Debug)]
+pub struct Method { pub name: &'static str, pub access: Access, pub summary: &'static str, pub params: &'static [Param] }
+
+pub fn methods() -> &'static [Method];
+pub fn method(name: &str) -> Option<&'static Method>;
+pub const EVENT_KINDS: &[&str] = &["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"];
+```
+
+`Text` is a JSON string, `Integer` a JSON whole number, `Flag` a JSON boolean (missing is false), `List` an array of
+strings, `Json` any JSON value. In the table `*` marks a required param and the square brackets name its resource.
+
+| Method | Class | Params |
+|---|---|---|
+| `app.info` | read | |
+| `app.methods` | read | |
+| `app.access` | read | |
+| `commands.list` | read | |
+| `commands.run` | control | `id*` text [command] |
+| `files.list` | read | `folder` text [path], `ext` text, `recursive` flag |
+| `files.read` | read | `path*` text [path] |
+| `files.create` | write | `path*` text [path], `text` text, `open` flag |
+| `files.write` | write | `path*` text [path], `text*` text, `force` flag |
+| `files.append` | write | `path*` text [path], `text*` text |
+| `files.prepend` | write | `path*` text [path], `text*` text |
+| `files.patch` | write | `path*` text [path], `old*` text, `new*` text, `all` flag |
+| `files.move` | write | `from*` text [path], `to*` text [path] |
+| `files.delete` | write | `path*` text [path] |
+| `folders.create` | write | `path*` text [path] |
+| `search.query` | read | `query*` text, `limit` integer |
+| `search.files` | read | `query*` text, `limit` integer |
+| `links.outgoing` | read | `path*` text [path] |
+| `links.backlinks` | read | `path*` text [path] |
+| `links.unresolved` | read | |
+| `tags.list` | read | |
+| `tags.files` | read | `tag*` text |
+| `properties.read` | read | `path*` text [path] |
+| `properties.set` | write | `path*` text [path], `name*` text, `value*` json |
+| `properties.remove` | write | `path*` text [path], `name*` text |
+| `outline.read` | read | `path*` text [path] |
+| `graph.read` | read | |
+| `bases.views` | read | `path*` text [path] |
+| `bases.query` | read | `path*` text [path], `view` text |
+| `workspace.tabs` | read | |
+| `workspace.active` | read | |
+| `workspace.open` | control | `path*` text [path], `new_tab` flag |
+| `editor.insert` | control | `text*` text |
+| `web.open` | control | `url*` text [url] |
+| `settings.get` | read | |
+| `settings.set` | admin | `key*` text [key], `value*` json |
+| `events.subscribe` | read | `kinds` list |
+
+That is 37 methods. `commands.run` reaches every command of the palette; a method of its own exists where a call
+needs params or gives a result. What each method does and the shape of its result is in the host's section.
+
+The server answers three methods itself:
+
+- `app.methods`: the list as JSON, per method `{"name", "access": "read", "summary", "params": [{"name", "kind": "text", "required", "resource": "path" or null, "summary"}]}` (kinds `text`, `integer`, `flag`, `list`, `json`; classes `read`, `write`, `control`, `admin`; resources `path`, `command`, `url`, `key`).
+- `app.access`: the profile of the connection without its token: `{"profile", "allow", "ask", "deny", "otherwise"}`. It is never refused.
+- `events.subscribe`: `kinds` missing or empty means every kind; the result is `{"kinds": [...]}`; a later call replaces the earlier one.
+
+### olivin-agent-api: the access rules
+
+A profile is one agent's permission: a name, a token and three lists of rules.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision { Allow, Ask, Deny }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Otherwise { #[default] Deny, Ask }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub token: String,
+    #[serde(default)] pub allow: Vec<String>,
+    #[serde(default)] pub ask: Vec<String>,
+    #[serde(default)] pub deny: Vec<String>,
+    #[serde(default)] pub otherwise: Otherwise,
+}
+impl Profile {
+    pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision;
+    /// Why the server does not take this profile: an empty name, a token shorter than 32 characters, a rule that `check_rule` refuses. `None` for a good profile.
+    pub fn problem(&self) -> Option<String>;
+}
+
+/// The rule that allows exactly this call: `files.write(Projects/x.md)`; without a resource `workspace.tabs`.
+pub fn rule_for(method: &str, resource: Option<&str>) -> String;
+/// `Err` with one sentence for the user when `rule` is not a rule.
+pub fn check_rule(rule: &str) -> Result<(), String>;
+```
+
+A rule is `<methods>` or `<methods>(<glob>)`.
+
+- `<methods>` is `*` (every method), `@read`, `@write`, `@control` or `@admin` (every method of that class),
+  `<group>.*` (every method whose name starts with `<group>.`), or the full name of a method. A group or a name
+  that the method list does not have is not a rule, so a typing error does not pass.
+- `<glob>` is not empty. `**` is any text, `*` is any text without `/`, `?` is one character that is not `/`, every
+  other character is itself. Both sides are compared in lower case (`str::to_lowercase`), on every system: a file
+  system that ignores case must not open a way around a `deny`. A glob that ends in `/**` also matches the text
+  before it, so `deny: ["files.*(Private/**)"]` holds for the folder `Private` itself too.
+- A rule without a glob matches a call whatever its resource is, also a call without one. A rule with a glob matches
+  only a call with a resource that the glob matches.
+- The resource of a call is the value of a param that the method list marks: a path in the form `VaultPath` writes
+  it, the id of a command, a URL, the key of a setting.
+
+`decide`, in this order: a rule of `deny` matches: `Deny`. A rule of `ask` matches: `Ask`. A rule of `allow`
+matches: `Allow`. No rule matches: `otherwise`.
+
+### olivin-agent-api: the profiles file
+
+`<config dir>/olivin/agents.json`, beside `vaults.json` and `settings.json`. It holds tokens, so it is never in a
+vault.
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agents {
+    #[serde(default)] pub enabled: bool,
+    #[serde(default)] pub profiles: Vec<Profile>,
+}
+impl Agents {
+    /// `<config dir>/olivin/agents.json`, found as `VaultRegistry::load` finds `vaults.json`.
+    pub fn default_file() -> PathBuf;
+    /// A missing file, or one that is not this JSON: not enabled, no profile. Every profile is kept as written.
+    pub fn load_from(file: &Path) -> Agents;
+    /// Writes a temporary file in the same folder and renames it. Makes the folder. On Unix the file has mode 0600.
+    pub fn save_to(&self, file: &Path) -> io::Result<()>;
+    /// The first profile with this token that has no `problem`. The comparison runs over the full length of every token, so its time does not tell how many characters fit.
+    pub fn profile_of(&self, token: &str) -> Option<&Profile>;
+    /// What the first switch-on writes: enabled, one profile `default` with `allow: ["@read"]`, `otherwise: ask` and a new token.
+    pub fn starter() -> io::Result<Agents>;
+}
+/// 32 bytes from the random source of the system, as 64 hex digits.
+pub fn new_token() -> io::Result<String>;
+```
+
+The API is off until the user switches it on: with no file, or `enabled: false`, the app opens no port.
+
+### olivin-agent-api: the endpoint files
+
+A running app with the API on writes `<config dir>/olivin/run/<pid>.json`. It holds no token.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint { pub pid: u32, pub port: u16, pub vault: PathBuf, pub api: u32 }
+/// `<config dir>/olivin/run`.
+pub fn default_run_dir() -> PathBuf;
+/// Every endpoint file of `run_dir` whose port takes a connection. A file whose port refuses is deleted: its app is gone.
+pub fn endpoints(run_dir: &Path) -> Vec<Endpoint>;
+```
+
+### olivin-agent-api: the server
+
+No gpui and no async runtime: threads and blocking calls. The host takes its work from `next` on a background thread.
+
+```rust
+pub struct Server { /* private */ }
+impl Server {
+    /// Binds `127.0.0.1:0`, writes the endpoint file, starts to accept. Reads `agents_file` now, and again when its modification time or its length changed; it looks at each `auth` and at each request.
+    pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server>;
+    pub fn port(&self) -> u16;
+    /// Blocks until the host has something to do. `None` after `stop`.
+    pub fn next(&self) -> Option<Incoming>;
+    /// Sends the event to every connection that subscribed to its kind and whose profile may read every path of it.
+    pub fn emit(&self, event: &Event);
+    /// Closes the listener and every connection, deletes the endpoint file, ends `next`. `Drop` does the same.
+    pub fn stop(&self);
+}
+
+pub enum Incoming { Call(Call), Ask(Ask) }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event { pub kind: &'static str, pub paths: Vec<String>, pub extra: serde_json::Map<String, serde_json::Value> }
+
+pub struct Call { /* private */ }
+impl Call {
+    pub fn profile(&self) -> &str;
+    pub fn client(&self) -> &str;
+    pub fn method(&self) -> &'static Method;
+    pub fn text(&self, name: &str) -> Option<&str>;
+    pub fn integer(&self, name: &str) -> Option<i64>;
+    pub fn flag(&self, name: &str) -> bool;
+    pub fn list(&self, name: &str) -> Vec<String>;
+    pub fn json(&self, name: &str) -> Option<&serde_json::Value>;
+    /// The decision for a resource the host meets while it works: the active file, a file inside a moved folder.
+    pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision;
+    /// `decide("files.read", Some(path)) == Decision::Allow`: for every path in a result.
+    pub fn may_read(&self, path: &str) -> bool;
+    /// Sends the answer. A `Call` that is dropped without one answers `internal`.
+    pub fn reply(self, result: Result<serde_json::Value, ApiError>);
+}
+
+pub struct Ask { /* private */ }
+impl Ask {
+    pub fn profile(&self) -> &str;
+    pub fn client(&self) -> &str;
+    pub fn method(&self) -> &'static Method;
+    pub fn resource(&self) -> Option<&str>;
+    /// The rule that `Answer::Always` adds: `rule_for` of this call.
+    pub fn rule(&self) -> &str;
+    /// An `Ask` that is dropped without an answer is `Answer::Deny`.
+    pub fn answer(self, answer: Answer);
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer { Once, Always, Deny }
+```
+
+What the server does with a request after `auth`, in this order. The host never sees a call that fails a step.
+
+1. The line: `parse_error`, `invalid_request`.
+2. The method: `method_not_found`.
+3. The params against the method list: `invalid_params`. A param with the resource `Path` goes through
+   `VaultPath::new`; the form it writes replaces the value.
+4. The decision. The resources of the call are its marked params that are present, in the order of the method
+   list; a call without one has the one resource `None`. `decide` runs for each. One `Deny`: `permission_denied`,
+   with `needs` = `rule_for` of the first denied resource. Else, for each `Ask` in order: an `Incoming::Ask`, and
+   the server waits for its answer for at most 120 seconds. `Deny` or no answer: `permission_denied` with `needs`.
+   `Always`: the rule goes to the end of the profile's `allow` and the file is saved. `Once`: nothing is kept.
+5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
+   method becomes an `Incoming::Call`, and the server waits for `reply` for at most 30 seconds.
+
+### olivin-agent-api: the client
+
+```rust
+pub struct Client { /* private */ }
+impl Client {
+    /// Connects to `127.0.0.1:<port>` and sends `auth`.
+    pub fn connect(port: u16, token: &str, client: &str) -> Result<Client, ClientError>;
+    pub fn profile(&self) -> &str;
+    pub fn call(&mut self, method: &str, params: serde_json::Map<String, serde_json::Value>) -> Result<serde_json::Value, ClientError>;
+    /// Blocks until the next event and gives its `params`. An event that arrives while `call` waits is kept, in order.
+    pub fn next_event(&mut self) -> Result<serde_json::Value, ClientError>;
+}
+#[derive(Debug)]
+pub enum ClientError { Io(io::Error), Api(ApiError), Protocol(String) }
+```
+
+### olivin (the app) and olivin-cli
+
+The sections of the host and of the tool follow when the core is merged into `agent-api`: what each method does
+and gives back, the dialog that asks the user, the settings page, the words of the command line program and the
+MCP server. They are written against the code of the core as it then is.

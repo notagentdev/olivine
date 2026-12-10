@@ -50,6 +50,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-graph-view` | The graph view. | yes |
 | `olivin-whiteboard` | The whiteboard view. | yes |
 | `olivin-editor` | The note editor. | yes |
+| `olivin-agent-api` | The agent API without the app: wire, method list, access rules, profiles, server, client. | no |
+| `olivin-cli` | The command line program of the agent API. | no |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
 `docs/contracts.md` has the public API each crate must provide. `docs/design.md` has the look of every view: sizes, colours by theme field, icons. `docs/gpui.md` has the gpui patterns that are verified to work here.
