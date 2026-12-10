@@ -179,9 +179,13 @@ impl Editor {
 
     /// Makes the matches again when the text, the field or a button changed since they were made.
     pub(crate) fn sync_find(&mut self, cx: &App) {
-        let Some(state) = self.find.as_mut().filter(|state| state.shown) else {
-            return;
-        };
+        if self.find.as_ref().is_some_and(|state| state.shown) {
+            self.sync_find_matches(cx);
+        }
+    }
+
+    fn sync_find_matches(&mut self, cx: &App) {
+        let Some(state) = self.find.as_mut() else { return };
         let query = state.find.read(cx).text();
         let version = self.buffer.version();
         let current = state.key.as_ref().is_some_and(|key| {
@@ -239,6 +243,22 @@ impl Editor {
         if let Some(found) = found.cloned() {
             self.select_match(found, cx);
         }
+    }
+
+    /// Repeats the last search, also after its bar is closed.
+    pub(crate) fn vim_find(&mut self, from: usize, forward: bool, count: usize, cx: &App) -> Option<usize> {
+        self.sync_find_matches(cx);
+        let matches = &self.find.as_ref()?.matches;
+        let len = matches.len();
+        if len == 0 {
+            return None;
+        }
+        let at = if forward {
+            matches.partition_point(|found| found.start <= from) + (count - 1) % len
+        } else {
+            matches.partition_point(|found| found.start < from) + len - count % len
+        };
+        matches.get(at % len).map(|found| found.start)
     }
 
     /// The index of the match that is the selection.
