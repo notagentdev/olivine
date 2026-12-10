@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
 use gpui::{AnyWindowHandle, App, AppContext, Context, Global, Task, Window};
-use olivin_agent_api::{Agents, Answer, ApiError, Call, ErrorCode, Event, Incoming, Server};
+use olivin_agent_api::{Agents, ApiError, Call, ErrorCode, Event, Incoming, Server};
 use olivin_core::VaultPath;
 use serde_json::{Map, Value};
 
@@ -188,7 +188,7 @@ impl Workspace {
     pub(super) fn handle_incoming(&mut self, incoming: Incoming, window: &mut Window, cx: &mut Context<Self>) {
         match incoming {
             Incoming::Call(call) => self.handle_agent_call(call, window, cx),
-            Incoming::Ask(ask) => ask.answer(Answer::Deny),
+            Incoming::Ask(ask) => self.enqueue_agent_ask(ask, window, cx),
         }
     }
 

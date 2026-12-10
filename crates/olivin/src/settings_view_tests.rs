@@ -670,6 +670,29 @@ fn agents_remove_needs_two_clicks_and_resets_when_pointer_leaves(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn agents_remove_does_not_remove_a_replacement_profile(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().expect("starter");
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).expect("save initial");
+    let view = open_agents_section(cx, &agents);
+
+    click_on(cx, "settings-agent-remove-0");
+    assert!(cx.read(|app| view.read(app).agent_confirm_remove_for_test(0)));
+
+    let mut replacement = Agents::starter().expect("replacement");
+    replacement.enabled = false;
+    replacement.profiles[0].name = "replacement".to_owned();
+    replacement.save_to(&agents.agents_file).expect("replace profiles file");
+
+    click_on(cx, "settings-agent-remove-0");
+    let saved = Agents::load_from(&agents.agents_file);
+    assert_eq!(saved.profiles.len(), 1);
+    assert_eq!(saved.profiles[0].name, "replacement");
+    assert!(saved.profiles[0].token == replacement.profiles[0].token, "replacement token must not change");
+}
+
+#[gpui::test]
 fn agents_add_profile_names_agent_and_agent_2(cx: &mut TestAppContext) {
     let (agents, cx) = setup_agents(cx);
     open_agents_section(cx, &agents);

@@ -14,6 +14,8 @@ mod agent_api_methods;
 #[cfg(test)]
 #[path = "agent_api_tests.rs"]
 mod agent_api_tests;
+#[path = "agent_ask.rs"]
+mod agent_ask;
 #[path = "attachments.rs"]
 mod attachments;
 #[path = "base_config.rs"]
@@ -438,6 +440,7 @@ pub struct Workspace {
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
     /// The about dialog, while it is on screen.
     about: Option<Entity<about::AboutDialog>>,
+    agent_asks: agent_ask::AgentAsks,
     /// The menu of the board in front, while it is on screen.
     board_menu: Option<board_menu::BoardMenu>,
     base_menu: Option<base_menus::Menu>,
@@ -659,6 +662,7 @@ impl Workspace {
             move_file: None,
             delete_file: None,
             about: None,
+            agent_asks: agent_ask::AgentAsks::default(),
             board_menu: None,
             base_menu: None,
             board_picker: None,
@@ -3018,9 +3022,19 @@ impl Render for Workspace {
         self.preview_check();
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
-        if let Some(slides) = self.slides_element(cx) {
-            return slides;
+        let content = self.slides_element(cx).unwrap_or_else(|| self.render_workspace(window, cx));
+        if let Some(dialog) = self.agent_asks.dialog() {
+            // A sibling of the workspace chrome keeps its actions and key capture out of the dialog.
+            window.focus(&dialog.read(cx).focus);
+            div().size_full().child(content).child(dialog.clone()).into_any_element()
+        } else {
+            content
         }
+    }
+}
+
+impl Workspace {
+    fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
         // The search panel stands in place of the file tree while it is shown.

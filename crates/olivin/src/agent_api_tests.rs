@@ -11,7 +11,7 @@ use olivin_agent_api::{Agents, ApiError, Client, ErrorCode, Otherwise, Profile, 
 use serde_json::{Map, Value, json};
 
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, disk, opening, repaint, start, workspace};
+use crate::ui_tests::{Fixture, advance, disk, opening, repaint, start, workspace};
 use crate::workspace::Workspace;
 
 fn params(pairs: &[(&str, Value)]) -> Map<String, Value> {
@@ -1131,11 +1131,16 @@ fn real_server_client_calls_app_info_and_files_read(cx: &mut TestAppContext) {
         let mut client = Client::connect(port, &token, "test-cli").expect("connect");
         let info = client.call("app.info", Map::new()).expect("app.info");
         let read = client.call("files.read", params(&[("path", json!("a.md"))])).expect("files.read");
-        // Incoming::Ask is answered Answer::Deny until the ask dialog exists.
         let ask_err = client.call("files.delete", params(&[("path", json!("a.md"))])).unwrap_err();
         (info, read, ask_err)
     });
 
+    super::agent_ask::agent_ask_tests::await_condition(cx, |cx| {
+        cx.read(|app| ws.read(app).agent_asks.dialog().is_some())
+    });
+    advance(cx, 500);
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
     let (info, read, ask_err) = wait_for_thread(cx, handle, Duration::from_secs(5));
     assert_eq!(info["name"], "Olivine");
     assert_eq!(info["api"], 1);
