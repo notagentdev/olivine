@@ -56,9 +56,10 @@ impl GroupLayout {
             .get("tabs")?
             .as_array()?
             .iter()
-            .map(|tab| match tab.as_str()? {
-                "graph" => Some(Target::Graph),
-                file => VaultPath::new(file).map(Target::File),
+            .map(|tab| match tab.as_str() {
+                Some("graph") => Some(Target::Graph),
+                Some(file) => VaultPath::new(file).map(Target::File),
+                None => Some(Target::Web(tab.get("web")?.as_str()?.to_owned())),
             })
             .collect::<Option<_>>()?;
         let active = match value.get("active")? {
@@ -117,15 +118,25 @@ impl Layout {
         let mut layout = previous.as_object().cloned().unwrap_or_default();
         let mut old = layout.remove("groups").and_then(|value| value.as_array().cloned()).unwrap_or_default();
         let groups = self.groups.into_iter().enumerate().map(|(index, group)| {
-            let tabs: Vec<_> = group.tabs.iter().map(|tab| tab.path().map_or("graph", VaultPath::as_str)).collect();
+            let tabs: Vec<_> = group
+                .tabs
+                .iter()
+                .filter_map(|tab| match tab {
+                    Target::File(path) => Some(json!(path.as_str())),
+                    Target::Graph => Some(json!("graph")),
+                    Target::Web(address) => Some(json!({ "web": address })),
+                    Target::Empty => None,
+                })
+                .collect();
             let existing = if let Some(ids) = ids {
                 // Shared tab paths cannot tell two live groups apart.
                 ids.iter().position(|id| id.is_some() && *id == group.id)
             } else {
                 let overlaps = |group: &Value| {
-                    group.get("tabs").and_then(Value::as_array).is_some_and(|targets| {
-                        targets.iter().filter_map(Value::as_str).any(|target| tabs.contains(&target))
-                    })
+                    group
+                        .get("tabs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|targets| targets.iter().any(|target| tabs.contains(target)))
                 };
                 Some(if old.get(index).is_some_and(overlaps) {
                     index

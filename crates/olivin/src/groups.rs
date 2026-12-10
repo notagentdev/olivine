@@ -68,7 +68,7 @@ pub(super) struct Groups {
     columns: Vec<Column>,
     focused: GroupId,
     next_id: usize,
-    menu: Option<(GroupId, Target, Point<Pixels>)>,
+    menu: Option<(GroupId, usize, Point<Pixels>)>,
     scroll: ScrollHandle,
     reveal: bool,
     viewport: (f32, f32),
@@ -436,10 +436,12 @@ impl Workspace {
                 if !self.target_exists(&target) {
                     continue;
                 }
-                let index = if let Some(index) = self.index_in_group(id, &target) {
+                let web = matches!(target, Target::Web(_));
+                let index = if let Some(index) = (!web).then(|| self.index_in_group(id, &target)).flatten() {
                     index
                 } else {
-                    if !target.path().is_some_and(|path| path.kind() == FileKind::Note)
+                    if !web
+                        && !target.path().is_some_and(|path| path.kind() == FileKind::Note)
                         && position(&self.tabs, &target).is_some()
                     {
                         continue;
@@ -574,6 +576,9 @@ impl Workspace {
 
     pub(super) fn take_group_tab(&mut self, index: usize) -> Tab {
         let tab = self.tabs.remove(index);
+        if self.groups.menu.is_some_and(|(group, _, _)| group == tab.group) {
+            self.groups.menu = None;
+        }
         let len = self.tab_indexes(tab.group).count() + 1;
         let local = self.tabs.iter().take(index).filter(|other| other.group == tab.group).count();
         let active = active_after_close(len, self.groups.active(tab.group), local);
@@ -654,7 +659,7 @@ impl Workspace {
         }
         let parked = tab.parked();
         let target = tab.target.clone();
-        if self.index_in_group(destination, &target).is_some() {
+        if !matches!(target, Target::Web(_)) && self.index_in_group(destination, &target).is_some() {
             self.close(index, window, cx);
             if !parked && let Some(existing) = self.index_in_group(destination, &target) {
                 self.activate(existing, window, cx);
@@ -738,8 +743,8 @@ impl Workspace {
 
     fn open_tab_menu(&mut self, group: GroupId, event: &TabMenuEvent, window: &mut Window, cx: &mut Context<Self>) {
         let TabMenuEvent(local, point) = *event;
-        if let Some(tab) = self.tab_index(group, local).and_then(|index| self.tabs.get(index)) {
-            self.groups.menu = Some((group, tab.target.clone(), point));
+        if self.tab_index(group, local).is_some() {
+            self.groups.menu = Some((group, local, point));
             self.focus_active(window, cx);
             cx.notify();
         }
@@ -752,7 +757,7 @@ impl Workspace {
                 .iter()
                 .filter(|tab| tab.group == group.id)
                 .map(|tab| TabLabel {
-                    title: title(&tab.target),
+                    title: tab.title(),
                     dirty: tab.save.dirty,
                     icon: tab_icon(&tab.target),
                     pinned: tab.pinned,
@@ -769,23 +774,25 @@ impl Workspace {
         }
     }
 
-    fn dismiss_tab_menu(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn dismiss_tab_menu(&mut self, cx: &mut Context<Self>) {
         if self.groups.menu.take().is_some() {
             cx.notify();
         }
     }
 
+    pub(super) fn tab_menu_open(&self) -> bool {
+        self.groups.menu.is_some()
+    }
+
     pub(super) fn tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (group, target, position) = self.groups.menu.clone()?;
+        let (group, local, position) = self.groups.menu?;
+        let tab = self.tabs.get(self.tab_index(group, local)?)?;
         let theme = theme(cx).clone();
-        let pinned =
-            self.index_in_group(group, &target).and_then(|index| self.tabs.get(index)).is_some_and(|tab| tab.pinned);
-        let items = tab_menu_items(&target, pinned).enumerate().map(|(item, (label, action))| {
-            let target = target.clone();
+        let items = tab_menu_items(&tab.target, tab.pinned).enumerate().map(|(item, (label, action))| {
             menu_item(format!("tab-menu-item-{item}"), label, theme.text, &theme).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.dismiss_tab_menu(cx);
-                    let Some(index) = this.index_in_group(group, &target) else { return };
+                    let Some(index) = this.tab_index(group, local) else { return };
                     match action {
                         TabMenuAction::Split(direction) => this.move_to_group(index, direction, true, window, cx),
                         TabMenuAction::Move(direction) => this.move_to_group(index, direction, false, window, cx),
@@ -977,12 +984,20 @@ impl Workspace {
         self.scroll_group_row(row, "group-strips")
     }
 
-    fn group_document(&self, group: &Group, index: usize, lower: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn group_document(
+        &self,
+        group: &Group,
+        index: usize,
+        lower: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
         let document = tab.and_then(|tab| match &tab.kind {
             TabKind::Note(view) => Some(view.clone().into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
+            TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),
             TabKind::Parked => None,
@@ -1035,15 +1050,22 @@ impl Workspace {
                         .child(group.bar.clone()),
                 )
             })
-            .child(self.view_header(tab, group.id == self.groups.focused, cx))
+            .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .child(body);
         self.group_focus_listener(pane, group.id, cx)
     }
 
     pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
-        let mut row = div().flex().flex_1().min_w(px(0.)).h_full();
+        const STATUS_HEIGHT: f32 = 24.;
+        let footer = self
+            .tabs
+            .iter()
+            .enumerate()
+            .any(|(index, tab)| matches!(tab.kind, TabKind::Web(_)) && self.tab_is_shown(index, tab));
+        let status = self.status_box(footer, STATUS_HEIGHT, cx);
+        let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
+        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full();
         let mut index = 0;
-        let height = centre_height(window);
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(first) = column.first() else { continue };
             let stacked = column.len() > 1;
@@ -1063,7 +1085,7 @@ impl Workspace {
             }
             for (local, (group, h)) in column.iter().zip(group_heights(column, height)).enumerate() {
                 let pane = self
-                    .group_document(group, index, local > 0, cx)
+                    .group_document(group, index, local > 0, window, cx)
                     .when(stacked, |pane| pane.flex_none().h(px(h)))
                     .when(!stacked, |pane| pane.h_full().min_h(px(MIN_HEIGHT)));
                 stack = stack.child(pane);
@@ -1088,26 +1110,24 @@ impl Workspace {
             .flex_1()
             .min_w(px(0.))
             .h_full()
+            .flex_col()
             .child(self.scroll_group_row(row, "group-documents"))
-            .child(self.status_box(cx))
+            .children(status)
     }
 
     #[cfg(test)]
     pub(crate) fn tab_menu_labels_for_test(&self) -> Vec<&'static str> {
-        self.groups.menu.as_ref().map_or_else(Vec::new, |(group, target, _)| {
-            let pinned = self
-                .index_in_group(*group, target)
-                .and_then(|index| self.tabs.get(index))
-                .is_some_and(|tab| tab.pinned);
-            tab_menu_items(target, pinned).map(|(label, _)| label).collect()
-        })
+        self.groups
+            .menu
+            .and_then(|(group, local, _)| self.tabs.get(self.tab_index(group, local)?))
+            .map_or_else(Vec::new, |tab| tab_menu_items(&tab.target, tab.pinned).map(|(label, _)| label).collect())
     }
 
     /// The titles of the pinned tabs of each group.
     #[cfg(test)]
     pub(crate) fn pinned_for_test(&self) -> Vec<Vec<String>> {
         let pinned = |group: &Group| {
-            self.tabs.iter().filter(|tab| tab.group == group.id && tab.pinned).map(|tab| title(&tab.target)).collect()
+            self.tabs.iter().filter(|tab| tab.group == group.id && tab.pinned).map(Tab::title).collect()
         };
         self.groups.ordered.iter().map(pinned).collect()
     }
@@ -1119,7 +1139,7 @@ impl Workspace {
             .groups
             .ordered
             .iter()
-            .map(|group| self.tabs.iter().filter(|tab| tab.group == group.id).map(|tab| title(&tab.target)).collect())
+            .map(|group| self.tabs.iter().filter(|tab| tab.group == group.id).map(Tab::title).collect())
             .collect();
         (focused, groups)
     }

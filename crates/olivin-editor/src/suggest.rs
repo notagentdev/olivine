@@ -58,6 +58,11 @@ impl Editor {
         cx.notify();
     }
 
+    /// Whether this editor is showing its suggestion list.
+    pub fn suggestions_shown(&self) -> bool {
+        self.suggest_open()
+    }
+
     fn suggest_open(&self) -> bool {
         self.suggest.current.is_some() && self.suggest.items.is_some() && !self.suggest.dismissed
     }

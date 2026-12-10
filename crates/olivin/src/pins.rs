@@ -111,13 +111,14 @@ impl Workspace {
                 Many::ToTheRight => *local > anchor,
                 Many::All => true,
             })
-            .filter_map(|(_, other)| self.tabs.get(other).map(|tab| tab.target.clone()))
+            .map(|(_, other)| other)
             .collect();
         if many == Many::Others {
             self.activate(index, window, cx);
         }
-        for target in doomed {
-            if let Some(other) = self.index_in_group(group, &target) {
+        let count = self.tabs.len();
+        for other in doomed {
+            if let Some(other) = other.checked_sub(count.saturating_sub(self.tabs.len())) {
                 self.close_tab(other, window, cx);
             }
         }
@@ -135,18 +136,24 @@ impl Workspace {
         while let Some(closed) = self.closed.0.pop_back() {
             let kept = self.groups.has(closed.group);
             let group = if kept { closed.group } else { self.groups.focused() };
-            if !self.target_exists(&closed.target) || self.index_in_group(group, &closed.target).is_some() {
+            if !self.target_exists(&closed.target)
+                || (!matches!(closed.target, Target::Web(_)) && self.index_in_group(group, &closed.target).is_some())
+            {
                 continue;
             }
             self.focus_group(group, window, cx);
             let count = self.tabs.len();
-            match self.tab_of(&closed.target) {
-                // A note that is open in another group is shown here too.
-                Some(source) if closed.target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
-                    self.duplicate_note(source, group, window, cx);
+            if let Target::Web(address) = &closed.target {
+                self.push_web(address, window, cx);
+            } else {
+                match self.tab_of(&closed.target) {
+                    // A note that is open in another group is shown here too.
+                    Some(source) if closed.target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
+                        self.duplicate_note(source, group, window, cx);
+                    }
+                    Some(_) => continue,
+                    None => self.show_target(closed.target, window, cx),
                 }
-                Some(_) => continue,
-                None => self.show_target(closed.target.clone(), window, cx),
             }
             if self.tabs.len() == count {
                 continue;

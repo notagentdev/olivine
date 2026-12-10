@@ -53,7 +53,11 @@ impl WebView {
     /// Never fails. When the native child is missing, [`Self::unavailable`] explains why.
     pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let address = approved_address(address).unwrap_or_default();
-        let native = native::build(&address, window, cx);
+        let native = if cfg!(any(test, feature = "test-support")) {
+            Err("No native web view in a test window.".to_owned())
+        } else {
+            native::build(&address, window, cx)
+        };
         Self::with_native(address, native)
     }
 

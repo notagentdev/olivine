@@ -196,6 +196,10 @@ impl Focusable for SearchPanel {
 }
 
 impl SearchPanel {
+    pub(crate) fn menu_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
     pub fn new(preferences: SearchPreferences, cx: &mut Context<Self>) -> Self {
         let field = cx.new(|cx| Editor::single_line(String::new(), PLACEHOLDER, cx));
         let changed = cx.subscribe(&field, |panel: &mut Self, _, event: &EditorEvent, cx| {

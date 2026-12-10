@@ -286,6 +286,21 @@ fn unavailable_page_paints_the_reason_and_updates_its_address(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn test_window_uses_a_stand_in(cx: &mut TestAppContext) {
+    let (page, cx) = cx.add_window_view(|window, cx| WebView::new("example.com", window, cx));
+    cx.update(|_, cx| {
+        page.update(cx, |page, cx| {
+            assert_eq!(page.unavailable(), Some("No native web view in a test window."));
+            assert_eq!(page.address(), "https://example.com");
+            page.load("elsewhere.example", cx);
+            page.set_shown(true, cx);
+            assert_eq!(page.address(), "https://elsewhere.example");
+            assert!(page.shown());
+        });
+    });
+}
+
+#[gpui::test]
 fn native_messages_update_state_and_emit_events(cx: &mut TestAppContext) {
     let (send, receive) = async_channel::unbounded();
     let (page, cx) = cx.add_window_view(|_, cx| fake(cx, Calls::default(), receive));
