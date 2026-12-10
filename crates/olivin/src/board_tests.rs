@@ -3,13 +3,16 @@
 
 use std::collections::HashMap;
 
-use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
-use olivin_canvas::{Node, NodeType};
+use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
+use olivin_canvas::{CanvasDoc, Node, NodeType};
 use olivin_core::Vec2;
 use olivin_whiteboard::{BoardSettings, LinkDirection, MenuTarget, PickKind, WhiteboardEvent, WhiteboardView};
+use serde_json::Value;
 
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, active_path, bounds, click, disk, opening, repaint, start, status, workspace};
+use crate::ui_tests::{
+    Fixture, active_path, bounds, click, disk, opening, repaint, right_click, row_of, start, status, workspace,
+};
 use crate::workspace::Workspace;
 
 /// A board with nothing on it.
@@ -49,6 +52,16 @@ const CONVERTS: &str = r#"{"nodes":[
 const GROUPS: &str = r#"{"nodes":[
   {"id":"g1","x":0,"y":0,"width":200,"height":100,"type":"group","label":"Ideas"},
   {"id":"g2","x":400,"y":0,"width":200,"height":100,"type":"group","label":""}
+],"edges":[]}"#;
+
+/// A board with one file card, pointing at a note at the root of the vault.
+const ROOT_CARD: &str = r#"{"nodes":[
+  {"id":"card-a","x":0,"y":0,"width":200,"height":100,"type":"file","file":"a.md"}
+],"edges":[]}"#;
+
+/// The same board, with its card dragged to where the user left it.
+const MOVED_CARD: &str = r#"{"nodes":[
+  {"id":"card-a","x":500,"y":300,"width":200,"height":100,"type":"file","file":"a.md"}
 ],"edges":[]}"#;
 
 /// A launch that opens the board of the fixture.
@@ -147,6 +160,18 @@ fn run(cx: &mut VisualTestContext, id: &str) {
         let command = crate::commands::find(id).expect("a command");
         window.dispatch_action((command.action)(), app);
     });
+    repaint(cx);
+}
+
+/// Renames the file called `name` to `to` through the menu of its row.
+fn rename(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, name: &str, to: &str) {
+    right_click(cx, &row_of(cx, workspace, name));
+    let items = cx.read(|app| workspace.read(app).sidebar_for_test().read(app).menu_for_test());
+    let index = items.iter().position(|label| *label == "Rename").expect("Rename in the row menu");
+    click(cx, &format!("menu-item-{index}"));
+    cx.simulate_input(to);
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
     repaint(cx);
 }
 
@@ -549,4 +574,40 @@ fn the_command_says_when_the_board_has_no_group(cx: &mut TestAppContext) {
     run(cx, "canvas:jump-to-group");
     assert_eq!(status(cx, &workspace).as_deref(), Some("No group here"));
     assert!(!picker_open(cx, &workspace));
+}
+
+#[gpui::test]
+fn a_rename_retargets_the_card_of_an_open_board(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", ROOT_CARD), ("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let workspace = workspace(cx, &root);
+    cx.simulate_resize(size(px(1260.), px(800.)));
+    repaint(cx);
+
+    rename(cx, &workspace, "a.md", "b");
+
+    let saved: Value = serde_json::from_str(&disk(&fixture, "board.canvas")).expect("a board on disk");
+    assert_eq!(saved["nodes"][0]["file"], "b.md", "the board on disk points at the new path");
+    assert_eq!(card(cx, &workspace, "card-a").file.as_deref(), Some("b.md"), "the open board shows the new path");
+}
+
+#[gpui::test]
+fn a_card_moved_before_a_rename_is_still_moved_after_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", ROOT_CARD), ("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let workspace = workspace(cx, &root);
+    cx.simulate_resize(size(px(1260.), px(800.)));
+    repaint(cx);
+
+    // The user drags the card and does not save.
+    let view = board(cx, &workspace);
+    let moved = CanvasDoc::from_json(MOVED_CARD).expect("a board");
+    cx.update(|_, app| view.update(app, |view, cx| view.set_doc(moved, cx)));
+    emit(cx, &workspace, WhiteboardEvent::Changed);
+
+    rename(cx, &workspace, "a.md", "b");
+    assert_eq!(disk(&fixture, "b.md"), "one", "the file was renamed");
+
+    let card = card(cx, &workspace, "card-a");
+    assert_eq!((card.x, card.y), (500, 300), "the card the user moved is still where they put it");
 }

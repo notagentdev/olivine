@@ -253,6 +253,23 @@ impl CanvasDoc {
         true
     }
 
+    /// Gives every file card whose file moved its new path. `moves` is (old
+    /// path, new path), each from the root of the vault with `/`. The `subpath`
+    /// of a card stays. Returns how many cards changed.
+    pub fn retarget_files(&mut self, moves: &[(&str, &str)]) -> usize {
+        let mut changed = 0;
+        for node in &mut self.nodes {
+            if node.kind != NodeType::File {
+                continue;
+            }
+            let Some(file) = &node.file else { continue };
+            let Some((_, to)) = moves.iter().find(|(from, _)| from == file) else { continue };
+            node.file = Some((*to).to_owned());
+            changed += 1;
+        }
+        changed
+    }
+
     /// Connects two nodes with an arrow. `None` if either does not exist or
     /// they are the same node. Returns the edge id.
     pub fn add_edge(&mut self, from_node: &str, to_node: &str) -> Option<String> {
@@ -1032,5 +1049,47 @@ mod tests {
         assert_ne!(first, second);
         assert_eq!(first.len(), 16);
         assert!(doc.node(&first).is_none());
+    }
+
+    #[test]
+    fn retarget_files_moves_a_file_card_and_keeps_the_rest() {
+        let mut doc = CanvasDoc::from_json(SAMPLE).unwrap();
+        let before: Value = serde_json::from_str(SAMPLE).unwrap();
+
+        assert_eq!(doc.retarget_files(&[("notes/a.md", "notes/b.md")]), 1);
+        let card = doc.node("b").expect("the card");
+        assert_eq!(card.file.as_deref(), Some("notes/b.md"));
+        assert_eq!(card.subpath.as_deref(), Some("#Top"), "the subpath stays");
+
+        let mut expected = before;
+        expected["nodes"][2]["file"] = Value::from("notes/b.md");
+        assert_eq!(
+            serde_json::from_str::<Value>(&doc.to_json().unwrap()).unwrap(),
+            expected,
+            "only the file of the card changed"
+        );
+        assert_eq!(doc.retarget_files(&[("notes/c.md", "notes/d.md")]), 0, "no file card of that file");
+    }
+
+    #[test]
+    fn retarget_files_changes_every_card_below_a_folder() {
+        let mut doc = CanvasDoc::from_json(
+            r##"{"nodes":[
+                {"id":"a","x":0,"y":0,"width":100,"height":60,"type":"file","file":"notes/a.md","subpath":"#One"},
+                {"id":"b","x":0,"y":0,"width":100,"height":60,"type":"file","file":"notes/deep/b.md"},
+                {"id":"c","x":0,"y":0,"width":100,"height":60,"type":"file","file":"other/a.md"},
+                {"id":"d","x":0,"y":0,"width":100,"height":60,"type":"file","file":"notes/a.png"}
+            ]}"##,
+        )
+        .unwrap();
+
+        // The folder `notes` moved to `archive`, given as the files it holds.
+        let moves = [("notes/a.md", "archive/a.md"), ("notes/deep/b.md", "archive/deep/b.md")];
+        assert_eq!(doc.retarget_files(&moves), 2);
+        assert_eq!(doc.node("a").and_then(|card| card.file.as_deref()), Some("archive/a.md"));
+        assert_eq!(doc.node("a").and_then(|card| card.subpath.as_deref()), Some("#One"));
+        assert_eq!(doc.node("b").and_then(|card| card.file.as_deref()), Some("archive/deep/b.md"));
+        assert_eq!(doc.node("c").and_then(|card| card.file.as_deref()), Some("other/a.md"), "another folder");
+        assert_eq!(doc.node("d").and_then(|card| card.file.as_deref()), Some("notes/a.png"), "a file below");
     }
 }

@@ -31,31 +31,47 @@ impl LinkIndex {
 
         let mut out = Vec::new();
         for (path, note) in &self.notes {
-            let moved_note = plan.contains(path);
-            let mut edits = Vec::new();
-            for link in &note.links {
-                let target = normalize(&link.target);
-                if target.is_empty() || (!moved_note && !plan.may_change(&link.target)) {
-                    continue;
-                }
-                let Some(before) = self.resolve(&link.target, path) else {
-                    continue;
-                };
-                let expected = plan.apply(before);
-                if self.resolve_with(&link.target, path, Some(&plan)) == Some(expected) {
-                    continue;
-                }
-                edits.push(LinkEdit {
-                    range: link.range.clone(),
-                    text: self.rewrite(link, &target, expected, path, &plan),
-                });
-            }
+            let edits = self.edits_for(path, &note.links, &plan);
             if !edits.is_empty() {
-                edits.sort_by_key(|edit| edit.range.start);
                 out.push((path.clone(), edits));
             }
         }
         out
+    }
+
+    /// The edits `links`, read from `from`, need so that they survive `moves`.
+    ///
+    /// For a text that is not a note, such as a whiteboard's text card: `from`
+    /// is where the text lives and `links` are the links parsed from it.
+    pub fn rename_edits_in(&self, from: &VaultPath, links: &[Link], moves: &[(VaultPath, VaultPath)]) -> Vec<LinkEdit> {
+        let plan = Moves::new(self, moves);
+        if plan.by_path.is_empty() {
+            return Vec::new();
+        }
+        self.edits_for(from, links, &plan)
+    }
+
+    /// The edits `links`, read from `from`, need so that they survive `plan`,
+    /// in the order of the text.
+    fn edits_for(&self, from: &VaultPath, links: &[Link], plan: &Moves) -> Vec<LinkEdit> {
+        let moved_note = plan.contains(from);
+        let mut edits = Vec::new();
+        for link in links {
+            let target = normalize(&link.target);
+            if target.is_empty() || (!moved_note && !plan.may_change(&link.target)) {
+                continue;
+            }
+            let Some(before) = self.resolve(&link.target, from) else {
+                continue;
+            };
+            let expected = plan.apply(before);
+            if self.resolve_with(&link.target, from, Some(plan)) == Some(expected) {
+                continue;
+            }
+            edits.push(LinkEdit { range: link.range.clone(), text: self.rewrite(link, &target, expected, from, plan) });
+        }
+        edits.sort_by_key(|edit| edit.range.start);
+        edits
     }
 
     /// The shortest target that `resolve(target, from)` takes to `to`: the file
