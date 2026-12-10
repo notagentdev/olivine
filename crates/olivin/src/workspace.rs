@@ -47,6 +47,11 @@ mod unique;
 mod unlinked;
 #[path = "web_pictures.rs"]
 pub(crate) mod web_pictures;
+#[path = "web_tab.rs"]
+mod web_tab;
+#[cfg(test)]
+#[path = "web_tab_tests.rs"]
+mod web_tab_tests;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
@@ -166,16 +171,18 @@ enum Target {
     File(VaultPath),
     /// The vault's graph.
     Graph,
+    /// A web page, without a file in the vault.
+    Web(String),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
 }
 
 impl Target {
-    /// The file this target is, unless it is the graph.
+    /// The file this target shows, if any.
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Empty => None,
+            Self::Graph | Self::Web(_) | Self::Empty => None,
         }
     }
 }
@@ -186,6 +193,7 @@ enum TabKind {
     Note(Entity<Editor>),
     Canvas(Entity<WhiteboardView>),
     Graph(Entity<GraphView>),
+    Web(web_tab::WebTab),
     Empty,
     File(Entity<FileView>),
 }
@@ -229,12 +237,22 @@ impl Tab {
         self.target.path()
     }
 
-    /// The text this tab holds, unless it is the graph or cannot be written.
+    /// The label shown in the tab strip and when dragging the tab.
+    fn title(&self) -> String {
+        if let TabKind::Web(web) = &self.kind
+            && let Some(title) = web.title()
+        {
+            return title.to_owned();
+        }
+        title(&self.target)
+    }
+
+    /// The text this tab holds, if it can be written.
     fn document(&self, cx: &App) -> Option<Result<String, String>> {
         match &self.kind {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
-            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
+            TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
         }
     }
 }
@@ -459,6 +477,9 @@ impl Workspace {
         let tags = cx.new(TagsPanel::new);
         let properties = cx.new(PropertiesPanel::new);
         let bookmarks = bookmarks::panel(session.vault(), window, cx);
+        Self::observe_web_cover(&sidebar, cx);
+        Self::observe_web_cover(&bookmarks, cx);
+        Self::observe_web_cover(&properties, cx);
         cx.subscribe_in(&properties, window, |this, _, event: &PropertiesEvent, _, cx| this.write_property(event, cx))
             .detach();
         cx.subscribe_in(&properties, window, |this, _, event: &AllPropertiesEvent, window, cx| match event {
@@ -632,12 +653,18 @@ impl Workspace {
             }
             return;
         }
-        let Some((kind, save)) = self.build_view(&target, false, cx) else { return };
+        let Some((kind, save)) = self.build_view(&target, false, window, cx) else { return };
         let group = self.open_group(right, window, cx);
         self.push_tab(target, kind, save, group, window, cx);
     }
 
-    fn build_view(&mut self, target: &Target, parked: bool, cx: &mut Context<Self>) -> Option<(TabKind, SaveState)> {
+    fn build_view(
+        &mut self,
+        target: &Target,
+        parked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<(TabKind, SaveState)> {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
             Target::Graph => {
@@ -645,6 +672,9 @@ impl Workspace {
                 let view = cx.new(GraphView::new);
                 self.set_graph_view(&view, graph, cx);
                 return Some((TabKind::Graph(view), SaveState::default()));
+            }
+            Target::Web(address) => {
+                return Some((TabKind::Web(web_tab::WebTab::new(address, window, cx)), SaveState::default()));
             }
             Target::File(path) => path,
         };
@@ -718,7 +748,7 @@ impl Workspace {
         if let Some(index) = position(&self.tabs, &Target::Graph) {
             return self.activate(index, window, cx);
         }
-        if let Some((kind, save)) = self.build_view(&Target::Graph, false, cx) {
+        if let Some((kind, save)) = self.build_view(&Target::Graph, false, window, cx) {
             self.push_tab(Target::Graph, kind, save, self.groups.focused(), window, cx);
         }
     }
@@ -767,8 +797,11 @@ impl Workspace {
             return true;
         }
         let target = tab.target.clone();
-        let Some((kind, save)) = self.build_view(&target, true, cx) else { return false };
+        let Some((kind, save)) = self.build_view(&target, true, window, cx) else { return false };
         if let Some(tab) = self.tabs.get_mut(index) {
+            if let TabKind::Web(web) = &kind {
+                tab.target = Target::Web(web.page.read(cx).address().to_owned());
+            }
             tab.kind = kind;
             tab.save = save;
         }
@@ -781,6 +814,7 @@ impl Workspace {
         let Some(Tab { kind, target, .. }) = self.tabs.get(index) else { return };
         match kind {
             TabKind::Note(view) => {
+                Self::observe_web_cover(view, cx);
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
                     this.editor_event(view, event, window, cx)
                 })
@@ -799,6 +833,7 @@ impl Workspace {
                 })
                 .detach();
             }
+            TabKind::Web(web) => web.connect(cx),
             TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         let path = target.path().cloned();
@@ -1571,7 +1606,7 @@ impl Workspace {
     /// Whether the place `target` names can still be shown.
     fn target_exists(&self, target: &Target) -> bool {
         match target {
-            Target::Graph => true,
+            Target::Graph | Target::Web(_) => true,
             Target::Empty => false,
             Target::File(path) => {
                 let entries = self.session.entries();
@@ -1589,6 +1624,7 @@ impl Workspace {
         match target {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
+            Target::Web(address) => self.show_web(&address, window, cx),
             Target::Empty => {}
         }
     }
@@ -1619,7 +1655,7 @@ impl Workspace {
                 entries.push((format!("{nodes} nodes"), false));
                 entries.push((format!("{links} links"), false));
             }
-            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
     }
@@ -1788,7 +1824,10 @@ impl Workspace {
     }
 
     /// The line above the document: back and forward, and where the user is.
-    fn view_header(&self, tab: Option<&Tab>, focused: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn view_header(&self, tab: Option<&Tab>, focused: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(Tab { kind: TabKind::Web(web), .. }) = tab {
+            return web.header(window, cx);
+        }
         let theme = theme(cx).clone();
         let back_colour = if self.history.can_back() { theme.text_muted } else { theme.text_faint };
         let forward_colour = if self.history.can_forward() { theme.text_muted } else { theme.text_faint };
@@ -1859,8 +1898,8 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// What the active tab holds, in a box in the corner of the document.
-    fn status_box(&self, cx: &App) -> AnyElement {
+    /// What the active tab holds. Keep the box outside a native page's bounds.
+    fn status_box(&self, footer: bool, height: f32, cx: &App) -> Option<AnyElement> {
         let theme = theme(cx).clone();
         let entries: Vec<AnyElement> = self
             .status_entries(cx)
@@ -1874,26 +1913,30 @@ impl Workspace {
             })
             .collect();
 
-        named(
-            div()
-                .absolute()
-                .bottom(px(0.))
-                .right(px(0.))
-                .flex()
-                .items_center()
-                .gap_3()
-                .py(px(4.))
-                .px(px(10.))
-                .bg(theme.surface)
-                .border_t_1()
-                .border_l_1()
-                .border_color(theme.border)
-                .rounded_tl(RADIUS_M)
-                .text_size(FONT_UI_SMALLER),
-            "status",
+        if footer && entries.is_empty() {
+            return None;
+        }
+        Some(
+            named(
+                div()
+                    .when(footer, |status| status.flex_none().h(px(height)).justify_end())
+                    .when(!footer, |status| status.absolute().bottom(px(0.)).right(px(0.)))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .py(px(4.))
+                    .px(px(10.))
+                    .bg(theme.surface)
+                    .border_t_1()
+                    .border_l_1()
+                    .border_color(theme.border)
+                    .rounded_tl(RADIUS_M)
+                    .text_size(FONT_UI_SMALLER),
+                "status",
+            )
+            .children(entries)
+            .into_any_element(),
         )
-        .children(entries)
-        .into_any_element()
     }
 
     /// Gives the keys back to the active tab, or to the chrome when there is none.
@@ -1902,7 +1945,9 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => self.chrome.clone(),
+            Some(Tab { kind: TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => {
+                self.chrome.clone()
+            }
         };
         window.focus(&handle);
     }
@@ -2026,6 +2071,7 @@ impl Workspace {
             mentions_in_note,
             page_preview,
             load_web_pictures: self.web_pictures_enabled(),
+            web_viewer_links: self.web_links_enabled(),
             theme: theme_mode(cx),
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
@@ -2058,6 +2104,11 @@ impl Workspace {
             SettingsEvent::MentionsInNote(on) => self.set_mentions_enabled(*on, cx),
             SettingsEvent::PagePreview(on) => self.set_page_preview(*on, cx),
             SettingsEvent::LoadWebPictures(on) => self.set_web_pictures_enabled(*on, cx),
+            SettingsEvent::WebViewerLinks(on) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.web_viewer_links = *on;
+                }
+            }
             SettingsEvent::Theme(mode) => olivin_ui::set_theme_mode(mode.clone(), cx),
             SettingsEvent::DeletedFiles(trash) => {
                 if let Some((_, settings)) = &mut self.settings {
@@ -2086,6 +2137,7 @@ impl Workspace {
             return self.dismiss_search(window, cx);
         }
         let panel = cx.new(|cx| SearchPanel::new(self.search_preferences(), cx));
+        Self::observe_web_cover(&panel, cx);
         cx.subscribe_in(&panel, window, |this, _, event: &SearchPanelEvent, window, cx| {
             this.search_event(event, window, cx);
         })
@@ -2237,6 +2289,7 @@ impl Workspace {
             return;
         }
         let (Some(start), Some(end)) = (self.tab_index(group, from), self.tab_index(group, to)) else { return };
+        self.dismiss_tab_menu(cx);
         let tab = self.tabs.remove(start);
         self.tabs.insert(end, tab);
         let active = self.groups.active(group).map(|index| moved_index(index, from, to));
@@ -2409,7 +2462,7 @@ impl Workspace {
                 }
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => return,
+            TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => return,
         }
         self.set_save_base(&Target::File(path.clone()), text);
     }
@@ -2656,7 +2709,7 @@ impl Workspace {
                     self.dropped_attachments(view, &note, paths, cx);
                 }
             }
-            EditorEvent::OpenUrl(url) => cx.open_url(url),
+            EditorEvent::OpenUrl(url) => self.open_note_url(url, window, cx),
             EditorEvent::Suggest(Some(request)) if request.kind == SuggestKind::Command => {
                 let rows = crate::suggest::command_rows(&request.query, keys::hotkeys(cx));
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
@@ -2702,7 +2755,7 @@ impl Workspace {
                 None => self.report(format!("cannot open {file}"), cx),
             },
             // The browser of the system is the host's to open.
-            WhiteboardEvent::OpenUrl(address) => self.open_board_address(address, cx),
+            WhiteboardEvent::OpenUrl(address) => self.open_board_address(address, window, cx),
             WhiteboardEvent::Menu { target, position } => self.open_board_menu(target.clone(), *position, window, cx),
             WhiteboardEvent::PickFile { kind, at } => self.pick_board_file(*kind, *at, window, cx),
         }
@@ -2767,12 +2820,14 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.preview_check();
+        self.sync_web_address_fields(window, cx);
+        self.sync_web_visibility(cx);
         if let Some(slides) = self.slides_element(cx) {
             return slides;
         }
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
-        self.preview_check();
         // The search panel stands in place of the file tree while it is shown.
         let left: AnyElement = match self.search.clone() {
             Some(panel) => panel.into_any_element(),
@@ -2801,7 +2856,7 @@ impl Render for Workspace {
             self.splitter(Splitter::Links, "splitter-right", cx),
         );
 
-        div()
+        Self::web_actions(div(), cx)
             .flex()
             .flex_col()
             .size_full()
@@ -3033,11 +3088,11 @@ impl Render for Workspace {
 impl Workspace {
     /// The tab titles and dirty marks, as the tab bar shows them, plus the active one.
     pub(crate) fn tabs_for_test(&self) -> Vec<(String, bool)> {
-        self.tabs.iter().map(|tab| (title(&tab.target), tab.save.dirty)).collect()
+        self.tabs.iter().map(|tab| (tab.title(), tab.save.dirty)).collect()
     }
 
     pub(crate) fn view_titles_for_test(&self) -> Vec<String> {
-        self.tabs.iter().filter(|tab| !tab.parked()).map(|tab| title(&tab.target)).collect()
+        self.tabs.iter().filter(|tab| !tab.parked()).map(Tab::title).collect()
     }
 
     pub(crate) fn active_for_test(&self) -> Option<usize> {
@@ -3324,6 +3379,7 @@ fn title(target: &Target) -> String {
         Target::File(path) if path.kind() == FileKind::Note => path.stem().to_string(),
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
+        Target::Web(address) => web_tab::address_title(address),
         Target::Empty => "New tab".to_string(),
     }
 }
@@ -3333,6 +3389,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
     match target {
         Target::File(path) if path.kind() == FileKind::Canvas => Some(IconName::Layout),
         Target::Graph => Some(IconName::RepoForked),
+        Target::Web(_) => Some(IconName::Window),
         Target::File(_) | Target::Empty => None,
     }
 }
@@ -3352,6 +3409,7 @@ enum Crumb {
 fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
+        Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::File(path) => path,
     };

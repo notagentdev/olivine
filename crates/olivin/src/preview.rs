@@ -94,6 +94,10 @@ fn height_of(text: &str) -> Pixels {
 }
 
 impl Workspace {
+    pub(super) fn preview_shown(&self) -> bool {
+        self.preview.shown.is_some()
+    }
+
     pub(super) fn preview_enabled(&self) -> bool {
         self.settings.as_ref().map_or(!self.preview.disabled, |(_, settings)| settings.page_preview)
     }
@@ -320,7 +324,11 @@ impl Workspace {
     fn preview_editor_event(&mut self, event: &EditorEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (EditorEvent::OpenLink(link) | EditorEvent::OpenLinkFrom { link, .. }) = event else {
             if let EditorEvent::OpenUrl(url) = event {
-                cx.open_url(url);
+                if self.open_web_link(url, window, cx) {
+                    self.preview_close(cx);
+                } else {
+                    cx.open_url(url);
+                }
             }
             return;
         };

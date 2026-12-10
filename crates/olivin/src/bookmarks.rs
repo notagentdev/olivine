@@ -427,6 +427,10 @@ pub(super) struct BookmarksPanel {
 impl EventEmitter<BookmarksEvent> for BookmarksPanel {}
 
 impl BookmarksPanel {
+    pub(super) fn covers_content(&self) -> bool {
+        self.menu.is_some() || self.drag.is_some()
+    }
+
     fn new(list: List, cx: &mut Context<Self>) -> Self {
         let mut panel = Self {
             list,
@@ -1049,7 +1053,7 @@ impl Workspace {
                 GraphMode::Vault => self.bookmark(Kind::Graph, cx),
                 GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
             },
-            Some(Target::Empty) | None => self.report("Only a file can be bookmarked", cx),
+            Some(Target::Empty | Target::Web(_)) | None => self.report("Only a file can be bookmarked", cx),
         }
     }
 

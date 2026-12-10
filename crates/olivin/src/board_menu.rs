@@ -327,7 +327,7 @@ impl Workspace {
             MenuAction::OpenBrowser => {
                 let url = card.and_then(|card| view.read(cx).doc().node(card)).and_then(|node| node.url.clone());
                 if let Some(url) = url {
-                    self.open_board_address(&url, cx);
+                    self.open_board_address(&url, window, cx);
                 }
             }
             MenuAction::EditAddress => self.pick_board(Pick::EditAddress, at, card, window, cx),

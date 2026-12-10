@@ -148,7 +148,12 @@ impl Workspace {
         let tab = self.active.and_then(|index| self.tabs.get(index))?;
         match &tab.kind {
             TabKind::Canvas(view) => Some(view.clone()),
-            TabKind::Note(_) | TabKind::File(_) | TabKind::Graph(_) | TabKind::Empty | TabKind::Parked => None,
+            TabKind::Note(_)
+            | TabKind::File(_)
+            | TabKind::Graph(_)
+            | TabKind::Web(_)
+            | TabKind::Empty
+            | TabKind::Parked => None,
         }
     }
 
@@ -324,10 +329,12 @@ impl Workspace {
         }
     }
 
-    /// Opens an address of a board card or of its menu with the browser of the
-    /// system, or says why it cannot.
-    pub(super) fn open_board_address(&mut self, address: &str, cx: &mut Context<Self>) {
+    /// Opens an address of a board card or of its menu, or says why it cannot.
+    pub(super) fn open_board_address(&mut self, address: &str, window: &mut Window, cx: &mut Context<Self>) {
         let address = address.trim();
+        if self.open_web_link(address, window, cx) {
+            return;
+        }
         if address.starts_with("http://") || address.starts_with("https://") || address.starts_with("mailto:") {
             #[cfg(not(test))]
             cx.open_url(address);

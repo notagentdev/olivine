@@ -18,6 +18,7 @@ olivin-canvas.workspace = true
 olivin-ui.workspace = true
 olivin-graph-view.workspace = true
 olivin-whiteboard.workspace = true
+olivin-web-view.workspace = true
 olivin-editor.workspace = true
 gpui.workspace = true
 async-channel = "2"
@@ -35,6 +36,7 @@ usvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+olivin-web-view = { workspace = true, features = ["test-support"] }
 
 # The icon of the Windows program file: see `build.rs`.
 [build-dependencies]

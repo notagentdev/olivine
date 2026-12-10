@@ -246,6 +246,13 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:duplicate",
         "file:move",
         "canvas:jump-to-group",
+        "web-viewer:open",
+        "web-viewer:back",
+        "web-viewer:forward",
+        "web-viewer:reload",
+        "web-viewer:focus-address",
+        "web-viewer:copy-address",
+        "web-viewer:open-in-browser",
     ];
     let app: BTreeSet<_> = expected.into_iter().collect();
     let editor = olivin_editor::commands();
