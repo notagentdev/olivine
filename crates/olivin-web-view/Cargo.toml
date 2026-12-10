@@ -1,0 +1,20 @@
+[package]
+name = "olivin-web-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[dependencies]
+olivin-ui.workspace = true
+gpui.workspace = true
+
+# The native web view. On Linux the crate has none: see `docs/contracts.md`, "Stage 6".
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+wry = { version = "0.53.3", package = "lb-wry" }

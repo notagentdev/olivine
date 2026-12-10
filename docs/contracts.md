@@ -2965,3 +2965,175 @@ becomes active or stops being active. One rule without gpui gives the opacity fo
   on disk, a rename or a move (the tab follows its file), the rename of a property (its note is a note on disk),
   closing, pinning, moving between groups, the capture of the layout (the tab stays in the layout).
 - Not built: a view that is dropped again after a time without use.
+
+## Stage 6: Bases and the web viewer
+
+Two things Obsidian ships as core plugins and Olivin did not have. The behaviour is taken from Obsidian's help pages
+"Bases syntax", "Views", "Formulas", "Functions", "Table view", "Cards view", "List view", "Kanban view",
+"Create a base" and "Web viewer" (state 2026-11-29). A `.base` file that Obsidian wrote opens in Olivin, and a
+`.base` file that Olivin wrote opens in Obsidian.
+
+Two new crates: `olivin-bases` (no gpui) and `olivin-web-view` (gpui). The waves:
+
+| Wave | Crate | What |
+|---|---|---|
+| 1 | `olivin-bases` | `expr`: the expression language |
+| 1 | `olivin-bases` | `model`: the `.base` file as data |
+| 1 | `olivin-web-view` | a web page as a gpui element |
+| 2 | `olivin-bases` | `query`: the rows, groups and summaries of a view |
+| 2 | `olivin` | the web viewer tab |
+| 3 | `olivin-base-view` | the four layouts and the toolbar |
+| 4 | `olivin` | the base tab, the commands, the embeds |
+
+### olivin-bases: the data a base reads (`lib.rs`)
+
+A base never touches the disk or the index. The app gives it the files:
+
+```rust
+/// One file of the vault as a base sees it.
+pub struct FileRecord {
+    pub path: VaultPath,
+    pub size: u64,
+    /// Local time, `olivin_vault::dates::Moment`.
+    pub created: Option<Moment>,
+    pub modified: Option<Moment>,
+    /// The front matter of a note in file order; empty for every other file.
+    pub properties: Vec<(String, PropertyValue)>,
+    /// Tags of the text and of the front matter, without `#`.
+    pub tags: Vec<String>,
+    /// Every link of the note, embeds included, in source order.
+    pub links: Vec<LinkRef>,
+}
+
+pub struct LinkRef {
+    /// The target as written, without heading and alias.
+    pub target: String,
+    pub display: Option<String>,
+    /// The file the link resolves to, if there is one.
+    pub path: Option<VaultPath>,
+    pub embed: bool,
+}
+
+/// What the vault answers while an expression runs.
+pub trait Files {
+    fn all(&self) -> &[FileRecord];
+    fn get(&self, path: &VaultPath) -> Option<&FileRecord>;
+    /// A link target as written, seen from `from`.
+    fn resolve(&self, target: &str, from: &VaultPath) -> Option<VaultPath>;
+    fn backlinks(&self, path: &VaultPath) -> Vec<VaultPath>;
+}
+```
+
+`PropertyValue` is `olivin_markdown::properties::PropertyValue`. Dates and their Moment.js format tokens are
+`olivin_vault::dates`; they are not written a second time.
+
+### olivin-bases: expressions (`expr`)
+
+The language of filters, formulas and summaries is one language.
+
+- **Values.** Null, boolean, number (`f64`), text, date (with or without a time), duration, list, object, link, URL,
+  file, regular expression, and the three display values of `html()`, `image()` and `icon()`. A front-matter text
+  that is one wikilink is a link; one that is an `http` or `https` address is a URL.
+- **Literals.** Text in single or double quotes, numbers, `true`, `false`, `null`, lists `[a, b]`, regular
+  expressions `/…/flags`.
+- **Operators.** `+ - * / %`, `== != > < >= <=`, `! && ||`, parentheses, with the usual precedence. A date plus or
+  minus a duration text (`"1M"`, `"2 hours"`; the seven units of the page with all their spellings) is a date; a
+  date minus a date is a duration. `==` and `!=` work on every pair of values; a link equals a file when it
+  resolves to it.
+- **Properties.** `name` and `note.name` and `note["name"]` are a note property; `file.name` a file property;
+  `formula.name` another formula; `this` the file the base is shown in. The thirteen file properties of the page:
+  `backlinks`, `ctime`, `embeds`, `ext`, `file`, `folder`, `links`, `mtime`, `name`, `path`, `properties`, `size`,
+  `tags`. Member access `a.b`, index access `a[0]` and `a["b"]`, method calls `a.f(x)`.
+- **Functions.** The 72 of the page "Functions": 16 global (`escapeHTML`, `date`, `duration`, `file`, `html`, `if`,
+  `image`, `icon`, `link`, `list`, `max`, `min`, `now`, `number`, `today`, `random`), 3 on any value (`isTruthy`,
+  `isType`, `toString`), 5 on a date plus its fields, 14 on text plus its fields, 6 on a number, 14 on a list plus
+  its fields (`filter`, `map` and `reduce` see `value`, `index` and `acc`), 2 on a link, 5 on a file plus its
+  fields, 3 on an object, 1 on a regular expression. Each does what the page says.
+- **Formulas see formulas.** A formula may use another one; a circle is an error of every formula in it.
+- **Errors.** `parse` gives an error with the byte range and a message. Evaluation never panics and never loops
+  without end: a wrong type, an unknown function, a missing property of a missing value give an error value with
+  a message, and the caller shows it in the cell. A missing note property is null, not an error.
+- **Clock.** `now()` and `today()` read a clock the caller gives, so that tests are exact. `random()` is the only
+  function with a result a test cannot fix.
+
+Public: `parse(&str) -> Result<Expr, ParseError>`, `Expr::eval(&self, &Scope) -> Value`, `Value` with an error
+variant, `Scope` (the row's file, `this`, the formulas, the `Files`, the clock), and what `query` needs to sort
+(`Value::compare`), to group and to print a value (`Value::display`).
+
+### olivin-bases: the base file (`model`)
+
+- `BaseFile::parse(&str) -> Result<BaseFile, ModelError>` reads the YAML; `BaseFile::to_yaml(&self) -> String`
+  writes it. An empty file is a base with no filter and no view.
+- Top level: `filters`, `formulas`, `properties` (with `displayName`), `summaries`, `views`. A filter is one
+  expression text or an object with exactly one of `and`, `or`, `not` over a list of filters. The model keeps
+  expressions as text; it does not parse them.
+- A view: `type`, `name`, `limit`, `filters`, `groupBy` (`property`, `direction` `ASC` or `DESC`), `groupOrder`
+  (a list of texts and `null`), `sort` (a list of `property` and `direction`), `order` (the properties shown, in
+  order), `summaries` (property → name of a summary).
+- **Nothing is lost.** Every key the model does not know, at the top level, in a property and in a view, is kept
+  with its value and its place and is written back. The layout crate reads its settings of a view through
+  `View::option(key)` and writes them through `View::set_option(key, value)`.
+- **A wrong file is an error, not an empty base.** YAML that does not parse, a `views` that is not a list, a filter
+  object with two keys: `ModelError` with a message that names the place. The app shows it and the file on disk
+  stays as it is.
+- Edits the views need: add, rename, remove, move and copy a view; set the filter of the base or of a view; set
+  sort, group, group order, order, limit, summaries; add, rename and remove a formula (a rename also renames
+  `formula.<old>` in `order`, `sort`, `groupBy`, `summaries` and `properties`); set a display name.
+- Order and style on write: the five top-level keys in the order above, then the unknown keys; a text is quoted
+  only where YAML needs it; parse of the written text gives the same `BaseFile`.
+
+### olivin-web-view: a web page as a gpui element
+
+A native web view of the system (WKWebView on macOS, WebView2 on Windows) is a child of the window. **It is drawn
+above all gpui content of the window; gpui cannot draw over it.** Everything in this crate follows from that.
+
+```rust
+pub struct WebView { /* an entity; `Render` */ }
+
+pub enum WebViewEvent {
+    Address(String),
+    Title(String),
+    Loading(bool),
+}
+
+impl WebView {
+    /// Never fails: without a native web view the element shows the stand-in.
+    pub fn new(address: &str, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn load(&mut self, address: &str, cx: &mut Context<Self>);
+    pub fn back(&mut self, cx: &mut Context<Self>);
+    pub fn forward(&mut self, cx: &mut Context<Self>);
+    pub fn reload(&mut self, cx: &mut Context<Self>);
+    pub fn address(&self) -> &str;
+    pub fn title(&self) -> Option<&str>;
+    pub fn loading(&self) -> bool;
+    /// The owner says in every frame whether the page may be seen: its tab is the shown one and nothing of gpui
+    /// is drawn above the tab area.
+    pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>);
+    /// Why there is no native web view, if there is none.
+    pub fn unavailable(&self) -> Option<&str>;
+}
+
+/// `None` for an empty text; a text without a scheme gets `https://`.
+pub fn normalize_address(text: &str) -> Option<String>;
+```
+
+- **Shown only when three things agree:** the owner said `set_shown(true)`; the element was laid out in this frame;
+  its bounds cut with the content mask are not empty. In every other frame the native view is hidden. When the
+  entity is dropped the native view goes with it.
+- **Place.** The native view gets the bounds of the element, cut with the content mask, in logical pixels, in every
+  frame in which they changed.
+- **Stand-in.** While the native view is hidden or missing, the element paints `background` and, in the middle, the
+  title and the address (`docs/design.md`, "Web viewer"). So a menu or a dialog opens over the stand-in.
+- **Focus.** A mouse press in the window outside the page gives the keyboard back to the window.
+- **The page gets nothing of the vault.** No handler for messages of the page, no own scheme, no injected script
+  with data, no developer tools. Only `http`, `https` and `about:blank` are loaded; any other address the page
+  wants is refused, and the owner gets no event for it. A link that asks for a
+  new window loads in the same view. A download is refused.
+- **Linux has no native web view yet.** The child view of the library takes only an Xlib window; gpui 0.2.2 gives
+  an XCB window on X11 and a Wayland surface on Wayland. There `unavailable()` says so and the element shows the
+  stand-in; the library is not a dependency on Linux. The same stand-in shows when Windows has no WebView2 runtime.
+- **Tests** are headless: the address rule, the three-way rule of being shown (with the native view behind a small
+  trait so that a test counts the calls), the stand-in, the events. A native view cannot be built in a test window.
+
+**Not built in this stage:** the map layout (in Obsidian it needs the Maps plugin); the reader view, saving a page
+to the vault and ad blocking of the web viewer; a page inside a whiteboard card; functions that plugins add.

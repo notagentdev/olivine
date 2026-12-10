@@ -635,3 +635,8 @@ indentation guide: 1 wide in `border`, at the x of the middle of the mark of its
 `menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
 direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
 command palette, unchanged.
+
+**Web viewer: the stand-in of a page.** Shown while the native web view is hidden or missing. Fill `background`.
+In the middle, one below the other with a gap of 6 (c), each in one line, cut with an ellipsis, at most 480 wide
+(c): the title of the page in `text` at `FONT_UI_MEDIUM`, the address in `text_muted` at `FONT_UI_SMALL`, and,
+only when there is no native web view, the reason in `text_faint` at `FONT_UI_SMALL`. No picture of the page.

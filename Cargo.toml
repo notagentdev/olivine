@@ -19,6 +19,8 @@ olivin-ui = { path = "crates/olivin-ui" }
 olivin-graph-view = { path = "crates/olivin-graph-view" }
 olivin-whiteboard = { path = "crates/olivin-whiteboard" }
 olivin-editor = { path = "crates/olivin-editor" }
+olivin-bases = { path = "crates/olivin-bases" }
+olivin-web-view = { path = "crates/olivin-web-view" }
 
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }
