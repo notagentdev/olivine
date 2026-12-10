@@ -227,7 +227,7 @@ impl Workspace {
         }
         let paths = target.path().map(|path| vec![path.as_str().to_owned()]).unwrap_or_default();
         let mut extra = Map::new();
-        extra.insert("kind".to_owned(), Value::String(kind.to_owned()));
+        extra.insert("tab".to_owned(), Value::String(kind.to_owned()));
         self.emit_agent_event(&Event { kind: "tab.active", paths, extra });
     }
 
