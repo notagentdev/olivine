@@ -129,6 +129,131 @@ fn all_link_formats_round_trip_between_files_with_shared_names() {
     }
 }
 
+// ------------------------------------------------- link_markup
+
+const FORMATS: [LinkFormat; 3] = [LinkFormat::Shortest, LinkFormat::Relative, LinkFormat::Absolute];
+const STYLES: [LinkStyle; 2] = [LinkStyle::Wiki, LinkStyle::Markdown];
+
+/// `notes/start.md` linking to `notes/sub/Target.md` and to `img/photo.png`.
+fn markup_index() -> LinkIndex {
+    index_of(&["notes/sub/Target.md", "img/photo.png"], &[])
+}
+
+#[test]
+fn link_markup_writes_a_note_in_both_styles_and_every_format() {
+    let index = markup_index();
+    let from = path("notes/start.md");
+    let to = path("notes/sub/Target.md");
+    let wiki = &[
+        (None, None, false, "[[{target}]]"),
+        (Some("Some heading"), None, false, "[[{target}#Some heading]]"),
+        (None, Some("Shown"), false, "[[{target}|Shown]]"),
+        (Some("Some heading"), Some("Shown"), false, "[[{target}#Some heading|Shown]]"),
+        (None, None, true, "![[{target}]]"),
+    ];
+    let markdown = &[
+        (None, None, false, "[Target]({target})"),
+        (Some("Some heading"), None, false, "[Target](<{target}#Some heading>)"),
+        (Some("Heading"), None, false, "[Target]({target}#Heading)"),
+        (None, Some("Shown"), false, "[Shown]({target})"),
+        (Some("Some heading"), Some("Shown"), false, "[Shown](<{target}#Some heading>)"),
+        (None, None, true, "![Target]({target})"),
+    ];
+    for (format, wiki_target, markdown_target) in [
+        (LinkFormat::Shortest, "Target", "Target.md"),
+        (LinkFormat::Relative, "sub/Target", "sub/Target.md"),
+        (LinkFormat::Absolute, "notes/sub/Target", "notes/sub/Target.md"),
+    ] {
+        for (style, cases) in [(LinkStyle::Wiki, &wiki[..]), (LinkStyle::Markdown, &markdown[..])] {
+            let target = if style == LinkStyle::Wiki { wiki_target } else { markdown_target };
+            for &(heading, alias, embed, expected) in cases {
+                let link = NewLink { format, style, heading, alias, embed };
+                assert_eq!(index.link_markup(&to, &from, &link), expected.replace("{target}", target));
+            }
+        }
+    }
+}
+
+#[test]
+fn link_markup_writes_a_picture_in_both_styles_and_every_format() {
+    let index = markup_index();
+    let from = path("notes/start.md");
+    let to = path("img/photo.png");
+    let cases = [
+        (LinkFormat::Shortest, "photo.png"),
+        (LinkFormat::Relative, "../img/photo.png"),
+        (LinkFormat::Absolute, "img/photo.png"),
+    ];
+    for (format, target) in cases {
+        for (style, plain, embedded) in [
+            (LinkStyle::Wiki, "[[{target}]]", "![[{target}]]"),
+            (LinkStyle::Markdown, "[photo.png]({target})", "![photo.png]({target})"),
+        ] {
+            for (embed, expected) in [(false, plain), (true, embedded)] {
+                let link = NewLink { format, style, embed, ..NewLink::default() };
+                assert_eq!(index.link_markup(&to, &from, &link), expected.replace("{target}", target));
+            }
+        }
+    }
+}
+
+#[test]
+fn link_markup_writes_names_with_a_space_brackets_or_a_hash() {
+    let index = index_of(&["notes/New Note.md", "notes/a [1].md", "notes/C# notes.md"], &[]);
+    let from = path("notes/start.md");
+    // A wikilink target is taken as written, so brackets and `#` in a file name
+    // cannot be expressed in one; a Markdown destination escapes them.
+    for (name, wiki, markdown) in [
+        ("New Note", "[[New Note]]", "[New Note](New%20Note.md)"),
+        ("a [1]", "[[a [1]]]", "[a [1]](a%20%5B1%5D.md)"),
+        ("C# notes", "[[C# notes]]", "[C# notes](C%23%20notes.md)"),
+    ] {
+        let to = path(&format!("notes/{name}.md"));
+        for (style, expected) in [(LinkStyle::Wiki, wiki), (LinkStyle::Markdown, markdown)] {
+            let link = NewLink { style, ..NewLink::default() };
+            assert_eq!(index.link_markup(&to, &from, &link), expected, "{name}");
+        }
+    }
+}
+
+#[test]
+fn link_markup_round_trips_through_the_parser_for_every_style_and_format() {
+    let index = index_of(&["x.md", "a/x.md", "a/sub/x.md", "sub/x.md", "a/x.png", "b/x.png"], &[]);
+    let from = path("sub/x.md");
+    for to in &index.files {
+        for style in STYLES {
+            for format in FORMATS {
+                for heading in [None, Some("Some heading"), Some("^block-id")] {
+                    for alias in [None, Some("Shown")] {
+                        for embed in [false, true] {
+                            let link = NewLink { format, style, heading, alias, embed };
+                            let markup = index.link_markup(to, &from, &link);
+                            let parsed = olivin_markdown::parse(&markup);
+                            assert_eq!(parsed.links.len(), 1, "{markup}");
+                            let found = &parsed.links[0];
+                            let kind = if style == LinkStyle::Wiki { LinkKind::Wiki } else { LinkKind::Markdown };
+                            assert_eq!(found.kind, kind, "{markup}");
+                            assert_eq!(found.heading.as_deref(), heading, "{markup}");
+                            assert_eq!(found.embed, embed, "{markup}");
+                            assert_eq!(found.range, 0..markup.len(), "{markup}");
+                            let shown = match (style, alias) {
+                                // Without an alias a Markdown link shows the file
+                                // name, without a note's `.md`.
+                                (LinkStyle::Markdown, None) => {
+                                    Some(to.file_name().strip_suffix(".md").unwrap_or(to.file_name()))
+                                }
+                                _ => alias,
+                            };
+                            assert_eq!(found.alias.as_deref(), shown, "{markup}");
+                            assert_eq!(index.resolve(&found.target, &from), Some(to), "{markup}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn explicit_relative_targets_prefer_local_paths_and_keep_the_old_fallback() {
     let index = index_of(

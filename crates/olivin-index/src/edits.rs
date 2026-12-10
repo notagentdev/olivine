@@ -28,6 +28,28 @@ pub enum LinkFormat {
     Absolute,
 }
 
+/// The syntax of a link the app writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkStyle {
+    /// `[[target]]`
+    #[default]
+    Wiki,
+    /// `[text](target.md)`
+    Markdown,
+}
+
+/// What a new link is made of, besides the two files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NewLink<'a> {
+    pub format: LinkFormat,
+    pub style: LinkStyle,
+    /// The part after `#`: a heading, or `^id` for a block.
+    pub heading: Option<&'a str>,
+    /// The display text.
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
 impl LinkIndex {
     /// The edits each note needs so that links survive `moves`, as (old path, edits).
     ///
@@ -104,6 +126,28 @@ impl LinkIndex {
                 if self.resolve(&relative, from) == Some(to) { relative } else { format!("./{relative}") }
             }
         }
+    }
+
+    /// The whole text of a new link to `to`, written in the note `from`.
+    pub fn link_markup(&self, to: &VaultPath, from: &VaultPath, link: &NewLink) -> String {
+        let markdown = link.style == LinkStyle::Markdown;
+        // A Markdown destination names a note with its `.md` extension; a
+        // wikilink leaves it out.
+        let suffix = if markdown && to.kind() == FileKind::Note { ".md" } else { "" };
+        let form = Link {
+            kind: if markdown { LinkKind::Markdown } else { LinkKind::Wiki },
+            // `link_text` writes the target it is given, so the form needs none.
+            target: String::new(),
+            heading: link.heading.map(str::to_string),
+            // A Markdown link without an alias shows the bare file name.
+            alias: match (markdown, link.alias) {
+                (true, None) => Some(link_targets(to, "").0),
+                _ => link.alias.map(str::to_string),
+            },
+            embed: link.embed,
+            range: 0..0,
+        };
+        link_text(&form, &format!("{}{suffix}", self.link_text_as(to, from, link.format)))
     }
 
     /// The whole text of `link`, rewritten to reach `expected` from `from`.
