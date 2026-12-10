@@ -400,6 +400,10 @@ pub struct Workspace {
     monospace_font: String,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
+    /// The width of a tab character, in spaces.
+    indent_visual_width: u8,
+    /// Whether a soft line break is drawn as a space in the Reading view.
+    strict_line_breaks: bool,
     inline_title: bool,
     /// The splitter being dragged, while one is.
     splitter_drag: Option<SplitterDrag>,
@@ -660,6 +664,8 @@ impl Workspace {
             text_font: String::new(),
             monospace_font: String::new(),
             properties_hidden: false,
+            indent_visual_width: settings::DEFAULT_INDENT_WIDTH,
+            strict_line_breaks: false,
             inline_title: false,
             splitter_drag: None,
             tab_drag: tab_drag::TabDrag::default(),
@@ -850,6 +856,8 @@ impl Workspace {
                     editor.set_options(self.editor_options, cx);
                     editor.set_scale(self.note_scale(), cx);
                     editor.set_properties_hidden(self.properties_hidden, cx);
+                    editor.set_tab_width(self.indent_visual_width, cx);
+                    editor.set_strict_line_breaks(self.strict_line_breaks, cx);
                     if !folds.is_empty() {
                         editor.set_folds(&folds, cx);
                     }
@@ -1653,6 +1661,7 @@ impl Workspace {
         self.refresh_code_font(cx);
         self.apply_all_file_types(settings.all_file_types, cx);
         self.apply_properties_hidden(settings.properties_hidden, cx);
+        self.apply_line_settings(settings.strict_line_breaks, settings.indent_visual_width, cx);
         self.apply_inline_title(settings.inline_title, cx);
         olivin_ui::set_accent(settings.accent, cx);
         self.sync_note_settings(cx);
@@ -1696,6 +1705,8 @@ impl Workspace {
         settings.monospace_font.clone_from(&self.monospace_font);
         settings.all_file_types = self.session.all_file_types;
         settings.properties_hidden = self.properties_hidden;
+        settings.indent_visual_width = self.indent_visual_width;
+        settings.strict_line_breaks = self.strict_line_breaks;
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -1842,6 +1853,21 @@ impl Workspace {
         }
     }
 
+    /// Gives every open note the strict line breaks and the width of a tab.
+    fn apply_line_settings(&mut self, strict: bool, width: u8, cx: &mut Context<Self>) {
+        self.strict_line_breaks = strict;
+        self.indent_visual_width = width.clamp(settings::MIN_INDENT_WIDTH, settings::MAX_INDENT_WIDTH);
+        let width = self.indent_visual_width;
+        for tab in &self.tabs {
+            if let TabKind::Note(view) = &tab.kind {
+                view.update(cx, |view, cx| {
+                    view.set_strict_line_breaks(strict, cx);
+                    view.set_tab_width(width, cx);
+                });
+            }
+        }
+    }
+
     fn new_link(&self) -> NewLink<'static> {
         NewLink {
             format: self.link_format,
@@ -1859,18 +1885,9 @@ impl Workspace {
     }
 
     fn sync_note_settings(&self, cx: &mut Context<Self>) {
-        if let Some(view) = &self.settings_view {
-            view.update(cx, |view, cx| {
-                view.sync_note_settings(
-                    self.link_format,
-                    self.session.update_links(),
-                    self.use_wikilinks,
-                    self.font_size,
-                    self.properties_hidden,
-                    cx,
-                );
-            });
-        }
+        let Some(view) = &self.settings_view else { return };
+        let settings = self.current_settings(cx);
+        view.update(cx, |view, cx| view.sync_note_settings(&settings, cx));
     }
 
     /// Whether the active tab is a note, whose editing mode the view header switches.
@@ -2436,6 +2453,8 @@ impl Workspace {
             monospace_font: self.monospace_font.clone(),
             all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
+            strict_line_breaks: self.strict_line_breaks,
+            indent_visual_width: self.indent_visual_width,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
             hotkeys,
@@ -2560,6 +2579,14 @@ impl Workspace {
             }
             SettingsEvent::PropertiesHidden(hidden) => {
                 self.apply_properties_hidden(*hidden, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::StrictLineBreaks(strict) => {
+                self.apply_line_settings(*strict, self.indent_visual_width, cx);
+                self.sync_note_settings(cx);
+            }
+            SettingsEvent::IndentVisualWidth(width) => {
+                self.apply_line_settings(self.strict_line_breaks, *width, cx);
                 self.sync_note_settings(cx);
             }
             SettingsEvent::Accent(hue) => olivin_ui::set_accent(*hue, cx),
@@ -3831,6 +3858,28 @@ impl Workspace {
             .iter()
             .filter_map(|tab| match &tab.kind {
                 TabKind::Note(view) => Some(view.read(cx).properties_hidden()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The strict line breaks of every open note editor, in tab order.
+    pub(crate) fn note_strict_line_breaks_for_test(&self, cx: &App) -> Vec<bool> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).strict_line_breaks()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The width of a tab of every open note editor, in tab order.
+    pub(crate) fn note_tab_widths_for_test(&self, cx: &App) -> Vec<u8> {
+        self.tabs
+            .iter()
+            .filter_map(|tab| match &tab.kind {
+                TabKind::Note(view) => Some(view.read(cx).tab_width()),
                 _ => None,
             })
             .collect()
