@@ -53,6 +53,8 @@ pub(crate) const WIDTH: f32 = 860.;
 pub(crate) const HEIGHT: f32 = 600.;
 pub(crate) const MARGIN: f32 = 32.;
 const FIELD_WIDTH: f32 = 220.;
+/// The bar at the top of the right part, which holds the close button.
+const CLOSE_BAR: f32 = 44.;
 const TOGGLE: (f32, f32) = (34., 18.);
 const KNOB: f32 = 14.;
 
@@ -1268,14 +1270,32 @@ impl Render for SettingsView {
         let capturing = self.waiting.is_some();
 
         let sections = self.section_list(searching, window, cx);
+        // The bar holds the close button, the page scrolls below it and is cut at its lower edge.
         let content = div()
-            .relative()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .child(
+                named(div(), "settings-bar")
+                    .flex_none()
+                    .h(px(CLOSE_BAR))
+                    .flex()
+                    .items_start()
+                    .justify_end()
+                    .pt(px(12.))
+                    .pr(px(12.))
+                    .child(
+                        icon_button("settings-close", IconName::Close, cx)
+                            .debug_selector(|| "settings-close".to_string())
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    ),
+            )
+            .child(
                 named(div(), "settings-body")
-                    .size_full()
+                    .flex_1()
+                    .min_h(px(0.))
                     .overflow_y_scroll()
                     .p(px(24.))
                     .when(!searching, |body| {
@@ -1297,14 +1317,6 @@ impl Render for SettingsView {
                         )
                     })
                     .child(div().flex().flex_col().gap(px(16.)).children(draw_items(items, &theme))),
-            )
-            .child(
-                icon_button("settings-close", IconName::Close, cx)
-                    .debug_selector(|| "settings-close".to_string())
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(12.))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
             );
         let panel = div()
             .key_context(CONTEXT)
