@@ -591,6 +591,10 @@ impl Buffer {
             }
         }
         self.last_splice = crate::fold::Splice::between(&before, &self.text);
+        self.last_edit = self.last_splice.as_ref().map(|splice| {
+            let (old, inserted) = splice.change();
+            (old.start..old.start + inserted, before.get(old.clone()).unwrap_or_default().to_owned())
+        });
         self.anchor = self.clamp_offset(std::mem::replace(&mut step.anchor, self.anchor));
         self.head = self.clamp_offset(std::mem::replace(&mut step.head, self.head));
         self.merging = false;

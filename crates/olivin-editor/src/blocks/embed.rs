@@ -75,6 +75,7 @@ pub enum WebPicture {
 pub struct State {
     html_images: crate::html::Images,
     markdown_images: crate::html::Offsets,
+    markdown_links: MarkdownLinks,
     web_sources: Vec<String>,
     web_version: u64,
     web_answers: HashMap<String, WebPicture>,
@@ -98,6 +99,56 @@ pub struct State {
     revision: u64,
     /// The embeds the text had last: what an edit compares against.
     links: Option<Vec<Link>>,
+}
+
+/// The indexing parser and the display syntax do not expose the same links.
+/// Keep the indexing parser's links until an edit may have changed them.
+#[derive(Default)]
+struct MarkdownLinks {
+    version: u64,
+    links: Vec<Link>,
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl MarkdownLinks {
+    fn update(&mut self, buffer: &crate::Buffer, has_images: bool) -> &[Link] {
+        let version = buffer.version();
+        if self.version != version {
+            let edit = buffer.last_edit.as_ref().filter(|_| self.version + 1 == version && self.version != 0);
+            if !has_images {
+                self.links.clear();
+            } else if let Some((new, old)) = edit.filter(|(new, old)| !may_change_links(buffer.text(), new, old)) {
+                let old_end = new.start + old.len();
+                for link in self.links.iter_mut().filter(|link| link.range.start >= old_end) {
+                    link.range = (link.range.start - old_end + new.end)..(link.range.end - old_end + new.end);
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                self.links = links_of(buffer.text());
+            }
+            self.version = version;
+        }
+        &self.links
+    }
+}
+
+fn may_change_links(text: &str, new: &Range<usize>, removed: &str) -> bool {
+    let (Some(before), Some(after)) = (text.get(..new.start), text.get(new.end..)) else { return true };
+    let prefix = before.rsplit_once('\n').map_or(before, |(_, prefix)| prefix);
+    let suffix = after.split_once('\n').map_or(after, |(suffix, _)| suffix);
+    let touches_marker = |lines: &str| {
+        lines.lines().any(|line| {
+            let line = line.trim_start();
+            // Delimiters can hide or reveal embeds on lines the edit did not touch.
+            line.contains("![") || line.starts_with("```") || line.starts_with("~~~") || line.trim_end() == "---"
+        })
+    };
+    let lines = new.start - prefix.len()..new.end + suffix.len();
+    text.get(lines).is_none_or(touches_marker) || touches_marker(&[prefix, removed, suffix].concat())
 }
 
 /// What a line of this kind draws in place of its text or below it.
@@ -534,13 +585,20 @@ impl Editor {
     /// Every embed of the text, in the order it appears and each one once: the
     /// target of `![[Note]]` and of `![alt](pic.png)`, never a link to the web.
     pub fn embeds(&self) -> Vec<Link> {
-        let mut links = links_of(self.text());
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        let has_images = !state.markdown_images.starts(&self.buffer, b"![").is_empty();
+        let mut links = state.markdown_links.update(&self.buffer, has_images).to_vec();
         if self.input.is_none() && !self.passages.is_child() {
-            let mut state = self.state.borrow_mut();
-            let starts = state.embed.html_images.starts(&self.buffer);
+            let starts = state.html_images.starts(&self.buffer);
             self.layout.borrow_mut().html_links(self.text(), starts, &mut links);
         }
         links
+    }
+
+    #[cfg(test)]
+    pub(crate) fn markdown_embed_parses(&self) -> usize {
+        self.state.borrow().embed.markdown_links.parses
     }
 
     /// The addresses of Markdown, wiki and HTML pictures, in text order, each once.
@@ -659,19 +717,53 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
+        let (previous_version, previous_web) = {
+            let state = self.state.borrow();
+            (state.embed.markdown_links.version, state.embed.web_sources.clone())
+        };
         let links = self.embeds();
-        let previous_web = self.state.borrow().embed.web_sources.clone();
         let web = self.web_pictures();
         let mut state = self.state.borrow_mut();
-        if previous_web == web && state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
+        let embed = &mut state.embed;
+        let previous = embed.links.as_deref().unwrap_or_default();
+        let changed = previous_web != web
+            || previous.len() != links.len()
+            || previous
+                .iter()
+                .zip(&links)
+                .any(|(one, other)| !same(one, other) || one.alias != other.alias || one.embed != other.embed);
+        embed.links = Some(links);
+        if !changed {
+            if previous_version + 1 == self.buffer.version()
+                && let Some(splice) = &self.buffer.last_splice
+            {
+                let (old, inserted) = splice.change();
+                remap_sites(&mut embed.placed, self.text(), old, inserted);
+                remap_sites(&mut embed.heights, self.text(), old, inserted);
+            }
             return;
         }
-        state.embed.links = Some(links);
-        state.embed.placed.clear();
-        state.embed.heights.clear();
+        embed.placed.clear();
+        embed.heights.clear();
         drop(state);
         cx.emit(EditorEvent::EmbedsChanged);
     }
+}
+
+fn remap_sites<T>(sites: &mut HashMap<usize, T>, text: &str, old: &Range<usize>, inserted: usize) {
+    if sites.is_empty() || (old.is_empty() && inserted == 0) {
+        return;
+    }
+    *sites = std::mem::take(sites)
+        .into_iter()
+        .filter_map(|(start, site)| {
+            if start < old.start {
+                return Some((start, site));
+            }
+            let moved = start.checked_sub(old.end)? + old.start + inserted;
+            (moved == 0 || text.as_bytes().get(moved - 1) == Some(&b'\n')).then_some((moved, site))
+        })
+        .collect();
 }
 
 pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html: &[usize]) -> Vec<String> {
@@ -695,12 +787,6 @@ pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html:
 
 /// The embeds of `text`, in the order it appears, each one once.
 fn links_of(text: &str) -> Vec<Link> {
-    // shortcut: a note that embeds something is read whole again after every
-    // edit, because the syntax cache of the layout keeps no links; read only the
-    // lines an edit touched if typing in such a note ever gets slow.
-    if !text.contains("![") {
-        return Vec::new();
-    }
     let mut links: Vec<Link> = Vec::new();
     for link in olivin_markdown::parse(text).links {
         if !link.embed || is_web(&link.target) || links.iter().any(|seen| same(seen, &link)) {
@@ -985,6 +1071,20 @@ mod tests {
         let targets: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
         assert_eq!(targets, ["a.png", "b.png", "Note"]);
         assert_eq!(links.get(2).and_then(|link| link.heading.clone()), Some("Part".to_owned()));
+    }
+
+    #[test]
+    fn edits_to_fence_delimiters_can_change_embeds_on_untouched_lines() {
+        for (fence, body) in [("```", "![[hidden]]\n```"), ("---", "![[hidden]]\n---")] {
+            let mut buffer = crate::Buffer::new(format!("{fence}\n{body}\n![[visible]]"));
+            let mut links = MarkdownLinks::default();
+            assert_eq!(links.update(&buffer, true).first().unwrap().target, "visible");
+            assert!(buffer.replace_range(0..3, "plain"));
+            let edited = links.update(&buffer, true);
+            assert_eq!(edited.first().unwrap().target, "hidden");
+            assert!(buffer.replace_range(0..5, fence));
+            assert_eq!(links.update(&buffer, true).first().unwrap().target, "visible");
+        }
     }
 
     #[test]
