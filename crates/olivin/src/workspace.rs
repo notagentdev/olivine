@@ -2100,6 +2100,12 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
         let whiteboard = ribbon_button("ribbon-whiteboard", IconName::Layout, "New whiteboard", &theme)
             .on_click(cx.listener(|this, _, window, cx| this.create_canvas(None, "Untitled", window, cx)));
+        let web = ribbon_button("ribbon-web-viewer", IconName::Globe, "Web viewer", &theme).on_click(cx.listener(
+            |this, _, window, cx| {
+                this.push_web("", window, cx);
+                this.focus_web_address(window, cx);
+            },
+        ));
         let theme_button = ribbon_button("ribbon-theme", IconName::ColorMode, format!("Theme: {mode}"), &theme)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)));
 
@@ -2118,6 +2124,7 @@ impl Workspace {
             .children(self.ribbon_button_shown("switcher").then_some(switcher))
             .children(self.ribbon_button_shown("graph").then_some(graph))
             .children(self.ribbon_button_shown("whiteboard").then_some(whiteboard))
+            .children(self.ribbon_button_shown("web-viewer").then_some(web))
             .child(div().flex_1())
             .children(self.ribbon_button_shown("theme").then_some(theme_button))
             .into_any_element()

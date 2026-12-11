@@ -34,10 +34,11 @@ pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
 pub(crate) const MAX_INDENT_WIDTH: u8 = 16;
 
 /// The ribbon button names, settings row keys and titles, in ribbon order.
-pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 4] = [
+pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 5] = [
     ("switcher", "ribbon-switcher", "Quick switcher"),
     ("graph", "ribbon-graph", "Graph"),
     ("whiteboard", "ribbon-whiteboard", "New whiteboard"),
+    ("web-viewer", "ribbon-web-viewer", "Web viewer"),
     ("theme", "ribbon-theme", "Theme"),
 ];
 

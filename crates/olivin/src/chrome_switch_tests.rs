@@ -382,7 +382,7 @@ fn the_status_mode_background_tabs_and_hidden_buttons_load_from_the_file(cx: &mu
         cx,
         &fixture,
         &["a.md"],
-        r#"{"mode_in_status":true,"focus_new_tabs":false,"ribbon_hidden":["switcher","graph","whiteboard","theme"]}"#,
+        r#"{"mode_in_status":true,"focus_new_tabs":false,"ribbon_hidden":["switcher","graph","whiteboard","web-viewer","theme"]}"#,
     );
     assert_eq!(status_mode(cx, &ws), Some("Live Preview"));
     bounds(cx, "status-mode");
