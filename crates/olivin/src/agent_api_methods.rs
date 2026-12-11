@@ -272,42 +272,25 @@ impl Workspace {
             && let Some(tab) = self.tabs.get(index)
         {
             match &tab.kind {
-                TabKind::Note(_) => {
+                TabKind::Note(_) | TabKind::Canvas(_) | TabKind::Base(_) => {
+                    match &tab.kind {
+                        TabKind::Canvas(_) => {
+                            CanvasDoc::from_json(new_text)
+                                .map_err(|error| ApiError::new(ErrorCode::Failed, error.to_string()))?;
+                        }
+                        TabKind::Base(_) => {
+                            super::base_tab::parse(new_text)
+                                .map_err(|error| ApiError::new(ErrorCode::Failed, error))?;
+                        }
+                        _ => {}
+                    }
+                    let result = self
+                        .write_tab(path, tab.save.base.as_deref(), new_text, cx)
+                        .map_err(|error| ApiError::new(ErrorCode::Failed, format!("cannot save {path}: {error}")))?;
                     self.discard_passage(path, cx);
-                    self.reload_note_copies(path, new_text, cx);
-                    self.update_save_state(&target, |save| {
-                        save.changed();
-                    });
-                    self.save_from_editor(index, cx);
-                    if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
-                        let msg = self.status.clone().unwrap_or_else(|| format!("cannot save {path}"));
-                        return Err(ApiError::new(ErrorCode::Failed, msg));
-                    }
-                    return Ok(());
-                }
-                TabKind::Canvas(view) => {
-                    let doc = CanvasDoc::from_json(new_text)
-                        .map_err(|error| ApiError::new(ErrorCode::Failed, error.to_string()))?;
-                    let view = view.clone();
-                    view.update(cx, |view, cx| view.set_doc(doc, cx));
-                    self.show_file_texts(index, &[], cx);
-                    self.update_save_state(&target, |save| {
-                        save.changed();
-                    });
-                    self.save_from_editor(index, cx);
-                    if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
-                        let msg = self.status.clone().unwrap_or_else(|| format!("cannot save {path}"));
-                        return Err(ApiError::new(ErrorCode::Failed, msg));
-                    }
-                    return Ok(());
-                }
-                TabKind::Base(_) => {
-                    let change = self.session.save_file(path, new_text).map_err(session_err)?;
-                    self.set_save_base(&target, new_text);
+                    self.reload(index, path, new_text, cx);
                     self.update_save_state(&target, |save| save.saved(true));
-                    self.reload_base(path, new_text, cx);
-                    self.changed(change, cx);
-                    self.emit_file_event("file.changed", path);
+                    self.saved_document(path.clone(), new_text.to_owned(), result, cx);
                     return Ok(());
                 }
                 TabKind::File(_) => {
@@ -325,8 +308,8 @@ impl Workspace {
                 | TabKind::Parked => {}
             }
         }
-        self.discard_passage(path, cx);
         let change = self.session.save_file(path, new_text).map_err(session_err)?;
+        self.discard_passage(path, cx);
         self.changed(change, cx);
         self.emit_file_event("file.changed", path);
         Ok(())
