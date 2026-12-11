@@ -3730,8 +3730,6 @@ impl Workspace {
         }
         let left_shown = self.dock_shown(Side::Left);
         let links_shown = self.dock_shown(Side::Right);
-        let left = self.dock_body(Side::Left, window, cx);
-        let right_panel = self.dock_body(Side::Right, window, cx);
         let modal = self
             .switcher
             .clone()
@@ -3975,14 +3973,19 @@ impl Workspace {
                                 .h_full()
                                 .flex_shrink_0()
                                 .track_focus(&self.chrome)
-                                .child(left),
+                                .child(self.dock_body(Side::Left, window, cx)),
                         )
                         .child(left_splitter)
                     })
                     .child(centre)
                     .when(links_shown, |this| {
-                        this.child(right_splitter)
-                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
+                        this.child(right_splitter).child(
+                            div().w(px(self.links_width)).h_full().flex_shrink_0().child(self.dock_body(
+                                Side::Right,
+                                window,
+                                cx,
+                            )),
+                        )
                     }),
             )
             .children(self.tab_drag_layer(cx))

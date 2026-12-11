@@ -288,6 +288,26 @@ fn a_disabled_git_tab_is_deselected_and_skipped_in_both_directions(cx: &mut Test
 }
 
 #[gpui::test]
+fn hidden_dock_bodies_are_not_built(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "# A")]);
+    let (ws, view) = open(cx, &fixture, true);
+    assert!(Workspace::take_dock_build_count_for_test() > 0);
+    keys(view, "secondary-shift-l");
+    click(view, FILES);
+    repaint(view);
+    assert_eq!(layout(view, &ws)["docks"]["left_shown"], false);
+    assert_eq!(layout(view, &ws)["links_shown"], false);
+    Workspace::take_dock_build_count_for_test();
+    view.update(|window, _| window.refresh());
+    repaint(view);
+    assert_eq!(Workspace::take_dock_build_count_for_test(), 0);
+    click(view, FILES);
+    repaint(view);
+    bounds(view, "dock-left-body-0");
+    assert!(Workspace::take_dock_build_count_for_test() > 0);
+}
+
+#[gpui::test]
 fn dragging_a_ribbon_button_changes_its_saved_order(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "# A")]);
     let file = fixture.dir.path().join("settings.json");

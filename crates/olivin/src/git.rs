@@ -1,21 +1,22 @@
 //! Git commands and views for an open vault. The vault runner owns the Git protocol.
 
+use std::ops::Range;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
 use std::time::{Duration, Instant};
 
-use gpui::{Context, Div, Stateful, Task, div, prelude::*, px};
+use gpui::{Context, Div, Stateful, Task, WeakEntity, div, prelude::*, px, uniform_list};
 use olivin_core::VaultPath;
-use olivin_ui::{FONT_UI_SMALL, RADIUS_S, theme};
-use olivin_vault::{ChangeKind, Git, GitError, GitStatus, GitSync, fill, now};
+use olivin_ui::{FONT_UI_SMALL, RADIUS_S, Theme, theme};
+use olivin_vault::{ChangeKind, Git, GitChange, GitError, GitStatus, GitSync, fill, now};
 
 use super::Workspace;
 use crate::named;
 
 struct Snapshot {
-    status: Result<GitStatus, GitError>,
+    status: Result<Arc<GitStatus>, GitError>,
     origin: String,
 }
 
@@ -27,7 +28,7 @@ impl Snapshot {
         } else {
             String::new()
         };
-        Self { status, origin }
+        Self { status: status.map(Arc::new), origin }
     }
 }
 
@@ -57,7 +58,7 @@ impl State {
     pub(super) fn branch(&self) -> Option<Result<String, GitError>> {
         self.snapshot
             .as_ref()
-            .map(|snapshot| snapshot.status.as_ref().map(branch).map(str::to_owned).map_err(Clone::clone))
+            .map(|snapshot| snapshot.status.as_deref().map(branch).map(str::to_owned).map_err(Clone::clone))
     }
 
     pub(super) fn origin(&self) -> &str {
@@ -101,6 +102,39 @@ impl Run {
 
 fn branch(status: &GitStatus) -> &str {
     status.branch.as_deref().unwrap_or("Detached HEAD")
+}
+
+fn git_change_row(change: &GitChange, workspace: &WeakEntity<Workspace>, colors: &Theme) -> Stateful<Div> {
+    let kind = match change.kind {
+        ChangeKind::Added => "A",
+        ChangeKind::Modified => "M",
+        ChangeKind::Deleted => "D",
+        ChangeKind::Renamed => "R",
+        ChangeKind::Conflict => "C",
+    };
+    let color = if change.kind == ChangeKind::Conflict { colors.accent } else { colors.text_muted };
+    named(div(), format!("git-change-{}", change.path))
+        .flex()
+        .items_center()
+        .h(px(24.))
+        .gap_2()
+        .px_1()
+        .rounded(RADIUS_S)
+        .child(
+            named(div(), format!("git-kind-{kind}-{}", change.path))
+                .w(px(12.))
+                .flex_shrink_0()
+                .text_color(color)
+                .child(kind),
+        )
+        .child(div().truncate().child(change.path.clone()))
+        .when_some(VaultPath::new(&change.path), |row, path| {
+            let workspace = workspace.clone();
+            let hover = colors.control;
+            row.cursor_pointer().hover(move |row| row.bg(hover)).on_click(move |_, window, cx| {
+                workspace.update(cx, |ws, cx| ws.open_path(&path, window, cx)).ok();
+            })
+        })
 }
 
 impl Workspace {
@@ -277,7 +311,8 @@ impl Workspace {
 
     pub(super) fn git_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = theme(cx).clone();
-        let panel = named(div(), "git-panel").size_full().overflow_y_scroll().p_3().text_size(FONT_UI_SMALL);
+        let panel =
+            named(div(), "git-panel").size_full().flex().flex_col().overflow_hidden().p_3().text_size(FONT_UI_SMALL);
         let Some(snapshot) = &self.git.snapshot else { return panel.child("Reading Git status…") };
         let status = match &snapshot.status {
             Ok(status) => status,
@@ -289,10 +324,18 @@ impl Workspace {
             Err(GitError::Missing) => return panel.child("Git was not found."),
             Err(error) => return panel.child(error.to_string()),
         };
-        panel
-            .child(format!("{} · {} ahead · {} behind", branch(status), status.ahead, status.behind))
+        let workspace = cx.entity().downgrade();
+        let count = status.changes.len();
+        let panel = panel
+            .child(div().flex_none().child(format!(
+                "{} · {} ahead · {} behind",
+                branch(status),
+                status.ahead,
+                status.behind
+            )))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_wrap()
                     .gap_1()
@@ -301,39 +344,25 @@ impl Workspace {
                     .child(self.git_button("git-pull", "Pull", || Run::Pull, cx))
                     .child(self.git_button("git-push", "Push", || Run::Push, cx))
                     .child(self.git_button("git-sync", "Commit and sync", || Run::Sync, cx)),
-            )
-            .when(status.changes.is_empty(), |panel| panel.child(named(div(), "git-no-changes").child("No changes.")))
-            .children(status.changes.iter().map(|change| {
-                let kind = match change.kind {
-                    ChangeKind::Added => "A",
-                    ChangeKind::Modified => "M",
-                    ChangeKind::Deleted => "D",
-                    ChangeKind::Renamed => "R",
-                    ChangeKind::Conflict => "C",
-                };
-                let color = if change.kind == ChangeKind::Conflict { colors.accent } else { colors.text_muted };
-                let path = VaultPath::new(&change.path);
-                named(div(), format!("git-change-{}", change.path))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_1()
-                    .py_1()
-                    .rounded(RADIUS_S)
-                    .child(
-                        named(div(), format!("git-kind-{kind}-{}", change.path))
-                            .w(px(12.))
-                            .flex_shrink_0()
-                            .text_color(color)
-                            .child(kind),
-                    )
-                    .child(div().truncate().child(change.path.clone()))
-                    .when_some(path, |row, path| {
-                        row.cursor_pointer()
-                            .hover(|row| row.bg(colors.control))
-                            .on_click(cx.listener(move |this, _, window, cx| this.open_path(&path, window, cx)))
-                    })
-            }))
+            );
+        if count == 0 {
+            return panel.child(named(div(), "git-no-changes").child("No changes."));
+        }
+        let status = status.clone();
+        panel.child(
+            div().flex_1().min_h(px(0.)).overflow_hidden().child(
+                uniform_list("git-changes", count, move |range: Range<usize>, _, _| {
+                    status
+                        .changes
+                        .get(range)
+                        .into_iter()
+                        .flatten()
+                        .map(|change| git_change_row(change, &workspace, &colors))
+                        .collect()
+                })
+                .h_full(),
+            ),
+        )
     }
 
     fn git_button(&self, id: &str, label: &'static str, run: fn() -> Run, cx: &mut Context<Self>) -> Stateful<Div> {

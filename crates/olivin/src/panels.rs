@@ -620,7 +620,14 @@ impl Workspace {
         cx.notify();
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_dock_build_count_for_test() -> usize {
+        DOCK_BUILDS.replace(0)
+    }
+
     pub(super) fn dock_body(&self, side: Side, window: &Window, cx: &mut Context<Self>) -> Div {
+        #[cfg(test)]
+        DOCK_BUILDS.set(DOCK_BUILDS.get() + 1);
         let color = theme(cx).border;
         let mut dock = div().size_full().flex().flex_col().overflow_hidden();
         let mut previous = None;
@@ -666,4 +673,9 @@ impl Workspace {
         }
         dock
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static DOCK_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
