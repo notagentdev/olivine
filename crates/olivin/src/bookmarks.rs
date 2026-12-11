@@ -243,7 +243,11 @@ impl List {
     fn items_of(&self, path: &[usize]) -> Option<&[Bookmark]> {
         let mut items: &[Bookmark] = &self.items;
         for index in path {
-            items = &items.get(*index)?.items;
+            let item = items.get(*index)?;
+            if !item.kind.group() {
+                return None;
+            }
+            items = &item.items;
         }
         Some(items)
     }
@@ -252,7 +256,13 @@ impl List {
         fn step<'a>(items: &'a mut Vec<Bookmark>, path: &[usize]) -> Option<&'a mut Vec<Bookmark>> {
             match path.split_first() {
                 None => Some(items),
-                Some((index, rest)) => step(&mut items.get_mut(*index)?.items, rest),
+                Some((index, rest)) => {
+                    let item = items.get_mut(*index)?;
+                    if !item.kind.group() {
+                        return None;
+                    }
+                    step(&mut item.items, rest)
+                }
             }
         }
         step(&mut self.items, path)
@@ -709,11 +719,18 @@ impl BookmarksPanel {
 
     /// Moves the bookmark at `from` to `place`; false when it cannot.
     fn moved(&mut self, from: &[usize], place: &Place) -> bool {
+        let Some((last, source_parent)) = from.split_last() else { return false };
         let (parent, index) = place.position();
-        let mut parent = parent.to_vec();
-        adjust(&mut parent, from);
-        if self.list.items_of(&parent).is_none() {
+        if parent.starts_with(from) || self.list.items_of(parent).is_none() {
             return false;
+        }
+        let index = index.map(|index| index - usize::from(parent == source_parent && *last < index));
+        let mut parent = parent.to_vec();
+        if parent.starts_with(source_parent)
+            && let Some(sibling) = parent.get_mut(source_parent.len())
+            && *sibling > *last
+        {
+            *sibling -= 1;
         }
         let Some(item) = self.list.take(from) else { return false };
         let Some(items) = self.list.items_of_mut(&parent) else { return false };
@@ -759,16 +776,6 @@ fn collect(items: &[Bookmark], missing: &HashSet<VaultPath>, path: &mut Vec<usiz
             collect(&item.items, missing, path, depth + usize::from(group), rows);
         }
         path.pop();
-    }
-}
-
-/// The step the removal at `from` takes away from `path`: its first one that differs.
-fn adjust(path: &mut [usize], from: &[usize]) {
-    let step = from.iter().zip(path.iter()).take_while(|(a, b)| a == b).count();
-    if let (Some(after), Some(at)) = (from.get(step), path.get_mut(step))
-        && *after < *at
-    {
-        *at -= 1;
     }
 }
 
