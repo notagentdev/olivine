@@ -4968,11 +4968,13 @@ Per vault, in `.olivin/config.json` (`VaultConfig`), section `git`:
 
 | Key | Value, default | Row on the settings page "Git" | Control |
 |---|---|---|---|
+| `on` | bool, `false` (c) | "Use Git" — "Commit, pull and push this vault with Git." | switch `settings-git-on` |
 | `auto_minutes` | number, `0` = off (c) | "Auto commit and sync" — "Minutes between two automatic commits and syncs. 0 turns it off." | number field |
 | `pull_on_open` | bool, `false` (c) | "Pull when the vault opens" | switch |
 | `message` | text, `"Notes {{date}} {{time}}"` (c) | "Commit message" — "{{date}} and {{time}} take the formats of the page Templates." | text field |
 
-The page "Git" stands after "File recovery" (c). Its first row "Repository" shows the state (the branch, or "No
+The page "Git" stands after "File recovery" (c). Its first row is "Use Git"; while it is off, the page shows no other
+row. With Git on, the row "Repository" shows the state (the branch, or "No
 repository") and, with no repository, a button "Initialize" (`settings-git-init`). The row "Remote" has a text field
 for the address of `origin` (`settings-git-remote`), written with `Git::set_remote` when the field is left.
 
@@ -4995,8 +4997,18 @@ for the address of `origin` (`settings-git-remote`), written with `Git::set_remo
   vault is open. With `pull_on_open`, a pull runs once after the vault is opened.
 - **Conflicts:** the pull leaves Git's conflict markers in the note; the Git tab marks the file with C. The user edits
   the note; the next "Commit and sync" commits the merge.
+- **On and off** (the key `on`, default off): with Git off, the vault has no Git tab in the right panel (a saved right
+  tab `git` falls back to the first tab), no entry `status-git`, no automatic run and no pull on open, and the commands
+  of the menu "Git" except "Toggle Git" and "Git settings" do nothing but put "Git is off." in the status bar. No `git`
+  program runs while Git is off. Turning Git on or off takes effect at once, without a restart.
+- **Manual control:** the Git tab has four buttons: "Commit" (`git-commit`, commit all, nothing else), "Pull"
+  (`git-pull`), "Push" (`git-push`) and "Commit and sync" (`git-sync`).
+- **The menu bar** gets the menu "Git" after "View": "Toggle Git" (`git:toggle`, writes `on`, then "Git is on." or
+  "Git is off." in the status bar), a separator, "Git: Commit all", "Git: Pull", "Git: Push", "Git: Commit and sync",
+  a separator, "Git: Show changes", "Git: Initialize repository", a separator, "Git settings" (`git:open-settings`,
+  opens the settings dialog at the page "Git"). The two new commands are in the command palette too; no default keys.
 - Not in the set: a history view, a diff view, staging single files, line authorship, branches, clone, submodules,
   a password dialog (credentials come from Git's credential helper or the SSH agent).
-- The section `git` is `olivin_vault::GitSync { auto_minutes: u32, pull_on_open: bool, message: String }`, the field
+- The section `git` is `olivin_vault::GitSync { on: bool, auto_minutes: u32, pull_on_open: bool, message: String }`, the field
   `git` of `VaultConfig`, read and written as the section `recovery` is; `auto_minutes` 0 is a valid value (off), an
   empty `message` is read as the default.
