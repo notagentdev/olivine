@@ -1,17 +1,70 @@
 use std::path::Path;
 
-use gpui::prelude::FluentBuilder;
 use gpui::{
-    App, Context, Div, InteractiveElement, MouseButton, ObjectFit, ParentElement, Pixels, Stateful,
-    StatefulInteractiveElement, Styled, StyledImage, div, img, px, rgb,
+    AnyElement, App, Context, Div, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState, MouseButton,
+    ObjectFit, ParentElement, Pixels, Stateful, StatefulInteractiveElement, Styled, StyledImage, Window, canvas, div,
+    img, list, px, rgb,
 };
 use olivin_bases::expr::Value;
 use olivin_bases::model::View;
-use olivin_bases::query::Row;
+use olivin_bases::query::{Row, ViewResult};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALLER, RADIUS_M, theme};
 
 use crate::{BaseMenu, BaseView, BaseViewEvent, values::is_web};
+
+const GAP: Pixels = px(12.);
+const PAD: Pixels = px(16.);
+const OVERDRAW: Pixels = px(200.);
+
+/// One line of the card grid: a group heading, or as many cards as fit the width.
+#[derive(Clone, Copy)]
+enum Item {
+    Group(usize),
+    Row { group: usize, start: usize },
+}
+
+/// The card grid, drawn by a virtualized list so only the lines near the viewport are built.
+pub(crate) struct Cards {
+    state: ListState,
+    items: Vec<Item>,
+    columns: usize,
+    width: Pixels,
+    #[cfg(test)]
+    pub(crate) drawn: std::cell::Cell<usize>,
+}
+
+impl Default for Cards {
+    fn default() -> Self {
+        Self {
+            state: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            items: Vec::new(),
+            columns: 1,
+            width: px(0.),
+            #[cfg(test)]
+            drawn: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Cards {
+    pub(crate) fn set(&mut self, result: &ViewResult) {
+        let top = self.state.logical_scroll_top().item_ix;
+        self.items.clear();
+        for (group, entry) in result.groups.iter().enumerate() {
+            if result.grouped {
+                self.items.push(Item::Group(group));
+            }
+            let mut start = 0;
+            while start < entry.rows.len() {
+                self.items.push(Item::Row { group, start });
+                start += self.columns.max(1);
+            }
+        }
+        self.state.reset(self.items.len());
+        self.state.scroll_to(ListOffset { item_ix: top.min(self.items.len()), offset_in_item: px(0.) });
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum Cover<'a> {
@@ -70,21 +123,73 @@ impl BaseView {
         }
     }
 
-    pub(crate) fn render_cards(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+    pub(crate) fn render_cards(&mut self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = px(positive_option(&self.view, "cardSize", 200.));
-        div().id("base-card-grid").size_full().overflow_y_scroll().p(px(16.)).flex().flex_col().gap(px(12.)).children(
-            self.result.groups.iter().enumerate().map(|(i, group)| {
-                div()
-                    .id(("base-card-group", i))
-                    .flex_none()
-                    .when(self.result.grouped, |d| d.child(self.group_label(&group.key, group.rows.len(), cx)))
-                    .child(
-                        div().flex().flex_wrap().items_start().gap(px(12.)).children(
-                            group.rows.iter().enumerate().map(|(index, row)| self.card(row, index, width, cx)),
-                        ),
-                    )
-            }),
+        let available = if self.cards.width > px(0.) { self.cards.width } else { window.viewport_size().width };
+        let columns = (((available - PAD * 2. + GAP) / (width + GAP)).floor()).max(1.) as usize;
+        if columns != self.cards.columns {
+            self.cards.columns = columns;
+            let result = self.result.clone();
+            self.cards.set(&result);
+        }
+        #[cfg(test)]
+        self.cards.drawn.set(0);
+        let measured = self.cards.width;
+        let entity = cx.weak_entity();
+        let measure = canvas(
+            move |bounds, window, cx| {
+                if bounds.size.width != measured {
+                    window.defer(cx, move |_, cx| {
+                        let _ = entity.update(cx, |this, cx| {
+                            this.cards.width = bounds.size.width;
+                            cx.notify();
+                        });
+                    });
+                }
+            },
+            |_, (), _, _| {},
         )
+        .absolute()
+        .inset_0();
+        let rows = list(
+            self.cards.state.clone(),
+            cx.processor(move |this: &mut Self, index, _, cx| this.card_line(index, width, cx)),
+        );
+        div()
+            .id("base-card-grid")
+            .size_full()
+            .relative()
+            .child(measure)
+            .child(div().absolute().inset_0().p(PAD).child(rows.size_full()))
+    }
+
+    fn card_line(&self, index: usize, width: Pixels, cx: &Context<Self>) -> AnyElement {
+        let Some(item) = self.cards.items.get(index).copied() else { return div().into_any_element() };
+        #[cfg(test)]
+        self.cards.drawn.set(self.cards.drawn.get() + 1);
+        match item {
+            Item::Group(group) => {
+                let Some(entry) = self.result.groups.get(group) else { return div().into_any_element() };
+                div()
+                    .id(("base-card-group", group))
+                    .pb(GAP)
+                    .child(self.group_label(&entry.key, entry.rows.len(), cx))
+                    .into_any_element()
+            }
+            Item::Row { group, start } => {
+                let Some(entry) = self.result.groups.get(group) else { return div().into_any_element() };
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(GAP)
+                    .pb(GAP)
+                    .children(
+                        (start..start + self.cards.columns)
+                            .filter_map(|index| Some(self.card(entry.rows.get(index)?, index, width, cx))),
+                    )
+                    .into_any_element()
+            }
+        }
     }
 
     pub(crate) fn card(&self, row: &Row, index: usize, width: Pixels, cx: &Context<Self>) -> Stateful<Div> {

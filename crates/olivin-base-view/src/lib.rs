@@ -57,6 +57,8 @@ pub struct BaseView {
     sources: Vec<String>,
     pictures: HashMap<String, WebPicture>,
     table: table::Table,
+    cards: cards::Cards,
+    list: list::Lines,
     board: kanban::Board,
 }
 
@@ -72,20 +74,25 @@ impl BaseView {
             sources: Vec::new(),
             pictures: HashMap::new(),
             table: table::Table::default(),
+            cards: cards::Cards::default(),
+            list: list::Lines::default(),
             board: kanban::Board::default(),
         }
     }
 
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>) {
         let same_view = self.view.kind == view.kind && self.view.name == view.name;
-        self.board.reset();
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
         self.cover_column = Self::image_property(&self.view)
             .and_then(|property| self.result.columns.iter().position(|column| column.property == property));
-        if self.kind() == "table" {
-            self.table.reset(&self.view, &self.result, &self.shown, same_view);
+        match self.view.kind.as_deref() {
+            Some("cards") => self.cards.set(&self.result),
+            Some("list") => self.list.set(&self.result),
+            Some("kanban") => self.board.reset(&self.result),
+            Some("table") | None => self.table.reset(&self.view, &self.result, &self.shown, same_view),
+            Some(_) => {}
         }
         let mut seen = HashSet::new();
         self.sources = self
@@ -170,7 +177,7 @@ impl Render for BaseView {
             return body.child(self.render_list(cx));
         }
         if self.kind() == "cards" {
-            return body.child(self.render_cards(cx));
+            return body.child(self.render_cards(window, cx));
         }
         if self.kind() == "kanban" {
             return body
