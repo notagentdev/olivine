@@ -276,7 +276,11 @@ impl Workspace {
     }
 
     pub(super) fn dock_shown(&self, side: Side) -> bool {
-        self.dock_open(side) && self.docks.groups(side).iter().any(|group| self.shown_panel(group).is_some())
+        self.dock_open(side) && self.dock_top(side).is_some()
+    }
+
+    pub(super) fn dock_top(&self, side: Side) -> Option<usize> {
+        self.docks.groups(side).iter().position(|group| self.shown_panel(group).is_some())
     }
 
     pub(super) fn left_width(&self) -> f32 {
@@ -343,7 +347,7 @@ impl Workspace {
 
     fn click_panel(&mut self, side: Side, row: usize, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
         let selected = self.docks.groups(side).get(row).and_then(|group| self.shown_panel(group));
-        if side == Side::Left && row == 0 && selected == Some(panel) && self.dock_open(side) {
+        if side == Side::Left && self.dock_top(side) == Some(row) && selected == Some(panel) && self.dock_open(side) {
             self.set_dock_open(side, false);
             self.focus_active(window, cx);
             self.panels_changed(window, cx);
@@ -527,9 +531,8 @@ impl Workspace {
 
     pub(super) fn dock_header_width(&self, side: Side) -> f32 {
         let count = self
-            .docks
-            .groups(side)
-            .first()
+            .dock_top(side)
+            .and_then(|row| self.docks.groups(side).get(row))
             .map_or(1, |group| group.panels.iter().filter(|panel| self.panel_available(**panel)).count());
         (CHROME_BUTTON_SIZE + 4.) * count as f32
     }
@@ -538,7 +541,13 @@ impl Workspace {
         let group = self.docks.groups(side).get(row)?;
         let selected = self.shown_panel(group);
         let colors = theme(cx).clone();
-        let strip = div().flex().flex_none().items_center().h_full().gap_1().when(row > 0, Div::w_full);
+        let strip = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h_full()
+            .gap_1()
+            .when(self.dock_top(side) != Some(row), Div::w_full);
         let strip = group.panels.iter().copied().enumerate().filter(|(_, panel)| self.panel_available(*panel)).fold(
             strip,
             |strip, (place, panel)| {
@@ -567,19 +576,23 @@ impl Workspace {
         Some(self.tab_drag.track(Hit::DockStrip(side, row, group.panels.len()), div().h_full().child(strip)))
     }
 
-    fn dock_heights(&self, side: Side, window: &Window) -> Vec<f32> {
-        let groups = self.docks.groups(side);
-        if groups.len() == 1 {
-            return vec![groups::centre_height(window)];
-        }
-        groups::weighted_heights(
-            &groups.iter().map(|group| group.height).collect::<Vec<_>>(),
-            groups::centre_height(window),
-        )
+    // Keep saved row indices for hit testing, even when some rows do not draw.
+    fn dock_heights(&self, side: Side, window: &Window) -> Vec<(usize, f32)> {
+        let (rows, weights): (Vec<_>, Vec<_>) = self
+            .docks
+            .groups(side)
+            .iter()
+            .enumerate()
+            .filter(|(_, group)| self.shown_panel(group).is_some())
+            .map(|(row, group)| (row, group.height))
+            .unzip();
+        let height = groups::centre_height(window);
+        let heights = if rows.len() == 1 { vec![height] } else { groups::weighted_heights(&weights, height) };
+        rows.into_iter().zip(heights).collect()
     }
 
     pub(super) fn dock_height(&self, side: Side, row: usize, window: &Window) -> f32 {
-        self.dock_heights(side, window).get(row).copied().unwrap_or_default()
+        self.dock_heights(side, window).into_iter().find(|&(at, _)| at == row).map_or(0., |(_, height)| height)
     }
 
     pub(super) fn resize_dock(
@@ -591,17 +604,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let mut heights = self.dock_heights(side, window);
-        if row + 1 >= heights.len() {
-            return;
-        }
-        let total: f32 = heights.iter().sum();
-        let (upper, lower) = heights.split_at_mut(row + 1);
-        let (Some(a), Some(b)) = (upper.last_mut(), lower.first_mut()) else { return };
+        let Some(at) = heights.iter().position(|&(candidate, _)| candidate == row) else { return };
+        let total: f32 = heights.iter().map(|&(_, height)| height).sum();
+        let (upper, lower) = heights.split_at_mut(at + 1);
+        let (Some((_, a)), Some((_, b))) = (upper.last_mut(), lower.first_mut()) else { return };
         let pair = *a + *b;
         *a = requested.unwrap_or(pair / 2.).clamp(groups::MIN_HEIGHT, pair - groups::MIN_HEIGHT);
         *b = pair - *a;
-        for (group, height) in self.docks.groups_mut(side).iter_mut().zip(heights) {
-            group.height = height / total;
+        let groups = self.docks.groups_mut(side);
+        let weight: f32 = heights.iter().filter_map(|&(row, _)| groups.get(row)).map(|group| group.height).sum();
+        for (row, height) in heights {
+            if let Some(group) = groups.get_mut(row) {
+                group.height = height / total * weight;
+            }
         }
         self.layout_changed(cx);
         cx.notify();
@@ -609,17 +624,18 @@ impl Workspace {
 
     pub(super) fn dock_body(&self, side: Side, window: &Window, cx: &mut Context<Self>) -> Div {
         let color = theme(cx).border;
-        let heights = self.dock_heights(side, window);
-        self.docks.groups(side).iter().zip(heights).enumerate().fold(
-            div().size_full().flex().flex_col().overflow_hidden(),
-            |dock, (row, (group, height))| {
-                let body = div()
-                    .size_full()
-                    .overflow_hidden()
-                    .children(self.shown_panel(group).and_then(|panel| self.panel_body(panel, cx)));
-                dock.when(row > 0, |dock| {
+        let mut dock = div().size_full().flex().flex_col().overflow_hidden();
+        let mut previous = None;
+        for (row, height) in self.dock_heights(side, window) {
+            let Some(group) = self.docks.groups(side).get(row) else { continue };
+            let body = div()
+                .size_full()
+                .overflow_hidden()
+                .children(self.shown_panel(group).and_then(|panel| self.panel_body(panel, cx)));
+            dock = dock
+                .when_some(previous, |dock, upper| {
                     dock.child(self.splitter(
-                        Splitter::DockRow(side, row - 1),
+                        Splitter::DockRow(side, upper),
                         format!("dock-{}-splitter-{row}", side.name()),
                         cx,
                     ))
@@ -630,7 +646,7 @@ impl Workspace {
                         .flex_col()
                         .flex_none()
                         .h(px(height))
-                        .when(row > 0, |group| {
+                        .when(previous.is_some(), |group| {
                             group.child(
                                 div()
                                     .flex_none()
@@ -647,8 +663,9 @@ impl Workspace {
                             ),
                             format!("dock-{}-body-{row}", side.name()),
                         )),
-                )
-            },
-        )
+                );
+            previous = Some(row);
+        }
+        dock
     }
 }
