@@ -4890,9 +4890,11 @@ dependencies = [
 name = "olivin-terminal-view"
 version = "0.1.0"
 dependencies = [
+ "async-channel 2.5.0",
  "gpui",
  "olivin-terminal",
  "olivin-ui",
+ "tempfile",
 ]
 
 [[package]]

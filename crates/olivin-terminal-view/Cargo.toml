@@ -13,8 +13,10 @@ test-support = []
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"
 
 [dependencies]
+async-channel = "2"
 olivin-terminal.workspace = true
 olivin-ui.workspace = true
 gpui.workspace = true
