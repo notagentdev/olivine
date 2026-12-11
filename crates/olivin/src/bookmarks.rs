@@ -1048,7 +1048,7 @@ impl Workspace {
                 GraphMode::Vault => self.bookmark(Kind::Graph, cx),
                 GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
             },
-            Some(Target::Empty | Target::Web(_) | Target::Panel(_)) | None => {
+            Some(Target::Empty | Target::Web(_) | Target::Panel(_) | Target::Terminal(_)) | None => {
                 self.report("Only a file can be bookmarked", cx)
             }
         }

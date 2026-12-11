@@ -317,7 +317,12 @@ impl Workspace {
                     self.emit_file_event("file.changed", path);
                     return Ok(());
                 }
-                TabKind::Graph(_) | TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::Parked => {}
+                TabKind::Graph(_)
+                | TabKind::Web(_)
+                | TabKind::Terminal(_)
+                | TabKind::Panel(_)
+                | TabKind::Empty
+                | TabKind::Parked => {}
             }
         }
         self.discard_passage(path, cx);

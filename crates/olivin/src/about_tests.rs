@@ -186,6 +186,7 @@ fn the_file_view_and_git_menus_have_their_entries() {
             Some("Toggle links panel"),
             Some("Toggle theme"),
             Some("Toggle Live Preview and Source mode"),
+            Some("Terminal: Open"),
             None,
             Some("Go back"),
             Some("Go forward"),

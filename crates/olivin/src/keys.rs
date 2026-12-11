@@ -89,6 +89,7 @@ pub(crate) fn menus() -> Vec<Menu> {
                 "app:toggle-links-panel",
                 "app:toggle-theme",
                 "editor:toggle-source",
+                "terminal:open",
                 "",
                 "app:go-back",
                 "app:go-forward",

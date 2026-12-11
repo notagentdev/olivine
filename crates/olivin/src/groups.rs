@@ -396,9 +396,10 @@ impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
         let groups = self.groups.ordered.iter().map(|group| {
             let tabs: Vec<_> = self.tabs.iter().filter(|tab| tab.group == group.id).collect();
-            // An empty tab is not in the layout: the active tab is counted among the others.
-            let real: Vec<_> = tabs.iter().filter(|tab| tab.target != Target::Empty).collect();
-            let before = |local: usize| tabs.iter().take(local).filter(|tab| tab.target != Target::Empty).count();
+            // Empty and terminal tabs are not saved; indexes count only saved tabs.
+            let saved = |target: &Target| !matches!(target, Target::Empty | Target::Terminal(_));
+            let real: Vec<_> = tabs.iter().filter(|tab| saved(&tab.target)).collect();
+            let before = |local: usize| tabs.iter().take(local).filter(|tab| saved(&tab.target)).count();
             GroupLayout {
                 id: Some(group.id),
                 share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
@@ -497,6 +498,9 @@ impl Workspace {
         let tabs = std::mem::replace(&mut self.tabs, old_tabs);
         for index in 0..self.tabs.len() {
             self.forget_passage_tab(index);
+        }
+        for tab in &self.tabs {
+            tab.stop_terminal(cx);
         }
         self.tabs = tabs;
         if let Some(first) = ordered.first() {
@@ -1013,6 +1017,7 @@ impl Workspace {
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
+            TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
             TabKind::Panel(panel) => self.panel_body(*panel, cx),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),
@@ -1081,11 +1086,9 @@ impl Workspace {
 
     pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
         const STATUS_HEIGHT: f32 = 24.;
-        let footer = self
-            .tabs
-            .iter()
-            .enumerate()
-            .any(|(index, tab)| matches!(tab.kind, TabKind::Web(_)) && self.tab_is_shown(index, tab));
+        let footer = self.tabs.iter().enumerate().any(|(index, tab)| {
+            matches!(tab.kind, TabKind::Web(_) | TabKind::Terminal(_)) && self.tab_is_shown(index, tab)
+        });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
         let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
