@@ -92,7 +92,8 @@ of the base that a theme file does not replace.
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
 200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
 - Too little room: when the tabs of a strip do not fit at their own widths, all of them get narrower, none under the
-  least width. The title gives way and is cut with an ellipsis; the icon, the dot and the close button keep their
+  least width. The title gives way and is cut with an ellipsis ("…" at its end, drawn; never a title cut off
+  mid-letter by the edge of the tab); the icon, the dot and the close button keep their
   size. No tab is cut at the edge of the strip while the tabs fit at the least width. When they do not fit at the
   least width, the strip scrolls and shows the active tab (c).
 - The active tab: a card, background `surface` with a line of 1 in `border` at its top and its sides, text `text`,
@@ -405,6 +406,10 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
 edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu (c; o: "Settings").
 - At the left a column of 220 with a border at its right, padding 8; it scrolls when it is too high (m: the
   settings window of Obsidian 1.15).
+- The close button (`settings-close`) stands in a bar of 44 at the top of the right part, 12 from the top and the right
+  edge; the page scrolls below that bar and is cut at its lower edge, so no row and no control ever lies under the
+  close button. An open list of a control (a dropdown) is drawn above everything of the dialog, the close button
+  included (c).
   - At the top a search field: the field of the search panel, as wide as the column, the icon `Search` in it, the
     placeholder "Search settings…" (m).
   - Below it two groups, 12 apart. A group starts with its name in a row of 24, padding 12, `FONT_UI_SMALLER`,
