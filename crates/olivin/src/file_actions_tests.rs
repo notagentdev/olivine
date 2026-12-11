@@ -292,6 +292,23 @@ fn a_confirming_delete_for_good_asks_and_deletes_as_before(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn deleting_a_dirty_note_stops_when_its_save_fails(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    fs::write(fixture.root.join("Plan.md"), "outside").unwrap();
+    run(cx, "file:delete");
+    assert_eq!(disk(&fixture, "Plan.md"), "outside");
+    assert!(!fixture.root.join(".trash/Plan.md").exists());
+    assert_eq!(text(cx, &workspace).as_deref(), Some("new plan"));
+    assert_eq!(tabs(cx, &workspace), [("Plan".to_owned(), true)]);
+}
+
+#[gpui::test]
 fn the_delete_command_clears_the_tab_and_trashes_the_file(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Plan.md", "plan")]);
     let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
