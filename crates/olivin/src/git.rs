@@ -1,0 +1,277 @@
+//! Git commands and views for an open vault. The vault runner owns the Git protocol.
+
+use std::time::{Duration, Instant};
+
+use gpui::{Context, Div, Stateful, Task, div, prelude::*, px};
+use olivin_core::VaultPath;
+use olivin_ui::{FONT_UI_SMALL, RADIUS_S, theme};
+use olivin_vault::{ChangeKind, Git, GitError, GitStatus, GitSync, fill, now};
+
+use super::Workspace;
+use crate::named;
+
+struct Snapshot {
+    status: Result<GitStatus, GitError>,
+    origin: String,
+}
+
+impl Snapshot {
+    fn read(git: &Git) -> Self {
+        let status = git.status();
+        let origin = if status.is_ok() { git.remote().ok().flatten().unwrap_or_default() } else { String::new() };
+        Self { status, origin }
+    }
+}
+
+pub(super) struct State {
+    snapshot: Option<Snapshot>,
+    busy: bool,
+    probe: Option<Task<()>>,
+    refresh: bool,
+    timer: Option<Task<()>>,
+    last_run: Instant,
+}
+
+impl State {
+    pub(super) fn new(now: Instant) -> Self {
+        Self { snapshot: None, busy: false, probe: None, refresh: false, timer: None, last_run: now }
+    }
+
+    pub(super) fn branch(&self) -> Option<Result<String, GitError>> {
+        self.snapshot
+            .as_ref()
+            .map(|snapshot| snapshot.status.as_ref().map(branch).map(str::to_owned).map_err(Clone::clone))
+    }
+
+    pub(super) fn origin(&self) -> &str {
+        self.snapshot.as_ref().map(|snapshot| snapshot.origin.as_str()).unwrap_or_default()
+    }
+
+    pub(super) fn status_label(&self) -> Option<String> {
+        if self.busy {
+            return Some("Syncing…".into());
+        }
+        let status = self.snapshot.as_ref()?.status.as_ref().ok()?;
+        Some(match status.changes.len() {
+            0 => branch(status).into(),
+            1 => format!("{} · 1 change", branch(status)),
+            count => format!("{} · {count} changes", branch(status)),
+        })
+    }
+}
+
+pub(super) enum Run {
+    Init,
+    Sync,
+    Commit,
+    Pull,
+    Push,
+    Remote(String),
+}
+
+impl Run {
+    fn execute(self, git: &Git, message: &str) -> Result<(), GitError> {
+        match self {
+            Self::Init => git.init(),
+            Self::Sync => git.sync(message).map(|_| ()),
+            Self::Commit => git.commit_all(message).map(|_| ()),
+            Self::Pull => git.pull().map(|_| ()),
+            Self::Push => git.push(),
+            Self::Remote(url) => git.set_remote(&url),
+        }
+    }
+}
+
+fn branch(status: &GitStatus) -> &str {
+    status.branch.as_deref().unwrap_or("Detached HEAD")
+}
+
+impl Workspace {
+    pub(super) fn start_git(&mut self, cx: &mut Context<Self>) {
+        if self.session.config().git.pull_on_open {
+            self.run_git(Run::Pull, cx);
+        } else {
+            self.schedule_git(cx);
+        }
+        if !self.git.busy {
+            self.refresh_git(cx);
+        }
+    }
+
+    pub(super) fn schedule_git(&mut self, cx: &mut Context<Self>) {
+        self.git.timer = None;
+        let minutes = self.session.config().git.auto_minutes;
+        if minutes == 0 || self.git.busy {
+            return;
+        }
+        let elapsed = cx.background_executor().now().saturating_duration_since(self.git.last_run);
+        let wait = Duration::from_secs(u64::from(minutes) * 60).saturating_sub(elapsed);
+        self.git.timer = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |this, cx| this.run_git(Run::Sync, cx)).ok();
+        }));
+    }
+
+    pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        if self.git.busy || self.git.probe.is_some() {
+            self.git.refresh = true;
+            return;
+        }
+        self.git.refresh = false;
+        let git = Git::new(self.vault_root());
+        self.git.probe = Some(cx.spawn(async move |this, cx| {
+            let snapshot = cx.background_executor().spawn(async move { Snapshot::read(&git) }).await;
+            this.update(cx, |this, cx| {
+                // A run has taken this task to wait for it; it will publish its own snapshot.
+                if !this.git.busy {
+                    this.git.probe = None;
+                    this.show_git_snapshot(snapshot, cx);
+                }
+            })
+            .ok();
+        }));
+    }
+
+    pub(super) fn run_git(&mut self, run: Run, cx: &mut Context<Self>) {
+        if self.git.busy || matches!(&run, Run::Remote(url) if url == self.git.origin()) {
+            return;
+        }
+        if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
+            self.git.last_run = cx.background_executor().now();
+            self.schedule_git(cx);
+            return;
+        }
+        self.git.busy = true;
+        self.git.timer = None;
+        self.git.refresh = false;
+        let config = self.session.config();
+        let template =
+            if config.git.message.is_empty() { GitSync::default().message } else { config.git.message.clone() };
+        let message = fill(&template, "", &now(), &config.templates);
+        let git = Git::new(self.vault_root());
+        let probe = self.git.probe.take();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            // `git status` may refresh the index. Don't start a mutation while a probe is still running.
+            if let Some(probe) = probe {
+                probe.await;
+            }
+            let (result, snapshot) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = run.execute(&git, &message);
+                    (result, Snapshot::read(&git))
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.git.busy = false;
+                this.git.last_run = cx.background_executor().now();
+                this.schedule_git(cx);
+                if let Err(error) = result {
+                    this.report(format!("Git: {error}"), cx);
+                }
+                this.show_git_snapshot(snapshot, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show_git_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        self.git.snapshot = Some(snapshot);
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.update_git(self.git.branch(), self.git.origin(), cx));
+        }
+        if self.git.refresh {
+            self.refresh_git(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn git_status_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let label = self.git.status_label()?;
+        let colors = theme(cx).clone();
+        Some(
+            named(div(), "status-git")
+                .flex_none()
+                .cursor_pointer()
+                .text_color(colors.text_muted)
+                .hover(|style| style.text_color(colors.text))
+                .child(label)
+                .on_click(cx.listener(|this, _, _, cx| this.run_git(Run::Sync, cx))),
+        )
+    }
+
+    pub(super) fn git_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = theme(cx).clone();
+        let panel = named(div(), "git-panel").size_full().overflow_y_scroll().p_3().text_size(FONT_UI_SMALL);
+        let Some(snapshot) = &self.git.snapshot else { return panel.child("Reading Git status…") };
+        let status = match &snapshot.status {
+            Ok(status) => status,
+            Err(GitError::NoRepository) => {
+                return panel
+                    .child(named(div(), "git-no-repository").child("This vault is no Git repository."))
+                    .child(div().mt_2().child(self.git_button("git-init", "Initialize", || Run::Init, cx)));
+            }
+            Err(GitError::Missing) => return panel.child("Git was not found."),
+            Err(error) => return panel.child(error.to_string()),
+        };
+        panel
+            .child(format!("{} · {} ahead · {} behind", branch(status), status.ahead, status.behind))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .my_2()
+                    .child(self.git_button("git-sync", "Commit and sync", || Run::Sync, cx))
+                    .child(self.git_button("git-pull", "Pull", || Run::Pull, cx))
+                    .child(self.git_button("git-push", "Push", || Run::Push, cx)),
+            )
+            .when(status.changes.is_empty(), |panel| panel.child(named(div(), "git-no-changes").child("No changes.")))
+            .children(status.changes.iter().map(|change| {
+                let kind = match change.kind {
+                    ChangeKind::Added => "A",
+                    ChangeKind::Modified => "M",
+                    ChangeKind::Deleted => "D",
+                    ChangeKind::Renamed => "R",
+                    ChangeKind::Conflict => "C",
+                };
+                let color = if change.kind == ChangeKind::Conflict { colors.accent } else { colors.text_muted };
+                let path = VaultPath::new(&change.path);
+                named(div(), format!("git-change-{}", change.path))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py_1()
+                    .rounded(RADIUS_S)
+                    .child(
+                        named(div(), format!("git-kind-{kind}-{}", change.path))
+                            .w(px(12.))
+                            .flex_shrink_0()
+                            .text_color(color)
+                            .child(kind),
+                    )
+                    .child(div().truncate().child(change.path.clone()))
+                    .when_some(path, |row, path| {
+                        row.cursor_pointer()
+                            .hover(|row| row.bg(colors.control))
+                            .on_click(cx.listener(move |this, _, window, cx| this.open_path(&path, window, cx)))
+                    })
+            }))
+    }
+
+    fn git_button(&self, id: &str, label: &'static str, run: fn() -> Run, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = theme(cx).clone();
+        named(div(), id).px_2().py_1().rounded(RADIUS_S).bg(colors.control).child(label).when(
+            !self.git.busy,
+            |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|button| button.text_color(colors.accent_text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_git(run(), cx)))
+            },
+        )
+    }
+}

@@ -79,6 +79,7 @@ pub(crate) enum RightTab {
     Tags,
     Properties,
     Footnotes,
+    Git,
 }
 
 impl RightTab {
@@ -90,6 +91,7 @@ impl RightTab {
             Self::Tags => "tags",
             Self::Properties => "properties",
             Self::Footnotes => "footnotes",
+            Self::Git => "git",
         }
     }
 
@@ -101,6 +103,7 @@ impl RightTab {
             "tags" => Some(Self::Tags),
             "properties" => Some(Self::Properties),
             "footnotes" => Some(Self::Footnotes),
+            "git" => Some(Self::Git),
             _ => None,
         }
     }

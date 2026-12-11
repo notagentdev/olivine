@@ -105,6 +105,8 @@ pub(crate) enum SettingsEvent {
     Hotkeys(Hotkeys),
     ViewRecovery,
     ClearRecovery,
+    GitInit,
+    GitRemote(String),
     AgentsToggled,
     RebuildIndex,
 }
@@ -144,6 +146,8 @@ pub(crate) struct Initial {
     pub indent_visual_width: u8,
     pub deleted_files: Trash,
     pub config: VaultConfig,
+    pub git_branch: Option<Result<String, olivin_vault::GitError>>,
+    pub git_origin: String,
     pub hotkeys: Hotkeys,
     pub agents: Option<AgentsInitial>,
 }
@@ -160,6 +164,7 @@ pub(crate) enum Section {
     Templates,
     Unique,
     Recovery,
+    Git,
     Agents,
 }
 
@@ -170,7 +175,7 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 11] = [
+const SECTIONS: [SectionEntry; 12] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
@@ -182,6 +187,7 @@ const SECTIONS: [SectionEntry; 11] = [
     (Section::Templates, "templates", "Templates", IconName::Copy, Group::CoreFeatures),
     (Section::Unique, "unique", "Unique notes", IconName::NewFile, Group::CoreFeatures),
     (Section::Recovery, "recovery", "File recovery", IconName::History, Group::CoreFeatures),
+    (Section::Git, "git", "Git", IconName::GitMerge, Group::CoreFeatures),
 ];
 
 pub(crate) enum Item {
@@ -220,11 +226,14 @@ pub(crate) enum FieldId {
     UniqueTemplate,
     RecoveryEvery,
     RecoveryKeep,
+    GitRemote,
+    GitAutoMinutes,
+    GitMessage,
     Filter,
     Search,
 }
 
-const FIELDS: [FieldId; 20] = [
+const FIELDS: [FieldId; 23] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
@@ -243,6 +252,9 @@ const FIELDS: [FieldId; 20] = [
     FieldId::UniqueTemplate,
     FieldId::RecoveryEvery,
     FieldId::RecoveryKeep,
+    FieldId::GitRemote,
+    FieldId::GitAutoMinutes,
+    FieldId::GitMessage,
     FieldId::Filter,
     FieldId::Search,
 ];
@@ -269,6 +281,9 @@ impl FieldId {
             Self::UniqueTemplate => ("unique-template", "No template"),
             Self::RecoveryEvery => ("recovery-every", "Minutes"),
             Self::RecoveryKeep => ("recovery-keep", "Days"),
+            Self::GitRemote => ("git-remote", "No remote"),
+            Self::GitAutoMinutes => ("git-auto-minutes", "Minutes"),
+            Self::GitMessage => ("git-message", "Notes {{date}} {{time}}"),
             Self::Filter => ("filter", "Filter"),
             Self::Search => ("search", "Search settings…"),
         }
@@ -339,9 +354,14 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         FieldId::UniqueTemplate => path(&config.unique.template),
         FieldId::RecoveryEvery => config.recovery.every_minutes.to_string(),
         FieldId::RecoveryKeep => config.recovery.keep_days.to_string(),
-        FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::Filter | FieldId::Search => {
-            String::new()
-        }
+        FieldId::GitAutoMinutes => config.git.auto_minutes.to_string(),
+        FieldId::GitMessage => config.git.message.clone(),
+        FieldId::InterfaceFont
+        | FieldId::TextFont
+        | FieldId::MonospaceFont
+        | FieldId::GitRemote
+        | FieldId::Filter
+        | FieldId::Search => String::new(),
     }
 }
 
@@ -380,7 +400,17 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::UniqueTemplate => set(optional(), |template| config.unique.template = template),
         FieldId::RecoveryEvery => set(count(), |count| config.recovery.every_minutes = count),
         FieldId::RecoveryKeep => set(count(), |count| config.recovery.keep_days = count),
-        FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::Filter | FieldId::Search => true,
+        FieldId::GitAutoMinutes => set(text.parse::<u32>().ok(), |minutes| config.git.auto_minutes = minutes),
+        FieldId::GitMessage => {
+            config.git.message = format().unwrap_or_else(|| olivin_vault::GitSync::default().message);
+            true
+        }
+        FieldId::InterfaceFont
+        | FieldId::TextFont
+        | FieldId::MonospaceFont
+        | FieldId::GitRemote
+        | FieldId::Filter
+        | FieldId::Search => true,
     }
 }
 
@@ -458,6 +488,8 @@ pub(crate) struct SettingsView {
     vim_keys: bool,
     indent_visual_width: u8,
     config: VaultConfig,
+    git_branch: Option<Result<String, olivin_vault::GitError>>,
+    git_origin: String,
     hotkeys: Hotkeys,
     new_place: Place,
     attachment_place: Place,
@@ -489,6 +521,7 @@ impl SettingsView {
                 FieldId::InterfaceFont => initial.interface_font.clone(),
                 FieldId::TextFont => initial.text_font.clone(),
                 FieldId::MonospaceFont => initial.monospace_font.clone(),
+                FieldId::GitRemote => initial.git_origin.clone(),
                 _ => text_of(id, &initial.config),
             };
             let editor = cx.new(|cx| Editor::single_line(text, id.name().1, cx));
@@ -537,6 +570,8 @@ impl SettingsView {
             attachment_place: attachment_place(&initial.config),
             deleted_files: initial.deleted_files,
             config: initial.config,
+            git_branch: initial.git_branch,
+            git_origin: initial.git_origin,
             hotkeys: initial.hotkeys,
             fields,
             errors: BTreeSet::new(),
@@ -555,12 +590,36 @@ impl SettingsView {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
+    pub(crate) fn update_git(
+        &mut self,
+        branch: Option<Result<String, olivin_vault::GitError>>,
+        origin: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_branch = branch;
+        if self.git_origin != origin
+            && self.text(FieldId::GitRemote, cx) == self.git_origin
+            && let Some(editor) = self.editor(FieldId::GitRemote)
+        {
+            editor.update(cx, |editor, cx| editor.set_text(origin.to_owned(), cx));
+        }
+        self.git_origin = origin.to_owned();
+        cx.notify();
+    }
+
     /// Writes what the field says, when the type can hold it; marks the field when not.
     fn commit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         if !id.is_saved() {
             return;
         }
         let text = self.text(id, cx);
+        if id == FieldId::GitRemote {
+            let url = text.trim();
+            if url != self.git_origin {
+                cx.emit(SettingsEvent::GitRemote(url.to_owned()));
+            }
+            return;
+        }
         let font_event: Option<fn(String) -> SettingsEvent> = match id {
             FieldId::InterfaceFont => Some(SettingsEvent::InterfaceFont),
             FieldId::TextFont => Some(SettingsEvent::TextFont),
@@ -923,7 +982,7 @@ impl SettingsView {
             theme.border
         };
         let prefix = match id {
-            FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont => "settings",
+            FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::GitRemote => "settings",
             _ => "settings-field",
         };
         named(div(), format!("{prefix}-{}", id.name().0))
@@ -985,6 +1044,7 @@ impl SettingsView {
             Section::Templates => self.templates_items(window, cx),
             Section::Unique => self.unique_items(window, cx),
             Section::Recovery => self.recovery_items(window, cx),
+            Section::Git => self.git_items(window, cx),
             Section::Agents => self.agent_items(window, cx),
         }
     }

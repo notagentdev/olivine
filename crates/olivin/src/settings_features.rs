@@ -85,6 +85,55 @@ impl SettingsView {
         ]
     }
 
+    pub(super) fn git_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let branch = match &self.git_branch {
+            Some(Ok(branch)) => branch.as_str(),
+            Some(Err(olivin_vault::GitError::NoRepository)) => "No repository",
+            Some(Err(olivin_vault::GitError::Missing)) => "Git was not found.",
+            Some(Err(olivin_vault::GitError::Failed(message))) => message.as_str(),
+            None => "Reading Git status…",
+        };
+        let repository = div().flex().items_center().gap_2().child(branch.to_owned()).when(
+            matches!(self.git_branch, Some(Err(olivin_vault::GitError::NoRepository))),
+            |row| {
+                row.child(self.button(
+                    "settings-git-init",
+                    "Initialize",
+                    false,
+                    |_, _, cx| cx.emit(SettingsEvent::GitInit),
+                    cx,
+                ))
+            },
+        );
+        vec![
+            Item::row("git-repository", "Repository", "", repository),
+            Item::row("git-remote", "Remote", "", self.field(FieldId::GitRemote, window, cx)),
+            Item::row(
+                "git-auto-minutes",
+                "Auto commit and sync",
+                "Minutes between two automatic commits and syncs. 0 turns it off.",
+                self.field(FieldId::GitAutoMinutes, window, cx),
+            ),
+            Item::row(
+                "git-pull-on-open",
+                "Pull when the vault opens",
+                "",
+                self.switch(
+                    "settings-git-pull-on-open",
+                    self.config.git.pull_on_open,
+                    |this, _, cx| this.write(|config| config.git.pull_on_open = !config.git.pull_on_open, cx),
+                    cx,
+                ),
+            ),
+            Item::row(
+                "git-message",
+                "Commit message",
+                "{{date}} and {{time}} take the formats of the page Templates.",
+                self.field(FieldId::GitMessage, window, cx),
+            ),
+        ]
+    }
+
     pub(super) fn recovery_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
         vec![
             Item::row(
