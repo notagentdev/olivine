@@ -5,13 +5,15 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use olivin_vault::{Git, GitError, Vault, VaultConfig, fill, now};
 
 use crate::commands::actions;
 use crate::root::Launch;
+use crate::settings::RightTab;
+use crate::settings_view::Section;
 use crate::ui_tests::{
-    Fixture, active_path, advance, bounds, click, disk, opening, repaint, start, status, text, workspace,
+    Fixture, active_path, advance, bounds, click, disk, opening, repaint, selector, start, status, text, workspace,
 };
 use crate::workspace::Workspace;
 
@@ -37,11 +39,21 @@ fn fixture() -> Fixture {
     fixture
 }
 
+fn enabled_config() -> VaultConfig {
+    let mut config = VaultConfig::default();
+    config.git.on = true;
+    config
+}
+
+fn save_config(fixture: &Fixture, config: &VaultConfig) {
+    config.save(&Vault::open(&fixture.root).unwrap()).unwrap();
+}
+
 fn repo(seed_remote: bool, config: VaultConfig) -> Fixture {
     let fixture = fixture();
     git(&fixture.root, &["init", "-q", "-b", "main"]);
     author(&fixture.root);
-    config.save(&Vault::open(&fixture.root).unwrap()).unwrap();
+    save_config(&fixture, &config);
     git(&fixture.root, &["add", "-A"]);
     git(&fixture.root, &["commit", "-qm", "Initial"]);
     Git::new(&fixture.root).set_remote(fixture.dir.path().join("remote.git").to_str().unwrap()).unwrap();
@@ -125,9 +137,114 @@ fn wait_for_note(cx: &mut VisualTestContext, workspace: &Entity<Workspace>, expe
     assert_eq!(text(cx, workspace).as_deref(), Some(expected));
 }
 
+fn assert_saved_git(fixture: &Fixture, on: bool) {
+    let saved: serde_json::Value = serde_json::from_str(&disk(fixture, ".olivin/config.json")).unwrap();
+    assert_eq!(saved["git"]["on"].as_bool(), Some(on));
+}
+
+#[gpui::test]
+fn the_git_switch_shows_and_hides_git_at_once(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    git(&fixture.root, &["init", "-q", "-b", "main"]);
+    let (workspace, cx) = launch(cx, &fixture, false);
+    bounds(cx, "right-tab-links");
+    assert!(cx.debug_bounds(selector("right-tab-git")).is_none());
+    assert!(cx.debug_bounds(selector("status-git")).is_none());
+
+    git_settings(cx);
+    for id in ["settings-git-remote", "settings-field-git-auto-minutes", "settings-git-pull-on-open"] {
+        assert!(cx.debug_bounds(selector(id)).is_none(), "{id} is hidden");
+    }
+    click_on(cx, "settings-git-on");
+    assert_saved_git(&fixture, true);
+    bounds(cx, "settings-git-remote");
+    click_on(cx, "settings-close");
+    let git_tab = bounds(cx, "right-tab-git").center();
+    bounds(cx, "status-git");
+    click_on(cx, "right-tab-git");
+    assert_eq!(cx.read(|app| workspace.read(app).right_tab_for_test()), RightTab::Git);
+
+    git_settings(cx);
+    click_on(cx, "settings-git-on");
+    assert_saved_git(&fixture, false);
+    click_on(cx, "settings-close");
+    // The old position no longer switches tabs, and the status entry is gone.
+    cx.simulate_click(git_tab, Modifiers::default());
+    repaint(cx);
+    assert_eq!(cx.read(|app| workspace.read(app).right_tab_for_test()), RightTab::Links);
+    assert!(cx.read(|app| workspace.read(app).git_status_label()).is_none());
+}
+
+#[gpui::test]
+fn git_off_skips_pull_on_open_and_automatic_sync(cx: &mut TestAppContext) {
+    let mut config = VaultConfig::default();
+    config.git.auto_minutes = 1;
+    config.git.pull_on_open = true;
+    let fixture = repo(true, config);
+    clone_remote(&fixture);
+    push_from_clone(&fixture, "waiting on the remote\n");
+    let (_, cx) = launch(cx, &fixture, false);
+    assert_eq!(disk(&fixture, "a.md"), "original\n");
+    fs::write(fixture.root.join("b.md"), "not committed\n").unwrap();
+    advance(cx, 60_000);
+    assert_eq!(git(&fixture.root, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(disk(&fixture, "a.md"), "original\n");
+
+    command(cx, "Toggle Git");
+    assert_eq!(disk(&fixture, "a.md"), "original\n", "enabling Git is not opening the vault");
+    command(cx, "Toggle Git");
+    advance(cx, 60_000);
+    assert_eq!(git(&fixture.root, &["rev-list", "--count", "HEAD"]), "1");
+    assert_eq!(remote_note(&fixture), "waiting on the remote");
+}
+
+#[gpui::test]
+fn the_commit_command_is_inert_when_git_is_off(cx: &mut TestAppContext) {
+    let fixture = repo(false, VaultConfig::default());
+    fs::write(fixture.root.join("a.md"), "changed").unwrap();
+    let (workspace, cx) = launch(cx, &fixture, true);
+    command(cx, "Git: Commit all");
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Git is off."));
+    assert_eq!(git(&fixture.root, &["rev-list", "--count", "HEAD"]), "1");
+}
+
+#[gpui::test]
+fn the_commit_button_commits_without_pushing(cx: &mut TestAppContext) {
+    let fixture = repo(true, enabled_config());
+    let remote = fixture.dir.path().join("remote.git");
+    let previous = git(&remote, &["rev-parse", "main"]);
+    let (workspace, cx) = launch(cx, &fixture, true);
+    click_on(cx, "right-tab-git");
+    input(cx, "edited ");
+    let edited = text(cx, &workspace).unwrap();
+    assert!(edited.contains("edited "));
+    click_on(cx, "git-commit");
+    assert_eq!(git(&fixture.root, &["rev-list", "--count", "HEAD"]), "2");
+    assert_eq!(git(&fixture.root, &["show", "HEAD:a.md"]), edited.trim_end());
+    assert_eq!(git(&remote, &["rev-parse", "main"]), previous);
+}
+
+#[gpui::test]
+fn the_palette_toggles_git_and_opens_its_settings(cx: &mut TestAppContext) {
+    let fixture = repo(false, VaultConfig::default());
+    let (workspace, cx) = launch(cx, &fixture, true);
+    command(cx, "Toggle Git");
+    assert_saved_git(&fixture, true);
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Git is on."));
+    command(cx, "Toggle Git");
+    assert_saved_git(&fixture, false);
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Git is off."));
+
+    command(cx, "Git settings");
+    let section = cx.read(|app| workspace.read(app).settings_view_for_test().unwrap().read(app).section_for_test());
+    assert_eq!(section, Section::Git);
+    bounds(cx, "settings-git-on");
+}
+
 #[gpui::test]
 fn the_git_tab_initializes_a_repository(cx: &mut TestAppContext) {
     let fixture = fixture();
+    save_config(&fixture, &enabled_config());
     let (workspace, cx) = launch(cx, &fixture, false);
     click_on(cx, "right-tab-git");
     bounds(cx, "git-no-repository");
@@ -136,12 +253,13 @@ fn the_git_tab_initializes_a_repository(cx: &mut TestAppContext) {
     click_on(cx, "git-init");
     let branch = Git::new(&fixture.root).status().unwrap().branch.unwrap();
     bounds(cx, "git-sync");
-    assert!(status_is(cx, &workspace, &format!("{branch} · 2 changes")));
+    assert!(status_is(cx, &workspace, &format!("{branch} · 3 changes")));
 }
 
 #[gpui::test]
 fn git_settings_initialize_and_write_origin_on_blur_and_the_vault_config(cx: &mut TestAppContext) {
     let fixture = fixture();
+    save_config(&fixture, &enabled_config());
     let (workspace, cx) = launch(cx, &fixture, false);
     cx.update(|window, _| window.activate_window());
     git_settings(cx);
@@ -165,7 +283,7 @@ fn git_settings_initialize_and_write_origin_on_blur_and_the_vault_config(cx: &mu
 
 #[gpui::test]
 fn sync_saves_notes_fills_the_message_and_pushes(cx: &mut TestAppContext) {
-    let mut config = VaultConfig::default();
+    let mut config = enabled_config();
     config.git.message = "Vault {{date}} at {{time}}".into();
     config.templates.date_format = "DD/MM/YYYY".into();
     config.templates.time_format = "HH:mm".into();
@@ -190,7 +308,7 @@ fn sync_saves_notes_fills_the_message_and_pushes(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_status_bar_counts_changes_and_syncs_on_click(cx: &mut TestAppContext) {
-    let fixture = repo(false, VaultConfig::default());
+    let fixture = repo(false, enabled_config());
     fs::write(fixture.root.join("a.md"), "changed").unwrap();
     fs::write(fixture.root.join("b.md"), "new").unwrap();
     let (workspace, cx) = launch(cx, &fixture, false);
@@ -202,7 +320,7 @@ fn the_status_bar_counts_changes_and_syncs_on_click(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_pull_command_reloads_an_open_note_from_disk(cx: &mut TestAppContext) {
-    let fixture = repo(true, VaultConfig::default());
+    let fixture = repo(true, enabled_config());
     clone_remote(&fixture);
     let (workspace, cx) = launch(cx, &fixture, true);
     push_from_clone(&fixture, "edited in the clone\n");
@@ -213,7 +331,7 @@ fn the_pull_command_reloads_an_open_note_from_disk(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn the_git_tab_lists_a_conflict_and_sync_commits_the_resolution(cx: &mut TestAppContext) {
-    let fixture = repo(true, VaultConfig::default());
+    let fixture = repo(true, enabled_config());
     clone_remote(&fixture);
     push_from_clone(&fixture, "change from the clone\n");
     fs::write(fixture.root.join("a.md"), "change from the vault\n").unwrap();
@@ -237,7 +355,7 @@ fn the_git_tab_lists_a_conflict_and_sync_commits_the_resolution(cx: &mut TestApp
 
 #[gpui::test]
 fn automatic_sync_waits_a_minute(cx: &mut TestAppContext) {
-    let mut config = VaultConfig::default();
+    let mut config = enabled_config();
     config.git.auto_minutes = 1;
     let fixture = repo(false, config);
     let (_, cx) = launch(cx, &fixture, true);
@@ -251,7 +369,7 @@ fn automatic_sync_waits_a_minute(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn pull_on_open_runs_once(cx: &mut TestAppContext) {
-    let mut config = VaultConfig::default();
+    let mut config = enabled_config();
     config.git.pull_on_open = true;
     let fixture = repo(true, config);
     clone_remote(&fixture);
@@ -266,7 +384,7 @@ fn pull_on_open_runs_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn a_mutation_requested_during_a_git_run_is_dropped(cx: &mut TestAppContext) {
-    let fixture = repo(false, VaultConfig::default());
+    let fixture = repo(false, enabled_config());
     let (workspace, cx) = launch(cx, &fixture, true);
     input(cx, "commit me ");
     // Dispatch to the focused window without yielding to the background run between requests.

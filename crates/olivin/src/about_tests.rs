@@ -161,10 +161,10 @@ fn the_application_menu_offers_about_then_settings_then_quit() {
 }
 
 #[test]
-fn the_file_and_view_menus_keep_their_entries() {
+fn the_file_view_and_git_menus_have_their_entries() {
     let menus = crate::keys::menus();
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["Olivine", "File", "View"]);
+    assert_eq!(names, ["Olivine", "File", "View", "Git"]);
     assert_eq!(
         entries_of(&menus, "File"),
         [
@@ -189,6 +189,22 @@ fn the_file_and_view_menus_keep_their_entries() {
             None,
             Some("Go back"),
             Some("Go forward"),
+        ]
+    );
+    assert_eq!(
+        entries_of(&menus, "Git"),
+        [
+            Some("Toggle Git"),
+            None,
+            Some("Git: Commit all"),
+            Some("Git: Pull"),
+            Some("Git: Push"),
+            Some("Git: Commit and sync"),
+            None,
+            Some("Git: Show changes"),
+            Some("Git: Initialize repository"),
+            None,
+            Some("Git settings"),
         ]
     );
 }

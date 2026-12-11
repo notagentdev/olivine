@@ -354,7 +354,7 @@ impl Workspace {
             self.sidebar_width = layout.sidebar_width;
             self.links_width = layout.links_width;
             self.links_shown = layout.links_shown;
-            self.right_tab = layout.right_tab;
+            self.right_tab = self.available_right_tab(layout.right_tab);
             self.update_active(window, cx);
             self.set_tags(cx);
         }

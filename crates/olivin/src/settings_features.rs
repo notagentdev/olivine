@@ -86,6 +86,20 @@ impl SettingsView {
     }
 
     pub(super) fn git_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let on = Item::row(
+            "git-on",
+            "Use Git",
+            "Commit, pull and push this vault with Git.",
+            self.switch(
+                "settings-git-on",
+                self.config.git.on,
+                |this, _, cx| this.write(|config| config.git.on = !config.git.on, cx),
+                cx,
+            ),
+        );
+        if !self.config.git.on {
+            return vec![on];
+        }
         let branch = match &self.git_branch {
             Some(Ok(branch)) => branch.as_str(),
             Some(Err(olivin_vault::GitError::NoRepository)) => "No repository",
@@ -106,6 +120,7 @@ impl SettingsView {
             },
         );
         vec![
+            on,
             Item::row("git-repository", "Repository", "", repository),
             Item::row("git-remote", "Remote", "", self.field(FieldId::GitRemote, window, cx)),
             Item::row(
