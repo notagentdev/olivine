@@ -4944,13 +4944,16 @@ impl Git {
   user's configuration is not changed.
 - `status`: `git status --porcelain=v2 --branch -z`. Porcelain paths are relative to the repository root (git manual);
   the vault folder may lie inside a larger repository, so the prefix of the vault folder (`git rev-parse
-  --show-prefix`) is taken off, and changes outside the vault folder are left out. Untracked files count as `Added`.
+  --show-prefix`) is taken off, and changes outside the vault folder are left out. Untracked files count as `Added`, each file on its own row
+  (`--untracked-files=all`), never a folder row.
 - `init`: `git init`; when the vault has no `.gitignore`, it writes one with the line `.olivin/workspace.json`
   (the last layout of this device) (c). Nothing else.
 - `commit_all`: `git add -A -- .` in the vault folder, then `git commit -m <message>`. Also finishes a merge whose
-  conflicts the user has resolved.
+  conflicts the user has resolved. While a merge waits, a file of the merge that still holds a line starting with
+  `<<<<<<< ` or `>>>>>>> ` stops the commit: `GitError::Failed("Conflict markers left in <path>")`, nothing staged.
 - `pull`: no remote `origin`: nothing, `Ok(vec![])`. Otherwise `git pull --no-rebase --no-edit`; when the branch has
-  no upstream, from `origin` and the branch of the same name. A merge that stops with conflicts is no error: the
+  no upstream, from `origin` and the branch of the same name. When the branch has no upstream and `origin` has no branch of that name
+  (`git ls-remote --exit-code --heads origin <branch>` ends with 2, git manual), there is nothing to pull: `Ok(vec![])`. A merge that stops with conflicts is no error: the
   result lists the files (`ChangeKind::Conflict`).
 - `push`: no remote `origin`: nothing. Otherwise `git push`; when the branch has no upstream, `git push -u origin
   HEAD`.
