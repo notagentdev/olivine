@@ -1,0 +1,20 @@
+[package]
+name = "olivin-terminal-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
+[dependencies]
+olivin-terminal.workspace = true
+olivin-ui.workspace = true
+gpui.workspace = true

@@ -22,6 +22,8 @@ olivin-editor = { path = "crates/olivin-editor" }
 olivin-bases = { path = "crates/olivin-bases" }
 olivin-base-view = { path = "crates/olivin-base-view" }
 olivin-web-view = { path = "crates/olivin-web-view" }
+olivin-terminal = { path = "crates/olivin-terminal" }
+olivin-terminal-view = { path = "crates/olivin-terminal-view" }
 olivin-agent-api = { path = "crates/olivin-agent-api" }
 
 gpui = "0.2.2"

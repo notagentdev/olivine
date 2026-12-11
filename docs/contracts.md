@@ -5012,3 +5012,150 @@ for the address of `origin` (`settings-git-remote`), written with `Git::set_remo
 - The section `git` is `olivin_vault::GitSync { on: bool, auto_minutes: u32, pull_on_open: bool, message: String }`, the field
   `git` of `VaultConfig`, read and written as the section `recovery` is; `auto_minutes` 0 is a valid value (off), an
   empty `message` is read as the default.
+
+## Stage 10: the terminal, panels by drag and drop, the web viewer in the ribbon
+
+Five sets, in this order of merging: the ribbon button (1) and the terminal core (2) run side by side; the panels (3)
+after (1); the terminal view (4) after (2); the terminal in the app (5) after (3) and (4). Sources of each set: the
+Olivine code named in it; for (2) and (4) the terminal NotTerm (`../notterm`, MIT, the same owner as Olivine, at
+`23884cf`); for (3) the drop zones of notmux (`../notmux-main`,
+`crates/notmux-views-terminal/src/layout/layout_container.rs`, `render_drop_zones`, MIT, the same owner) and the
+Obsidian help pages "Sidebar", "Tabs" and "Drag and drop" (o, read 2026-12-11).
+
+### Stage 10, first set: the web viewer in the ribbon (olivin)
+
+- A ribbon button `ribbon-web-viewer`, icon `Globe`, tooltip "Web viewer", between "New whiteboard" and the free
+  room; a click runs the command `web-viewer:open` (a new web viewer tab with its address field focused).
+- `RIBBON_BUTTONS` gets `("web-viewer", "ribbon-web-viewer", "Web viewer")` after the whiteboard, so the page
+  "Interface" lists it among the ribbon buttons and `ribbon_hidden` can hide it as the others.
+
+### Stage 10, second set: the terminal core (olivin-terminal, no gpui)
+
+The new crate `olivin-terminal` is a port of NotTerm's `notterm-core` and `notterm-terminal`: a shell in a
+pseudo-terminal, read by `alacritty_terminal` 0.25 through `portable-pty` 0.9, on macOS, Windows and Linux.
+
+- **Taken over** (the code of NotTerm, changed only where the rules of `AGENTS.md` demand it): `terminal.rs` (the
+  `Terminal`, its grid, input, paste, scroll, selection, resize, title, bell, the clipboard request of OSC 52, detected
+  links), `input.rs`, `osc_colors.rs`, `shell_config.rs` (the shell and its environment), the local PTY part of
+  `pty_manager.rs` and `backend.rs`, the parts of `notterm-core` these need. The file `LICENSE-notterm` in the crate
+  holds NotTerm's MIT notice; each file taken over keeps a first line `// Ported from NotTerm (MIT), <path>.`.
+- **Left out:** the session backend and reconnection (`session_backend.rs`), scrollback snapshots and restore,
+  agent detection and agent events, the remote transport and the resize authority of remote clients, the global
+  registry. No `unsafe` (`waitpid` and `getuid` go: the exit status comes from `portable-pty`'s child).
+- **The API:**
+
+```rust
+pub struct TerminalSize { pub cols: u16, pub rows: u16, pub cell_width: f32, pub cell_height: f32 }
+pub struct SpawnOptions {
+    pub cwd: PathBuf,                 // the vault folder
+    pub program: Option<String>,      // None: the user's shell (shell_config)
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,   // added to the environment of the shell
+    pub size: TerminalSize,
+}
+pub enum TerminalEvent { Wakeup, Title(String), Bell, Clipboard(String), Exit(Option<i32>) }
+pub enum TerminalError { Spawn(String) }
+
+impl Terminal {
+    pub fn spawn(options: SpawnOptions) -> Result<(Arc<Terminal>, async_channel::Receiver<TerminalEvent>), TerminalError>;
+    // as in NotTerm: send_input, send_paste, send_bytes, resize, scroll, scroll_to_bottom, start_selection,
+    // start_word_selection, start_line_selection, update_selection, end_selection, clear_selection, select_all,
+    // selected_text, with_content, take_dirty, content_generation, set_focused, set_light_appearance, title, clear
+    pub fn kill(&self);              // ends the shell and its children; also on drop
+    pub fn exited(&self) -> Option<Option<i32>>;
+}
+```
+
+  The output of the shell is read on its own thread and fed to the grid there; each batch sends one `Wakeup`.
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Olivine` are set.
+- Tests (no gpui): `echo` through a real shell reaches the grid; `resize` changes the grid; a paste with bracketed
+  paste on is wrapped; `exit 3` gives `Exit(Some(3))`; `kill` ends a `sleep`; a title set by OSC 2 arrives as
+  `Title`. Tests run a shell only where one exists (`sh` on Unix, `cmd` on Windows).
+
+### Stage 10, third set: panels by drag and drop (olivin)
+
+The panels of the two sidebars become movable, as in Obsidian.
+
+- **Panels:** Files, Search, Bookmarks, Links, Outline, Tags, Properties, Footnotes, Git (`PanelKind`). Each panel is
+  in one place at a time: a group of the left dock, a group of the right dock, or a tab of the centre.
+- **Docks:** the left sidebar and the right panel are docks. A dock holds one group or more, one above the other;
+  a group has a strip of the icons of its panels and shows one of them. The strip of the top group of a dock stands
+  in the header where the buttons Files and Search and the right tabs stand today; a group below another has its
+  strip at its own top, as a group of the centre below another (`docs/design.md`, "A split downward"). Between two
+  groups of a dock lies a splitter turned by 90 degrees; a group is at least 120 high.
+- **Default:** left: one group Files, Search, Bookmarks. Right: one group Links, Outline, Tags, Properties,
+  Footnotes, Git. The header buttons of today become this default; their selectors stay (`files-toggle`, the search
+  button, the bookmarks button, `right-tab-*`), so existing tests keep working.
+- **Drag** (the pointer moves 4 or more with the button down on an icon of a strip):
+  - over a strip: the line of the place shows (2, `accent`) between icons; a drop puts the panel there (the same
+    group: a new order; another group or the other dock: a move);
+  - over the body of a group of a dock: the top and bottom quarters are zones for a new group above or below; the
+    middle is a zone that adds the panel to that group (notmux `render_drop_zones`, without left and right in a dock);
+  - over the centre: the zones of a tab dragged to another group (`docs/design.md`, "A tab dragged to another
+    group"): the panel leaves its dock and opens as a tab of the centre (`Target::Panel(PanelKind)`), in that group or
+    in a new group at that edge;
+  - a panel tab of the centre dragged onto a strip or a group of a dock goes back into that dock;
+  - the dragged icon follows the pointer as the chip of the file tree's drag, with its icon and name;
+  - Escape or a drop on no zone ends the drag with no change.
+- A group whose last panel leaves is removed; a dock whose last group is removed is hidden (its toggle shows it
+  again with the default groups of that side). A dock keeps its width.
+- **Git off:** the Git panel is not drawn wherever it is; its place is kept.
+- **Saved** with the layout of the window (`workspace.json`, and the named layouts): for each dock its groups, their
+  panels in order, the shown panel and the height of each group; the panels in the centre as tabs. A file of an older
+  version (with `right_tab`) is read into the default with that right tab shown.
+- **Command:** "Reset panel layout" (`app:reset-panels`): the default, with the widths kept.
+- **Ribbon:** a ribbon button dragged along the ribbon changes the order of the buttons (the line of the place, 2 in
+  `accent`, across the ribbon); the order is kept in the settings as `ribbon_order` (a list of the names of
+  `RIBBON_BUTTONS`; names missing from it follow in the default order).
+- Not in the set: notes in a dock, pop-out windows, dragging out of the window.
+
+### Stage 10, fourth set: the terminal view (olivin-terminal-view, gpui)
+
+The new crate `olivin-terminal-view` is a port of NotTerm's `notterm-view` (the grid element, box drawing, key
+encoding) and of the view part of `notterm/src/terminal_view.rs`, from gpui of Zed's repository to gpui 0.2.2.
+
+```rust
+pub struct TerminalView { /* Arc<Terminal>, focus, scroll, selection */ }
+pub enum TerminalViewEvent { Title(String), Exit(Option<i32>), Bell }
+impl TerminalView {
+    pub fn new(terminal: Arc<Terminal>, events: async_channel::Receiver<TerminalEvent>, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn terminal(&self) -> &Arc<Terminal>;
+    pub fn set_font(&mut self, family: SharedString, size: f32, cx: &mut Context<Self>);
+}
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
+impl Focusable for TerminalView {}
+```
+
+- Draws the grid with the cell size of the monospace font; resizes the terminal when its bounds change; the cursor
+  as a block (`accent`), a bar while it does not have the focus; the selection in `selection`.
+- Colours: background `background`, text `text`, the cursor `accent`; the 16 ANSI colours from the `Hue` colours of
+  the theme (black `surface`, red `Hue::Red`, green `Hue::Green`, yellow `Hue::Yellow`, blue `Hue::Blue`,
+  magenta `Hue::Pink`, cyan `Hue::Cyan`, white `text`; the bright ones the same), the 256 and true colours as sent.
+  Read each frame, so a theme switch takes effect at once; `set_light_appearance` follows the theme.
+- Keys: every key goes to the shell, encoded as NotTerm encodes it (application cursor mode, the kitty keyboard
+  protocol when the program asks for it). On macOS the keys with Cmd stay with the app. On Windows and Linux the
+  keys with Ctrl go to the shell, except Ctrl+Shift+C (copy the selection) and Ctrl+Shift+V (paste); app bindings with
+  Ctrl+Shift stay with the app. Paste: macOS Cmd+V. Mouse: a drag selects, a double click a word, a triple click a
+  line; the wheel scrolls the history, or goes to the program when it asks for the mouse; Cmd/Ctrl+click opens a
+  detected link with the system.
+- Tests: headless, with a real shell where one exists: typed text reaches the grid and shows; Enter runs `echo`;
+  a drag selects and copy puts the text on the clipboard; a resize of the view changes the rows of the terminal;
+  `Exit` arrives after `exit`.
+
+### Stage 10, fifth set: the terminal in the app (olivin)
+
+- **A terminal tab:** `Target::Terminal(u32)` (a number per window) and `TabKind::Terminal(Entity<TerminalView>)`. Its
+  title is the title the shell sets, else "Terminal"; its icon `Terminal`. The shell starts in the vault folder.
+  Several terminals can be open; each tab is a tab as the others (split, move, drag to a group).
+- **Open:** the command "Terminal: Open" (`terminal:open`, default key `secondary-shift-``), the ribbon button
+  `ribbon-terminal` (icon `Terminal`, tooltip "Terminal", after `ribbon-web-viewer`, in `RIBBON_BUTTONS`), and the
+  menu "View" ("Terminal: Open" after "Toggle Live Preview and Source mode").
+- **Close:** closing the tab ends the shell and its children. When the shell exits, the tab stays with the line
+  "Process exited with code N" in `text_muted` under the last output, until it is closed.
+- **Settings:** the page "Terminal" under "Core features": "Shell" (text; empty: the user's shell), "Font size"
+  (number, 13). The font is the monospace font of the page "Appearance".
+- **Agents:** the terminal is a full terminal: a program such as an agent's command line runs in it as in a system
+  terminal (colours, the alternate screen, the mouse, bracketed paste).
+- Terminal tabs are not restored after a restart (the layout leaves them out).
+- Tests: the command opens a tab in the vault folder (`pwd` prints it); the ribbon button opens one; closing the tab
+  ends the shell; the settings reach a new terminal; the menu entry exists.

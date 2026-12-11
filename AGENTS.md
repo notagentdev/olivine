@@ -52,6 +52,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-editor` | The note editor. | yes |
 | `olivin-agent-api` | The agent API without the app: wire, method list, access rules, profiles, server, client. | no |
 | `olivin-cli` | The command line program of the agent API. | no |
+| `olivin-terminal` | A shell in a pseudo-terminal (port of NotTerm's terminal core). | no |
+| `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
 `docs/contracts.md` has the public API each crate must provide. `docs/design.md` has the look of every view: sizes, colours by theme field, icons. `docs/gpui.md` has the gpui patterns that are verified to work here.

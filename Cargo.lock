@@ -4811,6 +4811,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-terminal"
+version = "0.1.0"
+
+[[package]]
+name = "olivin-terminal-view"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "olivin-terminal",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-ui"
 version = "0.1.0"
 dependencies = [
