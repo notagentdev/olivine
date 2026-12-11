@@ -620,6 +620,17 @@ fn draws_a_connection_drag_once_a_frame(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_body_shaped_before_is_not_copied_again(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    counted::COPIES.set(0);
+    place(&view, cx, camera());
+    assert_eq!(counted::COPIES.take(), 2, "an empty cache copies the body of each of the two cards once");
+    paint(&view, cx);
+    assert_eq!(counted::COPIES.take(), 0, "a body the cache holds is looked up, not copied again");
+}
+
+#[gpui::test]
 fn draws_while_editing(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);

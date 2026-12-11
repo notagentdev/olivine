@@ -1225,7 +1225,7 @@ fn body(node: &Node) -> &str {
 }
 
 /// Shapes `body` for the given look, reusing the cached shape when it still
-/// fits.
+/// fits. `None` where nothing could be shaped.
 fn shape<'a>(
     cache: &'a mut HashMap<String, Shaped>,
     body: &str,
@@ -1234,19 +1234,24 @@ fn shape<'a>(
     color: Hsla,
     bold: bool,
     window: &mut Window,
-) -> &'a Shaped {
+) -> Option<&'a Shaped> {
     // shortcut: drop the whole cache instead of tracking which entries are
     // still used, where a board has hundreds of long cards.
     if cache.len() > MAX_SHAPES {
         cache.clear();
     }
     let rgba = Rgba::from(color);
-    let shaped =
-        cache.entry(body.to_owned()).or_insert_with(|| Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    // A body the cache already holds is looked up, never copied.
+    if !cache.contains_key(body) {
+        #[cfg(test)]
+        counted::add(&counted::COPIES);
+        cache.insert(body.to_owned(), Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    }
+    let shaped = cache.get_mut(body)?;
     if shaped.font_size != font_size || shaped.wrap != wrap || shaped.color != rgba || shaped.bold != bold {
         shaped.reshaped(body, font_size, wrap, color, bold, window);
     }
-    shaped
+    Some(shaped)
 }
 
 /// The colour a node carries, as the theme shows it: one of the six presets
@@ -1462,7 +1467,10 @@ impl Board<'_> {
         let color = self.palette.text;
         let patch = self.palette.background;
         let at = self.at(world);
-        let lines = &shape(self.text, body, font_size, None, color, false, window).lines;
+        let Some(shaped) = shape(self.text, body, font_size, None, color, false, window) else {
+            return;
+        };
+        let lines = &shaped.lines;
         // A label is one line: it is short and never wrapped.
         let Some(line) = lines.first() else {
             return;
@@ -1561,6 +1569,9 @@ impl Board<'_> {
             paragraph.bold,
             window,
         );
+        let Some(shaped) = shaped else {
+            return px(0.0);
+        };
         window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
             let mut y = top;
             for line in &shaped.lines {
@@ -1851,9 +1862,11 @@ pub(crate) mod counted {
     use std::thread::LocalKey;
 
     thread_local! {
-        /// The curves a frame painted for a connection drag, emptied by the
-        /// frame that paints next.
+        /// The curves a connection drag painted, emptied by every frame, so a
+        /// test reads the last frame.
         pub(crate) static DRAG_PATHS: Cell<usize> = const { Cell::new(0) };
+        /// The card bodies copied into the shape cache, which runs on.
+        pub(crate) static COPIES: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Counts one more of `counter`.
