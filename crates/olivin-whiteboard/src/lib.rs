@@ -1347,6 +1347,8 @@ fn above<'a>(
 
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
+        #[cfg(test)]
+        counted::DRAG_PATHS.set(0);
         self.dots(window);
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
@@ -1361,7 +1363,6 @@ impl Board<'_> {
         self.link_handles(doc, window);
         self.selecting(window);
         self.guide(window);
-        self.dragging(window);
         self.dragging(window);
     }
 
@@ -1667,6 +1668,8 @@ impl Board<'_> {
         };
         let color = self.palette.accent;
         let curve = edge::curve(start, side, cursor, edge::opposite(side));
+        #[cfg(test)]
+        counted::add(&counted::DRAG_PATHS);
         let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
         path.move_to(self.at(curve.start));
         path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
@@ -1837,6 +1840,25 @@ mod tests {
         card.text = None;
         card.label = None;
         assert_eq!(body(&card), "");
+    }
+}
+
+/// What a frame painted, which is the only part of a frame a headless test can
+/// read back. Per thread, as every test draws in its own.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// The curves a frame painted for a connection drag, emptied by the
+        /// frame that paints next.
+        pub(crate) static DRAG_PATHS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts one more of `counter`.
+    pub(crate) fn add(counter: &'static LocalKey<Cell<usize>>) {
+        counter.set(counter.get() + 1);
     }
 }
 

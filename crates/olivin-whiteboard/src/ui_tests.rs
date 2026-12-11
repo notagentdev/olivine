@@ -604,6 +604,22 @@ fn draws_the_selection_and_while_dragging_a_connection(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn draws_a_connection_drag_once_a_frame(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    view.update(cx, |view, cx| {
+        view.selected = vec![one];
+        cx.notify();
+    });
+    paint(&view, cx);
+    cx.simulate_mouse_down(at(camera(), Vec2::new(100.0, 50.0)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(point(px(700.0), px(400.0)), Some(MouseButton::Left), Modifiers::none());
+    paint(&view, cx);
+    assert_eq!(counted::DRAG_PATHS.take(), 1, "a frame paints the curve of the drag once");
+}
+
+#[gpui::test]
 fn draws_while_editing(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
