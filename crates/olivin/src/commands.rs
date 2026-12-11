@@ -91,6 +91,12 @@ commands! {
     InsertDate, "editor:insert-date", "Insert current date", None;
     InsertTime, "editor:insert-time", "Insert current time", None;
     OpenFileRecovery, "app:file-recovery", "Open file recovery", None;
+    GitSync, "git:sync", "Git: Commit and sync", None;
+    GitCommit, "git:commit", "Git: Commit all", None;
+    GitPull, "git:pull", "Git: Pull", None;
+    GitPush, "git:push", "Git: Push", None;
+    GitInit, "git:init", "Git: Initialize repository", None;
+    GitShowChanges, "git:show-changes", "Git: Show changes", None;
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;

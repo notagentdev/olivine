@@ -55,6 +55,11 @@ mod daily;
 mod empty_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
+#[path = "git.rs"]
+mod git;
+#[cfg(test)]
+#[path = "git_tests.rs"]
+mod git_tests;
 #[path = "graph_menu.rs"]
 pub(crate) mod graph_menu;
 #[path = "groups.rs"]
@@ -176,12 +181,13 @@ const RIGHT_TAB_HEIGHT: f32 = 36.;
 const RIGHT_TAB: f32 = 28.;
 /// The tabs of the right panel, in the order they are shown: the tab its icon
 /// stands for, the selector the tests click and the tooltip.
-const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 5] = [
+const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 6] = [
     (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
     (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
     (settings::RightTab::Tags, IconName::Tag, "right-tab-tags", "Tags"),
     (settings::RightTab::Properties, IconName::Info, "right-tab-properties", "Properties"),
     (settings::RightTab::Footnotes, IconName::References, "right-tab-footnotes", "Footnotes"),
+    (settings::RightTab::Git, IconName::GitMerge, "right-tab-git", "Git"),
 ];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
@@ -496,6 +502,7 @@ pub struct Workspace {
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
+    git: git::State,
     recovery: recovery::Recovery,
     slides: Option<slides::Slides>,
     /// The folds of the notes, kept with the vault.
@@ -729,6 +736,7 @@ impl Workspace {
             board_urls: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
+            git: git::State::new(cx.background_executor().now()),
             search: None,
             board_open: false,
             _live: live,
@@ -754,6 +762,7 @@ impl Workspace {
         if open_daily {
             workspace.daily_today(window, cx);
         }
+        workspace.start_git(cx);
         workspace
     }
 
@@ -1197,6 +1206,7 @@ impl Workspace {
         self.base_records_changed(&change.paths, cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
+            self.refresh_git(cx);
             let entries = change.entries.then(|| self.session.entries().to_vec());
             let root = self.session.vault().root();
             self.sidebar.update(cx, |sidebar, cx| sidebar.vault_changed(root, entries, &change.paths, cx));
@@ -1627,6 +1637,9 @@ impl Workspace {
 
     /// Shows another tab of the right panel, and keeps the choice.
     fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
+        if tab == settings::RightTab::Git {
+            self.refresh_git(cx);
+        }
         if self.right_tab == tab {
             return;
         }
@@ -2344,7 +2357,8 @@ impl Workspace {
         let vim = self
             .status_vim_mode(cx)
             .map(|label| named(div(), "status-vim-mode").flex_none().text_color(theme.text_muted).child(label));
-        if footer && entries.is_empty() && mode.is_none() && vim.is_none() {
+        let git = self.git_status_button(cx);
+        if footer && entries.is_empty() && mode.is_none() && vim.is_none() && git.is_none() {
             return None;
         }
         Some(
@@ -2368,6 +2382,7 @@ impl Workspace {
             .children(entries)
             .children(mode)
             .children(vim)
+            .children(git)
             .into_any_element(),
         )
     }
@@ -2545,6 +2560,8 @@ impl Workspace {
             indent_visual_width: self.indent_visual_width,
             deleted_files: self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files),
             config: self.session.config().clone(),
+            git_branch: self.git.branch(),
+            git_origin: self.git.origin().to_owned(),
             hotkeys,
             agents: self.agents_file().map(|file| AgentsInitial {
                 file: file.to_path_buf(),
@@ -2559,6 +2576,7 @@ impl Workspace {
         .detach();
         window.focus(&view.read(cx).focus_handle(cx));
         self.settings_view = Some(view);
+        self.refresh_git(cx);
         cx.notify();
     }
 
@@ -2574,6 +2592,8 @@ impl Workspace {
             SettingsEvent::Close => return self.close_settings(window, cx),
             SettingsEvent::ViewRecovery => return self.open_recovery(window, cx),
             SettingsEvent::ClearRecovery => return self.clear_snapshots(cx),
+            SettingsEvent::GitInit => return self.run_git(git::Run::Init, cx),
+            SettingsEvent::GitRemote(url) => return self.run_git(git::Run::Remote(url.clone()), cx),
             SettingsEvent::RebuildIndex => {
                 if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
                     return;
@@ -2706,13 +2726,19 @@ impl Workspace {
             }
             SettingsEvent::Config(config) => {
                 let excluded_changed = config.excluded != self.session.config().excluded;
+                let interval_changed = config.git.auto_minutes != self.session.config().git.auto_minutes;
                 match self.session.set_config(config.as_ref().clone()) {
-                    Ok(()) if excluded_changed => {
-                        self.set_graph(cx);
-                        self.refresh_search(cx);
-                        self.refresh_unlinked(true, cx);
+                    Ok(()) => {
+                        if excluded_changed {
+                            self.set_graph(cx);
+                            self.refresh_search(cx);
+                            self.refresh_unlinked(true, cx);
+                        }
+                        if interval_changed {
+                            self.schedule_git(cx);
+                        }
+                        self.refresh_git(cx);
                     }
-                    Ok(()) => {}
                     Err(error) => self.report(format!("cannot save the vault settings: {error}"), cx),
                 }
             }
@@ -3063,6 +3089,7 @@ impl Workspace {
 
     /// Folds a batch from the watcher into one session change and one refresh.
     fn apply_events(&mut self, events: Vec<VaultEvent>, cx: &mut Context<Self>) {
+        let had_events = !events.is_empty();
         let mut combined = Change::default();
         let mut rescan = false;
         let has_agent = self.agent_host.is_some();
@@ -3123,6 +3150,10 @@ impl Workspace {
             combined
                 .paths
                 .extend(self.tabs.iter().flat_map(|tab| tab.note_bases.iter().filter_map(|host| host.path().cloned())));
+        }
+        // Git can see edits that don't affect the index (such as an unchanged set of note links).
+        if had_events && !combined.entries && combined.paths.is_empty() {
+            self.refresh_git(cx);
         }
         self.changed(combined, cx);
         for (kind, path) in &emitted {
@@ -3536,6 +3567,7 @@ impl Workspace {
             settings::RightTab::Tags => self.tags.clone().into_any_element(),
             settings::RightTab::Properties => self.properties.clone().into_any_element(),
             settings::RightTab::Footnotes => self.footnotes.clone().into_any_element(),
+            settings::RightTab::Git => self.git_panel(cx).into_any_element(),
         };
         div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
     }
@@ -3751,6 +3783,27 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
+                this.run_git(git::Run::Sync, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitCommit, _, cx| {
+                this.run_git(git::Run::Commit, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPull, _, cx| {
+                this.run_git(git::Run::Pull, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPush, _, cx| {
+                this.run_git(git::Run::Push, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
+                this.run_git(git::Run::Init, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, _, cx| {
+                this.show_right_tab(settings::RightTab::Git, cx);
+                if !this.links_shown {
+                    this.toggle_links(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
                 this.open_about(window, cx);
             }))
@@ -3907,7 +3960,7 @@ impl Workspace {
 
     /// What the status box says, the last message first.
     pub(crate) fn status_entries_for_test(&self, cx: &App) -> Vec<String> {
-        self.status_entries(cx).into_iter().map(|(text, _)| text).collect()
+        self.status_entries(cx).into_iter().map(|(text, _)| text).chain(self.git.status_label()).collect()
     }
 
     pub(crate) fn sidebar_for_test(&self) -> &Entity<Sidebar> {
