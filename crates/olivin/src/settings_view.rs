@@ -590,6 +590,11 @@ impl SettingsView {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
+    pub(crate) fn sync_git_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.config.git.on = on;
+        cx.notify();
+    }
+
     pub(crate) fn update_git(
         &mut self,
         branch: Option<Result<String, olivin_vault::GitError>>,
@@ -712,7 +717,7 @@ impl SettingsView {
         }
     }
 
-    fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
         self.clear_search(cx);
         if self.section != section {

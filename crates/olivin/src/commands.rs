@@ -91,6 +91,8 @@ commands! {
     InsertDate, "editor:insert-date", "Insert current date", None;
     InsertTime, "editor:insert-time", "Insert current time", None;
     OpenFileRecovery, "app:file-recovery", "Open file recovery", None;
+    GitToggle, "git:toggle", "Toggle Git", None;
+    GitOpenSettings, "git:open-settings", "Git settings", None;
     GitSync, "git:sync", "Git: Commit and sync", None;
     GitCommit, "git:commit", "Git: Commit all", None;
     GitPull, "git:pull", "Git: Pull", None;

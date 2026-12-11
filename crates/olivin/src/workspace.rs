@@ -132,7 +132,7 @@ use crate::properties::{PropertiesEvent, PropertiesPanel};
 use crate::properties_all::AllPropertiesEvent;
 use crate::search_panel::{SearchPanel, SearchPanelEvent, SearchPreferences};
 use crate::settings;
-use crate::settings_view::{AgentsInitial, FieldId, Initial, SettingsEvent, SettingsView};
+use crate::settings_view::{AgentsInitial, FieldId, Initial, Section, SettingsEvent, SettingsView};
 use crate::sidebar::{Sidebar, SidebarEvent};
 use crate::switcher::{Switcher, SwitcherEvent};
 use crate::tags::{TagsEvent, TagsPanel};
@@ -1635,8 +1635,17 @@ impl Workspace {
         self.set_properties(cx);
     }
 
+    fn right_tab_available(&self, tab: settings::RightTab) -> bool {
+        tab != settings::RightTab::Git || self.git_enabled()
+    }
+
+    fn available_right_tab(&self, tab: settings::RightTab) -> settings::RightTab {
+        if self.right_tab_available(tab) { tab } else { settings::RightTab::default() }
+    }
+
     /// Shows another tab of the right panel, and keeps the choice.
     fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
+        let tab = self.available_right_tab(tab);
         if tab == settings::RightTab::Git {
             self.refresh_git(cx);
         }
@@ -1671,7 +1680,7 @@ impl Workspace {
         cx.set_global(crate::Translucent(settings.translucent_window));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
-        self.right_tab = settings.right_tab;
+        self.right_tab = self.available_right_tab(settings.right_tab);
         self.set_outline(cx);
         self.set_footnotes(cx);
         self.set_tags(cx);
@@ -2506,8 +2515,22 @@ impl Workspace {
     /// Opens the settings over the workspace, or closes them when they are open.
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_some() {
-            return self.close_settings(window, cx);
+            self.close_settings(window, cx);
+        } else {
+            self.open_settings(window, cx);
         }
+    }
+
+    fn open_git_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_view.is_none() {
+            self.open_settings(window, cx);
+        }
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.open(Section::Git, window, cx));
+        }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.switcher = None;
         self.palette = None;
         let (mentions_in_note, hotkeys) = self
@@ -2725,22 +2748,7 @@ impl Workspace {
                 }
             }
             SettingsEvent::Config(config) => {
-                let excluded_changed = config.excluded != self.session.config().excluded;
-                let interval_changed = config.git.auto_minutes != self.session.config().git.auto_minutes;
-                match self.session.set_config(config.as_ref().clone()) {
-                    Ok(()) => {
-                        if excluded_changed {
-                            self.set_graph(cx);
-                            self.refresh_search(cx);
-                            self.refresh_unlinked(true, cx);
-                        }
-                        if interval_changed {
-                            self.schedule_git(cx);
-                        }
-                        self.refresh_git(cx);
-                    }
-                    Err(error) => self.report(format!("cannot save the vault settings: {error}"), cx),
-                }
+                self.apply_vault_config(config.as_ref().clone(), cx);
             }
             SettingsEvent::Hotkeys(hotkeys) => {
                 if let Some((_, settings)) = &mut self.settings {
@@ -2751,6 +2759,45 @@ impl Workspace {
         }
         self.save_settings(cx);
         cx.notify();
+    }
+
+    fn apply_vault_config(&mut self, config: olivin_vault::VaultConfig, cx: &mut Context<Self>) -> bool {
+        let previous = self.session.config();
+        let excluded_changed = config.excluded != previous.excluded;
+        let git_changed = config.git.on != previous.git.on;
+        let interval_changed = config.git.auto_minutes != previous.git.auto_minutes;
+        let saved = self.session.set_config(config);
+        if let Some(view) = &self.settings_view {
+            view.update(cx, |view, cx| view.sync_git_enabled(self.git_enabled(), cx));
+        }
+        if let Err(error) = saved {
+            self.report(format!("cannot save the vault settings: {error}"), cx);
+            return false;
+        }
+        if excluded_changed {
+            self.set_graph(cx);
+            self.refresh_search(cx);
+            self.refresh_unlinked(true, cx);
+        }
+        if git_changed {
+            self.git_enabled_changed(cx);
+            if !self.right_tab_available(self.right_tab) {
+                self.show_right_tab(settings::RightTab::default(), cx);
+            }
+        }
+        if git_changed || interval_changed {
+            self.schedule_git(cx);
+        }
+        self.refresh_git(cx);
+        true
+    }
+
+    fn toggle_git(&mut self, cx: &mut Context<Self>) {
+        let mut config = self.session.config().clone();
+        config.git.on = !config.git.on;
+        if self.apply_vault_config(config, cx) {
+            self.report(if self.git_enabled() { "Git is on." } else { "Git is off." }, cx);
+        }
     }
 
     fn sync_font_field(&self, field: FieldId, name: &str, cx: &mut Context<Self>) {
@@ -3531,7 +3578,7 @@ impl Workspace {
     /// The right panel: the strip of tabs on top, the tab it shows under it.
     fn right_panel(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme(cx).clone();
-        let strip = RIGHT_TABS.iter().fold(
+        let strip = RIGHT_TABS.iter().filter(|(tab, ..)| self.right_tab_available(*tab)).fold(
             div()
                 .flex()
                 .items_center()
@@ -3783,6 +3830,8 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &keys::GitToggle, _, cx| this.toggle_git(cx)))
+            .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
                 this.run_git(git::Run::Sync, cx);
             }))
@@ -3799,6 +3848,9 @@ impl Workspace {
                 this.run_git(git::Run::Init, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, _, cx| {
+                if !this.require_git(cx) {
+                    return;
+                }
                 this.show_right_tab(settings::RightTab::Git, cx);
                 if !this.links_shown {
                     this.toggle_links(cx);
@@ -3960,7 +4012,7 @@ impl Workspace {
 
     /// What the status box says, the last message first.
     pub(crate) fn status_entries_for_test(&self, cx: &App) -> Vec<String> {
-        self.status_entries(cx).into_iter().map(|(text, _)| text).chain(self.git.status_label()).collect()
+        self.status_entries(cx).into_iter().map(|(text, _)| text).chain(self.git_status_label()).collect()
     }
 
     pub(crate) fn sidebar_for_test(&self) -> &Entity<Sidebar> {

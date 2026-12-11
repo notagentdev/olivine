@@ -213,6 +213,8 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:insert-date",
         "editor:insert-time",
         "app:file-recovery",
+        "git:toggle",
+        "git:open-settings",
         "git:sync",
         "git:commit",
         "git:pull",

@@ -1,5 +1,9 @@
 //! Git commands and views for an open vault. The vault runner owns the Git protocol.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use gpui::{Context, Div, Stateful, Task, div, prelude::*, px};
@@ -16,9 +20,13 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn read(git: &Git) -> Self {
+    fn read(git: &Git, cancelled: &AtomicBool) -> Self {
         let status = git.status();
-        let origin = if status.is_ok() { git.remote().ok().flatten().unwrap_or_default() } else { String::new() };
+        let origin = if status.is_ok() && !cancelled.load(Ordering::Relaxed) {
+            git.remote().ok().flatten().unwrap_or_default()
+        } else {
+            String::new()
+        };
         Self { status, origin }
     }
 }
@@ -30,11 +38,20 @@ pub(super) struct State {
     refresh: bool,
     timer: Option<Task<()>>,
     last_run: Instant,
+    cancelled: Arc<AtomicBool>,
 }
 
 impl State {
     pub(super) fn new(now: Instant) -> Self {
-        Self { snapshot: None, busy: false, probe: None, refresh: false, timer: None, last_run: now }
+        Self {
+            snapshot: None,
+            busy: false,
+            probe: None,
+            refresh: false,
+            timer: None,
+            last_run: now,
+            cancelled: Arc::default(),
+        }
     }
 
     pub(super) fn branch(&self) -> Option<Result<String, GitError>> {
@@ -87,7 +104,33 @@ fn branch(status: &GitStatus) -> &str {
 }
 
 impl Workspace {
+    pub(super) fn git_enabled(&self) -> bool {
+        self.session.config().git.on
+    }
+
+    pub(super) fn require_git(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.git_enabled() {
+            return true;
+        }
+        self.report("Git is off.", cx);
+        false
+    }
+
+    pub(super) fn git_enabled_changed(&mut self, cx: &mut Context<Self>) {
+        if self.git_enabled() {
+            self.git.last_run = cx.background_executor().now();
+        } else {
+            // Cancel queued work, but let a runner call that has already started finish.
+            std::mem::take(&mut self.git.cancelled).store(true, Ordering::Relaxed);
+            self.git.snapshot = None;
+            self.git.refresh = false;
+        }
+    }
+
     pub(super) fn start_git(&mut self, cx: &mut Context<Self>) {
+        if !self.git_enabled() {
+            return;
+        }
         if self.session.config().git.pull_on_open {
             self.run_git(Run::Pull, cx);
         } else {
@@ -101,7 +144,7 @@ impl Workspace {
     pub(super) fn schedule_git(&mut self, cx: &mut Context<Self>) {
         self.git.timer = None;
         let minutes = self.session.config().git.auto_minutes;
-        if minutes == 0 || self.git.busy {
+        if !self.git_enabled() || minutes == 0 || self.git.busy {
             return;
         }
         let elapsed = cx.background_executor().now().saturating_duration_since(self.git.last_run);
@@ -113,19 +156,32 @@ impl Workspace {
     }
 
     pub(super) fn refresh_git(&mut self, cx: &mut Context<Self>) {
+        if !self.git_enabled() {
+            return;
+        }
         if self.git.busy || self.git.probe.is_some() {
             self.git.refresh = true;
             return;
         }
         self.git.refresh = false;
         let git = Git::new(self.vault_root());
+        let cancelled = self.git.cancelled.clone();
         self.git.probe = Some(cx.spawn(async move |this, cx| {
-            let snapshot = cx.background_executor().spawn(async move { Snapshot::read(&git) }).await;
+            let gate = cancelled.clone();
+            let snapshot = cx
+                .background_executor()
+                .spawn(async move { (!gate.load(Ordering::Relaxed)).then(|| Snapshot::read(&git, &gate)) })
+                .await;
             this.update(cx, |this, cx| {
-                // A run has taken this task to wait for it; it will publish its own snapshot.
+                // A run has taken this task to wait for it; it will request its own snapshot.
                 if !this.git.busy {
                     this.git.probe = None;
-                    this.show_git_snapshot(snapshot, cx);
+                    if let Some(snapshot) = snapshot.filter(|_| !cancelled.load(Ordering::Relaxed)) {
+                        this.show_git_snapshot(snapshot, cx);
+                    }
+                    if this.git.refresh {
+                        this.refresh_git(cx);
+                    }
                 }
             })
             .ok();
@@ -133,7 +189,7 @@ impl Workspace {
     }
 
     pub(super) fn run_git(&mut self, run: Run, cx: &mut Context<Self>) {
-        if self.git.busy || matches!(&run, Run::Remote(url) if url == self.git.origin()) {
+        if !self.require_git(cx) || self.git.busy || matches!(&run, Run::Remote(url) if url == self.git.origin()) {
             return;
         }
         if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
@@ -150,27 +206,29 @@ impl Workspace {
         let message = fill(&template, "", &now(), &config.templates);
         let git = Git::new(self.vault_root());
         let probe = self.git.probe.take();
+        let cancelled = self.git.cancelled.clone();
         cx.notify();
         cx.spawn(async move |this, cx| {
             // `git status` may refresh the index. Don't start a mutation while a probe is still running.
             if let Some(probe) = probe {
                 probe.await;
             }
-            let (result, snapshot) = cx
+            let gate = cancelled.clone();
+            let result = cx
                 .background_executor()
-                .spawn(async move {
-                    let result = run.execute(&git, &message);
-                    (result, Snapshot::read(&git))
-                })
+                .spawn(async move { (!gate.load(Ordering::Relaxed)).then(|| run.execute(&git, &message)) })
                 .await;
             this.update(cx, |this, cx| {
                 this.git.busy = false;
                 this.git.last_run = cx.background_executor().now();
                 this.schedule_git(cx);
-                if let Err(error) = result {
+                if let Some(Err(error)) = result
+                    && !cancelled.load(Ordering::Relaxed)
+                {
                     this.report(format!("Git: {error}"), cx);
                 }
-                this.show_git_snapshot(snapshot, cx);
+                this.refresh_git(cx);
+                cx.notify();
             })
             .ok();
         })
@@ -182,14 +240,15 @@ impl Workspace {
         if let Some(view) = &self.settings_view {
             view.update(cx, |view, cx| view.update_git(self.git.branch(), self.git.origin(), cx));
         }
-        if self.git.refresh {
-            self.refresh_git(cx);
-        }
         cx.notify();
     }
 
+    pub(super) fn git_status_label(&self) -> Option<String> {
+        self.git_enabled().then(|| self.git.status_label()).flatten()
+    }
+
     pub(super) fn git_status_button(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let label = self.git.status_label()?;
+        let label = self.git_status_label()?;
         let colors = theme(cx).clone();
         Some(
             named(div(), "status-git")
@@ -224,9 +283,10 @@ impl Workspace {
                     .flex_wrap()
                     .gap_1()
                     .my_2()
-                    .child(self.git_button("git-sync", "Commit and sync", || Run::Sync, cx))
+                    .child(self.git_button("git-commit", "Commit", || Run::Commit, cx))
                     .child(self.git_button("git-pull", "Pull", || Run::Pull, cx))
-                    .child(self.git_button("git-push", "Push", || Run::Push, cx)),
+                    .child(self.git_button("git-push", "Push", || Run::Push, cx))
+                    .child(self.git_button("git-sync", "Commit and sync", || Run::Sync, cx)),
             )
             .when(status.changes.is_empty(), |panel| panel.child(named(div(), "git-no-changes").child("No changes.")))
             .children(status.changes.iter().map(|change| {

@@ -94,6 +94,22 @@ pub(crate) fn menus() -> Vec<Menu> {
                 "app:go-forward",
             ],
         ),
+        menu(
+            "Git",
+            &[
+                "git:toggle",
+                "",
+                "git:commit",
+                "git:pull",
+                "git:push",
+                "git:sync",
+                "",
+                "git:show-changes",
+                "git:init",
+                "",
+                "git:open-settings",
+            ],
+        ),
     ]
 }
 
