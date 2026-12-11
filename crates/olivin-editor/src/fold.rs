@@ -47,14 +47,25 @@ impl Splice {
 
     pub(crate) fn new(text: &str, old: Range<usize>, replacement: &str) -> Self {
         let removed = text.get(old.clone()).unwrap_or_default();
+        let previous = old.start.checked_sub(1).and_then(|i| text.as_bytes().get(i)).copied();
+        let at_end = old.start == text.len();
+        Self::from_parts(old, removed, replacement, previous, at_end)
+    }
+
+    pub(crate) fn from_parts(
+        old: Range<usize>,
+        removed: &str,
+        replacement: &str,
+        previous: Option<u8>,
+        at_end: bool,
+    ) -> Self {
         // Text inside a word cannot change a block prefix or make an empty line.
-        let previous = old.start.checked_sub(1).and_then(|i| text.as_bytes().get(i));
         let word_text = |b: u8| b.is_ascii_alphabetic() || b == b' ';
-        let plain = previous.is_some_and(u8::is_ascii_alphabetic)
+        let plain = previous.is_some_and(|b| b.is_ascii_alphabetic())
             && removed.bytes().all(word_text)
             && replacement.bytes().all(word_text);
-        let append_line = old.start == text.len()
-            && previous == Some(&b'\n')
+        let append_line = at_end
+            && previous == Some(b'\n')
             && replacement.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
             && replacement.bytes().all(word_text);
         Self { end: old.start + replacement.len(), old, plain, append_line, reload: false }

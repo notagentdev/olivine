@@ -9,10 +9,33 @@ use crate::carets::{self, Caret};
 /// How many undo steps are kept.
 pub const MAX_UNDO: usize = 200;
 
-/// One undo step.
+/// One replacement, at its offset when the edit was made.
 #[derive(Clone, Debug)]
-struct Snapshot {
-    text: String,
+struct Change {
+    start: usize,
+    old: String,
+    new: String,
+}
+
+impl Change {
+    fn new(text: &str, range: Range<usize>, replacement: &str) -> Self {
+        Self { start: range.start, old: text.get(range).unwrap_or_default().to_owned(), new: replacement.to_owned() }
+    }
+
+    fn reverse(&self, text: &mut String, base: usize) {
+        let start = self.start - base;
+        text.replace_range(start..start + self.new.len(), &self.old);
+    }
+
+    fn apply(&self, text: &mut String) {
+        text.replace_range(self.start..self.start + self.old.len(), &self.new);
+    }
+}
+
+/// One undo step. The offsets record the selection to restore when replayed.
+#[derive(Clone, Debug)]
+struct Step {
+    changes: Vec<Change>,
     anchor: usize,
     head: usize,
 }
@@ -20,7 +43,7 @@ struct Snapshot {
 #[derive(Clone, Debug)]
 struct Batch {
     main: Caret,
-    before: Option<Snapshot>,
+    changes: Vec<Change>,
     start: usize,
     suffix: usize,
     steps: Vec<(Range<usize>, usize)>,
@@ -40,8 +63,8 @@ pub struct Buffer {
     extra: Vec<Caret>,
     batch: Option<Batch>,
     pub(crate) last_batch: bool,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The last edit was a single typed character, so the next one joins it.
     merging: bool,
     /// Whether a modal Insert command has already recorded its undo step.
@@ -226,22 +249,18 @@ impl Buffer {
         self.merging = false;
     }
 
-    /// Pushes the current state as an undo step, unless it continues the last one.
+    /// Starts an undo step unless the replacement continues the last one.
     fn record(&mut self, merging: bool) {
-        if self.insert_undo == Some(true) || (self.insert_undo.is_none() && merging && self.merging) {
+        if self.insert_undo.unwrap_or(merging && self.merging) {
             return;
         }
         self.merging = merging;
-        self.push_undo(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        self.push_undo(self.active());
     }
 
-    fn push_undo(&mut self, before: Snapshot) {
-        if let Some(recorded) = &mut self.insert_undo
-            && std::mem::replace(recorded, true)
-        {
-            return;
-        }
-        self.undo.push(before);
+    fn push_undo(&mut self, caret: Caret) {
+        self.insert_undo = self.insert_undo.map(|_| true);
+        self.undo.push(Step { changes: Vec::new(), anchor: caret.anchor, head: caret.head });
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
@@ -251,7 +270,7 @@ impl Buffer {
     pub(crate) fn begin_batch(&mut self, merge_undo: bool) {
         self.batch = Some(Batch {
             main: self.active(),
-            before: None,
+            changes: Vec::new(),
             start: self.text.len(),
             suffix: self.text.len(),
             steps: Vec::new(),
@@ -279,18 +298,37 @@ impl Buffer {
     }
 
     pub(crate) fn finish_batch(&mut self) {
-        let Some(batch) = self.batch.take() else { return };
-        let Some(before) = batch.before else { return };
-        let old = batch.start..before.text.len() - batch.suffix;
-        let new = batch.start..self.text.len() - batch.suffix;
-        self.last_splice =
-            Some(crate::fold::Splice::new(&before.text, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
-        self.last_edit = Some((new, before.text.get(old).unwrap_or_default().to_owned()));
+        let Some(batch) = self.batch.take().filter(|batch| !batch.changes.is_empty()) else { return };
+        // Metadata needs the bounding span. History keeps the individual changes
+        // so it does not retain the unchanged text between distant carets.
+        let mut removed = self.text.get(batch.start..self.text.len() - batch.suffix).unwrap_or_default().to_owned();
+        for change in batch.changes.iter().rev() {
+            change.reverse(&mut removed, batch.start);
+        }
+        self.describe_batch(batch.start, batch.suffix, removed);
         self.version += 1;
         self.last_batch = true;
-        if !batch.merge_undo {
-            self.push_undo(before);
+        if !batch.merge_undo && self.insert_undo != Some(true) {
+            self.push_undo(batch.main);
         }
+        if let Some(step) = self.undo.last_mut() {
+            step.changes.extend(batch.changes);
+        }
+    }
+
+    fn describe_batch(&mut self, start: usize, suffix: usize, removed: String) {
+        let new = start..self.text.len() - suffix;
+        let replacement = self.text.get(new.clone()).unwrap_or_default();
+        let previous = start.checked_sub(1).and_then(|i| self.text.as_bytes().get(i)).copied();
+        let at_end = removed.is_empty() && suffix == 0;
+        self.last_splice = Some(crate::fold::Splice::from_parts(
+            start..start + removed.len(),
+            &removed,
+            replacement,
+            previous,
+            at_end,
+        ));
+        self.last_edit = Some((new, removed));
     }
 
     fn replace_with(&mut self, range: Range<usize>, text: &str, merging: bool) -> bool {
@@ -299,22 +337,21 @@ impl Buffer {
         if start == end && text.is_empty() {
             return false;
         }
+        let change = Change::new(&self.text, start..end, text);
         if let Some(batch) = &mut self.batch {
-            batch.before.get_or_insert_with(|| Snapshot {
-                text: self.text.clone(),
-                anchor: batch.main.anchor,
-                head: batch.main.head,
-            });
             batch.start = batch.start.min(start);
             batch.suffix = batch.suffix.min(self.text.len() - end);
             batch.steps.push((start..end, text.len()));
+            batch.changes.push(change);
         } else {
             self.collapse();
             self.last_batch = false;
             self.record(merging);
             self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
-            self.last_edit =
-                Some((start..start + text.len(), self.text.get(start..end).unwrap_or_default().to_owned()));
+            self.last_edit = Some((start..start + text.len(), change.old.clone()));
+            if let Some(step) = self.undo.last_mut() {
+                step.changes.push(change);
+            }
             self.version += 1;
         }
         self.text.replace_range(start..end, text);
@@ -346,20 +383,20 @@ impl Buffer {
     pub(crate) fn amend_batch(&mut self, range: Range<usize>, text: &str, map: impl Fn(usize) -> usize) {
         let Some((at, removed)) = self.last_edit.take() else { return };
         let start = at.start.min(range.start);
-        let suffix = self.text.len() - at.end.max(range.end);
-        let mut before = self.text.clone();
-        before.replace_range(at, &removed);
+        let end = at.end.max(range.end);
+        let suffix = self.text.len() - end;
+        let mut before = self.text.get(start..end).unwrap_or_default().to_owned();
+        before.replace_range(at.start - start..at.end - start, &removed);
         let mut carets = self.take_carets();
+        if let Some(step) = self.undo.last_mut() {
+            step.changes.push(Change::new(&self.text, range.clone(), text));
+        }
         self.text.replace_range(range, text);
         for caret in &mut carets {
             caret.map(&map);
         }
         self.set_carets(carets);
-        let old = start..before.len() - suffix;
-        let new = start..self.text.len() - suffix;
-        self.last_splice =
-            Some(crate::fold::Splice::new(&before, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
-        self.last_edit = Some((new, before.get(old).unwrap_or_default().to_owned()));
+        self.describe_batch(start, suffix, before);
     }
 
     pub(crate) fn keep_composing(&mut self, changed: bool) {
@@ -523,29 +560,39 @@ impl Buffer {
 
     pub fn undo(&mut self) -> bool {
         self.collapse();
-        let Some(snapshot) = self.undo.pop() else {
+        let Some(mut step) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
-        self.restore(snapshot);
+        self.restore(&mut step, true);
+        self.redo.push(step);
         true
     }
 
     pub fn redo(&mut self) -> bool {
         self.collapse();
-        let Some(snapshot) = self.redo.pop() else {
+        let Some(mut step) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
-        self.restore(snapshot);
+        self.restore(&mut step, false);
+        self.undo.push(step);
         true
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.last_splice = crate::fold::Splice::between(&self.text, &snapshot.text);
-        self.text = snapshot.text;
-        self.anchor = self.clamp_offset(snapshot.anchor);
-        self.head = self.clamp_offset(snapshot.head);
+    fn restore(&mut self, step: &mut Step, undo: bool) {
+        // Compare both versions for the same minimal splice used by the folds.
+        let before = self.text.clone();
+        if undo {
+            for change in step.changes.iter().rev() {
+                change.reverse(&mut self.text, 0);
+            }
+        } else {
+            for change in &step.changes {
+                change.apply(&mut self.text);
+            }
+        }
+        self.last_splice = crate::fold::Splice::between(&before, &self.text);
+        self.anchor = self.clamp_offset(std::mem::replace(&mut step.anchor, self.anchor));
+        self.head = self.clamp_offset(std::mem::replace(&mut step.head, self.head));
         self.merging = false;
         self.insert_undo = self.insert_undo.map(|_| false);
         self.version += 1;
@@ -950,6 +997,34 @@ mod tests {
         assert!(buffer.redo());
         assert_eq!(buffer.text(), "abcd");
         assert_eq!(buffer.cursor(), 4);
+    }
+
+    #[test]
+    fn history_retains_only_the_replaced_bytes() {
+        let note = "x".repeat(32_768);
+        let mut buffer = buffer(&note);
+        for _ in 0..MAX_UNDO {
+            buffer.move_to(1, false);
+            assert!(buffer.insert("a"));
+        }
+        buffer.begin_batch(false);
+        assert!(buffer.replace_range(note.len()..note.len(), "b"));
+        assert!(buffer.replace_range(0..1, "c"));
+        buffer.finish_batch();
+        let caret_after_batch = buffer.cursor();
+        let edited = buffer.text().to_owned();
+        let payload = |steps: &[Step]| {
+            steps.iter().flat_map(|step| &step.changes).map(|change| change.old.len() + change.new.len()).sum::<usize>()
+        };
+        assert_eq!(buffer.undo_depth(), MAX_UNDO);
+        assert_eq!(payload(&buffer.undo), MAX_UNDO + 2);
+        assert!(buffer.undo());
+        assert_eq!(payload(&buffer.redo), 3);
+        assert_eq!(buffer.cursor(), 2);
+        assert!(buffer.text().starts_with('x'));
+        assert!(buffer.redo());
+        assert_eq!(buffer.cursor(), caret_after_batch);
+        assert_eq!(buffer.text(), edited);
     }
 
     #[test]
