@@ -4,6 +4,7 @@ mod config;
 mod daily;
 mod dates;
 mod error;
+mod git;
 mod registry;
 mod snapshots;
 mod synthetic;
@@ -16,16 +17,19 @@ mod config_tests;
 #[cfg(test)]
 mod dates_tests;
 #[cfg(test)]
+mod git_tests;
+#[cfg(test)]
 mod snapshots_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod vault_files_tests;
 
-pub use config::{AttachmentPlace, DailyNotes, NewNotePlace, Recovery, Templates, UniqueNotes, VaultConfig};
+pub use config::{AttachmentPlace, DailyNotes, GitSync, NewNotePlace, Recovery, Templates, UniqueNotes, VaultConfig};
 pub use daily::{daily_note_date, daily_note_path};
 pub use dates::{Date, Moment, days_in_month, format, moment_at, now, parse_date};
 pub use error::VaultError;
+pub use git::{ChangeKind, Git, GitChange, GitError, GitStatus, Synced};
 pub use registry::{KnownVault, VaultRegistry};
 pub use snapshots::{Snapshot, Snapshots};
 pub use synthetic::{GenSummary, generate_vault};
