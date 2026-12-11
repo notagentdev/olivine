@@ -83,7 +83,7 @@ impl TerminalView {
         let key_focus = focus.clone();
         let intercept = cx.intercept_keystrokes(move |event, window, cx| {
             if key_focus.is_focused(window) {
-                let _ = view.update(cx, |view, cx| view.intercept_key(&event.keystroke, cx));
+                let _ = view.update(cx, |view, cx| view.intercept_key(event, window, cx));
             }
         });
         let _subscriptions = [
@@ -290,7 +290,6 @@ impl Render for TerminalView {
             .overflow_hidden()
             .track_focus(&self.focus)
             .key_context("Terminal")
-            .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
             .on_mouse_move(cx.listener(Self::mouse_move))
