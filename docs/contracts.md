@@ -4994,3 +4994,6 @@ for the address of `origin` (`settings-git-remote`), written with `Git::set_remo
   the note; the next "Commit and sync" commits the merge.
 - Not in the set: a history view, a diff view, staging single files, line authorship, branches, clone, submodules,
   a password dialog (credentials come from Git's credential helper or the SSH agent).
+- The section `git` is `olivin_vault::GitSync { auto_minutes: u32, pull_on_open: bool, message: String }`, the field
+  `git` of `VaultConfig`, read and written as the section `recovery` is; `auto_minutes` 0 is a valid value (off), an
+  empty `message` is read as the default.
