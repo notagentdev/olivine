@@ -95,12 +95,14 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
         TabKind::Base(_) => "base",
         TabKind::Graph(_) => "graph",
         TabKind::Web(_) => "web",
+        TabKind::Panel(_) => "panel",
         TabKind::Empty => "empty",
         TabKind::File(_) => "file",
         TabKind::Parked => match &tab.target {
             Target::Graph => "graph",
             Target::Web(_) => "web",
             Target::Empty => "empty",
+            Target::Panel(_) => "panel",
             Target::File(path) => {
                 if base_tab::is_base(path) {
                     "base"

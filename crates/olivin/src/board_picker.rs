@@ -153,6 +153,7 @@ impl Workspace {
             | TabKind::Base(_)
             | TabKind::Graph(_)
             | TabKind::Web(_)
+            | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::Parked => None,
         }

@@ -30,6 +30,7 @@ struct Layout {
     links_width: f32,
     links_shown: bool,
     right_tab: settings::RightTab,
+    docks: Docks,
 }
 
 fn index(value: &Value) -> Option<usize> {
@@ -59,6 +60,7 @@ impl GroupLayout {
             .map(|tab| match tab.as_str() {
                 Some("graph") => Some(Target::Graph),
                 Some(file) => VaultPath::new(file).map(Target::File),
+                None if tab.get("panel").is_some() => PanelKind::decode(tab.get("panel")?).map(Target::Panel),
                 None => Some(Target::Web(tab.get("web")?.as_str()?.to_owned())),
             })
             .collect::<Option<_>>()?;
@@ -100,13 +102,25 @@ impl Layout {
         let width = |key| {
             number(value.get(key)?).map(|width| width.clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH))
         };
+        let right_tab = settings::RightTab::from_name(value.get("right_tab")?.as_str()?)?;
+        let docks = match value.get("docks") {
+            Some(value) => Docks::decode(value)?,
+            None => Docks::legacy(right_tab),
+        };
+        if !docks.valid(groups.iter().flat_map(|group| &group.tabs).filter_map(|tab| match tab {
+            Target::Panel(panel) => Some(*panel),
+            _ => None,
+        })) {
+            return None;
+        }
         Some(Self {
             groups,
             focused,
             sidebar_width: width("sidebar_width")?,
             links_width: width("links_width")?,
             links_shown: value.get("links_shown")?.as_bool()?,
-            right_tab: settings::RightTab::from_name(value.get("right_tab")?.as_str()?)?,
+            right_tab,
+            docks,
         })
     }
 
@@ -125,6 +139,7 @@ impl Layout {
                     Target::File(path) => Some(json!(path.as_str())),
                     Target::Graph => Some(json!("graph")),
                     Target::Web(address) => Some(json!({ "web": address })),
+                    Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
                     Target::Empty => None,
                 })
                 .collect();
@@ -166,6 +181,11 @@ impl Layout {
         layout.insert("links_width".into(), json!(self.links_width));
         layout.insert("links_shown".into(), json!(self.links_shown));
         layout.insert("right_tab".into(), json!(self.right_tab.as_str()));
+        if self.docks == Docks::legacy(self.right_tab) {
+            layout.remove("docks");
+        } else {
+            layout.insert("docks".into(), self.docks.encode());
+        }
         Value::Object(layout)
     }
 }
@@ -327,6 +347,7 @@ impl Workspace {
             links_width: self.links_width,
             links_shown: self.links_shown,
             right_tab: self.right_tab,
+            docks: self.docks.clone(),
         }
     }
 
@@ -350,14 +371,12 @@ impl Workspace {
     ) -> Option<Vec<Option<GroupId>>> {
         self.layouts.building = true;
         let applied = self.build_groups(layout.groups, layout.focused, startup, window, cx);
-        if applied.is_some() {
-            self.sidebar_width = layout.sidebar_width;
-            self.links_width = layout.links_width;
-            self.links_shown = layout.links_shown;
-            self.right_tab = self.available_right_tab(layout.right_tab);
-            self.update_active(window, cx);
-            self.set_tags(cx);
-        }
+        self.docks = layout.docks;
+        self.sidebar_width = layout.sidebar_width;
+        self.links_width = layout.links_width;
+        self.links_shown = layout.links_shown;
+        self.sync_right_tab();
+        self.update_active(window, cx);
         self.layouts.building = false;
         applied
     }

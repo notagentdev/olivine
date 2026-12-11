@@ -64,8 +64,11 @@ fn active_index(len: usize, active: Option<usize>) -> Option<usize> {
     active.filter(|index| *index < len)
 }
 
+type TabBounds = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
 pub struct TabBar {
     tabs: Vec<TabLabel>,
+    hidden: Option<usize>,
     active: Option<usize>,
     focused: bool,
     group: Option<usize>,
@@ -74,7 +77,7 @@ pub struct TabBar {
     /// A press on a tab that may still become a drag.
     press: Option<Press>,
     /// Where the tabs were painted, in tab order.
-    rects: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    rects: TabBounds,
     /// The tab to bring into view in the next frame.
     reveal: Option<usize>,
     /// Where a dragged tab would go, drawn as a line; the workspace decides.
@@ -97,6 +100,7 @@ impl TabBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
+            hidden: None,
             active: None,
             focused: true,
             group: None,
@@ -111,6 +115,13 @@ impl TabBar {
 
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>) {
         self.set_group_tabs(tabs, active, true, None, cx);
+    }
+
+    pub(crate) fn set_hidden(&mut self, hidden: Option<usize>, cx: &mut Context<Self>) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_title_bar(&mut self, title_bar: Option<&TitleBar>, cx: &mut Context<Self>) {
@@ -211,7 +222,7 @@ impl TabBar {
             // Where the tab is, for the place a dragged tab would take.
             {
                 let rects = self.rects.clone();
-                canvas(move |bounds, _, _| rects.borrow_mut().push(bounds), |_, _, _, _: &mut gpui::App| {})
+                canvas(move |bounds, _, _| rects.borrow_mut().push((index, bounds)), |_, _, _, _: &mut gpui::App| {})
                     .absolute()
                     .size_full()
             },
@@ -268,7 +279,7 @@ impl TabBar {
     pub(crate) fn drag_start(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
         let press = self.press.as_mut()?;
         if !press.moved {
-            if (position - press.start).magnitude() <= DRAG_THRESHOLD {
+            if (position - press.start).magnitude() < DRAG_THRESHOLD {
                 return None;
             }
             press.moved = true;
@@ -279,7 +290,11 @@ impl TabBar {
 
     /// The place a tab dropped at `x` takes: before the first tab the pointer is left of.
     pub(crate) fn place_at(&self, x: Pixels) -> usize {
-        self.rects.borrow().iter().filter(|bounds| bounds.origin.x + bounds.size.width < x).count()
+        self.rects
+            .borrow()
+            .iter()
+            .find_map(|(index, bounds)| (x <= bounds.origin.x + bounds.size.width).then_some(*index))
+            .unwrap_or(self.tabs.len())
     }
 
     /// Shows the line where a dragged tab would go, or none.
@@ -348,6 +363,9 @@ impl Render for TabBar {
         for (index, label) in self.tabs.iter().enumerate() {
             if place == Some(index) {
                 tabs.push(Self::place_line(&theme));
+            }
+            if self.hidden == Some(index) {
+                continue;
             }
             tabs.extend(self.divider(index, &theme));
             if reveal == Some(index) {

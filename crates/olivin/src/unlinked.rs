@@ -9,10 +9,9 @@ use gpui::{Context, Window};
 use olivin_core::VaultPath;
 use olivin_index::LineHit;
 
-use super::Workspace;
+use super::{PanelKind, Workspace};
 use crate::embeds::Part;
 use crate::links::LinksPanelEvent;
-use crate::settings::RightTab;
 
 const LIMIT: usize = 200;
 const STALE: &str = "The note changed: search again";
@@ -31,9 +30,8 @@ impl Workspace {
     pub(super) fn refresh_unlinked(&mut self, changed: bool, cx: &mut Context<Self>) {
         #[cfg(test)]
         let started = Instant::now();
-        let target = if self.links_shown && self.right_tab == RightTab::Links && !self.links.read(cx).unlinked_folded()
-        {
-            self.active_note()
+        let target = if self.panel_shown(PanelKind::Links) && !self.links.read(cx).unlinked_folded() {
+            self.panel_note().and_then(super::Tab::path).cloned()
         } else {
             None
         };

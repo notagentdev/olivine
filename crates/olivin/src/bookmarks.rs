@@ -19,7 +19,7 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, icon_button, the
 use olivin_vault::{Entry, Vault};
 use serde_json::{Map, Value};
 
-use super::{Tab, Target, Workspace, composer};
+use super::{PanelKind, Tab, Target, Workspace, composer};
 use crate::graph_bar::GraphMode;
 use crate::named;
 use crate::sidebar::menu_at;
@@ -413,7 +413,7 @@ pub(super) struct BookmarksPanel {
     missing: HashSet<VaultPath>,
     rows: Rc<Vec<Row>>,
     scroll: UniformListScrollHandle,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// Where the panel was last drawn, in window coordinates.
     area: Rc<RefCell<Bounds<Pixels>>>,
     /// The bookmark whose menu is open, and where the menu sits.
@@ -996,9 +996,7 @@ impl Workspace {
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reveal(path, cx));
             }
             BookmarksEvent::Open(Kind::Search(query)) => {
-                if self.search.is_none() {
-                    self.toggle_search(window, cx);
-                }
+                self.show_panel(PanelKind::Search, window, cx);
                 if let Some(search) = self.search.clone() {
                     search.update(cx, |search, cx| search.set_query(query.clone(), cx));
                 }
@@ -1024,10 +1022,7 @@ impl Workspace {
 
     /// Takes the place of the file tree (and of the search panel) and gets the keys.
     pub(super) fn show_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_search(window, cx);
-        self.bookmarks_shown = true;
-        window.focus(&self.bookmarks.read(cx).focus);
-        cx.notify();
+        self.show_panel(PanelKind::Bookmarks, window, cx);
     }
 
     /// Tells the tree which files are bookmarked and the panel which of them are gone.
@@ -1053,7 +1048,9 @@ impl Workspace {
                 GraphMode::Vault => self.bookmark(Kind::Graph, cx),
                 GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
             },
-            Some(Target::Empty | Target::Web(_)) | None => self.report("Only a file can be bookmarked", cx),
+            Some(Target::Empty | Target::Web(_) | Target::Panel(_)) | None => {
+                self.report("Only a file can be bookmarked", cx)
+            }
         }
     }
 
@@ -1153,6 +1150,6 @@ impl Workspace {
     }
 
     pub(crate) fn bookmarks_shown_for_test(&self) -> bool {
-        self.bookmarks_shown
+        self.panel_shown(PanelKind::Bookmarks)
     }
 }

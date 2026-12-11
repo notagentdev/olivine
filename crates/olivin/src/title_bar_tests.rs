@@ -172,13 +172,15 @@ fn mac_traffic_lights_shift_the_content_except_in_fullscreen(cx: &mut TestAppCon
 }
 
 #[gpui::test]
-fn one_tab_strip_spans_the_centre_up_to_the_links_panel_or_toggle(cx: &mut TestAppContext) {
+fn one_tab_strip_spans_the_centre_up_to_the_dock_icons_or_toggle(cx: &mut TestAppContext) {
     for platform in [Platform::Mac, Platform::Windows, Platform::Linux] {
         let fixture = Fixture::new(&[("a.md", "one"), ("b.md", "two")]);
         let (_, cx) = start(cx, &fixture, open(&fixture), TitleBar::new(platform, WindowFrame::Custom));
         let strip = bounds(cx, "group-0-strip");
         assert_eq!(strip.left(), bounds(cx, "splitter-left").right());
-        assert_eq!(strip.right(), bounds(cx, "splitter-right").left());
+        let panel = bounds(cx, "splitter-right").left();
+        let dock_icons = bounds(cx, "right-tab-links").left();
+        assert_eq!(strip.right(), panel.min(dock_icons));
 
         click(cx, "links-toggle");
         repaint(cx);
