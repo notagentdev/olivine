@@ -267,14 +267,22 @@ impl Vault {
     /// Moves a file or folder, creating missing parent folders. Links in other
     /// notes are not rewritten.
     pub fn rename(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError> {
+        let source = from.to_fs(&self.root);
         let target = to.to_fs(&self.root);
         if target.try_exists()? {
+            if from != to
+                && from.parent() == to.parent()
+                && from.file_name().to_lowercase() == to.file_name().to_lowercase()
+                && same_file(&source, &target).unwrap_or(false)
+            {
+                return rename_case(&source, &target, to);
+            }
             return Err(VaultError::AlreadyExists(to.clone()));
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        Ok(fs::rename(from.to_fs(&self.root), &target)?)
+        Ok(fs::rename(source, target)?)
     }
 
     /// Moves a file or folder into `.trash/`, never deleting it for good. A name
@@ -310,6 +318,53 @@ impl Vault {
     pub fn watch(&self, on_event: impl Fn(VaultEvent) + Send + 'static) -> Result<Watcher, VaultError> {
         watch::spawn(self.root.clone(), on_event)
     }
+}
+
+/// Whether both paths resolve to the same file or directory, by file system identity.
+#[cfg(unix)]
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// Whether both paths resolve to the same file or directory, by file system identity.
+#[cfg(windows)]
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    // Stable std does not expose the Windows file index.
+    same_file::is_same_file(a, b)
+}
+
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn rename_case(source: &Path, target: &Path, to: &VaultPath) -> Result<(), VaultError> {
+    let parent = source.parent().ok_or_else(|| io::Error::other("source has no parent folder"))?;
+    // Some file systems treat a direct rename to the same file as a no-op.
+    let staging = tempfile::Builder::new().prefix(".olivin-rename-").tempdir_in(parent)?;
+    let pending = staging.path().join("entry");
+    fs::rename(source, &pending)?;
+    let result = (|| {
+        // If the target still exists it is a separate entry (e.g. a hard link).
+        if entry_exists(target)? {
+            return Err(VaultError::AlreadyExists(to.clone()));
+        }
+        Ok(fs::rename(&pending, target)?)
+    })();
+    if let Err(error) = result {
+        if matches!(entry_exists(source), Ok(false)) && fs::rename(&pending, source).is_ok() {
+            return Err(error);
+        }
+        // If restoring the old name is impossible, leave the original intact.
+        let _ = staging.keep();
+        return Err(io::Error::other(format!("{error}; the original is at {}", pending.display())).into());
+    }
+    Ok(())
 }
 
 /// True for a path with any segment that starts with a dot: invisible to `scan`
