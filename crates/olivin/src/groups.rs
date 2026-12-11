@@ -582,7 +582,6 @@ impl Workspace {
         if removed {
             self.layout_changed(cx);
         }
-        self.prepare_shown_search(window, cx);
     }
 
     pub(super) fn update_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -2458,9 +2458,6 @@ impl Workspace {
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Panel(PanelKind::Search), .. }) => {
-                self.search.as_ref().map_or_else(|| self.chrome.clone(), |search| search.focus_handle(cx))
-            }
             Some(Tab {
                 kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
                 ..
@@ -2872,7 +2869,7 @@ impl Workspace {
             } else {
                 self.refresh_group_bars(cx);
             }
-            self.panels_changed(window, cx);
+            self.panels_changed(cx);
         }
         if git_changed || interval_changed {
             self.schedule_git(cx);
@@ -2900,12 +2897,6 @@ impl Workspace {
             self.dismiss_search(window, cx);
         } else {
             self.show_panel(PanelKind::Search, window, cx);
-        }
-    }
-
-    fn prepare_shown_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.panel_shown(PanelKind::Search) {
-            self.ensure_search(window, cx);
         }
     }
 
@@ -3734,6 +3725,9 @@ impl Workspace {
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
+        if self.panel_shown(PanelKind::Search) {
+            self.ensure_search(window, cx);
+        }
         let left_shown = self.dock_shown(Side::Left);
         let links_shown = self.dock_shown(Side::Right);
         let left = self.dock_body(Side::Left, window, cx);

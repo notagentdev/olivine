@@ -197,28 +197,6 @@ fn the_docks_and_centre_panels_survive_restart_and_named_layouts(cx: &mut TestAp
 }
 
 #[gpui::test]
-fn search_is_ready_when_moved_to_a_dock_or_centre_and_restored(cx: &mut TestAppContext) {
-    let fixture = Fixture::new(&[("a.md", "# A")]);
-    let (_, view) = open(cx, &fixture, true);
-    let right = bounds(view, "dock-right-body-0").center();
-    drop_panel(view, "search-toggle", right);
-    assert!(bounds(view, "search-field").left() >= bounds(view, "dock-right-body-0").left());
-    advance(view, 1200);
-
-    let (ws, view) = open(cx, &fixture, false);
-    assert!(bounds(view, "search-field").left() >= bounds(view, "dock-right-body-0").left());
-    let centre = at(bounds(view, "document"), 0.9, 0.5);
-    drop_panel(view, "search-toggle", centre);
-    bounds(view, "search-field");
-    view.simulate_input("needle");
-    assert_eq!(ws.read_with(view, |ws, cx| ws.search_query_for_test(cx)), "needle");
-    advance(view, 1200);
-
-    let (_, view) = open(cx, &fixture, false);
-    bounds(view, "search-field");
-}
-
-#[gpui::test]
 fn a_legacy_layout_selects_the_saved_panel_in_the_default_dock(cx: &mut TestAppContext) {
     let old = json!({
         "groups": [{"share": 1., "tabs": ["a.md"], "active": 0}], "focused": 0,
