@@ -79,16 +79,24 @@ impl Vault {
     }
 
     pub fn times(&self, path: &VaultPath) -> Times {
+        self.times_with(path, |path| fs::symlink_metadata(path))
+    }
+
+    pub(crate) fn times_with(
+        &self,
+        path: &VaultPath,
+        mut stat: impl FnMut(&Path) -> io::Result<fs::Metadata>,
+    ) -> Times {
         let mut current = self.root.clone();
+        let mut last = None;
         for part in path.as_str().split('/') {
             current.push(part);
-            match fs::symlink_metadata(&current) {
-                Ok(metadata) if !metadata.file_type().is_symlink() => {}
+            match stat(&current) {
+                Ok(metadata) if !metadata.is_symlink() => last = Some(metadata),
                 _ => return Times::default(),
             }
         }
-        fs::metadata(current)
-            .map(|metadata| Times { modified: metadata.modified().ok(), created: metadata.created().ok() })
+        last.map(|metadata| Times { modified: metadata.modified().ok(), created: metadata.created().ok() })
             .unwrap_or_default()
     }
 

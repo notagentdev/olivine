@@ -26,6 +26,28 @@ fn file_times_and_missing_file() {
     assert_eq!(vault.times(&path("missing.md")), Times::default());
 }
 
+#[test]
+fn times_reuses_the_leaf_stat_after_checking_each_component() {
+    let (_dir, vault) = new_vault();
+    let note = path("folder/a.md");
+    let leaf = note.to_fs(vault.root());
+    vault.write(&note, "text").unwrap();
+    let expected = vault.times(&note);
+    assert!(expected.modified.is_some());
+    let mut calls = Vec::new();
+    let actual = vault.times_with(&note, |path| {
+        calls.push(path.to_path_buf());
+        let metadata = fs::symlink_metadata(path)?;
+        if path == leaf {
+            // The final stat still describes the note even if it goes away.
+            fs::remove_file(path)?;
+        }
+        Ok(metadata)
+    });
+    assert_eq!(actual, expected);
+    assert_eq!(calls, [vault.root().join("folder"), leaf]);
+}
+
 #[cfg(unix)]
 #[test]
 fn times_do_not_follow_symlinks() {
