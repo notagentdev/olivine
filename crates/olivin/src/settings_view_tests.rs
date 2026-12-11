@@ -511,16 +511,20 @@ fn the_theme_is_chosen(cx: &mut TestAppContext) {
         assert!(row.top() >= bottom, "separate row for {name}");
         bottom = row.bottom();
     }
+    reveal(cx, "settings-theme-light");
     click_on(cx, "settings-theme-light");
     assert_eq!(theme_mode(cx), ThemeMode::Light);
     assert_eq!(saved(&setup)["theme"], "light");
+    reveal(cx, "settings-theme-dark");
     click_on(cx, "settings-theme-dark");
     assert_eq!(theme_mode(cx), ThemeMode::Dark);
     assert_eq!(saved(&setup)["theme"], "dark");
+    reveal(cx, "settings-theme-dracula");
     click_on(cx, "settings-theme-dracula");
     assert_eq!(theme_mode(cx), ThemeMode::Named("dracula".into()));
     assert_eq!(cx.read(|app| theme(app).background), gpui::rgb(0x21222c).into());
     assert_eq!(saved(&setup)["theme"], "dracula");
+    reveal(cx, "settings-theme-my-theme");
     click_on(cx, "settings-theme-my-theme");
     assert_eq!(cx.read(|app| theme(app).background), gpui::rgb(0xeceff4).into());
     assert_eq!(saved(&setup)["theme"], "my-theme");
@@ -1918,4 +1922,73 @@ fn agents_failed_start_and_failed_save_show_their_errors(cx: &mut TestAppContext
     let view = open_agents_section(cx, &agents);
     click_on(cx, "settings-agents-enabled");
     assert!(cx.read(|app| view.read(app).agent_save_error_for_test()).is_some());
+}
+
+/// The controls of the page "Appearance", from its top to its bottom.
+fn appearance_controls(cx: &VisualTestContext) -> Vec<String> {
+    let mut keys = vec!["settings-theme-system".to_owned()];
+    let themes: Vec<String> =
+        cx.read(|app| theme_catalog(app).names().map(|name| format!("settings-theme-{name}")).collect());
+    keys.extend(themes);
+    keys.extend(
+        Hue::ALL
+            .map(Some)
+            .into_iter()
+            .chain([None])
+            .map(|hue| format!("settings-accent-{}", hue.map_or("default", Hue::as_str))),
+    );
+    keys.extend(
+        [
+            "interface-font",
+            "text-font",
+            "monospace-font",
+            "font-size-less",
+            "font-size-value",
+            "font-size-more",
+            "translucent-window",
+        ]
+        .map(|key| format!("settings-{key}")),
+    );
+    keys
+}
+
+#[gpui::test]
+fn the_close_button_stands_in_a_bar_and_the_page_is_cut_below_it(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "appearance");
+    let bar = bounds(cx, "settings-bar");
+    let close = bounds(cx, "settings-close");
+    let page = bounds(cx, "settings-body");
+    assert_eq!(bar.size.height, px(44.));
+    assert_eq!(close.origin.y - bar.origin.y, px(12.));
+    assert_eq!(bar.bottom_right().x - close.bottom_right().x, px(12.));
+    assert_eq!(page.origin.y, bar.bottom_right().y, "the page starts at the lower edge of the bar");
+    assert!(page.origin.y >= close.bottom_right().y, "the page starts below the close button");
+
+    // Scroll a row of the page up to where the close button stands: the page is cut there.
+    let mut passed = false;
+    for _ in 0..60 {
+        scroll_settings_body(cx, -10.);
+        if bounds(cx, "settings-theme-dark").intersects(&close) {
+            passed = true;
+            break;
+        }
+    }
+    assert!(passed, "a row of the page passes the close button");
+    assert_eq!(bounds(cx, "settings-close"), close, "the bar holds the close button while the page scrolls");
+    assert_eq!(bounds(cx, "settings-body"), page);
+    assert!(
+        bounds(cx, "settings-theme-dark").origin.y < page.origin.y,
+        "the row scrolled up into the bar, where the page is cut"
+    );
+    for key in appearance_controls(cx) {
+        let control = bounds(cx, &key);
+        let top = control.origin.y.max(page.origin.y);
+        let shown = control.bottom_right().y.min(page.bottom_right().y) > top;
+        assert!(!shown || top >= close.bottom_right().y, "{key} lies under the close button");
+    }
+
+    click_on(cx, "settings-close");
+    assert!(shown(cx, &setup).is_none(), "a click on the close button closes the settings");
 }
