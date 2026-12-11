@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 
 use crate::carets::{self, Caret};
 
@@ -191,51 +191,28 @@ impl Buffer {
 
     /// The largest grapheme boundary at or before `offset`, clamped to the text.
     pub fn clamp_offset(&self, offset: usize) -> usize {
-        if offset >= self.text.len() {
-            return self.text.len();
-        }
-        // Between two ASCII characters no grapheme cluster spans the offset,
-        // except for the `\r\n` pair. The walk below is only needed otherwise.
-        let bytes = self.text.as_bytes();
-        let before = offset.checked_sub(1).and_then(|index| bytes.get(index));
-        let after = bytes.get(offset);
-        if let (Some(before), Some(after)) = (before, after)
-            && before.is_ascii()
-            && after.is_ascii()
-            && !(*before == b'\r' && *after == b'\n')
-        {
+        let offset = self.text.floor_char_boundary(offset);
+        let mut cursor = GraphemeCursor::new(offset, self.text.len(), true);
+        if cursor.is_boundary(&self.text, 0) == Ok(true) {
             return offset;
         }
-        let mut boundary = 0;
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start > offset {
-                break;
-            }
-            boundary = start;
-        }
-        boundary
+        cursor.prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
     }
 
     /// The first grapheme boundary after `offset`, or the end of the text.
     pub fn next_boundary(&self, offset: usize) -> usize {
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start > offset {
-                return start;
-            }
-        }
-        self.text.len()
+        let offset = self.text.floor_char_boundary(offset);
+        GraphemeCursor::new(offset, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(self.text.len())
     }
 
     /// The grapheme boundary before `offset`, or 0.
     pub fn prev_boundary(&self, offset: usize) -> usize {
-        let mut boundary = 0;
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start >= offset {
-                break;
-            }
-            boundary = start;
-        }
-        boundary
+        let offset = self.text.ceil_char_boundary(offset);
+        GraphemeCursor::new(offset, self.text.len(), true).prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
     }
 
     /// Whether the grapheme at `offset` is part of a word.
@@ -584,11 +561,28 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+// ASCII uses one byte and one UTF-16 code unit. Only the prefix up to the
+// requested offset matters, even when the rest of the text is non-ASCII.
+fn ascii_offset(text: &str, offset: usize) -> Option<usize> {
+    let offset = offset.min(text.len());
+    text.as_bytes().get(..offset)?.is_ascii().then_some(offset)
+}
+
+#[cfg(test)]
+thread_local! {
+    static UTF16_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The byte offset of the UTF-16 offset `offset`, clamped to the text.
 ///
 /// An offset inside a surrogate pair or inside a multi-byte character rounds
 /// down to the start of that character.
 pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    if let Some(offset) = ascii_offset(text, offset) {
+        return offset;
+    }
+    #[cfg(test)]
+    UTF16_WALKS.set(UTF16_WALKS.get() + 1);
     let mut utf16 = 0;
     for (byte, c) in text.char_indices() {
         if utf16 >= offset {
@@ -604,6 +598,11 @@ pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
 
 /// The UTF-16 offset of the byte offset `byte`, clamped to the text.
 pub fn byte_to_utf16(text: &str, byte: usize) -> usize {
+    if let Some(offset) = ascii_offset(text, byte) {
+        return offset;
+    }
+    #[cfg(test)]
+    UTF16_WALKS.set(UTF16_WALKS.get() + 1);
     let mut utf16 = 0;
     for (start, c) in text.char_indices() {
         if start + c.len_utf8() > byte {
@@ -617,6 +616,7 @@ pub fn byte_to_utf16(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_segmentation::UnicodeSegmentation;
 
     fn buffer(text: &str) -> Buffer {
         Buffer::new(text.to_string())
@@ -758,6 +758,24 @@ mod tests {
         assert_eq!(buffer.prev_boundary(5), 1);
         assert_eq!(buffer.prev_boundary(2), 1);
         assert_eq!(buffer.prev_boundary(0), 0);
+    }
+
+    #[test]
+    fn local_grapheme_boundaries_match_a_full_walk() {
+        let prefix = "a".repeat(16_384);
+        let text = format!("{prefix}\r\ne\u{301}👩🏽‍💻🇺🇸🇨🇦🇲🇽\u{600}xक्‍ष");
+        let mut starts: Vec<_> = text.grapheme_indices(true).map(|(start, _)| start).collect();
+        starts.push(text.len());
+        let buffer = buffer(&text);
+        for offset in prefix.len() - 1..=text.len() + 1 {
+            let clamped = offset.min(text.len());
+            assert_eq!(buffer.clamp_offset(offset), *starts.iter().rfind(|&&start| start <= clamped).unwrap());
+            assert_eq!(
+                buffer.next_boundary(offset),
+                starts.iter().copied().find(|&start| start > offset).unwrap_or(text.len())
+            );
+            assert_eq!(buffer.prev_boundary(offset), *starts.iter().rfind(|&&start| start < clamped).unwrap());
+        }
     }
 
     #[test]
@@ -932,6 +950,21 @@ mod tests {
         assert!(buffer.redo());
         assert_eq!(buffer.text(), "abcd");
         assert_eq!(buffer.cursor(), 4);
+    }
+
+    #[test]
+    fn ascii_offsets_do_not_walk_unicode_characters() {
+        let ascii = "x".repeat(16_384);
+        UTF16_WALKS.set(0);
+        assert_eq!(utf16_to_byte(&ascii, 10_000), 10_000);
+        assert_eq!(byte_to_utf16(&ascii, usize::MAX), ascii.len());
+        let unicode = format!("{ascii}😀");
+        assert_eq!(utf16_to_byte(&unicode, ascii.len()), ascii.len());
+        assert_eq!(byte_to_utf16(&unicode, ascii.len()), ascii.len());
+        assert_eq!(UTF16_WALKS.get(), 0);
+        assert_eq!(utf16_to_byte(&unicode, ascii.len() + 1), ascii.len());
+        assert_eq!(byte_to_utf16(&unicode, unicode.len()), ascii.len() + 2);
+        assert_eq!(UTF16_WALKS.get(), 2);
     }
 
     #[test]
