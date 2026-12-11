@@ -4867,3 +4867,130 @@ for Olivine in own words: no sentence of Obsidian's help pages is copied. Three 
 | `translucent-window` | "The ribbon, the sidebars, the header and the status bar let the desktop show through." |
 | `vim-keys` | "Move and edit in notes with the modal keys of Vim." |
 | `convert-pasted-html` | "A paste of HTML from a web page goes into the note as Markdown. Hold Shift with the paste key to paste the plain text." |
+
+## Stage 9: Git
+
+A vault folder that is a Git repository is committed, pulled and pushed from Olivine. Olivine runs the `git` program
+of the system, as the plugin "Obsidian Git" does on desktop (its `simple-git` manager): the user's own
+configuration, credential helper and SSH agent work as in a terminal, and merging is Git's own (c). The `git2` crate
+in `Cargo.lock` is no option: gpui takes it for tests only, without the features `https` and `ssh`
+(`gpui_util-0.2.2/Cargo.toml`). A value marked (c) is chosen.
+
+### Stage 9, first set: the runner (olivin-vault, module `git`)
+
+```rust
+/// The `git` program, run in the folder of a vault.
+pub struct Git { /* the vault folder */ }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitError {
+    /// No `git` program could be started.
+    Missing,
+    /// The vault folder is in no repository.
+    NoRepository,
+    /// `git` ended with an error: its message, trimmed.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitStatus {
+    /// The branch; `None` on a detached head.
+    pub branch: Option<String>,
+    /// Whether the branch has an upstream branch.
+    pub upstream: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Changed files, paths relative to the vault folder, in the order Git prints them.
+    pub changes: Vec<GitChange>,
+    /// A merge waits for its commit.
+    pub merging: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChange { pub path: String, pub kind: ChangeKind }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind { Added, Modified, Deleted, Renamed, Conflict }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub committed: bool,
+    pub pulled: bool,
+    pub pushed: bool,
+    /// Files left with conflict markers by the pull, relative to the vault folder.
+    pub conflicts: Vec<String>,
+}
+
+impl Git {
+    pub fn new(vault_root: &Path) -> Self;
+    pub fn status(&self) -> Result<GitStatus, GitError>;
+    pub fn init(&self) -> Result<(), GitError>;
+    /// The address of the remote `origin`, or `None`.
+    pub fn remote(&self) -> Result<Option<String>, GitError>;
+    /// Adds `origin` or changes its address; an empty address removes it.
+    pub fn set_remote(&self, url: &str) -> Result<(), GitError>;
+    /// Stages every change of the vault folder and commits it; `false` when there was nothing to commit.
+    pub fn commit_all(&self, message: &str) -> Result<bool, GitError>;
+    /// Pulls with a merge; the files with conflicts.
+    pub fn pull(&self) -> Result<Vec<String>, GitError>;
+    pub fn push(&self) -> Result<(), GitError>;
+    /// Commit all, then pull, then push.
+    pub fn sync(&self, message: &str) -> Result<Synced, GitError>;
+}
+```
+
+- Every run: `git -C <vault folder>`, standard input closed, the variable `GIT_TERMINAL_PROMPT=0` (git manual: git
+  "will not prompt on the terminal"), so a run without stored credentials ends with an error and never waits. The
+  user's configuration is not changed.
+- `status`: `git status --porcelain=v2 --branch -z`. Porcelain paths are relative to the repository root (git manual);
+  the vault folder may lie inside a larger repository, so the prefix of the vault folder (`git rev-parse
+  --show-prefix`) is taken off, and changes outside the vault folder are left out. Untracked files count as `Added`.
+- `init`: `git init`; when the vault has no `.gitignore`, it writes one with the line `.olivin/workspace.json`
+  (the last layout of this device) (c). Nothing else.
+- `commit_all`: `git add -A -- .` in the vault folder, then `git commit -m <message>`. Also finishes a merge whose
+  conflicts the user has resolved.
+- `pull`: no remote `origin`: nothing, `Ok(vec![])`. Otherwise `git pull --no-rebase --no-edit`; when the branch has
+  no upstream, from `origin` and the branch of the same name. A merge that stops with conflicts is no error: the
+  result lists the files (`ChangeKind::Conflict`).
+- `push`: no remote `origin`: nothing. Otherwise `git push`; when the branch has no upstream, `git push -u origin
+  HEAD`.
+- `sync`: `commit_all`, then `pull`, then `push`. No push while conflicts are open. `pulled` and `pushed` are true when
+  the step ran.
+- `GitError::Missing` when the program cannot be started; `NoRepository` when `git rev-parse` says the folder is in
+  no work tree.
+
+### Stage 9, second set: Git in the app (olivin)
+
+Per vault, in `.olivin/config.json` (`VaultConfig`), section `git`:
+
+| Key | Value, default | Row on the settings page "Git" | Control |
+|---|---|---|---|
+| `auto_minutes` | number, `0` = off (c) | "Auto commit and sync" — "Minutes between two automatic commits and syncs. 0 turns it off." | number field |
+| `pull_on_open` | bool, `false` (c) | "Pull when the vault opens" | switch |
+| `message` | text, `"Notes {{date}} {{time}}"` (c) | "Commit message" — "{{date}} and {{time}} take the formats of the page Templates." | text field |
+
+The page "Git" stands after "File recovery" (c). Its first row "Repository" shows the state (the branch, or "No
+repository") and, with no repository, a button "Initialize" (`settings-git-init`). The row "Remote" has a text field
+for the address of `origin` (`settings-git-remote`), written with `Git::set_remote` when the field is left.
+
+- **The Git tab of the right panel** (`RightTab::Git`, icon `GitMerge`, selector `right-tab-git`, tooltip "Git"),
+  last in `RIGHT_TABS`: the branch with ahead and behind; the button "Commit and sync" (`git-sync`), "Pull"
+  (`git-pull`), "Push" (`git-push`); the list of changes, one row per file with its kind (A, M, D, R, and C for a
+  conflict in `accent`), a click on a row opens the file. No repository: the text "This vault is no Git repository."
+  and the button "Initialize" (`git-init`). `git` missing: the text "Git was not found." No changes: "No changes."
+- **The status bar** shows the branch and the number of changes ("main · 3 changes", "main" when there are none)
+  as the entry `status-git`; a click runs "Commit and sync". While a run is going: "Syncing…". After an error: the
+  message of the error in the status bar, as other errors are.
+- **Commands:** "Git: Commit and sync" (`git:sync`), "Git: Commit all" (`git:commit`), "Git: Pull" (`git:pull`), "Git:
+  Push" (`git:push`), "Git: Initialize repository" (`git:init`), "Git: Show changes" (`git:show-changes`, opens the
+  Git tab). No default keys.
+- **Every run** first writes every unsaved tab (`Workspace::save_all`), then runs on the background executor; one
+  run at a time, a second request while one runs is dropped. The message is the template with `{{date}}` and
+  `{{time}}` filled by `olivin_vault::fill`. After the run the status is read again. Files a pull changes reach open
+  tabs through the watcher of the vault, as other changes on disk do.
+- **Automatic:** with `auto_minutes` over 0, "Commit and sync" runs that many minutes after the last run, while the
+  vault is open. With `pull_on_open`, a pull runs once after the vault is opened.
+- **Conflicts:** the pull leaves Git's conflict markers in the note; the Git tab marks the file with C. The user edits
+  the note; the next "Commit and sync" commits the merge.
+- Not in the set: a history view, a diff view, staging single files, line authorship, branches, clone, submodules,
+  a password dialog (credentials come from Git's credential helper or the SSH agent).
