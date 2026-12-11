@@ -119,6 +119,22 @@ fn a_file_is_copied_beside_itself_under_the_first_free_number(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn duplicating_a_dirty_note_saves_it_before_copying(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+    run(cx, "file:duplicate");
+    assert_eq!(disk(&fixture, "Plan.md"), "new plan");
+    assert_eq!(disk(&fixture, "Plan 1.md"), "new plan");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Plan 1.md"));
+}
+
+#[gpui::test]
 fn a_whiteboard_is_copied_too(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("board.canvas", r#"{"nodes":[],"edges":[]}"#)]);
     let (root, cx) = start(cx, &fixture, opened(&fixture, "board.canvas"));
