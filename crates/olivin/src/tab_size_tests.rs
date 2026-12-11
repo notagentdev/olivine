@@ -1,10 +1,10 @@
 //! Headless tests of the width of a tab: a real window with a simulated pointer, made narrower so that the tabs of
 //! a strip must give way.
 
-use gpui::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Pixels, SharedString, TestAppContext, VisualTestContext, px, size};
 
 use crate::root::Launch;
-use crate::tabs::{MAX_WIDTH, MIN_WIDTH};
+use crate::tabs::{DrawnTabTitles, MAX_WIDTH, MIN_WIDTH};
 use crate::ui_tests::{Fixture, active_path, bounds, click, opening, repaint, start, titles, workspace};
 use crate::workspace::Workspace;
 
@@ -102,6 +102,41 @@ fn tabs_give_way_down_to_the_least_width_and_take_the_place_back(cx: &mut TestAp
     let strip = bounds(cx, "group-0-strip");
     let last = tab(cx, None, 2);
     assert!(strip.left() <= last.left() && last.right() <= strip.right(), "{last:?} is outside {strip:?}");
+}
+
+fn drawn_title(cx: &mut VisualTestContext, index: usize) -> SharedString {
+    let (text, drawn) = cx.update(|_, app| app.global_mut::<DrawnTabTitles>().0.remove(&index).unwrap());
+    let tab = tab(cx, None, index);
+    let close = bounds(cx, &format!("tab-{index}-close"));
+    assert!(tab.left() <= drawn.left() && drawn.right() <= close.left(), "{text:?} at {drawn:?} in {tab:?}");
+    assert!(tab.top() <= drawn.top() && drawn.bottom() <= tab.bottom());
+    text
+}
+
+#[gpui::test]
+fn narrowed_tabs_draw_an_ellipsis_and_recover_the_full_title(cx: &mut TestAppContext) {
+    cx.set_global(DrawnTabTitles::default());
+    let mut names: Vec<_> = (0..11).map(|i| format!("A longer title {i:02}")).collect();
+    names.push("OK".to_string());
+    let files: Vec<_> = names.iter().map(|name| format!("{name}.md")).collect();
+    let fixture = Fixture::new(&files.iter().map(|name| (name.as_str(), "one")).collect::<Vec<_>>());
+    let (_, cx) = open(cx, &fixture, &names.iter().map(String::as_str).collect::<Vec<_>>());
+
+    resize(cx, 3000.);
+    let wide = tabs_inside(cx, None, names.len());
+    assert_eq!(drawn_title(cx, 0).as_ref(), names[0]);
+    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "OK");
+
+    resize(cx, 1760.);
+    let narrow = tabs_inside(cx, None, names.len());
+    assert!(narrow[0].size.width < wide[0].size.width);
+    let drawn = drawn_title(cx, 0);
+    let prefix = drawn.strip_suffix('…').expect("the drawn title ends with an ellipsis");
+    assert!(!prefix.is_empty() && names[0].starts_with(prefix));
+    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "OK");
+
+    resize(cx, 3000.);
+    assert_eq!(drawn_title(cx, 0).as_ref(), names[0]);
 }
 
 #[gpui::test]
