@@ -311,22 +311,28 @@ fn pull_and_push_without_a_remote_do_nothing() {
 fn git_sync_section() {
     let dir = tempdir().unwrap();
     let vault = Vault::open(dir.path()).unwrap();
-    let expected = GitSync { auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() };
+    let expected =
+        GitSync { on: false, auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() };
     assert_eq!(VaultConfig::default().git, expected);
     assert_eq!(VaultConfig::load(&vault).git, expected);
 
     let mut config = VaultConfig::load(&vault);
-    config.git = GitSync { auto_minutes: 15, pull_on_open: true, message: "Sync at {{time}}".into() };
+    config.git = GitSync { on: true, auto_minutes: 15, pull_on_open: true, message: "Sync at {{time}}".into() };
     config.save(&vault).unwrap();
     assert_eq!(VaultConfig::load(&vault).git, config.git);
 
     let file = vault.root().join(".olivin").join("config.json");
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert_eq!(json["git"]["on"], true);
+
+    // A missing `on` reads as off.
     fs::write(&file, r#"{"git":{"auto_minutes":0,"pull_on_open":true,"message":"","future":7}}"#).unwrap();
     let config = VaultConfig::load(&vault);
-    assert_eq!(config.git, GitSync { auto_minutes: 0, pull_on_open: true, message: expected.message });
+    assert_eq!(config.git, GitSync { on: false, auto_minutes: 0, pull_on_open: true, message: expected.message });
     config.save(&vault).unwrap();
     let json: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     assert_eq!(json["git"]["future"], 7);
     assert_eq!(json["git"]["auto_minutes"], 0);
+    assert_eq!(json["git"]["on"], false);
     assert_eq!(VaultConfig::load(&vault).git, config.git);
 }

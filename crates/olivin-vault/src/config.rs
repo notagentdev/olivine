@@ -78,6 +78,8 @@ impl Default for Recovery {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct GitSync {
+    /// Whether this vault uses Git at all.
+    pub on: bool,
     pub auto_minutes: u32,
     pub pull_on_open: bool,
     pub message: String,
@@ -85,7 +87,7 @@ pub struct GitSync {
 
 impl Default for GitSync {
     fn default() -> Self {
-        Self { auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() }
+        Self { on: false, auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() }
     }
 }
 
@@ -164,6 +166,7 @@ impl VaultConfig {
                 keep_days: positive(&recovery, "keep_days").unwrap_or(default.recovery.keep_days),
             },
             git: GitSync {
+                on: git.get("on").and_then(Value::as_bool).unwrap_or(default.git.on),
                 auto_minutes: number(&git, "auto_minutes").unwrap_or(default.git.auto_minutes),
                 pull_on_open: git.get("pull_on_open").and_then(Value::as_bool).unwrap_or_default(),
                 message: text(&git, "message").unwrap_or(default.git.message),
@@ -233,6 +236,7 @@ impl VaultConfig {
         set(
             "git",
             vec![
+                ("on", Some(json!(self.git.on))),
                 ("auto_minutes", Some(json!(self.git.auto_minutes))),
                 ("pull_on_open", Some(json!(self.git.pull_on_open))),
                 ("message", Some(json!(self.git.message))),
