@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
@@ -61,10 +62,11 @@ fn debounce(
     on_event: impl Fn(VaultEvent),
 ) {
     let mut paths = Vec::new();
+    let mut seen = HashSet::new();
     let mut rescan = false;
     while let Some(first) = receive(None) {
         let start = now();
-        if !collect(root, first, &mut paths, &mut rescan) {
+        if !collect(root, first, &mut paths, &mut seen, &mut rescan) {
             continue;
         }
         let cap = start + MAX_BATCH;
@@ -75,16 +77,23 @@ fn debounce(
                 break;
             }
             let Some(event) = receive(Some(wait)) else { break };
-            if collect(root, event, &mut paths, &mut rescan) {
+            if collect(root, event, &mut paths, &mut seen, &mut rescan) {
                 deadline = cap.min(now() + DEBOUNCE);
             }
         }
         flush(root, &mut paths, &mut rescan, &on_event);
+        seen.clear();
     }
 }
 
 /// Folds one raw event into the pending burst and reports whether it was relevant.
-fn collect(root: &Path, event: notify::Result<Event>, paths: &mut Vec<VaultPath>, rescan: &mut bool) -> bool {
+fn collect(
+    root: &Path,
+    event: notify::Result<Event>,
+    paths: &mut Vec<VaultPath>,
+    seen: &mut HashSet<VaultPath>,
+    rescan: &mut bool,
+) -> bool {
     let Ok(event) = event else {
         *rescan = true;
         return true;
@@ -103,7 +112,7 @@ fn collect(root: &Path, event: notify::Result<Event>, paths: &mut Vec<VaultPath>
             continue;
         }
         relevant = true;
-        if !paths.contains(&path) {
+        if seen.insert(path.clone()) {
             paths.push(path);
         }
     }
@@ -137,6 +146,23 @@ mod watch_tests {
     use std::cell::Cell;
 
     use super::*;
+
+    #[test]
+    fn collect_uses_seen_index_and_keeps_first_observed_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut paths = Vec::new();
+        let mut seen = HashSet::from([VaultPath::new("seen.md").unwrap()]);
+        let mut rescan = false;
+        let event = Event::new(EventKind::Any)
+            .add_path(root.join("b.md"))
+            .add_path(root.join("seen.md"))
+            .add_path(root.join("a.md"))
+            .add_path(root.join("b.md"));
+        collect(root, Ok(event), &mut paths, &mut seen, &mut rescan);
+        assert_eq!(paths, [VaultPath::new("b.md").unwrap(), VaultPath::new("a.md").unwrap()]);
+        assert_eq!(seen.len(), 3);
+    }
 
     #[test]
     fn ignored_events_do_not_delay_flush_and_relevant_events_cannot_starve_it() {
