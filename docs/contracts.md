@@ -5084,8 +5084,10 @@ The panels of the two sidebars become movable, as in Obsidian.
   strip at its own top, as a group of the centre below another (`docs/design.md`, "A split downward"). Between two
   groups of a dock lies a splitter turned by 90 degrees; a group is at least 120 high.
 - **Default:** left: one group Files, Search, Bookmarks. Right: one group Links, Outline, Tags, Properties,
-  Footnotes, Git. The header buttons of today become this default; their selectors stay (`files-toggle`, the search
-  button, the bookmarks button, `right-tab-*`), so existing tests keep working.
+  Footnotes, Git. The header buttons of today become this default. The icon of a panel in a strip has the selector
+  `files-toggle`, `search-toggle`, `bookmarks-toggle` (new; icon `Bookmark`, tooltip "Bookmarks"), or `right-tab-*`
+  as today, wherever the panel is, so existing tests keep working. A click on the icon of the shown panel of the top
+  group of the left dock hides or shows that dock, as `files-toggle` does today.
 - **Drag** (the pointer moves 4 or more with the button down on an icon of a strip):
   - over a strip: the line of the place shows (2, `accent`) between icons; a drop puts the panel there (the same
     group: a new order; another group or the other dock: a move);
