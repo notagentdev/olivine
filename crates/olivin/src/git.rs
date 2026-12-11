@@ -189,7 +189,16 @@ impl Workspace {
     }
 
     pub(super) fn run_git(&mut self, run: Run, cx: &mut Context<Self>) {
-        if !self.require_git(cx) || self.git.busy || matches!(&run, Run::Remote(url) if url == self.git.origin()) {
+        if !self.require_git(cx) || matches!(&run, Run::Remote(url) if url == self.git.origin()) {
+            return;
+        }
+        if self.git.busy {
+            if let Run::Remote(url) = run {
+                self.report("Git: remote not changed while another operation is running.", cx);
+                if let Some(view) = &self.settings_view {
+                    view.update(cx, |view, cx| view.reject_busy_git_remote(&url, cx));
+                }
+            }
             return;
         }
         if !self.save_before_leaving(cx) || self.tabs.iter().any(|tab| tab.save.dirty) {
@@ -233,6 +242,11 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_git_busy_for_test(&mut self, busy: bool) {
+        self.git.busy = busy;
     }
 
     fn show_git_snapshot(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {

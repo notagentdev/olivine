@@ -632,6 +632,16 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(crate) fn reject_busy_git_remote(&mut self, submitted: &str, cx: &mut Context<Self>) {
+        let id = FieldId::GitRemote;
+        if self.text(id, cx).trim() == submitted {
+            let origin = self.git_origin.clone();
+            self.sync_field(id, &origin, cx);
+            self.errors.insert(id);
+            cx.notify();
+        }
+    }
+
     /// Writes what the field says, when the type can hold it; marks the field when not.
     fn commit(&mut self, id: FieldId, cx: &mut Context<Self>) {
         if !id.is_saved() {
@@ -641,7 +651,9 @@ impl SettingsView {
         if id == FieldId::GitRemote {
             let url = text.trim();
             if url != self.git_origin {
+                self.errors.remove(&id);
                 cx.emit(SettingsEvent::GitRemote(url.to_owned()));
+                cx.notify();
             }
             return;
         }
@@ -1024,7 +1036,7 @@ impl SettingsView {
             FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::GitRemote => "settings",
             _ => "settings-field",
         };
-        named(div(), format!("{prefix}-{}", id.name().0))
+        let field = named(div(), format!("{prefix}-{}", id.name().0))
             .flex()
             .items_center()
             .w(px(FIELD_WIDTH))
@@ -1043,7 +1055,18 @@ impl SettingsView {
                         .child(div().flex_1().min_w(px(0.)).h_full().children(self.editor(id).cloned()))
                 },
                 |field| field.children(self.editor(id).cloned()),
+            );
+        if id == FieldId::GitRemote && self.errors.contains(&id) {
+            div().id("git-remote-with-error").flex().flex_col().gap_1().child(field).child(
+                named(div(), "settings-git-remote-error")
+                    .w(px(FIELD_WIDTH))
+                    .text_size(FONT_UI_SMALLER)
+                    .text_color(theme.error)
+                    .child("Git is busy. Remote not changed."),
             )
+        } else {
+            field
+        }
     }
 
     /// What today looks like in the date format typed in the field.

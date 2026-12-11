@@ -11,7 +11,7 @@ use olivin_vault::{Git, GitError, Vault, VaultConfig, fill, now};
 use crate::commands::actions;
 use crate::root::Launch;
 use crate::settings::RightTab;
-use crate::settings_view::Section;
+use crate::settings_view::{FieldId, Section};
 use crate::ui_tests::{
     Fixture, active_path, advance, bounds, click, disk, opening, repaint, selector, start, status, text, workspace,
 };
@@ -279,6 +279,33 @@ fn git_settings_initialize_and_write_origin_on_blur_and_the_vault_config(cx: &mu
     assert_eq!(config.git.auto_minutes, 7);
     assert!(config.git.pull_on_open);
     assert_eq!(config.git.message, "Vault {{date}} {{time}}");
+}
+
+#[gpui::test]
+fn a_remote_change_during_a_git_run_is_reported_and_reset(cx: &mut TestAppContext) {
+    let fixture = repo(false, enabled_config());
+    let git = Git::new(&fixture.root);
+    let origin = git.remote().unwrap().unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    cx.update(|window, _| window.activate_window());
+    git_settings(cx);
+
+    ws.update(cx, |ws, _| ws.set_git_busy_for_test(true));
+    let rejected = "https://example.test/other.git";
+    type_field(cx, "settings-git-remote", rejected);
+    click_on(cx, "settings-field-git-auto-minutes");
+    bounds(cx, "settings-git-remote-error");
+    assert!(status_is(cx, &ws, "Git: remote not changed while another operation is running."));
+    assert_eq!(git.remote().unwrap().as_deref(), Some(origin.as_str()));
+    let text = cx.read(|app| {
+        ws.read(app).settings_view_for_test().unwrap().read(app).text(FieldId::GitRemote, app)
+    });
+    assert_eq!(text, origin);
+
+    ws.update(cx, |ws, _| ws.set_git_busy_for_test(false));
+    type_field(cx, "settings-git-remote", rejected);
+    click_on(cx, "settings-field-git-auto-minutes");
+    assert_eq!(git.remote().unwrap().as_deref(), Some(rejected));
 }
 
 #[gpui::test]
