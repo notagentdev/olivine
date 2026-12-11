@@ -6,6 +6,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use gpui::Task;
 use olivin_bases::{FileRecord, Files, LinkRef};
 use olivin_index::LinkIndex;
 use olivin_vault::{Moment, moment_at};
@@ -14,7 +15,7 @@ use super::*;
 
 pub(super) struct Records {
     rows: Vec<FileRecord>,
-    index: Arc<LinkIndex>,
+    index: LinkIndex,
 }
 
 impl Files for Records {
@@ -38,7 +39,7 @@ impl Files for Records {
 #[derive(Default)]
 pub(super) struct BaseRecords {
     started: bool,
-    running: bool,
+    running: Option<Task<()>>,
     pending: BTreeSet<VaultPath>,
     pub(super) snapshot: Option<Arc<Records>>,
 }
@@ -53,13 +54,27 @@ impl Workspace {
         self.build_base_records(cx);
     }
 
+    pub(super) fn pause_base_records_if_unused(&mut self) {
+        if self.base_records.started
+            && !self.tabs.iter().any(|tab| {
+                matches!(tab.kind, TabKind::Base(_))
+                    || (matches!(tab.kind, TabKind::Parked) && tab.path().is_some_and(base_tab::is_base))
+                    || tab.note_bases.iter().next().is_some()
+            })
+        {
+            self.base_records = BaseRecords::default();
+        }
+    }
+
     pub(super) fn queue_base_rescan(&mut self) {
+        self.pause_base_records_if_unused();
         if self.base_records.started {
             self.base_records.pending.extend(self.session.file_paths().iter().cloned());
         }
     }
 
     pub(super) fn base_records_changed(&mut self, paths: &[VaultPath], cx: &mut Context<Self>) {
+        self.pause_base_records_if_unused();
         if !self.base_records.started {
             return;
         }
@@ -70,11 +85,11 @@ impl Workspace {
     }
 
     fn build_base_records(&mut self, cx: &mut Context<Self>) {
+        self.pause_base_records_if_unused();
         let state = &mut self.base_records;
-        if state.running {
+        if !state.started || state.running.is_some() {
             return;
         }
-        state.running = true;
         let previous = state.snapshot.clone();
         let index = self.session.link_snapshot();
         let root = self.session.vault().root().to_owned();
@@ -85,11 +100,20 @@ impl Workspace {
                 (path, present)
             })
             .collect::<Vec<_>>();
-        let work = cx.background_executor().spawn(async move { rebuild(&root, previous.as_deref(), index, edits) });
-        cx.spawn(async move |this, cx| {
+        let work = cx.background_executor().spawn(async move {
+            // Copy on the worker, then release the session's Arc before doing any disk work.
+            let private_index = (*index).clone();
+            drop(index);
+            rebuild(&root, previous.as_deref(), private_index, edits)
+        });
+        state.running = Some(cx.spawn(async move |this, cx| {
             let records = work.await;
             let _ = this.update(cx, |this, cx| {
-                this.base_records.running = false;
+                this.base_records.running = None;
+                this.pause_base_records_if_unused();
+                if !this.base_records.started {
+                    return;
+                }
                 this.base_records.snapshot = Some(Arc::new(records));
                 if this.base_records.pending.is_empty() {
                     this.query_bases(None, cx);
@@ -97,12 +121,11 @@ impl Workspace {
                     this.build_base_records(cx);
                 }
             });
-        })
-        .detach();
+        }));
     }
 }
 
-fn rebuild(root: &Path, previous: Option<&Records>, index: Arc<LinkIndex>, edits: Vec<(VaultPath, bool)>) -> Records {
+fn rebuild(root: &Path, previous: Option<&Records>, index: LinkIndex, edits: Vec<(VaultPath, bool)>) -> Records {
     let mut rows: BTreeMap<_, _> =
         previous.into_iter().flat_map(|records| &records.rows).map(|row| (row.path.clone(), row.clone())).collect();
     for (path, present) in edits {
