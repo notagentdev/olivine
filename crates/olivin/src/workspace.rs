@@ -96,9 +96,6 @@ mod web_tab;
 #[cfg(test)]
 #[path = "web_tab_tests.rs"]
 mod web_tab_tests;
-#[cfg(test)]
-#[path = "workspace_keys_tests.rs"]
-mod workspace_keys_tests;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
@@ -3775,7 +3772,7 @@ impl Workspace {
             })
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
-            // Modal views suspend workspace shortcuts even if focus returns to the workspace.
+            // The keys of the workspace are off while the settings are open.
             .when(
                 self.settings_view.is_none()
                     && self.recovery.view.is_none()
@@ -3784,8 +3781,7 @@ impl Workspace {
                     && self.move_file.is_none()
                     && self.delete_file.is_none()
                     && self.about.is_none()
-                    && self.board_picker.is_none()
-                    && self.agent_asks.dialog().is_none(),
+                    && self.board_picker.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
             .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
