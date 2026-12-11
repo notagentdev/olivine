@@ -159,16 +159,14 @@ impl Git {
             }
         }
         self.checked(&["add", "-A", "--", "."])?;
-        let output = self.run(&["commit", "-m", message])?;
-        if output.status.success() {
-            return Ok(true);
+        let staged = self.run(&["diff", "--cached", "--quiet"])?;
+        match staged.status.code() {
+            Some(0) if !status.merging => return Ok(false),
+            // Even an unchanged tree needs a commit to finish a merge.
+            Some(0 | 1) => {}
+            _ => return Err(error(&staged)),
         }
-        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-        if printed.contains("nothing to commit") || printed.contains("nothing added to commit") {
-            Ok(false)
-        } else {
-            Err(error(&output))
-        }
+        self.checked(&["commit", "-m", message]).map(|_| true)
     }
 
     /// Pulls with a merge; the files with conflicts.
@@ -248,6 +246,8 @@ impl Git {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("LC_ALL", "C")
+            .env("LANGUAGE", "C")
             .output()
             .map_err(|_| GitError::Missing)
     }
