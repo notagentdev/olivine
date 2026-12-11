@@ -123,10 +123,10 @@ impl Recovery {
         let result = receive.recv_blocking();
         #[cfg(test)]
         let result = _cx.background_executor().block(receive.recv());
-        result
+        let taken = result
             .map_err(|_| unavailable.to_owned())?
-            .map(|_| ())
-            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))
+            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))?;
+        if taken { Ok(()) } else { Err("cannot keep the version on disk: no recovery snapshot was taken".to_owned()) }
     }
 
     fn now(&self) -> u64 {
@@ -239,6 +239,8 @@ impl Workspace {
             _ => {}
         }
         if let Some(tab) = self.index_of(&Target::File(path.clone())).and_then(|index| self.tabs.get(index))
+            // Clean bases may have comments and formatting that the view does not retain.
+            && (!matches!(tab.kind, TabKind::Base(_)) || tab.save.dirty)
             && let Some(text) = tab.document(cx)
         {
             return text.map(Some);
@@ -258,8 +260,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if path.kind() == FileKind::Other {
-            return self.report(format!("Cannot restore {path}: not a note or a whiteboard"), cx);
+        if path.kind() == FileKind::Other && !super::base_tab::is_base(&path) {
+            return self.report(format!("Cannot restore {path}: not a note, whiteboard or base"), cx);
         }
         if view.read(cx).restoring || !self.check_passage_source(&path, cx) {
             return;
@@ -346,9 +348,10 @@ impl Workspace {
             if let Some((board, canvas)) = board.zip(canvas) {
                 board.update(cx, |board, cx| board.set_doc(canvas, cx));
                 self.set_save_base(&Target::File(path.clone()), text);
-                if let Some(tab) = index.and_then(|index| self.tabs.get_mut(index)) {
-                    tab.save.saved(true);
-                }
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
+            } else if let Some(index) = index.filter(|_| super::base_tab::is_base(path)) {
+                self.reload(index, path, text, cx);
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
             }
             self.take_passage_edits(path, cx);
             self.changed(change, cx);
