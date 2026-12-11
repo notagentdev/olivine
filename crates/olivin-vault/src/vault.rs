@@ -205,6 +205,11 @@ impl Vault {
     /// Nothing is written when a file or a folder has the path, so of two callers that
     /// create the same path at once exactly one succeeds.
     pub fn create_new(&self, path: &VaultPath, text: &str) -> Result<(), VaultError> {
+        self.create_new_bytes(path, text.as_bytes())
+    }
+
+    /// Writes `bytes` with the same no-overwrite rules as [`Vault::create_new`].
+    pub fn create_new_bytes(&self, path: &VaultPath, bytes: &[u8]) -> Result<(), VaultError> {
         let target = path.to_fs(&self.root);
         if target.try_exists()? {
             return Err(VaultError::AlreadyExists(path.clone()));
@@ -215,7 +220,7 @@ impl Vault {
                 "path leaves the vault through a symlink",
             )));
         }
-        create_file(&target, text.as_bytes()).map_err(|error| match error.kind() {
+        create_file(&target, bytes).map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists | io::ErrorKind::IsADirectory => VaultError::AlreadyExists(path.clone()),
             _ => error.into(),
         })

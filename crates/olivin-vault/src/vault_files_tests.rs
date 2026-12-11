@@ -197,6 +197,16 @@ fn create_new_writes_the_text_into_folders_it_makes() {
 }
 
 #[test]
+fn create_new_bytes_preserves_binary_data_and_refuses_to_replace_it() {
+    let (_dir, vault) = new_vault();
+    let target = path("assets/data.bin");
+    let bytes = [0, 0xFF, 0x80];
+    vault.create_new_bytes(&target, &bytes).unwrap();
+    assert!(matches!(vault.create_new_bytes(&target, b"other"), Err(VaultError::AlreadyExists(_))));
+    assert_eq!(vault.read_bytes(&target).unwrap(), bytes);
+}
+
+#[test]
 fn create_new_refuses_a_taken_path() {
     let (_dir, vault) = new_vault();
     vault.write(&path("a.md"), "old").unwrap();
