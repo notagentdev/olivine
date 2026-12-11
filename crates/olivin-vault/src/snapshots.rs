@@ -108,8 +108,13 @@ impl Snapshots {
         self.take_at(path, text, now, None)
     }
 
+    /// Whether this path holds a document that can be snapshotted and restored as text.
+    pub fn supports(path: &VaultPath) -> bool {
+        path.kind() != FileKind::Other || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("base"))
+    }
+
     fn take_at(&self, path: &VaultPath, text: &str, mut now: u64, every: Option<u64>) -> Result<bool, VaultError> {
-        if path.kind() == FileKind::Other {
+        if !Self::supports(path) {
             return Ok(false);
         }
         if let Some(folder) = self.folder(path, false)? {
