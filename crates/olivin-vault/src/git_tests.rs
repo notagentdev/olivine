@@ -66,6 +66,27 @@ fn change(path: &str, kind: ChangeKind) -> GitChange {
     GitChange { path: path.to_string(), kind }
 }
 
+/// One bare remote and two clones of it that both changed the line of `note.md`: the second clone
+/// pulled with a conflict in that file, so its merge waits. The remote and the second clone.
+fn conflict_in_note(dir: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let remote = bare_remote(dir);
+    let a = dir.join("a");
+    fs::create_dir(&a).unwrap();
+    repository(&a);
+    write(&a, "note.md", "one\n");
+    let git_a = Git::new(&a);
+    git_a.set_remote(remote.to_str().unwrap()).unwrap();
+    git_a.sync("first").unwrap();
+    let b = clone_of(dir, &remote, "b");
+
+    write(&a, "note.md", "from a\n");
+    assert!(git_a.sync("a").unwrap().pushed);
+    write(&b, "note.md", "from b\n");
+    let synced = Git::new(&b).sync("b").unwrap();
+    assert_eq!(synced, Synced { committed: true, pulled: true, pushed: false, conflicts: vec!["note.md".into()] });
+    (remote, b)
+}
+
 #[test]
 fn status_of_a_fresh_repository() {
     let dir = tempdir().unwrap();
@@ -124,7 +145,19 @@ fn status_of_a_vault_inside_a_larger_repository() {
     write(dir.path(), "other.md", "other");
     assert_eq!(
         Git::new(&vault).status().unwrap().changes,
-        vec![change("note.md", ChangeKind::Modified), change("sub/", ChangeKind::Added)]
+        vec![change("note.md", ChangeKind::Modified), change("sub/deep.md", ChangeKind::Added)]
+    );
+}
+
+#[test]
+fn every_file_of_an_untracked_folder_is_one_row() {
+    let dir = tempdir().unwrap();
+    repository(dir.path());
+    write(dir.path(), "sub/a.md", "a");
+    write(dir.path(), "sub/deep/b.md", "b");
+    assert_eq!(
+        Git::new(dir.path()).status().unwrap().changes,
+        vec![change("sub/a.md", ChangeKind::Added), change("sub/deep/b.md", ChangeKind::Added)]
     );
 }
 
@@ -233,22 +266,8 @@ fn a_change_pushed_by_one_clone_is_pulled_by_the_other() {
 #[test]
 fn a_conflict_lists_the_file_and_blocks_the_push() {
     let dir = tempdir().unwrap();
-    let remote = bare_remote(dir.path());
-    let a = dir.path().join("a");
-    fs::create_dir(&a).unwrap();
-    repository(&a);
-    write(&a, "note.md", "one\n");
-    let git_a = Git::new(&a);
-    git_a.set_remote(remote.to_str().unwrap()).unwrap();
-    git_a.sync("first").unwrap();
-    let b = clone_of(dir.path(), &remote, "b");
+    let (remote, b) = conflict_in_note(dir.path());
     let git_b = Git::new(&b);
-
-    write(&a, "note.md", "from a\n");
-    assert!(git_a.sync("a").unwrap().pushed);
-    write(&b, "note.md", "from b\n");
-    let synced = git_b.sync("b").unwrap();
-    assert_eq!(synced, Synced { committed: true, pulled: true, pushed: false, conflicts: vec!["note.md".into()] });
     let status = git_b.status().unwrap();
     assert!(status.merging);
     assert_eq!(status.changes, vec![change("note.md", ChangeKind::Conflict)]);
@@ -262,6 +281,19 @@ fn a_conflict_lists_the_file_and_blocks_the_push() {
     let status = git_b.status().unwrap();
     assert!(!status.merging);
     assert!(status.changes.is_empty());
+}
+
+#[test]
+fn conflict_markers_left_in_a_note_stop_the_commit() {
+    let dir = tempdir().unwrap();
+    let (_remote, b) = conflict_in_note(dir.path());
+    let git = Git::new(&b);
+    let commits = git_in(&b, &["rev-list", "--count", "HEAD"]);
+
+    assert_eq!(git.sync("mine").unwrap_err(), GitError::Failed("Conflict markers left in note.md".into()));
+    assert_eq!(git_in(&b, &["rev-list", "--count", "HEAD"]), commits);
+    assert!(read(&b, "note.md").contains("<<<<<<< "));
+    assert!(git.status().unwrap().merging);
 }
 
 #[test]

@@ -84,7 +84,8 @@ impl Git {
         let prefix = lines.next().unwrap_or_default();
         let merging = lines.next().is_some_and(|path| self.root.join(path).exists());
 
-        let listing = self.checked(&["status", "--porcelain=v2", "--branch", "-z"])?;
+        // Every untracked file on its own row: a folder row is no file a view can open.
+        let listing = self.checked(&["status", "--porcelain=v2", "--branch", "--untracked-files=all", "-z"])?;
         let mut status = GitStatus { merging, ..GitStatus::default() };
         let mut entries = listing.split('\0').filter(|entry| !entry.is_empty());
         while let Some(entry) = entries.next() {
@@ -147,6 +148,16 @@ impl Git {
 
     /// Stages every change of the vault folder and commits it; `false` when there was nothing to commit.
     pub fn commit_all(&self, message: &str) -> Result<bool, GitError> {
+        // A merge the user has resolved only when no conflict file holds the markers any more.
+        let status = self.status()?;
+        if status.merging {
+            for change in status.changes.iter().filter(|change| change.kind == ChangeKind::Conflict) {
+                let text = std::fs::read(self.root.join(&change.path)).unwrap_or_default();
+                if marked(&String::from_utf8_lossy(&text)) {
+                    return Err(GitError::Failed(format!("Conflict markers left in {}", change.path)));
+                }
+            }
+        }
         self.checked(&["add", "-A", "--", "."])?;
         let output = self.run(&["commit", "-m", message])?;
         if output.status.success() {
@@ -167,7 +178,13 @@ impl Git {
         }
         let status = self.status()?;
         let args = match (&status.branch, status.upstream) {
-            (Some(branch), false) => vec!["pull", "--no-rebase", "--no-edit", "origin", branch.as_str()],
+            (Some(branch), false) => {
+                // A branch `origin` has not got yet has nothing to pull.
+                if !self.branch_on_origin(branch)? {
+                    return Ok(Vec::new());
+                }
+                vec!["pull", "--no-rebase", "--no-edit", "origin", branch.as_str()]
+            }
             _ => vec!["pull", "--no-rebase", "--no-edit"],
         };
         let output = self.run(&args)?;
@@ -183,10 +200,6 @@ impl Git {
             .collect();
         if !conflicts.is_empty() {
             return Ok(conflicts);
-        }
-        // A remote without a commit of this branch yet has nothing to pull.
-        if message(&output).contains("couldn't find remote ref") {
-            return Ok(Vec::new());
         }
         Err(error(&output))
     }
@@ -213,6 +226,17 @@ impl Git {
             false
         };
         Ok(Synced { committed, pulled: true, pushed, conflicts })
+    }
+
+    /// Whether `origin` holds a branch named `branch`. The exit code is read, not the message:
+    /// `git ls-remote --exit-code` ends with 2 for no matching reference, whatever the locale.
+    fn branch_on_origin(&self, branch: &str) -> Result<bool, GitError> {
+        let output = self.run(&["ls-remote", "--exit-code", "--heads", "origin", branch])?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(2) => Ok(false),
+            _ => Err(error(&output)),
+        }
     }
 
     fn run(&self, args: &[&str]) -> Result<Output, GitError> {
@@ -291,6 +315,11 @@ fn kind_of(xy: Option<&str>) -> ChangeKind {
     } else {
         ChangeKind::Modified
     }
+}
+
+/// Whether a file still holds the marker lines of a merge that waits for its resolution.
+fn marked(text: &str) -> bool {
+    text.lines().any(|line| line.starts_with("<<<<<<< ") || line.starts_with(">>>>>>> "))
 }
 
 /// The path below the vault folder, or `None` for a change outside it.
