@@ -277,14 +277,10 @@ impl Workspace {
             || self.board_menu.is_some()
             || self.base_menu.as_ref().is_some_and(|menu| self.base(menu.owner).is_some())
             || self.tab_menu_open()
-            || self.search.as_ref().is_some_and(|panel| panel.read(cx).menu_open())
-            || (self.search.is_none() && if self.bookmarks_shown {
-                self.bookmarks.read(cx).covers_content()
-            } else {
-                self.sidebar.read(cx).covers_content()
-            })
-            || (self.links_shown && self.right_tab == settings::RightTab::Properties
-                && self.properties.read(cx).all.menu_open())
+            || (self.panel_shown(PanelKind::Search) && self.search.as_ref().is_some_and(|panel| panel.read(cx).menu_open()))
+            || (self.panel_shown(PanelKind::Bookmarks) && self.bookmarks.read(cx).covers_content())
+            || (self.panel_shown(PanelKind::Files) && self.sidebar.read(cx).covers_content())
+            || (self.panel_shown(PanelKind::Properties) && self.properties.read(cx).all.menu_open())
             || self.preview_shown()
             || self.tabs.iter().enumerate().any(|(index, tab)| {
                 matches!(&tab.kind, TabKind::Note(editor) if editor.read(cx).suggestions_shown() && self.tab_is_shown(index, tab))

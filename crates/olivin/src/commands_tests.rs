@@ -190,6 +190,7 @@ fn known_command_ids_and_default_keys_are_unique() {
         "app:font-size-decrease",
         "app:font-size-reset",
         "app:toggle-links-panel",
+        "app:reset-panels",
         "app:go-back",
         "app:go-forward",
         "app:quit",

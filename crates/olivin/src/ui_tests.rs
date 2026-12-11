@@ -1730,6 +1730,8 @@ fn the_search_button_toggles_the_panel(cx: &mut TestAppContext) {
     click(cx, "search-toggle");
     repaint(cx);
     assert!(!search_shown(cx, &workspace));
+    click(cx, "files-toggle");
+    repaint(cx);
     click(cx, "row-0");
     assert_eq!(titles(cx, &workspace), ["a"]);
 }

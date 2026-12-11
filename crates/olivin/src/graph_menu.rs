@@ -10,7 +10,7 @@ use olivin_core::VaultPath;
 use olivin_ui::theme;
 
 use super::note_menu::{menu_item, menu_surface};
-use super::{NodeAction, Workspace, node_action};
+use super::{NodeAction, PanelKind, Workspace, node_action};
 use crate::named;
 
 /// The width of the menu of a node, wider than the tab menu for its longest row.
@@ -137,9 +137,7 @@ impl Workspace {
             }
             GraphMenuAction::SearchTag => {
                 let tag = id.trim_start_matches('#');
-                if self.search.is_none() {
-                    self.toggle_search(window, cx);
-                }
+                self.show_panel(PanelKind::Search, window, cx);
                 if let Some(panel) = self.search.clone() {
                     panel.update(cx, |panel, cx| panel.set_query(format!("tag:#{tag}"), cx));
                 }

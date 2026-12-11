@@ -146,6 +146,8 @@ use pins::Many;
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
 mod folds;
+#[path = "panels.rs"]
+mod panels;
 mod passages;
 #[cfg(test)]
 mod passages_tests;
@@ -153,6 +155,7 @@ mod passages_tests;
 pub(crate) mod recovery;
 #[path = "tab_drag.rs"]
 mod tab_drag;
+use panels::{Docks, PanelKind, Side};
 
 /// The height of the window header that holds the tabs.
 pub(crate) const HEADER_HEIGHT: f32 = 40.;
@@ -175,20 +178,6 @@ const OUTLINE_DELAY: Duration = Duration::from_millis(300);
 const PROPERTIES_DELAY: Duration = Duration::from_millis(200);
 /// How long the graph waits after the last key in "Search files" before it is rebuilt.
 const GRAPH_SEARCH_DELAY: Duration = Duration::from_millis(200);
-/// The height of the strip of tabs at the top of the right panel.
-const RIGHT_TAB_HEIGHT: f32 = 36.;
-/// The side of one tab in that strip.
-const RIGHT_TAB: f32 = 28.;
-/// The tabs of the right panel, in the order they are shown: the tab its icon
-/// stands for, the selector the tests click and the tooltip.
-const RIGHT_TABS: [(settings::RightTab, IconName, &str, &str); 6] = [
-    (settings::RightTab::Links, IconName::Link, "right-tab-links", "Links"),
-    (settings::RightTab::Outline, IconName::ListTree, "right-tab-outline", "Outline"),
-    (settings::RightTab::Tags, IconName::Tag, "right-tab-tags", "Tags"),
-    (settings::RightTab::Properties, IconName::Info, "right-tab-properties", "Properties"),
-    (settings::RightTab::Footnotes, IconName::References, "right-tab-footnotes", "Footnotes"),
-    (settings::RightTab::Git, IconName::GitMerge, "right-tab-git", "Git"),
-];
 /// How far from the top of the window a modal sits.
 const MODAL_TOP: f32 = 96.;
 /// How many commands are promoted after being run from the palette.
@@ -215,6 +204,7 @@ enum Target {
     Graph,
     /// A web page, without a file in the vault.
     Web(String),
+    Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
 }
@@ -224,7 +214,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Web(_) | Self::Empty => None,
+            Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Empty => None,
         }
     }
 }
@@ -245,6 +235,7 @@ enum TabKind {
     Base(Box<base_tab::BaseTab>),
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
+    Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
 }
@@ -308,7 +299,12 @@ impl Tab {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
             TabKind::Base(base) => base.yaml().map(Ok),
-            TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => None,
+            TabKind::Graph(_)
+            | TabKind::Web(_)
+            | TabKind::Panel(_)
+            | TabKind::Empty
+            | TabKind::File(_)
+            | TabKind::Parked => None,
         }
     }
 }
@@ -361,6 +357,7 @@ enum Splitter {
     Links,
     Group(GroupId),
     GroupRow(GroupId),
+    DockRow(Side, usize),
 }
 
 /// A splitter being dragged: where the pointer and the panel started.
@@ -390,7 +387,8 @@ pub struct Workspace {
     properties: Entity<PropertiesPanel>,
     bookmarks: Entity<bookmarks::BookmarksPanel>,
     /// Whether the bookmarks panel stands in for the file tree.
-    bookmarks_shown: bool,
+    docks: Docks,
+    ribbon_order: Vec<&'static str>,
     /// The tab of the right panel on screen.
     right_tab: settings::RightTab,
     /// The width of the sidebar, or of the search panel in its place.
@@ -582,8 +580,8 @@ impl Workspace {
         cx.subscribe_in(&properties, window, |this, _, event: &AllPropertiesEvent, window, cx| match event {
             AllPropertiesEvent::ModeChanged => this.set_properties(cx),
             AllPropertiesEvent::Search(query) => {
-                if this.search.is_none() {
-                    this.toggle_search(window, cx);
+                if !this.panel_shown(PanelKind::Search) {
+                    this.show_panel(PanelKind::Search, window, cx);
                 }
                 if let Some(panel) = this.search.clone() {
                     panel.update(cx, |panel, cx| panel.set_query(query.clone(), cx));
@@ -594,8 +592,8 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
             let TagsEvent::Search(tag) = event;
-            if this.search.is_none() {
-                this.toggle_search(window, cx);
+            if !this.panel_shown(PanelKind::Search) {
+                this.show_panel(PanelKind::Search, window, cx);
             }
             if let Some(panel) = this.search.clone() {
                 panel.update(cx, |panel, cx| panel.set_query(format!("tag:#{tag}"), cx));
@@ -614,16 +612,12 @@ impl Workspace {
         .detach();
         cx.subscribe_in(&outline, window, |this, _, event: &OutlineEvent, window, cx| {
             let OutlineEvent::Jump(offset) = *event;
-            if let Some(path) = this.active_note() {
-                this.move_caret(&path, offset, window, cx);
-            }
+            this.jump_from_panel(offset, window, cx);
         })
         .detach();
         cx.subscribe_in(&footnotes, window, |this, _, event: &FootnotesEvent, window, cx| {
             let FootnotesEvent::Jump(offset) = *event;
-            if let Some(path) = this.active_note() {
-                this.move_caret(&path, offset, window, cx);
-            }
+            this.jump_from_panel(offset, window, cx);
         })
         .detach();
         cx.subscribe_in(&graph_bar, window, |this, _, event: &GraphBarEvent, _, cx| {
@@ -668,7 +662,8 @@ impl Workspace {
             tags,
             properties,
             bookmarks,
-            bookmarks_shown: false,
+            docks: Docks::legacy(settings::RightTab::Links),
+            ribbon_order: Vec::new(),
             right_tab: settings::RightTab::default(),
             sidebar_width: settings::SIDEBAR_WIDTH,
             links_width: settings::LINKS_WIDTH,
@@ -816,6 +811,7 @@ impl Workspace {
     ) -> Option<(TabKind, SaveState)> {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
+            Target::Panel(panel) => return Some((TabKind::Panel(*panel), SaveState::default())),
             Target::Graph => {
                 let graph = self.graph_data();
                 let view = cx.new(GraphView::new);
@@ -999,7 +995,7 @@ impl Workspace {
                 })
                 .detach();
             }
-            TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -1032,8 +1028,9 @@ impl Workspace {
     }
 
     fn close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.get(index).is_none() {
-            return;
+        let Some(tab) = self.tabs.get(index) else { return };
+        if let Target::Panel(panel) = tab.target {
+            return self.close_panel_tab(index, panel, window, cx);
         }
         if !self.has_other_copy(index) && self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
             self.save(index, cx);
@@ -1525,12 +1522,40 @@ impl Workspace {
         self.refresh(cx);
     }
 
+    /// Giving a panel the tab focus does not change the note it describes.
+    fn panel_note_index(&self) -> Option<usize> {
+        let active = self.active?;
+        match self.tabs.get(active)?.kind {
+            TabKind::Note(_) => Some(active),
+            TabKind::Panel(_) => self
+                .tabs
+                .iter()
+                .enumerate()
+                .filter(|(_, tab)| matches!(tab.kind, TabKind::Note(_)))
+                .min_by_key(|(index, tab)| (!self.tab_is_shown(*index, tab), index.abs_diff(active)))
+                .map(|(index, _)| index),
+            _ => None,
+        }
+    }
+
+    fn panel_note(&self) -> Option<&Tab> {
+        self.tabs.get(self.panel_note_index()?)
+    }
+
+    fn jump_from_panel(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.panel_note_index() else { return };
+        let Some(Tab { kind: TabKind::Note(view), .. }) = self.tabs.get(index) else { return };
+        view.update(cx, |view, cx| view.move_to(offset, cx));
+        if self.active != Some(index) {
+            self.activate(index, window, cx);
+        } else {
+            self.focus_active(window, cx);
+        }
+    }
+
     /// Shows the links of the active tab's note, or that there is none.
     fn set_links(&mut self, cx: &mut Context<Self>) {
-        let note = match self.active.and_then(|index| self.tabs.get(index)) {
-            Some(Tab { target: Target::File(path), kind: TabKind::Note(_), .. }) => Some(path.clone()),
-            _ => None,
-        };
+        let note = self.panel_note().and_then(Tab::path).cloned();
         let (backlinks, outgoing) = match &note {
             Some(path) => (
                 self.session.index().backlinks(path).into_iter().cloned().collect(),
@@ -1545,10 +1570,10 @@ impl Workspace {
     /// Shows the headings of the active tab's note, or that there is none.
     fn set_outline(&mut self, cx: &mut Context<Self>) {
         // Only the outline tab shows them, and nothing else can change them.
-        if self.right_tab != settings::RightTab::Outline {
+        if !self.panel_shown(PanelKind::Outline) {
             return;
         }
-        let (note, headings) = match self.active.and_then(|index| self.tabs.get(index)) {
+        let (note, headings) = match self.panel_note() {
             Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
                 (Some(path.clone()), olivin_markdown::parse(view.read(cx).text()).headings)
             }
@@ -1561,10 +1586,10 @@ impl Workspace {
     /// Shows the footnotes of the active tab's note, or that there are none.
     fn set_footnotes(&mut self, cx: &mut Context<Self>) {
         // Only the footnotes tab shows them, and nothing else can change them.
-        if self.right_tab != settings::RightTab::Footnotes {
+        if !self.panel_shown(PanelKind::Footnotes) {
             return;
         }
-        let rows = match self.active.and_then(|index| self.tabs.get(index)) {
+        let rows = match self.panel_note() {
             Some(Tab { kind: TabKind::Note(view), .. }) => footnotes::rows(view.read(cx).text()),
             _ => Vec::new(),
         };
@@ -1573,7 +1598,7 @@ impl Workspace {
     }
 
     fn set_tags(&mut self, cx: &mut Context<Self>) {
-        if self.links_shown && self.right_tab == settings::RightTab::Tags {
+        if self.panel_shown(PanelKind::Tags) {
             let tags = self.session.index().tags();
             self.tags.update(cx, |panel, cx| panel.set_tags(tags, cx));
         }
@@ -1581,7 +1606,7 @@ impl Workspace {
 
     /// Shows the properties of the active tab's note, or that there is no note.
     fn set_properties(&mut self, cx: &mut Context<Self>) {
-        if !self.links_shown || self.right_tab != settings::RightTab::Properties {
+        if !self.panel_shown(PanelKind::Properties) {
             return;
         }
         if self.properties.read(cx).all.shown {
@@ -1593,7 +1618,7 @@ impl Workspace {
             });
             return;
         }
-        let (note, properties) = match self.active.and_then(|index| self.tabs.get(index)) {
+        let (note, properties) = match self.panel_note() {
             Some(Tab { target: Target::File(path), kind: TabKind::Note(view), .. }) => {
                 (Some(path.clone()), olivin_markdown::properties(view.read(cx).text()))
             }
@@ -1605,7 +1630,7 @@ impl Workspace {
 
     /// Shows the properties again a moment after the last key, when their tab is shown.
     fn properties_later(&mut self, target: Target, generation: u64, cx: &mut Context<Self>) {
-        if self.right_tab != settings::RightTab::Properties || self.properties.read(cx).all.shown {
+        if !self.panel_shown(PanelKind::Properties) || self.properties.read(cx).all.shown {
             return;
         }
         cx.spawn(async move |this, cx| {
@@ -1624,7 +1649,7 @@ impl Workspace {
 
     /// Writes what the properties tab asks for into the open note, as one step of its undo.
     fn write_property(&mut self, event: &PropertiesEvent, cx: &mut Context<Self>) {
-        let Some(Tab { kind: TabKind::Note(view), .. }) = self.active.and_then(|index| self.tabs.get(index)) else {
+        let Some(Tab { kind: TabKind::Note(view), .. }) = self.panel_note() else {
             return;
         };
         let view = view.clone();
@@ -1635,42 +1660,8 @@ impl Workspace {
         self.set_properties(cx);
     }
 
-    fn right_tab_available(&self, tab: settings::RightTab) -> bool {
-        tab != settings::RightTab::Git || self.git_enabled()
-    }
-
-    fn available_right_tab(&self, tab: settings::RightTab) -> settings::RightTab {
-        if self.right_tab_available(tab) { tab } else { settings::RightTab::default() }
-    }
-
-    /// Shows another tab of the right panel, and keeps the choice.
-    fn show_right_tab(&mut self, tab: settings::RightTab, cx: &mut Context<Self>) {
-        let tab = self.available_right_tab(tab);
-        if tab == settings::RightTab::Git {
-            self.refresh_git(cx);
-        }
-        if self.right_tab == tab {
-            return;
-        }
-        self.right_tab = tab;
-        self.layout_changed(cx);
-        self.set_outline(cx);
-        self.set_footnotes(cx);
-        self.set_tags(cx);
-        self.refresh_unlinked(false, cx);
-        self.set_properties(cx);
-        self.save_settings(cx);
-        cx.notify();
-    }
-
-    /// Shows or hides the links panel.
-    fn toggle_links(&mut self, cx: &mut Context<Self>) {
-        self.links_shown = !self.links_shown;
-        self.layout_changed(cx);
-        self.set_tags(cx);
-        self.refresh_unlinked(false, cx);
-        self.set_properties(cx);
-        cx.notify();
+    fn toggle_links(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_dock(Side::Right, window, cx);
     }
 
     /// Tells the workspace where to keep the settings, and reads the editing
@@ -1680,7 +1671,8 @@ impl Workspace {
         cx.set_global(crate::Translucent(settings.translucent_window));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
-        self.right_tab = self.available_right_tab(settings.right_tab);
+        self.set_legacy_right_tab(settings.right_tab);
+        self.ribbon_order.clone_from(&settings.ribbon_order);
         self.set_outline(cx);
         self.set_footnotes(cx);
         self.set_tags(cx);
@@ -1756,6 +1748,7 @@ impl Workspace {
         settings.sidebar_width = self.sidebar_width;
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
+        settings.ribbon_order.clone_from(&self.ribbon_order);
         if let Err(error) = settings::save_to(file, settings) {
             self.report(format!("cannot save the settings: {error}"), cx);
         }
@@ -1985,13 +1978,7 @@ impl Workspace {
 
     /// Puts the file tree back in place of the search panel.
     fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.bookmarks_shown = false;
-        cx.notify();
-        if self.search.is_some() {
-            self.dismiss_search(window, cx);
-        } else {
-            self.focus_active(window, cx);
-        }
+        self.show_panel(PanelKind::Files, window, cx);
     }
 
     fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2025,7 +2012,7 @@ impl Workspace {
     /// Whether the place `target` names can still be shown.
     fn target_exists(&self, target: &Target) -> bool {
         match target {
-            Target::Graph | Target::Web(_) => true,
+            Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
             Target::File(path) => {
                 let entries = self.session.entries();
@@ -2044,6 +2031,7 @@ impl Workspace {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
             Target::Web(address) => self.show_web(&address, window, cx),
+            Target::Panel(panel) => self.show_panel(panel, window, cx),
             Target::Empty => {}
         }
     }
@@ -2084,93 +2072,121 @@ impl Workspace {
                     ));
                 }
             }
-            TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
         }
         entries
     }
 
-    /// The ribbon of icons at the far left: the vault, and the theme.
-    fn ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = theme(cx).clone();
-        let mode = theme_mode(cx);
-        let mode = mode_name(&mode);
-        let switcher = ribbon_button("ribbon-switcher", IconName::GoToFile, "Quick switcher", &theme)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_switcher(window, cx)));
-        let graph = ribbon_button("ribbon-graph", IconName::RepoForked, "Graph", &theme)
-            .on_click(cx.listener(|this, _, window, cx| this.open_graph(window, cx)));
-        let whiteboard = ribbon_button("ribbon-whiteboard", IconName::Layout, "New whiteboard", &theme)
-            .on_click(cx.listener(|this, _, window, cx| this.create_canvas(None, "Untitled", window, cx)));
-        let web = ribbon_button("ribbon-web-viewer", IconName::Globe, "Web viewer", &theme).on_click(cx.listener(
-            |this, _, window, cx| {
-                this.push_web("", window, cx);
-                this.focus_web_address(window, cx);
-            },
-        ));
-        let theme_button = ribbon_button("ribbon-theme", IconName::ColorMode, format!("Theme: {mode}"), &theme)
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)));
+    fn ordered_ribbon(&self) -> impl Iterator<Item = &'static str> + Clone + '_ {
+        self.ribbon_order.iter().copied().chain(
+            settings::RIBBON_BUTTONS
+                .into_iter()
+                .map(|(name, _, _)| name)
+                .filter(|name| !self.ribbon_order.contains(name)),
+        )
+    }
 
-        div()
+    fn move_ribbon(&mut self, name: &'static str, before: Option<&'static str>, cx: &mut Context<Self>) {
+        if before == Some(name) {
+            return;
+        }
+        let mut order: Vec<_> = self.ordered_ribbon().filter(|other| *other != name).collect();
+        let place = before.and_then(|before| order.iter().position(|other| *other == before)).unwrap_or(order.len());
+        order.insert(place, name);
+        self.ribbon_order = order;
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    /// The ribbon's buttons share the same press and drag lifecycle as dock icons.
+    fn ribbon(&self, cx: &mut Context<Self>) -> AnyElement {
+        use tab_drag::Hit;
+
+        let theme = theme(cx).clone();
+        let names = self.ordered_ribbon().filter(|name| self.ribbon_button_shown(name));
+        let last = names.clone().last();
+        let ribbon = div()
             .flex()
             .flex_col()
             .items_center()
-            .flex_shrink_0()
-            .w(px(RIBBON_WIDTH))
-            .h_full()
+            .size_full()
             .py(px(FLOAT_GAP))
             .gap_2()
             .bg(crate::chrome_color(theme.surface, cx))
             .border_r_1()
-            .border_color(theme.border)
-            .children(self.ribbon_button_shown("switcher").then_some(switcher))
-            .children(self.ribbon_button_shown("graph").then_some(graph))
-            .children(self.ribbon_button_shown("whiteboard").then_some(whiteboard))
-            .children(self.ribbon_button_shown("web-viewer").then_some(web))
-            .child(div().flex_1())
-            .children(self.ribbon_button_shown("theme").then_some(theme_button))
+            .border_color(theme.border);
+        let ribbon = names.fold(ribbon, |ribbon, name| {
+            let Some((_, id, title)) = settings::RIBBON_BUTTONS.into_iter().find(|(known, _, _)| name == *known) else {
+                return ribbon;
+            };
+            let image = match name {
+                "switcher" => IconName::GoToFile,
+                "graph" => IconName::RepoForked,
+                "whiteboard" => IconName::Layout,
+                "web-viewer" => IconName::Globe,
+                _ => IconName::ColorMode,
+            };
+            let title = if name == "theme" { format!("Theme: {}", mode_name(&theme_mode(cx))) } else { title.into() };
+            let button = ribbon_button(id, image, title, &theme)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                        this.tab_drag.press_ribbon(name, event.position);
+                    }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if !this.tab_drag.allow_click() {
+                        return;
+                    }
+                    match name {
+                        "switcher" => this.toggle_switcher(window, cx),
+                        "graph" => this.open_graph(window, cx),
+                        "whiteboard" => this.create_canvas(None, "Untitled", window, cx),
+                        "web-viewer" => {
+                            this.push_web("", window, cx);
+                            this.focus_web_address(window, cx);
+                        }
+                        "theme" => this.toggle_theme(cx),
+                        _ => {}
+                    }
+                }));
+            ribbon
+                .when(name == "theme" && last == Some(name), |ribbon| ribbon.child(div().flex_1()))
+                .child(self.tab_drag.track(Hit::RibbonIcon(name), div().flex_none().child(button)))
+        });
+        self.tab_drag
+            .track(Hit::Ribbon, div().flex_none().w(px(RIBBON_WIDTH)).h_full().child(ribbon))
             .into_any_element()
     }
 
     /// The window header: panels, tabs and caption controls.
     fn header(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
-        let search_shown = self.search.is_some();
-        let bookmarks_shown = self.bookmarks_shown;
-        let files_shown = !search_shown && !bookmarks_shown;
-        let links_shown = self.links_shown;
-        let rest = |shown: bool| if shown { theme.accent_text } else { theme.text_muted };
-        let hover = |shown: bool| if shown { theme.accent_text } else { theme.text };
-        let files = chrome_icon_button("files-toggle", IconName::Files, &theme, rest(files_shown), hover(files_shown))
-            .on_click(cx.listener(|this, _, window, cx| this.show_files(window, cx)));
-        let search =
-            chrome_icon_button("search-toggle", IconName::Search, &theme, rest(search_shown), hover(search_shown))
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_search(window, cx)));
-        let bookmarks = chrome_icon_button(
-            "bookmarks-toggle",
-            IconName::Bookmark,
-            &theme,
-            rest(bookmarks_shown),
-            hover(bookmarks_shown),
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            if this.bookmarks_shown {
-                this.show_files(window, cx);
-            } else {
-                this.show_bookmarks(window, cx);
-            }
-        }));
+        let links_shown = self.dock_shown(Side::Right);
         let links = chrome_icon_button(
             "links-toggle",
             IconName::LayoutSidebarRight,
             &theme,
-            rest(links_shown),
-            hover(links_shown),
+            if links_shown { theme.accent_text } else { theme.text_muted },
+            theme.text,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_links(cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_links(window, cx)));
+        let left = self.dock_strip(Side::Left, 0, cx).unwrap_or_else(|| {
+            div().child(
+                chrome_icon_button("left-dock-toggle", IconName::Files, &theme, theme.text_muted, theme.text)
+                    .tooltip(olivin_ui::tooltip("Show left dock"))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_dock(Side::Left, window, cx))),
+            )
+        });
+        let right = links_shown.then(|| self.dock_strip(Side::Right, 0, cx)).flatten();
         let title = self.title_bar.layout(window);
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
         let right_panel = if links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
         let right_content = CHROME_BUTTON_SIZE + if title.captions { CAPTION_GAP + CAPTION_WIDTH } else { FLOAT_GAP };
-        let right_width = right_panel.max(right_content);
+        let right_width =
+            right_panel.max(right_content + if links_shown { self.dock_header_width(Side::Right) } else { 0. });
+        let left_panel = ribbon + self.left_width();
+        let left_width = left_panel.max(FLOAT_GAP + title.left_inset + self.dock_header_width(Side::Left));
         let drag = |space| self.title_bar.drag_area(space);
 
         let content = self
@@ -2184,15 +2200,13 @@ impl Workspace {
                     .gap_1()
                     .flex_none()
                     .h_full()
-                    .w(px(ribbon + self.sidebar_width + SPLITTER_WIDTH))
+                    .w(px(left_width))
                     .pl(px(FLOAT_GAP + title.left_inset))
-                    .child(files)
-                    .child(search)
-                    .child(bookmarks)
+                    .child(left)
                     .child(named(drag(div().flex_1().h_full()), "header-drag")),
                 "header-left",
             ))
-            .child(self.group_strips(widths, right_width - right_panel, cx))
+            .child(self.group_strips(widths, right_width - right_panel + left_width - left_panel, cx))
             .child(
                 div()
                     .flex()
@@ -2200,6 +2214,7 @@ impl Workspace {
                     .w(px(right_width))
                     .h_full()
                     .items_center()
+                    .children(right)
                     .child(drag(div().flex_1().h_full()))
                     .child(links)
                     .when_else(
@@ -2218,7 +2233,7 @@ impl Workspace {
         let theme = theme(cx).clone();
         let (accent, border) = (theme.accent, theme.border);
         let dragging = self.splitter_drag.is_some_and(|drag| drag.panel == panel);
-        let row = matches!(panel, Splitter::GroupRow(_));
+        let row = matches!(panel, Splitter::GroupRow(_) | Splitter::DockRow(..));
         let bar = move |line: Div, thickness| {
             if row { line.h(px(thickness)).w_full() } else { line.w(px(thickness)).h_full() }
         };
@@ -2410,9 +2425,11 @@ impl Workspace {
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
-            Some(Tab { kind: TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked, .. }) | None => {
-                self.chrome.clone()
-            }
+            Some(Tab {
+                kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
+                ..
+            })
+            | None => self.chrome.clone(),
         };
         window.focus(&handle);
     }
@@ -2788,9 +2805,8 @@ impl Workspace {
         }
         if git_changed {
             self.git_enabled_changed(cx);
-            if !self.right_tab_available(self.right_tab) {
-                self.show_right_tab(settings::RightTab::default(), cx);
-            }
+            self.panels_changed(cx);
+            self.refresh_group_bars(cx);
         }
         if git_changed || interval_changed {
             self.schedule_git(cx);
@@ -2813,10 +2829,17 @@ impl Workspace {
         }
     }
 
-    /// Shows the search panel in place of the file tree, or hides it.
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.is_some() {
-            return self.dismiss_search(window, cx);
+        if self.panel_shown(PanelKind::Search) {
+            self.dismiss_search(window, cx);
+        } else {
+            self.show_panel(PanelKind::Search, window, cx);
+        }
+    }
+
+    fn ensure_search(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<SearchPanel> {
+        if let Some(panel) = &self.search {
+            return panel.clone();
         }
         let panel = cx.new(|cx| SearchPanel::new(self.search_preferences(), cx));
         Self::observe_web_cover(&panel, cx);
@@ -2825,20 +2848,12 @@ impl Workspace {
         })
         .detach();
         panel.update(cx, |panel, cx| panel.set_index(self.session.visible_search_index(), cx));
-        let handle = panel.read(cx).focus_handle(cx);
-        self.bookmarks_shown = false;
-        self.search = Some(panel);
-        window.focus(&handle);
-        cx.notify();
+        self.search = Some(panel.clone());
+        panel
     }
 
-    /// Puts the file tree back and gives the keys back to the active tab.
     fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.search.take().is_none() {
-            return;
-        }
-        self.focus_active(window, cx);
-        cx.notify();
+        self.dismiss_panel(PanelKind::Search, window, cx);
     }
 
     fn search_event(&mut self, event: &SearchPanelEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -3038,6 +3053,7 @@ impl Workspace {
             Splitter::Links => self.links_width,
             Splitter::Group(id) => self.group_width(id, window).unwrap_or_default(),
             Splitter::GroupRow(id) => self.group_height(id, window).unwrap_or_default(),
+            Splitter::DockRow(side, row) => self.dock_height(side, row, window),
         };
         self.splitter_drag = Some(SplitterDrag { panel, start_x: x, start_width });
     }
@@ -3048,6 +3064,10 @@ impl Workspace {
         let Some(drag) = self.splitter_drag else { return };
         if let Splitter::GroupRow(upper) = drag.panel {
             self.resize_group_rows(upper, Some(drag.start_width + f32::from(position.y) - drag.start_x), window, cx);
+            return;
+        }
+        if let Splitter::DockRow(side, row) = drag.panel {
+            self.resize_dock(side, row, Some(drag.start_width + f32::from(position.y) - drag.start_x), window, cx);
             return;
         }
         let x = f32::from(position.x);
@@ -3065,15 +3085,15 @@ impl Workspace {
             Splitter::Sidebar => {
                 (x - drag.start_x, if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. })
             }
-            Splitter::Links => (drag.start_x - x, self.sidebar_width + SPLITTER_WIDTH),
-            Splitter::Group(_) | Splitter::GroupRow(_) => return,
+            Splitter::Links => (drag.start_x - x, self.left_width()),
+            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::DockRow(..) => return,
         };
         let max = (fixed - taken).clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH);
         let width = (drag.start_width + delta).clamp(settings::MIN_PANEL_WIDTH, max);
         let current = match drag.panel {
             Splitter::Sidebar => &mut self.sidebar_width,
             Splitter::Links => &mut self.links_width,
-            Splitter::Group(_) | Splitter::GroupRow(_) => return,
+            Splitter::Group(_) | Splitter::GroupRow(_) | Splitter::DockRow(..) => return,
         };
         if std::mem::replace(current, width) != width {
             self.layout_changed(cx);
@@ -3098,6 +3118,7 @@ impl Workspace {
             Splitter::Links => (&mut self.links_width, settings::LINKS_WIDTH),
             Splitter::Group(left) => return self.equal_group_splitter(left, cx),
             Splitter::GroupRow(upper) => return self.resize_group_rows(upper, None, window, cx),
+            Splitter::DockRow(side, row) => return self.resize_dock(side, row, None, window, cx),
         };
         if std::mem::replace(current, width) != width {
             self.layout_changed(cx);
@@ -3258,7 +3279,12 @@ impl Workspace {
                 }
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
-            TabKind::Graph(_) | TabKind::Web(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => return,
+            TabKind::Graph(_)
+            | TabKind::Web(_)
+            | TabKind::Panel(_)
+            | TabKind::Empty
+            | TabKind::File(_)
+            | TabKind::Parked => return,
         }
         self.set_save_base(&Target::File(path.clone()), text);
     }
@@ -3581,50 +3607,6 @@ impl Workspace {
         self.status = Some(message.into());
         cx.notify();
     }
-
-    /// The right panel: the strip of tabs on top, the tab it shows under it.
-    fn right_panel(&self, cx: &mut Context<Self>) -> Div {
-        let theme = theme(cx).clone();
-        let strip = RIGHT_TABS.iter().filter(|(tab, ..)| self.right_tab_available(*tab)).fold(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(RIGHT_TAB_HEIGHT))
-                .px(px(8.))
-                .border_b_1()
-                .border_color(theme.border),
-            |strip, (tab, name, selector, tooltip)| {
-                let tab = *tab;
-                let open = self.right_tab == tab;
-                strip.child(
-                    named(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(RIGHT_TAB))
-                            .rounded(RADIUS_S)
-                            .cursor_pointer(),
-                        *selector,
-                    )
-                    .when(open, |button| button.bg(theme.control))
-                    .child(olivin_ui::icon(*name).text_color(if open { theme.accent_text } else { theme.text_muted }))
-                    .tooltip(olivin_ui::tooltip(*tooltip))
-                    .on_click(cx.listener(move |this, _, _, cx| this.show_right_tab(tab, cx))),
-                )
-            },
-        );
-        let body = match self.right_tab {
-            settings::RightTab::Links => self.links.clone().into_any_element(),
-            settings::RightTab::Outline => self.outline.clone().into_any_element(),
-            settings::RightTab::Tags => self.tags.clone().into_any_element(),
-            settings::RightTab::Properties => self.properties.clone().into_any_element(),
-            settings::RightTab::Footnotes => self.footnotes.clone().into_any_element(),
-            settings::RightTab::Git => self.git_panel(cx).into_any_element(),
-        };
-        div().flex().flex_col().size_full().child(strip).child(div().flex_1().overflow_hidden().child(body))
-    }
 }
 
 impl Render for Workspace {
@@ -3670,12 +3652,13 @@ impl Workspace {
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
-        // The search panel stands in place of the file tree while it is shown.
-        let left: AnyElement = match self.search.clone() {
-            Some(panel) => panel.into_any_element(),
-            None if self.bookmarks_shown => self.bookmarks.clone().into_any_element(),
-            None => self.sidebar.clone().into_any_element(),
-        };
+        if self.panel_shown(PanelKind::Search) {
+            self.ensure_search(window, cx);
+        }
+        let left_shown = self.dock_shown(Side::Left);
+        let links_shown = self.dock_shown(Side::Right);
+        let left = self.dock_body(Side::Left, window, cx);
+        let right_panel = self.dock_body(Side::Right, window, cx);
         let modal = self
             .switcher
             .clone()
@@ -3686,7 +3669,6 @@ impl Workspace {
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
-        let (right_panel, links_shown) = (self.right_panel(cx), self.links_shown);
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
             self.header(&widths, window, cx),
@@ -3778,7 +3760,7 @@ impl Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, _, cx| this.toggle_links(cx)))
+            .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, window, cx| this.toggle_links(window, cx)))
             .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
             .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
             .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
@@ -3854,13 +3836,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
                 this.run_git(git::Run::Init, cx);
             }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, _, cx| {
-                if !this.require_git(cx) {
-                    return;
-                }
-                this.show_right_tab(settings::RightTab::Git, cx);
-                if !this.links_shown {
-                    this.toggle_links(cx);
+            .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, window, cx| {
+                if this.require_git(cx) {
+                    this.show_panel(PanelKind::Git, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
@@ -3876,6 +3854,9 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
             .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
                 this.manage_layouts(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::commands::actions::ResetPanels, window, cx| {
+                this.reset_panels(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
                 this.copy_active_path(false, cx);
@@ -3913,10 +3894,17 @@ impl Workspace {
                     .min_h(px(0.))
                     .overflow_hidden()
                     .children(ribbon)
-                    .child(
-                        div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
-                    )
-                    .child(left_splitter)
+                    .when(left_shown, |body| {
+                        body.child(
+                            div()
+                                .w(px(self.sidebar_width))
+                                .h_full()
+                                .flex_shrink_0()
+                                .track_focus(&self.chrome)
+                                .child(left),
+                        )
+                        .child(left_splitter)
+                    })
                     .child(centre)
                     .when(links_shown, |this| {
                         this.child(right_splitter)
@@ -4277,7 +4265,7 @@ impl Workspace {
 
     /// The search panel, while it is on screen.
     pub(crate) fn search_for_test(&self) -> Option<&Entity<SearchPanel>> {
-        self.search.as_ref()
+        self.search.as_ref().filter(|_| self.panel_shown(PanelKind::Search))
     }
 
     /// The text the search panel holds, while it is on screen.
@@ -4362,6 +4350,7 @@ fn title(target: &Target) -> String {
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
         Target::Empty => "New tab".to_string(),
+        Target::Panel(panel) => panel.chrome().2.to_owned(),
     }
 }
 
@@ -4373,6 +4362,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::File(_) | Target::Empty => None,
+        Target::Panel(panel) => Some(panel.chrome().0),
     }
 }
 
@@ -4393,6 +4383,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
+        Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,
     };
     let segments: Vec<&str> = path.as_str().split('/').filter(|part| !part.is_empty()).collect();

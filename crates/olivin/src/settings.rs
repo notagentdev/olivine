@@ -187,6 +187,7 @@ pub(crate) struct Settings {
     pub translucent_window: bool,
     pub startup_notice: bool,
     pub ribbon_hidden: BTreeSet<&'static str>,
+    pub ribbon_order: Vec<&'static str>,
     pub mode_in_status: bool,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
@@ -245,6 +246,7 @@ impl Default for Settings {
             translucent_window: false,
             startup_notice: false,
             ribbon_hidden: BTreeSet::new(),
+            ribbon_order: Vec::new(),
             mode_in_status: false,
             inline_title: false,
             focus_new_tabs: true,
@@ -391,6 +393,19 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
                 RIBBON_BUTTONS.iter().find_map(|&(known, _, _)| (known == name).then_some(known))
             })
             .collect(),
+        ribbon_order: {
+            let mut seen = BTreeSet::new();
+            json.get("ribbon_order")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|value| {
+                    let name = value.as_str()?;
+                    RIBBON_BUTTONS.iter().find_map(|&(known, _, _)| (known == name).then_some(known))
+                })
+                .filter(|name| seen.insert(*name))
+                .collect()
+        },
         mode_in_status: flag("mode_in_status", false),
         inline_title: flag("inline_title", false),
         focus_new_tabs: flag("focus_new_tabs", true),
@@ -500,6 +515,9 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
         fields.insert("convert_pasted_html".into(), settings.convert_pasted_html.into());
         fields.insert("vim_keys".into(), settings.vim_keys.into());
+        if !settings.ribbon_order.is_empty() {
+            fields.insert("ribbon_order".into(), serde_json::json!(settings.ribbon_order));
+        }
         if !settings.ribbon_hidden.is_empty() {
             let hidden: Vec<_> = RIBBON_BUTTONS
                 .iter()

@@ -1,0 +1,652 @@
+//! The movable panels and the two docks that hold them.
+
+use std::collections::HashSet;
+
+use serde_json::{Value, json};
+
+use super::tab_drag::Hit;
+use super::*;
+use crate::settings::RightTab;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(super) enum PanelKind {
+    Files,
+    Search,
+    Bookmarks,
+    Links,
+    Outline,
+    Tags,
+    Properties,
+    Footnotes,
+    Git,
+}
+
+const LEFT: [PanelKind; 3] = [PanelKind::Files, PanelKind::Search, PanelKind::Bookmarks];
+const RIGHT: [PanelKind; 6] = [
+    PanelKind::Links,
+    PanelKind::Outline,
+    PanelKind::Tags,
+    PanelKind::Properties,
+    PanelKind::Footnotes,
+    PanelKind::Git,
+];
+
+impl PanelKind {
+    pub(super) fn chrome(self) -> (IconName, &'static str, &'static str) {
+        match self {
+            Self::Files => (IconName::Files, "files-toggle", "Files"),
+            Self::Search => (IconName::Search, "search-toggle", "Search"),
+            Self::Bookmarks => (IconName::Bookmark, "bookmarks-toggle", "Bookmarks"),
+            Self::Links => (IconName::Link, "right-tab-links", "Links"),
+            Self::Outline => (IconName::ListTree, "right-tab-outline", "Outline"),
+            Self::Tags => (IconName::Tag, "right-tab-tags", "Tags"),
+            Self::Properties => (IconName::Info, "right-tab-properties", "Properties"),
+            Self::Footnotes => (IconName::References, "right-tab-footnotes", "Footnotes"),
+            Self::Git => (IconName::GitMerge, "right-tab-git", "Git"),
+        }
+    }
+
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Search => "search",
+            Self::Bookmarks => "bookmarks",
+            Self::Links => "links",
+            Self::Outline => "outline",
+            Self::Tags => "tags",
+            Self::Properties => "properties",
+            Self::Footnotes => "footnotes",
+            Self::Git => "git",
+        }
+    }
+
+    pub(super) fn decode(value: &Value) -> Option<Self> {
+        let name = value.as_str()?;
+        LEFT.into_iter().chain(RIGHT).find(|kind| kind.name() == name)
+    }
+
+    fn home(self) -> Side {
+        if LEFT.contains(&self) { Side::Left } else { Side::Right }
+    }
+
+    pub(super) fn right_tab(self) -> Option<RightTab> {
+        match self {
+            Self::Links => Some(RightTab::Links),
+            Self::Outline => Some(RightTab::Outline),
+            Self::Tags => Some(RightTab::Tags),
+            Self::Properties => Some(RightTab::Properties),
+            Self::Footnotes => Some(RightTab::Footnotes),
+            Self::Git => Some(RightTab::Git),
+            _ => None,
+        }
+    }
+}
+
+impl From<RightTab> for PanelKind {
+    fn from(value: RightTab) -> Self {
+        match value {
+            RightTab::Links => Self::Links,
+            RightTab::Outline => Self::Outline,
+            RightTab::Tags => Self::Tags,
+            RightTab::Properties => Self::Properties,
+            RightTab::Footnotes => Self::Footnotes,
+            RightTab::Git => Self::Git,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+
+    fn defaults(self) -> &'static [PanelKind] {
+        match self {
+            Self::Left => &LEFT,
+            Self::Right => &RIGHT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct DockGroup {
+    panels: Vec<PanelKind>,
+    shown: PanelKind,
+    height: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Docks {
+    left: Vec<DockGroup>,
+    right: Vec<DockGroup>,
+    pub left_shown: bool,
+}
+
+impl Docks {
+    pub(super) fn legacy(right: RightTab) -> Self {
+        Self {
+            left: vec![DockGroup { panels: LEFT.to_vec(), shown: PanelKind::Files, height: 1. }],
+            right: vec![DockGroup { panels: RIGHT.to_vec(), shown: right.into(), height: 1. }],
+            left_shown: true,
+        }
+    }
+
+    pub(super) fn decode(value: &Value) -> Option<Self> {
+        let groups = |side: Side| {
+            value
+                .get(side.name())?
+                .as_array()?
+                .iter()
+                .map(|group| {
+                    Some(DockGroup {
+                        panels: group
+                            .get("panels")?
+                            .as_array()?
+                            .iter()
+                            .map(PanelKind::decode)
+                            .collect::<Option<_>>()?,
+                        shown: PanelKind::decode(group.get("shown")?)?,
+                        height: group.get("height")?.as_f64()? as f32,
+                    })
+                })
+                .collect::<Option<_>>()
+        };
+        Some(Self {
+            left: groups(Side::Left)?,
+            right: groups(Side::Right)?,
+            left_shown: value.get("left_shown")?.as_bool()?,
+        })
+    }
+
+    pub(super) fn encode(&self) -> Value {
+        let groups = |side| {
+            self.groups(side)
+                .iter()
+                .map(|group| {
+                    json!({
+                        "panels": group.panels.iter().map(|panel| panel.name()).collect::<Vec<_>>(),
+                        "shown": group.shown.name(), "height": group.height,
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        json!({"left": groups(Side::Left), "right": groups(Side::Right), "left_shown": self.left_shown})
+    }
+
+    pub(super) fn valid(&self, centre: impl Iterator<Item = PanelKind>) -> bool {
+        let mut placed = HashSet::new();
+        self.left.iter().chain(&self.right).all(|group| {
+            group.height.is_finite()
+                && group.height > 0.
+                && group.panels.contains(&group.shown)
+                && group.panels.iter().all(|panel| placed.insert(*panel))
+        }) && centre.into_iter().all(|panel| placed.insert(panel))
+            && placed.len() == LEFT.len() + RIGHT.len()
+    }
+
+    fn groups(&self, side: Side) -> &[DockGroup] {
+        match side {
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+        }
+    }
+
+    fn groups_mut(&mut self, side: Side) -> &mut Vec<DockGroup> {
+        match side {
+            Side::Left => &mut self.left,
+            Side::Right => &mut self.right,
+        }
+    }
+
+    fn location(&self, panel: PanelKind) -> Option<(Side, usize, usize)> {
+        [Side::Left, Side::Right].into_iter().find_map(|side| {
+            self.groups(side).iter().enumerate().find_map(|(group, item)| {
+                item.panels.iter().position(|kind| *kind == panel).map(|place| (side, group, place))
+            })
+        })
+    }
+
+    fn remove(&mut self, panel: PanelKind) {
+        let Some((side, row, place)) = self.location(panel) else { return };
+        let groups = self.groups_mut(side);
+        let Some(group) = groups.get_mut(row) else { return };
+        group.panels.remove(place);
+        if let Some(next) = group.panels.get(place).or_else(|| group.panels.last()) {
+            if group.shown == panel {
+                group.shown = *next;
+            }
+        } else {
+            groups.remove(row);
+        }
+    }
+
+    fn legacy_right(&self) -> Option<RightTab> {
+        self.right.first()?.shown.right_tab()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DockPlace {
+    Insert(usize),
+    Above,
+    Below,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct DockDrop {
+    pub side: Side,
+    pub row: usize,
+    pub place: DockPlace,
+}
+
+impl Workspace {
+    pub(super) fn panel_available(&self, panel: PanelKind) -> bool {
+        panel != PanelKind::Git || self.git_enabled()
+    }
+
+    fn shown_panel(&self, group: &DockGroup) -> Option<PanelKind> {
+        if self.panel_available(group.shown) {
+            Some(group.shown)
+        } else {
+            group.panels.iter().copied().find(|panel| self.panel_available(*panel))
+        }
+    }
+
+    fn dock_open(&self, side: Side) -> bool {
+        match side {
+            Side::Left => self.docks.left_shown,
+            Side::Right => self.links_shown,
+        }
+    }
+
+    fn set_dock_open(&mut self, side: Side, open: bool) {
+        match side {
+            Side::Left => self.docks.left_shown = open,
+            Side::Right => self.links_shown = open,
+        }
+    }
+
+    pub(super) fn dock_shown(&self, side: Side) -> bool {
+        self.dock_open(side) && self.docks.groups(side).iter().any(|group| self.shown_panel(group).is_some())
+    }
+
+    pub(super) fn left_width(&self) -> f32 {
+        if self.dock_shown(Side::Left) { self.sidebar_width + SPLITTER_WIDTH } else { 0. }
+    }
+
+    pub(super) fn panel_shown(&self, panel: PanelKind) -> bool {
+        if let Some((side, row, _)) = self.docks.location(panel) {
+            return self.dock_open(side)
+                && self.docks.groups(side).get(row).and_then(|group| self.shown_panel(group)) == Some(panel);
+        }
+        self.panel_available(panel)
+            && self
+                .tabs
+                .iter()
+                .enumerate()
+                .any(|(index, tab)| tab.target == Target::Panel(panel) && self.tab_is_shown(index, tab))
+    }
+
+    pub(super) fn show_panel(&mut self, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel_available(panel) {
+            return;
+        }
+        if let Some((side, row, _)) = self.docks.location(panel) {
+            if let Some(group) = self.docks.groups_mut(side).get_mut(row) {
+                group.shown = panel;
+            }
+            self.set_dock_open(side, true);
+        } else if let Some(index) = position(&self.tabs, &Target::Panel(panel)) {
+            self.activate(index, window, cx);
+        }
+        match panel {
+            PanelKind::Search => {
+                let search = self.ensure_search(window, cx);
+                window.focus(&search.read(cx).focus_handle(cx));
+            }
+            PanelKind::Bookmarks => window.focus(&self.bookmarks.read(cx).focus),
+            PanelKind::Git => self.refresh_git(cx),
+            _ => self.focus_active(window, cx),
+        }
+        self.panels_changed(cx);
+    }
+
+    pub(super) fn dismiss_panel(&mut self, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel_shown(panel) {
+            return;
+        }
+        if let Some((side, row, _)) = self.docks.location(panel) {
+            let next = self.docks.groups(side).get(row).and_then(|group| {
+                group.panels.iter().copied().find(|other| *other != panel && self.panel_available(*other))
+            });
+            if let Some(next) = next {
+                self.show_panel(next, window, cx);
+            } else {
+                self.set_dock_open(side, false);
+                self.focus_active(window, cx);
+                self.panels_changed(cx);
+            }
+        } else if let Some(index) = position(&self.tabs, &Target::Panel(panel)) {
+            self.close_panel_tab(index, panel, window, cx);
+            self.dismiss_panel(panel, window, cx);
+        }
+    }
+
+    fn click_panel(&mut self, side: Side, row: usize, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
+        let selected = self.docks.groups(side).get(row).and_then(|group| self.shown_panel(group));
+        if side == Side::Left && row == 0 && selected == Some(panel) && self.dock_open(side) {
+            self.set_dock_open(side, false);
+            self.focus_active(window, cx);
+            self.panels_changed(cx);
+        } else {
+            self.show_panel(panel, window, cx);
+        }
+    }
+
+    pub(super) fn set_legacy_right_tab(&mut self, tab: RightTab) {
+        if let Some(group) = self.docks.right.first_mut().filter(|group| group.panels.contains(&tab.into())) {
+            group.shown = tab.into();
+        }
+        self.sync_right_tab();
+    }
+
+    pub(super) fn sync_right_tab(&mut self) {
+        self.right_tab =
+            self.docks.legacy_right().filter(|tab| self.panel_available((*tab).into())).unwrap_or_default();
+    }
+
+    pub(super) fn panels_changed(&mut self, cx: &mut Context<Self>) {
+        // A dismissed dock search starts fresh the next time it opens.
+        if self.docks.location(PanelKind::Search).is_some() && !self.panel_shown(PanelKind::Search) {
+            self.search = None;
+        }
+        self.sync_right_tab();
+        self.set_outline(cx);
+        self.set_footnotes(cx);
+        self.set_tags(cx);
+        self.set_properties(cx);
+        self.refresh_unlinked(false, cx);
+        self.layout_changed(cx);
+        self.save_settings(cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_dock(&mut self, side: Side, window: &mut Window, cx: &mut Context<Self>) {
+        if self.docks.groups(side).is_empty() {
+            let defaults = side.defaults();
+            self.remove_panel_tabs(|panel| defaults.contains(&panel));
+            for panel in defaults {
+                self.docks.remove(*panel);
+            }
+            let shown = if side == Side::Left { PanelKind::Files } else { PanelKind::Links };
+            self.docks.groups_mut(side).push(DockGroup { panels: defaults.to_vec(), shown, height: 1. });
+            self.set_dock_open(side, true);
+            self.update_active(window, cx);
+        } else {
+            self.set_dock_open(side, !self.dock_open(side));
+        }
+        self.panels_changed(cx);
+    }
+
+    pub(super) fn reset_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remove_panel_tabs(|_| true);
+        self.docks = Docks::legacy(RightTab::Links);
+        self.links_shown = true;
+        self.update_active(window, cx);
+        self.panels_changed(cx);
+    }
+
+    fn remove_panel_tabs(&mut self, remove: impl Fn(PanelKind) -> bool) {
+        for index in (0..self.tabs.len()).rev() {
+            if self.tabs.get(index).is_some_and(|tab| matches!(tab.target, Target::Panel(panel) if remove(panel))) {
+                self.take_panel_tab(index);
+            }
+        }
+    }
+
+    fn take_panel_tab(&mut self, index: usize) {
+        self.forget_passage_tab(index);
+        let tab = self.take_group_tab(index);
+        self.groups.remove_empty(tab.group);
+    }
+
+    pub(super) fn close_panel_tab(
+        &mut self,
+        index: usize,
+        panel: PanelKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let side = panel.home();
+        let place = self.docks.groups(side).first().map_or(0, |group| group.panels.len());
+        self.drop_in_dock(panel, Some(index), DockDrop { side, row: 0, place: DockPlace::Insert(place) }, window, cx);
+    }
+
+    pub(super) fn drop_in_dock(
+        &mut self,
+        panel: PanelKind,
+        tab: Option<usize>,
+        mut drop: DockDrop,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let DockDrop { side, row, place } = drop;
+        if let Some((from, group, index)) = self.docks.location(panel) {
+            if from == side {
+                if group == row
+                    && let Some(source) = self.docks.groups(side).get(row)
+                {
+                    if source.panels.len() == 1 {
+                        return;
+                    }
+                    if let DockPlace::Insert(place) = place {
+                        drop.place = DockPlace::Insert(place - usize::from(index < place));
+                    }
+                } else if group < row && self.docks.groups(side).get(group).is_some_and(|group| group.panels.len() == 1)
+                {
+                    drop.row -= 1;
+                }
+            }
+            self.docks.remove(panel);
+            if self.docks.groups(from).is_empty() {
+                self.set_dock_open(from, false);
+            }
+        } else if let Some(index) = tab {
+            self.take_panel_tab(index);
+        }
+        let groups = self.docks.groups_mut(side);
+        let group = groups.get_mut(drop.row);
+        match (drop.place, group) {
+            (DockPlace::Insert(place), Some(group)) => {
+                group.panels.insert(place.min(group.panels.len()), panel);
+                group.shown = panel;
+            }
+            (place, group) => {
+                let height = group.map_or(1., |group| {
+                    group.height /= 2.;
+                    group.height
+                });
+                let at = drop.row + usize::from(matches!(place, DockPlace::Below));
+                groups.insert(at.min(groups.len()), DockGroup { panels: vec![panel], shown: panel, height });
+            }
+        }
+        self.set_dock_open(side, true);
+        if tab.is_some() {
+            self.update_active(window, cx);
+        }
+        self.panels_changed(cx);
+    }
+
+    pub(super) fn drop_panel_in_centre(
+        &mut self,
+        panel: PanelKind,
+        group: GroupId,
+        place: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((side, _, _)) = self.docks.location(panel) else { return };
+        self.docks.remove(panel);
+        if self.docks.groups(side).is_empty() {
+            self.set_dock_open(side, false);
+        }
+        let place = pins::insert_place(false, self.pinned_count(group), self.tab_indexes(group).count(), place);
+        let index = self.tab_index(group, place).unwrap_or(self.tabs.len());
+        self.tabs.insert(index, Tab::new(group, Target::Panel(panel)));
+        self.activate(index, window, cx);
+        self.panels_changed(cx);
+    }
+
+    pub(super) fn panel_body(&self, panel: PanelKind, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.panel_available(panel) {
+            return None;
+        }
+        Some(match panel {
+            PanelKind::Files => self.sidebar.clone().into_any_element(),
+            PanelKind::Search => self.search.as_ref()?.clone().into_any_element(),
+            PanelKind::Bookmarks => self.bookmarks.clone().into_any_element(),
+            PanelKind::Links => self.links.clone().into_any_element(),
+            PanelKind::Outline => self.outline.clone().into_any_element(),
+            PanelKind::Tags => self.tags.clone().into_any_element(),
+            PanelKind::Properties => self.properties.clone().into_any_element(),
+            PanelKind::Footnotes => self.footnotes.clone().into_any_element(),
+            PanelKind::Git => self.git_panel(cx).into_any_element(),
+        })
+    }
+
+    pub(super) fn dock_header_width(&self, side: Side) -> f32 {
+        let count = self
+            .docks
+            .groups(side)
+            .first()
+            .map_or(1, |group| group.panels.iter().filter(|panel| self.panel_available(**panel)).count());
+        (CHROME_BUTTON_SIZE + 4.) * count as f32
+    }
+
+    pub(super) fn dock_strip(&self, side: Side, row: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let group = self.docks.groups(side).get(row)?;
+        let selected = self.shown_panel(group);
+        let colors = theme(cx).clone();
+        let strip = div().flex().flex_none().items_center().h_full().gap_1().when(row > 0, Div::w_full);
+        let strip = group.panels.iter().copied().enumerate().filter(|(_, panel)| self.panel_available(*panel)).fold(
+            strip,
+            |strip, (place, panel)| {
+                let (icon, selector, title) = panel.chrome();
+                let rest = if self.dock_open(side) && selected == Some(panel) {
+                    colors.accent_text
+                } else {
+                    colors.text_muted
+                };
+                let button = chrome_icon_button(selector, icon, &colors, rest, colors.text)
+                    .tooltip(olivin_ui::tooltip(title))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, _| {
+                            this.tab_drag.press_panel(panel, event.position);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.tab_drag.allow_click() {
+                            this.click_panel(side, row, panel, window, cx);
+                        }
+                    }));
+                strip.child(self.tab_drag.track(Hit::DockIcon(side, row, place), div().child(button)))
+            },
+        );
+        Some(self.tab_drag.track(Hit::DockStrip(side, row, group.panels.len()), div().h_full().child(strip)))
+    }
+
+    fn dock_heights(&self, side: Side, window: &Window) -> Vec<f32> {
+        let groups = self.docks.groups(side);
+        if groups.len() == 1 {
+            return vec![groups::centre_height(window)];
+        }
+        groups::weighted_heights(
+            &groups.iter().map(|group| group.height).collect::<Vec<_>>(),
+            groups::centre_height(window),
+        )
+    }
+
+    pub(super) fn dock_height(&self, side: Side, row: usize, window: &Window) -> f32 {
+        self.dock_heights(side, window).get(row).copied().unwrap_or_default()
+    }
+
+    pub(super) fn resize_dock(
+        &mut self,
+        side: Side,
+        row: usize,
+        requested: Option<f32>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut heights = self.dock_heights(side, window);
+        if row + 1 >= heights.len() {
+            return;
+        }
+        let total: f32 = heights.iter().sum();
+        let (upper, lower) = heights.split_at_mut(row + 1);
+        let (Some(a), Some(b)) = (upper.last_mut(), lower.first_mut()) else { return };
+        let pair = *a + *b;
+        *a = requested.unwrap_or(pair / 2.).clamp(groups::MIN_HEIGHT, pair - groups::MIN_HEIGHT);
+        *b = pair - *a;
+        for (group, height) in self.docks.groups_mut(side).iter_mut().zip(heights) {
+            group.height = height / total;
+        }
+        self.layout_changed(cx);
+        cx.notify();
+    }
+
+    pub(super) fn dock_body(&self, side: Side, window: &Window, cx: &mut Context<Self>) -> Div {
+        let color = theme(cx).border;
+        let heights = self.dock_heights(side, window);
+        self.docks.groups(side).iter().zip(heights).enumerate().fold(
+            div().size_full().flex().flex_col().overflow_hidden(),
+            |dock, (row, (group, height))| {
+                let body = div()
+                    .size_full()
+                    .overflow_hidden()
+                    .children(self.shown_panel(group).and_then(|panel| self.panel_body(panel, cx)));
+                dock.when(row > 0, |dock| {
+                    dock.child(self.splitter(
+                        Splitter::DockRow(side, row - 1),
+                        format!("dock-{}-splitter-{row}", side.name()),
+                        cx,
+                    ))
+                })
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .h(px(height))
+                        .when(row > 0, |group| {
+                            group.child(
+                                div()
+                                    .flex_none()
+                                    .h(px(HEADER_HEIGHT))
+                                    .border_b_1()
+                                    .border_color(color)
+                                    .children(self.dock_strip(side, row, cx)),
+                            )
+                        })
+                        .child(named(
+                            self.tab_drag.track(
+                                Hit::DockBody(side, row, group.panels.len()),
+                                div().flex_1().min_h(px(0.)).child(body),
+                            ),
+                            format!("dock-{}-body-{row}", side.name()),
+                        )),
+                )
+            },
+        )
+    }
+}

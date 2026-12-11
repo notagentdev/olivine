@@ -8,7 +8,7 @@ use super::*;
 use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 
 const MIN_WIDTH: f32 = 240.;
-const MIN_HEIGHT: f32 = 120.;
+pub(super) const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -188,7 +188,7 @@ impl Groups {
         Some(adjacent.last()?.id)
     }
 
-    fn insert(
+    pub(super) fn insert(
         &mut self,
         beside: GroupId,
         direction: Direction,
@@ -306,7 +306,7 @@ impl Groups {
     }
 }
 
-fn centre_height(window: &Window) -> f32 {
+pub(super) fn centre_height(window: &Window) -> f32 {
     (f32::from(window.viewport_size().height) - HEADER_HEIGHT).max(0.)
 }
 
@@ -315,6 +315,10 @@ fn minimum_column_height(count: usize) -> f32 {
 }
 
 fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
+    weighted_heights(&column.iter().map(|group| group.height).collect::<Vec<_>>(), height)
+}
+
+pub(super) fn weighted_heights(column: &[f32], height: f32) -> Vec<f32> {
     let room = height - SPLITTER_WIDTH * column.len().saturating_sub(1) as f32;
     if room <= MIN_HEIGHT * column.len() as f32 {
         return vec![MIN_HEIGHT; column.len()];
@@ -322,7 +326,7 @@ fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
     if column.len() == 1 {
         return vec![room];
     }
-    let mut weights: Vec<_> = column.iter().map(|group| group.height).collect();
+    let mut weights = column.to_vec();
     weights.sort_unstable_by(f32::total_cmp);
     let mut available = room;
     let mut total: f32 = weights.iter().sum();
@@ -337,7 +341,7 @@ fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
         available -= MIN_HEIGHT;
         total -= weight;
     }
-    column.iter().map(|group| (available * group.height / total).max(MIN_HEIGHT)).collect()
+    column.iter().map(|weight| (available * weight / total).max(MIN_HEIGHT)).collect()
 }
 
 fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
@@ -560,8 +564,10 @@ impl Workspace {
         self.sync_active_index();
         self.groups.reveal = true;
         if !self.history_hold
-            && let Some(tab) =
-                self.active.and_then(|index| self.tabs.get(index)).filter(|tab| tab.target != Target::Empty)
+            && let Some(tab) = self
+                .active
+                .and_then(|index| self.tabs.get(index))
+                .filter(|tab| !matches!(tab.target, Target::Empty | Target::Panel(_)))
         {
             self.history.push(tab.target.clone());
         }
@@ -570,6 +576,7 @@ impl Workspace {
         self.set_links(cx);
         self.set_outline(cx);
         self.set_footnotes(cx);
+        self.set_tags(cx);
         self.set_properties(cx);
         if let Some(index) = self.active {
             self.show_embeds(index, cx);
@@ -757,10 +764,10 @@ impl Workspace {
 
     pub(super) fn refresh_group_bars(&self, cx: &mut Context<Self>) {
         for (index, group) in self.groups.ordered.iter().enumerate() {
-            let labels = self
-                .tabs
-                .iter()
-                .filter(|tab| tab.group == group.id)
+            let tabs = self.tabs.iter().filter(|tab| tab.group == group.id);
+            let hidden =
+                tabs.clone().position(|tab| matches!(tab.target, Target::Panel(panel) if !self.panel_available(panel)));
+            let labels = tabs
                 .map(|tab| TabLabel {
                     title: tab.title(),
                     dirty: tab.save.dirty,
@@ -774,6 +781,7 @@ impl Workspace {
             .then_some(&self.title_bar);
             group.bar.update(cx, |bar, cx| {
                 bar.set_title_bar(title_bar, cx);
+                bar.set_hidden(hidden, cx);
                 bar.set_group_tabs(labels, group.active, group.id == self.groups.focused, position, cx);
             });
         }
@@ -830,9 +838,9 @@ impl Workspace {
     }
 
     fn centre_width(&self, window: &Window) -> f32 {
-        let right = if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let right = if self.dock_shown(Side::Right) { self.links_width + SPLITTER_WIDTH } else { 0. };
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
-        (f32::from(window.viewport_size().width) - ribbon - self.sidebar_width - SPLITTER_WIDTH - right).max(0.)
+        (f32::from(window.viewport_size().width) - ribbon - self.left_width() - right).max(0.)
     }
 
     fn group_widths(&self, window: &Window) -> Vec<f32> {
@@ -1005,6 +1013,7 @@ impl Workspace {
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
+            TabKind::Panel(panel) => self.panel_body(*panel, cx),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),
             TabKind::Parked => None,

@@ -118,6 +118,8 @@ mod note_menu_tests;
 #[cfg(test)]
 mod outline_tests;
 #[cfg(test)]
+mod panel_drag_tests;
+#[cfg(test)]
 mod pins_tests;
 #[cfg(test)]
 mod preview_tests;
