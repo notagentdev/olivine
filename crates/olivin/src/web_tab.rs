@@ -246,7 +246,7 @@ impl Workspace {
         }))
     }
 
-    fn focus_web_address(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_web_address(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(web) = self.active_web() {
             window.focus(&web.input.focus_handle(cx));
         }

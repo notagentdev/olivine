@@ -238,6 +238,7 @@ fn search_finds_the_new_editor_and_ribbon_switches_by_title(cx: &mut TestAppCont
         ("Quick switcher", "ribbon-switcher"),
         ("Graph", "ribbon-graph"),
         ("New whiteboard", "ribbon-whiteboard"),
+        ("Web viewer", "ribbon-web-viewer"),
         ("Theme", "ribbon-theme"),
     ] {
         type_in(cx, "search", title);

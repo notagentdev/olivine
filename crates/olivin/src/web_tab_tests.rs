@@ -103,6 +103,18 @@ fn open_focuses_the_address_enter_loads_and_escape_restores_it(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn the_ribbon_button_opens_a_web_viewer_with_its_address_focused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    click(cx, "ribbon-web-viewer");
+    repaint(cx);
+    let (page, field) = browser(cx, &ws);
+    assert!(cx.update(|window, app| field.focus_handle(app).is_focused(window)));
+    assert_eq!(titles(cx, &ws), ["Web viewer"]);
+    assert!(cx.read(|app| page.read(app).address().is_empty()));
+}
+
+#[gpui::test]
 fn navigation_follows_the_page_without_interrupting_an_address_edit(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (ws, cx) = open(cx, &fixture, &[]);
