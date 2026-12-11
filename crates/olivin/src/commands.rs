@@ -47,6 +47,7 @@ commands! {
     CloseTab, "workspace:close", "Close tab", Some("secondary-w");
     CloseVault, "app:close-vault", "Close vault", None;
     OpenGraph, "graph:open", "Open graph", Some("secondary-g");
+    OpenTerminal, "terminal:open", "Terminal: Open", Some("secondary-shift-`");
     OpenWebViewer, "web-viewer:open", "Web viewer: Open", None;
     WebViewerBack, "web-viewer:back", "Web viewer: Go back", None;
     WebViewerForward, "web-viewer:forward", "Web viewer: Go forward", None;

@@ -1,6 +1,6 @@
 //! The settings page "Features".
 
-use gpui::{Context, Window, div, prelude::*};
+use gpui::{App, Context, Window, div, prelude::*};
 
 use super::{FieldId, Item, SettingsEvent, SettingsView};
 
@@ -145,6 +145,23 @@ impl SettingsView {
                 "Commit message",
                 "{{date}} and {{time}} take the formats of the page Templates.",
                 self.field(FieldId::GitMessage, window, cx),
+            ),
+        ]
+    }
+
+    pub(super) fn terminal_items(&self, window: &Window, cx: &App) -> Vec<Item> {
+        vec![
+            Item::row(
+                "terminal-shell",
+                "Shell",
+                "The shell executable. Leave blank to use your default shell.",
+                self.field(FieldId::TerminalShell, window, cx),
+            ),
+            Item::row(
+                "terminal-font-size",
+                "Font size",
+                "The terminal uses the monospace font from Appearance.",
+                self.field(FieldId::TerminalFontSize, window, cx),
             ),
         ]
     }

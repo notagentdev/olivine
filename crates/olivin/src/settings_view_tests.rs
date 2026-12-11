@@ -181,6 +181,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
                 ("templates", Section::Templates),
                 ("unique", Section::Unique),
                 ("recovery", Section::Recovery),
+                ("terminal", Section::Terminal),
             ][..],
         ),
     ];
@@ -239,6 +240,7 @@ fn search_finds_the_new_editor_and_ribbon_switches_by_title(cx: &mut TestAppCont
         ("Graph", "ribbon-graph"),
         ("New whiteboard", "ribbon-whiteboard"),
         ("Web viewer", "ribbon-web-viewer"),
+        ("Terminal", "ribbon-terminal"),
         ("Theme", "ribbon-theme"),
     ] {
         type_in(cx, "search", title);
@@ -1519,6 +1521,7 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
         found,
         [
             "file:new-whiteboard",
+            "terminal:open",
             "global-search:open",
             "graph:toggle-mode",
             "app:toggle-links-panel",

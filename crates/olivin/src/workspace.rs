@@ -80,6 +80,11 @@ mod property_rename;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "terminal_tab.rs"]
+mod terminal_tab;
+#[cfg(test)]
+#[path = "terminal_tab_tests.rs"]
+mod terminal_tab_tests;
 #[path = "unique.rs"]
 mod unique;
 #[path = "unlinked.rs"]
@@ -109,6 +114,7 @@ use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind, VimMode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
 use olivin_index::{GraphOptions, LinkFormat, LinkIndex, LinkStyle, NewLink, Query};
+use olivin_terminal_view::TerminalView;
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
@@ -204,6 +210,7 @@ enum Target {
     Graph,
     /// A web page, without a file in the vault.
     Web(String),
+    Terminal(u32),
     Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
@@ -214,7 +221,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Web(_) | Self::Panel(_) | Self::Empty => None,
+            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Panel(_) | Self::Empty => None,
         }
     }
 }
@@ -235,6 +242,7 @@ enum TabKind {
     Base(Box<base_tab::BaseTab>),
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
+    Terminal(Entity<TerminalView>),
     Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
@@ -252,6 +260,7 @@ struct Tab {
     file_texts: HashMap<String, String>,
     note_bases: base_embed::NoteBases,
     inline_title: Option<inline_title::InlineTitle>,
+    terminal_title: Option<String>,
 }
 
 impl Borrow<Target> for Tab {
@@ -272,6 +281,7 @@ impl Tab {
             file_texts: HashMap::new(),
             note_bases: base_embed::NoteBases::default(),
             inline_title: None,
+            terminal_title: None,
         }
     }
 
@@ -290,7 +300,7 @@ impl Tab {
         {
             return title.to_owned();
         }
-        title(&self.target)
+        self.terminal_title.clone().unwrap_or_else(|| title(&self.target))
     }
 
     /// The text this tab holds, if it can be written.
@@ -301,6 +311,7 @@ impl Tab {
             TabKind::Base(base) => base.yaml().map(Ok),
             TabKind::Graph(_)
             | TabKind::Web(_)
+            | TabKind::Terminal(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -404,6 +415,7 @@ pub struct Workspace {
     interface_font: String,
     text_font: String,
     monospace_font: String,
+    next_terminal: u32,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
     /// The width of a tab character, in spaces.
@@ -675,6 +687,7 @@ impl Workspace {
             interface_font: String::new(),
             text_font: String::new(),
             monospace_font: String::new(),
+            next_terminal: 0,
             properties_hidden: false,
             indent_visual_width: settings::DEFAULT_INDENT_WIDTH,
             strict_line_breaks: false,
@@ -811,6 +824,7 @@ impl Workspace {
     ) -> Option<(TabKind, SaveState)> {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
+            Target::Terminal(_) => return None,
             Target::Panel(panel) => return Some((TabKind::Panel(*panel), SaveState::default())),
             Target::Graph => {
                 let graph = self.graph_data();
@@ -989,6 +1003,7 @@ impl Workspace {
                 .detach();
             }
             TabKind::Web(web) => web.connect(cx),
+            TabKind::Terminal(view) => self.connect_terminal(view, window, cx),
             TabKind::Base(base) => {
                 cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
                     this.base_event(view.entity_id(), event, window, cx);
@@ -1042,6 +1057,7 @@ impl Workspace {
         let was_active = self.active == Some(index);
         self.forget_passage_tab(index);
         let tab = self.take_group_tab(index);
+        tab.stop_terminal(cx);
         self.groups.remove_empty(tab.group);
         if was_active {
             self.update_active(window, cx);
@@ -1701,6 +1717,7 @@ impl Workspace {
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.settings = Some((file, settings));
+        self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
         self.show_mentions(cx);
         cx.notify();
@@ -2014,6 +2031,7 @@ impl Workspace {
         match target {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
+            Target::Terminal(_) => self.tab_of(target).is_some(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
@@ -2031,6 +2049,11 @@ impl Workspace {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
             Target::Web(address) => self.show_web(&address, window, cx),
+            Target::Terminal(_) => {
+                if let Some(index) = self.tab_of(&target) {
+                    self.activate(index, window, cx);
+                }
+            }
             Target::Panel(panel) => self.show_panel(panel, window, cx),
             Target::Empty => {}
         }
@@ -2072,7 +2095,12 @@ impl Workspace {
                     ));
                 }
             }
-            TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Web(_)
+            | TabKind::Terminal(_)
+            | TabKind::Panel(_)
+            | TabKind::Empty
+            | TabKind::File(_)
+            | TabKind::Parked => {}
         }
         entries
     }
@@ -2124,6 +2152,7 @@ impl Workspace {
                 "graph" => IconName::RepoForked,
                 "whiteboard" => IconName::Layout,
                 "web-viewer" => IconName::Globe,
+                "terminal" => IconName::Terminal,
                 _ => IconName::ColorMode,
             };
             let title = if name == "theme" { format!("Theme: {}", mode_name(&theme_mode(cx))) } else { title.into() };
@@ -2146,6 +2175,7 @@ impl Workspace {
                             this.push_web("", window, cx);
                             this.focus_web_address(window, cx);
                         }
+                        "terminal" => this.open_terminal(window, cx),
                         "theme" => this.toggle_theme(cx),
                         _ => {}
                     }
@@ -2424,6 +2454,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Note(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
             Some(Tab {
                 kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
@@ -2599,6 +2630,8 @@ impl Workspace {
             interface_font: self.interface_font.clone(),
             text_font: self.text_font.clone(),
             monospace_font: self.monospace_font.clone(),
+            terminal_shell: self.terminal_shell().unwrap_or_default().to_owned(),
+            terminal_font_size: self.terminal_font_size(),
             all_file_types: self.session.all_file_types,
             properties_hidden: self.properties_hidden,
             strict_line_breaks: self.strict_line_breaks,
@@ -2738,7 +2771,19 @@ impl Workspace {
             SettingsEvent::MonospaceFont(name) => {
                 self.monospace_font.clone_from(name);
                 self.refresh_code_font(cx);
+                self.refresh_terminal_fonts(cx);
                 self.sync_font_field(FieldId::MonospaceFont, name, cx);
+            }
+            SettingsEvent::TerminalShell(shell) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.terminal_shell.clone_from(shell);
+                }
+            }
+            SettingsEvent::TerminalFontSize(size) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.terminal_font_size = *size;
+                }
+                self.refresh_terminal_fonts(cx);
             }
             SettingsEvent::AllFileTypes(show) => self.apply_all_file_types(*show, cx),
             SettingsEvent::FontSize(size) => {
@@ -2825,7 +2870,7 @@ impl Workspace {
 
     fn sync_font_field(&self, field: FieldId, name: &str, cx: &mut Context<Self>) {
         if let Some(view) = &self.settings_view {
-            view.update(cx, |view, cx| view.sync_font(field, name, cx));
+            view.update(cx, |view, cx| view.sync_field(field, name, cx));
         }
     }
 
@@ -3281,6 +3326,7 @@ impl Workspace {
             },
             TabKind::Graph(_)
             | TabKind::Web(_)
+            | TabKind::Terminal(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -3804,6 +3850,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
             .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
+            .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
                 this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
             }))
@@ -4349,6 +4396,7 @@ fn title(target: &Target) -> String {
         Target::File(path) => path.file_name().to_string(),
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
+        Target::Terminal(_) => "Terminal".to_string(),
         Target::Empty => "New tab".to_string(),
         Target::Panel(panel) => panel.chrome().2.to_owned(),
     }
@@ -4361,6 +4409,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::File(path) if base_tab::is_base(path) => Some(IconName::Table),
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
+        Target::Terminal(_) => Some(IconName::Terminal),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
     }
@@ -4382,6 +4431,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
+        Target::Terminal(_) => return vec![(Crumb::Name, title(target))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,

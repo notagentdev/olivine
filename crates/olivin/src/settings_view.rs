@@ -93,6 +93,8 @@ pub(crate) enum SettingsEvent {
     InterfaceFont(String),
     TextFont(String),
     MonospaceFont(String),
+    TerminalShell(String),
+    TerminalFontSize(u8),
     AllFileTypes(bool),
     PropertiesHidden(bool),
     StrictLineBreaks(bool),
@@ -138,6 +140,8 @@ pub(crate) struct Initial {
     pub interface_font: String,
     pub text_font: String,
     pub monospace_font: String,
+    pub terminal_shell: String,
+    pub terminal_font_size: u8,
     pub all_file_types: bool,
     pub properties_hidden: bool,
     pub strict_line_breaks: bool,
@@ -165,6 +169,7 @@ pub(crate) enum Section {
     Unique,
     Recovery,
     Git,
+    Terminal,
     Agents,
 }
 
@@ -175,7 +180,7 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 12] = [
+const SECTIONS: [SectionEntry; 13] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
@@ -188,6 +193,7 @@ const SECTIONS: [SectionEntry; 12] = [
     (Section::Unique, "unique", "Unique notes", IconName::NewFile, Group::CoreFeatures),
     (Section::Recovery, "recovery", "File recovery", IconName::History, Group::CoreFeatures),
     (Section::Git, "git", "Git", IconName::GitMerge, Group::CoreFeatures),
+    (Section::Terminal, "terminal", "Terminal", IconName::Terminal, Group::CoreFeatures),
 ];
 
 pub(crate) enum Item {
@@ -215,6 +221,8 @@ pub(crate) enum FieldId {
     InterfaceFont,
     TextFont,
     MonospaceFont,
+    TerminalShell,
+    TerminalFontSize,
     DailyFormat,
     DailyFolder,
     DailyTemplate,
@@ -233,7 +241,7 @@ pub(crate) enum FieldId {
     Search,
 }
 
-const FIELDS: [FieldId; 23] = [
+const FIELDS: [FieldId; 25] = [
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
@@ -241,6 +249,8 @@ const FIELDS: [FieldId; 23] = [
     FieldId::InterfaceFont,
     FieldId::TextFont,
     FieldId::MonospaceFont,
+    FieldId::TerminalShell,
+    FieldId::TerminalFontSize,
     FieldId::DailyFormat,
     FieldId::DailyFolder,
     FieldId::DailyTemplate,
@@ -270,6 +280,8 @@ impl FieldId {
             Self::InterfaceFont => ("interface-font", "Default"),
             Self::TextFont => ("text-font", "Default"),
             Self::MonospaceFont => ("monospace-font", "Default"),
+            Self::TerminalShell => ("terminal-shell", "User's shell"),
+            Self::TerminalFontSize => ("terminal-font-size", "13"),
             Self::DailyFormat => ("daily-format", "YYYY-MM-DD"),
             Self::DailyFolder => ("daily-folder", "Vault folder"),
             Self::DailyTemplate => ("daily-template", "No template"),
@@ -361,6 +373,8 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         | FieldId::MonospaceFont
         | FieldId::GitRemote
         | FieldId::Filter
+        | FieldId::TerminalShell
+        | FieldId::TerminalFontSize
         | FieldId::Search => String::new(),
     }
 }
@@ -410,6 +424,8 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         | FieldId::MonospaceFont
         | FieldId::GitRemote
         | FieldId::Filter
+        | FieldId::TerminalShell
+        | FieldId::TerminalFontSize
         | FieldId::Search => true,
     }
 }
@@ -521,6 +537,8 @@ impl SettingsView {
                 FieldId::InterfaceFont => initial.interface_font.clone(),
                 FieldId::TextFont => initial.text_font.clone(),
                 FieldId::MonospaceFont => initial.monospace_font.clone(),
+                FieldId::TerminalShell => initial.terminal_shell.clone(),
+                FieldId::TerminalFontSize => initial.terminal_font_size.to_string(),
                 FieldId::GitRemote => initial.git_origin.clone(),
                 _ => text_of(id, &initial.config),
             };
@@ -625,16 +643,30 @@ impl SettingsView {
             }
             return;
         }
-        let font_event: Option<fn(String) -> SettingsEvent> = match id {
+        if id == FieldId::TerminalFontSize {
+            if let Ok(size) = text.trim().parse::<u8>()
+                && size > 0
+            {
+                self.errors.remove(&id);
+                self.sync_field(id, &size.to_string(), cx);
+                cx.emit(SettingsEvent::TerminalFontSize(size));
+            } else {
+                self.errors.insert(id);
+            }
+            cx.notify();
+            return;
+        }
+        let text_event: Option<fn(String) -> SettingsEvent> = match id {
             FieldId::InterfaceFont => Some(SettingsEvent::InterfaceFont),
             FieldId::TextFont => Some(SettingsEvent::TextFont),
             FieldId::MonospaceFont => Some(SettingsEvent::MonospaceFont),
+            FieldId::TerminalShell => Some(SettingsEvent::TerminalShell),
             _ => None,
         };
-        if let Some(event) = font_event {
-            let family = text.trim().to_owned();
-            self.sync_font(id, &family, cx);
-            cx.emit(event(family));
+        if let Some(event) = text_event {
+            let value = text.trim().to_owned();
+            self.sync_field(id, &value, cx);
+            cx.emit(event(value));
             return;
         }
         let mut config = self.config.clone();
@@ -795,11 +827,11 @@ impl SettingsView {
         cx.notify();
     }
 
-    pub(crate) fn sync_font(&mut self, id: FieldId, family: &str, cx: &mut Context<Self>) {
+    pub(crate) fn sync_field(&mut self, id: FieldId, value: &str, cx: &mut Context<Self>) {
         if let Some(editor) = self.editor(id)
-            && editor.read(cx).text() != family
+            && editor.read(cx).text() != value
         {
-            editor.update(cx, |editor, cx| editor.set_text(family.to_owned(), cx));
+            editor.update(cx, |editor, cx| editor.set_text(value.to_owned(), cx));
         }
     }
 
@@ -1049,6 +1081,7 @@ impl SettingsView {
             Section::Templates => self.templates_items(window, cx),
             Section::Unique => self.unique_items(window, cx),
             Section::Recovery => self.recovery_items(window, cx),
+            Section::Terminal => self.terminal_items(window, cx),
             Section::Git => self.git_items(window, cx),
             Section::Agents => self.agent_items(window, cx),
         }

@@ -350,6 +350,7 @@ fn each_ribbon_button_can_be_hidden_while_the_ribbon_is_shown(cx: &mut TestAppCo
     let (ws, cx) = open(cx, &fixture, &["a.md"], "{}");
     let first = bounds(cx, "ribbon-switcher").top();
     assert!(first < bounds(cx, "ribbon-graph").top());
+    assert!(bounds(cx, "ribbon-web-viewer").top() < bounds(cx, "ribbon-terminal").top());
     let rows = RIBBON_BUTTONS.map(|(_, row, _)| row);
     open_settings(cx);
     assert!(ribbon_rows_end_the_interface(cx, &ws, &rows));
@@ -382,7 +383,7 @@ fn the_status_mode_background_tabs_and_hidden_buttons_load_from_the_file(cx: &mu
         cx,
         &fixture,
         &["a.md"],
-        r#"{"mode_in_status":true,"focus_new_tabs":false,"ribbon_hidden":["switcher","graph","whiteboard","web-viewer","theme"]}"#,
+        r#"{"mode_in_status":true,"focus_new_tabs":false,"ribbon_hidden":["switcher","graph","whiteboard","web-viewer","terminal","theme"]}"#,
     );
     assert_eq!(status_mode(cx, &ws), Some("Live Preview"));
     bounds(cx, "status-mode");

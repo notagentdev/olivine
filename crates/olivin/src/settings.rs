@@ -27,6 +27,7 @@ pub(crate) const LINKS_WIDTH: f32 = 240.;
 pub(crate) const MIN_PANEL_WIDTH: f32 = 180.;
 pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
+pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
 pub(crate) const MAX_FONT_SIZE: u32 = 30;
 pub(crate) const DEFAULT_INDENT_WIDTH: u8 = 4;
@@ -34,11 +35,12 @@ pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
 pub(crate) const MAX_INDENT_WIDTH: u8 = 16;
 
 /// The ribbon button names, settings row keys and titles, in ribbon order.
-pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 5] = [
+pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 6] = [
     ("switcher", "ribbon-switcher", "Quick switcher"),
     ("graph", "ribbon-graph", "Graph"),
     ("whiteboard", "ribbon-whiteboard", "New whiteboard"),
     ("web-viewer", "ribbon-web-viewer", "Web viewer"),
+    ("terminal", "ribbon-terminal", "Terminal"),
     ("theme", "ribbon-theme", "Theme"),
 ];
 
@@ -197,6 +199,8 @@ pub(crate) struct Settings {
     pub interface_font: String,
     pub text_font: String,
     pub monospace_font: String,
+    pub terminal_shell: String,
+    pub terminal_font_size: u8,
     pub all_file_types: bool,
     pub font_size: u32,
     /// Whether the front matter block is hidden in the note editors.
@@ -256,6 +260,8 @@ impl Default for Settings {
             interface_font: String::new(),
             text_font: String::new(),
             monospace_font: String::new(),
+            terminal_shell: String::new(),
+            terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             all_file_types: true,
             font_size: DEFAULT_FONT_SIZE,
             properties_hidden: false,
@@ -419,6 +425,13 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         interface_font: json.get("interface_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         text_font: json.get("text_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
         monospace_font: json.get("monospace_font").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        terminal_shell: json.get("terminal_shell").and_then(serde_json::Value::as_str).unwrap_or_default().into(),
+        terminal_font_size: json
+            .get("terminal_font_size")
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|size| u8::try_from(size).ok())
+            .filter(|&size| size > 0)
+            .unwrap_or(DEFAULT_TERMINAL_FONT_SIZE),
         all_file_types: flag("all_file_types", true),
         font_size: json.get("font_size").map_or(DEFAULT_FONT_SIZE, |value| {
             clamped(value, u64::from(DEFAULT_FONT_SIZE), u64::from(MIN_FONT_SIZE), u64::from(MAX_FONT_SIZE)) as u32
@@ -515,6 +528,8 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
         fields.insert("convert_pasted_html".into(), settings.convert_pasted_html.into());
         fields.insert("vim_keys".into(), settings.vim_keys.into());
+        fields.insert("terminal_shell".into(), settings.terminal_shell.clone().into());
+        fields.insert("terminal_font_size".into(), settings.terminal_font_size.into());
         if !settings.ribbon_order.is_empty() {
             fields.insert("ribbon_order".into(), serde_json::json!(settings.ribbon_order));
         }
