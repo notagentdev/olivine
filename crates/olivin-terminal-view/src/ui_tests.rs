@@ -1,0 +1,304 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    ClipboardItem, Entity, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, TestAppContext,
+    TouchPhase, VisualTestContext, point, size,
+};
+use olivin_terminal::alacritty_terminal::grid::Dimensions;
+use olivin_terminal::{SpawnOptions, TerminalSize};
+use tempfile::TempDir;
+
+use super::*;
+
+fn shell() -> Option<String> {
+    #[cfg(unix)]
+    let path = std::env::var_os("PATH")
+        .and_then(|path| std::env::split_paths(&path).map(|path| path.join("sh")).find(|path| path.is_file()));
+    #[cfg(windows)]
+    let path = std::env::var_os("ComSpec")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("SystemRoot").map(|dir| PathBuf::from(dir).join("System32").join("cmd.exe")));
+    path.filter(|path| path.is_file()).and_then(|path: PathBuf| path.into_os_string().into_string().ok())
+}
+
+struct Session<'a> {
+    _dir: TempDir,
+    terminal: Arc<Terminal>,
+    view: Entity<TerminalView>,
+    cx: &'a mut VisualTestContext,
+}
+
+impl<'a> Session<'a> {
+    fn new(cx: &'a mut TestAppContext) -> Option<Self> {
+        let program = Some(shell()?);
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let (args, env) = (&["-i"][..], vec![("PS1".into(), "".into()), ("ENV".into(), "".into())]);
+        #[cfg(windows)]
+        let (args, env) = (&["/D", "/Q"][..], Vec::new());
+        let (terminal, events) = Terminal::spawn(SpawnOptions {
+            cwd: dir.path().to_path_buf(),
+            program,
+            args: args.iter().map(|arg| (*arg).into()).collect(),
+            env,
+            size: TerminalSize::default(),
+        })
+        .unwrap();
+        let (view, cx) = cx.add_window_view(|window, cx| TerminalView::new(terminal.clone(), events, window, cx));
+        cx.update(|window, cx| view.read(cx).focus.focus(window));
+        let mut session = Self { _dir: dir, terminal, view, cx };
+        session.redraw();
+        Some(session)
+    }
+
+    fn redraw(&mut self) {
+        self.cx.run_until_parked();
+        self.cx.update(|window, cx| window.draw(cx).clear());
+    }
+
+    fn wait<T>(&mut self, description: &str, check: impl Fn(&Terminal) -> Option<T>) -> T {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            self.redraw();
+            if let Some(result) = check(&self.terminal) {
+                return result;
+            }
+            assert!(Instant::now() < end, "Timed out waiting for {description}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn command(&mut self, command: &str) {
+        self.cx.simulate_input(command);
+        self.cx.simulate_keystrokes("enter");
+    }
+
+    fn row(&mut self, text: &str) -> i32 {
+        self.wait(text, |terminal| find_row(terminal, text))
+    }
+
+    fn cell(&mut self, col: f32, row: i32) -> Point<Pixels> {
+        self.cx.update(|_, cx| {
+            let grid = self.view.read(cx).grid.unwrap();
+            grid.bounds.origin + point(grid.cell.width * col, grid.cell.height * (row as f32 + 0.5))
+        })
+    }
+
+    fn scroll(&mut self, position: Point<Pixels>, lines: f32) {
+        self.cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., lines)),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+    }
+
+    fn key(&mut self, name: &str, modifiers: Modifiers) {
+        let keystroke = Keystroke { key: name.to_owned(), key_char: None, modifiers };
+        self.cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false });
+        self.cx.simulate_event(KeyUpEvent { keystroke });
+    }
+}
+
+fn find_row(terminal: &Terminal, text: &str) -> Option<i32> {
+    terminal.with_content(|term| {
+        let grid = term.grid();
+        let mut row = String::new();
+        for item in grid.display_iter() {
+            row.push(item.cell.c);
+            if item.point.column == grid.last_column() {
+                if row.trim_end() == text {
+                    return Some(item.point.line.0 + grid.display_offset() as i32);
+                }
+                row.clear();
+            }
+        }
+        None
+    })
+}
+
+fn clipboard_modifiers() -> Modifiers {
+    Modifiers { shift: !cfg!(target_os = "macos"), ..Modifiers::secondary_key() }
+}
+
+#[gpui::test]
+fn input_enter_resize_and_exit(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let received = Rc::new(RefCell::new(Vec::new()));
+    let _events = session.cx.update(|_, cx| {
+        let received = received.clone();
+        cx.subscribe(&session.view, move |_, event, _| match event {
+            TerminalViewEvent::Title(title) => received.borrow_mut().push(TerminalViewEvent::Title(title.clone())),
+            TerminalViewEvent::Exit(status) => received.borrow_mut().push(TerminalViewEvent::Exit(*status)),
+            TerminalViewEvent::Bell => received.borrow_mut().push(TerminalViewEvent::Bell),
+        })
+    });
+
+    session.cx.simulate_input("echo olivin-echo");
+    assert!(find_row(&session.terminal, "olivin-echo").is_none());
+    session.cx.simulate_keystrokes("enter");
+    session.row("olivin-echo");
+
+    session.cx.simulate_resize(size(px(650.), px(400.)));
+    session.redraw();
+    let before = session.terminal.screen_lines();
+    session.cx.simulate_resize(size(px(460.), px(180.)));
+    session.wait("changed rows after resizing", |term| (term.screen_lines() < before).then_some(()));
+
+    #[cfg(unix)]
+    {
+        session.command(r"printf '\033]2;view-title\007\007'");
+        session.wait("title and bell events", |_| {
+            let events = received.borrow();
+            (events.contains(&TerminalViewEvent::Title("view-title".into()))
+                && events.contains(&TerminalViewEvent::Bell))
+            .then_some(())
+        });
+    }
+    session.command("exit");
+    session.wait("exit event", |_| received.borrow().contains(&TerminalViewEvent::Exit(Some(0))).then_some(()));
+}
+
+#[gpui::test]
+fn select_copy_paste_and_open_link(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.command("echo select alpha beta");
+    let row = session.row("select alpha beta");
+    let left = session.cell(7.2, row);
+    let right = session.cell(11.8, row);
+    let none = Modifiers::none();
+    session.cx.simulate_mouse_down(left, MouseButton::Left, none);
+    session.cx.simulate_mouse_move(right, MouseButton::Left, none);
+    session.cx.simulate_mouse_up(right, MouseButton::Left, none);
+    assert_eq!(session.terminal.selected_text().as_deref(), Some("alpha"));
+    session.key("c", clipboard_modifiers());
+    assert_eq!(
+        session.cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(),
+        Some("alpha")
+    );
+
+    for (click_count, expected) in [(2, "alpha"), (3, "select alpha beta")] {
+        session.cx.simulate_event(MouseDownEvent {
+            position: left,
+            button: MouseButton::Left,
+            modifiers: none,
+            click_count,
+            first_mouse: false,
+        });
+        session.cx.simulate_event(MouseUpEvent {
+            position: left,
+            button: MouseButton::Left,
+            modifiers: none,
+            click_count,
+        });
+        assert_eq!(session.terminal.selected_text().unwrap().trim_end(), expected);
+    }
+
+    session.cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("echo olivin-paste".into())));
+    session.key("v", clipboard_modifiers());
+    session.cx.simulate_keystrokes("enter");
+    session.row("olivin-paste");
+
+    let url = "https://example.com/olivin";
+    session.command(&format!("echo {url}"));
+    let row = session.row(url);
+    let link = session.cell(2.5, row);
+    session.cx.simulate_click(link, Modifiers::secondary_key());
+    assert_eq!(session.cx.opened_url().as_deref(), Some(url));
+}
+
+#[gpui::test]
+fn wheel_moves_view_through_scrollback(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    #[cfg(unix)]
+    session.command("for n in 1 2 3 4 5 6 7 8 9 10 11 12; do echo history-$n; done");
+    #[cfg(windows)]
+    session.command("for /L %n in (1,1,12) do @echo history-%n");
+    session.cx.simulate_resize(size(px(640.), px(100.)));
+    session.row("history-12");
+    let position = session.cell(2.5, 1);
+    assert_eq!(session.terminal.display_offset(), 0);
+    session.scroll(position, 3.);
+    assert_eq!(session.terminal.display_offset(), 3);
+    session.scroll(position, -3.);
+    assert_eq!(session.terminal.display_offset(), 0);
+}
+
+#[cfg(unix)]
+impl Session<'_> {
+    fn expect_bytes(&mut self, modes: &str, expected: &[u8]) -> String {
+        self.cx.simulate_resize(size(px(1400.), px(420.)));
+        self.redraw();
+        self.command(&format!(
+            r#"stty raw -echo; printf '{modes}RAW-READY\r\n'; printf '\r\n%s\r\n' "$(od -An -v -tx1 -N {} | tr -d ' \n')""#,
+            expected.len(),
+        ));
+        self.row("RAW-READY");
+        use std::fmt::Write as _;
+        let mut hex = String::new();
+        for byte in expected {
+            write!(&mut hex, "{byte:02x}").unwrap();
+        }
+        hex
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn application_cursor_bracketed_paste_and_mouse_reach_the_program(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let bytes = session.expect_bytes(
+        r"\033[?1h\033[?2004h\033[?1003h\033[?1006h",
+        b"\x1bOA\x1b[200~clip\x1b[201~\x1b[<35;2;2M\x1b[<0;2;2M\x1b[<32;3;2M\x1b[<0;3;2m\x1b[<64;3;2M",
+    );
+    session.key("up", Modifiers::none());
+    session.cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string("clip".into())));
+    session.key("v", clipboard_modifiers());
+
+    let start = session.cell(1.5, 1);
+    let end = session.cell(2.5, 1);
+    let none = Modifiers::none();
+    session.cx.simulate_mouse_move(start, None, none);
+    session.cx.simulate_mouse_down(start, MouseButton::Left, none);
+    session.cx.simulate_mouse_move(end, MouseButton::Left, none);
+    session.cx.simulate_mouse_up(end, MouseButton::Left, none);
+    session.scroll(end, 1.);
+    session.row(&bytes);
+}
+
+gpui::actions!(terminal_view_tests, [AppShortcut]);
+
+#[gpui::test]
+fn application_shortcuts_keep_platform_precedence(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let calls = Rc::new(Cell::new(0));
+    session.cx.update(|_, cx| {
+        let calls = calls.clone();
+        cx.on_action(move |_: &AppShortcut, _| calls.set(calls.get() + 1));
+        cx.bind_keys([
+            KeyBinding::new("secondary-b", AppShortcut, None),
+            KeyBinding::new("secondary-shift-b", AppShortcut, None),
+        ]);
+    });
+    session.key("b", Modifiers::secondary_key());
+    assert_eq!(calls.get(), usize::from(cfg!(target_os = "macos")));
+    session.key("b", Modifiers { shift: true, ..Modifiers::secondary_key() });
+    assert_eq!(calls.get(), 1 + usize::from(cfg!(target_os = "macos")));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn kitty_key_press_repeat_and_release_reach_the_program(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let bytes = session.expect_bytes(r"\033[>3u", b"\x1b[98;5u\x1b[98;5:2u\x1b[98;5:3u");
+    let keystroke =
+        Keystroke { key: "b".into(), key_char: None, modifiers: Modifiers { control: true, ..Modifiers::none() } };
+    session.cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: false });
+    session.cx.simulate_event(KeyDownEvent { keystroke: keystroke.clone(), is_held: true });
+    session.cx.simulate_event(KeyUpEvent { keystroke });
+    session.row(&bytes);
+}
