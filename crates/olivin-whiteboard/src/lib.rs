@@ -1353,7 +1353,10 @@ fn above<'a>(
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
         #[cfg(test)]
-        counted::DRAG_PATHS.set(0);
+        {
+            counted::DRAG_PATHS.set(0);
+            counted::EDGE_PATHS.set(0);
+        }
         self.dots(window);
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
@@ -1385,11 +1388,18 @@ impl Board<'_> {
 
     fn edges(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
         let size = ARROW_SIZE / self.camera.zoom;
+        let visible = self.camera.visible_world(self.viewport);
         for edge in &doc.edges {
             let Some((start, from_side, end, to_side)) = doc.edge_route(edge) else {
                 continue;
             };
             let curve = edge::curve(start, from_side, end, to_side);
+            // An edge wholly off the view is not drawn, and not shaped.
+            if !visible.intersects(curve.bounds(size)) {
+                continue;
+            }
+            #[cfg(test)]
+            counted::add(&counted::EDGE_PATHS);
             let selected = self.links.contains(&edge.id);
             let color = if selected {
                 self.palette.accent
@@ -1867,6 +1877,9 @@ pub(crate) mod counted {
         pub(crate) static DRAG_PATHS: Cell<usize> = const { Cell::new(0) };
         /// The card bodies copied into the shape cache, which runs on.
         pub(crate) static COPIES: Cell<usize> = const { Cell::new(0) };
+        /// The edges a frame drew, emptied by every frame, so a test reads the
+        /// last frame.
+        pub(crate) static EDGE_PATHS: Cell<usize> = const { Cell::new(0) };
     }
 
     /// Counts one more of `counter`.

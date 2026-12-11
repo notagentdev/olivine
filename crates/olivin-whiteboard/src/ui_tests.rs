@@ -631,6 +631,22 @@ fn a_body_shaped_before_is_not_copied_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn draws_only_the_edges_in_view(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    // Two cards far outside the view, so the curve honouring their sides goes
+    // off the view as well.
+    let far = doc.add_text_node(Rect::from_origin_size(Vec2::new(10_000.0, 10_000.0), Vec2::new(100.0, 100.0)), "far");
+    let far_off =
+        doc.add_text_node(Rect::from_origin_size(Vec2::new(12_000.0, 10_000.0), Vec2::new(100.0, 100.0)), "off");
+    assert!(doc.add_edge(&one, &two).is_some(), "the cards in view are joined");
+    assert!(doc.add_edge(&far, &far_off).is_some(), "and so are the cards far off");
+
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    assert_eq!(counted::EDGE_PATHS.take(), 1, "a frame draws the edge in view and skips the one out of it");
+}
+
+#[gpui::test]
 fn draws_while_editing(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
