@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -25,6 +25,47 @@ pub struct Entry {
 pub struct Times {
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
+}
+
+/// Text read from a vault path, with the disk version observed before the read.
+#[derive(Debug)]
+pub struct ReadVersion {
+    path: VaultPath,
+    absolute: PathBuf,
+    text: String,
+    metadata: fs::Metadata,
+    #[cfg(windows)]
+    handle: Option<same_file::Handle>,
+}
+
+impl ReadVersion {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn unchanged(&self, metadata: &fs::Metadata) -> Option<bool> {
+        if self.metadata.len() != metadata.len() || self.metadata.created().ok() != metadata.created().ok() {
+            return Some(false);
+        }
+        if self.metadata.modified().ok()? != metadata.modified().ok()? {
+            return Some(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let before = &self.metadata;
+            Some(
+                (before.dev(), before.ino(), before.ctime(), before.ctime_nsec())
+                    == (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+            )
+        }
+        #[cfg(windows)]
+        {
+            let original = self.handle.as_ref()?;
+            let current = same_file::Handle::from_path(&self.absolute).ok()?;
+            Some(original == &current)
+        }
+    }
 }
 
 /// Where a deleted file goes.
@@ -122,6 +163,55 @@ impl Vault {
             return Err(VaultError::Changed(path.clone()));
         }
         self.write(path, text)
+    }
+
+    /// Reads a note once for a subsequent [`Vault::replace_read`] call.
+    pub fn read_for_replace(&self, path: &VaultPath) -> Result<ReadVersion, VaultError> {
+        let absolute = path.to_fs(&self.root);
+        let mut file = File::open(&absolute)?;
+        let metadata = file.metadata()?;
+        let mut text = String::new();
+        text.try_reserve_exact(usize::try_from(metadata.len()).unwrap_or_default()).map_err(io::Error::other)?;
+        file.read_to_string(&mut text)?;
+        #[cfg(windows)]
+        let handle = same_file::Handle::from_file(file).ok();
+        Ok(ReadVersion {
+            path: path.clone(),
+            absolute,
+            text,
+            metadata,
+            #[cfg(windows)]
+            handle,
+        })
+    }
+
+    /// Writes atomically if the version read from this vault is still current.
+    /// Checks file identity and timestamps instead of rereading the text when
+    /// that metadata is available. Changes that leave the metadata unchanged
+    /// or occur after the check are not detected. Use [`Vault::replace`] when
+    /// a fresh text comparison is required.
+    pub fn replace_read(&self, version: ReadVersion, text: &str) -> Result<(), VaultError> {
+        self.replace_read_with(version, text, |path| self.read(path))
+    }
+
+    pub(crate) fn replace_read_with(
+        &self,
+        version: ReadVersion,
+        text: &str,
+        reread: impl FnOnce(&VaultPath) -> Result<String, VaultError>,
+    ) -> Result<(), VaultError> {
+        if version.path.to_fs(&self.root) != version.absolute {
+            return Err(VaultError::Changed(version.path));
+        }
+        let metadata = fs::metadata(&version.absolute)?;
+        let unchanged = match version.unchanged(&metadata) {
+            Some(matches) => matches,
+            None => reread(&version.path)? == version.text,
+        };
+        if !unchanged {
+            return Err(VaultError::Changed(version.path));
+        }
+        self.write(&version.path, text)
     }
 
     /// Writes `bytes` atomically, as [`Vault::write`] does.

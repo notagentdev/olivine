@@ -70,6 +70,35 @@ fn bytes_round_trip_and_leave_no_temporary_file() {
 }
 
 #[test]
+fn replace_read_writes_without_a_second_text_read() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/a.md");
+    vault.write(&note, "before").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    assert_eq!(version.text(), "before");
+    vault.replace_read_with(version, "after", |_| panic!("reread unchanged text")).unwrap();
+
+    assert_eq!(vault.read(&note).unwrap(), "after");
+    assert_eq!(fs::read_dir(vault.root().join("notes")).unwrap().count(), 1);
+}
+
+#[test]
+fn replace_read_refuses_a_replacement_with_matching_size_and_mtime() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/a.md");
+    let absolute = note.to_fs(vault.root());
+    vault.write(&note, "one").unwrap();
+    let modified = fs::metadata(&absolute).unwrap().modified().unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    vault.write(&note, "two").unwrap();
+    fs::OpenOptions::new().write(true).open(&absolute).unwrap().set_modified(modified).unwrap();
+    assert_eq!(fs::metadata(&absolute).unwrap().modified().unwrap(), modified);
+
+    assert!(matches!(vault.replace_read(version, "mine"), Err(VaultError::Changed(path)) if path == note));
+    assert_eq!(vault.read(&note).unwrap(), "two");
+}
+
+#[test]
 fn attachment_path_for_the_four_places() {
     let (_dir, vault) = new_vault();
     let note = path("notes/a.md");
