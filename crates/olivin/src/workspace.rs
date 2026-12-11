@@ -2456,6 +2456,9 @@ impl Workspace {
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Panel(PanelKind::Search), .. }) => {
+                self.search.as_ref().map_or_else(|| self.chrome.clone(), |search| search.focus_handle(cx))
+            }
             Some(Tab {
                 kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
                 ..
@@ -2817,7 +2820,7 @@ impl Workspace {
                 }
             }
             SettingsEvent::Config(config) => {
-                self.apply_vault_config(config.as_ref().clone(), cx);
+                self.apply_vault_config(config.as_ref().clone(), window, cx);
             }
             SettingsEvent::Hotkeys(hotkeys) => {
                 if let Some((_, settings)) = &mut self.settings {
@@ -2830,7 +2833,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn apply_vault_config(&mut self, config: olivin_vault::VaultConfig, cx: &mut Context<Self>) -> bool {
+    fn apply_vault_config(
+        &mut self,
+        config: olivin_vault::VaultConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let previous = self.session.config();
         let excluded_changed = config.excluded != previous.excluded;
         let git_changed = config.git.on != previous.git.on;
@@ -2850,7 +2858,7 @@ impl Workspace {
         }
         if git_changed {
             self.git_enabled_changed(cx);
-            self.panels_changed(cx);
+            self.panels_changed(window, cx);
             self.refresh_group_bars(cx);
         }
         if git_changed || interval_changed {
@@ -2860,10 +2868,10 @@ impl Workspace {
         true
     }
 
-    fn toggle_git(&mut self, cx: &mut Context<Self>) {
+    fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut config = self.session.config().clone();
         config.git.on = !config.git.on;
-        if self.apply_vault_config(config, cx) {
+        if self.apply_vault_config(config, window, cx) {
             self.report(if self.git_enabled() { "Git is on." } else { "Git is off." }, cx);
         }
     }
@@ -2879,6 +2887,12 @@ impl Workspace {
             self.dismiss_search(window, cx);
         } else {
             self.show_panel(PanelKind::Search, window, cx);
+        }
+    }
+
+    fn prepare_shown_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.panel_shown(PanelKind::Search) {
+            self.ensure_search(window, cx);
         }
     }
 
@@ -3698,9 +3712,6 @@ impl Workspace {
     fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme(cx).clone();
         self.tab_drag.begin_frame();
-        if self.panel_shown(PanelKind::Search) {
-            self.ensure_search(window, cx);
-        }
         let left_shown = self.dock_shown(Side::Left);
         let links_shown = self.dock_shown(Side::Right);
         let left = self.dock_body(Side::Left, window, cx);
@@ -3866,7 +3877,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
                 this.open_recovery(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &keys::GitToggle, _, cx| this.toggle_git(cx)))
+            .on_action(cx.listener(|this, _: &keys::GitToggle, window, cx| this.toggle_git(window, cx)))
             .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
             .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
                 this.run_git(git::Run::Sync, cx);

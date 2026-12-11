@@ -317,7 +317,7 @@ impl Workspace {
             PanelKind::Git => self.refresh_git(cx),
             _ => self.focus_active(window, cx),
         }
-        self.panels_changed(cx);
+        self.panels_changed(window, cx);
     }
 
     pub(super) fn dismiss_panel(&mut self, panel: PanelKind, window: &mut Window, cx: &mut Context<Self>) {
@@ -333,7 +333,7 @@ impl Workspace {
             } else {
                 self.set_dock_open(side, false);
                 self.focus_active(window, cx);
-                self.panels_changed(cx);
+                self.panels_changed(window, cx);
             }
         } else if let Some(index) = position(&self.tabs, &Target::Panel(panel)) {
             self.close_panel_tab(index, panel, window, cx);
@@ -346,7 +346,7 @@ impl Workspace {
         if side == Side::Left && row == 0 && selected == Some(panel) && self.dock_open(side) {
             self.set_dock_open(side, false);
             self.focus_active(window, cx);
-            self.panels_changed(cx);
+            self.panels_changed(window, cx);
         } else {
             self.show_panel(panel, window, cx);
         }
@@ -364,10 +364,12 @@ impl Workspace {
             self.docks.legacy_right().filter(|tab| self.panel_available((*tab).into())).unwrap_or_default();
     }
 
-    pub(super) fn panels_changed(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn panels_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A dismissed dock search starts fresh the next time it opens.
         if self.docks.location(PanelKind::Search).is_some() && !self.panel_shown(PanelKind::Search) {
             self.search = None;
+        } else {
+            self.prepare_shown_search(window, cx);
         }
         self.sync_right_tab();
         self.set_outline(cx);
@@ -394,7 +396,7 @@ impl Workspace {
         } else {
             self.set_dock_open(side, !self.dock_open(side));
         }
-        self.panels_changed(cx);
+        self.panels_changed(window, cx);
     }
 
     pub(super) fn reset_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -402,7 +404,7 @@ impl Workspace {
         self.docks = Docks::legacy(RightTab::Links);
         self.links_shown = true;
         self.update_active(window, cx);
-        self.panels_changed(cx);
+        self.panels_changed(window, cx);
     }
 
     fn remove_panel_tabs(&mut self, remove: impl Fn(PanelKind) -> bool) {
@@ -483,7 +485,7 @@ impl Workspace {
         if tab.is_some() {
             self.update_active(window, cx);
         }
-        self.panels_changed(cx);
+        self.panels_changed(window, cx);
     }
 
     pub(super) fn drop_panel_in_centre(
@@ -503,7 +505,7 @@ impl Workspace {
         let index = self.tab_index(group, place).unwrap_or(self.tabs.len());
         self.tabs.insert(index, Tab::new(group, Target::Panel(panel)));
         self.activate(index, window, cx);
-        self.panels_changed(cx);
+        self.panels_changed(window, cx);
     }
 
     pub(super) fn panel_body(&self, panel: PanelKind, cx: &mut Context<Self>) -> Option<AnyElement> {
