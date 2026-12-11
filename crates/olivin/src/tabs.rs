@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
+    AnyElement, App, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, Render, RenderOnce, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
 };
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, icon};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::title_bar::TitleBar;
 use crate::{chrome_icon_button, named};
@@ -92,6 +93,69 @@ struct Press {
 }
 
 pub(crate) struct TabMenuEvent(pub usize, pub Point<gpui::Pixels>);
+
+#[derive(IntoElement)]
+struct TabTitle {
+    title: SharedString,
+    #[cfg(test)]
+    index: usize,
+}
+
+impl RenderOnce for TabTitle {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = style.line_height.to_pixels(font_size.into(), window.rem_size());
+        let font = style.font();
+        let shape = move |text: SharedString, window: &Window| {
+            let run = style.to_run(text.len());
+            window.text_system().shape_line(text, font_size, &[run], None)
+        };
+        let full = shape(self.title, window);
+        let width = full.width.ceil();
+        canvas(
+            move |bounds, window, cx| {
+                // GPUI reuses the intrinsic measurement of nowrap text before flex has settled its width.
+                let available = bounds.size.width;
+                if full.width <= available {
+                    return full;
+                }
+                let mut wrapper = cx.text_system().line_wrapper(font, font_size);
+                let title = wrapper.truncate_line(full.text.clone(), available, "…", &mut Vec::new());
+                let mut line = shape(title, window);
+                // Per-character advances can differ from the shaped width (e.g. with font fallback).
+                while line.width > available {
+                    let prefix = line.text.strip_suffix('…').unwrap_or(&line.text);
+                    let Some((end, _)) = prefix.grapheme_indices(true).next_back() else { break };
+                    let Some(prefix) = prefix.get(..end) else { break };
+                    line = shape(format!("{prefix}…").into(), window);
+                }
+                line
+            },
+            move |bounds, line, window, cx| {
+                if line.width <= bounds.size.width {
+                    let _ = line.paint(bounds.origin, line_height, window, cx);
+                    #[cfg(test)]
+                    if cx.has_global::<DrawnTabTitles>() {
+                        let ink = Bounds::new(bounds.origin, gpui::size(line.width, line_height));
+                        cx.global_mut::<DrawnTabTitles>().0.insert(self.index, (line.text, ink));
+                    }
+                }
+            },
+        )
+        .flex_auto()
+        .w(width)
+        .h(line_height)
+        .min_w(px(0.))
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct DrawnTabTitles(pub std::collections::BTreeMap<usize, (SharedString, Bounds<Pixels>)>);
+
+#[cfg(test)]
+impl gpui::Global for DrawnTabTitles {}
 
 impl EventEmitter<TabBarEvent> for TabBar {}
 impl EventEmitter<TabMenuEvent> for TabBar {}
@@ -234,7 +298,11 @@ impl TabBar {
                 format!("{group}-label"),
             )
             .children(tab_icon)
-            .child(div().flex_1().min_w(px(0.)).truncate().child(SharedString::from(label.title.clone())))
+            .child(TabTitle {
+                title: label.title.replace(['\n', '\r'], " ").into(),
+                #[cfg(test)]
+                index,
+            })
             .child(div().size(px(DOT)).flex_none().rounded_full().bg(dot))
             .on_mouse_down(
                 MouseButton::Left,
