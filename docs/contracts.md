@@ -5293,3 +5293,55 @@ impl Ocr {
 - Tests: the settings page has the four switches and saves them; with PDF on, a PDF in a test vault (a small PDF
   written by the test) is found by a word of its text; turning it off removes it; the cache is used on a second
   load (a counter); typos on finds a note by a word with one wrong letter, off does not.
+
+### Stage 11, fifth set: fields, accents, age and folders (olivin-index, module `search`)
+
+Declared on `feat/search-bm25f` (commit after `321d372`): `FieldWeights`, `SearchOptions::weights`, `Boosts`,
+`Recency`, `SearchIndex::set_boosts`, the module `search/words.rs` (`words`, `contains_folded`, `eq_folded`) and
+`search/boost.rs` (`factor`, called on every relevance score). Today they change nothing.
+
+```rust
+pub struct FieldWeights { pub name: u16, pub aliases: u16, pub directory: u16, pub heading1: u16, pub heading2: u16,
+                          pub heading3: u16, pub tags: u16, pub body: u16 }   // default 10, 10, 7, 6, 5, 4, 2, 1 (c)
+pub enum Recency { Off, Day, Week, Month }                                     // default Off
+pub struct Boosts { pub recency: Recency, pub downranked: Vec<String> }
+impl SearchIndex { pub fn set_boosts(&mut self, boosts: Boosts); }
+```
+
+**Fields.** The BM25F score has eight fields, each with its own length normalisation (k1 1.2, b 0.75 as before):
+
+| Field | Its text |
+|---|---|
+| name | the file name without extension |
+| aliases | the values of the front matter property `aliases` (from `set_properties`) |
+| directory | the folders of the path, without the file name |
+| heading1, heading2 | the text of the headings of level 1 and 2 |
+| heading3 | the text of the headings of level 3 to 6 |
+| tags | the tags (from `set_tags`), split into words at `/` and other non-alphanumeric characters |
+| body | the text outside the heading lines |
+
+- The weights come from `SearchOptions::weights` at search time; a weight of 0 leaves the field out of the score,
+  never out of matching. `set_tags` and `set_properties` update the fields of their note.
+- An alias equal to the query (folded, as the name is compared) counts as an exact name: it comes first.
+- The defaults follow Omnisearch's defaults (basename 10, directory 7, H1 6, H2 5, H3 4, tags 2); aliases weigh as
+  the name, the body 1 (c).
+- Memory: the index of 10,000 notes of 2,000 bytes uses at most 1.5 times the bytes of today. Speed: no ignored
+  benchmark of `ranked_tests.rs` more than 30 % slower than today.
+
+**Accents.** Every comparison of a term that ignores case also ignores accents: a character compares as its
+canonical decomposition (NFD) without its combining marks (Unicode category Mn), with `icu_normalizer` 2.4.0 (in
+`Cargo.lock` already, licence Unicode-3.0). `cafe` finds `café`, `café` finds `cafe`, `Ångström` finds `angstrom`.
+
+- Letters with no decomposition stay as they are: `ø`, `æ`, `ß`, `đ`, `ł` (c).
+- Lines and matches stay byte ranges of the original text; a highlight covers `é` whole.
+- Not folded: terms matched with their case (`SearchOptions::match_case`, `match-case:`), regular expressions, `tag:`.
+- The vocabulary keeps folded words. The equivalence of candidates and the full scan holds. A note whose text is
+  ASCII costs what it costs today.
+
+**Age and folder.** `factor` multiplies a note's BM25F score, for the order `Relevance` only; the exact name stays
+first.
+
+- Recency `Day`, `Week`, `Month`: `1 + exp(-age / t)` with t = 1, 7, 30 days; age is now minus the modified time,
+  else the created time; a note with neither gets 1; a time in the future counts as age 0 (c).
+- Downranked: a note in a listed folder or below it (whole segments, case ignored) gets 0.5 (c).
+- The factor is recency times folder.
