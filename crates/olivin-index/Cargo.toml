@@ -10,7 +10,10 @@ workspace = true
 
 [dependencies]
 fancy-regex = "0.16.2"
+icu_normalizer = { version = "2.4.0", default-features = false, features = ["compiled_data"] }
+icu_properties = "2.4.0"
 olivin-core.workspace = true
+smallvec = "1.16.6"
 
 [dev-dependencies]
 olivin-markdown.workspace = true

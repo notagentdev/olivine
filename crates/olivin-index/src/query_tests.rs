@@ -3,7 +3,7 @@
 
 use olivin_core::VaultPath;
 
-use crate::{FileFacts, PropertyFact, PropertyKind, Query, SearchIndex};
+use crate::{FileFacts, PropertyFact, PropertyKind, Query, SearchIndex, SearchOptions};
 
 fn vault_path(path: &str) -> VaultPath {
     VaultPath::new(path).unwrap()
@@ -44,6 +44,91 @@ fn property_matches(query: &str, key: &str, values: &[&str]) -> bool {
         }],
     );
     index.matching(&Query::parse(query)) == [path]
+}
+
+#[test]
+fn accent_folding_matches_the_same_files_with_and_without_candidates() {
+    let notes = [
+        ("café/quiet.md", "folder only"),
+        ("plain.md", "cafe with angstrom"),
+        ("accented.md", "café and Ångström"),
+        ("decomposed.md", "cafe\u{301}teria"),
+        ("other.md", "no match"),
+    ];
+    for (term, expected) in [
+        ("cafe", &["accented.md", "café/quiet.md", "decomposed.md", "plain.md"][..]),
+        ("café", &["accented.md", "café/quiet.md", "decomposed.md", "plain.md"][..]),
+        ("cafeteria", &["decomposed.md"][..]),
+        ("Ångström", &["accented.md", "plain.md"][..]),
+        ("path:cafe/quiet.md", &["café/quiet.md"][..]),
+    ] {
+        let mut scanned: Vec<_> =
+            notes.iter().filter(|(path, text)| matches(term, path, Some(text), &[])).map(|(path, _)| *path).collect();
+        scanned.sort_unstable();
+        assert_eq!(scanned, expected, "{term}");
+        assert_eq!(matched(term, &notes), scanned, "{term}");
+    }
+}
+
+#[test]
+fn accent_folding_keeps_non_decomposing_letters_distinct() {
+    let notes = [("123.txt", "æ ø ß đ ł")];
+    for (letter, replacement) in [("æ", "ae"), ("ø", "o"), ("ß", "ss"), ("đ", "d"), ("ł", "l")] {
+        assert_eq!(matched(letter, &notes), ["123.txt"]);
+        assert!(matched(replacement, &notes).is_empty(), "{replacement}");
+    }
+}
+
+#[test]
+fn accent_folding_highlights_original_bytes_and_counts_occurrences() {
+    let mut index = SearchIndex::new();
+    index.set(vault_path("note.md"), "first line\nTry a café, or a cafe\u{301}.\n가");
+    let found = index.search("cafe", 10);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].count, 2);
+    let line = &found[0].lines[0];
+    assert_eq!(line.offset, "first line\n".len());
+    assert_eq!(
+        line.matches.iter().map(|range| line.text.get(range.clone())).collect::<Vec<_>>(),
+        [Some("café"), Some("cafe\u{301}")]
+    );
+    let found = index.search("e", 10);
+    let line = &found[0].lines[1];
+    assert_eq!(
+        line.matches.iter().map(|range| line.text.get(range.clone())).collect::<Vec<_>>(),
+        [Some("é"), Some("e\u{301}")]
+    );
+    let found = index.search("ᅡ", 10);
+    let line = &found[0].lines[0];
+    assert_eq!(line.text.get(line.matches[0].clone()), Some("가"));
+}
+
+#[test]
+fn accent_folding_is_not_used_for_match_case_regex_or_tag() {
+    let notes = [("note.md", "café")];
+    assert!(matched("match-case:cafe", &notes).is_empty());
+    assert_eq!(matched("match-case:café", &notes), ["note.md"]);
+    let decomposed = [("note.md", "cafe\u{301}")];
+    assert!(matched("\u{301}", &decomposed).is_empty());
+    assert_eq!(matched("match-case:\u{301}", &decomposed), ["note.md"]);
+    assert!(matched("/cafe/", &notes).is_empty());
+    assert_eq!(matched("/CAFÉ/", &notes), ["note.md"]);
+    assert!(!matches("tag:cafe", "note.md", None, &["café"]));
+    assert!(matches("tag:CAFÉ", "note.md", None, &["café"]));
+
+    let mut index = SearchIndex::new();
+    index.set(vault_path("note.md"), "café");
+    let options = SearchOptions { match_case: true, ..SearchOptions::default() };
+    assert!(index.search_with("cafe", options, 10).results.is_empty());
+    assert_eq!(index.search_with("café", options, 10).results.len(), 1);
+    assert_eq!(index.search_with("ignore-case:CAFE", options, 10).results.len(), 1);
+}
+
+#[test]
+fn accent_folding_applies_to_property_keys_and_insensitive_values() {
+    assert!(property_matches(r#"[cafe:"angstrom"]"#, "Café", &["Ångström"]));
+    assert!(!property_matches(r#"[cafe:"angstrom"]"#, "Café", &["Ångström is longer"]));
+    assert!(!property_matches(r#"match-case:[cafe:"angstrom"]"#, "Café", &["ångström"]));
 }
 
 #[test]
