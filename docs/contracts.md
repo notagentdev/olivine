@@ -5211,3 +5211,84 @@ public item, no new field. What changes: the order `SearchSort::Relevance`, and 
   use that one result.
 - **`cut_short`.** With candidates, fewer notes run a regular expression, so near the 300 ms limit a query can
   end in time where the full scan of before was cut short. That is allowed (c); the other way round is not.
+
+### Stage 11, second set: typos (olivin-index, module `search`)
+
+Omnisearch, the search plugin of Obsidian with the most downloads, tolerates typos; Obsidian's own search does not.
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions { pub match_case: bool, pub sort: SearchSort, pub typos: bool }   // typos: new, off by default
+```
+
+- With `typos` false, nothing changes.
+- With `typos` true, a **tolerant word** also matches the words of the vocabulary that are within its edit distance
+  (Levenshtein, on folded characters): distance 1 for a word of 6 to 14 characters, 2 for 15 or more, none below 6
+  (c). A tolerant word is a word term with only alphanumeric characters, not quoted, not negated, not the value of
+  an operator, not inside `match-case:`. The query is read as if the word were the group `(word OR variant OR …)`
+  of the word and its variants; everything else (operators, `OR`, `-`, scopes) works as before.
+- The variants give `lines`, `matches` and `count` as the word does. In the BM25F score an occurrence of a variant
+  at distance `d` counts `1 / (1 + d)` of an occurrence of the word (c).
+- At most 32 variants per word, the nearest first, then by the number of notes that have them (c).
+- Speed: finding the variants of one word in the vocabulary of 10,000 notes of 2,000 bytes takes at most 5 ms.
+
+### Stage 11, third set: text of other files (new crate olivin-extract, no gpui)
+
+Omnisearch, with its companion Text Extractor, searches PDFs, Word and Excel files and the text in pictures. This
+crate gives that text. No gpui, no knowledge of a vault.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind { Pdf, Docx, Xlsx, Image }
+pub fn kind_of(path: &std::path::Path) -> Option<Kind>;   // by extension, case ignored: pdf; docx; xlsx;
+                                                          // png, jpg, jpeg, webp, gif, bmp
+#[derive(Debug, thiserror::Error)]                        // or a hand-written Display + Error
+pub enum ExtractError { Io(std::io::Error), TooLarge(u64), Unreadable(String), NoModels, Download(String) }
+pub const MAX_BYTES: u64 = 50 * 1024 * 1024;              // larger files are not read (c)
+pub fn extract(path: &std::path::Path, kind: Kind, ocr: Option<&Ocr>) -> Result<String, ExtractError>;
+
+pub struct Ocr { /* private */ }                          // Send + Sync
+impl Ocr {
+    pub const MODEL_FILES: [&'static str; 2] = ["text-detection.rten", "text-recognition.rten"];
+    pub fn present(dir: &std::path::Path) -> bool;        // both model files are in `dir`
+    pub fn load(dir: &std::path::Path) -> Result<Ocr, ExtractError>;
+    pub fn download(dir: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), ExtractError>;
+}
+```
+
+- **PDF:** the text of every page, pages joined by a line break, with the crate `pdf-extract` 0.12.1 (MIT). A PDF
+  that cannot be read gives `Unreadable`, never a panic: the call runs under `std::panic::catch_unwind` because the
+  crate may panic on broken files (c).
+- **Docx:** the text of `word/document.xml`, a paragraph (`w:p`) per line, with `zip` 9.9.0 (MIT) and `quick-xml`
+  0.41.0 (in `Cargo.lock` already, MIT).
+- **Xlsx:** every sheet, a row per line, cells joined by a tab, with `calamine` 0.40.0 (MIT).
+- **Image:** text recognition with `ocrs` 0.14.0 and `rten` 0.28.0 (MIT or Apache-2.0); the picture is read with
+  `image` 0.25.10 (in `Cargo.lock` already). Without `ocr`, `extract` of an image gives `NoModels`. Latin script
+  only (a limit of `ocrs`).
+- **Models:** `download` fetches `text-detection.rten` and `text-recognition.rten` from
+  `https://ocrs-models.s3-accelerate.amazonaws.com/` (the addresses `ocrs-cli` uses; 2.5 MB and 9.7 MB) with
+  `ureq` 3.6.0 (MIT or Apache-2.0), into a temporary file in `dir`, renamed when complete. `progress` gets the bytes
+  so far and the total. The download runs only when the app asks for it.
+- Tests: a small PDF, docx and xlsx made in the test (or tiny files under `tests/data/`, written by the worker),
+  a broken PDF gives `Unreadable`, a file over `MAX_BYTES` gives `TooLarge`, `kind_of` for every extension, an image
+  without models gives `NoModels`. A test with the real models is ignored (it needs the download).
+
+### Stage 11, fourth set: typos and other files in the app (olivin)
+
+- **Settings, page "Search"** (a new page after "Editor"): "Tolerate typos" (on by default), "Search in PDF files",
+  "Search in Word and Excel files", "Search text in pictures" (off by default). Turning the last one on when the
+  models are not there asks first: "Download the text recognition models (12 MB)?" with Download and Cancel; the
+  download shows its progress on the page and can fail with a message. The models go to the app's data folder,
+  `<data dir>/olivin/ocr/`, once for all vaults. The settings are app settings (`settings.json`), and the menu
+  "Settings" lists the page.
+- **Indexing:** with a kind turned on, every file of that kind in the vault (not excluded) is read in the background,
+  never on the main thread, a few at a time. Its text goes into the search index under the file's path. A cache in
+  `<vault>/.olivin/cache/text/` keeps the text per file with its size and modified time, so a later start reads it
+  again only when the file changed. A file that cannot be read is left out, with one line in the log. Changes from
+  the watcher update the text. Turning a kind off removes its files from the index.
+- **Results:** such a file appears in the search results like a note, with its icon and its lines; a click opens it
+  as the app opens that file today. The search panel's sort and the agent API's `search.query` include it.
+- **Typos:** the search panel passes `typos` from the setting.
+- Tests: the settings page has the four switches and saves them; with PDF on, a PDF in a test vault (a small PDF
+  written by the test) is found by a word of its text; turning it off removes it; the cache is used on a second
+  load (a counter); typos on finds a note by a word with one wrong letter, off does not.
