@@ -30,7 +30,7 @@ impl SearchIndex {
 
         let mut ranges = Vec::new();
         let mut out = Vec::new();
-        for (path, note) in &self.notes {
+        for (path, note) in &self.data.notes {
             if path == of || !may_hold(note, &names) {
                 continue;
             }

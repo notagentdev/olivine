@@ -92,6 +92,20 @@ impl Query {
         terms
     }
 
+    /// Folded literals that must occur somewhere in the path or text.
+    pub(crate) fn required_literals<'a>(&'a self, literals: &mut Vec<&'a str>) {
+        let [group] = self.groups.as_slice() else { return };
+        for term in group.iter().filter(|term| !term.negated) {
+            match &term.kind {
+                Kind::Pattern(Pattern::Text { lower, .. }) => literals.push(lower),
+                Kind::Group(query) | Kind::Case(_, query) | Kind::Scope(_, query) => {
+                    query.required_literals(literals);
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn collect_text_terms(&self, terms: &mut Vec<TextTerm>) {
         for term in self.groups.iter().flatten().filter(|term| !term.negated) {
             match &term.kind {
@@ -560,6 +574,15 @@ impl Budget {
         }
     }
 
+    /// Keep ranking work out of the matcher's expression budget.
+    pub(crate) fn pause<T>(&self, work: impl FnOnce() -> T) -> T {
+        let Some(deadline) = self.deadline.get() else { return work() };
+        let start = Instant::now();
+        let result = work();
+        self.deadline.set(Some(deadline + start.elapsed()));
+        result
+    }
+
     /// Whether an expression was denied its time.
     pub(crate) fn cut_short(&self) -> bool {
         self.cut_short.get()
@@ -726,23 +749,52 @@ fn fences(text: &str, lines: &[Range<usize>]) -> Vec<Fence> {
     fences
 }
 
+/// The heading lines of `text` outside fences, as in the section rule.
+fn heading_lines(text: &str) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+    let mut start = 0;
+    let mut inside = false;
+    text.split('\n').map(move |raw| {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let range = start..start + line.len();
+        start += raw.len() + 1;
+        if is_fence(line) {
+            inside = !inside;
+            (range, false)
+        } else {
+            (range, !inside && is_heading(line))
+        }
+    })
+}
+
+/// Ranges of heading text and of the lines to exclude from the body.
+pub(crate) fn heading_ranges(text: &str) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + '_ {
+    heading_lines(text).filter_map(move |(line, heading)| {
+        if !heading {
+            return None;
+        }
+        let raw = text.get(line.clone())?;
+        let content = dedent(raw).trim_start_matches('#');
+        let content = content.strip_prefix(' ').unwrap_or(content);
+        let content = line.end - content.len()..line.end;
+        let tail = text.get(line.end..)?;
+        let after = line.end + if tail.starts_with("\r\n") { 2 } else { usize::from(tail.starts_with(['\r', '\n'])) };
+        Some((content, line.start..after))
+    })
+}
+
 /// The sections of `text`: a heading line and the lines up to the next heading
 /// line, and the lines before the first one.
 fn sections(text: &str) -> Vec<Range<usize>> {
-    let lines = lines(text);
-    let fences = fences(text, &lines);
     let mut sections = Vec::new();
-    let mut current: Option<(usize, usize)> = None;
-    for (index, range) in lines.iter().enumerate() {
-        let line = text.get(range.clone()).unwrap_or_default();
-        if fences.get(index).copied() == Some(Fence::None) && is_heading(line) {
-            close(&mut sections, &mut current, &lines);
-            current = Some((index, index));
-        } else {
-            extend(&mut current, index);
+    let mut current: Option<Range<usize>> = None;
+    for (line, heading) in heading_lines(text) {
+        if !heading && let Some(section) = &mut current {
+            section.end = line.end;
+        } else if let Some(previous) = current.replace(line) {
+            sections.push(previous);
         }
     }
-    close(&mut sections, &mut current, &lines);
+    sections.extend(current);
     sections
 }
 

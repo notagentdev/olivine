@@ -93,10 +93,10 @@ impl SearchIndex {
                 values: fact.values,
             })
             .collect();
-        let index = &mut self.property_index;
-        if facts == index.for_note(path) {
+        if facts == self.data.property_index.for_note(path) {
             return;
         }
+        let index = &mut Arc::make_mut(&mut self.data).property_index;
         index.remove(path);
         if facts.is_empty() {
             return;
@@ -113,7 +113,8 @@ impl SearchIndex {
 
     /// Every property of the vault, sorted by name without case.
     pub fn properties(&self) -> Vec<PropertyCount> {
-        self.property_index
+        self.data
+            .property_index
             .by_key
             .values()
             .filter_map(|count| {
@@ -130,7 +131,8 @@ impl SearchIndex {
 
     /// The paths of the notes with `key`, sorted by path.
     pub fn with_property(&self, key: &str) -> Vec<VaultPath> {
-        self.property_index
+        self.data
+            .property_index
             .by_key
             .get(&key.to_lowercase())
             .map_or_else(Vec::new, |count| count.spellings.keys().cloned().collect())
@@ -138,6 +140,6 @@ impl SearchIndex {
 
     /// Changes when the property facts do, for consumers caching the counts.
     pub fn property_revision(&self) -> u64 {
-        self.property_index.revision
+        self.data.property_index.revision
     }
 }
