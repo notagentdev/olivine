@@ -92,12 +92,27 @@ impl Query {
         terms
     }
 
-    /// Folded literals that must occur somewhere in the path or text.
-    pub(crate) fn required_literals<'a>(&'a self, literals: &mut Vec<&'a str>) {
+    /// Adds alternatives only to positive, plain words, outside operator values.
+    pub(crate) fn expand_typos(&mut self, variants_for: &impl Fn(&str) -> Vec<Variant>) {
+        for term in self.groups.iter_mut().flatten().filter(|term| !term.negated) {
+            match &mut term.kind {
+                Kind::Group(query) => query.expand_typos(variants_for),
+                Kind::Pattern(Pattern::Text { lower, case_insensitive: true, phrase: false, variants, .. })
+                    if lower.chars().all(char::is_alphanumeric) =>
+                {
+                    *variants = variants_for(lower);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Folded literals (or one of their alternatives) required in the path or text.
+    pub(crate) fn required_literals<'a>(&'a self, literals: &mut Vec<(&'a str, &'a [Variant])>) {
         let [group] = self.groups.as_slice() else { return };
         for term in group.iter().filter(|term| !term.negated) {
             match &term.kind {
-                Kind::Pattern(Pattern::Text { lower, .. }) => literals.push(lower),
+                Kind::Pattern(Pattern::Text { lower, variants, .. }) => literals.push((lower, variants)),
                 Kind::Group(query) | Kind::Case(_, query) | Kind::Scope(_, query) => {
                     query.required_literals(literals);
                 }
@@ -109,11 +124,12 @@ impl Query {
     fn collect_text_terms(&self, terms: &mut Vec<TextTerm>) {
         for term in self.groups.iter().flatten().filter(|term| !term.negated) {
             match &term.kind {
-                Kind::Pattern(Pattern::Text { text, lower, case_insensitive, .. }) => {
+                Kind::Pattern(Pattern::Text { text, lower, case_insensitive, variants, .. }) => {
                     terms.push(TextTerm::Text {
                         text: text.clone(),
                         lower: lower.clone(),
                         case_insensitive: *case_insensitive,
+                        variants: variants.clone(),
                     });
                 }
                 Kind::Pattern(Pattern::Regex { re, .. }) => terms.push(TextTerm::Regex(re.clone())),
@@ -223,6 +239,7 @@ enum Pattern {
         case_insensitive: bool,
         /// Whether the term was a quoted part.
         phrase: bool,
+        variants: Vec<Variant>,
     },
     /// `/…/`, compiled once for the query and matched with its own case rule.
     Regex { re: Regex, case_insensitive: bool },
@@ -238,14 +255,21 @@ impl Pattern {
     }
 
     fn text(text: &str, match_case: bool, phrase: bool) -> Self {
-        Pattern::Text { text: text.to_string(), lower: fold(text), case_insensitive: !match_case, phrase }
+        Pattern::Text {
+            text: text.to_string(),
+            lower: fold(text),
+            case_insensitive: !match_case,
+            phrase,
+            variants: Vec::new(),
+        }
     }
 
     fn matches(&self, viewed: &Viewed<'_>) -> bool {
         match self {
-            Pattern::Text { text, lower, case_insensitive, phrase } => {
+            Pattern::Text { text, lower, case_insensitive, phrase, variants } => {
                 let needle = if *case_insensitive { lower.as_str() } else { text.as_str() };
                 viewed.contains(needle, *case_insensitive, viewed.exact_phrases && *phrase)
+                    || variants.iter().any(|variant| viewed.contains(&variant.word, true, false))
             }
             Pattern::Regex { re, .. } => viewed.is_match(re),
         }
@@ -264,14 +288,21 @@ impl PartialEq for Pattern {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (
-                Pattern::Text { text, lower, case_insensitive, phrase },
+                Pattern::Text { text, lower, case_insensitive, phrase, variants },
                 Pattern::Text {
                     text: other_text,
                     lower: other_lower,
                     case_insensitive: other_case,
                     phrase: other_phrase,
+                    variants: other_variants,
                 },
-            ) => text == other_text && lower == other_lower && case_insensitive == other_case && phrase == other_phrase,
+            ) => {
+                text == other_text
+                    && lower == other_lower
+                    && case_insensitive == other_case
+                    && phrase == other_phrase
+                    && variants == other_variants
+            }
             (
                 Pattern::Regex { re, case_insensitive },
                 Pattern::Regex { re: other_re, case_insensitive: other_case },
@@ -598,11 +629,18 @@ fn last_segment(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// A folded alternative to a query word.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Variant {
+    pub(crate) word: Box<str>,
+    pub(crate) distance: u8,
+}
+
 /// One term of a query as search shows it: a text or a regular expression that
 /// gives the lines of a note and its count.
 #[derive(Clone, Debug)]
 pub(crate) enum TextTerm {
-    Text { text: String, lower: String, case_insensitive: bool },
+    Text { text: String, lower: String, case_insensitive: bool, variants: Vec<Variant> },
     Regex(Regex),
 }
 
@@ -610,7 +648,9 @@ impl TextTerm {
     /// Whether the term is in `path`, which is `lower` with its case.
     pub(crate) fn in_path(&self, path: &str, lower: &str, budget: &Budget) -> bool {
         match self {
-            TextTerm::Text { lower: needle, case_insensitive: true, .. } => lower.contains(needle.as_str()),
+            TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => {
+                lower.contains(needle.as_str()) || variants.iter().any(|variant| lower.contains(&*variant.word))
+            }
             TextTerm::Text { text: needle, .. } => path.contains(needle.as_str()),
             TextTerm::Regex(re) => budget.allows() && re.is_match(path).unwrap_or(false),
         }
@@ -619,7 +659,10 @@ impl TextTerm {
     /// How often the term occurs in the text.
     pub(crate) fn count(&self, text: &str, lower: &str, budget: &Budget) -> u32 {
         let found = match self {
-            TextTerm::Text { lower: needle, case_insensitive: true, .. } => lower.matches(needle.as_str()).count(),
+            TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => std::iter::once(needle.as_str())
+                .chain(variants.iter().map(|variant| &*variant.word))
+                .map(|word| lower.matches(word).count())
+                .fold(0usize, usize::saturating_add),
             TextTerm::Text { text: needle, .. } => text.matches(needle.as_str()).count(),
             TextTerm::Regex(re) if budget.allows() => {
                 #[cfg(test)]
@@ -634,8 +677,10 @@ impl TextTerm {
     /// Adds the byte ranges of the term in `text` to `ranges`.
     pub(crate) fn push_ranges(&self, text: &str, lower: &str, ranges: &mut Vec<Range<usize>>, budget: &Budget) {
         match self {
-            TextTerm::Text { lower: needle, case_insensitive: true, .. } => {
-                ranges.extend(lower.match_indices(needle.as_str()).map(|(start, found)| start..start + found.len()));
+            TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => {
+                for word in std::iter::once(needle.as_str()).chain(variants.iter().map(|variant| &*variant.word)) {
+                    ranges.extend(lower.match_indices(word).map(|(start, found)| start..start + found.len()));
+                }
             }
             TextTerm::Text { text: needle, .. } => {
                 ranges.extend(text.match_indices(needle.as_str()).map(|(start, found)| start..start + found.len()));

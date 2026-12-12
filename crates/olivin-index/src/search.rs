@@ -53,6 +53,7 @@ pub struct SearchOptions {
     /// The order of the results.
     pub sort: SearchSort,
     /// Whether a word also matches its near spellings (`docs/contracts.md`, "Stage 11, second set").
+    /// A word matched with its case, via `match_case` or `match-case:`, is never tolerant.
     pub typos: bool,
 }
 
@@ -227,9 +228,12 @@ impl SearchIndex {
 
     /// As [`SearchIndex::search`], comparing and ordering with `options`.
     pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
-        let query = Query::parse_with(query, options.match_case);
+        let mut query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
             return SearchOutcome::default();
+        }
+        if options.typos {
+            query.expand_typos(&|word| self.data.ranked.variants(word));
         }
         let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
