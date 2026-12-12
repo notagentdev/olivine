@@ -5249,7 +5249,7 @@ pub fn extract(path: &std::path::Path, kind: Kind, ocr: Option<&Ocr>) -> Result<
 
 pub struct Ocr { /* private */ }                          // Send + Sync
 impl Ocr {
-    pub const MODEL_FILES: [&'static str; 2] = ["text-detection.rten", "text-recognition.rten"];
+    pub const MODEL_FILES: [&'static str; 2] = ["text-detection.onnx", "text-recognition.onnx"];
     pub fn present(dir: &std::path::Path) -> bool;        // both model files are in `dir`
     pub fn load(dir: &std::path::Path) -> Result<Ocr, ExtractError>;
     pub fn download(dir: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), ExtractError>;
@@ -5265,8 +5265,9 @@ impl Ocr {
 - **Image:** text recognition with `ocrs` 0.14.0 and `rten` 0.28.0 (MIT or Apache-2.0); the picture is read with
   `image` 0.25.10 (in `Cargo.lock` already). Without `ocr`, `extract` of an image gives `NoModels`. Latin script
   only (a limit of `ocrs`).
-- **Models:** `download` fetches `text-detection.rten` and `text-recognition.rten` from
-  `https://ocrs-models.s3-accelerate.amazonaws.com/` (the addresses `ocrs-cli` uses; 2.5 MB and 9.7 MB) with
+- **Models:** `download` fetches `text-detection.onnx` and `text-recognition.onnx` from
+  `https://ocrs-models.s3-accelerate.amazonaws.com/` (the addresses `ocrs-cli` uses on its main branch; 2.5 MB and
+  9.7 MB; the `.rten` names answer 403 there, checked 2026-12-12) with
   `ureq` 3.6.0 (MIT or Apache-2.0), into a temporary file in `dir`, renamed when complete. `progress` gets the bytes
   so far and the total. The download runs only when the app asks for it.
 - Tests: a small PDF, docx and xlsx made in the test (or tiny files under `tests/data/`, written by the worker),
