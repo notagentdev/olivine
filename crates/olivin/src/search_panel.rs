@@ -81,7 +81,7 @@ pub struct SearchPreferences {
 impl SearchPreferences {
     /// The options a search of the index runs with.
     fn options(self) -> SearchOptions {
-        SearchOptions { match_case: self.match_case, sort: self.sort, typos: false }
+        SearchOptions { match_case: self.match_case, sort: self.sort, ..SearchOptions::default() }
     }
 }
 

@@ -1,9 +1,11 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use olivin_core::VaultPath;
 
+use super::words::{contains_folded, words};
 use super::{Candidate, Note};
 use crate::query::{Budget, Query, TextTerm, Variant, heading_ranges};
 
@@ -35,10 +37,6 @@ impl Fields {
     }
 }
 
-fn words(text: &str) -> impl Iterator<Item = &str> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty())
-}
-
 impl Note {
     pub(super) fn stems<'a>(&'a self, path: &'a VaultPath) -> (&'a str, &'a str) {
         let raw = path.stem();
@@ -56,7 +54,7 @@ impl Note {
         std::iter::once((0, self.stems(path))).chain(text_fields).chain(body)
     }
 
-    fn frequencies<'a>(&'a self, path: &'a VaultPath) -> (Lengths, HashMap<&'a str, [u32; 4]>) {
+    fn frequencies<'a>(&'a self, path: &'a VaultPath) -> (Lengths, HashMap<Cow<'a, str>, [u32; 4]>) {
         let mut terms = HashMap::<_, [u32; 4]>::new();
         let mut lengths = [0; 3];
         let fields = self.fields(path).map(|(field, (_, lower))| (field, lower));
@@ -152,7 +150,8 @@ impl<'a> VocabularyMatches<'a> {
             let mut hits = vec![Vec::new(); runs.len()];
             if !runs.is_empty() {
                 for (word, postings) in &ranked.vocabulary {
-                    for (&run, hits) in runs.iter().zip(&mut hits) {
+                    for (run, hits) in runs.iter().zip(&mut hits) {
+                        let run = &**run;
                         if word.len() >= run.len() && word.contains(run) {
                             let count = if word.len() / 2 < run.len() {
                                 1
@@ -194,9 +193,9 @@ impl Ranked {
             *total += length;
         }
         for (word, counts) in terms {
-            let postings = match self.vocabulary.get_mut(word) {
+            let postings = match self.vocabulary.get_mut(&*word) {
                 Some(postings) => postings,
-                None => self.vocabulary.entry(word.into()).or_default(),
+                None => self.vocabulary.entry(Box::from(&*word)).or_default(),
             };
             if let Err(pos) = postings.binary_search_by_key(&note.id, |posting| posting.id) {
                 postings.insert(pos, Posting { id: note.id, counts });
@@ -212,12 +211,12 @@ impl Ranked {
         }
         let (_, terms) = note.frequencies(path);
         for word in terms.into_keys() {
-            if let Some(postings) = self.vocabulary.get_mut(word) {
+            if let Some(postings) = self.vocabulary.get_mut(&*word) {
                 if let Ok(pos) = postings.binary_search_by_key(&note.id, |posting| posting.id) {
                     postings.remove(pos);
                 }
                 if postings.is_empty() {
-                    self.vocabulary.remove(word);
+                    self.vocabulary.remove(&*word);
                 }
             }
         }
@@ -325,7 +324,7 @@ impl Ranked {
             .get(id)
             .and_then(Option::as_ref)
             .and_then(|slot| notes.get(&slot.path))
-            .is_some_and(|note| note.lower_path.contains(term))
+            .is_some_and(|note| contains_folded(&note.lower_path, term))
     }
 
     pub(super) fn scores<'a>(

@@ -12,7 +12,10 @@ use olivin_core::VaultPath;
 use crate::properties::PropertyIndex;
 use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
 
+mod boost;
 mod ranking;
+mod words;
+pub use boost::{Boosts, Recency};
 use ranking::{Fields, Ranked, VocabularyMatches};
 
 #[cfg(test)]
@@ -55,6 +58,28 @@ pub struct SearchOptions {
     /// Whether a word also matches its near spellings (`docs/contracts.md`, "Stage 11, second set").
     /// A word matched with its case, via `match_case` or `match-case:`, is never tolerant.
     pub typos: bool,
+    /// The weight of each field in the BM25F score (`docs/contracts.md`, "Stage 11, fifth set").
+    pub weights: FieldWeights,
+}
+
+/// The weight of each field of a note in the BM25F score. 0 leaves a field out of the score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldWeights {
+    pub name: u16,
+    pub aliases: u16,
+    pub directory: u16,
+    pub heading1: u16,
+    pub heading2: u16,
+    /// Headings of level 3 to 6.
+    pub heading3: u16,
+    pub tags: u16,
+    pub body: u16,
+}
+
+impl Default for FieldWeights {
+    fn default() -> Self {
+        Self { name: 10, aliases: 10, directory: 7, heading1: 6, heading2: 5, heading3: 4, tags: 2, body: 1 }
+    }
 }
 
 /// When a note was changed and created, as the file system said.
@@ -114,6 +139,7 @@ pub(crate) struct SearchData {
     /// The times of the notes that were given them.
     times: BTreeMap<VaultPath, FileTimes>,
     ranked: Ranked,
+    boosts: Boosts,
 }
 
 /// What the index keeps per note.
@@ -176,6 +202,13 @@ impl SearchIndex {
     /// the note on [`SearchIndex::remove`].
     pub fn set_times(&mut self, path: &VaultPath, times: FileTimes) {
         Arc::make_mut(&mut self.data).times.insert(path.clone(), times);
+    }
+
+    /// Sets the score factors of age and folder for every later search.
+    pub fn set_boosts(&mut self, boosts: Boosts) {
+        if self.data.boosts != boosts {
+            Arc::make_mut(&mut self.data).boosts = boosts;
+        }
     }
 
     /// Sets or replaces the tags of a note, as `parse` found them.
@@ -281,9 +314,12 @@ impl SearchIndex {
                     })
                     .collect();
                 let name = literals.join(" ");
+                let now = SystemTime::now();
                 for candidate in &mut found {
-                    candidate.exact_name = !literals.is_empty() && candidate.note.stems(candidate.path).1 == name;
-                    candidate.score = scores.get(candidate.note.id).copied().unwrap_or_default();
+                    candidate.exact_name =
+                        !literals.is_empty() && words::eq_folded(candidate.note.stems(candidate.path).1, &name);
+                    candidate.score = scores.get(candidate.note.id).copied().unwrap_or_default()
+                        * boost::factor(candidate.path, candidate.times, &self.data.boosts, now);
                 }
             });
         }
@@ -800,7 +836,7 @@ mod tests {
     }
 
     fn sorted(index: &SearchIndex, sort: SearchSort, limit: usize) -> Vec<String> {
-        let options = SearchOptions { match_case: false, sort, typos: false };
+        let options = SearchOptions { match_case: false, sort, ..SearchOptions::default() };
         index
             .search_with("harbor", options, limit)
             .results
@@ -880,7 +916,7 @@ mod tests {
     #[test]
     fn match_case_is_the_argument_and_the_operator() {
         let index = index(&[("a.md", "Harbor and harbor"), ("b.md", "HARBOR only")]);
-        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance, typos: false };
+        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance, ..SearchOptions::default() };
         let results = index.search_with("harbor", options, 10).results;
         assert_eq!(paths(&results), ["a.md"]);
         assert_eq!(results.first().map(|result| result.count), Some(1));
