@@ -13,7 +13,7 @@ use crate::properties::PropertyIndex;
 use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
 
 mod ranking;
-use ranking::{Fields, Ranked};
+use ranking::{Fields, Ranked, VocabularyMatches};
 
 #[cfg(test)]
 mod ranked_tests;
@@ -143,7 +143,7 @@ impl SearchIndex {
         }
         let lower = fold(text);
         let note = Note {
-            fields: Fields::split(text, &lower).map(Arc::new),
+            fields: Fields::split(text).map(Arc::new),
             lower: lower.into(),
             text: text.into(),
             lower_path: fold(path.as_str()).into(),
@@ -185,9 +185,13 @@ impl SearchIndex {
         }
     }
 
-    fn candidates(&self, query: &Query) -> impl Iterator<Item = (&VaultPath, &Note)> {
+    fn candidates<'a>(
+        &'a self,
+        query: &'a Query,
+        vocabulary: &mut VocabularyMatches<'a>,
+    ) -> impl Iterator<Item = (&'a VaultPath, &'a Note)> + use<'a> {
         let notes = &self.data.notes;
-        let selected = self.data.ranked.candidates(query, notes);
+        let selected = self.data.ranked.candidates(query, notes, vocabulary);
         let all = selected.is_none().then(|| notes.iter());
         all.into_iter().flatten().chain(selected.into_iter().flatten())
     }
@@ -205,7 +209,7 @@ impl SearchIndex {
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
         let budget = Budget::new();
-        self.candidates(query)
+        self.candidates(query, &mut VocabularyMatches::default())
             .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, &budget)))
             .map(|(path, _)| path.clone())
             .collect()
@@ -232,9 +236,10 @@ impl SearchIndex {
         // The file name is only worth reading for an order that uses it.
         let by_name = matches!(options.sort, SearchSort::NameAscending | SearchSort::NameDescending);
         let relevance = options.sort == SearchSort::Relevance && !terms.is_empty();
-        let mut candidates = self.candidates(&query).peekable();
+        let mut vocabulary = VocabularyMatches::default();
+        let mut candidates = self.candidates(&query, &mut vocabulary).peekable();
         let scoring = (relevance && candidates.peek().is_some() && ranking::has_index_counts(&terms))
-            .then(|| self.data.ranked.scores(&terms, &self.data.notes));
+            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[]));
 
         // A candidate instead of a whole result: the lines are only worth
         // building for the notes that are returned.
@@ -261,7 +266,7 @@ impl SearchIndex {
 
         if relevance && !found.is_empty() {
             budget.pause(|| {
-                let scores = scoring.unwrap_or_else(|| self.data.ranked.scores(&terms, &self.data.notes)).scores;
+                let scores = scoring.unwrap_or_else(|| self.data.ranked.scores(&terms, &mut vocabulary, &found)).scores;
                 let literals: Vec<_> = terms
                     .iter()
                     .filter_map(|term| match term {

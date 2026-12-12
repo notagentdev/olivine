@@ -535,7 +535,11 @@ impl<'a> Viewed<'a> {
         if self.budget.is_some_and(|budget| !budget.allows()) {
             return false;
         }
-        [self.raw_path, self.raw_text].into_iter().flatten().any(|hay| re.is_match(hay).unwrap_or(false))
+        [self.raw_path, self.raw_text].into_iter().flatten().any(|hay| {
+            #[cfg(test)]
+            record_regex_evaluation(hay);
+            re.is_match(hay).unwrap_or(false)
+        })
     }
 }
 
@@ -617,7 +621,11 @@ impl TextTerm {
         let found = match self {
             TextTerm::Text { lower: needle, case_insensitive: true, .. } => lower.matches(needle.as_str()).count(),
             TextTerm::Text { text: needle, .. } => text.matches(needle.as_str()).count(),
-            TextTerm::Regex(re) if budget.allows() => re.find_iter(text).filter(|found| found.is_ok()).count(),
+            TextTerm::Regex(re) if budget.allows() => {
+                #[cfg(test)]
+                record_regex_evaluation(text);
+                re.find_iter(text).filter(|found| found.is_ok()).count()
+            }
             TextTerm::Regex(_) => 0,
         };
         u32::try_from(found).unwrap_or(u32::MAX)
@@ -639,6 +647,29 @@ impl TextTerm {
             TextTerm::Regex(_) => {}
         }
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static REGEX_EVALUATIONS: Cell<Option<(&'static str, usize)>> = const { Cell::new(None) };
+}
+
+#[cfg(test)]
+fn record_regex_evaluation(text: &str) {
+    REGEX_EVALUATIONS.with(|counter| {
+        if let Some((watched, count)) = counter.get()
+            && text == watched
+        {
+            counter.set(Some((watched, count + 1)));
+        }
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn regex_evaluations(text: &'static str, run: impl FnOnce()) -> usize {
+    REGEX_EVALUATIONS.set(Some((text, 0)));
+    run();
+    REGEX_EVALUATIONS.take().map_or(0, |(_, count)| count)
 }
 
 /// A query with one plain term.

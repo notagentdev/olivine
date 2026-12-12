@@ -167,6 +167,10 @@ fn inverted_candidates_preserve_the_full_scan() {
             let mut expected = full_scan(&index, query, match_case, usize::MAX);
             let mut ranked =
                 index.search_with(query, SearchOptions { match_case, sort: SearchSort::Relevance }, usize::MAX);
+            // A candidate search can finish the work a timed-out reference could not.
+            if expected.cut_short && !ranked.cut_short {
+                continue;
+            }
             expected.results.sort_by(|a, b| a.path.cmp(&b.path));
             ranked.results.sort_by(|a, b| a.path.cmp(&b.path));
             assert_eq!(ranked, expected, "query {query:?}, match_case={match_case}");
@@ -211,7 +215,8 @@ fn bm25f_uses_document_frequency_even_outside_candidates() {
     assert_eq!(order(&index, "shared (common OR rare)"), ["z.md", "a.md"]);
     assert_eq!(order(&index, "common OR rare"), ["z.md", "other.md", "a.md"]);
 
-    let scores = index.data.ranked.scores(&Query::parse("common").text_terms(), &index.data.notes).scores;
+    let scores =
+        index.data.ranked.scores(&Query::parse("common").text_terms(), &mut VocabularyMatches::default(), &[]).scores;
     let n: f64 = 3.0;
     let df: f64 = 2.0;
     let idf = ((n - df + 0.5) / (df + 0.5)).ln_1p();
@@ -219,6 +224,45 @@ fn bm25f_uses_document_frequency_even_outside_candidates() {
         let id = index.data.notes[&path(name)].id;
         assert!((scores[id] - idf * count / (1.2 + count)).abs() < 1e-12);
     }
+}
+
+#[test]
+fn regex_document_frequency_is_the_number_of_query_matches() {
+    let index = build(&[("a.md", "shared common"), ("z.md", "shared rare"), ("other.md", "unrelated common")]);
+    assert_eq!(order(&index, "shared (/common/ OR /rare/)"), ["a.md", "z.md"]);
+}
+
+#[test]
+fn regex_only_tests_each_rejected_note_once() {
+    const REJECTED: &str = "No date in this note.";
+    let index = build(&[("a.md", REJECTED), ("b.md", "Date: 2026-04-04"), ("c.md", REJECTED)]);
+    let evaluations = crate::query::regex_evaluations(REJECTED, || {
+        let results = index.search(r"/\d{4}-\d{2}-\d{2}/", 10);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].path, path("b.md"));
+    });
+    assert_eq!(evaluations, 2);
+}
+
+fn field_bytes(index: &SearchIndex) -> usize {
+    index
+        .data
+        .notes
+        .values()
+        .map(|note| {
+            size_of::<usize>()
+                + size_of::<Option<Arc<Fields>>>()
+                + note.fields.as_ref().map_or(0, |fields| size_of::<[usize; 2]>() + fields.bytes())
+        })
+        .sum()
+}
+
+#[test]
+fn field_ranges_cost_less_than_the_text() {
+    let text = format!("## Über den Wolken\r\n{}\n## Café\n{}", "harbor ".repeat(100), "lantern ".repeat(100));
+    let index = build(&[("a.md", &text), ("b.md", &text)]);
+    assert!(index.data.notes.values().all(|note| note.fields.is_some()));
+    assert!(field_bytes(&index) < 2 * text.len());
 }
 
 #[test]
@@ -262,13 +306,21 @@ fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
 fn benchmark_ranked_search() {
     let mut index = SearchIndex::new();
     let line = "the lantern shaded an old laurel by a modest quiet harbor.\n";
-    for i in 0..10_000 {
-        let rare = if i % 200 == 0 { "quartzite " } else { "" };
-        let mut text = format!("## A heading {rare}\nReference ID-{}\n{}", 10_000 + i, line.repeat(40));
-        text.truncate(2_000);
-        assert_eq!(text.len(), 2_000);
-        index.set(path(&format!("shelf-{}/note {i}.md", i % 20)), &text);
-    }
+    let notes: Vec<_> = (0..10_000)
+        .map(|i| {
+            let rare = if i % 200 == 0 { "quartzite " } else { "" };
+            let mut text = format!("## A heading {rare}\nReference ID-{}\n{}", 10_000 + i, line.repeat(40));
+            text.truncate(2_000);
+            assert_eq!(text.len(), 2_000);
+            (path(&format!("shelf-{}/note {i}.md", i % 20)), text)
+        })
+        .collect();
+    let (_, built) = timed(|| {
+        for (path, text) in notes {
+            index.set(path, &text);
+        }
+    });
+    println!("build 10,000 notes: {built:?}");
     for (query, expected) in [("quartzite", 50), ("the", 50), (r"/ID-1\d{4}/", 50), ("lantern OR laurel", 50)] {
         let (before, scan) = timed(|| full_scan(black_box(&index), black_box(query), false, 50));
         let (after, ranked) = timed(|| index.search(black_box(query), 50));
@@ -279,18 +331,25 @@ fn benchmark_ranked_search() {
             ranked.as_secs_f64() / scan.as_secs_f64()
         );
     }
-    println!("inverted index: {} bytes (estimated allocation payload)", index.data.ranked.bytes());
-    let field_bytes: usize = index
+    let posting_bytes = index.data.ranked.bytes();
+    let field_bytes = field_bytes(&index);
+    let note_bytes = index
         .data
         .notes
-        .values()
-        .map(|note| {
-            size_of::<usize>()
-                + size_of::<Option<Arc<Fields>>>()
-                + note.fields.as_ref().map_or(0, |fields| fields.bytes())
+        .iter()
+        .map(|(path, note)| {
+            size_of::<VaultPath>() + path.as_str().len() + size_of::<Note>()
+                - size_of::<usize>()
+                - size_of::<Option<Arc<Fields>>>()
+                + 3 * size_of::<[usize; 2]>()
+                + note.text.len()
+                + note.lower.len()
+                + note.lower_path.len()
         })
-        .sum();
-    println!("additional per-note field metadata and text: {field_bytes} bytes");
+        .sum::<usize>();
+    println!("additional per-note field metadata: {field_bytes} bytes");
+    println!("inverted index: {posting_bytes} bytes (estimated allocation payload)");
+    println!("whole search index: {} bytes (estimated allocation payload)", posting_bytes + field_bytes + note_bytes);
     let (snapshot, cloned) = timed(|| black_box(&index).clone());
     println!("clone 10,000 notes: {cloned:?}");
     drop(snapshot);

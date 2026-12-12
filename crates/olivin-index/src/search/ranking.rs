@@ -1,48 +1,36 @@
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 
 use olivin_core::VaultPath;
 
-use super::Note;
-use crate::query::{Budget, Query, TextTerm, fold, heading_ranges};
+use super::{Candidate, Note};
+use crate::query::{Budget, Query, TextTerm, heading_ranges};
 
 const WEIGHTS: [f64; 3] = [5.0, 2.0, 1.0];
 type Lengths = [usize; 3];
 
-/// The two text fields, separated only when there are headings.
-#[derive(Clone)]
-pub(super) struct Fields {
-    headings: String,
-    lower_headings: String,
-    body: String,
-    lower_body: String,
-}
+/// Byte ranges into both versions of the text; the body is the gaps between heading lines.
+pub(super) struct Fields(Box<[(Range<usize>, usize)]>);
 
 impl Fields {
-    pub(super) fn split(text: &str, lower: &str) -> Option<Self> {
-        let mut ranges = heading_ranges(text).peekable();
-        ranges.peek()?;
-        let mut body = String::new();
-        let mut headings = String::new();
-        let mut end = 0;
-        for (content, line) in ranges {
-            body.push_str(text.get(end..line.start).unwrap_or_default());
-            // Keep the heading line's break, but not its opening marks.
-            headings.push_str(text.get(content.start..line.end).unwrap_or_default());
-            end = line.end;
-        }
-        body.push_str(text.get(end..).unwrap_or_default());
-        let lower_body = if lower == text { body.clone() } else { fold(&body) };
-        let lower_headings = if lower == text { headings.clone() } else { fold(&headings) };
-        Some(Self { headings, lower_headings, body, lower_body })
+    pub(super) fn split(text: &str) -> Option<Self> {
+        let ranges: Box<[_]> =
+            heading_ranges(text).map(|(content, line)| (content.start..line.end, line.start)).collect();
+        (!ranges.is_empty()).then_some(Self(ranges))
+    }
+
+    fn ranges(&self, len: usize) -> impl Iterator<Item = (usize, Range<usize>)> + '_ {
+        self.0.iter().map(|(content, _)| (1, content.clone())).chain(
+            std::iter::once(0)
+                .chain(self.0.iter().map(|(content, _)| content.end))
+                .zip(self.0.iter().map(|(_, start)| *start).chain([len]))
+                .filter_map(|(start, end)| (start < end).then_some((2, start..end))),
+        )
     }
 
     #[cfg(test)]
     pub(super) fn bytes(&self) -> usize {
-        size_of::<Self>()
-            + self.headings.capacity()
-            + self.lower_headings.capacity()
-            + self.body.capacity()
-            + self.lower_body.capacity()
+        size_of::<Self>() + size_of_val(self.0.as_ref())
     }
 }
 
@@ -57,21 +45,21 @@ impl Note {
         (raw, self.lower_path.get(start..start + raw.len()).unwrap_or_default())
     }
 
-    fn fields<'a>(&'a self, path: &'a VaultPath) -> [(&'a str, &'a str); 3] {
-        let (headings, body) = self.fields.as_ref().map_or((("", ""), (&*self.text, &*self.lower)), |fields| {
-            (
-                (fields.headings.as_str(), fields.lower_headings.as_str()),
-                (fields.body.as_str(), fields.lower_body.as_str()),
-            )
-        });
-        [self.stems(path), headings, body]
+    fn fields<'a>(&'a self, path: &'a VaultPath) -> impl Iterator<Item = (usize, (&'a str, &'a str))> {
+        let text_fields = self
+            .fields
+            .iter()
+            .flat_map(|fields| fields.ranges(self.text.len()))
+            .filter_map(|(field, range)| Some((field, (self.text.get(range.clone())?, self.lower.get(range)?))));
+        let body = self.fields.is_none().then_some((2, (&*self.text, &*self.lower)));
+        std::iter::once((0, self.stems(path))).chain(text_fields).chain(body)
     }
 
     fn frequencies<'a>(&'a self, path: &'a VaultPath) -> (Lengths, HashMap<&'a str, [u32; 4]>) {
         let mut terms = HashMap::<_, [u32; 4]>::new();
         let mut lengths = [0; 3];
-        let fields = self.fields(path).map(|(_, lower)| lower);
-        for (field, text) in fields.into_iter().chain([&*self.lower_path]).enumerate() {
+        let fields = self.fields(path).map(|(field, (_, lower))| (field, lower));
+        for (field, text) in fields.chain([(3, &*self.lower_path)]) {
             for word in words(text) {
                 if let Some(length) = lengths.get_mut(field) {
                     *length += 1;
@@ -117,6 +105,36 @@ fn lexical_term(term: &TextTerm) -> Option<&str> {
 
 pub(super) fn has_index_counts(terms: &[TextTerm]) -> bool {
     !terms.is_empty() && terms.iter().all(|term| lexical_term(term).is_some())
+}
+
+type WordHits<'a> = Vec<(u32, &'a [Posting])>;
+
+/// The posting lists for each run of a folded literal, shared by filtering and scoring.
+#[derive(Default)]
+pub(super) struct VocabularyMatches<'a>(HashMap<&'a str, Vec<WordHits<'a>>>);
+
+impl<'a> VocabularyMatches<'a> {
+    fn lookup(&mut self, ranked: &'a Ranked, literal: &'a str) -> &[WordHits<'a>] {
+        self.0.entry(literal).or_insert_with(|| {
+            let runs: Vec<_> = words(literal).collect();
+            let mut hits = vec![Vec::new(); runs.len()];
+            if !runs.is_empty() {
+                for (word, postings) in &ranked.vocabulary {
+                    for (&run, hits) in runs.iter().zip(&mut hits) {
+                        if word.len() >= run.len() && word.contains(run) {
+                            let count = if word.len() / 2 < run.len() {
+                                1
+                            } else {
+                                u32::try_from(word.matches(run).count()).unwrap_or(u32::MAX)
+                            };
+                            hits.push((count, postings.as_slice()));
+                        }
+                    }
+                }
+            }
+            hits
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -176,40 +194,42 @@ impl Ranked {
     /// None means every note must be tested. A bit vector makes intersecting
     /// common terms cheap; a sparse set of survivors avoids scanning the notes.
     pub(super) fn candidates<'a>(
-        &self,
-        query: &Query,
+        &'a self,
+        query: &'a Query,
         notes: &'a BTreeMap<VaultPath, Note>,
+        vocabulary: &mut VocabularyMatches<'a>,
     ) -> Option<Vec<(&'a VaultPath, &'a Note)>> {
         let mut literals = Vec::new();
         query.required_literals(&mut literals);
         let mut allowed: Option<Vec<bool>> = None;
         for literal in literals {
-            let mut runs = words(literal).peekable();
-            if runs.peek().is_none() {
+            let runs = vocabulary.lookup(self, literal);
+            if runs.is_empty() {
                 continue;
             }
-            let mut fields = vec![true; self.slots.len()];
-            let mut paths = fields.clone();
-            for run in runs {
-                let mut hits = vec![(false, false); self.slots.len()];
-                for (_, postings) in self.vocabulary.iter().filter(|(word, _)| word.contains(run)) {
-                    for Posting { id, counts: [name, headings, body, path] } in postings {
-                        if let Some((in_fields, in_path)) = hits.get_mut(*id) {
-                            *in_fields |= *name != 0 || *headings != 0 || *body != 0;
-                            *in_path |= *path != 0;
+            // Keep field hits and path hits separate until every run is present.
+            let mut runs = runs.iter().map(|run| {
+                let mut hits = vec![0u8; self.slots.len()];
+                for (_, postings) in run {
+                    for Posting { id, counts: [name, headings, body, path] } in *postings {
+                        if let Some(hit) = hits.get_mut(*id) {
+                            *hit |= u8::from(*name != 0 || *headings != 0 || *body != 0) | (u8::from(*path != 0) << 1);
                         }
                     }
                 }
-                for ((field, path), (in_fields, in_path)) in fields.iter_mut().zip(&mut paths).zip(hits) {
-                    *field &= in_fields;
-                    *path &= in_path;
+                hits
+            });
+            let Some(mut hits) = runs.next() else { continue };
+            for run in runs {
+                for (hit, run) in hits.iter_mut().zip(run) {
+                    *hit &= run;
                 }
             }
             let allowed = allowed.get_or_insert_with(|| vec![true; self.slots.len()]);
             let whole_word = literal.chars().all(char::is_alphanumeric);
             let mut any = false;
-            for (id, ((keep, in_fields), in_path)) in allowed.iter_mut().zip(fields).zip(paths).enumerate() {
-                *keep &= in_fields || (in_path && (whole_word || self.path_contains(id, literal, notes)));
+            for (id, (keep, hit)) in allowed.iter_mut().zip(hits).enumerate() {
+                *keep &= hit & 1 != 0 || (hit & 2 != 0 && (whole_word || self.path_contains(id, literal, notes)));
                 any |= *keep;
             }
             if !any {
@@ -241,9 +261,13 @@ impl Ranked {
             .is_some_and(|note| note.lower_path.contains(term))
     }
 
-    /// Document frequency includes notes outside the search's candidate set.
-    pub(super) fn scores(&self, terms: &[TextTerm], notes: &BTreeMap<VaultPath, Note>) -> Scoring {
-        let n = notes.len() as f64;
+    pub(super) fn scores<'a>(
+        &'a self,
+        terms: &'a [TextTerm],
+        vocabulary: &mut VocabularyMatches<'a>,
+        found: &[Candidate<'_>],
+    ) -> Scoring {
+        let n = (self.slots.len() - self.free.len()) as f64;
         let average = self.lengths.map(|length| length as f64 / n);
         let mut scores = vec![0.0; self.slots.len()];
         let mut counts = has_index_counts(terms).then(|| vec![0u32; self.slots.len()]);
@@ -251,15 +275,10 @@ impl Ranked {
         let mut touched = Vec::new();
         let budget = Budget::new();
         for term in terms {
-            if let Some(lower) = lexical_term(term) {
-                // Matches cannot straddle words, so lexical frequencies give
-                // exactly the same non-overlapping count without a text scan.
-                for (word, postings) in &self.vocabulary {
-                    let occurrences = u32::try_from(word.matches(lower).count()).unwrap_or(u32::MAX);
-                    if occurrences == 0 {
-                        continue;
-                    }
-                    for Posting { id, counts: [name, headings, body, _] } in postings {
+            let df = if let Some(lower) = lexical_term(term) {
+                // These posting lists also cover notes the query did not match.
+                for (occurrences, postings) in vocabulary.lookup(self, lower).iter().flatten() {
+                    for Posting { id, counts: [name, headings, body, _] } in *postings {
                         if (*name != 0 || *headings != 0 || *body != 0)
                             && let Some(frequency) = frequencies.get_mut(*id)
                         {
@@ -267,23 +286,27 @@ impl Ranked {
                                 touched.push(*id);
                             }
                             for (total, count) in frequency.iter_mut().zip([name, headings, body]) {
-                                *total = total.saturating_add(count.saturating_mul(occurrences));
+                                *total = total.saturating_add(count.saturating_mul(*occurrences));
                             }
                         }
                     }
                 }
+                touched.len()
             } else {
-                for (path, note) in notes {
-                    let counts = note.fields(path).map(|(raw, lower)| term.count(raw, lower, &budget));
-                    if counts != [0; 3]
-                        && let Some(frequency) = frequencies.get_mut(note.id)
-                    {
-                        *frequency = counts;
-                        touched.push(note.id);
+                for candidate in found {
+                    if let Some(frequency) = frequencies.get_mut(candidate.note.id) {
+                        for (field, (raw, lower)) in candidate.note.fields(candidate.path) {
+                            if let Some(count) = frequency.get_mut(field) {
+                                *count = count.saturating_add(term.count(raw, lower, &budget));
+                            }
+                        }
+                        if *frequency != [0; 3] {
+                            touched.push(candidate.note.id);
+                        }
                     }
                 }
-            }
-            let df = touched.len() as f64;
+                found.len()
+            } as f64;
             let idf = ((n - df + 0.5) / (df + 0.5)).ln_1p();
             for id in touched.drain(..) {
                 if let (Some(Some(slot)), Some(frequency), Some(score)) =
