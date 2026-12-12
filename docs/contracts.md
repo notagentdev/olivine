@@ -5197,8 +5197,9 @@ public item, no new field. What changes: the order `SearchSort::Relevance`, and 
   A term that does not occur in the note's fields (it matched in a folder of the path) adds nothing.
 - **Order `Relevance`.** First the notes whose name, case ignored, equals the query's words and quoted parts
   joined by one space; then the higher score; then the path.
-- **Speed.** Over 10,000 notes of 2,000 bytes: a query of one or two common words is answered in at most half the
-  time of today, a query of a rare word in at most a fifth; a query without candidates (only a regular
-  expression, or only `OR` terms) stays within 10 % of today. `set` of one note of 2,000 bytes takes no more than
+- **Speed.** Over 10,000 notes of 2,000 bytes: a query of a word that is in at most 1 % of the notes is answered
+  in at most a fifth of the time of today; a query of a word that is in most notes, and a query without
+  candidates (only a regular expression, or only `OR` terms), stay within 10 % of today (their candidates are
+  nearly every note, and `count` and `lines` still read the text). `set` of one note of 2,000 bytes takes no more than
   1 ms. Measured with ignored benchmarks of the crate, run once before the first change and once after the last.
 - **Memory.** The report gives the bytes of the index for 10,000 notes of 2,000 bytes.
