@@ -298,10 +298,121 @@ fn clone_keeps_ranked_results_and_candidates_on_update() {
     assert_eq!(order(&index, "harbor"), ["Harbor.md", "b.md"]);
 }
 
+fn typo_search(index: &SearchIndex, query: &str) -> Vec<SearchResult> {
+    index.search_with(query, SearchOptions { typos: true, ..SearchOptions::default() }, usize::MAX).results
+}
+
+#[test]
+fn typos_match_folded_words_and_report_the_original_ranges() {
+    let index = build(&[("a.md", "First line\nA Harbor and HARBOR."), ("b.md", "déjeuner")]);
+    assert!(index.search("harbour", 10).is_empty());
+    let results = typo_search(&index, "HARBOUR");
+    let [result] = results.as_slice() else { panic!("expected one result: {results:?}") };
+    assert_eq!(result.path, path("a.md"));
+    assert_eq!(result.count, 2);
+    assert_eq!(
+        result.lines,
+        [LineHit { line: 1, offset: 11, text: "A Harbor and HARBOR.".into(), matches: vec![2..8, 13..19] }]
+    );
+    assert_eq!(typo_search(&index, "DEJEUNER")[0].lines[0].matches, std::iter::once(0..9).collect::<Vec<_>>());
+}
+
+#[test]
+fn typos_respect_character_thresholds_and_query_operators() {
+    let index = build(&[("harbor.md", "harbor cat abcdefghijklmno"), ("other.md", "quiet")]);
+    for query in [
+        "cot",
+        "harxr",
+        "harbou-r",
+        "\"harbour\"",
+        "file:(harbour)",
+        "content:harbour",
+        "match-case:harbour",
+        "ignore-case:harbour",
+    ] {
+        assert!(typo_search(&index, query).is_empty(), "{query}");
+    }
+    for query in ["harxor", "abcxefghijklmnoz", "harbour (cat OR quiet)", "(harbour OR absent) cat"] {
+        let results = typo_search(&index, query);
+        assert_eq!(results.len(), 1, "{query}");
+        assert_eq!(results[0].path, path("harbor.md"));
+    }
+    for query in ["-harbour", "-(harbour OR absent)"] {
+        assert_eq!(typo_search(&index, query).len(), 2, "{query}");
+    }
+    assert!(typo_search(&index, "abcxefghijkxmnoz").is_empty());
+}
+
+#[test]
+fn typos_do_not_expand_case_sensitive_words() {
+    let index = build(&[("a.md", "Harbor"), ("b.md", "Harbour"), ("c.md", "harbour")]);
+    let options = SearchOptions { typos: true, match_case: true, ..SearchOptions::default() };
+    let results = index.search_with("Harbour", options, 10).results;
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].path, path("b.md"));
+}
+
+#[test]
+fn typo_rank_weights_occurrences_before_bm25f_saturation() {
+    let index = build(&[("a.md", "harbor"), ("y.md", "harbour"), ("z.md", "harbour")]);
+    let results = typo_search(&index, "harbour");
+    assert_eq!(results.iter().map(|result| result.path.as_str()).collect::<Vec<_>>(), ["y.md", "z.md", "a.md"]);
+    assert!(results.iter().all(|result| result.count == 1));
+
+    let mut query = Query::parse("harbour");
+    query.expand_typos(&|word| index.data.ranked.variants(word));
+    let scores = index.data.ranked.scores(&query.text_terms(), &mut VocabularyMatches::default(), &[]).scores;
+    let idf = (0.5f64 / 3.5).ln_1p();
+    for (name, tf) in [("a.md", 0.5), ("z.md", 1.0)] {
+        let id = index.data.notes[&path(name)].id;
+        assert!((scores[id] - idf * tf / (1.2 + tf)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn typos_keep_only_the_32_nearest_then_most_frequent_variants() {
+    let mut index = SearchIndex::new();
+    for (i, c) in ('a'..='z').chain('0'..='9').enumerate() {
+        index.set(path(&format!("{i}.md")), &format!("{c}bcdefghijklmno"));
+    }
+    index.set(path("popular.md"), "zbcdefghijklmno");
+    // A more popular word at distance two must still come after the closer words.
+    for i in 0..3 {
+        index.set(path(&format!("popular-{i}.md")), "zzcdefghijklmno");
+    }
+    let variants = index.data.ranked.variants("abcdefghijklｍno");
+    // The fullwidth m is another substitution, so z deserves first place by frequency.
+    assert_eq!(variants.len(), 32);
+    assert_eq!(variants[0].word.as_ref(), "abcdefghijklmno");
+    assert_eq!(variants[1].word.as_ref(), "zbcdefghijklmno");
+    let variants = index.data.ranked.variants("abcdefghijklmno");
+    assert_eq!(variants.len(), 32);
+    assert_eq!(variants[0].word.as_ref(), "zbcdefghijklmno");
+    assert!(variants.iter().all(|variant| variant.distance == 1));
+    assert_eq!(typo_search(&index, "abcdefghijklmno").len(), 34);
+}
+
 fn timed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
     let start = Instant::now();
     let result = run();
     (result, start.elapsed())
+}
+
+#[test]
+#[ignore = "benchmark: typo variants over 10,000 notes of exactly 2,000 bytes"]
+fn benchmark_typo_variants() {
+    let mut index = SearchIndex::new();
+    let filler = "the lantern shaded an old laurel by a modest quiet harbor.\n".repeat(40);
+    for i in 0..10_000 {
+        let mut text = format!("## quartzite\nkey{i:05}\n{filler}");
+        text.truncate(2_000);
+        assert_eq!(text.len(), 2_000);
+        index.set(path(&format!("note-{i}.md")), &text);
+    }
+    let (variants, elapsed) = timed(|| black_box(&index.data.ranked).variants(black_box("quartzit")));
+    println!("typo variants for an 8-character word over 10,000 notes: {elapsed:?}");
+    assert_eq!(variants, vec![crate::query::Variant { word: "quartzite".into(), distance: 1 }]);
+    assert!(elapsed <= Duration::from_millis(5), "variant lookup took {elapsed:?}");
 }
 
 #[test]

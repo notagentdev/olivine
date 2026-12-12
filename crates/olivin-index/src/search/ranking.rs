@@ -1,10 +1,11 @@
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use olivin_core::VaultPath;
 
 use super::{Candidate, Note};
-use crate::query::{Budget, Query, TextTerm, heading_ranges};
+use crate::query::{Budget, Query, TextTerm, Variant, heading_ranges};
 
 const WEIGHTS: [f64; 3] = [5.0, 2.0, 1.0];
 type Lengths = [usize; 3];
@@ -92,12 +93,12 @@ pub(super) struct Scoring {
     pub(super) counts: Option<Vec<u32>>,
 }
 
-fn lexical_term(term: &TextTerm) -> Option<&str> {
+fn lexical_term(term: &TextTerm) -> Option<(&str, &[Variant])> {
     match term {
-        TextTerm::Text { lower, case_insensitive: true, .. }
+        TextTerm::Text { lower, case_insensitive: true, variants, .. }
             if !lower.is_empty() && lower.chars().all(char::is_alphanumeric) =>
         {
-            Some(lower)
+            Some((lower, variants))
         }
         _ => None,
     }
@@ -108,6 +109,37 @@ pub(super) fn has_index_counts(terms: &[TextTerm]) -> bool {
 }
 
 type WordHits<'a> = Vec<(u32, &'a [Posting])>;
+
+fn mark_hits(hits: &mut [u8], run: &WordHits<'_>) {
+    for (_, postings) in run {
+        for Posting { id, counts: [name, headings, body, path] } in *postings {
+            if let Some(hit) = hits.get_mut(*id) {
+                *hit |= u8::from(*name != 0 || *headings != 0 || *body != 0) | (u8::from(*path != 0) << 1);
+            }
+        }
+    }
+}
+
+/// The first unequal characters admit a substitution or a deletion on either side.
+fn within_distance(left: &str, right: &str, limit: u8) -> bool {
+    if limit == 0 {
+        return left == right;
+    }
+    let (mut left, mut right) = (left.chars(), right.chars());
+    loop {
+        let (before_left, before_right) = (left.as_str(), right.as_str());
+        match (left.next(), right.next()) {
+            (Some(a), Some(b)) if a == b => {}
+            (Some(_), Some(_)) => {
+                let (after_left, after_right) = (left.as_str(), right.as_str());
+                return within_distance(after_left, after_right, limit - 1)
+                    || within_distance(before_left, after_right, limit - 1)
+                    || within_distance(after_left, before_right, limit - 1);
+            }
+            _ => return left.count() + right.count() < usize::from(limit),
+        }
+    }
+}
 
 /// The posting lists for each run of a folded literal, shared by filtering and scoring.
 #[derive(Default)]
@@ -191,6 +223,41 @@ impl Ranked {
         }
     }
 
+    pub(super) fn variants(&self, lower: &str) -> Vec<Variant> {
+        const MAX_VARIANTS: usize = 32;
+        let length = lower.chars().count();
+        let limit = match length {
+            0..=5 => return Vec::new(),
+            6..=14 => 1u8,
+            _ => 2,
+        };
+        let mut variants: Vec<_> = self
+            .vocabulary
+            .iter()
+            .filter_map(|(word, postings)| {
+                if word.as_ref() == lower || word.len().abs_diff(lower.len()) > 4 * usize::from(limit) {
+                    return None;
+                }
+                let difference = u8::try_from(word.chars().count().abs_diff(length)).ok()?;
+                let distance = (difference.max(1)..=limit).find(|&distance| within_distance(lower, word, distance))?;
+                // The path column is for filtering; folders and extensions are not fields.
+                let notes = postings
+                    .iter()
+                    .filter(|Posting { counts: [name, headings, body, _], .. }| {
+                        *name != 0 || *headings != 0 || *body != 0
+                    })
+                    .count();
+                (notes > 0).then_some((distance, Reverse(notes), word))
+            })
+            .collect();
+        if variants.len() > MAX_VARIANTS {
+            variants.select_nth_unstable(MAX_VARIANTS);
+            variants.truncate(MAX_VARIANTS);
+        }
+        variants.sort_unstable();
+        variants.into_iter().map(|(distance, _, word)| Variant { word: word.clone(), distance }).collect()
+    }
+
     /// None means every note must be tested. A bit vector makes intersecting
     /// common terms cheap; a sparse set of survivors avoids scanning the notes.
     pub(super) fn candidates<'a>(
@@ -202,27 +269,11 @@ impl Ranked {
         let mut literals = Vec::new();
         query.required_literals(&mut literals);
         let mut allowed: Option<Vec<bool>> = None;
-        for literal in literals {
-            let runs = vocabulary.lookup(self, literal);
-            if runs.is_empty() {
-                continue;
-            }
-            // Keep field hits and path hits separate until every run is present.
-            let mut runs = runs.iter().map(|run| {
-                let mut hits = vec![0u8; self.slots.len()];
-                for (_, postings) in run {
-                    for Posting { id, counts: [name, headings, body, path] } in *postings {
-                        if let Some(hit) = hits.get_mut(*id) {
-                            *hit |= u8::from(*name != 0 || *headings != 0 || *body != 0) | (u8::from(*path != 0) << 1);
-                        }
-                    }
-                }
-                hits
-            });
-            let Some(mut hits) = runs.next() else { continue };
-            for run in runs {
-                for (hit, run) in hits.iter_mut().zip(run) {
-                    *hit &= run;
+        for (literal, variants) in literals {
+            let Some(mut hits) = self.literal_hits(vocabulary.lookup(self, literal)) else { continue };
+            for variant in variants {
+                for run in vocabulary.lookup(self, &variant.word) {
+                    mark_hits(&mut hits, run);
                 }
             }
             let allowed = allowed.get_or_insert_with(|| vec![true; self.slots.len()]);
@@ -253,6 +304,22 @@ impl Ranked {
         Some(selected)
     }
 
+    fn literal_hits(&self, runs: &[WordHits<'_>]) -> Option<Vec<u8>> {
+        // Keep field hits and path hits separate until every run is present.
+        let mut runs = runs.iter().map(|run| {
+            let mut hits = vec![0; self.slots.len()];
+            mark_hits(&mut hits, run);
+            hits
+        });
+        let mut hits = runs.next()?;
+        for run in runs {
+            for (hit, run) in hits.iter_mut().zip(run) {
+                *hit &= run;
+            }
+        }
+        Some(hits)
+    }
+
     fn path_contains(&self, id: usize, term: &str, notes: &BTreeMap<VaultPath, Note>) -> bool {
         self.slots
             .get(id)
@@ -271,22 +338,30 @@ impl Ranked {
         let average = self.lengths.map(|length| length as f64 / n);
         let mut scores = vec![0.0; self.slots.len()];
         let mut counts = has_index_counts(terms).then(|| vec![0u32; self.slots.len()]);
-        let mut frequencies = vec![[0u32; 3]; self.slots.len()];
+        let mut frequencies = vec![[0.0; 3]; self.slots.len()];
         let mut touched = Vec::new();
         let budget = Budget::new();
         for term in terms {
-            let df = if let Some(lower) = lexical_term(term) {
-                // These posting lists also cover notes the query did not match.
-                for (occurrences, postings) in vocabulary.lookup(self, lower).iter().flatten() {
-                    for Posting { id, counts: [name, headings, body, _] } in *postings {
-                        if (*name != 0 || *headings != 0 || *body != 0)
-                            && let Some(frequency) = frequencies.get_mut(*id)
-                        {
-                            if *frequency == [0; 3] {
-                                touched.push(*id);
-                            }
-                            for (total, count) in frequency.iter_mut().zip([name, headings, body]) {
-                                *total = total.saturating_add(count.saturating_mul(*occurrences));
+            let df = if let Some((lower, variants)) = lexical_term(term) {
+                // Alternatives share one document frequency; only their term frequencies are discounted.
+                let spellings = std::iter::once((lower, 1.0))
+                    .chain(variants.iter().map(|variant| (&*variant.word, 1.0 / (1.0 + f64::from(variant.distance)))));
+                for (word, weight) in spellings {
+                    for (occurrences, postings) in vocabulary.lookup(self, word).iter().flatten() {
+                        for Posting { id, counts: [name, headings, body, _] } in *postings {
+                            if (*name != 0 || *headings != 0 || *body != 0)
+                                && let Some(frequency) = frequencies.get_mut(*id)
+                            {
+                                if *frequency == [0.0; 3] {
+                                    touched.push(*id);
+                                }
+                                for (total, count) in frequency.iter_mut().zip([name, headings, body]) {
+                                    *total += f64::from(count.saturating_mul(*occurrences)) * weight;
+                                }
+                                if let Some(count) = counts.as_mut().and_then(|counts| counts.get_mut(*id)) {
+                                    *count = count
+                                        .saturating_add(headings.saturating_add(*body).saturating_mul(*occurrences));
+                                }
                             }
                         }
                     }
@@ -297,10 +372,10 @@ impl Ranked {
                     if let Some(frequency) = frequencies.get_mut(candidate.note.id) {
                         for (field, (raw, lower)) in candidate.note.fields(candidate.path) {
                             if let Some(count) = frequency.get_mut(field) {
-                                *count = count.saturating_add(term.count(raw, lower, &budget));
+                                *count += f64::from(term.count(raw, lower, &budget));
                             }
                         }
-                        if *frequency != [0; 3] {
+                        if *frequency != [0.0; 3] {
                             touched.push(candidate.note.id);
                         }
                     }
@@ -317,18 +392,14 @@ impl Ranked {
                         .zip(slot.lengths)
                         .zip(average)
                         .zip(WEIGHTS)
-                        .filter(|(((count, _), _), _)| **count != 0)
+                        .filter(|(((count, _), _), _)| **count != 0.0)
                         .map(|(((&count, length), average), weight)| {
                             let ratio = if average == 0.0 { 1.0 } else { length as f64 / average };
-                            weight * f64::from(count) / (0.25 + 0.75 * ratio)
+                            weight * count.min(f64::from(u32::MAX)) / (0.25 + 0.75 * ratio)
                         })
                         .sum();
                     *score += idf * tf / (1.2 + tf);
-                    if let Some(count) = counts.as_mut().and_then(|counts| counts.get_mut(id)) {
-                        let [_, headings, body] = *frequency;
-                        *count = count.saturating_add(headings).saturating_add(body);
-                    }
-                    *frequency = [0; 3];
+                    *frequency = [0.0; 3];
                 }
             }
         }
