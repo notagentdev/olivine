@@ -165,8 +165,11 @@ fn inverted_candidates_preserve_the_full_scan() {
     for query in queries {
         for match_case in [false, true] {
             let mut expected = full_scan(&index, query, match_case, usize::MAX);
-            let mut ranked =
-                index.search_with(query, SearchOptions { match_case, sort: SearchSort::Relevance }, usize::MAX);
+            let mut ranked = index.search_with(
+                query,
+                SearchOptions { match_case, sort: SearchSort::Relevance, typos: false },
+                usize::MAX,
+            );
             // A candidate search can finish the work a timed-out reference could not.
             if expected.cut_short && !ranked.cut_short {
                 continue;

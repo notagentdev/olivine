@@ -52,6 +52,8 @@ pub struct SearchOptions {
     pub match_case: bool,
     /// The order of the results.
     pub sort: SearchSort,
+    /// Whether a word also matches its near spellings (`docs/contracts.md`, "Stage 11, second set").
+    pub typos: bool,
 }
 
 /// When a note was changed and created, as the file system said.
@@ -794,7 +796,7 @@ mod tests {
     }
 
     fn sorted(index: &SearchIndex, sort: SearchSort, limit: usize) -> Vec<String> {
-        let options = SearchOptions { match_case: false, sort };
+        let options = SearchOptions { match_case: false, sort, typos: false };
         index
             .search_with("harbor", options, limit)
             .results
@@ -874,7 +876,7 @@ mod tests {
     #[test]
     fn match_case_is_the_argument_and_the_operator() {
         let index = index(&[("a.md", "Harbor and harbor"), ("b.md", "HARBOR only")]);
-        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance };
+        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance, typos: false };
         let results = index.search_with("harbor", options, 10).results;
         assert_eq!(paths(&results), ["a.md"]);
         assert_eq!(results.first().map(|result| result.count), Some(1));
