@@ -5161,3 +5161,44 @@ impl Focusable for TerminalView {}
 - Terminal tabs are not restored after a restart (the layout leaves them out).
 - Tests: the command opens a tab in the vault folder (`pwd` prints it); the ribbon button opens one; closing the tab
   ends the shell; the settings reach a new terminal; the menu entry exists.
+
+## Stage 11: ranked search
+
+### Stage 11, first set: an inverted index and BM25F (olivin-index, module `search`)
+
+The public API of `SearchIndex`, `SearchResult`, `SearchOutcome`, `SearchOptions` and `Query` does not change: no new
+public item, no new field. What changes: the order `SearchSort::Relevance`, and how the notes to test are found.
+
+- **The same matches.** For every query, `search_with`, `search` and `matching` match exactly the notes they match
+  today, with the same `lines`, `matches`, `count`, `name_match` and `cut_short`. Only the order of `Relevance`
+  changes. The other orders do not change.
+- **The inverted index.** `set` and `remove` keep, per note, its words: the maximal runs of characters for which
+  `char::is_alphanumeric` is true, folded as the search folds text today (`fold`). For each word the index keeps
+  the notes that have it and how often, per field. The vocabulary is sorted, so the words that contain a part
+  can be found without reading the texts.
+  - The fields of a note: **name**, the file name without its extension; **headings**, the text of its heading
+    lines (the heading line of the section rule in "Scopes", without the `#` marks); **body**, the rest of its
+    text.
+  - The index sits behind one `Arc` and changes with `Arc::make_mut`: a clone of `SearchIndex` stays a view as
+    the contract of Stage 5 says, and costs no more than 2 ms for 10,000 notes of 2,000 bytes (c).
+- **Candidates.** A term that every match needs gives the notes that can match: a word or a quoted part that is
+  not negated, not inside `OR`, and not a regular expression. Each run of alphanumeric characters of the term
+  must occur inside a word of the note (found in the sorted vocabulary), or the term must occur in the path. The
+  candidates of the query are the notes that every such term allows. A query without such a term tests every
+  note, as today. Each candidate is then tested with the matcher of today; the index never decides a match by
+  itself, it only leaves out notes that cannot match.
+- **BM25F.** The score of a note for the query is the sum over its text terms (the terms that give `count` today)
+  of `idf(t) * tf'(t) / (k1 + tf'(t))`, with
+  - `tf'(t) = Σ_field weight(field) * tf(t, field) / (1 - b + b * length(field) / average length(field))`,
+    `tf(t, field)` the occurrences of the term in the field as `count` counts them, `length` in words;
+  - `idf(t) = ln(1 + (N - n(t) + 0.5) / (n(t) + 0.5))`, `N` the notes in the index, `n(t)` the notes in which the
+    term occurs in any field;
+  - `k1 = 1.2`, `b = 0.75`, weights name 5, headings 2, body 1 (c).
+  A term that does not occur in the note's fields (it matched in a folder of the path) adds nothing.
+- **Order `Relevance`.** First the notes whose name, case ignored, equals the query's words and quoted parts
+  joined by one space; then the higher score; then the path.
+- **Speed.** Over 10,000 notes of 2,000 bytes: a query of one or two common words is answered in at most half the
+  time of today, a query of a rare word in at most a fifth; a query without candidates (only a regular
+  expression, or only `OR` terms) stays within 10 % of today. `set` of one note of 2,000 bytes takes no more than
+  1 ms. Measured with ignored benchmarks of the crate, run once before the first change and once after the last.
+- **Memory.** The report gives the bytes of the index for 10,000 notes of 2,000 bytes.
