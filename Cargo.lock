@@ -4840,6 +4840,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-extract"
+version = "0.1.0"
+
+[[package]]
 name = "olivin-graph-view"
 version = "0.1.0"
 dependencies = [

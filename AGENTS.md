@@ -53,6 +53,7 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-agent-api` | The agent API without the app: wire, method list, access rules, profiles, server, client. | no |
 | `olivin-cli` | The command line program of the agent API. | no |
 | `olivin-terminal` | A shell in a pseudo-terminal (port of NotTerm's terminal core). | no |
+| `olivin-extract` | The text of PDF, Word, Excel files and pictures, for the search. | no |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
