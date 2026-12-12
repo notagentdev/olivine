@@ -5192,7 +5192,10 @@ public item, no new field. What changes: the order `SearchSort::Relevance`, and 
   - `tf'(t) = Σ_field weight(field) * tf(t, field) / (1 - b + b * length(field) / average length(field))`,
     `tf(t, field)` the occurrences of the term in the field as `count` counts them, `length` in words;
   - `idf(t) = ln(1 + (N - n(t) + 0.5) / (n(t) + 0.5))`, `N` the notes in the index, `n(t)` the notes in which the
-    term occurs in any field;
+    term occurs in any field. For a plain word (only alphanumeric characters, case ignored) `n(t)` and `tf` come
+    from the index, without reading a text. For any other term (a regular expression, a quoted part with other
+    characters, a term with its case) `n(t)` is the number of notes the query matched, and `tf` is counted only
+    in those notes: no second pass over the vault (c);
   - `k1 = 1.2`, `b = 0.75`, weights name 5, headings 2, body 1 (c).
   A term that does not occur in the note's fields (it matched in a folder of the path) adds nothing.
 - **Order `Relevance`.** First the notes whose name, case ignored, equals the query's words and quoted parts
@@ -5202,4 +5205,9 @@ public item, no new field. What changes: the order `SearchSort::Relevance`, and 
   candidates (only a regular expression, or only `OR` terms), stay within 10 % of today (their candidates are
   nearly every note, and `count` and `lines` still read the text). `set` of one note of 2,000 bytes takes no more than
   1 ms. Measured with ignored benchmarks of the crate, run once before the first change and once after the last.
-- **Memory.** The report gives the bytes of the index for 10,000 notes of 2,000 bytes.
+- **Memory.** The fields are byte ranges into the text the index already keeps, not copies of it. The report
+  gives the bytes of the index for 10,000 notes of 2,000 bytes.
+- **Vocabulary.** Each term of a query looks for its words in the vocabulary once; the candidates and the score
+  use that one result.
+- **`cut_short`.** With candidates, fewer notes run a regular expression, so near the 300 ms limit a query can
+  end in time where the full scan of before was cut short. That is allowed (c); the other way round is not.
