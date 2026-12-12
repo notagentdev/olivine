@@ -79,11 +79,14 @@ fn pdf(bytes: &[u8]) -> Result<String, ExtractError> {
             document.decrypt("").map_err(unreadable)?;
         }
         let mut text = String::new();
+        let mut page_text = String::new();
         for (index, page) in document.get_pages().into_keys().enumerate() {
+            output_doc_page(&document, &mut PlainTextOutput::new(&mut page_text), page).map_err(unreadable)?;
             if index != 0 {
                 text.push('\n');
             }
-            output_doc_page(&document, &mut PlainTextOutput::new(&mut text), page).map_err(unreadable)?;
+            text.push_str(page_text.trim_matches(['\r', '\n']));
+            page_text.clear();
         }
         Ok(text)
     })
