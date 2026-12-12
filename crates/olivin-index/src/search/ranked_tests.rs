@@ -21,6 +21,21 @@ fn order(index: &SearchIndex, query: &str) -> Vec<String> {
     index.search(query, usize::MAX).into_iter().map(|result| result.path.as_str().into()).collect()
 }
 
+fn scores(index: &SearchIndex, query: &Query, weights: FieldWeights) -> Vec<f64> {
+    index.data.ranked.scores(&query.text_terms(), &mut VocabularyMatches::default(), &[], &index.data, weights).scores
+}
+
+fn set_aliases(index: &mut SearchIndex, path: &VaultPath, values: &[&str]) {
+    index.set_properties(
+        path,
+        vec![PropertyFact {
+            key: "Aliases".into(),
+            kind: PropertyKind::List,
+            values: values.iter().map(|value| (*value).into()).collect(),
+        }],
+    );
+}
+
 /// The pre-index scan, including the former sort and the deferred line hits.
 fn full_scan(index: &SearchIndex, query: &str, match_case: bool, limit: usize) -> SearchOutcome {
     let query = Query::parse_with(query, match_case);
@@ -72,6 +87,11 @@ fn inverted_candidates_preserve_the_full_scan() {
                 PropertyFact { key: "score".into(), kind: PropertyKind::Number, values: vec![(n % 10).to_string()] },
                 PropertyFact { key: "empty".into(), kind: PropertyKind::Text, values: vec![] },
                 PropertyFact {
+                    key: "aliases".into(),
+                    kind: PropertyKind::List,
+                    values: vec!["alternate label".into()],
+                },
+                PropertyFact {
                     key: "detached".into(),
                     kind: PropertyKind::Text,
                     values: vec!["not in the note".into()],
@@ -103,6 +123,10 @@ fn inverted_candidates_preserve_the_full_scan() {
         "harbor OR café",
         "café or harbor",
         "missing OR quiet -café",
+        "alternate OR quiet",
+        "alternate quiet",
+        "-alternate",
+        "now OR quiet",
         "-Harbor",
         "-(quiet harbor)",
         "café (Tokyo OR harbor OR café)",
@@ -213,13 +237,107 @@ fn bm25f_uses_length_and_field_weights_and_breaks_ties_by_path() {
 }
 
 #[test]
+fn each_new_field_adds_its_own_score() {
+    let mut index = build(&[("folder/note.md", "   # first\r\n## second\n### third\n###### sixth\nbody")]);
+    let note = path("folder/note.md");
+    set_aliases(&mut index, &note, &["alias"]);
+    index.set_tags(&note, vec!["work/play".into()]);
+    let defaults = FieldWeights::default();
+    for (word, weight) in [
+        ("folder", defaults.directory),
+        ("alias", defaults.aliases),
+        ("play", defaults.tags),
+        ("first", defaults.heading1),
+        ("second", defaults.heading2),
+        ("third", defaults.heading3),
+        ("sixth", defaults.heading3),
+    ] {
+        let weight = f64::from(weight);
+        let score = scores(&index, &Query::parse(word), defaults)[0];
+        assert!((score - (0.5f64 / 1.5).ln_1p() * weight / (1.2 + weight)).abs() < 1e-12, "{word}");
+    }
+}
+
+#[test]
+fn heading_weights_change_the_order_but_not_the_matches() {
+    let index = build(&[("a.md", "target"), ("b.md", "### target"), ("c.md", "# target")]);
+    assert_eq!(order(&index, "target"), ["c.md", "b.md", "a.md"]);
+
+    let weights = FieldWeights { heading1: 0, ..FieldWeights::default() };
+    assert_eq!(scores(&index, &Query::parse("target"), weights)[2], 0.0);
+    let options = SearchOptions { weights, ..SearchOptions::default() };
+    let default = index.search("target", 10);
+    assert_eq!(
+        index.search_with("target", options, 10).results,
+        [default[1].clone(), default[2].clone(), default[0].clone()]
+    );
+}
+
+#[test]
+fn changing_metadata_updates_word_and_phrase_scores() {
+    let note = path("z.md");
+    let mut index = build(&[("a.md", "anchor"), ("z.md", "anchor")]);
+    for (query, expected) in [("anchor OR target", ["a.md", "z.md"]), (r#"anchor OR "target label""#, ["a.md", "z.md"])]
+    {
+        assert_eq!(order(&index, query), expected);
+    }
+    index.set_tags(&note, vec!["target/label".into()]);
+    assert_eq!(order(&index, "anchor OR target"), ["z.md", "a.md"]);
+    assert!(order(&index, "target").is_empty());
+
+    set_aliases(&mut index, &note, &["target label"]);
+    index.set_tags(&note, Vec::new());
+    for query in ["anchor OR target", r#"anchor OR "target label""#] {
+        assert_eq!(order(&index, query), ["z.md", "a.md"]);
+    }
+    set_aliases(&mut index, &note, &["other"]);
+    assert_eq!(order(&index, "anchor OR target"), ["a.md", "z.md"]);
+}
+
+#[test]
+fn replacing_and_removing_a_note_maintains_its_indexed_metadata() {
+    let note = path("z.md");
+    let mut index = build(&[("a.md", "anchor")]);
+    index.set_tags(&note, vec!["project".into()]);
+    set_aliases(&mut index, &note, &["target"]);
+    for text in ["anchor project target", "anchor"] {
+        index.set(note.clone(), text);
+        for word in ["project", "target"] {
+            assert_eq!(order(&index, &format!("anchor OR {word}")), ["z.md", "a.md"]);
+            let results = index.search(word, 10);
+            assert_eq!(results.len(), usize::from(text.contains(word)));
+        }
+    }
+    index.remove(&note);
+    index.set(note, "anchor");
+    for query in ["anchor OR project", "anchor OR target"] {
+        assert_eq!(order(&index, query), ["a.md", "z.md"]);
+    }
+}
+
+#[test]
+fn exact_alias_precedes_scores_even_with_zero_alias_weight() {
+    let weights = FieldWeights { aliases: 0, ..FieldWeights::default() };
+    let options = SearchOptions { weights, ..SearchOptions::default() };
+    for (query, alias) in [("blue harbor", "BLUE Harbor"), ("οσ", "ΟΣ")] {
+        let title = format!("a {query}.md");
+        let mut index = build(&[(&title, ""), ("z.md", query), ("detached.md", "quiet")]);
+        let before = index.search_with(query, options, 10).results;
+        assert_eq!(before[0].path, path(&title));
+        for name in ["z.md", "detached.md"] {
+            set_aliases(&mut index, &path(name), &[alias]);
+        }
+        assert_eq!(index.search_with(query, options, 10).results, [before[1].clone(), before[0].clone()]);
+    }
+}
+
+#[test]
 fn bm25f_uses_document_frequency_even_outside_candidates() {
     let index = build(&[("a.md", "shared common"), ("z.md", "shared rare"), ("other.md", "common common")]);
     assert_eq!(order(&index, "shared (common OR rare)"), ["z.md", "a.md"]);
     assert_eq!(order(&index, "common OR rare"), ["z.md", "other.md", "a.md"]);
 
-    let scores =
-        index.data.ranked.scores(&Query::parse("common").text_terms(), &mut VocabularyMatches::default(), &[]).scores;
+    let scores = scores(&index, &Query::parse("common"), FieldWeights::default());
     let n: f64 = 3.0;
     let df: f64 = 2.0;
     let idf = ((n - df + 0.5) / (df + 0.5)).ln_1p();
@@ -361,7 +479,7 @@ fn typo_rank_weights_occurrences_before_bm25f_saturation() {
 
     let mut query = Query::parse("harbour");
     query.expand_typos(&|word| index.data.ranked.variants(word));
-    let scores = index.data.ranked.scores(&query.text_terms(), &mut VocabularyMatches::default(), &[]).scores;
+    let scores = scores(&index, &query, FieldWeights::default());
     let idf = (0.5f64 / 3.5).ln_1p();
     for (name, tf) in [("a.md", 0.5), ("z.md", 1.0)] {
         let id = index.data.notes[&path(name)].id;

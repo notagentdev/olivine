@@ -9,14 +9,14 @@ use std::time::SystemTime;
 
 use olivin_core::VaultPath;
 
-use crate::properties::PropertyIndex;
+use crate::properties::{IndexedProperty, PropertyIndex, aliases};
 use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
 
 mod boost;
 mod ranking;
 mod words;
 pub use boost::{Boosts, Recency};
-use ranking::{Fields, Ranked, VocabularyMatches};
+use ranking::{ALIASES, Fields, Ranked, TAGS, VocabularyMatches};
 
 #[cfg(test)]
 mod ranked_tests;
@@ -142,6 +142,28 @@ pub(crate) struct SearchData {
     boosts: Boosts,
 }
 
+impl SearchData {
+    fn tags_for(&self, path: &VaultPath) -> &[String] {
+        self.tags.get(path).map_or(&[], |tags| tags.as_slice())
+    }
+
+    fn index_metadata(&mut self, path: &VaultPath, id: usize, add: bool) {
+        if let Some(tags) = self.tags.get(path) {
+            self.ranked.index_field(id, TAGS, tags.iter().map(String::as_str), add);
+        }
+        self.ranked.index_field(id, ALIASES, aliases(self.property_index.for_note(path)), add);
+    }
+
+    pub(crate) fn update_ranked_aliases(&mut self, path: &VaultPath, facts: &[IndexedProperty]) {
+        let Some(note) = self.notes.get(path) else { return };
+        let old = self.property_index.for_note(path);
+        if !aliases(old).eq(aliases(facts)) {
+            self.ranked.index_field(note.id, ALIASES, aliases(old), false);
+            self.ranked.index_field(note.id, ALIASES, aliases(facts), true);
+        }
+    }
+}
+
 /// What the index keeps per note.
 #[derive(Clone)]
 pub(crate) struct Note {
@@ -167,18 +189,19 @@ impl SearchIndex {
             return;
         }
         let data = Arc::make_mut(&mut self.data);
-        if let Some(old) = data.notes.get(&path) {
-            data.ranked.remove(&path, old);
-        }
+        let previous = data.notes.get(&path);
         let lower = fold(text);
         let note = Note {
             fields: Fields::split(text).map(Arc::new),
             lower: lower.into(),
             text: text.into(),
             lower_path: fold(path.as_str()).into(),
-            id: data.ranked.next_id(),
+            id: previous.map_or_else(|| data.ranked.next_id(), |note| note.id),
         };
-        data.ranked.insert(&path, &note);
+        data.ranked.insert(&path, &note, previous);
+        if previous.is_none() {
+            data.index_metadata(&path, note.id, true);
+        }
         data.notes.insert(path, note);
     }
 
@@ -191,6 +214,7 @@ impl SearchIndex {
     pub fn remove(&mut self, path: &VaultPath) {
         let data = Arc::make_mut(&mut self.data);
         if let Some(note) = data.notes.remove(path) {
+            data.index_metadata(path, note.id, false);
             data.ranked.remove(path, &note);
         }
         data.tags.remove(path);
@@ -213,7 +237,16 @@ impl SearchIndex {
 
     /// Sets or replaces the tags of a note, as `parse` found them.
     pub fn set_tags(&mut self, path: &VaultPath, tags: Vec<String>) {
+        if self.data.tags_for(path) == tags {
+            return;
+        }
         let data = Arc::make_mut(&mut self.data);
+        if let Some(note) = data.notes.get(path) {
+            if let Some(old) = data.tags.get(path) {
+                data.ranked.index_field(note.id, TAGS, old.iter().map(String::as_str), false);
+            }
+            data.ranked.index_field(note.id, TAGS, tags.iter().map(String::as_str), true);
+        }
         if tags.is_empty() {
             data.tags.remove(path);
         } else {
@@ -236,7 +269,7 @@ impl SearchIndex {
         Viewed::new(
             Some((path.as_str(), &note.lower_path)),
             Some((&note.text, &note.lower)),
-            self.data.tags.get(path).map_or(&[], |tags| tags.as_slice()),
+            self.data.tags_for(path),
             self.data.property_index.for_note(path),
         )
         .within(budget)
@@ -278,7 +311,7 @@ impl SearchIndex {
         let mut vocabulary = VocabularyMatches::default();
         let mut candidates = self.candidates(&query, &mut vocabulary).peekable();
         let scoring = (relevance && candidates.peek().is_some() && ranking::has_index_counts(&terms))
-            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[]));
+            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights));
 
         // A candidate instead of a whole result: the lines are only worth
         // building for the notes that are returned.
@@ -305,7 +338,11 @@ impl SearchIndex {
 
         if relevance && !found.is_empty() {
             budget.pause(|| {
-                let scores = scoring.unwrap_or_else(|| self.data.ranked.scores(&terms, &mut vocabulary, &found)).scores;
+                let scores = scoring
+                    .unwrap_or_else(|| {
+                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights)
+                    })
+                    .scores;
                 let literals: Vec<_> = terms
                     .iter()
                     .filter_map(|term| match term {
@@ -316,8 +353,10 @@ impl SearchIndex {
                 let name = literals.join(" ");
                 let now = SystemTime::now();
                 for candidate in &mut found {
-                    candidate.exact_name =
-                        !literals.is_empty() && words::eq_folded(candidate.note.stems(candidate.path).1, &name);
+                    candidate.exact_name = !literals.is_empty()
+                        && (words::eq_folded(candidate.note.stems(candidate.path).1, &name)
+                            || aliases(self.data.property_index.for_note(candidate.path))
+                                .any(|alias| words::eq_folded(&fold(alias), &name)));
                     candidate.score = scores.get(candidate.note.id).copied().unwrap_or_default()
                         * boost::factor(candidate.path, candidate.times, &self.data.boosts, now);
                 }
@@ -522,8 +561,8 @@ mod tests {
     fn a_term_may_be_in_the_path_instead_of_the_text() {
         let index = index(&[("solo/harbor.md", "a quiet place"), ("other.md", "harbor solo")]);
         let results = index.search("solo harbor", 10);
-        assert_eq!(paths(&results), ["other.md", "solo/harbor.md"]);
-        let path_only = results.last().unwrap();
+        assert_eq!(paths(&results), ["solo/harbor.md", "other.md"]);
+        let path_only = results.first().unwrap();
         assert!(path_only.name_match);
         assert_eq!(path_only.count, 0);
         assert!(path_only.lines.is_empty());
