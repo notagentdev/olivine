@@ -9,8 +9,17 @@ use std::time::SystemTime;
 
 use olivin_core::VaultPath;
 
-use crate::properties::PropertyIndex;
+use crate::properties::{IndexedProperty, PropertyIndex, aliases};
 use crate::query::{Budget, Query, TextTerm, Viewed, fold, lines};
+
+mod boost;
+mod ranking;
+mod words;
+pub use boost::{Boosts, Recency};
+use ranking::{ALIASES, Fields, Ranked, TAGS, VocabularyMatches};
+
+#[cfg(test)]
+mod ranked_tests;
 
 /// How many bytes of a line a [`LineHit`] keeps, from the first match onwards
 /// and before it.
@@ -22,7 +31,7 @@ pub(crate) const MAX_LINES: usize = 5;
 /// The order the notes of a search come in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SearchSort {
-    /// Notes whose path contains every term first, then the higher count, then the smaller path.
+    /// The exact name first, then the higher BM25F score, then the smaller path.
     #[default]
     Relevance,
     /// By file name, case ignored, then the path.
@@ -46,6 +55,31 @@ pub struct SearchOptions {
     pub match_case: bool,
     /// The order of the results.
     pub sort: SearchSort,
+    /// Whether a word also matches its near spellings (`docs/contracts.md`, "Stage 11, second set").
+    /// A word matched with its case, via `match_case` or `match-case:`, is never tolerant.
+    pub typos: bool,
+    /// The weight of each field in the BM25F score (`docs/contracts.md`, "Stage 11, fifth set").
+    pub weights: FieldWeights,
+}
+
+/// The weight of each field of a note in the BM25F score. 0 leaves a field out of the score.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FieldWeights {
+    pub name: u16,
+    pub aliases: u16,
+    pub directory: u16,
+    pub heading1: u16,
+    pub heading2: u16,
+    /// Headings of level 3 to 6.
+    pub heading3: u16,
+    pub tags: u16,
+    pub body: u16,
+}
+
+impl Default for FieldWeights {
+    fn default() -> Self {
+        Self { name: 10, aliases: 10, directory: 7, heading1: 6, heading2: 5, heading3: 4, tags: 2, body: 1 }
+    }
 }
 
 /// When a note was changed and created, as the file system said.
@@ -92,13 +126,42 @@ pub struct SearchOutcome {
 /// The text of every note, searchable by word.
 #[derive(Clone, Default)]
 pub struct SearchIndex {
-    /// Sorted, so equal matches come out in path order.
+    pub(crate) data: Arc<SearchData>,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct SearchData {
+    /// Sorted, so matching always visits candidates in path order.
     pub(crate) notes: BTreeMap<VaultPath, Note>,
     /// The tags of the notes that have them.
     tags: BTreeMap<VaultPath, Arc<Vec<String>>>,
     pub(crate) property_index: PropertyIndex,
     /// The times of the notes that were given them.
     times: BTreeMap<VaultPath, FileTimes>,
+    ranked: Ranked,
+    boosts: Boosts,
+}
+
+impl SearchData {
+    fn tags_for(&self, path: &VaultPath) -> &[String] {
+        self.tags.get(path).map_or(&[], |tags| tags.as_slice())
+    }
+
+    fn index_metadata(&mut self, path: &VaultPath, id: usize, add: bool) {
+        if let Some(tags) = self.tags.get(path) {
+            self.ranked.index_field(id, TAGS, tags.iter().map(String::as_str), add);
+        }
+        self.ranked.index_field(id, ALIASES, aliases(self.property_index.for_note(path)), add);
+    }
+
+    pub(crate) fn update_ranked_aliases(&mut self, path: &VaultPath, facts: &[IndexedProperty]) {
+        let Some(note) = self.notes.get(path) else { return };
+        let old = self.property_index.for_note(path);
+        if !aliases(old).eq(aliases(facts)) {
+            self.ranked.index_field(note.id, ALIASES, aliases(old), false);
+            self.ranked.index_field(note.id, ALIASES, aliases(facts), true);
+        }
+    }
 }
 
 /// What the index keeps per note.
@@ -111,6 +174,8 @@ pub(crate) struct Note {
     pub(crate) lower: Arc<str>,
     /// The path lower-cased, for name matches.
     lower_path: Arc<str>,
+    id: usize,
+    fields: Option<Arc<Fields>>,
 }
 
 impl SearchIndex {
@@ -120,72 +185,121 @@ impl SearchIndex {
 
     /// Sets or replaces the text of a note.
     pub fn set(&mut self, path: VaultPath, text: &str) {
-        let index = Note { lower: fold(text).into(), text: text.into(), lower_path: fold(path.as_str()).into() };
-        self.notes.insert(path, index);
+        if self.data.notes.get(&path).is_some_and(|note| &*note.text == text) {
+            return;
+        }
+        let data = Arc::make_mut(&mut self.data);
+        let previous = data.notes.get(&path);
+        let lower = fold(text);
+        let note = Note {
+            fields: Fields::split(text).map(Arc::new),
+            lower: lower.into(),
+            text: text.into(),
+            lower_path: fold(path.as_str()).into(),
+            id: previous.map_or_else(|| data.ranked.next_id(), |note| note.id),
+        };
+        data.ranked.insert(&path, &note, previous);
+        if previous.is_none() {
+            data.index_metadata(&path, note.id, true);
+        }
+        data.notes.insert(path, note);
     }
 
     /// The text of a note, as [`SearchIndex::set`] gave it.
     pub fn text(&self, path: &VaultPath) -> Option<Arc<str>> {
-        self.notes.get(path).map(|note| note.text.clone())
+        self.data.notes.get(path).map(|note| note.text.clone())
     }
 
     /// Forgets a note.
     pub fn remove(&mut self, path: &VaultPath) {
-        self.notes.remove(path);
-        self.tags.remove(path);
-        self.property_index.remove(path);
-        self.times.remove(path);
+        let data = Arc::make_mut(&mut self.data);
+        if let Some(note) = data.notes.remove(path) {
+            data.index_metadata(path, note.id, false);
+            data.ranked.remove(path, &note);
+        }
+        data.tags.remove(path);
+        data.property_index.remove(path);
+        data.times.remove(path);
     }
 
     /// Sets or replaces when a note was changed and created. Forgets it with
     /// the note on [`SearchIndex::remove`].
     pub fn set_times(&mut self, path: &VaultPath, times: FileTimes) {
-        self.times.insert(path.clone(), times);
+        Arc::make_mut(&mut self.data).times.insert(path.clone(), times);
+    }
+
+    /// Sets the score factors of age and folder for every later search.
+    pub fn set_boosts(&mut self, boosts: Boosts) {
+        if self.data.boosts != boosts {
+            Arc::make_mut(&mut self.data).boosts = boosts;
+        }
     }
 
     /// Sets or replaces the tags of a note, as `parse` found them.
     pub fn set_tags(&mut self, path: &VaultPath, tags: Vec<String>) {
-        if tags.is_empty() {
-            self.tags.remove(path);
-        } else {
-            self.tags.insert(path.clone(), Arc::new(tags));
+        if self.data.tags_for(path) == tags {
+            return;
         }
+        let data = Arc::make_mut(&mut self.data);
+        if let Some(note) = data.notes.get(path) {
+            if let Some(old) = data.tags.get(path) {
+                data.ranked.index_field(note.id, TAGS, old.iter().map(String::as_str), false);
+            }
+            data.ranked.index_field(note.id, TAGS, tags.iter().map(String::as_str), true);
+        }
+        if tags.is_empty() {
+            data.tags.remove(path);
+        } else {
+            data.tags.insert(path.clone(), Arc::new(tags));
+        }
+    }
+
+    fn candidates<'a>(
+        &'a self,
+        query: &'a Query,
+        vocabulary: &mut VocabularyMatches<'a>,
+    ) -> impl Iterator<Item = (&'a VaultPath, &'a Note)> + use<'a> {
+        let notes = &self.data.notes;
+        let selected = self.data.ranked.candidates(query, notes, vocabulary);
+        let all = selected.is_none().then(|| notes.iter());
+        all.into_iter().flatten().chain(selected.into_iter().flatten())
+    }
+
+    fn viewed<'a>(&'a self, path: &'a VaultPath, note: &'a Note, budget: &'a Budget) -> Viewed<'a> {
+        Viewed::new(
+            Some((path.as_str(), &note.lower_path)),
+            Some((&note.text, &note.lower)),
+            self.data.tags_for(path),
+            self.data.property_index.for_note(path),
+        )
+        .within(budget)
     }
 
     /// Every note `query` matches, sorted by path.
     pub fn matching(&self, query: &Query) -> Vec<VaultPath> {
         let budget = Budget::new();
-        self.notes
-            .iter()
-            .filter(|(path, note)| {
-                let tags = self.tags.get(*path).map_or(&[][..], |tags| tags.as_slice());
-                let viewed = Viewed::new(
-                    Some((path.as_str(), &note.lower_path)),
-                    Some((&note.text, &note.lower)),
-                    tags,
-                    self.property_index.for_note(path),
-                )
-                .within(&budget);
-                query.matches_viewed(&viewed)
-            })
+        self.candidates(query, &mut VocabularyMatches::default())
+            .filter(|(path, note)| query.matches_viewed(&self.viewed(path, note, &budget)))
             .map(|(path, _)| path.clone())
             .collect()
     }
 
     /// The notes `query` matches, best first, at most `limit`.
     ///
-    /// A note matches when every term occurs in its text or its path. Notes
-    /// whose path contains every term come first, then the higher occurrence
-    /// count, then the smaller path. An empty query matches nothing.
+    /// Notes named exactly as the query come first, then higher BM25F scores,
+    /// then smaller paths. An empty query matches nothing.
     pub fn search(&self, query: &str, limit: usize) -> Vec<SearchResult> {
         self.search_with(query, SearchOptions::default(), limit).results
     }
 
     /// As [`SearchIndex::search`], comparing and ordering with `options`.
     pub fn search_with(&self, query: &str, options: SearchOptions, limit: usize) -> SearchOutcome {
-        let query = Query::parse_with(query, options.match_case);
+        let mut query = Query::parse_with(query, options.match_case);
         if query.is_empty() || limit == 0 {
             return SearchOutcome::default();
+        }
+        if options.typos {
+            query.expand_typos(&|word| self.data.ranked.variants(word));
         }
         let budget = Budget::new();
         // Only the terms that can be shown in a note's text give lines and a
@@ -193,41 +307,74 @@ impl SearchIndex {
         let terms = query.text_terms();
         // The file name is only worth reading for an order that uses it.
         let by_name = matches!(options.sort, SearchSort::NameAscending | SearchSort::NameDescending);
+        let relevance = options.sort == SearchSort::Relevance && !terms.is_empty();
+        let mut vocabulary = VocabularyMatches::default();
+        let mut candidates = self.candidates(&query, &mut vocabulary).peekable();
+        let scoring = (relevance && candidates.peek().is_some() && ranking::has_index_counts(&terms))
+            .then(|| self.data.ranked.scores(&terms, &mut vocabulary, &[], &self.data, options.weights));
 
         // A candidate instead of a whole result: the lines are only worth
         // building for the notes that are returned.
         let mut found: Vec<Candidate<'_>> = Vec::new();
-        for (path, note) in &self.notes {
-            let tags = self.tags.get(path).map_or(&[][..], |tags| tags.as_slice());
-            let viewed = Viewed::new(
-                Some((path.as_str(), &note.lower_path)),
-                Some((&note.text, &note.lower)),
-                tags,
-                self.property_index.for_note(path),
-            )
-            .within(&budget);
-            if !query.matches_viewed(&viewed) {
+        for (path, note) in candidates {
+            if !query.matches_viewed(&self.viewed(path, note, &budget)) {
                 continue;
             }
             let name_match = terms.iter().all(|term| term.in_path(path.as_str(), &note.lower_path, &budget));
-            let count = terms
-                .iter()
-                .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)));
+            let count = scoring
+                .as_ref()
+                .and_then(|scoring| scoring.counts.as_ref())
+                .and_then(|counts| counts.get(note.id))
+                .copied()
+                .unwrap_or_else(|| {
+                    terms
+                        .iter()
+                        .fold(0u32, |count, term| count.saturating_add(term.count(&note.text, &note.lower, &budget)))
+                });
             let name = if by_name { fold(name_of(path.as_str())) } else { String::new() };
-            let times = self.times.get(path).copied().unwrap_or_default();
-            found.push(Candidate { path, name, name_match, count, times });
+            let times = self.data.times.get(path).copied().unwrap_or_default();
+            found.push(Candidate { path, note, name, name_match, count, times, exact_name: false, score: 0.0 });
         }
 
-        // Stable: equal candidates keep the path order of the map.
-        found.sort_by(|a, b| compare(options.sort, a, b));
-        found.truncate(limit);
+        if relevance && !found.is_empty() {
+            budget.pause(|| {
+                let scores = scoring
+                    .unwrap_or_else(|| {
+                        self.data.ranked.scores(&terms, &mut vocabulary, &found, &self.data, options.weights)
+                    })
+                    .scores;
+                let literals: Vec<_> = terms
+                    .iter()
+                    .filter_map(|term| match term {
+                        TextTerm::Text { lower, .. } => Some(lower.as_str()),
+                        TextTerm::Regex(_) => None,
+                    })
+                    .collect();
+                let name = literals.join(" ");
+                let now = SystemTime::now();
+                for candidate in &mut found {
+                    candidate.exact_name = !literals.is_empty()
+                        && (words::eq_folded(candidate.note.stems(candidate.path).1, &name)
+                            || aliases(self.data.property_index.for_note(candidate.path))
+                                .any(|alias| words::eq_folded(&fold(alias), &name)));
+                    candidate.score = scores.get(candidate.note.id).copied().unwrap_or_default()
+                        * boost::factor(candidate.path, candidate.times, &self.data.boosts, now);
+                }
+            });
+        }
+        let order = |a: &Candidate<'_>, b: &Candidate<'_>| compare(options.sort, a, b);
+        if limit < found.len() {
+            found.select_nth_unstable_by(limit, order);
+            found.truncate(limit);
+        }
+        found.sort_unstable_by(order);
         let results = found
             .into_iter()
             .map(|candidate| SearchResult {
                 path: candidate.path.clone(),
                 name_match: candidate.name_match,
                 count: candidate.count,
-                lines: self.notes.get(candidate.path).map_or_else(Vec::new, |note| hits(note, &terms, &budget)),
+                lines: hits(candidate.note, &terms, &budget),
             })
             .collect();
         SearchOutcome { results, cut_short: budget.cut_short() }
@@ -237,6 +384,9 @@ impl SearchIndex {
 /// A note the query matches, before its lines are built.
 struct Candidate<'a> {
     path: &'a VaultPath,
+    note: &'a Note,
+    exact_name: bool,
+    score: f64,
     /// The file name lower-cased, for an order by name.
     name: String,
     name_match: bool,
@@ -252,7 +402,9 @@ fn name_of(path: &str) -> &str {
 /// How `a` and `b` come in the order `sort`.
 fn compare(sort: SearchSort, a: &Candidate<'_>, b: &Candidate<'_>) -> Ordering {
     match sort {
-        SearchSort::Relevance => b.name_match.cmp(&a.name_match).then_with(|| b.count.cmp(&a.count)),
+        SearchSort::Relevance => {
+            b.exact_name.cmp(&a.exact_name).then_with(|| b.score.total_cmp(&a.score)).then_with(|| a.path.cmp(b.path))
+        }
         SearchSort::NameAscending => a.name.cmp(&b.name).then_with(|| a.path.cmp(b.path)),
         SearchSort::NameDescending => b.name.cmp(&a.name).then_with(|| a.path.cmp(b.path)),
         SearchSort::ModifiedNewest => by_time(a.times.modified, b.times.modified, true, a.path, b.path),
@@ -410,14 +562,14 @@ mod tests {
         let index = index(&[("solo/harbor.md", "a quiet place"), ("other.md", "harbor solo")]);
         let results = index.search("solo harbor", 10);
         assert_eq!(paths(&results), ["solo/harbor.md", "other.md"]);
-        let first = results.first().unwrap();
-        assert!(first.name_match);
-        assert_eq!(first.count, 0);
-        assert_eq!(first.lines.len(), 0);
+        let path_only = results.first().unwrap();
+        assert!(path_only.name_match);
+        assert_eq!(path_only.count, 0);
+        assert!(path_only.lines.is_empty());
     }
 
     #[test]
-    fn name_matches_come_first_then_count_then_path() {
+    fn exact_names_come_first_then_score_then_path() {
         let index = index(&[
             ("zzz/harbor.md", "nothing"),
             ("b.md", "harbor harbor"),
@@ -587,8 +739,8 @@ mod tests {
         let mut original = index(&[("a.md", "alpha Harbor"), ("b.md", "beta Harbor"), ("c.md", "gamma")]);
         original.set_tags(&path("a.md"), vec!["old".into()]);
         let mut snapshot = original.clone();
-        let original_note = original.notes.get(&path("a.md")).unwrap();
-        let snapshot_note = snapshot.notes.get(&path("a.md")).unwrap();
+        let original_note = original.data.notes.get(&path("a.md")).unwrap();
+        let snapshot_note = snapshot.data.notes.get(&path("a.md")).unwrap();
         assert!(Arc::ptr_eq(&original_note.text, &snapshot_note.text));
         assert!(Arc::ptr_eq(&original_note.lower, &snapshot_note.lower));
         assert!(Arc::ptr_eq(&original_note.lower_path, &snapshot_note.lower_path));
@@ -723,7 +875,7 @@ mod tests {
     }
 
     fn sorted(index: &SearchIndex, sort: SearchSort, limit: usize) -> Vec<String> {
-        let options = SearchOptions { match_case: false, sort };
+        let options = SearchOptions { match_case: false, sort, ..SearchOptions::default() };
         index
             .search_with("harbor", options, limit)
             .results
@@ -803,7 +955,7 @@ mod tests {
     #[test]
     fn match_case_is_the_argument_and_the_operator() {
         let index = index(&[("a.md", "Harbor and harbor"), ("b.md", "HARBOR only")]);
-        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance };
+        let options = SearchOptions { match_case: true, sort: SearchSort::Relevance, ..SearchOptions::default() };
         let results = index.search_with("harbor", options, 10).results;
         assert_eq!(paths(&results), ["a.md"]);
         assert_eq!(results.first().map(|result| result.count), Some(1));

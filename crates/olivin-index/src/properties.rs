@@ -43,6 +43,10 @@ pub(crate) struct IndexedProperty {
     pub(crate) lower_values: Vec<String>,
 }
 
+pub(crate) fn aliases(facts: &[IndexedProperty]) -> impl Iterator<Item = &str> {
+    facts.iter().filter(|fact| fact.lower == "aliases").flat_map(|fact| fact.values.iter().map(String::as_str))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct PropertyIndex {
     by_note: BTreeMap<VaultPath, Arc<Vec<IndexedProperty>>>,
@@ -93,10 +97,12 @@ impl SearchIndex {
                 values: fact.values,
             })
             .collect();
-        let index = &mut self.property_index;
-        if facts == index.for_note(path) {
+        if facts == self.data.property_index.for_note(path) {
             return;
         }
+        let data = Arc::make_mut(&mut self.data);
+        data.update_ranked_aliases(path, &facts);
+        let index = &mut data.property_index;
         index.remove(path);
         if facts.is_empty() {
             return;
@@ -113,7 +119,8 @@ impl SearchIndex {
 
     /// Every property of the vault, sorted by name without case.
     pub fn properties(&self) -> Vec<PropertyCount> {
-        self.property_index
+        self.data
+            .property_index
             .by_key
             .values()
             .filter_map(|count| {
@@ -130,7 +137,8 @@ impl SearchIndex {
 
     /// The paths of the notes with `key`, sorted by path.
     pub fn with_property(&self, key: &str) -> Vec<VaultPath> {
-        self.property_index
+        self.data
+            .property_index
             .by_key
             .get(&key.to_lowercase())
             .map_or_else(Vec::new, |count| count.spellings.keys().cloned().collect())
@@ -138,6 +146,6 @@ impl SearchIndex {
 
     /// Changes when the property facts do, for consumers caching the counts.
     pub fn property_revision(&self) -> u64 {
-        self.property_index.revision
+        self.data.property_index.revision
     }
 }

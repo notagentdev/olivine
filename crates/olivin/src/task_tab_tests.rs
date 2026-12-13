@@ -1,6 +1,7 @@
 use super::{COMMANDS, Kind, Target};
 use crate::{
     root::Launch,
+    settings_view_tests::scroll_settings,
     ui_tests::{Fixture, click, opening, repaint, start, workspace},
 };
 use gpui::{TestAppContext, VisualTestContext};
@@ -47,6 +48,7 @@ fn task_settings_apply_to_the_index(cx: &mut TestAppContext) {
     ws.update(cx, |w, cx| w.set_settings_file(f.dir.path().join("settings.json"), cx));
     cx.simulate_keystrokes("secondary-,");
     repaint(cx);
+    scroll_settings(cx, "settings-sections", -400.);
     click(cx, "settings-section-tasks");
     repaint(cx);
     click(cx, "tasks-dataview");
@@ -59,6 +61,7 @@ fn task_settings_apply_to_the_index(cx: &mut TestAppContext) {
     repaint(cx);
     cx.simulate_input("work");
     repaint(cx);
+    scroll_settings(cx, "settings-sections", 400.);
     click(cx, "settings-field-search");
     repaint(cx);
     cx.read(|app| {

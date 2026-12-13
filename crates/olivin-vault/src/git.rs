@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 /// The line `init` puts in a new `.gitignore`.
-const IGNORE: &str = ".olivin/workspace.json\n";
+const IGNORE: &str = ".olivin/workspace.json\n.olivin/cache/\n";
 
 /// The `git` program, run in the folder of a vault.
 pub struct Git {

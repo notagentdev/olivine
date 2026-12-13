@@ -41,6 +41,8 @@ mod hotkeys;
 mod interface;
 #[path = "settings_kanban.rs"]
 mod kanban;
+#[path = "settings_search.rs"]
+mod search;
 #[path = "settings_tasks.rs"]
 mod tasks;
 #[path = "settings_toolbar.rs"]
@@ -77,6 +79,7 @@ pub fn init(cx: &mut App) {
 /// What the modal tells the workspace.
 pub(crate) enum SettingsEvent {
     Close,
+    Search(settings::Search),
     EditorMode(Mode),
     EditorOptions(EditorOptions),
     MentionsInNote(bool),
@@ -130,6 +133,8 @@ pub(crate) enum SettingsEvent {
 
 /// What the modal starts from.
 pub(crate) struct Initial {
+    pub search: settings::Search,
+    pub ocr_dir: Option<std::path::PathBuf>,
     pub editor_mode: Mode,
     pub editor_options: EditorOptions,
     pub mentions_in_note: bool,
@@ -180,6 +185,7 @@ pub(crate) enum Section {
     General,
     Editor,
     Toolbar,
+    Search,
     Files,
     Appearance,
     Interface,
@@ -203,10 +209,11 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 17] = [
+const SECTIONS: [SectionEntry; 18] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
     (Section::Toolbar, "editing-toolbar", "Editing toolbar", IconName::Bold, Group::Options),
+    (Section::Search, "search", "Search", IconName::Search, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
     (Section::Appearance, "appearance", "Appearance", IconName::ColorMode, Group::Options),
     (Section::Interface, "interface", "Interface", IconName::Window, Group::Options),
@@ -264,11 +271,14 @@ pub(crate) enum FieldId {
     GitRemote,
     GitAutoMinutes,
     GitMessage,
+    Weight(&'static str),
+    Downranked,
     Filter,
     Search,
 }
 
-const FIELDS: [FieldId; 25] = [
+const FIELDS: [FieldId; 26] = [
+    FieldId::Downranked,
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
@@ -323,6 +333,8 @@ impl FieldId {
             Self::GitRemote => ("git-remote", "No remote"),
             Self::GitAutoMinutes => ("git-auto-minutes", "Minutes"),
             Self::GitMessage => ("git-message", "Notes {{date}} {{time}}"),
+            Self::Weight(key) => (key, "0–20"),
+            Self::Downranked => ("downranked", ""),
             Self::Filter => ("filter", "Filter"),
             Self::Search => ("search", "Search settings…"),
         }
@@ -402,6 +414,8 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         | FieldId::Filter
         | FieldId::TerminalShell
         | FieldId::TerminalFontSize
+        | FieldId::Weight(_)
+        | FieldId::Downranked
         | FieldId::Search => String::new(),
     }
 }
@@ -453,6 +467,8 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         | FieldId::Filter
         | FieldId::TerminalShell
         | FieldId::TerminalFontSize
+        | FieldId::Weight(_)
+        | FieldId::Downranked
         | FieldId::Search => true,
     }
 }
@@ -500,6 +516,9 @@ pub(crate) struct HotRow {
 pub(crate) struct SettingsView {
     sections_scroll: gpui::ScrollHandle,
     body_scroll: gpui::ScrollHandle,
+    search: settings::Search,
+    ocr_dir: Option<std::path::PathBuf>,
+    download: search::Download,
     focus: FocusHandle,
     /// Takes the focus while a key is awaited.
     capture: FocusHandle,
@@ -569,8 +588,11 @@ impl SettingsView {
     pub(crate) fn new(initial: Initial, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
-        for id in FIELDS {
+        let weights = settings::WEIGHTS.map(|weight| FieldId::Weight(weight.key));
+        for id in FIELDS.into_iter().chain(weights) {
             let text = match id {
+                FieldId::Weight(key) => search::weight_text(initial.search.weights, key),
+                FieldId::Downranked => initial.search.boosts.downranked.join("\n"),
                 FieldId::InterfaceFont => initial.interface_font.clone(),
                 FieldId::TextFont => initial.text_font.clone(),
                 FieldId::MonospaceFont => initial.monospace_font.clone(),
@@ -579,12 +601,27 @@ impl SettingsView {
                 FieldId::GitRemote => initial.git_origin.clone(),
                 _ => text_of(id, &initial.config),
             };
-            let editor = cx.new(|cx| Editor::single_line(text, id.name().1, cx));
+            let editor = cx.new(|cx| {
+                if id == FieldId::Downranked {
+                    let mut editor = Editor::new(text, cx);
+                    editor.set_mode(Mode::Source, cx);
+                    editor
+                } else {
+                    Editor::single_line(text, id.name().1, cx)
+                }
+            });
             let handle = editor.read(cx).focus_handle(cx);
             // The preview and the border follow the field.
             subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
             subscriptions.push(cx.on_focus(&handle, window, |_, _, cx| cx.notify()));
-            if id.is_saved() {
+            if id == FieldId::Downranked {
+                // Enter inserts a line in this editor rather than committing the field.
+                subscriptions.push(cx.subscribe(&editor, move |this, _, event, cx| {
+                    if matches!(event, olivin_editor::EditorEvent::Changed) {
+                        this.commit(id, cx);
+                    }
+                }));
+            } else if id.is_saved() {
                 subscriptions.push(cx.on_blur(&handle, window, move |this, _, cx| this.commit(id, cx)));
             }
             fields.push((id, editor));
@@ -595,6 +632,9 @@ impl SettingsView {
             sections_scroll: gpui::ScrollHandle::new(),
             body_scroll: gpui::ScrollHandle::new(),
             section: Section::General,
+            search: initial.search,
+            ocr_dir: initial.ocr_dir,
+            download: search::Download::Idle,
             editor_mode: initial.editor_mode,
             editor_options: initial.editor_options,
             mentions_in_note: initial.mentions_in_note,
@@ -709,6 +749,9 @@ impl SettingsView {
             return;
         }
         let text = self.text(id, cx);
+        if matches!(id, FieldId::Weight(_) | FieldId::Downranked) {
+            return self.commit_search(id, &text, cx);
+        }
         if id == FieldId::GitRemote {
             let url = text.trim();
             if url != self.git_origin {
@@ -1160,6 +1203,7 @@ impl SettingsView {
             Section::General => self.general_items(cx),
             Section::Editor => self.editor_items(cx),
             Section::Toolbar => self.toolbar_items(window, cx),
+            Section::Search => self.search_items(window, cx),
             Section::Files => self.files_items(window, cx),
             Section::Appearance => self.appearance_items(window, cx),
             Section::Interface => self.interface_items(cx),

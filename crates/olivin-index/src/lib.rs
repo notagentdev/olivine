@@ -28,7 +28,10 @@ pub use edits::{LinkEdit, LinkFormat, LinkStyle, NewLink};
 pub use names::{NameMatch, match_names};
 pub use properties::{PropertyCount, PropertyFact, PropertyKind};
 pub use query::{FileFacts, Query};
-pub use search::{FileTimes, LineHit, SearchIndex, SearchOptions, SearchOutcome, SearchResult, SearchSort};
+pub use search::{
+    Boosts, FieldWeights, FileTimes, LineHit, Recency, SearchIndex, SearchOptions, SearchOutcome, SearchResult,
+    SearchSort,
+};
 pub use tags::TagCount;
 
 /// What [`LinkIndex::graph`] includes.

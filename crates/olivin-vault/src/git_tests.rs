@@ -172,7 +172,7 @@ fn init_makes_a_repository_and_writes_the_ignore_file() {
     let dir = tempdir().unwrap();
     let git = Git::new(dir.path());
     git.init().unwrap();
-    assert_eq!(read(dir.path(), ".gitignore"), ".olivin/workspace.json\n");
+    assert_eq!(read(dir.path(), ".gitignore"), ".olivin/workspace.json\n.olivin/cache/\n");
     let status = git.status().unwrap();
     let branch = git_in(dir.path(), &["symbolic-ref", "--short", "HEAD"]);
     assert_eq!(status.branch.as_deref(), Some(branch.as_str()));

@@ -381,17 +381,19 @@ fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
     repaint(cx);
 
     let rows = rows(&panel, cx);
-    let contexts: Vec<String> = rows
-        .iter()
-        .filter_map(|row| match &row.kind {
-            RowKind::Context { text } => Some(text.to_string()),
-            RowKind::Note { .. } | RowKind::Line { .. } => None,
-        })
-        .collect();
-    assert_eq!(contexts.len(), 3, "the line before and behind a hit, and a blank one is left out");
-    assert_eq!(contexts.first().map(String::as_str), Some("before"));
-    assert_eq!(contexts.get(1).map(String::as_str), Some("after"));
-    assert_eq!(contexts.get(2).map(|text| text.len()), Some(CONTEXT_BYTES), "a long line of context is cut");
+    let contexts = |note: &str| {
+        rows.iter()
+            .filter(|row| row.path.as_str() == note)
+            .filter_map(|row| match &row.kind {
+                RowKind::Context { text } => Some(text.to_string()),
+                RowKind::Note { .. } | RowKind::Line { .. } => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(contexts("a.md"), ["before", "after"]);
+    let other = contexts("b.md");
+    assert_eq!(other.len(), 1, "a blank line is left out");
+    assert_eq!(other.first().map(String::len), Some(CONTEXT_BYTES), "a long line of context is cut");
 }
 
 #[gpui::test]
