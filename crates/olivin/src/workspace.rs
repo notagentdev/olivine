@@ -53,6 +53,8 @@ mod counts;
 mod daily;
 #[path = "empty_tab.rs"]
 mod empty_tab;
+#[path = "epub_tab.rs"]
+mod epub_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
 #[path = "git.rs"]
@@ -537,6 +539,7 @@ pub struct Workspace {
     tasks: task_state::TaskState,
     /// The PDF readers of file tabs and embeds (`pdf_hooks.rs`).
     pdf: pdf_hooks::Readers,
+    epub: epub_tab::Positions,
     /// What the commands asked the system to show or open, which a test window cannot.
     #[cfg(test)]
     system_requests: Vec<file_actions::SystemRequest>,
@@ -694,6 +697,7 @@ impl Workspace {
             title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             slides: None,
+            epub: epub_tab::Positions::load(session.vault(), cx),
             folds: folds::Folds::load(session.vault().root()),
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
@@ -1051,7 +1055,10 @@ impl Workspace {
             TabKind::Terminal(view) => self.connect_terminal(view, window, cx),
             TabKind::Kanban(view) => self.connect_kanban(view, window, cx),
             TabKind::Tasks(tab) => self.connect_task_tab(tab, window, cx),
-            TabKind::File(view) => self.connect_file(view, window, cx),
+            TabKind::File(view) => {
+                self.connect_file(view, window, cx);
+                self.connect_epub(view, window, cx);
+            }
             TabKind::Base(base) => {
                 cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
                     this.base_event(view.entity_id(), event, window, cx);
@@ -1270,6 +1277,7 @@ impl Workspace {
         self.base_records_changed(&change.paths, cx);
         self.tasks_changed(&change.paths, false, cx);
         self.refresh_pdf_highlights(cx);
+        self.refresh_epub_highlights(cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             self.refresh_git(cx);

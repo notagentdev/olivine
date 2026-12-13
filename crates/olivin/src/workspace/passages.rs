@@ -481,6 +481,7 @@ impl Workspace {
     ) {
         self.open_file(path, right, window, cx);
         self.open_pdf_fragment(path, link.heading.as_deref(), cx);
+        self.open_epub_fragment(path, link.heading.as_deref(), cx);
         if let Some(heading) = link.heading.as_deref()
             && let Some(view) = self.open_editor(path)
         {

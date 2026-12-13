@@ -35,6 +35,9 @@ olivin-tasks.workspace = true
 olivin-task-view.workspace = true
 olivin-pdf.workspace = true
 olivin-pdf-view.workspace = true
+olivin-epub.workspace = true
+olivin-epub-view.workspace = true
+percent-encoding = "2.3"
 gpui.workspace = true
 async-channel = "2"
 dirs = "6"
@@ -54,6 +57,7 @@ unicode-segmentation = "1.13.3"
 usvg = { version = "0.45", default-features = false }
 
 [dev-dependencies]
+async_zip = "0.0.17"
 gpui = { workspace = true, features = ["test-support"] }
 olivin-web-view = { workspace = true, features = ["test-support"] }
 
