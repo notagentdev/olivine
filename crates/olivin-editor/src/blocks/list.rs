@@ -439,6 +439,21 @@ pub fn paint_task(line: &Line, stage: Stage, painted: &mut Painted<'_>) {
                 .border_widths(px(1.))
                 .border_color(painted.style.faint),
         );
+        if task.symbol != ' ' {
+            let symbol = task.symbol.to_string();
+            let run = gpui::TextRun {
+                len: symbol.len(),
+                font: painted.style.font.clone(),
+                color: painted.style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shape =
+                painted.window.text_system().shape_line(symbol.into(), olivin_ui::FONT_UI_SMALLER, &[run], None);
+            let origin = point(bounds.left() + (BOX - shape.width) / 2., bounds.top());
+            let _ = shape.paint(origin, BOX, painted.window, painted.cx);
+        }
     }
 }
 

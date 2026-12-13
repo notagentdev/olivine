@@ -52,6 +52,20 @@ fn checkbox_click_and_keys_request_status_without_editing(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+fn custom_symbol_draws_as_a_checkbox_and_checks_its_menu_row(cx: &mut TestAppContext) {
+    let (view, cx) = open("head\n- [/] work", cx);
+    view.update(cx, |e, cx| e.set_task_statuses(statuses(), cx));
+    for mode in [Mode::LivePreview, Mode::Reading] {
+        view.update(cx, |e, cx| e.set_mode(mode, cx));
+        right_click(&view, cx);
+        assert!(view.read_with(cx, |e, _| e.layout.borrow().paragraph_text(1) == Some("work")));
+        assert!(cx.debug_bounds("task-checked-1").is_some());
+        cx.simulate_keystrokes("escape");
+        paint(&view, cx);
+    }
+}
+
+#[gpui::test]
 fn status_menu_requires_statuses_and_formatted_mode_and_dismisses(cx: &mut TestAppContext) {
     let (view, cx) = open("head\n- [ ] work", cx);
     let log = events(&view, cx);

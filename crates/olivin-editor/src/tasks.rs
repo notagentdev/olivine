@@ -18,7 +18,7 @@ pub(crate) struct State {
 
 pub(crate) struct Menu {
     line: usize,
-    marker: Range<usize>,
+    current: char,
     position: Point<Pixels>,
     pub(crate) selected: usize,
 }
@@ -43,7 +43,7 @@ impl State {
             return false;
         }
         let index = syntax.lines.partition_point(|row| row.range.start < line.range.start);
-        self.menu = Some(Menu { line: index, marker: task.range.clone(), position: click.point, selected: 0 });
+        self.menu = Some(Menu { line: index, current: task.symbol, position: click.point, selected: 0 });
         true
     }
 }
@@ -83,7 +83,7 @@ impl Editor {
 
     pub(crate) fn task_menu(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
         let menu = self.tasks.menu.as_ref()?;
-        let current = self.text().get(menu.marker.clone())?.chars().nth(1)?;
+        let current = menu.current;
         let at = self.text_origin(self.column.get()) + menu.position;
         let colors = theme(cx).clone();
         let rows = self
@@ -108,7 +108,8 @@ impl Editor {
                     .when(index == menu.selected, |row| row.bg(colors.surface_hover))
                     .hover(move |style| style.bg(colors.surface_hover))
                     .child(div().w(px(16.)).when(*symbol == current, |slot| {
-                        slot.child(icon(IconName::Check).size(px(16.)).text_color(colors.text))
+                        slot.debug_selector(move || format!("task-checked-{index}"))
+                            .child(icon(IconName::Check).size(px(16.)).text_color(colors.text))
                     }))
                     .child(format!("[{symbol}] {name}"))
                     .on_click(cx.listener(move |editor, _, _, cx| editor.choose_status(index, cx)))
