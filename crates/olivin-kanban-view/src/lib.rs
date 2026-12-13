@@ -16,7 +16,10 @@ use olivin_kanban::settings::Settings;
 pub enum KanbanEvent {
     /// The board after one edit: the host writes it as one undo step.
     Changed(Board),
-    OpenLink { target: String, new_tab: bool },
+    OpenLink {
+        target: String,
+        new_tab: bool,
+    },
     ShowMarkdown,
     NewNoteFromCard(Address),
     CopyCardLink(Address),

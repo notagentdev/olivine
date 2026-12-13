@@ -1542,9 +1542,11 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     cx.simulate_input("tab");
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
-    assert_eq!(titles.len(), 23);
+    assert_eq!(titles.len(), 24);
     assert!(
-        titles.iter().all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"),
+        titles.iter().all(|id| id.starts_with("workspace:")
+            || *id == "bookmarks:bookmark-current-view"
+            || *id == "editor:insert-table"),
         "{titles:?}"
     );
 
