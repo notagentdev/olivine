@@ -79,7 +79,8 @@ impl Workspace {
 
 struct QueryBoard {
     workspace: WeakEntity<Workspace>,
-    lanes: Vec<(Status, Vec<QueryCard>)>,
+    scroll: gpui::ScrollHandle,
+    lanes: Vec<(Status, Vec<QueryCard>, gpui::ScrollHandle)>,
     error: Option<String>,
 }
 
@@ -103,7 +104,12 @@ impl TaskState {
             defaults.file = Some(path.clone());
             defaults.properties = index::properties(text);
         }
-        let mut board = QueryBoard { workspace: cx.weak_entity(), lanes: Vec::new(), error: None };
+        let mut board = QueryBoard {
+            workspace: cx.weak_entity(),
+            scroll: gpui::ScrollHandle::new(),
+            lanes: Vec::new(),
+            error: None,
+        };
         match query::parse(source, &defaults) {
             Ok(query) => board.populate(self, query),
             Err(errors) => board.error = Some(query::diagnostics(&errors)),
@@ -117,7 +123,7 @@ impl QueryBoard {
         use StatusType::*;
         for kind in [Todo, InProgress, OnHold, Done, Cancelled] {
             if let Some(status) = tasks.statuses.statuses.iter().find(|status| status.kind == kind) {
-                self.lanes.push((status.clone(), Vec::new()));
+                self.lanes.push((status.clone(), Vec::new(), gpui::ScrollHandle::new()));
             }
         }
         // Grouping (e.g. by tags) can return a source line more than once.
@@ -129,7 +135,7 @@ impl QueryBoard {
                 continue;
             }
             let kind = tasks.statuses.kind(item.task.status);
-            if let Some((_, cards)) = self.lanes.iter_mut().find(|(status, _)| status.kind == kind) {
+            if let Some((_, cards, _)) = self.lanes.iter_mut().find(|(status, ..)| status.kind == kind) {
                 cards.push(QueryCard {
                     title: item.task.description.clone(),
                     source: TaskRef { path: item.path.clone(), line: item.line, text: item.markdown.clone() },
@@ -153,19 +159,24 @@ impl Render for QueryCard {
 impl Render for QueryBoard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = theme(cx);
-        let mut board = div().id("query-board").size_full().flex().gap_2().overflow_x_scroll().text_color(colors.text);
+        let mut board = div()
+            .id("query-board")
+            .size_full()
+            .flex()
+            .gap_2()
+            .overflow_x_scroll()
+            .track_scroll(&self.scroll)
+            .text_color(colors.text);
         if let Some(error) = &self.error {
-            return board.text_color(colors.error).child(error.clone());
+            board = board.text_color(colors.error).child(error.clone());
         }
-        for (i, (status, cards)) in self.lanes.iter().enumerate() {
+        for (i, (status, cards, scroll)) in self.lanes.iter().enumerate() {
             let kind = status.kind;
             let symbol = status.symbol;
             let mut lane = div()
                 .id(("lane", i))
                 .debug_selector(|| format!("query-lane-{kind:?}"))
-                .w(px(186.))
-                .h_full()
-                .flex_none()
+                .size_full()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -173,6 +184,7 @@ impl Render for QueryBoard {
                 .rounded_md()
                 .bg(colors.surface)
                 .overflow_y_scroll()
+                .track_scroll(scroll)
                 .child(status.name.clone())
                 .on_drop(cx.listener(move |this, card: &QueryCard, window, cx| {
                     if card.kind != kind {
@@ -202,9 +214,18 @@ impl Render for QueryBoard {
                         })),
                 );
             }
-            board = board.child(lane);
+            board =
+                board.child(div().relative().w(px(186.)).h_full().flex_none().child(lane).child(olivin_ui::scrollbar(
+                    ("query-lane-bar", i),
+                    gpui::Axis::Vertical,
+                    scroll,
+                )));
         }
-        board
+        div().relative().size_full().child(board).child(olivin_ui::scrollbar(
+            "query-board-bar",
+            gpui::Axis::Horizontal,
+            &self.scroll,
+        ))
     }
 }
 

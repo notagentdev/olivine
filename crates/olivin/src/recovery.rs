@@ -718,7 +718,14 @@ impl Render for RecoveryView {
                                 .child(self.field.clone()),
                         ),
                     )
-                    .child(div().flex_1().overflow_hidden().child(self.notes_list(&theme, cx))),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(self.notes_list(&theme, cx))
+                            .child(olivin_ui::scrollbar("recovery-notes-bar", gpui::Axis::Vertical, &self.note_scroll)),
+                    ),
             )
             .child(
                 div()
@@ -726,7 +733,9 @@ impl Render for RecoveryView {
                     .w(px(200_f32.min(width / 3.)))
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(self.snapshots_list(&theme, cx)),
+                    .relative()
+                    .child(self.snapshots_list(&theme, cx))
+                    .child(olivin_ui::scrollbar("recovery-snapshots-bar", gpui::Axis::Vertical, &self.snapshot_scroll)),
             )
             .child(
                 div()
@@ -744,6 +753,8 @@ impl Render for RecoveryView {
                             .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
                             .children(self.text.clone()),
                     )
+                    .relative()
+                    .child(olivin_ui::scrollbar("recovery-preview-bar", gpui::Axis::Vertical, &self.text_scroll))
                     .child(
                         div()
                             .h(px(44.))
@@ -829,7 +840,7 @@ impl RecoveryView {
         (self.selected.as_ref(), self.text.as_ref().map(AsRef::as_ref))
     }
 
-    pub(crate) fn preview_scrolled_for_test(&self) -> bool {
-        self.text_scroll.offset().y < px(0.)
+    pub(crate) fn preview_offset_for_test(&self) -> gpui::Pixels {
+        self.text_scroll.offset().y
     }
 }

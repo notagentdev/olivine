@@ -45,6 +45,7 @@ fn parse(source: &str) -> Block {
 }
 
 struct TaskEmbed {
+    scroll: gpui::ScrollHandle,
     workspace: WeakEntity<Workspace>,
     block: Block,
     tab: Option<TaskTab>,
@@ -53,7 +54,8 @@ struct TaskEmbed {
 impl Workspace {
     pub(in crate::workspace) fn task_embed(source: &str, cx: &mut Context<Self>) -> HostView {
         let workspace = cx.weak_entity();
-        let view = cx.new(|_| TaskEmbed { workspace, block: parse(source), tab: None });
+        let view =
+            cx.new(|_| TaskEmbed { workspace, block: parse(source), tab: None, scroll: gpui::ScrollHandle::new() });
         HostView { view: view.into(), height: px(360.) }
     }
 }
@@ -79,17 +81,23 @@ impl Render for TaskEmbed {
             .debug_selector(|| "tasknotes-view".into())
             .child(div().flex_1().min_h_0().children(self.tab.as_ref().map(|tab| document(tab, cx))))
             .when(!self.block.errors.is_empty(), |d| {
-                d.child(
-                    div()
-                        .id("tasknotes-errors")
-                        .max_h(px(90.))
-                        .overflow_y_scroll()
-                        .debug_selector(|| "tasknotes-errors".into())
-                        .text_color(olivin_ui::theme(cx).error)
-                        .children(
-                            self.block.errors.iter().map(|line| div().child(format!("Unknown tasknotes line: {line}"))),
-                        ),
-                )
+                d.relative()
+                    .child(
+                        div()
+                            .id("tasknotes-errors")
+                            .max_h(px(90.))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .debug_selector(|| "tasknotes-errors".into())
+                            .text_color(olivin_ui::theme(cx).error)
+                            .children(
+                                self.block
+                                    .errors
+                                    .iter()
+                                    .map(|line| div().child(format!("Unknown tasknotes line: {line}"))),
+                            ),
+                    )
+                    .child(olivin_ui::scrollbar("tasknotes-errors-bar", gpui::Axis::Vertical, &self.scroll))
             })
     }
 }

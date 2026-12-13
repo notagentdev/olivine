@@ -211,7 +211,13 @@ impl<T: 'static> Modal<T> {
                         .px(px(EDGE))
                         .h(px(count.min(VISIBLE_ROWS) as f32 * ROW_HEIGHT))
                         .overflow_hidden()
-                        .child(list.track_scroll(self.scroll.clone()).h_full()),
+                        .relative()
+                        .child(list.track_scroll(self.scroll.clone()).h_full())
+                        .child(olivin_ui::scrollbar(
+                            SharedString::from(format!("{name}-bar")),
+                            gpui::Axis::Vertical,
+                            &self.scroll,
+                        )),
                 )
             })
             .children(question.map(|text| named(div().px(px(EDGE + 4.)).py_2().child(text), "switcher-question")))

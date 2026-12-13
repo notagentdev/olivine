@@ -32,6 +32,7 @@ impl Snapshot {
 }
 
 pub(super) struct State {
+    scroll: gpui::ScrollHandle,
     snapshot: Option<Snapshot>,
     busy: bool,
     probe: Option<Task<()>>,
@@ -44,6 +45,7 @@ pub(super) struct State {
 impl State {
     pub(super) fn new(now: Instant) -> Self {
         Self {
+            scroll: gpui::ScrollHandle::new(),
             snapshot: None,
             busy: false,
             probe: None,
@@ -261,9 +263,22 @@ impl Workspace {
         )
     }
 
-    pub(super) fn git_panel(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn git_panel(&self, cx: &mut Context<Self>) -> Div {
+        div().relative().size_full().child(self.git_content(cx)).child(olivin_ui::scrollbar(
+            "git-bar",
+            gpui::Axis::Vertical,
+            &self.git.scroll,
+        ))
+    }
+
+    fn git_content(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let colors = theme(cx).clone();
-        let panel = named(div(), "git-panel").size_full().overflow_y_scroll().p_3().text_size(FONT_UI_SMALL);
+        let panel = named(div(), "git-panel")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.git.scroll)
+            .p_3()
+            .text_size(FONT_UI_SMALL);
         let Some(snapshot) = &self.git.snapshot else { return panel.child("Reading Git status…") };
         let status = match &snapshot.status {
             Ok(status) => status,

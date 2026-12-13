@@ -33,6 +33,7 @@ enum Sort {
 
 #[derive(Default)]
 pub(crate) struct AllProperties {
+    scroll: gpui::UniformListScrollHandle,
     pub(crate) shown: bool,
     sort: Sort,
     sort_menu: bool,
@@ -179,7 +180,7 @@ impl AllProperties {
         let panel = cx.entity().downgrade();
         #[cfg(test)]
         let drawn = self.drawn.clone();
-        named(div().flex_1().overflow_hidden(), "properties-all-list")
+        named(div().relative().flex_1().overflow_hidden(), "properties-all-list")
             .child(
                 uniform_list("properties-all-rows", rows.len(), move |range: Range<usize>, _, _| {
                     let elements: Vec<_> =
@@ -188,8 +189,10 @@ impl AllProperties {
                     drawn.set(drawn.get() + elements.len());
                     elements
                 })
+                .track_scroll(self.scroll.clone())
                 .h_full(),
             )
+            .child(olivin_ui::scrollbar("properties-all-bar", gpui::Axis::Vertical, &self.scroll))
             .children(self.row_menu.as_ref().map(|(position, key, notes)| {
                 let (key, notes) = (key.clone(), *notes);
                 deferred(

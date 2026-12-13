@@ -498,6 +498,8 @@ pub(crate) struct HotRow {
 }
 
 pub(crate) struct SettingsView {
+    sections_scroll: gpui::ScrollHandle,
+    body_scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     /// Takes the focus while a key is awaited.
     capture: FocusHandle,
@@ -590,6 +592,8 @@ impl SettingsView {
         Self {
             focus: cx.focus_handle(),
             capture: cx.focus_handle(),
+            sections_scroll: gpui::ScrollHandle::new(),
+            body_scroll: gpui::ScrollHandle::new(),
             section: Section::General,
             editor_mode: initial.editor_mode,
             editor_options: initial.editor_options,
@@ -1198,6 +1202,7 @@ impl SettingsView {
             .p(px(8.))
             .gap(px(12.))
             .overflow_y_scroll()
+            .track_scroll(&self.sections_scroll)
             .border_r_1()
             .border_color(colors.border)
             .child(self.field(FieldId::Search, window, cx).w_full().h(px(30.)).flex_shrink_0().on_mouse_down(
@@ -1358,6 +1363,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
                     .p(px(24.))
                     .when(!searching, |body| {
                         body.child(
@@ -1403,8 +1409,11 @@ impl Render for SettingsView {
                 blur_radius: px(24.),
                 spread_radius: px(0.),
             }])
+            .relative()
             .child(sections)
+            .child(olivin_ui::scrollbar("settings-sections-bar", gpui::Axis::Vertical, &self.sections_scroll))
             .child(content)
+            .child(olivin_ui::scrollbar("settings-body-bar", gpui::Axis::Vertical, &self.body_scroll))
             // The element that takes the focus while a key is awaited.
             .child(div().track_focus(&self.capture).when(capturing, |this| this.key_context("Capturing")).on_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
