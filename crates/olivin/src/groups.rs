@@ -11,7 +11,7 @@ const MIN_WIDTH: f32 = 240.;
 pub(super) const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct GroupId(usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1007,13 +1007,7 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
         let document = tab.and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(
-                div()
-                    .size_full()
-                    .when_some(self.text_family(), |note, family| note.font_family(family))
-                    .child(view.clone())
-                    .into_any_element(),
-            ),
+            TabKind::Note(view) => Some(self.toolbar_document(group.id, view, window, cx).into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
@@ -1078,7 +1072,10 @@ impl Workspace {
             })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {
-                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, false, cx)),
+                TabKind::Base(base) if base.current().is_some() => {
+                    Some(Self::base_toolbar(base, false, cx).into_any_element())
+                }
+                TabKind::Note(view) => self.toolbar_top(group.id, view, window, cx),
                 _ => None,
             }))
             .child(body);

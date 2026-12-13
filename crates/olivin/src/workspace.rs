@@ -85,6 +85,8 @@ mod terminal_tab;
 #[cfg(test)]
 #[path = "terminal_tab_tests.rs"]
 mod terminal_tab_tests;
+#[path = "toolbar/mod.rs"]
+pub(crate) mod toolbar;
 #[path = "unique.rs"]
 mod unique;
 #[path = "unlinked.rs"]
@@ -512,6 +514,7 @@ pub struct Workspace {
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
+    toolbar: toolbar::State,
     git: git::State,
     recovery: recovery::Recovery,
     slides: Option<slides::Slides>,
@@ -744,6 +747,7 @@ impl Workspace {
             board_urls: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
+            toolbar: Default::default(),
             git: git::State::new(cx.background_executor().now()),
             search: None,
             board_open: false,
@@ -984,6 +988,7 @@ impl Workspace {
         match kind {
             TabKind::Note(view) => {
                 Self::observe_web_cover(view, cx);
+                cx.observe(view, |this, view, cx| this.toolbar_changed(view, cx)).detach();
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
                     this.editor_event(view, event, window, cx)
                 })
@@ -1686,6 +1691,7 @@ impl Workspace {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         cx.set_global(crate::Translucent(settings.translucent_window));
         cx.set_global(crate::FileIcons(settings.file_icons));
+        self.toolbar.config = settings.editing_toolbar.clone();
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.set_legacy_right_tab(settings.right_tab);
@@ -1731,7 +1737,7 @@ impl Workspace {
 
     /// Whether the ribbon is drawn; the settings file says, the default is yes.
     fn ribbon_shown(&self) -> bool {
-        self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
+        !self.toolbar_focused() && self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
     }
 
     fn ribbon_button_shown(&self, name: &str) -> bool {
@@ -1761,6 +1767,7 @@ impl Workspace {
         settings.vim_keys = self.vim_keys;
         settings.convert_pasted_html = self.convert_pasted_html;
         settings.file_icons = crate::file_icons(cx);
+        settings.editing_toolbar = self.toolbar.config.clone();
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -2443,6 +2450,7 @@ impl Workspace {
                 "status",
             )
             .children(entries)
+            .children(self.toolbar_status(cx))
             .children(mode)
             .children(vim)
             .children(git)
@@ -2486,6 +2494,7 @@ impl Workspace {
 
     /// Takes the modal off the screen and gives the keys back to the active tab.
     fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.toolbar.dialog.take();
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
         let property_rename = self.property_rename.dialog.take();
@@ -2494,6 +2503,7 @@ impl Workspace {
         let about = self.about.take();
         let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
+            && dialog.is_none()
             && switcher.is_none()
             && layouts.is_none()
             && property_rename.is_none()
@@ -2619,6 +2629,7 @@ impl Workspace {
                 .unwrap_or_default(),
             mode_in_status: self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status),
             file_icons: crate::file_icons(cx),
+            editing_toolbar: self.toolbar.config.clone(),
             inline_title: self.inline_title,
             focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
@@ -2730,6 +2741,7 @@ impl Workspace {
                     settings.mode_in_status = *on;
                 }
             }
+            SettingsEvent::Toolbar(config) => self.toolbar.config = (**config).clone(),
             SettingsEvent::FileIcons(on) => {
                 cx.set_global(crate::FileIcons(*on));
                 cx.refresh_windows();
@@ -3721,7 +3733,8 @@ impl Workspace {
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
-            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
             self.header(&widths, window, cx),
@@ -3737,7 +3750,11 @@ impl Workspace {
             self.splitter(Splitter::Links, "splitter-right", cx),
         );
 
-        Self::base_actions(Self::web_actions(div(), cx), cx)
+        let isolated = self.toolbar.note && self.note_shown();
+        crate::commands::toolbar_actions(Self::base_actions(Self::web_actions(div(), cx), cx), cx)
+            .capture_key_down(
+                cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.toolbar_key(event, window, cx)),
+            )
             .flex()
             .flex_col()
             .size_full()
@@ -3755,6 +3772,7 @@ impl Workspace {
                     && self.move_file.is_none()
                     && self.delete_file.is_none()
                     && self.about.is_none()
+                    && self.toolbar.dialog.is_none()
                     && self.board_picker.is_none(),
                 |this| this.key_context(keys::CONTEXT),
             )
@@ -3939,7 +3957,7 @@ impl Workspace {
             .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
                 this.jump_to_group(window, cx);
             }))
-            .child(header)
+            .when(!isolated, |root| root.child(header))
             .child(
                 div()
                     .flex()
@@ -3959,7 +3977,7 @@ impl Workspace {
                         )
                         .child(left_splitter)
                     })
-                    .child(centre)
+                    .child(if isolated { self.isolated_note(window, cx) } else { centre })
                     .when(links_shown, |this| {
                         this.child(right_splitter)
                             .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
@@ -3986,6 +4004,7 @@ impl Workspace {
             .children(board_menu)
             .children(base_menu)
             .children(tab_menu)
+            .children(self.toolbar_menu(cx))
             .children(self.settings_view.clone())
             .children(self.recovery.view.clone())
             .children(self.about.clone())

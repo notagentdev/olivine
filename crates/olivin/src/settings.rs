@@ -192,6 +192,7 @@ pub(crate) struct Settings {
     pub ribbon_order: Vec<&'static str>,
     pub mode_in_status: bool,
     pub file_icons: bool,
+    pub editing_toolbar: crate::workspace::toolbar::Config,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub link_format: LinkFormat,
@@ -254,6 +255,7 @@ impl Default for Settings {
             ribbon_order: Vec::new(),
             mode_in_status: false,
             file_icons: true,
+            editing_toolbar: Default::default(),
             inline_title: false,
             focus_new_tabs: true,
             link_format: LinkFormat::default(),
@@ -416,6 +418,11 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         },
         mode_in_status: flag("mode_in_status", false),
         file_icons: flag("file_icons", true),
+        editing_toolbar: json
+            .get("editing_toolbar")
+            .cloned()
+            .and_then(crate::workspace::toolbar::Config::parse)
+            .unwrap_or_default(),
         inline_title: flag("inline_title", false),
         focus_new_tabs: flag("focus_new_tabs", true),
         link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
@@ -527,6 +534,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
         fields.insert("file_icons".into(), settings.file_icons.into());
+        fields.insert("editing_toolbar".into(), serde_json::json!(settings.editing_toolbar));
         fields.insert("inline_title".into(), settings.inline_title.into());
         fields.insert("indent_visual_width".into(), settings.indent_visual_width.into());
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
