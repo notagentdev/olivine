@@ -59,6 +59,11 @@ fn embed_of(
     }
 }
 
+/// Height shared by live readers in notes and link previews.
+pub(crate) fn pdf_height(heading: Option<&str>) -> f32 {
+    heading.and_then(|heading| olivin_pdf::links::Fragment::parse(heading).height).unwrap_or(400) as f32
+}
+
 /// Whether the editor can draw this file as a picture.
 pub(crate) fn picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|extension| PICTURES.contains(&extension.to_ascii_lowercase().as_str()))

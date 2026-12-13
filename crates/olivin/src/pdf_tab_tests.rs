@@ -2,6 +2,7 @@ use super::*;
 use crate::ui_tests::{Fixture, active_path, click, opening, repaint, row_of, start, workspace};
 use gpui::TestAppContext;
 use olivin_pdf::layout::Position;
+use olivin_pdf::links::Fragment;
 
 #[gpui::test]
 fn a_pdf_tab_routes_reader_events(cx: &mut TestAppContext) {

@@ -387,6 +387,9 @@ impl Render for FileView {
 impl Workspace {
     /// Reads the file of every tab that shows `path` again.
     pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        for view in self.pdf.live().filter(|view| &view.read(cx).path == path).collect::<Vec<_>>() {
+            view.update(cx, |view, cx| view.reload(cx));
+        }
         for tab in &self.tabs {
             if let (TabKind::File(view), Some(shown)) = (&tab.kind, tab.path())
                 && shown == path
