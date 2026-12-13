@@ -5,6 +5,53 @@ use olivin_pdf::layout::Position;
 use olivin_pdf::links::Fragment;
 
 #[gpui::test]
+fn a_pdf_preview_opens_the_same_fragment_in_a_tab(cx: &mut TestAppContext) {
+    use gpui::{point, px};
+    use olivin_core::{Link, LinkKind};
+    use olivin_editor::{EditorEvent, HoveredLink};
+    let fixture = Fixture::new(&[("a.md", "see [[Paper.pdf]]"), ("Paper.pdf", "bad")]);
+    let mut launch = opening(&fixture);
+    launch.open.push("a.md".into());
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let editor = ws.read_with(cx, |ws, _| ws.note_for_test().unwrap().clone());
+    let heading = "page=3&height=240";
+    let link = Link {
+        target: "Paper.pdf".into(),
+        heading: Some(heading.into()),
+        kind: LinkKind::Wiki,
+        alias: None,
+        embed: false,
+        range: 0..0,
+    };
+    editor.update(cx, |_, cx| {
+        cx.emit(EditorEvent::LinkHovered(Some(HoveredLink {
+            link,
+            from: None,
+            at: point(px(200.), px(150.)),
+            secondary: true,
+        })))
+    });
+    repaint(cx);
+    crate::ui_tests::advance(cx, 310);
+    let pending = ws.read_with(cx, |ws, cx| {
+        let file = ws.pdf.live().next().unwrap();
+        let reader = file.read(cx).pdf().unwrap().read(cx);
+        assert!(reader.options.embedded);
+        reader.pending.clone()
+    });
+    assert_eq!(pending, Some(Fragment::parse(heading)));
+    click(cx, "page-preview-title");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Paper.pdf"));
+    ws.read_with(cx, |ws, cx| {
+        let reader = ws.active_pdf_file().unwrap().read(cx).pdf().unwrap().read(cx);
+        assert!(!reader.options.embedded);
+        assert_eq!(reader.pending, pending);
+    });
+}
+
+#[gpui::test]
 fn a_pdf_tab_routes_reader_events(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Paper.PDF", "damaged"), ("Source.md", "note")]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));
