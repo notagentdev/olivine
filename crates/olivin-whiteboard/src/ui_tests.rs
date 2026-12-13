@@ -1159,6 +1159,18 @@ fn a_file_card_shows_its_name_and_the_start_of_its_note(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn picture_status_keeps_the_file_name(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("Photos/Sky.png"), cx);
+    place(&view, cx, camera());
+    for message in ["Loading…", "Cannot read this file"] {
+        view.update(cx, |view, cx| view.set_image_messages([("Photos/Sky.png".into(), message.into())].into(), cx));
+        repaint(&view, cx);
+        assert!(text_size(&view, cx, "Sky.png").is_some());
+        assert!(text_size(&view, cx, message).is_some());
+    }
+}
+
+#[gpui::test]
 fn a_file_card_without_text_shows_its_name_alone(cx: &mut TestAppContext) {
     let (view, cx) = open(file_board("Notes/Ideas.md"), cx);
     // The texts of a vault need not hold every card's path.

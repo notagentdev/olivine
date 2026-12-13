@@ -21,12 +21,13 @@ pub use links::LinkDirection;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign, TextRun, Window,
-    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
+    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, TextAlign,
+    TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
@@ -138,6 +139,8 @@ pub struct WhiteboardView {
     text: Rc<RefCell<HashMap<String, Shaped>>>,
     /// The opening text of file cards, by the path written in the document.
     file_texts: Rc<RefCell<HashMap<String, String>>>,
+    file_images: Rc<HashMap<String, Arc<RenderImage>>>,
+    image_messages: Rc<HashMap<String, String>>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
     history: History,
@@ -247,12 +250,20 @@ pub fn init(cx: &mut App) {
 
 impl WhiteboardView {
     pub fn new(doc: CanvasDoc, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|view, cx| {
+            for image in view.file_images.values() {
+                cx.drop_image(image.clone(), None);
+            }
+        })
+        .detach();
         Self {
             doc,
             camera: Rc::new(Cell::new(None)),
             bounds: Rc::new(RefCell::new(Bounds::default())),
             text: Rc::new(RefCell::new(HashMap::new())),
             file_texts: Rc::new(RefCell::new(HashMap::new())),
+            file_images: Rc::default(),
+            image_messages: Rc::default(),
             selected: Vec::new(),
             drag: None,
             history: History::new(),
@@ -342,6 +353,23 @@ impl WhiteboardView {
     /// A card whose path is not in `texts` shows its name alone.
     pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>) {
         *self.file_texts.borrow_mut() = texts;
+        cx.notify();
+    }
+
+    /// Pictures keyed by file and optional subpath, like the texts of note cards.
+    pub fn set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx: &mut Context<Self>) {
+        for (key, old) in self.file_images.iter() {
+            if !images.get(key).is_some_and(|new| Arc::ptr_eq(old, new)) {
+                cx.drop_image(old.clone(), None);
+            }
+        }
+        self.file_images = Rc::new(images);
+        cx.notify();
+    }
+
+    /// Status of cards still loading or whose image could not be read.
+    pub fn set_image_messages(&mut self, messages: HashMap<String, String>, cx: &mut Context<Self>) {
+        self.image_messages = Rc::new(messages);
         cx.notify();
     }
 
@@ -1033,6 +1061,8 @@ impl Render for WhiteboardView {
         let camera = self.camera.clone();
         let text = self.text.clone();
         let file_texts = self.file_texts.clone();
+        let images = self.file_images.clone();
+        let messages = self.image_messages.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
         let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
@@ -1106,6 +1136,8 @@ impl Render for WhiteboardView {
                             guides,
                             text: &mut cache,
                             texts: &file_texts,
+                            images: &images,
+                            messages: &messages,
                         }
                         .paint(&doc, window, cx);
                     },
@@ -1317,6 +1349,8 @@ struct Board<'a> {
     guides: Vec<snap::Guide>,
     text: &'a mut HashMap<String, Shaped>,
     texts: &'a HashMap<String, String>,
+    images: &'a HashMap<String, Arc<RenderImage>>,
+    messages: &'a HashMap<String, String>,
 }
 
 /// One run of text in a card: what to shape, and where it may show.
@@ -1529,7 +1563,16 @@ impl Board<'_> {
                 // mutable use of the shape cache below.
                 let texts = self.texts;
                 let key = cards::text_key(body, node.subpath.as_deref());
-                let note = texts.get(key.as_ref()).map_or("", |text| card_body(text));
+                if let Some(image) = self.images.get(key.as_ref()) {
+                    let bounds = gpui::ObjectFit::Contain.get_bounds(inner, image.size(0));
+                    let _ = window.paint_image(bounds, Default::default(), image.clone(), 0, false);
+                    return;
+                }
+                let note = self
+                    .messages
+                    .get(key.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or_else(|| texts.get(key.as_ref()).map_or("", |text| card_body(text)));
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,
