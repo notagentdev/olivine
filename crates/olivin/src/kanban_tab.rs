@@ -1,10 +1,10 @@
 //! A Kanban board in a note tab (`docs/contracts.md`, "Stage 13: Kanban", "olivin: the board in a note tab").
 
-use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, Window};
+use gpui::{AnyElement, App, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, Window};
 use olivin_core::{Edit, VaultPath};
-use olivin_kanban::Board;
 use olivin_kanban::codec::{self, Indent};
 use olivin_kanban::settings::{self, Map};
+use olivin_kanban::{Board, BoardFormat};
 use olivin_kanban_view::{KanbanEvent, KanbanView};
 
 use super::{TabKind, Workspace};
@@ -17,13 +17,86 @@ mod cards;
 #[path = "kanban_tab_tests.rs"]
 mod kanban_tab_tests;
 
-/// The commands `kanban:*` (each with an action of this file's own `gpui::actions!`).
-pub(crate) static COMMANDS: &[Command] = &[];
+macro_rules! commands {
+    ($($action:ident, $id:literal, $title:literal;)*) => {
+        mod actions { gpui::actions!(olivin, [$($action),*]); }
+        pub(crate) static COMMANDS: &[Command] = &[$(Command {
+            id: concat!("kanban:", $id),
+            title: concat!("Kanban: ", $title),
+            key: None,
+            action: || Box::new(actions::$action),
+        }),*];
+    };
+}
+
+commands! {
+    ToggleKanban, "toggle-view", "Toggle board and Markdown";
+    NewKanban, "new-board", "New board";
+    ConvertToKanban, "convert-to-board", "Convert empty note to board";
+    AddKanbanLane, "add-lane", "Add lane";
+    ArchiveKanbanCards, "archive-completed", "Archive completed cards";
+    OpenKanbanSettings, "open-settings", "Open board settings";
+    KanbanBoard, "view-board", "View as board";
+    KanbanList, "view-list", "View as list";
+    KanbanTable, "view-table", "View as table";
+}
 
 impl Workspace {
     /// The listeners of the actions of [`COMMANDS`] on the root of the workspace.
-    pub(super) fn kanban_actions(root: Div, _cx: &Context<Self>) -> Div {
+    pub(super) fn kanban_actions(root: Div, cx: &Context<Self>) -> Div {
+        use actions::*;
+        let root = root
+            .on_action(cx.listener(|this, _: &ToggleKanban, window, cx| {
+                if let Some(index) = this.active {
+                    this.toggle_kanban(index, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewKanban, window, cx| this.create_kanban(None, window, cx)))
+            .on_action(cx.listener(|this, _: &ConvertToKanban, window, cx| this.convert_to_kanban(window, cx)));
+        macro_rules! board_action {
+            ($root:ident, $action:ty, $callback:expr) => {
+                let $root = $root.on_action(cx.listener(|this, _: &$action, window, cx| {
+                    if let Some(TabKind::Kanban(view)) = this.active.and_then(|i| this.tabs.get(i)).map(|tab| &tab.kind)
+                    {
+                        view.update(cx, |view, cx| ($callback)(view, window, cx));
+                    }
+                }));
+            };
+        }
+        board_action!(root, AddKanbanLane, KanbanView::add_lane);
+        board_action!(root, ArchiveKanbanCards, |view: &mut KanbanView, _, cx| view.archive_completed(cx));
+        board_action!(root, OpenKanbanSettings, olivin_kanban_view::preferences::open);
+        board_action!(root, KanbanBoard, |view: &mut KanbanView, window, cx| view.set_format(
+            BoardFormat::Board,
+            window,
+            cx
+        ));
+        board_action!(root, KanbanList, |view: &mut KanbanView, window, cx| view.set_format(
+            BoardFormat::List,
+            window,
+            cx
+        ));
+        board_action!(root, KanbanTable, |view: &mut KanbanView, window, cx| view.set_format(
+            BoardFormat::Table,
+            window,
+            cx
+        ));
         root
+    }
+
+    fn convert_to_kanban(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.active else { return };
+        let Some(TabKind::Note(editor)) = self.tabs.get(index).map(|tab| &tab.kind) else { return };
+        let editor = editor.clone();
+        let old = editor.read(cx).text();
+        if !old.trim().is_empty() {
+            return self.report("Only an empty note can be converted to a board", cx);
+        }
+        let edit = Edit { range: 0..old.len(), text: codec::new_board() };
+        if editor.update(cx, |editor, cx| editor.edit(&edit, cx)) {
+            self.note_changed(index, &editor, cx);
+            self.toggle_kanban(index, window, cx);
+        }
     }
 
     /// A board view for a note whose text is a board, unless this tab shows it as Markdown (F01).

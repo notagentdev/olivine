@@ -139,6 +139,7 @@ pub(crate) enum MenuAction {
     NewFolder(Option<VaultPath>),
     NewCanvas(Option<VaultPath>),
     NewBase(VaultPath),
+    NewBoard(VaultPath),
     /// Whether the row is bookmarked already decides the label.
     Bookmark {
         path: VaultPath,
@@ -169,6 +170,7 @@ impl MenuAction {
             Self::NewCanvas(Some(_)) => "New whiteboard here",
             Self::NewCanvas(None) => "New whiteboard",
             Self::NewBase(_) => "New base",
+            Self::NewBoard(_) => "New board",
             Self::Bookmark { bookmarked: false, .. } => "Bookmark",
             Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
@@ -775,6 +777,7 @@ impl Sidebar {
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
             MenuAction::NewCanvas(path) => cx.emit(SidebarEvent::NewCanvasIn(path.clone())),
             MenuAction::NewBase(path) => cx.emit(SidebarEvent::NewBaseIn(path.clone())),
+            MenuAction::NewBoard(path) => cx.emit(SidebarEvent::NewBoardIn(path.clone())),
             MenuAction::Bookmark { path, is_dir, .. } => {
                 cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
             }
@@ -929,6 +932,7 @@ fn menu_actions(
             MenuAction::Rename(path.clone()),
             MenuAction::Delete(path.clone()),
             MenuAction::NewBase(path.clone()),
+            MenuAction::NewBoard(path.clone()),
         ];
     }
     let mut actions = vec![
@@ -1430,6 +1434,7 @@ mod tests {
                 "Rename",
                 "Delete",
                 "New base",
+                "New board",
             ]
         );
         assert_eq!(
@@ -1697,6 +1702,7 @@ mod ui_tests {
                 "Rename",
                 "Delete",
                 "New base",
+                "New board",
             ]
         );
 

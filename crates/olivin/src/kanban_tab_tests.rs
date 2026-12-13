@@ -6,7 +6,7 @@ use olivin_vault::VaultEvent;
 
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, disk, opening, path, start, workspace};
+use crate::ui_tests::{Fixture, click, disk, opening, path, repaint, right_click, row_of, start, workspace};
 
 const BOARD: &str = "---\nkanban-plugin: board\n---\n\n## Todo\n\n- [ ] First\n";
 
@@ -87,4 +87,52 @@ fn board_picker_moves_card_between_two_notes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert!(disk(&fixture, "Other.md").contains("First"));
     assert!(!disk(&fixture, "Work.md").contains("First"));
+}
+
+fn command(cx: &mut VisualTestContext, title: &str) {
+    cx.simulate_keystrokes("secondary-p");
+    repaint(cx);
+    cx.simulate_input(&format!("Kanban: {title}"));
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+}
+
+#[gpui::test]
+fn convert_empty_note_toggle_header_and_change_layout(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", "")]);
+    let (ws, cx) = open(cx, &fixture);
+    command(cx, "Convert empty note to board");
+    active(&ws, cx);
+    click(cx, "kanban-toggle");
+    cx.read(|app| assert!(ws.read(app).active_note().is_some()));
+    click(cx, "kanban-toggle");
+    let view = active(&ws, cx);
+    for (title, format) in [
+        ("View as list", BoardFormat::List),
+        ("View as table", BoardFormat::Table),
+        ("View as board", BoardFormat::Board),
+    ] {
+        command(cx, title);
+        cx.read(|app| assert_eq!(view.read(app).board().format, format));
+    }
+    command(cx, "Open board settings");
+    cx.read(|app| assert!(view.read(app).preferences.is_some()));
+}
+
+#[gpui::test]
+fn folder_menu_and_command_create_numbered_boards_without_converting_text(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", "not empty"), ("Plans/Idea.md", "Idea")]);
+    let (ws, cx) = open(cx, &fixture);
+    command(cx, "Convert empty note to board");
+    cx.read(|app| assert!(ws.read(app).active_note().is_some()));
+    let row = row_of(cx, &ws, "Plans");
+    right_click(cx, &row);
+    let item = cx.read(|app| {
+        ws.read(app).sidebar.read(app).menu_for_test().iter().position(|label| *label == "New board").unwrap()
+    });
+    click(cx, &format!("menu-item-{item}"));
+    assert!(codec::is_board(&disk(&fixture, "Plans/Untitled Kanban.md")));
+    command(cx, "New board");
+    assert!(codec::is_board(&disk(&fixture, "Plans/Untitled Kanban 1.md")));
 }
