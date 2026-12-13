@@ -40,6 +40,12 @@ pub struct CardFacts {
     pub display_date_time: Option<String>,
 }
 
+impl CardFacts {
+    pub fn priority(&self) -> Option<&str> {
+        self.tasks.iter().find(|f| f.key == "priority").map(|f| f.value.trim_end_matches('\u{fe0f}'))
+    }
+}
+
 pub fn facts(card: &Card, date_trigger: &str, time_trigger: &str) -> CardFacts {
     let text = &card.text;
     let note = olivin_markdown::parse(text);

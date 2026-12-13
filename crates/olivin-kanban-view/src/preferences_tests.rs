@@ -68,6 +68,8 @@ fn board_inherits_and_emits_only_overrides(cx: &mut TestAppContext) {
     assert!(!board.read_with(cx, |b, _| b.settings.show_checkboxes));
     click(&form, cx, "olivin-completed-date");
     assert!(board.read_with(cx, |b, _| b.settings.completed_date));
+    click(&form, cx, "olivin-card-colors");
+    assert!(board.read_with(cx, |b, _| b.settings.card_colors));
     click(&form, cx, "close");
     assert!(board.read_with(cx, |b, _| b.preferences.is_none()));
 }

@@ -937,6 +937,27 @@ fn color(d: Stateful<Div>, fg: Option<&str>, bg: Option<&str>) -> Stateful<Div> 
     d.when_some(fg.and_then(|c| Rgba::try_from(c).ok()), |d, c| d.text_color(c))
         .when_some(bg.and_then(|c| Rgba::try_from(c).ok()), |d, c| d.bg(c))
 }
+fn card_color(f: &CardFacts, s: &Settings, cx: &App) -> Option<Hsla> {
+    if !s.card_colors {
+        return None;
+    }
+    if let Some(rule) =
+        s.tag_colors.iter().find(|rule| f.tags.iter().any(|tag| tag == rule.tag_key.trim_start_matches('#')))
+    {
+        return Rgba::try_from(rule.color.as_str())
+            .or_else(|_| Rgba::try_from(rule.background_color.as_str()))
+            .ok()
+            .map(Into::into);
+    }
+    let t = theme(cx);
+    match f.priority()? {
+        "🔺" | "⏫" => Some(t.error),
+        "🔼" => Some(t.warning),
+        "🔽" | "⏬" => Some(t.success),
+        _ => None,
+    }
+}
+
 fn card_element(
     view: &mut KanbanView,
     at: Address,
@@ -1003,6 +1024,9 @@ fn card_element(
         .id(("card", j))
         .debug_selector(|| format!("card-{i}-{j}"))
         .group("card")
+        .when_some(card_color(&f, s, cx), |d, color| {
+            d.relative().child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(color))
+        })
         .hover(move |d| d.border_color(t.accent))
         .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, w, cx| v.popup(Menu::Card(at), w, cx)))
         .on_mouse_down(

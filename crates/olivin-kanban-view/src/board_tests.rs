@@ -247,6 +247,29 @@ fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
     assert_eq!(ui.board().archive.len(), 2);
 }
 #[gpui::test]
+fn card_bar_prefers_first_rule_then_priority(cx: &mut TestAppContext) {
+    use olivin_kanban::settings::TagColor;
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "#later #first 🔺".into();
+    let settings = Settings {
+        card_colors: true,
+        tag_colors: vec![
+            TagColor { tag_key: "#first".into(), color: "#ff0000".into(), background_color: String::new() },
+            TagColor { tag_key: "later".into(), color: "#000000".into(), background_color: String::new() },
+        ],
+        ..Settings::default()
+    };
+    let ui = open(board.clone(), settings.clone(), cx);
+    ui.cx.update(|_, cx| {
+        let mut f = super::project(&board.lanes[0].cards[0], &settings);
+        assert_eq!(super::card_color(&f, &settings, cx), Some(gpui::rgb(0xff0000).into()));
+        f.tags.clear();
+        assert_eq!(super::card_color(&f, &settings, cx), Some(super::theme(cx).error));
+        assert_eq!(super::card_color(&f, &Settings::default(), cx), None);
+    });
+}
+
+#[gpui::test]
 fn completion_date_on_click_and_drag(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings { completed_date: true, show_checkboxes: true, ..Settings::default() }, cx);
     let stamp = format!(" ✅ {}", super::Local::now().date_naive());

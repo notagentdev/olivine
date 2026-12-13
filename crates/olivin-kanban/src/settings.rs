@@ -181,6 +181,7 @@ macro_rules! settings {
 }
 
 settings! {
+    "olivin-card-colors" => card_colors: bool = false;
     "olivin-completed-date" => completed_date: bool = false;
     "show-checkboxes" => show_checkboxes: bool = false;
     "new-line-trigger" => new_line_trigger: NewLineTrigger = NewLineTrigger::ShiftEnter;
