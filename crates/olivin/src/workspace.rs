@@ -2975,6 +2975,13 @@ impl Workspace {
         }
     }
 
+    pub(crate) fn open_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(PanelKind::Search, window, cx);
+        if let Some(panel) = &self.search {
+            panel.update(cx, |panel, cx| panel.set_query(query, cx));
+        }
+    }
+
     fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.panel_shown(PanelKind::Search) {
             self.dismiss_search(window, cx);
