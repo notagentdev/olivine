@@ -5678,6 +5678,13 @@ its checkbox sends `EditorEvent::Suggest(Some(SuggestRequest { kind: SuggestKind
 token before the caret as `query` and the whole line as `line`; the host answers with `set_suggestions`; taking one
 replaces the token (`suggest.rs`, declared). Enter with no suggestion selected is an ordinary newline (T24).
 
+### olivin-markdown: task boxes with any status (T01, T19)
+
+`Task` gets `pub symbol: char`: the character between the brackets (`' '` for `[ ]`). A list item whose text starts
+with `[c]` and one character `c` that is not a line break and not `]`, followed by a space or the end of the line, is
+a task item, as in Obsidian: `[/]`, `[-]`, `[>]`, `[!]` too, not only `[ ]` and `[x]`. `done` stays true for `x` and
+`X` only; what another symbol means is the host's (`olivin-tasks` statuses).
+
 ### olivin: task statuses and suggestions in notes (after the editor part)
 
 `task_state.rs` (declared): `connect_note_tasks` gives every note editor the statuses of `Settings::tasks` and the
