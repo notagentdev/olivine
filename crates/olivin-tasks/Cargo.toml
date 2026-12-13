@@ -12,4 +12,9 @@ workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 olivin-core.workspace = true
 serde_json.workspace = true
+chrono-tz = "0.10"
 fancy-regex = "0.16.2"
+regex = "1"
+rrule = "0.14"
+saphyr = "0.4.1"
+uuid = { version = "1", features = ["v4"] }
