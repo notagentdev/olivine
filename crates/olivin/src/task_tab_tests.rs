@@ -12,6 +12,34 @@ fn command(cx: &mut VisualTestContext, id: &str) {
 }
 
 #[gpui::test]
+fn priority_dialog_and_search_jump_to_source(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("a.md", "- [ ] Read\n- [ ] Write")]);
+    let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
+    let ws = workspace(cx, &root);
+    command(cx, "tasks:priority-high");
+    cx.read(|app| {
+        let w = ws.read(app);
+        assert!(w.task_source(&w.active_note().unwrap(), app).unwrap().contains('⏫'));
+    });
+    for id in ["tasks:edit", "tasks:quick-search"] {
+        command(cx, id);
+        cx.read(|app| assert!(ws.read(app).tasks.dialog.is_some()));
+        cx.simulate_keystrokes("escape");
+        repaint(cx);
+        cx.read(|app| assert!(ws.read(app).tasks.dialog.is_none()));
+    }
+    command(cx, "tasks:quick-search");
+    cx.simulate_keystrokes("down up down enter");
+    repaint(cx);
+    cx.read(|app| {
+        let w = ws.read(app);
+        assert!(w.tasks.dialog.is_none());
+        let super::TabKind::Note(editor) = &w.tabs.get(w.active.unwrap()).unwrap().kind else { panic!() };
+        assert!(editor.read(app).selection().start > 0);
+    });
+}
+
+#[gpui::test]
 fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("a.md", "- [ ] Read")]);
     let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });

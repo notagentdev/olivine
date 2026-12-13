@@ -28,14 +28,34 @@ pub(super) mod index;
 mod task_index_tests;
 use crate::commands::Command;
 
+#[path = "task_commands.rs"]
+mod commands;
+#[path = "task_search.rs"]
+pub(super) mod search;
+use commands::Operation;
+use olivin_tasks::{Priority, line::DateField};
 mod actions {
+    #[derive(Debug, Clone, PartialEq, gpui::Action)]
+    #[action(namespace = olivin, no_json)]
+    pub struct TaskCommand(pub(super) super::Operation);
     gpui::actions!(
         olivin,
         [OpenTasks, OpenTaskCalendar, OpenMiniCalendar, OpenTaskBoard, OpenAgenda, OpenPomodoro, OpenTaskStats]
     );
 }
 
-/// The commands of tasks and task notes. The worker adds the others here, with their actions in `actions`.
+macro_rules! task_command {
+    ($id:expr,$title:expr,$op:expr) => {
+        Command {
+            id: concat!("tasks:", $id),
+            title: concat!("Tasks: ", $title),
+            key: None,
+            action: || Box::new(actions::TaskCommand($op)),
+        }
+    };
+}
+macro_rules! task_commands {
+    ($($field:ident, $name:literal, $relative:literal, $offset:expr;)*) => {
 pub(crate) static COMMANDS: &[Command] = &[
     Command {
         id: "tasks:open-tasks",
@@ -79,7 +99,43 @@ pub(crate) static COMMANDS: &[Command] = &[
         key: None,
         action: || Box::new(actions::OpenTaskStats),
     },
+    task_command!("priority-highest","Set highest priority",Operation::Priority(Priority::Highest)),
+    task_command!("priority-high","Set high priority",Operation::Priority(Priority::High)),
+    task_command!("priority-medium","Set medium priority",Operation::Priority(Priority::Medium)),
+    task_command!("priority-normal","Remove priority",Operation::Priority(Priority::Normal)),
+    task_command!("priority-low","Set low priority",Operation::Priority(Priority::Low)),
+    task_command!("priority-lowest","Set lowest priority",Operation::Priority(Priority::Lowest)),
+    task_command!("priority-up","Raise priority",Operation::Raise),
+    task_command!("priority-down","Lower priority",Operation::Lower),
+    task_command!("edit","Create or edit task",Operation::Edit),
+    task_command!("new-note","Create task note",Operation::CreateNote),
+    task_command!("edit-note","Edit current task note",Operation::EditNote),
+    task_command!("quick-search","Quick search",Operation::Search),
+    task_command!("timer","Start or stop task timer",Operation::Timer),
+    task_command!("archive","Archive or restore task note",Operation::Archive),
+    task_command!("status","Cycle task note status",Operation::Status),
+    $(
+    task_command!(concat!($name,"-today"),concat!("Set ",$name," date to today"),Operation::Set(DateField::$field,0,false)),
+    task_command!(concat!($name,"-add-today"),concat!("Add missing ",$name," date today"),Operation::Set(DateField::$field,0,true)),
+    task_command!(concat!($name,"-",$relative),concat!("Set ",$name," date to ",$relative),Operation::Set(DateField::$field,$offset,false)),
+    task_command!(concat!($name,"-add-",$relative),concat!("Add missing ",$name," date ",$relative),Operation::Set(DateField::$field,$offset,true)),
+    task_command!(concat!($name,"-previous-day"),concat!("Move ",$name," date back one day"),Operation::Shift(DateField::$field,-1)),
+    task_command!(concat!($name,"-next-day"),concat!("Move ",$name," date forward one day"),Operation::Shift(DateField::$field,1)),
+    task_command!(concat!($name,"-previous-week"),concat!("Move ",$name," date back one week"),Operation::Shift(DateField::$field,-7)),
+    task_command!(concat!($name,"-next-week"),concat!("Move ",$name," date forward one week"),Operation::Shift(DateField::$field,7)),
+    task_command!(concat!($name,"-remove"),concat!("Remove ",$name," date"),Operation::Remove(DateField::$field)),
+    )*
 ];
+    };
+}
+task_commands! {
+    Created,"created","yesterday",-1;
+    Start,"start","tomorrow",1;
+    Scheduled,"scheduled","tomorrow",1;
+    Due,"due","tomorrow",1;
+    Done,"done","yesterday",-1;
+    Cancelled,"cancelled","yesterday",-1;
+}
 
 /// Which task view a tab shows (V01).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -109,8 +165,9 @@ impl Workspace {
     /// The listeners of the actions of [`COMMANDS`] on the root of the workspace.
     pub(super) fn task_actions(root: Div, cx: &Context<Self>) -> Div {
         root.on_action(
-            cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)),
+            cx.listener(|this, action: &actions::TaskCommand, window, cx| this.task_command(action.0, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTaskCalendar, window, cx| {
             this.open_task_view(Kind::Calendar, window, cx)
         }))
@@ -145,6 +202,49 @@ impl Workspace {
     /// Called once when the vault opens: build the index, start timers and reminders.
     pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
         self.tasks_changed(&[], true, cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                if this.update(cx, |this, cx| this.task_tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn task_tick(&mut self, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        let state = &mut self.tasks;
+        let since = state.last_tick.replace(now).unwrap_or(now - chrono::TimeDelta::hours(24));
+        let delivery = olivin_tasks::time::catch_up(
+            state.index.notes.iter().map(|(p, n)| (p.as_str(), n)),
+            &notes::statuses(),
+            state.zone,
+            since,
+            now,
+            &mut state.seen,
+        );
+        let finished = state.pomodoro.tick(now, None);
+        let completed = finished.is_some();
+        if let Some(session) = finished {
+            let phase = session.phase;
+            state.history.save(session, true);
+            self.report(format!("{phase:?} complete"), cx);
+        } else if let Some(notice) = delivery.notices.first() {
+            self.report(
+                if delivery.grouped {
+                    format!("{} task reminders", delivery.notices.len())
+                } else {
+                    format!("Reminder: {}", notice.task)
+                },
+                cx,
+            );
+        }
+        if self.tasks.status().is_some() || completed {
+            self.refresh_clocks(cx);
+            cx.notify();
+        }
     }
 
     fn task_source(&self, path: &VaultPath, cx: &App) -> Option<String> {

@@ -103,10 +103,22 @@ impl Workspace {
             }
             TaskEvent::OpenSide(path) => self.open_file(&path, true, window, cx),
             TaskEvent::OpenWindow(path) => self.open_menu_tab(&path, window, cx),
+            TaskEvent::EditNote(path, note)
+                if self.tasks.dialog.is_none() && self.tasks.index.notes.get(&path) == Some(&note) =>
+            {
+                self.note_dialog(Some(path), note, window, cx)
+            }
             TaskEvent::EditNote(path, note) => self.edit_task_notes(vec![(path, note)], cx),
             TaskEvent::EditNotes(edits) => self.edit_task_notes(edits, cx),
             TaskEvent::EditLines(edits) => {
                 self.edit_task_lines(edits.into_iter().map(|(r, t)| (r, vec![t])).collect(), cx)
+            }
+            TaskEvent::Edit(r, task)
+                if self.tasks.dialog.is_none()
+                    && line::parse(&r.text, self.tasks.index.dialect, &self.tasks.index.filter).as_ref()
+                        == Some(&task) =>
+            {
+                self.line_dialog(Some(r), task, window, cx)
             }
             TaskEvent::Edit(r, task) => self.edit_task_lines(vec![(r, vec![task])], cx),
             TaskEvent::Toggle(ref r) | TaskEvent::SetStatus(ref r, _) | TaskEvent::Postpone(ref r, _) => {
@@ -126,7 +138,18 @@ impl Workspace {
                 };
                 self.edit_task_lines(vec![(r.clone(), changes)], cx);
             }
-            _ => self.report("No active task editor", cx),
+            TaskEvent::Timer(path, start) => self.task_timer(path, start, cx),
+            TaskEvent::CreateNote(note) if self.tasks.dialog.is_none() => self.note_dialog(None, note, window, cx),
+            TaskEvent::CreateNote(note) => self.create_task_note(note, window, cx),
+            TaskEvent::Create(task) => {
+                if let Some(tab) = self.active.and_then(|i| self.tabs.get(i))
+                    && let TabKind::Note(editor) = &tab.kind
+                {
+                    editor.update(cx, |e, cx| {
+                        e.edit(&Edit { range: e.selection(), text: line::write(&task, self.tasks.index.dialect) }, cx);
+                    });
+                }
+            }
         }
     }
 
