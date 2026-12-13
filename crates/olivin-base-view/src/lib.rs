@@ -56,8 +56,9 @@ pub struct BaseView {
     cover_column: Option<usize>,
     sources: Vec<String>,
     pictures: HashMap<String, WebPicture>,
-    rows: gpui::ScrollHandle,
     table: table::Table,
+    cards: cards::Cards,
+    list: list::Lines,
     board: kanban::Board,
 }
 
@@ -72,8 +73,9 @@ impl BaseView {
             cover_column: None,
             sources: Vec::new(),
             pictures: HashMap::new(),
-            rows: gpui::ScrollHandle::new(),
             table: table::Table::default(),
+            cards: cards::Cards::default(),
+            list: list::Lines::default(),
             board: kanban::Board::default(),
         }
     }
@@ -81,16 +83,20 @@ impl BaseView {
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>) {
         let same_view = self.view.kind == view.kind && self.view.name == view.name;
         if !same_view {
-            self.rows = gpui::ScrollHandle::new();
+            self.cards = cards::Cards::default();
+            self.list = list::Lines::default();
         }
-        self.board.reset(result.groups.len());
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
         self.cover_column = Self::image_property(&self.view)
             .and_then(|property| self.result.columns.iter().position(|column| column.property == property));
-        if self.kind() == "table" {
-            self.table.reset(&self.view, &self.result, &self.shown, same_view);
+        match self.view.kind.as_deref() {
+            Some("cards") => self.cards.set(&self.result),
+            Some("list") => self.list.set(&self.result),
+            Some("kanban") => self.board.reset(&self.result),
+            Some("table") | None => self.table.reset(&self.view, &self.result, &self.shown, same_view),
+            Some(_) => {}
         }
         let mut seen = HashSet::new();
         self.sources = self
@@ -172,15 +178,15 @@ impl Render for BaseView {
                 .child(self.render_table(window, cx));
         }
         if matches!(self.kind(), "list" | "cards") {
-            let rows = if self.kind() == "list" {
-                self.render_list(cx).into_any_element()
+            let (rows, state) = if self.kind() == "list" {
+                (self.render_list(cx).into_any_element(), &self.list.state)
             } else {
-                self.render_cards(cx).into_any_element()
+                (self.render_cards(window, cx).into_any_element(), &self.cards.state)
             };
             return body.relative().child(rows).child(olivin_ui::scrollbar(
                 "base-rows-bar",
                 gpui::Axis::Vertical,
-                &self.rows,
+                state,
             ));
         }
         if self.kind() == "kanban" {

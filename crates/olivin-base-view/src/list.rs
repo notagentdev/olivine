@@ -1,28 +1,85 @@
-use gpui::prelude::FluentBuilder;
-use gpui::{Context, Div, FontWeight, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px};
+use gpui::{
+    AnyElement, Context, Div, FontWeight, InteractiveElement, IntoElement, ListAlignment, ListOffset, ListState,
+    ParentElement, Pixels, Styled, div, list, px,
+};
 use olivin_bases::expr::Value;
-use olivin_bases::query::Row;
+use olivin_bases::query::{Row, ViewResult};
 use olivin_ui::theme;
 
 use crate::{BaseView, values::visible_text};
 
+const OVERDRAW: Pixels = px(200.);
+
+/// One line of the list: a group heading, or the row at `index` of `group`.
+#[derive(Clone, Copy)]
+enum Line {
+    Group(usize),
+    Row { group: usize, index: usize },
+}
+
+/// The list layout, drawn by a virtualized list so only the lines near the viewport are built.
+pub(crate) struct Lines {
+    pub(super) state: ListState,
+    lines: Vec<Line>,
+    #[cfg(test)]
+    pub(crate) drawn: std::cell::Cell<usize>,
+}
+
+impl Default for Lines {
+    fn default() -> Self {
+        Self {
+            state: ListState::new(0, ListAlignment::Top, OVERDRAW),
+            lines: Vec::new(),
+            #[cfg(test)]
+            drawn: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl Lines {
+    pub(crate) fn set(&mut self, result: &ViewResult) {
+        let top = self.state.logical_scroll_top().item_ix;
+        self.lines.clear();
+        for (group, entry) in result.groups.iter().enumerate() {
+            if result.grouped {
+                self.lines.push(Line::Group(group));
+            }
+            self.lines.extend((0..entry.rows.len()).map(|index| Line::Row { group, index }));
+        }
+        self.state.reset(self.lines.len());
+        self.state.scroll_to(ListOffset { item_ix: top.min(self.lines.len()), offset_in_item: px(0.) });
+    }
+}
+
 impl BaseView {
-    pub(crate) fn render_list(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
+    pub(crate) fn render_list(&mut self, cx: &Context<Self>) -> impl IntoElement {
         let colors = theme(cx);
-        div()
-            .id("base-list")
-            .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.rows)
-            .px(px(16.))
-            .py(px(8.))
-            .children(self.result.groups.iter().enumerate().map(|(index, group)| {
+        #[cfg(test)]
+        self.list.drawn.set(0);
+        let rows =
+            list(self.list.state.clone(), cx.processor(|this: &mut Self, index, _, cx| this.list_line(index, cx)));
+        div().id("base-list").size_full().px(px(16.)).py(px(8.)).text_color(colors.text).child(rows.size_full())
+    }
+
+    fn list_line(&self, index: usize, cx: &Context<Self>) -> AnyElement {
+        let Some(line) = self.list.lines.get(index).copied() else { return div().into_any_element() };
+        #[cfg(test)]
+        self.list.drawn.set(self.list.drawn.get() + 1);
+        match line {
+            Line::Group(group) => {
+                let Some(entry) = self.result.groups.get(group) else { return div().into_any_element() };
                 div()
-                    .id(("base-list-group", index))
-                    .when(self.result.grouped, |d| d.child(self.group_label(&group.key, group.rows.len(), cx)))
-                    .children(group.rows.iter().enumerate().map(|(i, row)| self.list_row(row, i, cx)))
-            }))
-            .text_color(colors.text)
+                    .id(("base-list-group", group))
+                    .child(self.group_label(&entry.key, entry.rows.len(), cx))
+                    .into_any_element()
+            }
+            Line::Row { group, index } => {
+                let Some(row) = self.result.groups.get(group).and_then(|entry| entry.rows.get(index)) else {
+                    return div().into_any_element();
+                };
+                self.list_row(row, index, cx).into_any_element()
+            }
+        }
     }
 
     pub(crate) fn group_label(&self, key: &Value, count: usize, cx: &Context<Self>) -> Div {

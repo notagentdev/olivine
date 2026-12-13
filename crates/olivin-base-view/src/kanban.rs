@@ -3,12 +3,12 @@ use std::rc::Rc;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AppContext, Bounds, Context, CursorStyle, Div, DragMoveEvent, EntityId, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement, Styled, WeakEntity, Window, canvas,
-    div, px,
+    AnyElement, AppContext, Bounds, Context, CursorStyle, Div, DragMoveEvent, EntityId, InteractiveElement,
+    IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, ParentElement, Pixels, Point, Render,
+    StatefulInteractiveElement, Styled, WeakEntity, Window, canvas, div, list, px,
 };
 use olivin_bases::expr::Value;
-use olivin_bases::query::Group;
+use olivin_bases::query::{Group, ViewResult};
 use olivin_core::{FileKind, VaultPath};
 use olivin_ui::{IconName, icon, icon_button, theme};
 
@@ -18,6 +18,7 @@ use crate::{BaseView, BaseViewEvent, NotePlace};
 
 const GAP: Pixels = px(12.);
 const LINE: Pixels = px(2.);
+const OVERDRAW: Pixels = px(200.);
 
 #[derive(Clone, Copy)]
 struct Drag {
@@ -37,16 +38,30 @@ struct Positions {
 pub(crate) struct Board {
     revision: usize,
     pan: gpui::ScrollHandle,
-    columns: Vec<gpui::ScrollHandle>,
     positions: Rc<RefCell<Positions>>,
     drag: Option<Drag>,
+    lists: Vec<ListState>,
+    #[cfg(test)]
+    pub(crate) drawn: std::cell::Cell<usize>,
 }
 
 impl Board {
-    pub(crate) fn reset(&mut self, columns: usize) {
-        self.columns.resize_with(columns, gpui::ScrollHandle::new);
+    pub(crate) fn reset(&mut self, result: &ViewResult) {
         self.revision = self.revision.wrapping_add(1);
         self.drag = None;
+        let tops: Vec<usize> = self.lists.iter().map(|state| state.logical_scroll_top().item_ix).collect();
+        self.lists = result
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(index, group)| {
+                let state = ListState::new(group.rows.len(), ListAlignment::Top, OVERDRAW);
+                if let Some(top) = tops.get(index).copied().filter(|top| *top < group.rows.len()) {
+                    state.scroll_to(ListOffset { item_ix: top, offset_in_item: px(0.) });
+                }
+                state
+            })
+            .collect();
     }
 
     fn target(&self, drag: Drag, position: Point<Pixels>) -> Option<usize> {
@@ -252,6 +267,18 @@ impl BaseView {
         )
     }
 
+    fn board_card(&self, column: usize, index: usize, width: Pixels, cx: &Context<Self>) -> AnyElement {
+        #[cfg(test)]
+        self.board.drawn.set(self.board.drawn.get() + 1);
+        let Some(row) = self.result.groups.get(column).and_then(|group| group.rows.get(index)) else {
+            return div().into_any_element();
+        };
+        let card = self.card(row, index, width, cx);
+        let card =
+            if self.group_by().moves(&row.path) { self.draggable(card, column, Some(index), width, cx) } else { card };
+        div().pb(px(8.)).child(card).into_any_element()
+    }
+
     fn board_column(
         &self,
         group: &Group,
@@ -262,7 +289,6 @@ impl BaseView {
     ) -> impl IntoElement {
         let by = self.group_by();
         let colors = theme(cx);
-        let scroll = self.board.columns.get(index).cloned().unwrap_or_default();
         let card_target = drag.is_some_and(|(drag, target)| drag.row.is_some() && target == index);
         let head_target = drag.filter(|(drag, _)| drag.row.is_none()).map(|(_, index)| index);
         let positions = self.board.positions.clone();
@@ -281,13 +307,15 @@ impl BaseView {
             .when(card_target, |d| d.bg(colors.surface_hover))
             .child(measure)
             .child(self.board_head(group, index, width, by, cx))
-            .child(div().id("base-kanban-scroll").overflow_y_scroll().track_scroll(&scroll).flex_1().min_h_0().child(
-                div().flex().flex_col().gap(px(8.)).children(group.rows.iter().enumerate().map(|(row_index, row)| {
-                    let card = self.card(row, row_index, width, cx);
-                    if by.moves(&row.path) { self.draggable(card, index, Some(row_index), width, cx) } else { card }
-                })),
-            ))
-            .child(olivin_ui::scrollbar(("column-bar", index), gpui::Axis::Vertical, &scroll))
+            .when_some(self.board.lists.get(index), |column, state| {
+                let rows = list(
+                    state.clone(),
+                    cx.processor(move |this: &mut Self, row_index, _, cx| this.board_card(index, row_index, width, cx)),
+                );
+                column
+                    .child(div().id("base-kanban-scroll").flex_1().min_h_0().child(rows.size_full()))
+                    .child(olivin_ui::scrollbar(("column-bar", index), gpui::Axis::Vertical, state))
+            })
             .when(by.editable(), |d| {
                 d.child(
                     div()
@@ -346,6 +374,8 @@ impl BaseView {
 
     pub(crate) fn render_board(&self, window: &Window, cx: &Context<Self>) -> impl IntoElement {
         let width = px(positive_option(&self.view, "columnWidth", 260.));
+        #[cfg(test)]
+        self.board.drawn.set(0);
         let drag = self
             .board
             .drag

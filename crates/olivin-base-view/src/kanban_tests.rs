@@ -163,3 +163,14 @@ fn formula_groups_are_read_only(cx: &mut TestAppContext) {
     }
     assert!(log.borrow().is_empty(), "{:?}", log.borrow());
 }
+
+#[gpui::test]
+fn frame_builds_only_visible_cards(cx: &mut TestAppContext) {
+    let files: Vec<String> = (0..10_000).map(|i| format!("{i}.md")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (view, result) = board("note.score", vec![group(Value::Number(1.), &files)]);
+    let (base, cx) = open(view, result, cx);
+    assert!(cx.debug_bounds("base-card:0.md").is_some());
+    assert!(cx.debug_bounds("base-card:9999.md").is_none());
+    assert!(cx.update(|_, cx| base.read(cx).board.drawn.get()) < 60);
+}
