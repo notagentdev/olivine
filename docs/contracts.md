@@ -5509,6 +5509,12 @@ Tests: headless UI tests for every click, key and drag of the list above (`docs/
 
 ### olivin: the board in a note tab
 
+Files of this lane: `kanban_tab.rs` (declared: `COMMANDS`, `kanban_actions`, `kanban_view_for`, `connect_kanban`,
+`reload_kanban`, `text`, `document`), `settings_kanban.rs` (`kanban_items`), new files `kanban_*.rs` declared from
+`kanban_tab.rs`, and in `sidebar.rs` only the item "New board" of the folder menu. The tab kind
+`TabKind::Kanban`, its arms, the stored object `Settings::kanban` and the page "Kanban" are declared by the
+orchestrator.
+
 - A note whose text `codec::is_board` opens as a `KanbanView` in its tab, unless the user switched this tab to
   Markdown (F01, kept per tab). The header has a button "Open as Markdown" / "Open as board" (V04); commands
   `kanban:toggle-view`, `kanban:new-board` (V02: `codec::new_board()` in the folder of the active file, name
@@ -5648,6 +5654,13 @@ Every view emits events; the app writes. Look: `docs/design.md`, "Tasks" (writte
 
 ### olivin: the task index and the wiring (after the views)
 
+Files of this lane: `task_tab.rs` (declared: `COMMANDS` with the seven V01 open commands, `task_actions`,
+`open_task_view`, `start_tasks`, `tasks_changed`, `build_task_tab`, `connect_task_tab`, `document`, `focus`,
+`title`, `Kind`, `TaskTab`), `settings_tasks.rs` (`tasks_items`, `task_notes_items`), `base_embed.rs` (the host
+languages: `base` and `tasks` blocks side by side), new files `task_*.rs` declared from `task_tab.rs`. The target
+`Target::Tasks`, the tab kind `TabKind::Tasks`, their arms, the stored objects `Settings::tasks` and
+`Settings::task_notes` and the two settings pages are declared by the orchestrator.
+
 The app scans task lines of all notes (`line::parse`, skipping code blocks and comments with `olivin-markdown`) and
 task notes (`notes::read`), keeps both current on change, runs `tasks` fences through `Editor::set_host_languages`
 (Stage 6, `HostBlock`), applies `TaskEvent`s through the editor or the guarded file write, ticks timers and
@@ -5738,6 +5751,11 @@ Tests: headless UI tests for every click, key and drag (`docs/gpui.md`, "Headles
 test by `lopdf`.
 
 ### olivin: the PDF tab and embeds (after the reader)
+
+Files of this lane: `pdf_tab.rs` (declared: `COMMANDS`, `pdf_actions`, `connect_file`), `file_view.rs` (a `.pdf`
+shows a `PdfView` inside the file view), `embeds.rs` (PDF embeds), `preview.rs` (page previews of PDF links),
+`settings_files.rs` (the PDF settings on "Files and links"), new files `pdf_*.rs` declared from `pdf_tab.rs`. The
+stored object `Settings::pdf` is declared by the orchestrator.
 
 The file view opens a `.pdf` as a `PdfView` (F1) with the position of the tab restored; `PdfEvent`s go to the
 clipboard, the link opener and the external-link rule; `![[file.pdf#page=3&height=400]]` in a note draws a

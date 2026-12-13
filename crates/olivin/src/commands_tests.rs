@@ -302,9 +302,16 @@ fn known_command_ids_and_default_keys_are_unique() {
         "toolbar:to-list",
         "toolbar:extract",
     ];
-    let app: BTreeSet<_> = expected.into_iter().collect();
+    // The feature files (Kanban, tasks, PDF) keep their own lists; their ids come after the table.
+    let features = crate::workspace::kanban_tab::COMMANDS
+        .iter()
+        .chain(crate::workspace::task_tab::COMMANDS)
+        .chain(crate::workspace::pdf_tab::COMMANDS)
+        .map(|command| command.id);
+    let app: BTreeSet<_> = expected.into_iter().chain(features.clone()).collect();
     let editor = olivin_editor::commands();
-    let unique: BTreeSet<_> = expected.into_iter().chain(editor.iter().map(|command| command.id)).collect();
+    let unique: BTreeSet<_> =
+        expected.into_iter().chain(features).chain(editor.iter().map(|command| command.id)).collect();
     assert_eq!(all().len(), unique.len());
     assert_eq!(all().iter().map(|command| command.id).collect::<BTreeSet<_>>(), unique);
     assert_eq!(all().iter().take(app.len()).map(|command| command.id).collect::<BTreeSet<_>>(), app);

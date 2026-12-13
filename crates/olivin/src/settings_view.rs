@@ -39,6 +39,10 @@ mod general;
 mod hotkeys;
 #[path = "settings_interface.rs"]
 mod interface;
+#[path = "settings_kanban.rs"]
+mod kanban;
+#[path = "settings_tasks.rs"]
+mod tasks;
 #[path = "settings_toolbar.rs"]
 mod toolbar;
 
@@ -179,6 +183,9 @@ pub(crate) enum Section {
     Recovery,
     Git,
     Terminal,
+    Kanban,
+    Tasks,
+    TaskNotes,
     Agents,
 }
 
@@ -189,7 +196,7 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 14] = [
+const SECTIONS: [SectionEntry; 17] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
     (Section::Toolbar, "editing-toolbar", "Editing toolbar", IconName::Bold, Group::Options),
@@ -204,6 +211,9 @@ const SECTIONS: [SectionEntry; 14] = [
     (Section::Recovery, "recovery", "File recovery", IconName::History, Group::CoreFeatures),
     (Section::Git, "git", "Git", IconName::GitMerge, Group::CoreFeatures),
     (Section::Terminal, "terminal", "Terminal", IconName::Terminal, Group::CoreFeatures),
+    (Section::Kanban, "kanban", "Kanban", IconName::Layout, Group::CoreFeatures),
+    (Section::Tasks, "tasks", "Tasks", IconName::Checklist, Group::CoreFeatures),
+    (Section::TaskNotes, "task-notes", "Task notes", IconName::Tasklist, Group::CoreFeatures),
 ];
 
 pub(crate) enum Item {
@@ -1098,6 +1108,9 @@ impl SettingsView {
             Section::Recovery => self.recovery_items(window, cx),
             Section::Terminal => self.terminal_items(window, cx),
             Section::Git => self.git_items(window, cx),
+            Section::Kanban => self.kanban_items(window, cx),
+            Section::Tasks => self.tasks_items(window, cx),
+            Section::TaskNotes => self.task_notes_items(window, cx),
             Section::Agents => self.agent_items(window, cx),
         }
     }

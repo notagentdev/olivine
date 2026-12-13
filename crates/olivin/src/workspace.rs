@@ -66,10 +66,14 @@ pub(crate) mod graph_menu;
 mod groups;
 #[path = "inline_title.rs"]
 pub(crate) mod inline_title;
+#[path = "kanban_tab.rs"]
+pub(crate) mod kanban_tab;
 #[path = "layouts.rs"]
 mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "pdf_tab.rs"]
+pub(crate) mod pdf_tab;
 #[path = "pins.rs"]
 mod pins;
 #[path = "preview.rs"]
@@ -80,6 +84,8 @@ mod property_rename;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "task_tab.rs"]
+pub(crate) mod task_tab;
 #[path = "terminal_tab.rs"]
 mod terminal_tab;
 #[cfg(test)]
@@ -213,6 +219,8 @@ enum Target {
     /// A web page, without a file in the vault.
     Web(String),
     Terminal(u32),
+    /// A task view (`task_tab.rs`).
+    Tasks(task_tab::Kind),
     Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
@@ -223,7 +231,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Panel(_) | Self::Empty => None,
+            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Tasks(_) | Self::Panel(_) | Self::Empty => None,
         }
     }
 }
@@ -245,6 +253,9 @@ enum TabKind {
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
     Terminal(Entity<TerminalView>),
+    /// A note shown as a Kanban board (`kanban_tab.rs`).
+    Kanban(Entity<olivin_kanban_view::KanbanView>),
+    Tasks(task_tab::TaskTab),
     Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
@@ -311,7 +322,9 @@ impl Tab {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
             TabKind::Base(base) => base.yaml().map(Ok),
+            TabKind::Kanban(view) => Some(Ok(kanban_tab::text(view, cx))),
             TabKind::Graph(_)
+            | TabKind::Tasks(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
             | TabKind::Panel(_)
@@ -775,6 +788,7 @@ impl Workspace {
             workspace.daily_today(window, cx);
         }
         workspace.start_git(cx);
+        workspace.start_tasks(cx);
         workspace
     }
 
@@ -829,6 +843,9 @@ impl Workspace {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
             Target::Terminal(_) => return None,
+            Target::Tasks(kind) => {
+                return self.build_task_tab(*kind, window, cx).map(|tab| (TabKind::Tasks(tab), SaveState::default()));
+            }
             Target::Panel(panel) => return Some((TabKind::Panel(*panel), SaveState::default())),
             Target::Graph => {
                 let graph = self.graph_data();
@@ -884,6 +901,7 @@ impl Workspace {
         };
         let base = Some(Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text)));
         let kind = match path.kind() {
+            FileKind::Note if let Some(view) = self.kanban_view_for(path, &text, window, cx) => TabKind::Kanban(view),
             FileKind::Note => {
                 let mode = self.editor_mode;
                 let folds = self.folds.offsets(path, &text);
@@ -1009,13 +1027,16 @@ impl Workspace {
             }
             TabKind::Web(web) => web.connect(cx),
             TabKind::Terminal(view) => self.connect_terminal(view, window, cx),
+            TabKind::Kanban(view) => self.connect_kanban(view, window, cx),
+            TabKind::Tasks(tab) => self.connect_task_tab(tab, window, cx),
+            TabKind::File(view) => self.connect_file(view, window, cx),
             TabKind::Base(base) => {
                 cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
                     this.base_event(view.entity_id(), event, window, cx);
                 })
                 .detach();
             }
-            TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Panel(_) | TabKind::Empty | TabKind::Parked => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -2040,7 +2061,7 @@ impl Workspace {
         match target {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
-            Target::Terminal(_) => self.tab_of(target).is_some(),
+            Target::Terminal(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
@@ -2058,7 +2079,7 @@ impl Workspace {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
             Target::Web(address) => self.show_web(&address, window, cx),
-            Target::Terminal(_) => {
+            Target::Terminal(_) | Target::Tasks(_) => {
                 if let Some(index) = self.tab_of(&target) {
                     self.activate(index, window, cx);
                 }
@@ -2108,6 +2129,8 @@ impl Workspace {
             | TabKind::Terminal(_)
             | TabKind::Panel(_)
             | TabKind::Empty
+            | TabKind::Kanban(_)
+            | TabKind::Tasks(_)
             | TabKind::File(_)
             | TabKind::Parked => {}
         }
@@ -2466,6 +2489,8 @@ impl Workspace {
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Kanban(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Tasks(tab), .. }) => task_tab::focus(tab, cx),
             Some(Tab {
                 kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
                 ..
@@ -3294,6 +3319,7 @@ impl Workspace {
         if had_events && !combined.entries && combined.paths.is_empty() {
             self.refresh_git(cx);
         }
+        self.tasks_changed(&combined.paths, rescan, cx);
         self.changed(combined, cx);
         for (kind, path) in &emitted {
             self.emit_file_event(kind, path);
@@ -3335,6 +3361,10 @@ impl Workspace {
         match &tab.kind {
             TabKind::Note(_) => self.reload_note_copies(path, text, cx),
             TabKind::Base(_) => self.reload_base(path, text, cx),
+            TabKind::Kanban(view) => {
+                let view = view.clone();
+                self.reload_kanban(&view, path, text, cx);
+            }
             TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
                 Ok(doc) => {
                     let view = view.clone();
@@ -3346,6 +3376,7 @@ impl Workspace {
             TabKind::Graph(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
+            | TabKind::Tasks(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -3751,286 +3782,286 @@ impl Workspace {
         );
 
         let isolated = self.toolbar.note && self.note_shown();
-        crate::commands::toolbar_actions(Self::base_actions(Self::web_actions(div(), cx), cx), cx)
-            .capture_key_down(
-                cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.toolbar_key(event, window, cx)),
-            )
-            .flex()
-            .flex_col()
-            .size_full()
-            .when(!self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window), |root| {
-                root.bg(theme.background)
-            })
-            .text_color(theme.text)
-            .text_size(FONT_UI_SMALL)
-            // The keys of the workspace are off while the settings are open.
-            .when(
-                self.settings_view.is_none()
-                    && self.recovery.view.is_none()
-                    && self.layouts.picker.is_none()
-                    && self.property_rename.dialog.is_none()
-                    && self.move_file.is_none()
-                    && self.delete_file.is_none()
-                    && self.about.is_none()
-                    && self.toolbar.dialog.is_none()
-                    && self.board_picker.is_none(),
-                |this| this.key_context(keys::CONTEXT),
-            )
-            .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
-                this.create_default_note(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
-                this.create_canvas(None, "Untitled", window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
-                if let Some(index) = this.active {
-                    this.close_tab(index, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
-            .on_action(cx.listener(|this, _: &keys::CloseOthers, window, cx| {
-                this.close_many_of_active(Many::Others, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
-                this.close_many_of_active(Many::ToTheRight, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
-                this.close_vault(cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertTemplate, window, cx| this.insert_template(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
-            .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
-            .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
-                if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
-                {
-                    let path = path.clone();
-                    let sidebar = this.sidebar.clone();
-                    sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, window, cx| this.toggle_links(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
-                this.move_active_to_group(Direction::Right, true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
-                this.move_active_to_group(Direction::Right, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
-                this.move_active_to_group(Direction::Left, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupRight, window, cx| {
+        crate::commands::toolbar_actions(
+            Self::pdf_actions(
+                Self::task_actions(Self::kanban_actions(Self::base_actions(Self::web_actions(div(), cx), cx), cx), cx),
+                cx,
+            ),
+            cx,
+        )
+        .capture_key_down(
+            cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.toolbar_key(event, window, cx)),
+        )
+        .flex()
+        .flex_col()
+        .size_full()
+        .when(!self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window), |root| {
+            root.bg(theme.background)
+        })
+        .text_color(theme.text)
+        .text_size(FONT_UI_SMALL)
+        // The keys of the workspace are off while the settings are open.
+        .when(
+            self.settings_view.is_none()
+                && self.recovery.view.is_none()
+                && self.layouts.picker.is_none()
+                && self.property_rename.dialog.is_none()
+                && self.move_file.is_none()
+                && self.delete_file.is_none()
+                && self.about.is_none()
+                && self.toolbar.dialog.is_none()
+                && self.board_picker.is_none(),
+            |this| this.key_context(keys::CONTEXT),
+        )
+        .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
+            this.create_default_note(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
+            this.create_canvas(None, "Untitled", window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
+            if let Some(index) = this.active {
+                this.close_tab(index, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
+        .on_action(
+            cx.listener(|this, _: &keys::CloseOthers, window, cx| this.close_many_of_active(Many::Others, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
+            this.close_many_of_active(Many::ToTheRight, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)))
+        .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
+            this.close_vault(cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertTemplate, window, cx| this.insert_template(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
+        .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
+        .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
+            if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index)) {
+                let path = path.clone();
+                let sidebar = this.sidebar.clone();
+                sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, window, cx| this.toggle_links(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
+            this.move_active_to_group(Direction::Right, true, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
+            this.move_active_to_group(Direction::Right, false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
+            this.move_active_to_group(Direction::Left, false, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupRight, window, cx| {
                 this.focus_neighbour(Direction::Right, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| {
-                this.focus_neighbour(Direction::Left, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::SplitDown, window, cx| {
-                this.move_active_to_group(Direction::Down, true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabDown, window, cx| {
-                this.move_active_to_group(Direction::Down, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabUp, window, cx| {
-                this.move_active_to_group(Direction::Up, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupBelow, window, cx| {
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| this.focus_neighbour(Direction::Left, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::SplitDown, window, cx| {
+            this.move_active_to_group(Direction::Down, true, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabDown, window, cx| {
+            this.move_active_to_group(Direction::Down, false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabUp, window, cx| {
+            this.move_active_to_group(Direction::Up, false, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupBelow, window, cx| {
                 this.focus_neighbour(Direction::Down, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupAbove, window, cx| {
-                this.focus_neighbour(Direction::Up, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab4, window, cx| this.select_numbered(4, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab5, window, cx| this.select_numbered(5, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab6, window, cx| this.select_numbered(6, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::FontSizeDecrease, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(this.font_size - 1), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::FontSizeReset, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(settings::DEFAULT_FONT_SIZE), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
-                this.open_recovery(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::GitToggle, _, cx| this.toggle_git(cx)))
-            .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
-                this.run_git(git::Run::Sync, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitCommit, _, cx| {
-                this.run_git(git::Run::Commit, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPull, _, cx| {
-                this.run_git(git::Run::Pull, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPush, _, cx| {
-                this.run_git(git::Run::Push, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
-                this.run_git(git::Run::Init, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, window, cx| {
-                if this.require_git(cx) {
-                    this.show_panel(PanelKind::Git, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
-                this.open_about(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
-                this.start_slides(this.active_note(), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
-            .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
-            .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
-                this.manage_layouts(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ResetPanels, window, cx| {
-                this.reset_panels(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
-                this.copy_active_path(false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
-                this.copy_active_path(true, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
-                this.reveal_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
-                this.show_active_in_system(cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
-                this.open_active_in_default_app(cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
-                this.delete_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
-                this.duplicate_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
-                this.move_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
-                this.jump_to_group(window, cx);
-            }))
-            .when(!isolated, |root| root.child(header))
-            .child(
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupAbove, window, cx| this.focus_neighbour(Direction::Up, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab4, window, cx| this.select_numbered(4, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab5, window, cx| this.select_numbered(5, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab6, window, cx| this.select_numbered(6, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::FontSizeDecrease, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(this.font_size - 1), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::FontSizeReset, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(settings::DEFAULT_FONT_SIZE), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
+            this.open_recovery(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::GitToggle, _, cx| this.toggle_git(cx)))
+        .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
+            this.run_git(git::Run::Sync, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitCommit, _, cx| {
+            this.run_git(git::Run::Commit, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitPull, _, cx| {
+            this.run_git(git::Run::Pull, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitPush, _, cx| {
+            this.run_git(git::Run::Push, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
+            this.run_git(git::Run::Init, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, window, cx| {
+            if this.require_git(cx) {
+                this.show_panel(PanelKind::Git, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
+            this.open_about(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
+            this.start_slides(this.active_note(), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
+        .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
+        .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
+            this.manage_layouts(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ResetPanels, window, cx| {
+            this.reset_panels(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
+            this.copy_active_path(false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
+            this.copy_active_path(true, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
+            this.reveal_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
+            this.show_active_in_system(cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
+            this.open_active_in_default_app(cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
+            this.delete_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
+            this.duplicate_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
+            this.move_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
+            this.jump_to_group(window, cx);
+        }))
+        .when(!isolated, |root| root.child(header))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .children(ribbon)
+                .when(left_shown, |body| {
+                    body.child(
+                        div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
+                    )
+                    .child(left_splitter)
+                })
+                .child(if isolated { self.isolated_note(window, cx) } else { centre })
+                .when(links_shown, |this| {
+                    this.child(right_splitter)
+                        .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
+                }),
+        )
+        .children(self.tab_drag_layer(cx))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            if this.splitter_drag.is_some() {
+                this.drag_splitter(event.position, window, cx);
+            }
+        }))
+        .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+        .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_tab(event.position, cx)))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
+        )
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
+        .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
+        .children(graph_menu)
+        .children(board_menu)
+        .children(base_menu)
+        .children(tab_menu)
+        .children(self.toolbar_menu(cx))
+        .children(self.settings_view.clone())
+        .children(self.recovery.view.clone())
+        .children(self.about.clone())
+        .children(self.preview_element(cx))
+        .when_some(modal, |this, modal| {
+            this.child(gpui::deferred(
                 div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .children(ribbon)
-                    .when(left_shown, |body| {
-                        body.child(
-                            div()
-                                .w(px(self.sidebar_width))
-                                .h_full()
-                                .flex_shrink_0()
-                                .track_focus(&self.chrome)
-                                .child(left),
-                        )
-                        .child(left_splitter)
-                    })
-                    .child(if isolated { self.isolated_note(window, cx) } else { centre })
-                    .when(links_shown, |this| {
-                        this.child(right_splitter)
-                            .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
-                    }),
-            )
-            .children(self.tab_drag_layer(cx))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.splitter_drag.is_some() {
-                    this.drag_splitter(event.position, window, cx);
-                }
-            }))
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_tab(event.position, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
-            )
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
-            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
-            .children(graph_menu)
-            .children(board_menu)
-            .children(base_menu)
-            .children(tab_menu)
-            .children(self.toolbar_menu(cx))
-            .children(self.settings_view.clone())
-            .children(self.recovery.view.clone())
-            .children(self.about.clone())
-            .children(self.preview_element(cx))
-            .when_some(modal, |this, modal| {
-                this.child(gpui::deferred(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
-                        ))
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .pt(px(MODAL_TOP))
-                                .child(div().occlude().child(modal)),
-                        ),
-                ))
-            })
-            .into_any_element()
+                    .absolute()
+                    .inset_0()
+                    .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .pt(px(MODAL_TOP))
+                            .child(div().occlude().child(modal)),
+                    ),
+            ))
+        })
+        .into_any_element()
     }
 }
 
@@ -4423,6 +4454,7 @@ fn title(target: &Target) -> String {
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
         Target::Terminal(_) => "Terminal".to_string(),
+        Target::Tasks(kind) => task_tab::title(*kind),
         Target::Empty => "New tab".to_string(),
         Target::Panel(panel) => panel.chrome().2.to_owned(),
     }
@@ -4436,6 +4468,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::Terminal(_) => Some(IconName::Terminal),
+        Target::Tasks(_) => Some(IconName::Checklist),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
     }
@@ -4457,7 +4490,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
-        Target::Terminal(_) => return vec![(Crumb::Name, title(target))],
+        Target::Terminal(_) | Target::Tasks(_) => return vec![(Crumb::Name, title(target))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,
