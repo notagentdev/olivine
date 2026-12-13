@@ -16,6 +16,7 @@ use olivin_core::{FileKind, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, HoveredLink, Mode, PassageSource};
 use olivin_ui::{FONT_UI_SMALL, theme};
 
+use super::file_view::{FileView, is_pdf};
 use super::note_menu::menu_surface;
 use super::{LinkAction, TabKind, Workspace, link_action};
 use crate::{embeds, named};
@@ -43,6 +44,7 @@ struct Key {
 enum Body {
     Note(Entity<Editor>),
     Image(PathBuf),
+    Pdf(Entity<FileView>),
 }
 
 struct Shown {
@@ -228,7 +230,12 @@ impl Workspace {
         let heading = key.link.heading.clone();
         let root = self.session.vault().root().to_owned();
         if path.kind() != FileKind::Note {
-            if embeds::picture(&path) {
+            if is_pdf(&path) {
+                let height = px(embeds::pdf_height(heading.as_deref()) + TITLE_HEIGHT)
+                    .min(window.viewport_size().height - px(2. * GAP));
+                let file = self.hosted_pdf(path.clone(), heading.as_deref(), None, cx);
+                self.preview_show(Opening { key, at, path }, Body::Pdf(file), height, window, cx);
+            } else if embeds::picture(&path) {
                 let image = Body::Image(path.to_fs(&root));
                 self.preview_show(Opening { key, at, path }, image, px(MAX_HEIGHT), window, cx);
             }
@@ -282,7 +289,7 @@ impl Workspace {
             Body::Note(editor) => Some(cx.subscribe_in(editor, window, |this, _, event: &EditorEvent, window, cx| {
                 this.preview_editor_event(event, window, cx);
             })),
-            Body::Image(_) => None,
+            Body::Pdf(_) | Body::Image(_) => None,
         };
         // Any key closes it, unless the user clicked into it to select and copy.
         let this = cx.weak_entity();
@@ -317,6 +324,9 @@ impl Workspace {
     fn preview_focused(&self, window: &Window, cx: &gpui::App) -> bool {
         match self.preview.shown.as_ref().map(|shown| &shown.body) {
             Some(Body::Note(editor)) => editor.read(cx).focus_handle(cx).contains_focused(window, cx),
+            Some(Body::Pdf(file)) => {
+                file.read(cx).pdf().is_some_and(|reader| reader.read(cx).focus_handle(cx).contains_focused(window, cx))
+            }
             _ => false,
         }
     }
@@ -359,7 +369,7 @@ impl Workspace {
     pub(super) fn preview_editor(&self) -> Option<&Entity<Editor>> {
         match &self.preview.shown.as_ref()?.body {
             Body::Note(editor) => Some(editor),
-            Body::Image(_) => None,
+            Body::Pdf(_) | Body::Image(_) => None,
         }
     }
 
@@ -398,38 +408,40 @@ impl Workspace {
                 .min_h(px(0.))
                 .when_some(self.text_family(), |body, family| body.font_family(family))
                 .child(editor.clone()),
+            Body::Pdf(file) => div().flex_1().min_h(px(0.)).child(file.clone()),
             Body::Image(file) => div()
                 .flex_1()
                 .min_h(px(0.))
                 .p(px(12.))
                 .child(img(file.clone()).size_full().object_fit(ObjectFit::Contain)),
         };
-        Some(
-            deferred(
-                named(menu_surface(&theme), "page-preview")
-                    .absolute()
-                    .left(origin.x)
-                    .top(origin.y)
-                    .w(px(WIDTH))
-                    .h(height)
-                    .p_0()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.preview.over = *hovered;
-                        if *hovered {
-                            this.preview.close_task = None;
-                        } else {
-                            this.preview_close_soon(cx);
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.preview_close(cx)))
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                    .child(title)
-                    .child(body),
-            )
-            .into_any_element(),
-        )
+        let panel = named(menu_surface(&theme), "page-preview")
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(px(WIDTH))
+            .h(height)
+            .p_0()
+            .flex_col()
+            .overflow_hidden()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.preview.over = *hovered;
+                if *hovered {
+                    this.preview.close_task = None;
+                } else {
+                    this.preview_close_soon(cx);
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.preview_close(cx)))
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(title)
+            .child(body);
+        // The reader defers its own menus; gpui cannot nest deferred draws.
+        Some(if matches!(shown.body, Body::Pdf(_)) {
+            panel.into_any_element()
+        } else {
+            deferred(panel).into_any_element()
+        })
     }
 
     /// What the popover shows, for the tests: the name, the part named, the text.
@@ -438,7 +450,7 @@ impl Workspace {
         let shown = self.preview.shown.as_ref()?;
         let text = match &shown.body {
             Body::Note(editor) => Some(editor.read(cx).text().to_owned()),
-            Body::Image(_) => None,
+            Body::Pdf(_) | Body::Image(_) => None,
         };
         Some((shown.name.clone(), shown.part.clone(), text))
     }

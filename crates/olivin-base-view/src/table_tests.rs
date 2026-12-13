@@ -68,6 +68,12 @@ fn frame_builds_only_visible_rows_and_columns_and_header_stays(cx: &mut TestAppC
     assert_eq!(cx.update(|_, cx| base.read(cx).table.drawn.get()), (16, 6));
     assert!(cx.debug_bounds("base-head-10").is_some());
     assert_eq!(cx.debug_bounds("base-table-head"), header);
+    let track = point(header.unwrap().right() - px(5.), px(350.));
+    cx.simulate_mouse_move(track, None, Modifiers::none());
+    paint(&base, cx);
+    cx.simulate_click(track, Modifiers::none());
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-row-120").is_some(), "track click pages down");
 }
 
 #[gpui::test]

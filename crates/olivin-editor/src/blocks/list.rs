@@ -63,7 +63,7 @@ pub fn item(drawn: &mut Drawn, line: &Line, prefix: &Prefix, left: Pixels, caret
 
 /// Where the task box of a line is, from the left of the text, and its task:
 /// the first task of the line.
-fn task_of(line: &Line) -> Option<(Pixels, &Task)> {
+pub(crate) fn task_of(line: &Line) -> Option<(Pixels, &Task)> {
     let mut left = px(0.);
     for prefix in &line.prefix {
         if let Prefix::Item { task: Some(task), .. } = prefix {
@@ -75,7 +75,7 @@ fn task_of(line: &Line) -> Option<(Pixels, &Task)> {
 }
 
 /// The bounds of the box of a line, inside the bounds of the line.
-fn box_bounds(line: &Line, bounds: Bounds<Pixels>, own: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
+pub(crate) fn box_bounds(line: &Line, bounds: Bounds<Pixels>, own: Option<Bounds<Pixels>>) -> Option<Bounds<Pixels>> {
     let (left, _) = task_of(line)?;
     let text_height = own.map_or(bounds.size.height, |own| own.top() - bounds.top());
     let top = bounds.top() + (text_height.max(BOX) - BOX) / 2.;
@@ -439,6 +439,21 @@ pub fn paint_task(line: &Line, stage: Stage, painted: &mut Painted<'_>) {
                 .border_widths(px(1.))
                 .border_color(painted.style.faint),
         );
+        if task.symbol != ' ' {
+            let symbol = task.symbol.to_string();
+            let run = gpui::TextRun {
+                len: symbol.len(),
+                font: painted.style.font.clone(),
+                color: painted.style.color,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            let shape =
+                painted.window.text_system().shape_line(symbol.into(), olivin_ui::FONT_UI_SMALLER, &[run], None);
+            let origin = point(bounds.left() + (BOX - shape.width) / 2., bounds.top());
+            let _ = shape.paint(origin, BOX, painted.window, painted.cx);
+        }
     }
 }
 

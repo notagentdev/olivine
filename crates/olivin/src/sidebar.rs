@@ -85,6 +85,8 @@ pub enum SidebarEvent {
     /// A whiteboard was asked for in this folder, `None` for the vault root.
     NewCanvasIn(Option<VaultPath>),
     NewBaseIn(VaultPath),
+    /// "New board" in the menu of a folder (`kanban_hooks.rs`).
+    NewBoardIn(VaultPath),
     CopyPath(VaultPath),
     OpenDefaultApp(VaultPath),
     ShowInSystem(VaultPath),
@@ -137,6 +139,7 @@ pub(crate) enum MenuAction {
     NewFolder(Option<VaultPath>),
     NewCanvas(Option<VaultPath>),
     NewBase(VaultPath),
+    NewBoard(VaultPath),
     /// Whether the row is bookmarked already decides the label.
     Bookmark {
         path: VaultPath,
@@ -167,6 +170,7 @@ impl MenuAction {
             Self::NewCanvas(Some(_)) => "New whiteboard here",
             Self::NewCanvas(None) => "New whiteboard",
             Self::NewBase(_) => "New base",
+            Self::NewBoard(_) => "New board",
             Self::Bookmark { bookmarked: false, .. } => "Bookmark",
             Self::Bookmark { bookmarked: true, .. } => "Remove bookmark",
         }
@@ -220,7 +224,7 @@ struct Drop {
 
 pub struct Sidebar {
     vault_name: SharedString,
-    entries: Vec<Entry>,
+    tree: Tree<'static>,
     all_file_types: bool,
     /// Which folders are open. The sidebar owns this state.
     expanded: HashSet<VaultPath>,
@@ -260,9 +264,10 @@ impl Sidebar {
     }
 
     pub fn new(vault_name: String, entries: Vec<Entry>, cx: &mut Context<Self>) -> Self {
+        let sort = SortState::default();
         let mut sidebar = Self {
             vault_name: vault_name.into(),
-            entries,
+            tree: Tree::from_entries(entries, sort.applied, &sort.times),
             all_file_types: true,
             expanded: HashSet::new(),
             rows: Rc::new(Vec::new()),
@@ -273,7 +278,7 @@ impl Sidebar {
             area: Rc::new(RefCell::new(Bounds::default())),
             menu: None,
             sort_menu: false,
-            sort: SortState::default(),
+            sort,
             #[cfg(test)]
             times_trace: Default::default(),
             #[cfg(test)]
@@ -295,19 +300,15 @@ impl Sidebar {
         changed: &[VaultPath],
         cx: &mut Context<Self>,
     ) {
-        let rebuild = entries.is_some();
-        if let Some(entries) = entries {
-            keep_existing(&mut self.expanded, &entries);
-            self.entries = entries;
-        }
+        let entries = entries.filter(|entries| entries.as_slice() != self.tree.entries());
         if self.sort.requested.by_time() {
             let mut paths = Vec::new();
+            let current = entries.as_deref().unwrap_or_else(|| self.tree.entries());
             for path in changed {
-                let file = self
-                    .entries
+                let file = current
                     .binary_search_by(|entry| entry.path.cmp(path))
                     .ok()
-                    .and_then(|index| self.entries.get(index))
+                    .and_then(|index| current.get(index))
                     .is_some_and(|entry| !entry.is_dir);
                 if file {
                     paths.push(path.clone());
@@ -319,11 +320,18 @@ impl Sidebar {
             paths.dedup();
             self.read_sort_times(root, paths, cx);
         }
-        if self.sort.publish() || rebuild {
-            self.refresh();
-            self.drop_hidden();
-            cx.notify();
+        let resort = self.sort.publish();
+        if let Some(entries) = entries {
+            keep_existing(&mut self.expanded, &entries);
+            self.tree = Tree::from_entries(entries, self.sort.applied, &self.sort.times);
+        } else if resort {
+            self.tree.resort(self.sort.applied, &self.sort.times);
+        } else {
+            return;
         }
+        self.refresh();
+        self.drop_hidden();
+        cx.notify();
     }
 
     pub(crate) fn set_sort(&mut self, sort: TreeSort, root: &Path, cx: &mut Context<Self>) {
@@ -333,12 +341,14 @@ impl Sidebar {
         self.sort.cancel();
         self.sort.requested = sort;
         if sort.by_time() {
-            let paths = self.entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
+            let paths =
+                self.tree.entries().iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
             self.read_sort_times(root, paths, cx);
         } else {
             self.sort.times.clear();
         }
         if self.sort.publish() {
+            self.tree.resort(self.sort.applied, &self.sort.times);
             self.refresh();
         }
         cx.notify();
@@ -376,6 +386,7 @@ impl Sidebar {
                 .await;
             let _ = sidebar.update(cx, |this, cx| {
                 if this.sort.receive(revision, times) {
+                    this.tree.resort(this.sort.applied, &this.sort.times);
                     this.refresh();
                     cx.notify();
                 }
@@ -416,11 +427,16 @@ impl Sidebar {
     /// Marks one row, opening its parent folders, and scrolls it into view.
     /// `None` clears the mark.
     pub fn set_active(&mut self, path: Option<VaultPath>, cx: &mut Context<Self>) {
+        let expanded = self.expanded.len();
         if let Some(path) = &path {
             self.expanded.extend(folders_to_open(path));
         }
         self.active = path;
-        self.refresh();
+        if self.expanded.len() != expanded {
+            self.refresh();
+        } else {
+            self.update_active_index();
+        }
         if let Some(index) = self.active_index {
             self.scroll.scroll_to_item(index, ScrollStrategy::Center);
         }
@@ -483,14 +499,18 @@ impl Sidebar {
 
     /// Rebuilds the visible rows. The only place that walks the tree.
     fn refresh(&mut self) {
-        let tree = Tree::new(&self.entries, self.sort.applied, &self.sort.times);
         self.rows = Rc::new(
-            tree.rows(&self.expanded)
+            self.tree
+                .rows(&self.expanded)
                 .iter()
                 .filter(|row| self.all_file_types || row.is_dir || crate::workspace::file_view::opens_in_app(row.path))
                 .map(RowInfo::new)
                 .collect(),
         );
+        self.update_active_index();
+    }
+
+    fn update_active_index(&mut self) {
         self.active_index = self.active.as_ref().and_then(|path| row_index(&self.rows, path));
     }
 
@@ -773,6 +793,7 @@ impl Sidebar {
             MenuAction::NewFolder(path) => cx.emit(SidebarEvent::NewFolderIn(path.clone())),
             MenuAction::NewCanvas(path) => cx.emit(SidebarEvent::NewCanvasIn(path.clone())),
             MenuAction::NewBase(path) => cx.emit(SidebarEvent::NewBaseIn(path.clone())),
+            MenuAction::NewBoard(path) => cx.emit(SidebarEvent::NewBoardIn(path.clone())),
             MenuAction::Bookmark { path, is_dir, .. } => {
                 cx.emit(SidebarEvent::ToggleBookmark { path: path.clone(), is_dir: *is_dir });
             }
@@ -927,6 +948,7 @@ fn menu_actions(
             MenuAction::Rename(path.clone()),
             MenuAction::Delete(path.clone()),
             MenuAction::NewBase(path.clone()),
+            MenuAction::NewBoard(path.clone()),
         ];
     }
     let mut actions = vec![
@@ -995,7 +1017,6 @@ impl Render for Sidebar {
         let menu = self.menu_element(cx);
         let area = self.area.clone();
         let list_area = self.list_area.clone();
-        let list_theme = theme.clone();
         // A dragged row and where it would land, if anywhere.
         let drag = self.drag.as_ref().filter(|drag| drag.moved);
         let drop = drag.and_then(|drag| self.drop_target(drag));
@@ -1059,6 +1080,7 @@ impl Render for Sidebar {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .overflow_hidden()
                     .px(px(PADDING))
@@ -1076,12 +1098,13 @@ impl Render for Sidebar {
                     .child(
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
-                        uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, _| {
-                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, &list_theme, outline.clone())
+                        uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, cx| {
+                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, cx, outline.clone())
                         })
                         .track_scroll(scroll)
                         .h_full(),
-                    ),
+                    )
+                    .child(olivin_ui::scrollbar("sidebar-bar", gpui::Axis::Vertical, &self.scroll)),
             )
             .child(
                 div()
@@ -1150,9 +1173,11 @@ fn rows_in_range(
     active: Option<usize>,
     rename: Option<(usize, Entity<Editor>)>,
     sidebar: &WeakEntity<Sidebar>,
-    theme: &Theme,
+    cx: &App,
     outline: Option<Range<usize>>,
 ) -> Vec<Stateful<Div>> {
+    let theme = theme(cx);
+    let file_icons = crate::file_icons(cx);
     let (text, muted, faint, hover, border, accent, background, badge_bg) = (
         theme.text,
         theme.text_muted,
@@ -1172,11 +1197,15 @@ fn rows_in_range(
             let is_dir = row.is_dir;
             let guides = guide_levels(row.depth)
                 .map(|_| div().flex_none().w(px(INDENT)).h_full().border_l_1().border_color(border));
-            let marker = row.is_dir.then(|| {
-                icon(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .size(px(CHEVRON))
-                    .text_color(faint)
-            });
+            let marker = if row.is_dir {
+                Some(
+                    icon(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(CHEVRON))
+                        .text_color(faint),
+                )
+            } else {
+                file_icons.then(|| olivin_ui::file_icon_element(row.path.file_name(), cx))
+            };
             let badge = row.badge.clone().map(|extension| {
                 div()
                     .flex_none()
@@ -1208,7 +1237,13 @@ fn rows_in_range(
                         cx.stop_propagation();
                     })
                     .into_any_element(),
-                None => div().flex_1().truncate().pl(px(4.0)).child(row.name.clone()).into_any_element(),
+                None => div()
+                    .flex_1()
+                    .truncate()
+                    .pl(px(4.0))
+                    .debug_selector(|| format!("row-{index}-name"))
+                    .child(row.name.clone())
+                    .into_any_element(),
             };
             let element = named(
                 div().flex().items_center().w_full().h(px(ROW_HEIGHT)).rounded(RADIUS_S).cursor_pointer(),
@@ -1417,6 +1452,7 @@ mod tests {
                 "Rename",
                 "Delete",
                 "New base",
+                "New board",
             ]
         );
         assert_eq!(
@@ -1583,6 +1619,7 @@ mod ui_tests {
             SidebarEvent::MoveTo(path) => format!("move {}", path.as_str()),
             SidebarEvent::NewCanvasIn(path) => format!("new whiteboard in {}", place(path)),
             SidebarEvent::NewBaseIn(path) => format!("new base in {path}"),
+            SidebarEvent::NewBoardIn(path) => format!("new board in {path}"),
             SidebarEvent::CopyPath(path) => format!("copy path of {}", path.as_str()),
             SidebarEvent::OpenDefaultApp(path) => format!("open {} by default", path.as_str()),
             SidebarEvent::ShowInSystem(path) => format!("show {} in the system", path.as_str()),
@@ -1614,6 +1651,36 @@ mod ui_tests {
     fn open_the_field(view: &Entity<Sidebar>, cx: &mut VisualTestContext, row: &str, item: &str) {
         right_click(view, cx, row);
         click(view, cx, item);
+    }
+
+    #[gpui::test]
+    fn activation_reuses_rows_and_folder_toggles_reuse_the_sorted_tree(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let builds = crate::tree::BUILDS.get();
+        let rows = view.read_with(cx, |view, _| view.rows.clone());
+
+        view.update(cx, |view, cx| view.set_active(Some(path("b.md")), cx));
+        view.read_with(cx, |view, _| {
+            assert!(Rc::ptr_eq(&view.rows, &rows));
+            assert_eq!(view.active_index, Some(1));
+        });
+        paint(&view, cx);
+        click(&view, cx, "row-0");
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.rows.len(), 3);
+            assert_eq!(view.active_index, Some(2));
+        });
+        click(&view, cx, "row-0");
+        view.update(cx, |view, cx| view.set_active(Some(path("notes/a.md")), cx));
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.rows.len(), 3);
+            assert_eq!(view.active_index, Some(1));
+        });
+        assert_eq!(crate::tree::BUILDS.get(), builds);
+        view.update(cx, |view, cx| view.vault_changed(Path::new("."), Some(entries()), &[], cx));
+        assert_eq!(crate::tree::BUILDS.get(), builds);
+        view.update(cx, |view, cx| view.set_sort(TreeSort::NameDesc, Path::new("."), cx));
+        assert_eq!(crate::tree::BUILDS.get(), builds + 1);
     }
 
     #[gpui::test]
@@ -1683,6 +1750,7 @@ mod ui_tests {
                 "Rename",
                 "Delete",
                 "New base",
+                "New board",
             ]
         );
 

@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use olivin_base_view::{BaseMenu, BaseViewEvent, NotePlace};
@@ -10,7 +11,7 @@ use olivin_markdown::PropertyValue;
 use super::*;
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, advance, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
+    Fixture, advance, apply, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
 };
 
 fn open<'a>(
@@ -105,6 +106,29 @@ fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppCon
         assert!(result_row(ws.read(app), "New.md").is_some());
         assert!(result_row(ws.read(app), "Target.md").is_none());
     });
+}
+
+#[gpui::test]
+fn a_closed_base_does_not_pin_the_session_index_or_rebuild_on_edits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table, order: [file.name]}]"), ("Note.md", "note")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    cx.run_until_parked();
+    cx.read(|app| {
+        let ws = ws.read(app);
+        assert!(ws.base_records.snapshot.is_some());
+        let index = ws.session.link_snapshot();
+        assert_eq!(Arc::strong_count(&index), 2, "only the session and this test hold the index");
+    });
+
+    click(cx, "tab-0-close");
+    assert!(!titles(cx, &ws).iter().any(|title| title == "Report"));
+    fs::write(fixture.root.join("New.md"), "new").unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("New.md"))]);
+    cx.read(|app| assert!(ws.read(app).base_records.snapshot.is_none()));
+
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Report.base"), window, cx)));
+    cx.run_until_parked();
+    cx.read(|app| assert!(result_row(ws.read(app), "New.md").is_some()));
 }
 
 fn result_row<'a>(ws: &'a Workspace, name: &str) -> Option<&'a olivin_bases::query::Row> {

@@ -140,7 +140,7 @@ impl Layout {
                     Target::Graph => Some(json!("graph")),
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
-                    Target::Empty | Target::Terminal(_) => None,
+                    Target::Empty | Target::Terminal(_) | Target::Tasks(_) => None,
                 })
                 .collect();
             let existing = if let Some(ids) = ids {

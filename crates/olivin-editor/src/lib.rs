@@ -23,6 +23,7 @@ mod format_tests;
 mod host;
 #[cfg(test)]
 mod host_tests;
+pub mod host_toolbar;
 mod hover;
 #[cfg(test)]
 mod hover_tests;
@@ -67,6 +68,10 @@ pub mod suggest;
 mod suggest_tests;
 #[cfg(test)]
 mod tab_width_tests;
+mod tasks;
+#[cfg(test)]
+#[path = "tasks_tests.rs"]
+mod tasks_tests;
 #[cfg(test)]
 mod timing;
 mod vim;
@@ -151,6 +156,7 @@ pub fn init(cx: &mut App) {
     keys.extend(bindings("Input"));
     keys.extend(find::bindings());
     keys.extend(suggest::bindings());
+    keys.extend(tasks::bindings());
     keys.extend(passage::bindings());
     keys.extend(reading::bindings());
     keys.extend(fold::bindings());
@@ -267,6 +273,12 @@ pub enum EditorEvent {
     LinkHovered(Option<HoveredLink>),
     /// The Vim mode changed, also when the Vim keys were turned on or off.
     VimModeChanged,
+    /// The user chose a status for the task on `line` (0-based) from its checkbox menu (`tasks.rs`). The editor does
+    /// not change the text: the host applies the status (done date, recurrence) and edits the line.
+    TaskStatus {
+        line: usize,
+        symbol: char,
+    },
 }
 
 /// How much of the Markdown source the editor draws.
@@ -303,6 +315,8 @@ pub struct Editor {
     /// The column a run of up/down keeps.
     column_x: Column,
     selecting: bool,
+    brush: Option<host_toolbar::Brush>,
+    last_format: Option<host_toolbar::Brush>,
     rectangle_from: Option<Point<Pixels>>,
     #[cfg(test)]
     drawn_carets: RefCell<Vec<Bounds<Pixels>>>,
@@ -322,7 +336,10 @@ pub struct Editor {
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
+    highlights: Vec<Range<usize>>,
+    scroll_target: Cell<Option<usize>>,
     suggest: suggest::State,
+    tasks: tasks::State,
     passages: passage::State,
     reading: reading::State,
     hover: hover::State,
@@ -359,6 +376,8 @@ impl Editor {
             marked: None,
             column_x: Column::default(),
             selecting: false,
+            brush: None,
+            last_format: None,
             rectangle_from: None,
             #[cfg(test)]
             drawn_carets: RefCell::default(),
@@ -375,7 +394,10 @@ impl Editor {
             strict_line_breaks: false,
             center_vertically: false,
             find: None,
+            highlights: Vec::new(),
+            scroll_target: Cell::new(None),
             suggest: suggest::State::default(),
+            tasks: tasks::State::default(),
             passages: passage::State::default(),
             reading: reading::State::default(),
             hover: hover::State::default(),
@@ -392,6 +414,13 @@ impl Editor {
     pub fn single_line(text: String, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         let mut editor = Self::new(text, cx);
         editor.input = Some(placeholder.into());
+        editor
+    }
+
+    /// A masked one-line field. Only `text()` exposes the value, not copy or cut.
+    pub fn password(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let editor = Self::single_line(String::new(), placeholder.to_owned(), cx);
+        editor.layout.borrow_mut().password = true;
         editor
     }
 
@@ -422,6 +451,7 @@ impl Editor {
         }
         let joins_change = self.strict_line_breaks && (reading::on(self.mode) || reading::on(mode));
         let previous_vim = self.vim_mode();
+        self.tasks.menu = None;
         self.mode = mode;
         self.vim_view_changed(previous_vim, cx);
         self.set_passage_modes(mode, cx);
@@ -429,6 +459,7 @@ impl Editor {
         // Preserve the text at the top when switching between joined and source lines.
         self.reveal.set(!reading::on(mode) && !joins_change);
         if reading::on(mode) {
+            self.brush = None;
             self.update_suggestions(cx);
         }
         cx.notify();
@@ -512,6 +543,7 @@ impl Editor {
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         let version = self.buffer.version();
+        self.tasks.menu = None;
         self.buffer.set_text(text);
         if self.buffer.version() != version {
             self.folds_after_edit(true, cx);
@@ -564,6 +596,7 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        self.tasks.menu = None;
         if changed && self.renumber && self.options.smart_lists {
             self.numbers_again(cx);
         }
@@ -716,6 +749,9 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(-1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(-1., cx);
         }
@@ -737,6 +773,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(1., cx);
         }
@@ -789,6 +828,9 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.tasks.menu {
+            return self.choose_status(menu.selected, cx);
+        }
         if reading::on(self.mode) {
             return;
         }
@@ -886,9 +928,13 @@ impl Editor {
 
     fn select_all_key(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select_all(cx);
+        self.paint_brush(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.borrow().password {
+            return;
+        }
         if self.buffer.multiple() {
             self.copy_selections(cx);
             return;
@@ -903,7 +949,7 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if reading::on(self.mode) {
+        if self.layout.borrow().password || reading::on(self.mode) {
             return;
         }
         if self.buffer.multiple() {
@@ -954,11 +1000,38 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
+        // The delta moves the content, `scroll` is how far down the content starts: the signs are opposite.
         let delta = event.delta.pixel_delta(window.line_height());
-        self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
+        if self.is_input() {
+            self.scroll_x.set((self.scroll_x.get() - delta.x).max(px(0.)));
+        } else {
+            self.scroll.set((self.scroll.get() - delta.y).max(px(0.)));
+        }
         self.reveal.set(false);
         self.hover_again(cx);
         cx.notify();
+    }
+
+    fn scroll_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let reader = cx.entity();
+        let writer = reader.clone();
+        let source = olivin_ui::ScrollSource::custom(
+            move |cx| {
+                let editor = reader.read(cx);
+                let area = editor.suggest.bounds.get();
+                let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
+                (area, editor.content_height() + margin, editor.scroll.get())
+            },
+            move |offset, cx| {
+                writer.update(cx, |editor, cx| {
+                    editor.scroll.set(offset);
+                    editor.reveal.set(false);
+                    editor.hover_again(cx);
+                    cx.notify();
+                })
+            },
+        );
+        olivin_ui::scrollbar(("editor-bar", cx.entity_id()), gpui::Axis::Vertical, source)
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -968,6 +1041,9 @@ impl Editor {
         }
         let can_add = !reading::on(self.mode) && !self.passages.is_child() && !self.vim_command_mode();
         if event.button == MouseButton::Middle {
+            if self.cancel_brush(cx) {
+                return;
+            }
             if can_add {
                 self.passage_mouse_down(window, cx);
                 window.focus(&self.focus_handle);
@@ -1038,11 +1114,18 @@ impl Editor {
         }
         self.moved(from, cx);
         self.vim_mouse(false, cx);
+        if !self.selecting {
+            self.paint_brush(cx);
+        }
     }
 
     /// A right click: the block of the line under the pointer may claim it.
     fn right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Right || self.in_gutter(event.position.x) {
+            return;
+        }
+        if self.cancel_brush(cx) {
+            cx.stop_propagation();
             return;
         }
         self.passage_mouse_down(window, cx);
@@ -1063,7 +1146,12 @@ impl Editor {
         if self.fold_click(position, event, cx) {
             return true;
         }
-        let answer = self.layout.borrow().click(position, event.button, event.modifiers);
+        let answer =
+            self.layout.borrow().click_with_tasks(position, event.button, event.modifiers, Some(&mut self.tasks));
+        if self.tasks.menu.is_some() {
+            self.suggest.dismissed = true;
+            cx.stop_propagation();
+        }
         if reading::on(self.mode) {
             return self.reading_answer(answer, cx);
         }
@@ -1086,7 +1174,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = false;
+        if std::mem::take(&mut self.selecting) {
+            self.paint_brush(cx);
+        }
         if let Some(from) = self.rectangle_from.take() {
             self.select_rectangle(from, self.document_point(event.position), cx);
         }
@@ -1259,6 +1349,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.layout.borrow().password {
+            return None;
+        }
         let text = self.buffer.text();
         let range = self.byte_range(range_utf16);
         let range = range.start..range.end.min(text.len());
@@ -1437,7 +1530,9 @@ impl Render for Editor {
             .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() });
         let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
+            .relative()
             .key_context(self.vim_context(context))
+            .when(self.tasks.menu.is_some(), |editor| editor.key_context("TaskMenu"))
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
             .size_full()
@@ -1498,6 +1593,7 @@ impl Render for Editor {
             }))
             .on_modifiers_changed(cx.listener(Self::hover_modifiers))
             .children(self.suggest_element(cx))
+            .children(self.task_menu(cx))
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -1581,7 +1677,20 @@ impl Render for Editor {
                             prepaint_column.set(column);
                             return;
                         }
-                        if prepaint_reveal.get() {
+                        if let Some(offset) = editor.scroll_target.take() {
+                            // First bring the paragraph into view, then use its measured wrap positions.
+                            for _ in 0..2 {
+                                let wanted = layout.caret(offset).y + px(PADDING);
+                                prepared = layout.prepare(
+                                    &editor.buffer,
+                                    window.text_system(),
+                                    &style,
+                                    &viewport,
+                                    wanted,
+                                    editor.mode,
+                                );
+                            }
+                        } else if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
                             let margin = px(PADDING);
                             let caret_y = layout.caret(cursor).y;
@@ -1626,6 +1735,10 @@ impl Render for Editor {
                             column.origin.y += spare.max(px(0.)) / 2.;
                         }
                         blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
+                        if layout.single_line() {
+                            let end = layout.caret(editor.text().len()).x + px(PADDING);
+                            prepaint_scroll_x.set(prepaint_scroll_x.get().min((end - width).max(px(0.))));
+                        }
                         prepaint_column.set(column);
                         prepaint_scroll.set(if layout.single_line() { px(0.) } else { prepared });
                     },
@@ -1694,6 +1807,7 @@ impl Render for Editor {
             )
             .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx, has_host_views))
+            .when(!nested && !self.is_input(), |view| view.child(self.scroll_bar(cx)))
             .children(bar);
         if let Some(layer) = host_views {
             // Focus inside the layer cannot dispatch through the editor's key handlers.
@@ -1725,8 +1839,8 @@ mod ui_tests {
     use super::*;
     use crate::inline::{Face, Tone};
     use gpui::{
-        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
-        TestAppContext, TouchPhase, VisualTestContext, size,
+        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle,
+        ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, size,
     };
 
     /// The editor fills the window, so window coordinates are view coordinates.
@@ -1907,6 +2021,29 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn reader_positions_and_highlights_preserve_selection(cx: &mut TestAppContext) {
+        let source = paragraphs(300);
+        let offset = source.find("paragraph 100").unwrap();
+        let (view, cx) = open(&source, cx);
+        for mode in [Mode::LivePreview, Mode::Source, Mode::Reading] {
+            view.update(cx, |v, cx| {
+                v.set_mode(mode, cx);
+                v.buffer.select_all();
+                v.set_highlights(vec![offset..offset + 2, offset + 1..offset + 5], cx);
+                v.scroll_to_offset(offset + 2, cx);
+            });
+            paint(&view, cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.top_offset(), offset);
+                assert_eq!(v.selection(), 0..source.len());
+                assert_eq!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).len(), 1);
+                v.set_highlights(Vec::new(), cx);
+                assert!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).is_empty());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn drawing_an_empty_document_does_not_panic(cx: &mut TestAppContext) {
         let (view, cx) = open("", cx);
         paint(&view, cx);
@@ -1933,10 +2070,17 @@ mod ui_tests {
         assert_eq!(scroll(&view, cx), px(0.0));
 
         // The middle, scrolled with the wheel.
-        cx.simulate_event(wheel(1500.0, point(px(400.0), px(300.0))));
+        cx.simulate_event(wheel(-1500.0, point(px(400.0), px(300.0))));
         paint(&view, cx);
         assert!(scroll(&view, cx) > px(0.0), "the wheel scrolls down");
         assert!(scroll(&view, cx) < height(&view, cx));
+        let before = scroll(&view, cx);
+        let track = point(px(WIDTH - 5.), px(HEIGHT - 20.));
+        cx.simulate_mouse_move(track, None, Modifiers::none());
+        paint(&view, cx);
+        cx.simulate_click(track, Modifiers::none());
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > before, "the scrollbar pages down");
 
         // The end: moving the caret there scrolls it into view.
         view.update(cx, |view, cx| view.move_to_end(cx));
@@ -2554,24 +2698,70 @@ mod ui_tests {
         let at = point(px(WIDTH / 2.0), px(HEIGHT / 2.0));
 
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(120.0, at));
+        // The delta moves the content down, so the system's natural scrolling decides the sign.
+        cx.simulate_event(wheel(-120.0, at));
         paint(&view, cx);
         let down = scroll(&view, cx);
         assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
 
-        cx.simulate_event(wheel(-60.0, at));
+        cx.simulate_event(wheel(60.0, at));
         paint(&view, cx);
         assert!(scroll(&view, cx) < down, "the wheel up scrolls up");
 
         // Both ends are clamped, and scrolling is not an edit.
-        cx.simulate_event(wheel(-100_000.0, at));
+        cx.simulate_event(wheel(100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(100_000.0, at));
+        cx.simulate_event(wheel(-100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), height(&view, cx) - px(HEIGHT));
         assert_eq!(caret(&view, cx), 0);
         assert!(log.borrow().is_empty());
+    }
+
+    /// The editor above a gpui-scrolled `div`, to compare the two on one event.
+    struct Page {
+        editor: Entity<Editor>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(div().h(px(HEIGHT / 2.0)).child(self.editor.clone())).child(
+                div()
+                    .id("scrolled")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().h(px(5000.0)).child("tall")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_wheel_moves_the_editor_and_a_scrolled_div_the_same_way(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            editor: cx.new(|cx| Editor::new(paragraphs(100), cx)),
+            scroll: ScrollHandle::new(),
+        });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        let draw = |page: &Entity<Page>, cx: &mut VisualTestContext| {
+            cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(page.clone()))
+        };
+        draw(&page, cx);
+        let editor = page.read_with(cx, |page, _| page.editor.clone());
+
+        // The same event over the editor, then over the div: the content moves the same way.
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT / 4.0))));
+        draw(&page, cx);
+        let down = scroll(&editor, cx);
+        assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
+
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT * 3.0 / 4.0))));
+        draw(&page, cx);
+        let div_offset = page.read_with(cx, |page, _| page.scroll.offset().y);
+        assert_eq!(div_offset, -down, "the div and the editor follow the same delta");
     }
 
     #[gpui::test]
@@ -3114,6 +3304,23 @@ mod ui_tests {
     }
 
     // --------------------------------------------------------------- one-line fields
+
+    #[gpui::test]
+    fn password_masks_unicode_and_blocks_copy_and_cut(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|_, cx| Editor::password("Password", cx));
+        focus(&view, cx);
+        cx.simulate_input("xΩ🔑");
+        paint(&view, cx);
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.layout.borrow().paragraph_text(0), Some("•••"));
+            assert!(view.text_for_range(0..4, &mut None, window, cx).is_none());
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
+        press(&view, cx, "secondary-a secondary-c secondary-x");
+        assert_eq!(clipboard(cx), "untouched");
+        assert_eq!(text(&view, cx), "xΩ🔑");
+    }
 
     #[gpui::test]
     fn a_one_line_field_types_without_styles_or_wrapping(cx: &mut TestAppContext) {

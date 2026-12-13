@@ -72,8 +72,16 @@ impl BaseView {
 
     pub(crate) fn render_cards(&self, cx: &Context<Self>) -> impl gpui::IntoElement {
         let width = px(positive_option(&self.view, "cardSize", 200.));
-        div().id("base-card-grid").size_full().overflow_y_scroll().p(px(16.)).flex().flex_col().gap(px(12.)).children(
-            self.result.groups.iter().enumerate().map(|(i, group)| {
+        div()
+            .id("base-card-grid")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.rows)
+            .p(px(16.))
+            .flex()
+            .flex_col()
+            .gap(px(12.))
+            .children(self.result.groups.iter().enumerate().map(|(i, group)| {
                 div()
                     .id(("base-card-group", i))
                     .flex_none()
@@ -83,8 +91,7 @@ impl BaseView {
                             group.rows.iter().enumerate().map(|(index, row)| self.card(row, index, width, cx)),
                         ),
                     )
-            }),
-        )
+            }))
     }
 
     pub(crate) fn card(&self, row: &Row, index: usize, width: Pixels, cx: &Context<Self>) -> Stateful<Div> {

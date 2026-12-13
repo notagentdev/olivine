@@ -13,6 +13,7 @@ impl BaseView {
             .id("base-list")
             .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.rows)
             .px(px(16.))
             .py(px(8.))
             .children(self.result.groups.iter().enumerate().map(|(index, group)| {

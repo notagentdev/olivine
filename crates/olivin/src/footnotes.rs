@@ -236,6 +236,7 @@ impl Render for Footnotes {
         } else {
             let (hover, row_theme) = (theme.surface_hover, theme.clone());
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .child(
@@ -248,6 +249,7 @@ impl Render for Footnotes {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("footnotes-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()

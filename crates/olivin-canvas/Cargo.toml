@@ -12,3 +12,5 @@ workspace = true
 olivin-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+roxmltree = "0.21.2"
+svgtypes = "0.15.3"

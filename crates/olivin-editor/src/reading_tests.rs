@@ -484,7 +484,7 @@ fn switching_with_strict_keeps_the_same_part_of_the_note_in_view(cx: &mut TestAp
     strict(&view, cx, true);
     cx.simulate_event(gpui::ScrollWheelEvent {
         position: point(px(200.), px(220.)),
-        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(1450.))),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-1450.))),
         modifiers: Modifiers::none(),
         touch_phase: gpui::TouchPhase::Moved,
     });

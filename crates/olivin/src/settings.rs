@@ -191,6 +191,8 @@ pub(crate) struct Settings {
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub ribbon_order: Vec<&'static str>,
     pub mode_in_status: bool,
+    pub file_icons: bool,
+    pub editing_toolbar: crate::workspace::toolbar::Config,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub link_format: LinkFormat,
@@ -208,6 +210,77 @@ pub(crate) struct Settings {
     pub accent: Option<Hue>,
     /// The frame the window opens with at the next start of the app.
     pub window_frame: WindowFrame,
+    /// The global Kanban settings, as stored under `kanban` (`kanban_tab.rs`, `settings_kanban.rs` read them).
+    pub kanban: serde_json::Map<String, serde_json::Value>,
+    /// The Tasks settings, as stored under `tasks` (`task_tab.rs`, `settings_tasks.rs`).
+    pub tasks: serde_json::Map<String, serde_json::Value>,
+    /// The task note settings, as stored under `task_notes` (`task_tab.rs`, `settings_tasks.rs`).
+    pub task_notes: serde_json::Map<String, serde_json::Value>,
+    /// The PDF settings, as stored under `pdf` (`pdf_tab.rs`, `settings_files.rs`).
+    pub pdf: serde_json::Map<String, serde_json::Value>,
+}
+
+/// A feature whose settings are stored as one object of the settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feature {
+    Kanban,
+    Tasks,
+    TaskNotes,
+    Pdf,
+}
+
+impl Feature {
+    pub(crate) const ALL: [Self; 4] = [Self::Kanban, Self::Tasks, Self::TaskNotes, Self::Pdf];
+}
+
+/// The stored objects of all features, as the settings view holds them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Features {
+    pub kanban: serde_json::Map<String, serde_json::Value>,
+    pub tasks: serde_json::Map<String, serde_json::Value>,
+    pub task_notes: serde_json::Map<String, serde_json::Value>,
+    pub pdf: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Features {
+    pub(crate) fn get(&self, feature: Feature) -> &serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &self.kanban,
+            Feature::Tasks => &self.tasks,
+            Feature::TaskNotes => &self.task_notes,
+            Feature::Pdf => &self.pdf,
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self, feature: Feature) -> &mut serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &mut self.kanban,
+            Feature::Tasks => &mut self.tasks,
+            Feature::TaskNotes => &mut self.task_notes,
+            Feature::Pdf => &mut self.pdf,
+        }
+    }
+}
+
+impl Settings {
+    /// The stored objects of all features.
+    pub(crate) fn features(&self) -> Features {
+        Features {
+            kanban: self.kanban.clone(),
+            tasks: self.tasks.clone(),
+            task_notes: self.task_notes.clone(),
+            pdf: self.pdf.clone(),
+        }
+    }
+
+    pub(crate) fn feature_mut(&mut self, feature: Feature) -> &mut serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &mut self.kanban,
+            Feature::Tasks => &mut self.tasks,
+            Feature::TaskNotes => &mut self.task_notes,
+            Feature::Pdf => &mut self.pdf,
+        }
+    }
 }
 
 impl Default for Settings {
@@ -252,6 +325,8 @@ impl Default for Settings {
             ribbon_hidden: BTreeSet::new(),
             ribbon_order: Vec::new(),
             mode_in_status: false,
+            file_icons: true,
+            editing_toolbar: Default::default(),
             inline_title: false,
             focus_new_tabs: true,
             link_format: LinkFormat::default(),
@@ -267,6 +342,10 @@ impl Default for Settings {
             properties_hidden: false,
             accent: None,
             window_frame: WindowFrame::default(),
+            kanban: serde_json::Map::new(),
+            tasks: serde_json::Map::new(),
+            task_notes: serde_json::Map::new(),
+            pdf: serde_json::Map::new(),
         }
     }
 }
@@ -320,6 +399,7 @@ pub(crate) fn load_with_themes(file: &Path, themes: &ThemeCatalog) -> Settings {
 pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Settings {
     let options = EditorOptions::default();
     let flag = |key, default| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
+    let object = |key| json.get(key).and_then(serde_json::Value::as_object).cloned().unwrap_or_default();
     Settings {
         theme: json.get("theme").and_then(|theme| theme.as_str()).map(|name| themes.mode(name)).unwrap_or_default(),
         editor_mode: match json.get("editor_mode").and_then(serde_json::Value::as_str) {
@@ -413,6 +493,12 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
                 .collect()
         },
         mode_in_status: flag("mode_in_status", false),
+        file_icons: flag("file_icons", true),
+        editing_toolbar: json
+            .get("editing_toolbar")
+            .cloned()
+            .and_then(crate::workspace::toolbar::Config::parse)
+            .unwrap_or_default(),
         inline_title: flag("inline_title", false),
         focus_new_tabs: flag("focus_new_tabs", true),
         link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
@@ -442,6 +528,10 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
             Some("native") => WindowFrame::Native,
             _ => WindowFrame::default(),
         },
+        kanban: object("kanban"),
+        tasks: object("tasks"),
+        task_notes: object("task_notes"),
+        pdf: object("pdf"),
     }
 }
 
@@ -521,8 +611,14 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
     });
     if let Some(fields) = json.as_object_mut() {
         fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
+        fields.insert("kanban".into(), settings.kanban.clone().into());
+        fields.insert("tasks".into(), settings.tasks.clone().into());
+        fields.insert("task_notes".into(), settings.task_notes.clone().into());
+        fields.insert("pdf".into(), settings.pdf.clone().into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
+        fields.insert("file_icons".into(), settings.file_icons.into());
+        fields.insert("editing_toolbar".into(), serde_json::json!(settings.editing_toolbar));
         fields.insert("inline_title".into(), settings.inline_title.into());
         fields.insert("indent_visual_width".into(), settings.indent_visual_width.into());
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
@@ -730,7 +826,7 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 15] = [
+    const SWITCHES: [Switch; 16] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
@@ -744,6 +840,7 @@ mod tests {
         ("translucent_window", false, |settings| settings.translucent_window),
         ("startup_notice", false, |settings| settings.startup_notice),
         ("mode_in_status", false, |settings| settings.mode_in_status),
+        ("file_icons", true, |settings| settings.file_icons),
         ("inline_title", false, |settings| settings.inline_title),
         ("focus_new_tabs", true, |settings| settings.focus_new_tabs),
     ];
@@ -837,6 +934,23 @@ mod tests {
     }
 
     #[test]
+    fn the_feature_settings_round_trip_as_objects() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("settings.json");
+        let mut settings = Settings::default();
+        settings.kanban.insert("lane-width".into(), 272.into());
+        settings.tasks.insert("global-filter".into(), "#task".into());
+        settings.task_notes.insert("folder".into(), "Tasks".into());
+        settings.pdf.insert("adapt-to-theme".into(), true.into());
+        save_to(&file, &settings).unwrap();
+        let loaded = load_from(&file);
+        assert_eq!(loaded.kanban, settings.kanban);
+        assert_eq!(loaded.tasks, settings.tasks);
+        assert_eq!(loaded.task_notes, settings.task_notes);
+        assert_eq!(loaded.pdf, settings.pdf);
+    }
+
+    #[test]
     fn the_window_frame_round_trips_and_an_unknown_one_is_custom() {
         let (_dir, file) = temporary();
         written(&file, "{}");
@@ -918,6 +1032,7 @@ mod tests {
             tab_header: false,
             ribbon: false,
             mode_in_status: true,
+            file_icons: false,
             inline_title: true,
             focus_new_tabs: false,
             translucent_window: true,

@@ -35,7 +35,14 @@ pub(crate) fn menu_surface(theme: &Theme) -> Div {
 pub(crate) fn menu_item(id: String, label: impl Into<SharedString>, text: Hsla, theme: &Theme) -> Stateful<Div> {
     let hover = theme.surface_hover;
     named(
-        div().h(px(MENU_ITEM_HEIGHT)).px(px(MENU_PADDING)).flex().items_center().rounded(RADIUS_S).cursor_pointer(),
+        div()
+            .flex_none()
+            .h(px(MENU_ITEM_HEIGHT))
+            .px(px(MENU_PADDING))
+            .flex()
+            .items_center()
+            .rounded(RADIUS_S)
+            .cursor_pointer(),
         id,
     )
     .text_color(text)
@@ -122,7 +129,8 @@ impl Workspace {
                                 .overflow_y_scroll()
                                 .track_scroll(&menu.scroll)
                                 .children(rows),
-                        ),
+                        )
+                        .child(olivin_ui::scrollbar("note-menu-bar", gpui::Axis::Vertical, &menu.scroll)),
                 ))
             },
         )
@@ -156,7 +164,7 @@ impl Workspace {
         self.note_menu.is_some()
     }
 
-    pub(super) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = commands::find(id) else { return };
         if commands::is_note_command(id) && !self.note_shown() {
             return;

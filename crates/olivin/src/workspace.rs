@@ -53,6 +53,8 @@ mod counts;
 mod daily;
 #[path = "empty_tab.rs"]
 mod empty_tab;
+#[path = "epub_tab.rs"]
+mod epub_tab;
 #[path = "file_view.rs"]
 pub(crate) mod file_view;
 #[path = "git.rs"]
@@ -66,10 +68,18 @@ pub(crate) mod graph_menu;
 mod groups;
 #[path = "inline_title.rs"]
 pub(crate) mod inline_title;
+#[path = "kanban_hooks.rs"]
+mod kanban_hooks;
+#[path = "kanban_tab.rs"]
+pub(crate) mod kanban_tab;
 #[path = "layouts.rs"]
 mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "pdf_hooks.rs"]
+mod pdf_hooks;
+#[path = "pdf_tab.rs"]
+pub(crate) mod pdf_tab;
 #[path = "pins.rs"]
 mod pins;
 #[path = "preview.rs"]
@@ -80,11 +90,17 @@ mod property_rename;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "task_state.rs"]
+mod task_state;
+#[path = "task_tab.rs"]
+pub(crate) mod task_tab;
 #[path = "terminal_tab.rs"]
 mod terminal_tab;
 #[cfg(test)]
 #[path = "terminal_tab_tests.rs"]
 mod terminal_tab_tests;
+#[path = "toolbar/mod.rs"]
+pub(crate) mod toolbar;
 #[path = "unique.rs"]
 mod unique;
 #[path = "unlinked.rs"]
@@ -96,6 +112,8 @@ mod web_tab;
 #[cfg(test)]
 #[path = "web_tab_tests.rs"]
 mod web_tab_tests;
+#[path = "whiteboard_files.rs"]
+mod whiteboard_files;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
@@ -120,7 +138,7 @@ use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
 };
 use olivin_vault::{Trash, VaultError, VaultEvent};
-use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
+use olivin_whiteboard::{Tool, WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
@@ -211,6 +229,8 @@ enum Target {
     /// A web page, without a file in the vault.
     Web(String),
     Terminal(u32),
+    /// A task view (`task_tab.rs`).
+    Tasks(task_tab::Kind),
     Panel(PanelKind),
     /// A new tab that shows no file (`empty_tab.rs`).
     Empty,
@@ -221,7 +241,7 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Panel(_) | Self::Empty => None,
+            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Tasks(_) | Self::Panel(_) | Self::Empty => None,
         }
     }
 }
@@ -243,6 +263,9 @@ enum TabKind {
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
     Terminal(Entity<TerminalView>),
+    /// A note shown as a Kanban board (`kanban_tab.rs`).
+    Kanban(Entity<olivin_kanban_view::KanbanView>),
+    Tasks(task_tab::TaskTab),
     Panel(PanelKind),
     Empty,
     File(Entity<FileView>),
@@ -258,9 +281,12 @@ struct Tab {
     handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
+    file_images: whiteboard_files::Images,
     note_bases: base_embed::NoteBases,
     inline_title: Option<inline_title::InlineTitle>,
     terminal_title: Option<String>,
+    /// The hidden editor that holds a board's text, for undo and the indent of the file (`kanban_hooks.rs`).
+    kanban_source: Option<Entity<Editor>>,
 }
 
 impl Borrow<Target> for Tab {
@@ -279,9 +305,11 @@ impl Tab {
             pinned: false,
             handled_changes: 0,
             file_texts: HashMap::new(),
+            file_images: whiteboard_files::Images::default(),
             note_bases: base_embed::NoteBases::default(),
             inline_title: None,
             terminal_title: None,
+            kanban_source: None,
         }
     }
 
@@ -309,7 +337,12 @@ impl Tab {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
             TabKind::Base(base) => base.yaml().map(Ok),
+            TabKind::Kanban(view) => Some(Ok(match &self.kanban_source {
+                Some(source) => source.read(cx).text().to_string(),
+                None => kanban_tab::text(view, cx),
+            })),
             TabKind::Graph(_)
+            | TabKind::Tasks(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
             | TabKind::Panel(_)
@@ -325,6 +358,7 @@ impl Tab {
 struct SaveState {
     /// Exact disk text, shared by every writable tab on this file.
     base: Option<Rc<str>>,
+    drawings: whiteboard_files::Drawings,
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
@@ -502,6 +536,11 @@ pub struct Workspace {
     base_menu: Option<base_menus::Menu>,
     /// The picker of the board in front, while it is on screen.
     board_picker: Option<Entity<board_picker::BoardPicker>>,
+    /// The task index, timers and reminders (`task_state.rs`, `task_tab.rs`).
+    tasks: task_state::TaskState,
+    /// The PDF readers of file tabs and embeds (`pdf_hooks.rs`).
+    pdf: pdf_hooks::Readers,
+    epub: epub_tab::Positions,
     /// What the commands asked the system to show or open, which a test window cannot.
     #[cfg(test)]
     system_requests: Vec<file_actions::SystemRequest>,
@@ -512,6 +551,7 @@ pub struct Workspace {
     preview: preview::Preview,
     /// The settings modal, while it is on screen.
     settings_view: Option<Entity<SettingsView>>,
+    toolbar: toolbar::State,
     git: git::State,
     recovery: recovery::Recovery,
     slides: Option<slides::Slides>,
@@ -658,6 +698,7 @@ impl Workspace {
             title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
             slides: None,
+            epub: epub_tab::Positions::load(session.vault(), cx),
             folds: folds::Folds::load(session.vault().root()),
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
@@ -738,12 +779,15 @@ impl Workspace {
             board_menu: None,
             base_menu: None,
             board_picker: None,
+            tasks: task_state::TaskState::default(),
+            pdf: pdf_hooks::Readers::default(),
             #[cfg(test)]
             system_requests: Vec::new(),
             #[cfg(test)]
             board_urls: Vec::new(),
             preview: preview::Preview::default(),
             settings_view: None,
+            toolbar: Default::default(),
             git: git::State::new(cx.background_executor().now()),
             search: None,
             board_open: false,
@@ -771,6 +815,7 @@ impl Workspace {
             workspace.daily_today(window, cx);
         }
         workspace.start_git(cx);
+        workspace.start_tasks(cx);
         workspace
     }
 
@@ -825,6 +870,9 @@ impl Workspace {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
             Target::Terminal(_) => return None,
+            Target::Tasks(kind) => {
+                return self.build_task_tab(*kind, window, cx).map(|tab| (TabKind::Tasks(tab), SaveState::default()));
+            }
             Target::Panel(panel) => return Some((TabKind::Panel(*panel), SaveState::default())),
             Target::Graph => {
                 let graph = self.graph_data();
@@ -879,7 +927,9 @@ impl Workspace {
             }
         };
         let base = Some(Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text)));
+        let mut save = SaveState { base, ..SaveState::default() };
         let kind = match path.kind() {
+            FileKind::Note if let Some(view) = self.kanban_view_for(path, &text, window, cx) => TabKind::Kanban(view),
             FileKind::Note => {
                 let mode = self.editor_mode;
                 let folds = self.folds.offsets(path, &text);
@@ -901,7 +951,18 @@ impl Workspace {
                 }))
             }
             FileKind::Canvas => match CanvasDoc::from_json(&text) {
-                Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
+                Ok(mut doc) => {
+                    save.drawings = self.load_drawings(&mut doc);
+                    let attachment =
+                        self.session.vault().attachment_path(path, "Drawing.svg", &self.session.config().attachments);
+                    TabKind::Canvas(cx.new(|cx| {
+                        let mut view = WhiteboardView::new(doc, cx);
+                        if let Ok(path) = attachment {
+                            view.set_drawing_folder(path.parent().map(String::from).unwrap_or_default(), cx);
+                        }
+                        view
+                    }))
+                }
                 Err(error) => {
                     self.report(format!("{path}: {error}"), cx);
                     return None;
@@ -909,7 +970,7 @@ impl Workspace {
             },
             FileKind::Other => return None,
         };
-        Some((kind, SaveState { base, ..SaveState::default() }))
+        Some((kind, save))
     }
 
     /// Shows the graph, or activates it when it is already open.
@@ -984,6 +1045,7 @@ impl Workspace {
         match kind {
             TabKind::Note(view) => {
                 Self::observe_web_cover(view, cx);
+                cx.observe(view, |this, view, cx| this.toolbar_changed(view, cx)).detach();
                 cx.subscribe_in(view, window, |this, view, event: &EditorEvent, window, cx| {
                     this.editor_event(view, event, window, cx)
                 })
@@ -1004,13 +1066,19 @@ impl Workspace {
             }
             TabKind::Web(web) => web.connect(cx),
             TabKind::Terminal(view) => self.connect_terminal(view, window, cx),
+            TabKind::Kanban(view) => self.connect_kanban(view, window, cx),
+            TabKind::Tasks(tab) => self.connect_task_tab(tab, window, cx),
+            TabKind::File(view) => {
+                self.connect_file(view, window, cx);
+                self.connect_epub(view, window, cx);
+            }
             TabKind::Base(base) => {
                 cx.subscribe_in(&base.view, window, |this, view, event, window, cx| {
                     this.base_event(view.entity_id(), event, window, cx);
                 })
                 .detach();
             }
-            TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked => {}
+            TabKind::Panel(_) | TabKind::Empty | TabKind::Parked => {}
         }
         let base = match kind {
             TabKind::Base(base) => Some(base.view.entity_id()),
@@ -1023,7 +1091,10 @@ impl Workspace {
         }
         self.sync_inline_title(index, cx);
         self.connect_note_bases(index, window, cx);
+        self.connect_note_tasks(index, cx);
+        self.prepare_kanban(index, window, cx);
         self.show_file_texts(index, &[], cx);
+        self.show_file_images(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
         }
@@ -1071,6 +1142,10 @@ impl Workspace {
 
     /// Writes one tab, and says so in the status bar when it cannot.
     fn save(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Retry any failed attachment write before committing references to it.
+        if let Err(error) = self.save_drawings(index, cx) {
+            return self.report(error, cx);
+        }
         let Some(tab) = self.tabs.get(index) else { return };
         let Some(path) = tab.path().cloned() else { return };
         let text = match tab.document(cx) {
@@ -1217,6 +1292,9 @@ impl Workspace {
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.base_records_changed(&change.paths, cx);
+        self.tasks_changed(&change.paths, false, cx);
+        self.refresh_pdf_highlights(cx);
+        self.refresh_epub_highlights(cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             self.refresh_git(cx);
@@ -1245,6 +1323,7 @@ impl Workspace {
             .collect();
         for index in canvases {
             self.show_file_texts(index, &change.paths, cx);
+            self.show_file_images(index, &change.paths, cx);
         }
         // A file that changed on disk may be embedded by an open note.
         if !change.paths.is_empty() {
@@ -1685,6 +1764,8 @@ impl Workspace {
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         cx.set_global(crate::Translucent(settings.translucent_window));
+        cx.set_global(crate::FileIcons(settings.file_icons));
+        self.toolbar.config = settings.editing_toolbar.clone();
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.set_legacy_right_tab(settings.right_tab);
@@ -1720,7 +1801,19 @@ impl Workspace {
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
         self.show_mentions(cx);
+        for feature in settings::Feature::ALL {
+            self.feature_settings_changed(feature, cx);
+        }
         cx.notify();
+    }
+
+    /// The stored object of a feature changed (or was read): tells the feature's file.
+    fn feature_settings_changed(&mut self, feature: settings::Feature, cx: &mut Context<Self>) {
+        match feature {
+            settings::Feature::Kanban => self.kanban_settings_changed(cx),
+            settings::Feature::Tasks | settings::Feature::TaskNotes => self.tasks_changed(&[], true, cx),
+            settings::Feature::Pdf => self.pdf_settings_changed(cx),
+        }
     }
 
     /// Whether the header of a tab is drawn; the settings file says, the default is yes.
@@ -1730,7 +1823,7 @@ impl Workspace {
 
     /// Whether the ribbon is drawn; the settings file says, the default is yes.
     fn ribbon_shown(&self) -> bool {
-        self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
+        !self.toolbar_focused() && self.settings.as_ref().is_none_or(|(_, settings)| settings.ribbon)
     }
 
     fn ribbon_button_shown(&self, name: &str) -> bool {
@@ -1759,6 +1852,8 @@ impl Workspace {
         settings.strict_line_breaks = self.strict_line_breaks;
         settings.vim_keys = self.vim_keys;
         settings.convert_pasted_html = self.convert_pasted_html;
+        settings.file_icons = crate::file_icons(cx);
+        settings.editing_toolbar = self.toolbar.config.clone();
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -2031,7 +2126,7 @@ impl Workspace {
         match target {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
-            Target::Terminal(_) => self.tab_of(target).is_some(),
+            Target::Terminal(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
@@ -2049,7 +2144,7 @@ impl Workspace {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
             Target::Web(address) => self.show_web(&address, window, cx),
-            Target::Terminal(_) => {
+            Target::Terminal(_) | Target::Tasks(_) => {
                 if let Some(index) = self.tab_of(&target) {
                     self.activate(index, window, cx);
                 }
@@ -2071,6 +2166,7 @@ impl Workspace {
     /// What the status box says: the last message first, then what the view holds.
     fn status_entries(&self, cx: &App) -> Vec<(String, bool)> {
         let mut entries: Vec<(String, bool)> = self.status.iter().map(|message| (message.clone(), true)).collect();
+        entries.extend(self.task_status(cx).map(|status| (status, false)));
         let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else { return entries };
         match &tab.kind {
             TabKind::Note(view) => {
@@ -2099,6 +2195,8 @@ impl Workspace {
             | TabKind::Terminal(_)
             | TabKind::Panel(_)
             | TabKind::Empty
+            | TabKind::Kanban(_)
+            | TabKind::Tasks(_)
             | TabKind::File(_)
             | TabKind::Parked => {}
         }
@@ -2369,6 +2467,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .pr(px(FLOAT_GAP))
                     .children(note.then(|| self.note_menu_button(focused, cx)))
+                    .children(self.kanban_header_button(tab, cx))
                     .children(mode_button),
             )
             .into_any_element()
@@ -2443,6 +2542,7 @@ impl Workspace {
                 "status",
             )
             .children(entries)
+            .children(self.toolbar_status(cx))
             .children(mode)
             .children(vim)
             .children(git)
@@ -2458,6 +2558,8 @@ impl Workspace {
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Kanban(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Tasks(tab), .. }) => task_tab::focus(tab, cx),
             Some(Tab {
                 kind: TabKind::Web(_) | TabKind::Panel(_) | TabKind::Empty | TabKind::File(_) | TabKind::Parked,
                 ..
@@ -2486,6 +2588,7 @@ impl Workspace {
 
     /// Takes the modal off the screen and gives the keys back to the active tab.
     fn dismiss_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let dialog = self.toolbar.dialog.take();
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
         let property_rename = self.property_rename.dialog.take();
@@ -2494,6 +2597,7 @@ impl Workspace {
         let about = self.about.take();
         let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
+            && dialog.is_none()
             && switcher.is_none()
             && layouts.is_none()
             && property_rename.is_none()
@@ -2618,6 +2722,8 @@ impl Workspace {
                 .map(|(_, settings)| settings.ribbon_hidden.clone())
                 .unwrap_or_default(),
             mode_in_status: self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status),
+            file_icons: crate::file_icons(cx),
+            editing_toolbar: self.toolbar.config.clone(),
             inline_title: self.inline_title,
             focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
@@ -2644,6 +2750,7 @@ impl Workspace {
             config: self.session.config().clone(),
             git_branch: self.git.branch(),
             git_origin: self.git.origin().to_owned(),
+            features: self.settings.as_ref().map(|(_, settings)| settings.features()).unwrap_or_default(),
             hotkeys,
             agents: self.agents_file().map(|file| AgentsInitial {
                 file: file.to_path_buf(),
@@ -2728,6 +2835,11 @@ impl Workspace {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.mode_in_status = *on;
                 }
+            }
+            SettingsEvent::Toolbar(config) => self.toolbar.config = (**config).clone(),
+            SettingsEvent::FileIcons(on) => {
+                cx.set_global(crate::FileIcons(*on));
+                cx.refresh_windows();
             }
             SettingsEvent::InlineTitle(on) => self.apply_inline_title(*on, cx),
             SettingsEvent::FocusNewTabs(on) => {
@@ -2827,6 +2939,12 @@ impl Workspace {
                 }
                 keys::apply_hotkeys(hotkeys, cx);
             }
+            SettingsEvent::Feature(feature, values) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.feature_mut(*feature).clone_from(values);
+                }
+                self.feature_settings_changed(*feature, cx);
+            }
         }
         self.save_settings(cx);
         cx.notify();
@@ -2889,6 +3007,13 @@ impl Workspace {
     fn sync_font_field(&self, field: FieldId, name: &str, cx: &mut Context<Self>) {
         if let Some(view) = &self.settings_view {
             view.update(cx, |view, cx| view.sync_field(field, name, cx));
+        }
+    }
+
+    pub(crate) fn open_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_panel(PanelKind::Search, window, cx);
+        if let Some(panel) = &self.search {
+            panel.update(cx, |panel, cx| panel.set_query(query, cx));
         }
     }
 
@@ -3343,17 +3468,18 @@ impl Workspace {
         match &tab.kind {
             TabKind::Note(_) => self.reload_note_copies(path, text, cx),
             TabKind::Base(_) => self.reload_base(path, text, cx),
-            TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
-                Ok(doc) => {
-                    let view = view.clone();
-                    view.update(cx, |view, cx| view.set_doc(doc, cx));
-                    self.show_file_texts(index, &[], cx);
-                }
+            TabKind::Kanban(view) => {
+                let view = view.clone();
+                self.reload_kanban(&view, path, text, cx);
+            }
+            TabKind::Canvas(_) => match CanvasDoc::from_json(text) {
+                Ok(doc) => self.set_board_doc(index, doc, cx),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
             TabKind::Graph(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
+            | TabKind::Tasks(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -3480,6 +3606,7 @@ impl Workspace {
             SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
             SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
             SidebarEvent::NewBaseIn(folder) => self.create_base(Some(folder), window, cx),
+            SidebarEvent::NewBoardIn(folder) => self.create_kanban(Some(folder.clone()), window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {
@@ -3601,6 +3728,10 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => self.open_note_url(url, window, cx),
+            EditorEvent::TaskStatus { line, symbol } => self.task_status_chosen(index, *line, *symbol, cx),
+            EditorEvent::Suggest(Some(request)) if matches!(request.kind, SuggestKind::Task { .. }) => {
+                self.answer_task_suggestions(view, request, cx);
+            }
             EditorEvent::Suggest(Some(request)) if request.kind == SuggestKind::Command => {
                 let rows = crate::suggest::command_rows(&request.query, keys::hotkeys(cx));
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
@@ -3654,11 +3785,22 @@ impl Workspace {
         };
         match event {
             WhiteboardEvent::Changed => {
+                if let Err(error) = self.save_drawings(index, cx) {
+                    self.report(error, cx);
+                }
                 self.show_file_texts(index, &[], cx);
+                self.show_file_images(index, &[], cx);
                 self.edited(index, cx);
             }
             WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
                 Some(path) => self.open_path(&path, window, cx),
+                None => self.report(format!("cannot open {file}"), cx),
+            },
+            WhiteboardEvent::OpenPdf { file, page } => match VaultPath::new(file) {
+                Some(path) => {
+                    self.open_path(&path, window, cx);
+                    self.open_pdf_fragment(&path, Some(&format!("page={page}")), cx);
+                }
                 None => self.report(format!("cannot open {file}"), cx),
             },
             // The browser of the system is the host's to open.
@@ -3739,7 +3881,8 @@ impl Workspace {
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
-            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element));
+            .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
             self.header(&widths, window, cx),
@@ -3755,286 +3898,310 @@ impl Workspace {
             self.splitter(Splitter::Links, "splitter-right", cx),
         );
 
-        Self::base_actions(Self::web_actions(div(), cx), cx)
-            .flex()
-            .flex_col()
-            .size_full()
-            .when(!self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window), |root| {
-                root.bg(theme.background)
-            })
-            .text_color(theme.text)
-            .text_size(FONT_UI_SMALL)
-            // The keys of the workspace are off while the settings are open.
-            .when(
-                self.settings_view.is_none()
-                    && self.recovery.view.is_none()
-                    && self.layouts.picker.is_none()
-                    && self.property_rename.dialog.is_none()
-                    && self.move_file.is_none()
-                    && self.delete_file.is_none()
-                    && self.about.is_none()
-                    && self.board_picker.is_none(),
-                |this| this.key_context(keys::CONTEXT),
-            )
-            .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
-                this.create_default_note(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
-                this.create_canvas(None, "Untitled", window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
-                if let Some(index) = this.active {
-                    this.close_tab(index, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
-            .on_action(cx.listener(|this, _: &keys::CloseOthers, window, cx| {
-                this.close_many_of_active(Many::Others, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
-                this.close_many_of_active(Many::ToTheRight, window, cx)
-            }))
-            .on_action(
-                cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
-            .on_action(
-                cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)),
-            )
-            .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
-                this.close_vault(cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertTemplate, window, cx| this.insert_template(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
-            .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
-            .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
-            .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
-            .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
-                if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index))
-                {
-                    let path = path.clone();
-                    let sidebar = this.sidebar.clone();
-                    sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, window, cx| this.toggle_links(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
-                this.move_active_to_group(Direction::Right, true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
-                this.move_active_to_group(Direction::Right, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
-                this.move_active_to_group(Direction::Left, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupRight, window, cx| {
+        let isolated = self.toolbar.note && self.note_shown();
+        crate::commands::toolbar_actions(
+            Self::pdf_actions(
+                Self::task_actions(Self::kanban_actions(Self::base_actions(Self::web_actions(div(), cx), cx), cx), cx),
+                cx,
+            ),
+            cx,
+        )
+        .capture_key_down(
+            cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| this.toolbar_key(event, window, cx)),
+        )
+        .flex()
+        .flex_col()
+        .size_full()
+        .when(!self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window), |root| {
+            root.bg(theme.background)
+        })
+        .text_color(theme.text)
+        .text_size(FONT_UI_SMALL)
+        // The keys of the workspace are off while the settings are open.
+        .when(
+            self.settings_view.is_none()
+                && self.recovery.view.is_none()
+                && self.layouts.picker.is_none()
+                && self.property_rename.dialog.is_none()
+                && self.move_file.is_none()
+                && self.delete_file.is_none()
+                && self.about.is_none()
+                && self.toolbar.dialog.is_none()
+                && self.board_picker.is_none(),
+            |this| this.key_context(keys::CONTEXT),
+        )
+        .on_action(cx.listener(|this, _: &keys::NewNote, window, cx| {
+            this.create_default_note(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::NewWhiteboard, window, cx| {
+            this.create_canvas(None, "Untitled", window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::CloseTab, window, cx| {
+            if let Some(index) = this.active {
+                this.close_tab(index, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &keys::TogglePin, _, cx| this.toggle_pin(cx)))
+        .on_action(
+            cx.listener(|this, _: &keys::CloseOthers, window, cx| this.close_many_of_active(Many::Others, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::CloseToRight, window, cx| {
+            this.close_many_of_active(Many::ToTheRight, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::CloseAll, window, cx| this.close_many_of_active(Many::All, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ReopenTab, window, cx| this.reopen_closed_tab(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NewTab, window, cx| this.new_tab(this.groups.focused(), window, cx)))
+        .on_action(cx.listener(|this, _: &keys::CloseVault, _, cx| {
+            this.close_vault(cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::OpenGraph, window, cx| this.open_graph(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenQuickly, window, cx| this.toggle_switcher(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenPalette, window, cx| this.toggle_palette(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyToday, window, cx| this.daily_today(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyPrevious, window, cx| this.daily_step(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::DailyNext, window, cx| this.daily_step(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertTemplate, window, cx| this.insert_template(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertDate, _, cx| this.insert_datetime(false, cx)))
+        .on_action(cx.listener(|this, _: &keys::InsertTime, _, cx| this.insert_datetime(true, cx)))
+        .on_action(cx.listener(|this, _: &keys::Search, window, cx| this.toggle_search(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ShowBookmarks, window, cx| this.show_bookmarks(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkCurrentView, _, cx| this.bookmark_active(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkCurrentSearch, _, cx| this.bookmark_search(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkHeading, _, cx| this.bookmark_heading(cx)))
+        .on_action(cx.listener(|this, _: &keys::BookmarkBlock, _, cx| this.bookmark_block(cx)))
+        .on_action(cx.listener(|this, _: &keys::MergeNote, window, cx| this.merge_active(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ExtractSelection, window, cx| this.pick_extract(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ExtractHeading, window, cx| this.pick_extract(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::RenameFile, window, cx| {
+            if let Some(Tab { target: Target::File(path), .. }) = this.active.and_then(|index| this.tabs.get(index)) {
+                let path = path.clone();
+                let sidebar = this.sidebar.clone();
+                sidebar.update(cx, |sidebar, cx| sidebar.begin_rename(&path, window, cx));
+            }
+        }))
+        .on_action(cx.listener(|this, _: &keys::ToggleGraphMode, _, cx| this.toggle_graph_mode(cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleLinksPanel, window, cx| this.toggle_links(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NextTab, window, cx| this.step_tab(true, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::PreviousTab, window, cx| this.step_tab(false, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::SplitRight, window, cx| {
+            this.move_active_to_group(Direction::Right, true, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabRight, window, cx| {
+            this.move_active_to_group(Direction::Right, false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabLeft, window, cx| {
+            this.move_active_to_group(Direction::Left, false, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupRight, window, cx| {
                 this.focus_neighbour(Direction::Right, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| {
-                this.focus_neighbour(Direction::Left, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::SplitDown, window, cx| {
-                this.move_active_to_group(Direction::Down, true, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabDown, window, cx| {
-                this.move_active_to_group(Direction::Down, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::MoveTabUp, window, cx| {
-                this.move_active_to_group(Direction::Up, false, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupBelow, window, cx| {
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupLeft, window, cx| this.focus_neighbour(Direction::Left, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::SplitDown, window, cx| {
+            this.move_active_to_group(Direction::Down, true, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabDown, window, cx| {
+            this.move_active_to_group(Direction::Down, false, window, cx)
+        }))
+        .on_action(cx.listener(|this, _: &keys::MoveTabUp, window, cx| {
+            this.move_active_to_group(Direction::Up, false, window, cx)
+        }))
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupBelow, window, cx| {
                 this.focus_neighbour(Direction::Down, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::FocusGroupAbove, window, cx| {
-                this.focus_neighbour(Direction::Up, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab4, window, cx| this.select_numbered(4, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab5, window, cx| this.select_numbered(5, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab6, window, cx| this.select_numbered(6, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::FontSizeDecrease, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(this.font_size - 1), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::FontSizeReset, window, cx| {
-                this.settings_event(&SettingsEvent::FontSize(settings::DEFAULT_FONT_SIZE), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
-                this.open_recovery(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::GitToggle, window, cx| this.toggle_git(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
-                this.run_git(git::Run::Sync, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitCommit, _, cx| {
-                this.run_git(git::Run::Commit, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPull, _, cx| {
-                this.run_git(git::Run::Pull, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitPush, _, cx| {
-                this.run_git(git::Run::Push, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
-                this.run_git(git::Run::Init, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, window, cx| {
-                if this.require_git(cx) {
-                    this.show_panel(PanelKind::Git, window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
-                this.open_about(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
-                this.start_slides(this.active_note(), window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
-            .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
-            .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
-            .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
-                this.manage_layouts(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ResetPanels, window, cx| {
-                this.reset_panels(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
-                this.copy_active_path(false, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
-                this.copy_active_path(true, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
-                this.reveal_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
-                this.show_active_in_system(cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
-                this.open_active_in_default_app(cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
-                this.delete_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
-                this.duplicate_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
-                this.move_active_file(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
-                this.jump_to_group(window, cx);
-            }))
-            .child(header)
-            .child(
+            }),
+        )
+        .on_action(
+            cx.listener(|this, _: &keys::FocusGroupAbove, window, cx| this.focus_neighbour(Direction::Up, window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &keys::Tab1, window, cx| this.select_numbered(1, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab2, window, cx| this.select_numbered(2, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab3, window, cx| this.select_numbered(3, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab4, window, cx| this.select_numbered(4, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab5, window, cx| this.select_numbered(5, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab6, window, cx| this.select_numbered(6, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab7, window, cx| this.select_numbered(7, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab8, window, cx| this.select_numbered(8, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::Tab9, window, cx| this.select_numbered(9, window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::FontSizeDecrease, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(this.font_size - 1), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::FontSizeReset, window, cx| {
+            this.settings_event(&SettingsEvent::FontSize(settings::DEFAULT_FONT_SIZE), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
+            this.open_recovery(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::GitToggle, window, cx| this.toggle_git(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
+            this.run_git(git::Run::Sync, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitCommit, _, cx| {
+            this.run_git(git::Run::Commit, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitPull, _, cx| {
+            this.run_git(git::Run::Pull, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitPush, _, cx| {
+            this.run_git(git::Run::Push, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitInit, _, cx| {
+            this.run_git(git::Run::Init, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::GitShowChanges, window, cx| {
+            if this.require_git(cx) {
+                this.show_panel(PanelKind::Git, window, cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::About, window, cx| {
+            this.open_about(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::StartPresentation, window, cx| {
+            this.start_slides(this.active_note(), window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &keys::RandomNote, window, cx| this.open_random_note(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::NewUniqueNote, window, cx| this.new_unique_note(window, cx)))
+        .on_action(cx.listener(|this, _: &keys::ToggleMentions, _, cx| this.toggle_mentions(cx)))
+        .on_action(cx.listener(|this, _: &keys::CopyBlockLink, _, cx| this.copy_block(false, cx)))
+        .on_action(cx.listener(|this, _: &keys::CopyBlockEmbed, _, cx| this.copy_block(true, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ManageLayouts, window, cx| {
+            this.manage_layouts(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ResetPanels, window, cx| {
+            this.reset_panels(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CopyPath, _, cx| {
+            this.copy_active_path(false, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CopyFullPath, _, cx| {
+            this.copy_active_path(true, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::RevealInNavigation, window, cx| {
+            this.reveal_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::ShowInSystem, _, cx| {
+            this.show_active_in_system(cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::OpenDefaultApp, _, cx| {
+            this.open_active_in_default_app(cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteFile, window, cx| {
+            this.delete_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::Duplicate, window, cx| {
+            this.duplicate_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::MoveFile, window, cx| {
+            this.move_active_file(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
+            this.jump_to_group(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasSelect, _, cx| {
+            this.board_tool(Tool::Select, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasPen, _, cx| {
+            this.board_tool(Tool::Pen, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasHighlighter, _, cx| {
+            this.board_tool(Tool::Highlighter, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasEraser, _, cx| {
+            this.board_tool(Tool::Eraser, cx);
+        }))
+        .when(!isolated, |root| root.child(header))
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_hidden()
+                .children(ribbon)
+                .when(left_shown, |body| {
+                    body.child(
+                        div()
+                            .w(px(self.sidebar_width))
+                            .h_full()
+                            .flex_shrink_0()
+                            .track_focus(&self.chrome)
+                            .child(self.dock_body(Side::Left, window, cx)),
+                    )
+                    .child(left_splitter)
+                })
+                .child(if isolated { self.isolated_note(window, cx) } else { centre })
+                .when(links_shown, |this| {
+                    this.child(right_splitter).child(
+                        div().w(px(self.links_width)).h_full().flex_shrink_0().child(self.dock_body(
+                            Side::Right,
+                            window,
+                            cx,
+                        )),
+                    )
+                }),
+        )
+        .children(self.tab_drag_layer(cx))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+            if this.splitter_drag.is_some() {
+                this.drag_splitter(event.position, window, cx);
+            }
+        }))
+        .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
+        .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
+        .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
+        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_tab(event.position, cx)))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
+        )
+        .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
+        .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
+        .children(graph_menu)
+        .children(board_menu)
+        .children(base_menu)
+        .children(tab_menu)
+        .children(self.task_overlay(window, cx))
+        .children(self.toolbar_menu(cx))
+        .children(self.settings_view.clone())
+        .children(self.recovery.view.clone())
+        .children(self.about.clone())
+        .children(self.preview_element(cx))
+        .when_some(modal, |this, modal| {
+            this.child(gpui::deferred(
                 div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.))
-                    .overflow_hidden()
-                    .children(ribbon)
-                    .when(left_shown, |body| {
-                        body.child(
-                            div()
-                                .w(px(self.sidebar_width))
-                                .h_full()
-                                .flex_shrink_0()
-                                .track_focus(&self.chrome)
-                                .child(self.dock_body(Side::Left, window, cx)),
-                        )
-                        .child(left_splitter)
-                    })
-                    .child(centre)
-                    .when(links_shown, |this| {
-                        this.child(right_splitter).child(
-                            div().w(px(self.links_width)).h_full().flex_shrink_0().child(self.dock_body(
-                                Side::Right,
-                                window,
-                                cx,
-                            )),
-                        )
-                    }),
-            )
-            .children(self.tab_drag_layer(cx))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, cx| {
-                if this.splitter_drag.is_some() {
-                    this.drag_splitter(event.position, window, cx);
-                }
-            }))
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| this.preview_close(cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.end_splitter_drag(cx)))
-            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_menu_key(event, cx)))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.drag_tab(event.position, cx)))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseUpEvent, window, cx| this.end_tab_drag(event.position, window, cx)),
-            )
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.cancel_tab_drag(cx)))
-            .capture_key_down(cx.listener(|this, event, _, cx| this.tab_drag_key(event, cx)))
-            .children(graph_menu)
-            .children(board_menu)
-            .children(base_menu)
-            .children(tab_menu)
-            .children(self.settings_view.clone())
-            .children(self.recovery.view.clone())
-            .children(self.about.clone())
-            .children(self.preview_element(cx))
-            .when_some(modal, |this, modal| {
-                this.child(gpui::deferred(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
-                        ))
-                        .child(
-                            div()
-                                .absolute()
-                                .inset_0()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .pt(px(MODAL_TOP))
-                                .child(div().occlude().child(modal)),
-                        ),
-                ))
-            })
-            .into_any_element()
+                    .absolute()
+                    .inset_0()
+                    .child(div().absolute().inset_0().bg(theme.scrim).occlude().on_mouse_down(
+                        gpui::MouseButton::Left,
+                        cx.listener(|this, _, window, cx| this.dismiss_modal(window, cx)),
+                    ))
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .pt(px(MODAL_TOP))
+                            .child(div().occlude().child(modal)),
+                    ),
+            ))
+        })
+        .into_any_element()
     }
 }
 
@@ -4427,6 +4594,7 @@ fn title(target: &Target) -> String {
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
         Target::Terminal(_) => "Terminal".to_string(),
+        Target::Tasks(kind) => task_tab::title(*kind),
         Target::Empty => "New tab".to_string(),
         Target::Panel(panel) => panel.chrome().2.to_owned(),
     }
@@ -4440,6 +4608,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::Terminal(_) => Some(IconName::Terminal),
+        Target::Tasks(_) => Some(IconName::Checklist),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
     }
@@ -4461,7 +4630,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
-        Target::Terminal(_) => return vec![(Crumb::Name, title(target))],
+        Target::Terminal(_) | Target::Tasks(_) => return vec![(Crumb::Name, title(target))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,

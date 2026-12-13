@@ -304,17 +304,25 @@ fn the_modal_filters_surfaces_snapshot_details_and_copies_the_preview(cx: &mut T
         assert_eq!(date.as_ref(), format(&moment_at(taken), "YYYY-MM-DD HH:mm"));
         assert_eq!(size.as_ref(), if taken == NOW { "2 KB" } else { "5 B" });
     }
-    let position = bounds(cx, "recovery-preview").center();
+    let preview = bounds(cx, "recovery-preview");
     cx.simulate_event(ScrollWheelEvent {
-        position,
+        position: preview.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
     });
     repaint(cx);
-    assert!(cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    let after_wheel = cx.read(|app| view.read(app).preview_offset_for_test());
+    assert!(after_wheel < px(0.));
+    // Page farther down using the scrollbar track below the thumb.
+    let track = point(preview.right() - px(5.), preview.center().y);
+    cx.simulate_mouse_move(track, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_click(track, Modifiers::none());
+    repaint(cx);
+    assert!(cx.read(|app| view.read(app).preview_offset_for_test()) < after_wheel);
     click_on(cx, &format!("recovery-time-{}", NOW - 1));
-    assert!(!cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    assert_eq!(cx.read(|app| view.read(app).preview_offset_for_test()), px(0.));
     assert_eq!(selected(cx, &view), (Some("Alpha.md".to_owned()), Some("short".to_owned())));
     click_on(cx, "recovery-copy");
     assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(), Some("short"));

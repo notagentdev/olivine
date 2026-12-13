@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -25,6 +25,47 @@ pub struct Entry {
 pub struct Times {
     pub modified: Option<SystemTime>,
     pub created: Option<SystemTime>,
+}
+
+/// Text read from a vault path, with the disk version observed before the read.
+#[derive(Debug)]
+pub struct ReadVersion {
+    path: VaultPath,
+    absolute: PathBuf,
+    text: String,
+    metadata: fs::Metadata,
+    #[cfg(windows)]
+    handle: Option<same_file::Handle>,
+}
+
+impl ReadVersion {
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    fn unchanged(&self, metadata: &fs::Metadata) -> Option<bool> {
+        if self.metadata.len() != metadata.len() || self.metadata.created().ok() != metadata.created().ok() {
+            return Some(false);
+        }
+        if self.metadata.modified().ok()? != metadata.modified().ok()? {
+            return Some(false);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let before = &self.metadata;
+            Some(
+                (before.dev(), before.ino(), before.ctime(), before.ctime_nsec())
+                    == (metadata.dev(), metadata.ino(), metadata.ctime(), metadata.ctime_nsec()),
+            )
+        }
+        #[cfg(windows)]
+        {
+            let original = self.handle.as_ref()?;
+            let current = same_file::Handle::from_path(&self.absolute).ok()?;
+            Some(original == &current)
+        }
+    }
 }
 
 /// Where a deleted file goes.
@@ -79,16 +120,24 @@ impl Vault {
     }
 
     pub fn times(&self, path: &VaultPath) -> Times {
+        self.times_with(path, |path| fs::symlink_metadata(path))
+    }
+
+    pub(crate) fn times_with(
+        &self,
+        path: &VaultPath,
+        mut stat: impl FnMut(&Path) -> io::Result<fs::Metadata>,
+    ) -> Times {
         let mut current = self.root.clone();
+        let mut last = None;
         for part in path.as_str().split('/') {
             current.push(part);
-            match fs::symlink_metadata(&current) {
-                Ok(metadata) if !metadata.file_type().is_symlink() => {}
+            match stat(&current) {
+                Ok(metadata) if !metadata.is_symlink() => last = Some(metadata),
                 _ => return Times::default(),
             }
         }
-        fs::metadata(current)
-            .map(|metadata| Times { modified: metadata.modified().ok(), created: metadata.created().ok() })
+        last.map(|metadata| Times { modified: metadata.modified().ok(), created: metadata.created().ok() })
             .unwrap_or_default()
     }
 
@@ -114,6 +163,55 @@ impl Vault {
             return Err(VaultError::Changed(path.clone()));
         }
         self.write(path, text)
+    }
+
+    /// Reads a note once for a subsequent [`Vault::replace_read`] call.
+    pub fn read_for_replace(&self, path: &VaultPath) -> Result<ReadVersion, VaultError> {
+        let absolute = path.to_fs(&self.root);
+        let mut file = File::open(&absolute)?;
+        let metadata = file.metadata()?;
+        let mut text = String::new();
+        text.try_reserve_exact(usize::try_from(metadata.len()).unwrap_or_default()).map_err(io::Error::other)?;
+        file.read_to_string(&mut text)?;
+        #[cfg(windows)]
+        let handle = same_file::Handle::from_file(file).ok();
+        Ok(ReadVersion {
+            path: path.clone(),
+            absolute,
+            text,
+            metadata,
+            #[cfg(windows)]
+            handle,
+        })
+    }
+
+    /// Writes atomically if the version read from this vault is still current.
+    /// Checks file identity and timestamps instead of rereading the text when
+    /// that metadata is available. Changes that leave the metadata unchanged
+    /// or occur after the check are not detected. Use [`Vault::replace`] when
+    /// a fresh text comparison is required.
+    pub fn replace_read(&self, version: ReadVersion, text: &str) -> Result<(), VaultError> {
+        self.replace_read_with(version, text, |path| self.read(path))
+    }
+
+    pub(crate) fn replace_read_with(
+        &self,
+        version: ReadVersion,
+        text: &str,
+        reread: impl FnOnce(&VaultPath) -> Result<String, VaultError>,
+    ) -> Result<(), VaultError> {
+        if version.path.to_fs(&self.root) != version.absolute {
+            return Err(VaultError::Changed(version.path));
+        }
+        let metadata = fs::metadata(&version.absolute)?;
+        let unchanged = match version.unchanged(&metadata) {
+            Some(matches) => matches,
+            None => reread(&version.path)? == version.text,
+        };
+        if !unchanged {
+            return Err(VaultError::Changed(version.path));
+        }
+        self.write(&version.path, text)
     }
 
     /// Writes `bytes` atomically, as [`Vault::write`] does.
@@ -205,6 +303,11 @@ impl Vault {
     /// Nothing is written when a file or a folder has the path, so of two callers that
     /// create the same path at once exactly one succeeds.
     pub fn create_new(&self, path: &VaultPath, text: &str) -> Result<(), VaultError> {
+        self.create_new_bytes(path, text.as_bytes())
+    }
+
+    /// Writes `bytes` with the same no-overwrite rules as [`Vault::create_new`].
+    pub fn create_new_bytes(&self, path: &VaultPath, bytes: &[u8]) -> Result<(), VaultError> {
         let target = path.to_fs(&self.root);
         if target.try_exists()? {
             return Err(VaultError::AlreadyExists(path.clone()));
@@ -215,7 +318,7 @@ impl Vault {
                 "path leaves the vault through a symlink",
             )));
         }
-        create_file(&target, text.as_bytes()).map_err(|error| match error.kind() {
+        create_file(&target, bytes).map_err(|error| match error.kind() {
             io::ErrorKind::AlreadyExists | io::ErrorKind::IsADirectory => VaultError::AlreadyExists(path.clone()),
             _ => error.into(),
         })
@@ -254,14 +357,22 @@ impl Vault {
     /// Moves a file or folder, creating missing parent folders. Links in other
     /// notes are not rewritten.
     pub fn rename(&self, from: &VaultPath, to: &VaultPath) -> Result<(), VaultError> {
+        let source = from.to_fs(&self.root);
         let target = to.to_fs(&self.root);
         if target.try_exists()? {
+            if from != to
+                && from.parent() == to.parent()
+                && from.file_name().to_lowercase() == to.file_name().to_lowercase()
+                && same_file(&source, &target).unwrap_or(false)
+            {
+                return rename_case(&source, &target, to);
+            }
             return Err(VaultError::AlreadyExists(to.clone()));
         }
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent)?;
         }
-        Ok(fs::rename(from.to_fs(&self.root), &target)?)
+        Ok(fs::rename(source, target)?)
     }
 
     /// Moves a file or folder into `.trash/`, never deleting it for good. A name
@@ -297,6 +408,53 @@ impl Vault {
     pub fn watch(&self, on_event: impl Fn(VaultEvent) + Send + 'static) -> Result<Watcher, VaultError> {
         watch::spawn(self.root.clone(), on_event)
     }
+}
+
+/// Whether both paths resolve to the same file or directory, by file system identity.
+#[cfg(unix)]
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+    Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+}
+
+/// Whether both paths resolve to the same file or directory, by file system identity.
+#[cfg(windows)]
+pub fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
+    // Stable std does not expose the Windows file index.
+    same_file::is_same_file(a, b)
+}
+
+fn entry_exists(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+fn rename_case(source: &Path, target: &Path, to: &VaultPath) -> Result<(), VaultError> {
+    let parent = source.parent().ok_or_else(|| io::Error::other("source has no parent folder"))?;
+    // Some file systems treat a direct rename to the same file as a no-op.
+    let staging = tempfile::Builder::new().prefix(".olivin-rename-").tempdir_in(parent)?;
+    let pending = staging.path().join("entry");
+    fs::rename(source, &pending)?;
+    let result = (|| {
+        // If the target still exists it is a separate entry (e.g. a hard link).
+        if entry_exists(target)? {
+            return Err(VaultError::AlreadyExists(to.clone()));
+        }
+        Ok(fs::rename(&pending, target)?)
+    })();
+    if let Err(error) = result {
+        if matches!(entry_exists(source), Ok(false)) && fs::rename(&pending, source).is_ok() {
+            return Err(error);
+        }
+        // If restoring the old name is impossible, leave the original intact.
+        let _ = staging.keep();
+        return Err(io::Error::other(format!("{error}; the original is at {}", pending.display())).into());
+    }
+    Ok(())
 }
 
 /// True for a path with any segment that starts with a dot: invisible to `scan`

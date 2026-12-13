@@ -219,6 +219,40 @@ fn commit_all_commits_every_change_and_says_when_there_is_nothing() {
 }
 
 #[test]
+fn commit_hook_receives_c_locale_and_failure_is_not_an_empty_commit() {
+    let dir = tempdir().unwrap();
+    let root = dir.path();
+    repository(root);
+    git_in(root, &["config", "core.hooksPath", ".git/hooks"]);
+    write(
+        root,
+        ".git/hooks/pre-commit",
+        "#!/bin/sh\nprintf 'nothing to commit; LC_ALL=%s LANGUAGE=%s\\n' \"$LC_ALL\" \"$LANGUAGE\" >&2\nexit 1\n",
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(root.join(".git/hooks/pre-commit"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let git = Git::new(root);
+    assert!(!git.commit_all("empty").unwrap());
+    write(root, "note.md", "new text");
+    let err = git.commit_all("staged").unwrap_err();
+    assert!(matches!(err, GitError::Failed(text) if text.contains("nothing to commit; LC_ALL=C LANGUAGE=C")));
+}
+
+#[test]
+fn commit_all_finishes_a_merge_with_an_unchanged_tree() {
+    let dir = tempdir().unwrap();
+    let (_remote, b) = conflict_in_note(dir.path());
+    let git = Git::new(&b);
+    write(&b, "note.md", "from b\n");
+    assert!(git.commit_all("keep our version").unwrap());
+    assert!(!git.status().unwrap().merging);
+}
+
+#[test]
 fn sync_commits_pulls_and_pushes_to_a_bare_remote() {
     let dir = tempdir().unwrap();
     let vault = dir.path().join("vault");

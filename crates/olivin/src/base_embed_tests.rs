@@ -48,6 +48,18 @@ fn activate(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str) {
     repaint(cx);
 }
 
+#[gpui::test]
+fn removing_the_last_embed_releases_base_records(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("X.base", SINGLE_VIEW), ("Host.md", "Host\n\n![[X.base]]\n"), ("Task.md", "Task")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    assert_eq!(rows(cx, &ws, "Host.md"), ["Task.md"]);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("Host without an embed");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Host.md"));
+    cx.read(|app| assert!(ws.read(app).base_records.snapshot.is_none()));
+}
+
 const TWO_VIEWS: &str = "views:\n  - {type: table, name: Letters, filters: 'file.name == \"Alpha.md\"', order: [file.name]}\n  - {type: table, name: Numbers, filters: 'file.name == \"Beta.md\"', order: [file.name]}\n";
 
 #[gpui::test]

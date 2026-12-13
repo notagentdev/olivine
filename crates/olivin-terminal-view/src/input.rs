@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gpui::{
-    Bounds, ClipboardItem, Context, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Point,
+    Bounds, ClipboardItem, Context, EntityInputHandler, KeyUpEvent, Keystroke, KeystrokeEvent, Pixels, Point,
     UTF16Selection, Window,
 };
 use olivin_terminal::alacritty_terminal::term::TermMode;
@@ -12,8 +12,10 @@ use olivin_terminal::input::{KeyAction, KeyEvent, KeyModifiers, KittyKeyboard, k
 use crate::TerminalView;
 
 impl TerminalView {
-    pub(crate) fn intercept_key(&mut self, key: &Keystroke, cx: &mut Context<Self>) {
+    pub(crate) fn intercept_key(&mut self, event: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
         let mods = key.modifiers;
+        let app_key = if cfg!(target_os = "macos") { mods.platform } else { mods.control && mods.shift };
         let clipboard = mods.secondary()
             && !mods.alt
             && if cfg!(target_os = "macos") { !mods.control && !mods.shift } else { !mods.platform && mods.shift };
@@ -31,17 +33,8 @@ impl TerminalView {
             } else if !cfg!(target_os = "macos") {
                 cx.stop_propagation();
             }
-        } else if !cfg!(target_os = "macos") && mods.control && !mods.shift && !mods.platform {
-            // GPUI interceptors run before the app keymap but do not expose `is_held`.
-            let repeat = self.pressed_keys.contains(&key.key);
-            self.press(key, repeat, cx);
-            cx.stop_propagation();
-        }
-    }
-
-    pub(crate) fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window) && !event.keystroke.modifiers.platform && self.marked_text.is_empty() {
-            self.press(&event.keystroke, event.is_held, cx);
+        } else if !app_key {
+            self.press(event, window, cx);
         }
     }
 
@@ -56,14 +49,53 @@ impl TerminalView {
         }
     }
 
-    fn press(&mut self, key: &Keystroke, repeat: bool, cx: &mut Context<Self>) {
-        let action = if repeat { KeyAction::Repeat } else { KeyAction::Press };
-        if let Some(bytes) = self.encode(key, action) {
+    fn press(&mut self, event: &KeystrokeEvent, window: &Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        // GPUI interceptors run before the app keymap but do not expose `is_held`.
+        let action = if self.pressed_keys.contains(&key.key) { KeyAction::Repeat } else { KeyAction::Press };
+        if self.marked_text.is_empty()
+            && let Some(bytes) = self.encode(key, action)
+        {
             self.pressed_keys.insert(key.key.clone());
             self.terminal.clear_selection();
             self.terminal.send_bytes(&bytes);
             cx.notify();
             cx.stop_propagation();
+            return;
+        }
+
+        // Leave text to the platform input handler (including IME and keyboard layout) unless
+        // the app keymap would take it. Stopping propagation also stops native text insertion.
+        if !window.has_pending_keystrokes() {
+            let (bindings, partial) =
+                cx.key_bindings().borrow().bindings_for_input(std::slice::from_ref(key), &event.context_stack);
+            if bindings.is_empty() && !partial {
+                return;
+            }
+        }
+        if let Some(text) =
+            key.key_char.as_deref().or_else(|| (key.key == "space" && self.marked_text.is_empty()).then_some(" "))
+        {
+            self.commit_text(text, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn commit_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.marked_text.clear();
+        let text: String = text
+            .chars()
+            .filter(|&ch| !cfg!(target_os = "macos") || !('\u{f700}'..='\u{f8ff}').contains(&ch))
+            .map(|ch| if ch == '\u{8}' { '\u{7f}' } else { ch })
+            .collect();
+        if !text.is_empty() {
+            self.terminal.clear_selection();
+            if text.contains(['\n', '\r']) || text.chars().count() > 64 {
+                self.terminal.send_paste(&text);
+            } else {
+                self.terminal.send_input(&text);
+            }
+            cx.notify();
         }
     }
 
@@ -122,21 +154,7 @@ impl EntityInputHandler for TerminalView {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.marked_text.clear();
-        let text: String = text
-            .chars()
-            .filter(|&ch| !cfg!(target_os = "macos") || !('\u{f700}'..='\u{f8ff}').contains(&ch))
-            .map(|ch| if ch == '\u{8}' { '\u{7f}' } else { ch })
-            .collect();
-        if !text.is_empty() {
-            self.terminal.clear_selection();
-            if text.contains(['\n', '\r']) || text.chars().count() > 64 {
-                self.terminal.send_paste(&text);
-            } else {
-                self.terminal.send_input(&text);
-            }
-            cx.notify();
-        }
+        self.commit_text(text, cx);
     }
 
     fn replace_and_mark_text_in_range(

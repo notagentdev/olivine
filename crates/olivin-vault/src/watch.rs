@@ -1,8 +1,9 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{Event, EventKind, RecursiveMode, Watcher as _};
 use olivin_core::VaultPath;
@@ -12,6 +13,7 @@ use crate::vault::is_hidden;
 
 /// A burst of file system events for one path within `DEBOUNCE` becomes one event.
 const DEBOUNCE: Duration = Duration::from_millis(100);
+const MAX_BATCH: Duration = Duration::from_millis(500);
 
 /// What changed in a vault, as reported by [`Watcher`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,7 +40,7 @@ pub(crate) fn spawn(root: PathBuf, on_event: impl Fn(VaultEvent) + Send + 'stati
     watcher.watch(&root, RecursiveMode::Recursive).map_err(failure)?;
     thread::Builder::new()
         .name("olivin-vault-watch".to_string())
-        .spawn(move || debounce(&root, &receiver, on_event))?;
+        .spawn(move || debounce(&root, |wait| receive(&receiver, wait), Instant::now, on_event))?;
     Ok(Watcher { _watcher: watcher })
 }
 
@@ -46,45 +48,75 @@ fn failure(error: notify::Error) -> VaultError {
     VaultError::Io(io::Error::other(error))
 }
 
-fn debounce(root: &Path, receiver: &Receiver<notify::Result<Event>>, on_event: impl Fn(VaultEvent)) {
-    let mut paths: Vec<VaultPath> = Vec::new();
-    let mut rescan = false;
-    loop {
-        // Wait for a burst to start; the channel closes when the watcher is dropped.
-        let Ok(first) = receiver.recv() else {
-            return;
-        };
-        let mut next = Some(first);
-        while let Some(event) = next {
-            collect(root, event, &mut paths, &mut rescan);
-            next = receiver.recv_timeout(DEBOUNCE).ok();
-        }
-        flush(root, &mut paths, &mut rescan, &on_event);
+fn receive(receiver: &Receiver<notify::Result<Event>>, wait: Option<Duration>) -> Option<notify::Result<Event>> {
+    match wait {
+        Some(wait) => receiver.recv_timeout(wait).ok(),
+        None => receiver.recv().ok(),
     }
 }
 
-/// Folds one raw event into the pending burst.
-fn collect(root: &Path, event: notify::Result<Event>, paths: &mut Vec<VaultPath>, rescan: &mut bool) {
+fn debounce(
+    root: &Path,
+    mut receive: impl FnMut(Option<Duration>) -> Option<notify::Result<Event>>,
+    now: impl Fn() -> Instant,
+    on_event: impl Fn(VaultEvent),
+) {
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    let mut rescan = false;
+    while let Some(first) = receive(None) {
+        let start = now();
+        if !collect(root, first, &mut paths, &mut seen, &mut rescan) {
+            continue;
+        }
+        let cap = start + MAX_BATCH;
+        let mut deadline = start + DEBOUNCE;
+        loop {
+            let wait = deadline.saturating_duration_since(now());
+            if wait.is_zero() {
+                break;
+            }
+            let Some(event) = receive(Some(wait)) else { break };
+            if collect(root, event, &mut paths, &mut seen, &mut rescan) {
+                deadline = cap.min(now() + DEBOUNCE);
+            }
+        }
+        flush(root, &mut paths, &mut rescan, &on_event);
+        seen.clear();
+    }
+}
+
+/// Folds one raw event into the pending burst and reports whether it was relevant.
+fn collect(
+    root: &Path,
+    event: notify::Result<Event>,
+    paths: &mut Vec<VaultPath>,
+    seen: &mut HashSet<VaultPath>,
+    rescan: &mut bool,
+) -> bool {
     let Ok(event) = event else {
         *rescan = true;
-        return;
+        return true;
     };
-    if event.need_rescan() {
-        *rescan = true;
-    }
+    let mut relevant = event.need_rescan();
+    *rescan |= relevant;
     // Access events are reads, not changes.
     if matches!(event.kind, EventKind::Access(_)) {
-        return;
+        return relevant;
     }
     for path in &event.paths {
         let Some(path) = VaultPath::from_fs(root, path) else {
             continue;
         };
-        if is_hidden(&path) || paths.contains(&path) {
+        if is_hidden(&path) {
             continue;
         }
-        paths.push(path);
+        relevant = true;
+        if seen.insert(path.clone()) {
+            paths.push(path);
+        }
     }
+    relevant
 }
 
 /// Emits what the paths look like now: a rename arrives as one path that is gone
@@ -106,5 +138,63 @@ fn flush(root: &Path, paths: &mut Vec<VaultPath>, rescan: &mut bool, on_event: &
         on_event(VaultEvent::Rescan);
     } else {
         events.into_iter().for_each(on_event);
+    }
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    #[test]
+    fn collect_uses_seen_index_and_keeps_first_observed_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut paths = Vec::new();
+        let mut seen = HashSet::from([VaultPath::new("seen.md").unwrap()]);
+        let mut rescan = false;
+        let event = Event::new(EventKind::Any)
+            .add_path(root.join("b.md"))
+            .add_path(root.join("seen.md"))
+            .add_path(root.join("a.md"))
+            .add_path(root.join("b.md"));
+        collect(root, Ok(event), &mut paths, &mut seen, &mut rescan);
+        assert_eq!(paths, [VaultPath::new("b.md").unwrap(), VaultPath::new("a.md").unwrap()]);
+        assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn ignored_events_do_not_delay_flush_and_relevant_events_cannot_starve_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let note = root.join("note.md");
+        for (noise, flush_at) in [
+            (Event::new(EventKind::Any).add_path(root.join(".git").join("index")), 100),
+            (Event::new(EventKind::Access(notify::event::AccessKind::Read)).add_path(note.clone()), 100),
+            (Event::new(EventKind::Any).add_path(note.clone()), 500),
+        ] {
+            let start = Instant::now();
+            let elapsed = Cell::new(Duration::ZERO);
+            let mut first = Some(Event::new(EventKind::Any).add_path(note.clone()));
+            let event_after = Duration::from_millis(50);
+            let flushed = Cell::new(None);
+            debounce(
+                root,
+                |wait| match wait {
+                    None => first.take().map(Ok),
+                    Some(wait) => {
+                        elapsed.set(elapsed.get() + wait.min(event_after));
+                        (wait >= event_after && elapsed.get() < Duration::from_secs(2)).then(|| Ok(noise.clone()))
+                    }
+                },
+                || start + elapsed.get(),
+                |event| {
+                    assert_eq!(event, VaultEvent::Removed(VaultPath::new("note.md").unwrap()));
+                    assert!(flushed.replace(Some(elapsed.get())).is_none());
+                },
+            );
+            assert_eq!(flushed.get(), Some(Duration::from_millis(flush_at)));
+        }
     }
 }

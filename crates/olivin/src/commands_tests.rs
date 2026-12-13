@@ -259,6 +259,10 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:duplicate",
         "file:move",
         "canvas:jump-to-group",
+        "canvas:tool-select",
+        "canvas:tool-pen",
+        "canvas:tool-highlighter",
+        "canvas:tool-eraser",
         "web-viewer:open",
         "web-viewer:back",
         "web-viewer:forward",
@@ -270,10 +274,48 @@ fn known_command_ids_and_default_keys_are_unique() {
         "bases:create",
         "bases:insert",
         "bases:add-view",
+        "toolbar:toggle",
+        "toolbar:top",
+        "toolbar:following",
+        "toolbar:fixed",
+        "toolbar:note",
+        "toolbar:workspace",
+        "toolbar:undo",
+        "toolbar:redo",
+        "toolbar:cut",
+        "toolbar:copy",
+        "toolbar:paste",
+        "toolbar:attach",
+        "toolbar:callout",
+        "toolbar:link",
+        "toolbar:font",
+        "toolbar:background",
+        "toolbar:plain",
+        "toolbar:symbols",
+        "toolbar:blanks",
+        "toolbar:remove-blanks",
+        "toolbar:split",
+        "toolbar:merge",
+        "toolbar:dedupe",
+        "toolbar:wrap",
+        "toolbar:number",
+        "toolbar:trim",
+        "toolbar:compress",
+        "toolbar:whitespace",
+        "toolbar:to-table",
+        "toolbar:to-list",
+        "toolbar:extract",
     ];
-    let app: BTreeSet<_> = expected.into_iter().collect();
+    // The feature files (Kanban, tasks, PDF) keep their own lists; their ids come after the table.
+    let features = crate::workspace::kanban_tab::COMMANDS
+        .iter()
+        .chain(crate::workspace::task_tab::COMMANDS)
+        .chain(crate::workspace::pdf_tab::COMMANDS)
+        .map(|command| command.id);
+    let app: BTreeSet<_> = expected.into_iter().chain(features.clone()).collect();
     let editor = olivin_editor::commands();
-    let unique: BTreeSet<_> = expected.into_iter().chain(editor.iter().map(|command| command.id)).collect();
+    let unique: BTreeSet<_> =
+        expected.into_iter().chain(features).chain(editor.iter().map(|command| command.id)).collect();
     assert_eq!(all().len(), unique.len());
     assert_eq!(all().iter().map(|command| command.id).collect::<BTreeSet<_>>(), unique);
     assert_eq!(all().iter().take(app.len()).map(|command| command.id).collect::<BTreeSet<_>>(), app);

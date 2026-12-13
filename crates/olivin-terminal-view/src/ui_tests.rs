@@ -290,6 +290,45 @@ fn application_shortcuts_keep_platform_precedence(cx: &mut TestAppContext) {
     assert_eq!(calls.get(), 1 + usize::from(cfg!(target_os = "macos")));
 }
 
+struct Workspace(Entity<TerminalView>, Rc<Cell<usize>>);
+
+impl Render for Workspace {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let calls = self.1.clone();
+        div()
+            .size_full()
+            .key_context("Workspace")
+            .on_action(move |_: &AppShortcut, _, _| calls.set(calls.get() + 1))
+            .child(self.0.clone())
+    }
+}
+
+#[gpui::test]
+fn focused_terminal_gets_keys_before_workspace_bindings(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    #[cfg(unix)]
+    let bytes = session.expect_bytes("", b"\x1bOQxyzz");
+    let calls = Rc::new(Cell::new(0));
+    session.cx.update(|window, cx| {
+        let view = session.view.clone();
+        window.replace_root(cx, |_, _| Workspace(view, calls.clone()));
+        cx.bind_keys([
+            KeyBinding::new("f2", AppShortcut, Some("Workspace")),
+            KeyBinding::new("x", AppShortcut, Some("Workspace")),
+            KeyBinding::new("z z", AppShortcut, Some("Workspace")),
+            KeyBinding::new("secondary-shift-b", AppShortcut, Some("Workspace")),
+        ]);
+    });
+    session.redraw();
+    session.key("f2", Modifiers::none());
+    session.cx.simulate_input("xyzz");
+    assert_eq!(calls.get(), 0);
+    session.key("b", Modifiers { shift: true, ..Modifiers::secondary_key() });
+    assert_eq!(calls.get(), 1);
+    #[cfg(unix)]
+    session.row(&bytes);
+}
+
 #[cfg(unix)]
 #[gpui::test]
 fn kitty_key_press_repeat_and_release_reach_the_program(cx: &mut TestAppContext) {
