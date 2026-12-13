@@ -12,6 +12,8 @@ use crate::commands::Command;
 
 #[path = "kanban_cards.rs"]
 mod cards;
+#[path = "kanban_embed.rs"]
+mod embed;
 
 #[cfg(test)]
 #[path = "kanban_tab_tests.rs"]
@@ -111,13 +113,17 @@ impl Workspace {
             return None;
         }
         let board = codec::parse(text).map_err(|error| self.report(format!("{path}: {error}"), cx)).ok()?;
+        Some(self.board_view(board, cx))
+    }
+
+    fn board_view(&self, board: Board, cx: &mut App) -> Entity<KanbanView> {
         let global = self.kanban_defaults();
-        Some(cx.new(|cx| {
+        cx.new(|cx| {
             let settings = settings::resolve(&global, &board.settings);
             let mut view = KanbanView::new(board, settings, cx);
             view.set_global(global, cx);
             view
-        }))
+        })
     }
 
     fn kanban_defaults(&self) -> Map {
@@ -126,6 +132,15 @@ impl Workspace {
 
     /// Subscribes to the board's events (`KanbanEvent`).
     pub(super) fn connect_kanban(&self, view: &Entity<KanbanView>, window: &mut Window, cx: &mut Context<Self>) {
+        Self::observe_board(view, cx);
+        cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, window, cx| {
+            let Some(index) = this.kanban_index(view) else { return };
+            this.board_event(index, event, window, cx);
+        })
+        .detach();
+    }
+
+    fn observe_board(view: &Entity<KanbanView>, cx: &mut Context<Self>) {
         let mut previous = None;
         cx.observe(view, move |this, view, cx| {
             let form = view.read(cx).preferences.as_ref().map(Entity::entity_id);
@@ -153,32 +168,33 @@ impl Workspace {
             }
         })
         .detach();
-        cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, window, cx| {
-            let Some(index) = this.kanban_index(view) else { return };
-            let Some(path) = this.tabs.get(index).and_then(super::Tab::path).cloned() else { return };
-            match event {
-                KanbanEvent::Changed(board) => this.change_kanban(index, board, cx),
-                KanbanEvent::SettingsChanged(values) => {
-                    let mut board = view.read(cx).board().clone();
-                    board.settings.clone_from(values);
-                    this.change_kanban(index, &board, cx);
+    }
+
+    fn board_event(&mut self, index: usize, event: &KanbanEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(path) = tab.path().cloned() else { return };
+        let TabKind::Kanban(view) = &tab.kind else { return };
+        match event {
+            KanbanEvent::Changed(board) => self.change_kanban(index, board, cx),
+            KanbanEvent::SettingsChanged(values) => {
+                let mut board = view.read(cx).board().clone();
+                board.settings.clone_from(values);
+                self.change_kanban(index, &board, cx);
+            }
+            KanbanEvent::ShowMarkdown => self.toggle_kanban(index, window, cx),
+            KanbanEvent::OpenLink { target, new_tab } => self.kanban_link(&path, target, *new_tab, window, cx),
+            KanbanEvent::CopyCardLink(at) => self.copy_card_link(index, &path, *at, cx),
+            KanbanEvent::NewNoteFromCard(at) => self.card_note(index, &path, *at, window, cx),
+            KanbanEvent::MoveToBoard(at) => self.pick_kanban(&view.clone(), path, *at, window, cx),
+            KanbanEvent::SearchTag(tag) => {
+                if !self.panel_shown(super::PanelKind::Search) {
+                    self.show_panel(super::PanelKind::Search, window, cx);
                 }
-                KanbanEvent::ShowMarkdown => this.toggle_kanban(index, window, cx),
-                KanbanEvent::OpenLink { target, new_tab } => this.kanban_link(&path, target, *new_tab, window, cx),
-                KanbanEvent::CopyCardLink(at) => this.copy_card_link(index, &path, *at, cx),
-                KanbanEvent::NewNoteFromCard(at) => this.card_note(index, &path, *at, window, cx),
-                KanbanEvent::MoveToBoard(at) => this.pick_kanban(view, path, *at, window, cx),
-                KanbanEvent::SearchTag(tag) => {
-                    if !this.panel_shown(super::PanelKind::Search) {
-                        this.show_panel(super::PanelKind::Search, window, cx);
-                    }
-                    if let Some(panel) = &this.search {
-                        panel.update(cx, |panel, cx| panel.set_query(format!("tag:{tag}"), cx));
-                    }
+                if let Some(panel) = &self.search {
+                    panel.update(cx, |panel, cx| panel.set_query(format!("tag:{tag}"), cx));
                 }
             }
-        })
-        .detach();
+        }
     }
 
     pub(super) fn toggle_kanban(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

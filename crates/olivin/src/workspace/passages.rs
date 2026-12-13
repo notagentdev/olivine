@@ -126,6 +126,7 @@ impl Workspace {
         let mut embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
         self.passages.embed_links.insert(view.entity_id(), links);
         self.refresh_base_embeds(index, &mut embeds, cx);
+        self.refresh_kanban_embeds(index, &mut embeds, cx);
         self.refresh_pdf_embeds(index, &mut embeds, cx);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
