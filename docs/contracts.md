@@ -5507,6 +5507,35 @@ Every edit runs an `ops` function on the board and emits `Changed` once (one und
 
 Tests: headless UI tests for every click, key and drag of the list above (`docs/gpui.md`, "Headless UI tests").
 
+### Kanban: what users of the plugin ask for (K1–K6, olivin-kanban, olivin-kanban-view)
+
+The most-liked open issues of the Obsidian Kanban plugin (community-archive/obsidian-kanban, read 2026-12-13). New board
+settings are Olivine keys in the board's settings block; unknown keys are kept by the codec, so the plugin keeps them.
+Card text changes only by a user action.
+
+- **K1, keep text (#1032).** An open card or lane form keeps what was typed: a click outside it, on another card or
+  lane, or on another edit saves the text first (the same path as Enter). Escape still cancels. An empty form for a
+  new card or lane is dropped without a card.
+- **K2, filter by tag (#503).** The header gets "Filter by tag": a menu of the board's tags with counts; chosen tags
+  hide the cards that have none of them. View state, not written to the file; it works together with search; the
+  header shows that a filter is on and how to clear it.
+- **K3, completion date (#309).** `olivin-completed-date` (bool, default false): checking a card done, or moving it into
+  a lane marked complete, appends ` ✅ YYYY-MM-DD` (today, the Tasks format, so `olivin-tasks` reads it); unchecking or
+  moving it out removes that stamp. Shown with the other dates.
+- **K4, card colour (#108).** `olivin-card-colors` (bool, default false): a card gets a 3 px left bar. Colour: the first
+  `tag-colors` rule that matches a tag of the card; else its Tasks priority: 🔺 and ⏫ `theme.error`, 🔼
+  `theme.warning`, 🔽 and ⏬ `theme.success` (chosen); else no bar. The preferences form gets the switch.
+- **K5, swimlanes (#237).** `olivin-swimlanes`: `"none"` (default), `"tag"` or `"priority"`. Rows, one per value that
+  a card of the board has, then a row "No tag" / "No priority"; each row shows every lane with the cards of that value;
+  a row header folds the row. Dragging a card in a row moves it between lanes; dragging it into another row also
+  changes the value: the row's tag replaces the old row tag, or the priority sign is replaced. The header menu
+  "Swimlanes" switches it.
+- **K6, lanes in rows (#193).** `olivin-lane-wrap` (bool, default false): lanes wrap onto further rows when the view is
+  too narrow, instead of one row with horizontal scrolling.
+
+Later, in the app (after the board in a note tab): **K7** a board embedded in a note (`![[Board]]`, #4, #21) shows
+the live board; **K8** a board built from a query of tasks (#345, #85).
+
 ### olivin: the board in a note tab
 
 Files of this lane: `kanban_tab.rs` (declared: `COMMANDS`, `kanban_actions`, `kanban_view_for`, `connect_kanban`,
