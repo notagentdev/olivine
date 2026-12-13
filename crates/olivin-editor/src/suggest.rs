@@ -38,14 +38,17 @@ impl Editor {
         {
             None
         } else {
-            self.layout.borrow_mut().suggestion(self.buffer.text(), self.buffer.cursor())
+            self.layout.borrow_mut().suggestion(self.buffer.text(), self.buffer.cursor(), self.tasks.suggestions)
         };
-        if self.suggest.current.as_ref().map(|(r, _)| r) != next.as_ref().map(|(r, _)| r) {
+        let previous = self.suggest.current.as_ref().map(|(r, _)| r);
+        let request = next.as_ref().map(|(r, _)| r);
+        if previous != request {
             self.suggest.dismissed = false;
-            if next.is_none() {
+            let task = |r: &SuggestRequest| matches!(r.kind, SuggestKind::Task { .. });
+            if request.is_none() || request.is_some_and(task) || previous.is_some_and(task) {
                 self.suggest.items = None;
             }
-            cx.emit(EditorEvent::Suggest(next.as_ref().map(|(r, _)| r.clone())));
+            cx.emit(EditorEvent::Suggest(request.cloned()));
         }
         self.suggest.current = next;
     }
@@ -54,8 +57,10 @@ impl Editor {
         if self.suggest.current.as_ref().map(|(r, _)| r) != Some(request) {
             return;
         }
-        self.suggest.items = Some(items);
-        self.suggest.selected = 0;
+        let task = matches!(request.kind, SuggestKind::Task { .. });
+        // Task suggestions leave Enter to the editor until an arrow selects a row.
+        self.suggest.selected = if task { items.len() } else { 0 };
+        self.suggest.items = (!task || !items.is_empty()).then_some(items);
         cx.notify();
     }
 
@@ -73,7 +78,9 @@ impl Editor {
             return false;
         }
         let Some(items) = self.suggest.items.as_ref().filter(|items| !items.is_empty()) else { return false };
-        self.suggest.selected = if direction < 0 {
+        self.suggest.selected = if self.suggest.selected >= items.len() && direction > 0 {
+            0
+        } else if direction < 0 {
             self.suggest.selected.saturating_sub(1)
         } else {
             (self.suggest.selected + 1).min(items.len() - 1)
@@ -131,7 +138,9 @@ impl Editor {
     }
 
     pub(crate) fn suggest_escape(&mut self, _: &Escape, _: &mut Window, cx: &mut Context<Self>) {
-        if self.buffer.collapse() {
+        if self.tasks.menu.take().is_some() {
+            cx.notify();
+        } else if self.buffer.collapse() {
             self.after_move(cx);
         } else if self.suggest_open() {
             self.suggest.dismissed = true;
@@ -170,7 +179,7 @@ impl Editor {
         let x = (origin.x + query.x).min(bounds.right() - px(240.)).max(bounds.left());
         #[cfg(test)]
         self.suggest.popup_bounds.set(Bounds::new(point(x, y), gpui::size(px(240.), height)));
-        let first = self.suggest.selected.saturating_sub(7);
+        let first = if self.suggest.selected < items.len() { self.suggest.selected.saturating_sub(7) } else { 0 };
         let mut menu: Stateful<Div> = div()
             .id("suggestions")
             .w(px(240.))

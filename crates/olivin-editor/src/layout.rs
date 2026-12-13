@@ -871,8 +871,11 @@ impl Layout {
         &mut self,
         text: &str,
         caret: usize,
+        tasks: bool,
     ) -> Option<(crate::suggest::SuggestRequest, Range<usize>)> {
-        crate::suggest::query_at(text, caret, self.syntax.update(text))
+        let syntax = self.syntax.update(text);
+        crate::suggest::query_at(text, caret, syntax)
+            .or_else(|| if tasks { crate::tasks::query(text, caret, syntax) } else { None })
     }
 
     pub(crate) fn list_item_at(&mut self, text: &str, offset: usize) -> bool {
@@ -948,6 +951,16 @@ impl Layout {
 
     /// What a click at `position` does, in document pixels (see `blocks`, place 8).
     pub fn click(&self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers) -> blocks::Answer {
+        self.click_with_tasks(position, button, modifiers, None)
+    }
+
+    pub(crate) fn click_with_tasks(
+        &self,
+        position: Point<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+        tasks: Option<&mut crate::tasks::State>,
+    ) -> blocks::Answer {
         let Some(paragraph) = self.paragraphs.iter().find(|paragraph| position.y < paragraph.top + paragraph.height)
         else {
             return blocks::Answer::Pass;
@@ -1008,6 +1021,9 @@ impl Layout {
             mode: self.drawn_mode(),
             offset: self.index_for_point(position),
         };
+        if tasks.is_some_and(|tasks| tasks.open(line, &click, self.syntax())) {
+            return blocks::Answer::Repaint;
+        }
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
     }
 
