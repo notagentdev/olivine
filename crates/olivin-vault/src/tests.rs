@@ -155,6 +155,50 @@ fn rename_moves_files_and_folders() {
 }
 
 #[test]
+fn rename_changes_the_stored_case_of_files_and_folders() {
+    let (_dir, vault) = new_vault();
+    let old = path("folder/lower.md");
+    vault.write(&old, "text").unwrap();
+    vault.rename(&old, &path("folder/Lower.md")).unwrap();
+    vault.rename(&path("folder"), &path("Folder")).unwrap();
+
+    let entries = vault.scan().unwrap();
+    assert_eq!(
+        entries.into_iter().map(|entry| entry.path).collect::<Vec<_>>(),
+        [path("Folder"), path("Folder/Lower.md")]
+    );
+    assert_eq!(vault.read(&path("Folder/Lower.md")).unwrap(), "text");
+    assert_eq!(fs::read_dir(vault.root()).unwrap().count(), 1);
+}
+
+#[test]
+fn rename_does_not_replace_a_separate_case_variant_hard_link() {
+    let (_dir, vault) = new_vault();
+    let (from, to) = (path("a.md"), path("A.md"));
+    let (source, target) = (from.to_fs(vault.root()), to.to_fs(vault.root()));
+    vault.write(&from, "text").unwrap();
+    if target.exists() {
+        return; // A case-insensitive directory cannot hold both entries.
+    }
+    fs::hard_link(&source, &target).unwrap();
+    assert!(matches!(vault.rename(&from, &to), Err(VaultError::AlreadyExists(_))));
+    assert!(source.exists() && target.exists());
+}
+
+#[test]
+fn same_file_checks_identity_not_the_path_or_contents() {
+    let (_dir, vault) = new_vault();
+    let a = vault.root().join("a.md");
+    let b = vault.root().join("b.md");
+    let alias = vault.root().join("alias.md");
+    fs::write(&a, "text").unwrap();
+    fs::write(&b, "text").unwrap();
+    fs::hard_link(&a, &alias).unwrap();
+    assert!(!crate::same_file(&a, &b).unwrap());
+    assert!(crate::same_file(&a, &alias).unwrap());
+}
+
+#[test]
 fn delete_moves_into_the_trash() {
     let (_dir, vault) = new_vault();
     vault.write(&path("a.md"), "first").unwrap();
