@@ -13,6 +13,9 @@ pub(crate) struct TaskState {
     pub(super) statuses: olivin_tasks::StatusSet,
     pub(super) options: olivin_tasks::line::Settings,
     pub(super) defaults: olivin_tasks::query::Defaults,
+    pub(super) pomodoro: olivin_tasks::time::Pomodoro,
+    pub(super) history: olivin_tasks::time::History,
+    pub(super) zone: chrono_tz::Tz,
 }
 
 impl TaskState {

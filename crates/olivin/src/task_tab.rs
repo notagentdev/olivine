@@ -2,7 +2,19 @@
 //! index, `tasks` fences, commands, the task views as tabs, timers and reminders. Declared by the orchestrator with
 //! stub bodies; the tasks app worker fills it, adds files of its own beside it, and keeps the signatures.
 
-use gpui::{AnyElement, App, Context, Div, FocusHandle, Window, div, prelude::*};
+use chrono::{Local, Utc};
+use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+use olivin_task_view::{
+    TaskEvent,
+    board::TaskBoard,
+    calendar::{Mode, TaskCalendar},
+    results::ResultsView,
+};
+#[path = "task_clock.rs"]
+mod clock;
+#[cfg(test)]
+#[path = "task_tab_tests.rs"]
+mod task_tab_tests;
 use olivin_core::VaultPath;
 
 use super::{TabKind, Target, Workspace};
@@ -81,8 +93,17 @@ pub(crate) enum Kind {
     Stats,
 }
 
-/// The view behind a task tab. Declared; the worker fills it.
-pub(crate) struct TaskTab {}
+pub(crate) struct TaskTab {
+    focus: FocusHandle,
+    view: View,
+}
+
+enum View {
+    Board(Entity<TaskBoard>),
+    Calendar(Entity<TaskCalendar>),
+    Results(Entity<ResultsView>, &'static str),
+    Clock(Entity<clock::Clock>),
+}
 
 impl Workspace {
     /// The listeners of the actions of [`COMMANDS`] on the root of the workspace.
@@ -138,6 +159,14 @@ impl Workspace {
     /// Files changed in the vault (one batch of the watcher; `rescan` after a full rescan).
     pub(super) fn tasks_changed(&mut self, paths: &[VaultPath], rescan: bool, cx: &mut Context<Self>) {
         let state = &mut self.tasks;
+        if rescan {
+            let zone = self.settings.as_ref().and_then(|(_, s)| s.task_notes.get("timezone")).and_then(|v| v.as_str());
+            state.zone = olivin_tasks::time::zone(
+                None,
+                zone,
+                iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()).unwrap_or_default(),
+            );
+        }
         let paths = if rescan {
             state.index = index::Index::default();
             if let Some((_, settings)) = &self.settings {
@@ -181,6 +210,7 @@ impl Workspace {
             }
         }
         self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
+        self.refresh_task_tabs(cx);
         let hosts: Vec<_> =
             self.tabs.iter().enumerate().filter_map(|(i, tab)| tab.note_bases.has_tasks.then_some(i)).collect();
         for host in hosts {
@@ -191,25 +221,109 @@ impl Workspace {
     /// The view for a task tab; `None` when it cannot be made.
     pub(super) fn build_task_tab(
         &mut self,
-        _kind: Kind,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<TaskTab> {
-        None
+        let today = Local::now().date_naive();
+        let mut focus = cx.focus_handle();
+        let view = match kind {
+            Kind::Kanban => {
+                let board = cx.new(|cx| TaskBoard::new(self.task_notes(), today, cx));
+                focus = board.focus_handle(cx);
+                View::Board(board)
+            }
+            Kind::Calendar | Kind::MiniCalendar => {
+                let calendar = cx.new(|cx| {
+                    let mut calendar = TaskCalendar::new(Utc::now(), self.tasks.zone, cx);
+                    if kind == Kind::MiniCalendar {
+                        calendar.mode = Mode::Mini;
+                    }
+                    calendar.set(self.task_notes(), vec![], vec![], cx);
+                    calendar
+                });
+                focus = calendar.focus_handle(cx);
+                View::Calendar(calendar)
+            }
+            Kind::Tasks | Kind::Agenda => {
+                let query = if kind == Kind::Agenda { "not done\nhas due date\ngroup by due\nsort by due" } else { "" };
+                View::Results(self.tasks.results(query, None, window.window_handle(), cx), query)
+            }
+            Kind::Pomodoro | Kind::Stats => {
+                let workspace = cx.weak_entity();
+                View::Clock(cx.new(|_| clock::Clock { workspace, stats: kind == Kind::Stats }))
+            }
+        };
+        Some(TaskTab { focus, view })
     }
 
-    /// Subscribes to the events of a task tab.
-    pub(super) fn connect_task_tab(&self, _tab: &TaskTab, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn task_notes(&self) -> Vec<(VaultPath, olivin_tasks::TaskNote)> {
+        self.tasks.index.notes.iter().map(|(p, n)| (p.clone(), n.clone())).collect()
+    }
+
+    fn refresh_clocks(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabKind::Tasks(TaskTab { view: View::Clock(clock), .. }) = &tab.kind {
+                clock.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_task_tabs(&self, cx: &mut Context<Self>) {
+        let today = Local::now().date_naive();
+        for tab in &self.tabs {
+            let TabKind::Tasks(tab) = &tab.kind else { continue };
+            match &tab.view {
+                View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
+                View::Calendar(calendar) => calendar.update(cx, |c, cx| c.set(self.task_notes(), vec![], vec![], cx)),
+                View::Results(view, source) => view.update(cx, |v, cx| {
+                    let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };
+                    match olivin_tasks::query::parse(source, &defaults) {
+                        Ok(q) => v.set_results(
+                            q.run(&self.tasks.index.items, &self.tasks.query_context()),
+                            q.layout,
+                            today,
+                            cx,
+                        ),
+                        Err(errors) => v.set_errors(&errors, cx),
+                    }
+                }),
+                View::Clock(_) => (),
+            }
+        }
+    }
+
+    pub(super) fn connect_task_tab(&self, tab: &TaskTab, window: &mut Window, cx: &mut Context<Self>) {
+        match &tab.view {
+            View::Board(view) => cx
+                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach(),
+            View::Calendar(view) => cx
+                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach(),
+            _ => (),
+        }
+    }
 }
 
 /// The body of a task tab.
-pub(super) fn document(_tab: &TaskTab, _cx: &App) -> AnyElement {
-    div().into_any_element()
+pub(super) fn document(tab: &TaskTab, _cx: &App) -> AnyElement {
+    match &tab.view {
+        View::Board(view) => view.clone().into_any_element(),
+        View::Calendar(view) => view.clone().into_any_element(),
+        View::Results(view, _) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
+        View::Clock(view) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
+    }
 }
 
 /// What a task tab focuses.
-pub(super) fn focus(_tab: &TaskTab, cx: &mut App) -> FocusHandle {
-    cx.focus_handle()
+pub(super) fn focus(tab: &TaskTab, _cx: &mut App) -> FocusHandle {
+    tab.focus.clone()
 }
 
 /// The title of a task tab.

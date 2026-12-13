@@ -71,9 +71,10 @@ impl Index {
                 parents.clear();
             }
             if row.kind != LineKind::Text
-                || syntax.spans.get(row.spans.clone()).is_some_and(|spans| {
-                    spans.iter().any(|s| s.kind == SpanKind::Comment && s.range.contains(&row.range.start))
-                })
+                || syntax
+                    .spans
+                    .get(row.spans.clone())
+                    .is_some_and(|spans| spans.iter().any(|s| s.kind == SpanKind::Comment))
             {
                 continue;
             }
