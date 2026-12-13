@@ -91,10 +91,11 @@ pub enum CalloutKind {
     Quote,
 }
 
-/// The `[ ]` or `[x]` of a task item.
+/// The bracketed status of a task item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub range: Range<usize>,
+    pub symbol: char,
     pub done: bool,
 }
 
@@ -579,7 +580,7 @@ fn moved_prefix(prefix: &Prefix, at: &impl Fn(usize) -> usize) -> Prefix {
     match prefix {
         Prefix::Quote { marker, callout } => Prefix::Quote { marker: moved(marker, at), callout: *callout },
         Prefix::Item { marker, number, task } => {
-            let task = task.as_ref().map(|task| Task { range: moved(&task.range, at), done: task.done });
+            let task = task.as_ref().map(|task| Task { range: moved(&task.range, at), ..*task });
             Prefix::Item { marker: moved(marker, at), number: *number, task }
         }
         Prefix::Footnote { marker } => Prefix::Footnote { marker: moved(marker, at) },
@@ -998,6 +999,17 @@ fn item_marker(text: &str, pos: usize, end: usize) -> Option<(usize, Option<u64>
     Some((at, number))
 }
 
+/// Read the source because pulldown-cmark only reports standard task boxes.
+fn task_box(text: &str, from: usize, end: usize) -> Option<Task> {
+    let start = first_non_space(text, from, end);
+    let mut chars = text.get(start..end)?.strip_prefix('[')?.chars();
+    let symbol = chars.next()?;
+    if matches!(symbol, ']' | '\r' | '\n') || chars.next()? != ']' || !matches!(chars.next(), None | Some(' ')) {
+        return None;
+    }
+    Some(Task { range: start..start + 2 + symbol.len_utf8(), symbol, done: matches!(symbol, 'x' | 'X') })
+}
+
 /// The bytes the marker of the item that starts at `at` takes, with the space after it.
 fn item_len(text: &str, lines: &[Range<usize>], at: usize) -> usize {
     let Some(line) = line_at(lines, at) else { return 0 };
@@ -1061,7 +1073,7 @@ fn alignment_of(alignment: CmAlignment) -> Alignment {
 #[derive(Clone, Debug)]
 enum ContainerKind {
     Quote { callout: Option<Callout> },
-    Item { task: Option<Task> },
+    Item,
     Footnote,
 }
 
@@ -1246,7 +1258,7 @@ impl<'a> Builder<'a> {
                     Tag::BlockQuote(_) => self.quote(&range),
                     Tag::CodeBlock(kind) => self.code_block(kind, &range),
                     Tag::HtmlBlock => self.kind_lines(&range, LineKind::Html),
-                    Tag::Item => self.push_container(ContainerKind::Item { task: None }, &range),
+                    Tag::Item => self.push_container(ContainerKind::Item, &range),
                     Tag::FootnoteDefinition(_) => self.push_container(ContainerKind::Footnote, &range),
                     Tag::Table(alignments) => self.open_table(alignments, &range),
                     Tag::TableHead => self.table_head(&range),
@@ -1294,7 +1306,6 @@ impl<'a> Builder<'a> {
                 Event::HardBreak if byte(self.text, range.start) == Some(b'\\') => {
                     self.span(range.start..range.start + 1, SpanKind::Markup);
                 }
-                Event::TaskListMarker(done) => self.task_box(done, &range),
                 Event::Rule => {
                     if let Some(line) = line_at(&self.lines, range.start) {
                         self.set(line, LineKind::Rule);
@@ -1476,17 +1487,6 @@ impl<'a> Builder<'a> {
         self.claim(range);
     }
 
-    fn task_box(&mut self, done: bool, range: &Range<usize>) {
-        let index = self.open.iter().rev().copied().find(|index| {
-            self.containers.get(*index).is_some_and(|container| matches!(container.kind, ContainerKind::Item { .. }))
-        });
-        if let Some(container) = index.and_then(|index| self.containers.get_mut(index))
-            && let ContainerKind::Item { task } = &mut container.kind
-        {
-            *task = Some(Task { range: range.clone(), done });
-        }
-    }
-
     fn open_link(&mut self, image: bool, link_type: LinkType, dest: String, range: &Range<usize>) {
         self.links.push(LinkFrame { range: range.clone(), image, link_type, dest, first: None, last: None });
     }
@@ -1634,11 +1634,11 @@ impl<'a> Builder<'a> {
                         });
                         pos = after;
                     }
-                    ContainerKind::Item { task } => {
-                        let first = pos == container.range.start;
-                        let (marker, number) = if first {
-                            match item_marker(self.text, pos, line.end) {
-                                Some((end, number)) => (pos..end, number),
+                    ContainerKind::Item => {
+                        let (marker, number) = if line.start <= container.range.start {
+                            let start = first_non_space(self.text, container.range.start, line.end);
+                            match item_marker(self.text, start, line.end) {
+                                Some((end, number)) => (start..end, number),
                                 None => (pos..pos, None),
                             }
                         } else {
@@ -1647,8 +1647,11 @@ impl<'a> Builder<'a> {
                             let content = pos + len.min(spaces);
                             (content..content, None)
                         };
-                        let task =
-                            task.clone().filter(|task| line.start <= task.range.start && task.range.start < line.end);
+                        let task = if marker.is_empty() || self.kinds.get(index) == Some(&Some(LineKind::Code)) {
+                            None
+                        } else {
+                            task_box(self.text, marker.end, line.end)
+                        };
                         pos = marker.end;
                         list.push(Prefix::Item { marker, number, task });
                     }
