@@ -129,6 +129,12 @@ fn wheel_zoom_keys_and_settled_position(cx: &mut TestAppContext) {
     assert_eq!(key("pageup").scroll.y, 0.);
     assert_eq!(key("end").page, 1);
     assert_eq!(key("secondary--").zoom, Zoom::Scale(1.));
+    let (area, before) = view.read_with(cx, |v, _| (v.surface.bounds, v.scroll.y));
+    let track = point(area.right() - px(5.), area.top() + px(15.));
+    cx.simulate_mouse_move(track, None, Modifiers::none());
+    paint(&view, cx);
+    click(&view, cx, track);
+    assert!(view.read_with(cx, |v, _| v.scroll.y) < before, "track click pages up");
 }
 
 #[gpui::test]

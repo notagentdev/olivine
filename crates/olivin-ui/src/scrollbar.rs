@@ -1,6 +1,9 @@
 //! Overlay scrollbars for gpui's scrollable elements.
 
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
+
+type Measure = dyn Fn(&App) -> (Bounds<Pixels>, Pixels, Pixels);
+type ScrollTo = dyn Fn(Pixels, &mut App);
 
 use gpui::{
     Along, App, Axis, Bounds, ElementId, Entity, HitboxBehavior, ListState, MouseButton, MouseDownEvent,
@@ -18,6 +21,7 @@ const MIN_THUMB: Pixels = px(24.);
 pub enum ScrollSource {
     Handle(ScrollHandle),
     List(ListState),
+    Custom { measure: Rc<Measure>, set: Rc<ScrollTo> },
 }
 
 impl From<&ScrollHandle> for ScrollSource {
@@ -39,34 +43,45 @@ impl From<&ListState> for ScrollSource {
 }
 
 impl ScrollSource {
-    fn offset(&self) -> Point<Pixels> {
+    /// For a view that owns its scroll position. Measure after the content's prepaint:
+    /// return viewport bounds, total content length and positive distance along the bar's axis.
+    pub fn custom(
+        measure: impl Fn(&App) -> (Bounds<Pixels>, Pixels, Pixels) + 'static,
+        set: impl Fn(Pixels, &mut App) + 'static,
+    ) -> Self {
+        Self::Custom { measure: Rc::new(measure), set: Rc::new(set) }
+    }
+
+    fn scroll(&self, axis: Axis, distance: Pixels, max: Pixels, cx: &mut App) {
+        let distance = distance.clamp(px(0.), max);
+        let offset = |p: Point<Pixels>| p.apply_along(axis, |_| -distance);
         match self {
-            Self::Handle(handle) => handle.offset(),
-            Self::List(list) => list.scroll_px_offset_for_scrollbar(),
+            Self::Handle(handle) => handle.set_offset(offset(handle.offset())),
+            Self::List(list) => list.set_offset_from_scrollbar(offset(list.scroll_px_offset_for_scrollbar())),
+            Self::Custom { set, .. } => set(distance, cx),
         }
     }
 
-    fn scroll(&self, axis: Axis, distance: Pixels, max: Pixels) {
-        let offset = self.offset().apply_along(axis, |_| -distance.clamp(px(0.), max));
-        match self {
-            Self::Handle(handle) => handle.set_offset(offset),
-            Self::List(list) => list.set_offset_from_scrollbar(offset),
-        }
-    }
-
-    fn layout(&self, axis: Axis) -> Option<Layout> {
-        let (area, max) = match self {
-            Self::Handle(handle) => (handle.bounds(), handle.max_offset()),
-            Self::List(list) => (list.viewport_bounds(), list.max_offset_for_scrollbar()),
+    fn layout(&self, axis: Axis, cx: &App) -> Option<Layout> {
+        let (area, max, distance) = match self {
+            Self::Handle(handle) => (handle.bounds(), handle.max_offset().along(axis), -handle.offset().along(axis)),
+            Self::List(list) => (
+                list.viewport_bounds(),
+                list.max_offset_for_scrollbar().along(axis),
+                -list.scroll_px_offset_for_scrollbar().along(axis),
+            ),
+            Self::Custom { measure, .. } => {
+                let (area, length, distance) = measure(cx);
+                (area, length - area.size.along(axis), distance)
+            }
         };
-        let max = max.along(axis);
         let page = area.size.along(axis);
         if max <= px(0.) || page <= px(0.) {
             return None;
         }
         let length = (page * (page / (page + max))).max(MIN_THUMB).min(page);
         let travel = page - length;
-        let distance = (-self.offset().along(axis)).clamp(px(0.), max);
+        let distance = distance.clamp(px(0.), max);
         let start = area.origin.along(axis) + travel * (distance / max);
         let cross = axis.invert();
         let edge = area.origin.along(cross) + area.size.along(cross);
@@ -119,6 +134,7 @@ fn end_drag(state: &Entity<State>, source: &ScrollSource, cx: &mut App) {
 /// Add after the scroller in a relative container, with a unique id per bar:
 /// `.child(scrollbar("rows-bar", Axis::Vertical, &self.rows))`.
 /// `rows` can be a `ScrollHandle`, `UniformListScrollHandle` or `ListState`.
+/// For a view with its own offset, pass a `ScrollSource::custom` by value.
 /// gpui counts only measured rows for `ListState`; use nonzero overdraw so
 /// there are measured rows beyond the viewport, including after a resize.
 pub fn scrollbar(id: impl Into<ElementId>, axis: Axis, source: impl Into<ScrollSource>) -> impl IntoElement {
@@ -127,7 +143,7 @@ pub fn scrollbar(id: impl Into<ElementId>, axis: Axis, source: impl Into<ScrollS
     canvas(
         move |_, window, cx| {
             let state = window.use_keyed_state(id, cx, |_, _| State::default());
-            let Some(layout) = source.layout(axis) else {
+            let Some(layout) = source.layout(axis, cx) else {
                 if state.read(cx).grab.is_some() {
                     end_drag(&state, &source, cx);
                 }
@@ -169,7 +185,7 @@ pub fn scrollbar(id: impl Into<ElementId>, axis: Axis, source: impl Into<ScrollS
                     }
                 } else {
                     let page = layout.area.size.along(axis);
-                    target.scroll(axis, layout.distance + if delta < px(0.) { -page } else { page }, layout.max);
+                    target.scroll(axis, layout.distance + if delta < px(0.) { -page } else { page }, layout.max, cx);
                 }
                 window.prevent_default();
                 cx.stop_propagation();
@@ -185,7 +201,7 @@ pub fn scrollbar(id: impl Into<ElementId>, axis: Axis, source: impl Into<ScrollS
                 if let Some(grab) = moving.read(cx).grab {
                     let start = event.position.along(axis) - layout.area.origin.along(axis) - grab;
                     if layout.travel > px(0.) {
-                        drag_target.scroll(axis, layout.max * (start / layout.travel), layout.max);
+                        drag_target.scroll(axis, layout.max * (start / layout.travel), layout.max, cx);
                     }
                     cx.stop_propagation();
                     window.refresh();
@@ -230,6 +246,7 @@ mod tests {
                         .size_full()
                         .into_any_element()
                 }
+                (ScrollSource::Custom { .. }, _) => div().size_full().into_any_element(),
                 (ScrollSource::List(state), _) => {
                     list(state.clone(), |_, _, _| div().h(px(20.)).into_any_element()).size_full().into_any_element()
                 }
@@ -248,7 +265,7 @@ mod tests {
     fn paint(view: &Entity<View>, cx: &mut VisualTestContext) -> Option<Layout> {
         cx.draw(Point::default(), size(px(200.), px(200.)), |_, _| AnyView::from(view.clone()));
         cx.update(|window, _| window.refresh());
-        view.read_with(cx, |view, _| view.source.layout(view.axis))
+        view.read_with(cx, |view, cx| view.source.layout(view.axis, cx))
     }
 
     fn exercise(cx: &mut TestAppContext, source: ScrollSource, axis: Axis, uniform: Option<UniformListScrollHandle>) {
@@ -279,6 +296,17 @@ mod tests {
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         paint(&view, cx);
+    }
+
+    #[gpui::test]
+    fn custom_offset_pages_and_drags(cx: &mut TestAppContext) {
+        let offset = Rc::new(std::cell::Cell::new(px(0.)));
+        let read = offset.clone();
+        let source = ScrollSource::custom(
+            move |_| (Bounds::new(Point::default(), size(px(200.), px(200.))), px(800.), read.get()),
+            move |distance, _| offset.set(distance),
+        );
+        exercise(cx, source, Axis::Vertical, None);
     }
 
     #[gpui::test]
@@ -316,5 +344,11 @@ mod tests {
             cx.notify();
         });
         assert_eq!(paint(&view, cx).unwrap().thumb.size.height, MIN_THUMB);
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: point(px(100.), px(100.)),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-200.))),
+            ..Default::default()
+        });
+        assert!(paint(&view, cx).unwrap().thumb.top() > px(0.));
     }
 }
