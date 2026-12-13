@@ -4913,6 +4913,7 @@ dependencies = [
  "fastrand 2.5.0",
  "gpui",
  "image",
+ "log",
  "olivin-agent-api",
  "olivin-base-view",
  "olivin-bases",
@@ -4939,6 +4940,7 @@ dependencies = [
  "usvg",
  "winresource",
  "zed-reqwest",
+ "zip",
 ]
 
 [[package]]
