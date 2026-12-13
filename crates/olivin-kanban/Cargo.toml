@@ -10,7 +10,9 @@ workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
-serde.workspace = true
-serde_json.workspace = true
 olivin-core.workspace = true
 olivin-markdown.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"
