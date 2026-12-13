@@ -4859,6 +4859,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-kanban"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
+name = "olivin-kanban-view"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "olivin-kanban",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-layout"
 version = "0.1.0"
 dependencies = [

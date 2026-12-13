@@ -25,6 +25,8 @@ olivin-web-view = { path = "crates/olivin-web-view" }
 olivin-terminal = { path = "crates/olivin-terminal" }
 olivin-terminal-view = { path = "crates/olivin-terminal-view" }
 olivin-agent-api = { path = "crates/olivin-agent-api" }
+olivin-kanban = { path = "crates/olivin-kanban" }
+olivin-kanban-view = { path = "crates/olivin-kanban-view" }
 
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }

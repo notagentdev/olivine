@@ -5431,3 +5431,59 @@ pub fn file_icon_element(file_name: &str, cx: &App) -> Svg;   // ICON_SIZE, colo
 - The extension badge of the tree stays.
 - Headless UI tests: the tree draws an icon for a file and none for a folder; a tab draws one; the switch turns
   both off and on and saves the setting.
+
+## Stage 13: Kanban (olivin-kanban, olivin-kanban-view, olivin)
+
+Olivine opens a note whose front matter has a truthy `kanban-plugin` as a board, in the file format of the Obsidian
+plugin "Kanban" (2.9 million downloads, GPL-3.0: only the file format and the behaviour are taken, never code). The
+behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md`, section 1. The model is
+`olivin-kanban/src/model.rs` (declared). Mobile-only items (K06, K07) and installation (V01) are not built.
+
+**Decisions** (the open points of `docs/features/kanban.md`, section 4; all (c)):
+
+- A save writes the canonical form of F13–F14 for lanes, cards, archive and settings, and writes `Board::kept` back
+  where it was read: Olivine loses nothing the plugin would drop. A file the plugin wrote reads and writes back to the
+  same bytes.
+- Markers are the English ones (`Complete`, `Archive`, `Untitled Kanban`); an unknown truthy `kanban-plugin` value
+  opens as a board.
+- `max-archive-size`: -1 and 0 keep all; N > 0 keeps the newest N (the archive is newest first).
+- Every move (menu, drag, table) applies the completion rule E07 the same way.
+- Tasks syntax (M06) is read and shown; Templater scripts are not run; templates are Olivine's own.
+- Global defaults are app settings (`settings.json`, key `kanban`, the same JSON keys as the footer); a board's
+  footer overrides them (S01).
+- Layout (`kanban-plugin`) is stored in the front matter as the plugin does; list collapse in the footer.
+- Moves between boards: through the card menu "Move to board…", saved as two notes, each with the existing
+  no-write-over-unseen-version rule; dragging between two open boards is the same operation.
+- New board width default 272 (S05).
+
+### olivin-kanban (no gpui): four packages, one file each, built side by side
+
+- **`codec.rs`** (F01–F16): `pub fn is_board(text: &str) -> bool`; `pub fn parse(text: &str) -> Result<Board,
+  ParseError>`; `pub fn write(board: &Board, indent: Indent) -> String`; `pub fn new_board() -> String` (F02);
+  `pub enum Indent { Tab, Spaces }`; `pub struct ParseError { pub line: usize, pub message: String }`. Tests:
+  fixtures written by the worker for every F line, CRLF, tabs, nested lists, custom status marks, empty lanes,
+  archive, unknown footer keys, text the plugin would drop; `write(parse(x)) == x` for canonical files;
+  `parse(write(b)) == b`.
+- **`settings.rs`** (S01–S21, D-formats): `pub struct Settings` with one typed field per key of S02–S21 and its
+  default; `pub fn resolve(global: &Map, board: &Map) -> Settings`; `pub fn overrides(settings: &Settings, global:
+  &Map) -> Map` (only what differs, unknown keys kept by the caller); Moment-style date and time formatting and
+  parsing for the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd Do HH H hh h mm ss A a` with `chrono` 0.4 (in
+  `Cargo.lock`, used by `olivin-vault`); relative date text (S16); date colour rules (S18, first match wins); tag
+  colours and tag sort (S11, S12). Tests per key, per token, per rule kind.
+- **`ops.rs`** (L01–L07, E01–E13): pure changes of a `Board`, cards addressed as `(lane, index)`: add, rename, insert
+  before/after, move, collapse, set WIP, set complete, archive, archive cards, delete lanes; add (append, prepend),
+  edit, insert, duplicate, delete, split, move, toggle, archive cards; `archive_completed(board, stamp:
+  Option<String>, max: i64)`; `ensure_block_id(card) -> String` (six characters, `[a-z0-9]`, unique in the board);
+  `note_title(card) -> String` (E13); `sort_lane(board, lane, by, reverse)`. No disk, no clock: the caller passes
+  stamps. Tests per operation, the completion rule on every move, archive order and limit.
+- **`projection.rs`** (M01–M06, D01–D04 parsing, Q01–Q02, V07 columns): `pub struct CardFacts` (tags, links, date
+  and time token texts with their byte ranges, inline fields, Tasks fields, the plain title for search);
+  `pub fn facts(card: &Card, date_trigger: &str, time_trigger: &str) -> CardFacts`; `pub fn matches(card: &Card,
+  facts: &CardFacts, query: &str) -> bool` (Q02, lowercase substring); `pub fn table(board: &Board, …) -> Table`
+  with the columns of V07. Dates stay token text here; the view formats them with `settings`. Tests per item.
+
+### olivin-kanban-view and olivin: after the four packages (contract follows then)
+
+The board and list layouts with cards, drag and search (`board.rs`), the table layout (`table.rs`), the board
+settings (`preferences.rs`), and in the app: opening, switching to Markdown and back, commands, new board, the
+global settings page. Written when the packages above are merged.
