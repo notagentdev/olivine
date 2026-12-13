@@ -1,4 +1,4 @@
-//! The tab of a file that is no note and no whiteboard: a picture, or a page with the name, the size and a
+//! The tab of a file that is no note and no whiteboard: a PDF, a picture, or a page with the name, the size and a
 //! button that opens the file in the app of the system.
 //! Contract: `docs/contracts.md`, "a tab for a picture and for any other file".
 
@@ -11,6 +11,9 @@ use gpui::{
     canvas, div, img, prelude::*, px,
 };
 use olivin_core::{FileKind, VaultPath};
+use olivin_pdf::layout::Position;
+use olivin_pdf::links::Fragment;
+use olivin_pdf_view::{Highlight, Options, PdfEvent, PdfView};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
@@ -32,9 +35,16 @@ pub(crate) fn is_picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
 }
 
+pub(crate) fn is_pdf(path: &VaultPath) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
 /// Whether Olivine has its own view for this file type.
 pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
-    matches!(path.kind(), FileKind::Note | FileKind::Canvas) || super::base_tab::is_base(path) || is_picture(path)
+    matches!(path.kind(), FileKind::Note | FileKind::Canvas)
+        || super::base_tab::is_base(path)
+        || is_picture(path)
+        || is_pdf(path)
 }
 
 /// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large
@@ -70,8 +80,9 @@ struct Picture {
     height: f32,
 }
 
-enum Content {
+enum Content<P = gpui::Entity<PdfView>> {
     Loading,
+    Pdf(P),
     Picture(Picture),
     /// The page of a file: the line of a fault, when there is one.
     Page(Option<&'static str>),
@@ -79,7 +90,7 @@ enum Content {
 
 struct Loaded {
     size: u64,
-    content: Content,
+    content: Content<Vec<u8>>,
 }
 
 /// Reads `path` for the view. Runs off the main thread.
@@ -87,6 +98,15 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     let page = |size, fault| Loaded { size, content: Content::Page(fault) };
     let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
     let size = metadata.len();
+    if is_pdf(path) {
+        if size > 200 * 1024 * 1024 {
+            return page(size, Some("PDF exceeds the 200 MiB limit"));
+        }
+        return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
+            Ok(bytes) => Loaded { size, content: Content::Pdf(bytes) },
+            Err(_) => page(size, Some(CANNOT_READ)),
+        };
+    }
     if !is_picture(path) {
         return page(size, None);
     }
@@ -141,8 +161,12 @@ fn decode(
 }
 
 pub(crate) struct FileView {
-    path: VaultPath,
+    pub(super) path: VaultPath,
     root: PathBuf,
+    pub(super) options: Options,
+    pub(super) position: Option<Position>,
+    pending: Option<Fragment>,
+    pub(super) highlights: Vec<Highlight>,
     size: u64,
     content: Content,
     /// Whether the picture is shown in its own size (a click changes it).
@@ -163,6 +187,10 @@ impl FileView {
         let mut view = Self {
             path,
             root,
+            options: Options::default(),
+            position: None,
+            pending: None,
+            highlights: Vec::new(),
             size: 0,
             content: Content::Loading,
             own_size: false,
@@ -192,13 +220,51 @@ impl FileView {
                 if this.job == job {
                     this.drop_picture(cx);
                     this.size = loaded.size;
-                    this.content = loaded.content;
+                    this.content = match loaded.content {
+                        Content::Pdf(bytes) => Content::Pdf(this.reader(bytes, cx)),
+                        Content::Loading => Content::Loading,
+                        Content::Picture(picture) => Content::Picture(picture),
+                        Content::Page(error) => Content::Page(error),
+                    };
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn pdf(&self) -> Option<&gpui::Entity<PdfView>> {
+        if let Content::Pdf(view) = &self.content { Some(view) } else { None }
+    }
+
+    pub(super) fn open_fragment(&mut self, fragment: Fragment, cx: &mut Context<Self>) {
+        if let Some(reader) = self.pdf() {
+            reader.update(cx, |reader, cx| reader.open_fragment(fragment, cx));
+        } else {
+            self.pending = Some(fragment);
+        }
+    }
+
+    fn reader(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
+        let reader = cx.new(|cx| {
+            let mut reader = PdfView::new(self.path.stem().to_owned(), bytes, self.options.clone(), cx);
+            reader.set_highlights(self.highlights.clone(), cx);
+            if let Some(position) = self.position {
+                reader.set_position(position, cx);
+            }
+            if let Some(fragment) = self.pending.take() {
+                reader.open_fragment(fragment, cx);
+            }
+            reader
+        });
+        cx.subscribe(&reader, |this, reader, event: &PdfEvent, cx| {
+            if this.pdf() == Some(&reader) {
+                cx.emit(event.clone());
+            }
+        })
+        .detach();
+        reader
     }
 
     fn drop_picture(&self, cx: &mut App) {
@@ -218,7 +284,7 @@ impl FileView {
         self.path.to_fs(&self.root)
     }
 
-    fn open_default(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_default(&mut self, cx: &mut Context<Self>) {
         let path = self.system_path();
         // The test platform of gpui cannot start another app.
         #[cfg(test)]
@@ -291,6 +357,8 @@ impl FileView {
     }
 }
 
+impl gpui::EventEmitter<PdfEvent> for FileView {}
+
 impl Render for FileView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
@@ -311,6 +379,7 @@ impl Render for FileView {
         .size_full();
         let body = match &self.content {
             Content::Loading => div().into_any_element(),
+            Content::Pdf(view) => view.clone().into_any_element(),
             Content::Picture(picture) => self.picture(picture, cx),
             Content::Page(fault) => self.page(*fault, cx),
         };
@@ -321,6 +390,11 @@ impl Render for FileView {
 impl Workspace {
     /// Reads the file of every tab that shows `path` again.
     pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        for view in self.pdf.live() {
+            if &view.read(cx).path == path {
+                view.update(cx, |view, cx| view.reload(cx));
+            }
+        }
         for tab in &self.tabs {
             if let (TabKind::File(view), Some(shown)) = (&tab.kind, tab.path())
                 && shown == path
