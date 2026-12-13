@@ -315,7 +315,7 @@ fn only_visible_mentions_and_the_focused_one_are_kept(cx: &mut TestAppContext) {
     assert!(first.contains(&0) && first.len() < 8);
     click(rows(&host, cx)[1].2, 110., cx);
     paint(&host, cx);
-    wheel(&host, cx, 1_000_000.);
+    wheel(&host, cx, -1_000_000.);
     let last = ids(cx);
     assert_eq!(last.len(), visible_count(cx) + 1);
     assert!(last.contains(&0) && last.contains(&499) && !last.contains(&1));
@@ -346,7 +346,7 @@ fn visible_mention_frame_cost(cx: &mut TestAppContext) {
     for count in [10, 500] {
         set_mentions(&host, cx, mentions(count, "one\ntwo\nthree\nfour\nfive"));
         host.update(cx, |editor, _| editor.scroll.set(px(0.)));
-        wheel(&host, cx, 2200.);
+        wheel(&host, cx, -2200.);
         let visible = host.read_with(cx, |editor, _| editor.live_mentions().count());
         assert!((1..8).contains(&visible));
         let mut frames = [Duration::ZERO; 61];
