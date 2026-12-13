@@ -9,3 +9,13 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+calamine = "0.40.0"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
+ocrs = "0.14.0"
+pdf-extract = "0.12.1"
+quick-xml = { version = "0.41.0", features = ["encoding"] }
+rten = "0.28.0"
+tempfile = "3"
+thiserror = "2"
+ureq = { version = "3.6.0", default-features = false, features = ["rustls"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
