@@ -52,6 +52,8 @@ const NOTE_CHROME: Pixels = px(44.);
 pub enum Embed {
     /// A picture on disk.
     Image(PathBuf),
+    /// A picture from an in-memory document.
+    ImageBytes(Arc<[u8]>),
     /// A note: its name, and the text to draw, cut to the section the link asks
     /// for.
     Note { name: String, text: String },
@@ -88,6 +90,7 @@ pub struct State {
     placed: HashMap<usize, Placed>,
     /// The size every picture has on disk: `None` for one that does not load.
     pictures: HashMap<PathBuf, Option<Size<Pixels>>>,
+    memory: HashMap<usize, MemoryPicture>,
     picture_files: HashMap<PathBuf, Option<(u64, SystemTime)>>,
     /// An estimate per resolved answer, and a measurement per displayed site.
     estimates: HashMap<usize, Pixels>,
@@ -166,6 +169,11 @@ struct Placed {
     inset: Pixels,
 }
 
+struct MemoryPicture {
+    image: Arc<gpui::Image>,
+    size: Option<Size<Pixels>>,
+}
+
 /// What a line of this kind draws.
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
@@ -173,6 +181,7 @@ enum Kind {
     Missing,
     /// A picture on disk.
     Picture(PathBuf),
+    Memory(usize),
     /// A picture from the web, with a file if the host found one.
     Web(Option<PathBuf>),
     /// An embedded note.
@@ -377,6 +386,7 @@ pub(crate) fn own_span(
         Some((_, embed)) => {
             let kind = match embed {
                 Embed::Image(path) => Kind::Picture(path.clone()),
+                Embed::ImageBytes(_) => Kind::Memory(answer_index(state, target)?),
                 Embed::Note { .. } => Kind::Note,
                 Embed::File { .. } => Kind::File,
                 Embed::View(view) => Kind::View(view.clone()),
@@ -396,8 +406,12 @@ pub(crate) fn own_span(
     let size = match &kind {
         Kind::View(view) => size(available, view.height),
         Kind::Note => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
-        Kind::Picture(path) | Kind::Web(Some(path)) => {
-            let intrinsic = state.pictures.get(path).copied().flatten();
+        Kind::Picture(_) | Kind::Web(Some(_)) | Kind::Memory(_) => {
+            let intrinsic = match &kind {
+                Kind::Picture(path) | Kind::Web(Some(path)) => state.pictures.get(path).copied().flatten(),
+                Kind::Memory(index) => state.memory.get(index).and_then(|picture| picture.size),
+                _ => None,
+            };
             picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, available)
                 .unwrap_or_else(|| size(available, BOX))
         }
@@ -432,6 +446,19 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     let bounds = placed.bounds(own);
     match &placed.kind {
         Kind::Picture(path) | Kind::Web(Some(path)) => paint_picture(state, painted, &placed, path, bounds),
+        Kind::Memory(index) => {
+            if let Some(picture) = state.memory.get_mut(index)
+                && let Some(data) = picture.image.clone().use_render_image(painted.window, painted.cx)
+            {
+                if picture.size.is_none() {
+                    picture.size = Some(intrinsic_size(&data));
+                    painted.cx.notify(painted.window.current_view());
+                }
+                let _ = painted.window.paint_image(bounds, Corners::all(RADIUS_S), data, 0, false);
+            } else {
+                paint_box(painted, &placed, bounds);
+            }
+        }
         Kind::Note => paint_note(painted, &placed, bounds, state.focused == Some(line.range.start)),
         Kind::View(_) => {}
         _ => paint_box(painted, &placed, bounds),
@@ -700,6 +727,17 @@ impl Editor {
             .collect();
         state.names = names;
         state.has_views = embeds.iter().any(|(_, embed)| matches!(embed, Embed::View(_)));
+        state.memory.clear();
+        for (index, (_, embed)) in embeds.iter().enumerate() {
+            if let Embed::ImageBytes(bytes) = embed {
+                let format = image::guess_format(bytes)
+                    .ok()
+                    .and_then(|f| gpui::ImageFormat::from_mime_type(f.to_mime_type()))
+                    .unwrap_or(gpui::ImageFormat::Svg);
+                let image = Arc::new(gpui::Image::from_bytes(format, bytes.to_vec()));
+                state.memory.insert(index, MemoryPicture { image, size: None });
+            }
+        }
         state.embeds = embeds;
         state.revision = state.revision.wrapping_add(1);
         for (target, live) in state.live.values() {
@@ -811,13 +849,14 @@ fn image<'a>(syntax: &'a Syntax, line: &Line) -> Option<&'a Span> {
 /// written, or its note without the heading its section is in.
 impl State {
     pub(crate) fn supports_html(&self, target: &str) -> bool {
-        !self.nested && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_)))))
+        !self.nested
+            && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_) | Embed::ImageBytes(_)))))
     }
 
     #[cfg(test)]
     pub(crate) fn html_picture_size(&self, start: usize) -> Option<Size<Pixels>> {
         let placed = self.placed.get(&start)?;
-        matches!(placed.kind, Kind::Picture(_)).then_some(placed.size)
+        matches!(placed.kind, Kind::Picture(_) | Kind::Memory(_)).then_some(placed.size)
     }
 }
 
@@ -852,7 +891,7 @@ fn box_text(embed: &Embed) -> &str {
     match embed {
         Embed::Image(path) => path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
         Embed::Note { name, .. } | Embed::File { name } => name,
-        Embed::View(_) => "",
+        Embed::View(_) | Embed::ImageBytes(_) => "",
     }
 }
 
@@ -899,6 +938,11 @@ fn box_line(
     lines.pop().unwrap_or_default()
 }
 
+fn intrinsic_size(data: &gpui::RenderImage) -> Size<Pixels> {
+    let Size { width, height } = data.size(0);
+    size(px(width.0 as f32), px(height.0 as f32))
+}
+
 /// Paints the picture of an embed, or the box with its name while it loads or
 /// when it does not load at all.
 fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, path: &Path, bounds: Bounds<Pixels>) {
@@ -920,8 +964,7 @@ fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, 
     // The size of the picture on disk is the height of its line, until the note
     // asks for one: the frame that learns it asks for another.
     if !state.pictures.contains_key(path) {
-        let Size { width, height } = data.size(0);
-        state.pictures.insert(path.to_path_buf(), Some(size(px(width.0 as f32), px(height.0 as f32))));
+        state.pictures.insert(path.to_path_buf(), Some(intrinsic_size(&data)));
         painted.cx.notify(painted.window.current_view());
     }
     let _ = painted.window.paint_image(bounds, Corners::all(RADIUS_S), data, 0, false);

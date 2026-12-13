@@ -14,6 +14,9 @@ olivin-core.workspace = true
 olivin-editor.workspace = true
 olivin-epub.workspace = true
 olivin-ui.workspace = true
+percent-encoding = "2.3"
 
 [dev-dependencies]
+async_zip = "0.0.17"
+futures-lite = "2.7"
 gpui = { workspace = true, features = ["test-support"] }
