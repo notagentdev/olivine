@@ -10,3 +10,5 @@ workspace = true
 
 [dependencies]
 serde_json.workspace = true
+olivin-core.workspace = true
+olivin-markdown.workspace = true
