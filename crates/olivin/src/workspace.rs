@@ -110,6 +110,8 @@ mod web_tab;
 #[cfg(test)]
 #[path = "web_tab_tests.rs"]
 mod web_tab_tests;
+#[path = "whiteboard_files.rs"]
+mod whiteboard_files;
 
 use std::borrow::Borrow;
 use std::collections::{BTreeSet, HashMap};
@@ -277,6 +279,7 @@ struct Tab {
     handled_changes: usize,
     /// The texts read for a whiteboard's file cards, so a file is read once.
     file_texts: HashMap<String, String>,
+    file_images: whiteboard_files::Images,
     note_bases: base_embed::NoteBases,
     inline_title: Option<inline_title::InlineTitle>,
     terminal_title: Option<String>,
@@ -300,6 +303,7 @@ impl Tab {
             pinned: false,
             handled_changes: 0,
             file_texts: HashMap::new(),
+            file_images: whiteboard_files::Images::default(),
             note_bases: base_embed::NoteBases::default(),
             inline_title: None,
             terminal_title: None,
@@ -1070,6 +1074,7 @@ impl Workspace {
         self.connect_note_tasks(index, cx);
         self.prepare_kanban(index, window, cx);
         self.show_file_texts(index, &[], cx);
+        self.show_file_images(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
         }
@@ -1293,6 +1298,7 @@ impl Workspace {
             .collect();
         for index in canvases {
             self.show_file_texts(index, &change.paths, cx);
+            self.show_file_images(index, &change.paths, cx);
         }
         // A file that changed on disk may be embedded by an open note.
         if !change.paths.is_empty() {
@@ -3412,6 +3418,7 @@ impl Workspace {
                     let view = view.clone();
                     view.update(cx, |view, cx| view.set_doc(doc, cx));
                     self.show_file_texts(index, &[], cx);
+                    self.show_file_images(index, &[], cx);
                 }
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
@@ -3725,10 +3732,18 @@ impl Workspace {
         match event {
             WhiteboardEvent::Changed => {
                 self.show_file_texts(index, &[], cx);
+                self.show_file_images(index, &[], cx);
                 self.edited(index, cx);
             }
             WhiteboardEvent::OpenFile(file) => match VaultPath::new(file) {
                 Some(path) => self.open_path(&path, window, cx),
+                None => self.report(format!("cannot open {file}"), cx),
+            },
+            WhiteboardEvent::OpenPdf { file, page } => match VaultPath::new(file) {
+                Some(path) => {
+                    self.open_path(&path, window, cx);
+                    self.open_pdf_fragment(&path, Some(&format!("page={page}")), cx);
+                }
                 None => self.report(format!("cannot open {file}"), cx),
             },
             // The browser of the system is the host's to open.

@@ -14,19 +14,20 @@ mod select;
 mod snap;
 
 pub use arrange::Arrange;
-pub use cards::CardInfo;
+pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
 pub use links::LinkDirection;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign, TextRun, Window,
-    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
+    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, TextAlign,
+    TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
@@ -116,6 +117,8 @@ pub enum WhiteboardEvent {
     /// The user opened a file card; carries the vault path as written in the
     /// document.
     OpenFile(String),
+    /// A PDF card opens at its one-based page, including page one without a subpath.
+    OpenPdf { file: String, page: usize },
 
     /// The user asked for this address in the browser of the system.
     OpenUrl(String),
@@ -138,6 +141,10 @@ pub struct WhiteboardView {
     text: Rc<RefCell<HashMap<String, Shaped>>>,
     /// The opening text of file cards, by the path written in the document.
     file_texts: Rc<RefCell<HashMap<String, String>>>,
+    file_images: Rc<HashMap<String, Arc<RenderImage>>>,
+    image_messages: Rc<HashMap<String, String>>,
+    pdf_pages: HashMap<String, usize>,
+    hovered_pdf: Option<String>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
     history: History,
@@ -247,12 +254,22 @@ pub fn init(cx: &mut App) {
 
 impl WhiteboardView {
     pub fn new(doc: CanvasDoc, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|view, cx| {
+            for image in view.file_images.values() {
+                cx.drop_image(image.clone(), None);
+            }
+        })
+        .detach();
         Self {
             doc,
             camera: Rc::new(Cell::new(None)),
             bounds: Rc::new(RefCell::new(Bounds::default())),
             text: Rc::new(RefCell::new(HashMap::new())),
             file_texts: Rc::new(RefCell::new(HashMap::new())),
+            file_images: Rc::default(),
+            image_messages: Rc::default(),
+            pdf_pages: HashMap::new(),
+            hovered_pdf: None,
             selected: Vec::new(),
             drag: None,
             history: History::new(),
@@ -333,6 +350,7 @@ impl WhiteboardView {
         self.label_edit = None;
         self.links.clear();
         self.hover = None;
+        self.hovered_pdf = None;
         self.panel = None;
         self.history = History::new();
         cx.notify();
@@ -342,6 +360,29 @@ impl WhiteboardView {
     /// A card whose path is not in `texts` shows its name alone.
     pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>) {
         *self.file_texts.borrow_mut() = texts;
+        cx.notify();
+    }
+
+    /// Pictures keyed by file and optional subpath, like the texts of note cards.
+    pub fn set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx: &mut Context<Self>) {
+        for (key, old) in self.file_images.iter() {
+            if !images.get(key).is_some_and(|new| Arc::ptr_eq(old, new)) {
+                cx.drop_image(old.clone(), None);
+            }
+        }
+        self.file_images = Rc::new(images);
+        cx.notify();
+    }
+
+    /// Loading and error messages, and the page counts of rendered PDFs.
+    pub fn set_file_image_status(
+        &mut self,
+        messages: HashMap<String, String>,
+        pdf_pages: HashMap<String, usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pdf_pages = pdf_pages;
+        self.image_messages = Rc::new(messages);
         cx.notify();
     }
 
@@ -733,7 +774,11 @@ impl WhiteboardView {
             match self.doc.node_at(world) {
                 Some(node) if node.kind == NodeType::File => {
                     if let Some(file) = node.file.clone() {
-                        cx.emit(WhiteboardEvent::OpenFile(file));
+                        if let Some(page) = pdf_page(node) {
+                            cx.emit(WhiteboardEvent::OpenPdf { file, page });
+                        } else {
+                            cx.emit(WhiteboardEvent::OpenFile(file));
+                        }
                     }
                 }
                 // The page itself is not shown: gpui has no web view.
@@ -864,6 +909,11 @@ impl WhiteboardView {
     fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let camera = self.camera();
         let world = camera.view_to_world(self.view_at(position), self.viewport());
+        let pdf = self.doc.node_at(world).filter(|node| pdf_page(node).is_some()).map(|node| node.id.clone());
+        if self.hovered_pdf != pdf {
+            self.hovered_pdf = pdf;
+            cx.notify();
+        }
         let cursor = match interact::target(&self.doc, &self.selected, world, camera.zoom) {
             interact::Target::Resize(handle) => resize_cursor(handle),
             _ => CursorStyle::Arrow,
@@ -1033,6 +1083,8 @@ impl Render for WhiteboardView {
         let camera = self.camera.clone();
         let text = self.text.clone();
         let file_texts = self.file_texts.clone();
+        let images = self.file_images.clone();
+        let messages = self.image_messages.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
         let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
@@ -1042,6 +1094,7 @@ impl Render for WhiteboardView {
         let groups = self.control_groups(&palette, cx);
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
+        let pages = self.page_controls(&palette, cx);
         let editing = self.edit_area().and_then(|area| {
             let editing = self.edit.as_ref()?;
             let node = self.doc.node(&editing.edit.id)?;
@@ -1106,6 +1159,8 @@ impl Render for WhiteboardView {
                             guides,
                             text: &mut cache,
                             texts: &file_texts,
+                            images: &images,
+                            messages: &messages,
                         }
                         .paint(&doc, window, cx);
                     },
@@ -1115,6 +1170,7 @@ impl Render for WhiteboardView {
             .child(groups)
             .children(add)
             .children(selection)
+            .children(pages)
             .children(editing.map(|(area, editor, color)| {
                 // The editor paints its own background, so the card colour and
                 // the accent frame are what is left around it.
@@ -1317,6 +1373,8 @@ struct Board<'a> {
     guides: Vec<snap::Guide>,
     text: &'a mut HashMap<String, Shaped>,
     texts: &'a HashMap<String, String>,
+    images: &'a HashMap<String, Arc<RenderImage>>,
+    messages: &'a HashMap<String, String>,
 }
 
 /// One run of text in a card: what to shape, and where it may show.
@@ -1529,7 +1587,16 @@ impl Board<'_> {
                 // mutable use of the shape cache below.
                 let texts = self.texts;
                 let key = cards::text_key(body, node.subpath.as_deref());
-                let note = texts.get(key.as_ref()).map_or("", |text| card_body(text));
+                if let Some(image) = self.images.get(key.as_ref()) {
+                    let bounds = gpui::ObjectFit::Contain.get_bounds(inner, image.size(0));
+                    let _ = window.paint_image(bounds, Default::default(), image.clone(), 0, false);
+                    return;
+                }
+                let note = self
+                    .messages
+                    .get(key.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or_else(|| texts.get(key.as_ref()).map_or("", |text| card_body(text)));
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,

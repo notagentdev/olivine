@@ -123,6 +123,21 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     }
 }
 
+/// Apply the same read and decode limits to a whiteboard card as to a file tab.
+pub(super) fn load_card(
+    root: &Path,
+    path: &VaultPath,
+    decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
+    render_pdf: impl FnOnce(Vec<u8>) -> Result<(Arc<RenderImage>, usize), String>,
+) -> Result<(Arc<RenderImage>, Option<usize>), String> {
+    match load(root, path, decode_with).content {
+        Content::Picture(picture) => Ok((picture.image, None)),
+        Content::Pdf(bytes) => render_pdf(bytes).map(|(image, pages)| (image, Some(pages))),
+        Content::Page(Some(message)) => Err(message.into()),
+        _ => Err(CANNOT_READ.into()),
+    }
+}
+
 /// The picture in `bytes` and its own size, unless it cannot be shown. The bytes say which format it is;
 /// only an SVG has no mark of its own.
 fn decode(
