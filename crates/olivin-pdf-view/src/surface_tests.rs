@@ -151,6 +151,26 @@ fn links_obey_scheme_policy_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn thousand_highlights_only_compute_visible_pages(cx: &mut TestAppContext) {
+    let (view, cx, _) = open(cx, pdf(false));
+    let highlights = (0..1000)
+        .map(|i| Highlight {
+            source: format!("Source {i}"),
+            color: [1., 0., 0.],
+            fragment: Fragment { page: Some(i % 2 + 1), selection: Some([0, 0, 0, 2]), ..Default::default() },
+        })
+        .collect();
+    view.update(cx, |v, cx| v.set_highlights(highlights, cx));
+    paint(&view, cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(v.surface.computed.take(), [0].into());
+        go_to_page(v, 1, cx);
+    });
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.surface.computed.take()), [1].into());
+}
+
+#[gpui::test]
 fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     let (view, cx, events) = open(cx, pdf(false));
     let glyph = |n| {
@@ -167,7 +187,7 @@ fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     paint(&view, cx);
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     paint(&view, cx);
-    assert_eq!(view.read_with(cx, |v, _| v.surface.selection), Some((0, [0, 0, 0, 2])));
+    assert_eq!(view.read_with(cx, |v, _| v.surface.selection.clone()), [(0, [0, 0, 0, 2])]);
     for label in ["Copy", "Copy as quote", "Copy link to selection", "escape"] {
         cx.simulate_mouse_down(to, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
@@ -213,6 +233,75 @@ fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     });
     paint(&view, cx);
     assert_eq!(events.borrow().last(), Some(&PdfEvent::OpenLink { target: "Source".into(), new_tab: false }));
+}
+
+#[gpui::test]
+fn reverse_drag_copies_text_and_links_in_page_order(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, pdf(false));
+    view.update(cx, |v, cx| set_zoom(v, Zoom::Scale(0.25), cx));
+    paint(&view, cx);
+    let (from, to) = view.read_with(cx, |v, _| {
+        let layout = v.layout.as_ref().unwrap();
+        let glyph = |page, n| {
+            let rects = v.session.text(page).unwrap().rects([0, n, 0, n + 1]);
+            let p = local(*rects.first().unwrap(), 800., 1.).center();
+            v.surface.bounds.origin + to_point(layout.page(page).unwrap().min + p * layout.scale - v.scroll)
+        };
+        (glyph(1, 0), glyph(0, 1))
+    });
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    paint(&view, cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    for label in ["Copy", "Copy link to selection"] {
+        cx.simulate_mouse_down(to, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        named(&view, cx, label);
+    }
+    assert_eq!(events.borrow().as_slice(), &[PdfEvent::Copy("i\nH".into()), PdfEvent::Copy("[[Paper.pdf#page=1&selection=0,1,0,2|Paper, page 1]] [[Paper.pdf#page=2&selection=0,0,0,1|Paper, page 2]]".into())]);
+}
+
+#[gpui::test]
+fn alt_drag_resize_copy_and_embed_exact_crop(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, pdf(false));
+    let start = at(&view, cx, Vec2::new(50.2, 60.1));
+    let end = at(&view, cx, Vec2::new(140., 160.));
+    let resized = at(&view, cx, Vec2::new(249.8, 180.));
+    let alt = Modifiers { alt: true, ..Modifiers::none() };
+    for (from, to, modifiers) in [(Some(start), end, alt), (None, resized, Modifiers::none())] {
+        let from = from.unwrap_or_else(|| cx.debug_bounds("area-handle-2").unwrap().center());
+        cx.simulate_mouse_down(from, MouseButton::Left, modifiers);
+        paint(&view, cx);
+        cx.simulate_mouse_move(to, Some(MouseButton::Left), modifiers);
+        paint(&view, cx);
+        cx.simulate_mouse_up(to, MouseButton::Left, modifiers);
+        paint(&view, cx);
+    }
+    for label in ["Copy link", "Copy embed"] {
+        cx.simulate_mouse_down(end, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(end, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        named(&view, cx, label);
+    }
+    let fragment = "page=1&rect=50,620,250,740";
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[
+            PdfEvent::Copy(format!("[[Paper.pdf#{fragment}|Paper, page 1]]")),
+            PdfEvent::Copy(format!("![[Paper.pdf#{fragment}]]"))
+        ]
+    );
+    view.update(cx, |v, cx| {
+        v.options.embedded = true;
+        v.open_fragment(Fragment::parse(fragment), cx);
+    });
+    paint(&view, cx);
+    let crop = cx.debug_bounds("pdf-crop").unwrap();
+    let scale = view.read_with(cx, |v, _| v.layout.as_ref().unwrap().scale);
+    assert_eq!(crop.size, size(px(200. * scale), px(120. * scale)));
 }
 
 #[gpui::test]

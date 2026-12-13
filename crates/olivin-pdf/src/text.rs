@@ -174,6 +174,11 @@ impl PageText {
         None
     }
 
+    pub fn full_selection(&self) -> Option<Selection> {
+        let last = self.lines.last()?;
+        Some([0, 0, self.lines.len() - 1, last.len()])
+    }
+
     pub fn drag(&self, from: (f32, f32), to: (f32, f32)) -> Option<Selection> {
         let a = self.hit(from)?;
         let b = self.hit(to)?;

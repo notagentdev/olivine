@@ -25,6 +25,7 @@ pub struct Fragment {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FragmentFormat {
     hash: bool,
+    bare_annotation: bool,
     order: Vec<Field>,
 }
 
@@ -71,7 +72,10 @@ impl Fragment {
         match key {
             "page" if self.page.is_none() => self.page = Some(value.parse().ok().filter(|n| *n > 0)?),
             "selection" if self.selection.is_none() => self.selection = Some(tuple(value, |n| n.parse().ok())?),
-            "annotation" if self.annotation.is_none() => self.annotation = Some(value.parse().ok()?),
+            "annotation" if self.annotation.is_none() => {
+                self.annotation = Some(value.strip_suffix('R').unwrap_or(value).parse().ok()?);
+                self.format.bare_annotation = !value.ends_with('R');
+            }
             "height" if self.height.is_none() => self.height = Some(value.parse().ok().filter(|n| *n > 0)?),
             "color" if self.color.is_none() && !value.is_empty() => self.color = Some(value.into()),
             "rect" if self.rect.is_none() => self.rect = Some(tuple(value, finite)?),
@@ -139,7 +143,10 @@ impl fmt::Display for Fragment {
         let mut fields = [
             ("page", self.page.map(|n| n.to_string())),
             ("selection", self.selection.map(|[a, b, c, d]| format!("{a},{b},{c},{d}"))),
-            ("annotation", self.annotation.map(|n| n.to_string())),
+            (
+                "annotation",
+                self.annotation.map(|n| if self.format.bare_annotation { n.to_string() } else { format!("{n}R") }),
+            ),
             ("height", self.height.map(|n| n.to_string())),
             ("color", self.color.clone()),
             ("rect", self.rect.map(|[a, b, c, d]| format!("{a},{b},{c},{d}"))),
@@ -299,6 +306,9 @@ mod links_tests {
 
     #[test]
     fn ordered_unknown_and_duplicate_fields_survive_edits() {
+        let mark = Fragment::parse("#page=1&annotation=123R");
+        assert_eq!(mark.annotation, Some(123));
+        assert_eq!(mark.to_string(), "#page=1&annotation=123R");
         let raw = "#x=a=b&annotation=42&flag&page=2&color=RED&x=&page=9";
         let mut fragment = Fragment::parse(raw);
         assert_eq!(fragment.to_string(), raw);
