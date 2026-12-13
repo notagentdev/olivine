@@ -356,6 +356,7 @@ impl Workspace {
                     if kind == Kind::MiniCalendar {
                         calendar.mode = Mode::Mini;
                     }
+                    calendar.options.first_weekday = self.task_week_start();
                     calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
                     calendar
                 });
@@ -372,6 +373,19 @@ impl Workspace {
             }
         };
         Some(TaskTab { focus, view })
+    }
+
+    fn task_note_setting(&self, key: &str) -> &str {
+        self.settings
+            .as_ref()
+            .and_then(|(_, s)| s.task_notes.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+    }
+
+    fn task_week_start(&self) -> chrono::Weekday {
+        self.task_note_setting("week_start").parse().unwrap_or(chrono::Weekday::Mon)
     }
 
     fn task_notes(&self) -> Vec<(VaultPath, olivin_tasks::TaskNote)> {
@@ -393,9 +407,10 @@ impl Workspace {
             let TabKind::Tasks(tab) = &tab.kind else { continue };
             match &tab.view {
                 View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
-                View::Calendar(calendar) => {
-                    calendar.update(cx, |c, cx| c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx))
-                }
+                View::Calendar(calendar) => calendar.update(cx, |c, cx| {
+                    c.options.first_weekday = self.task_week_start();
+                    c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx)
+                }),
                 View::Results(view, source) => view.update(cx, |v, cx| {
                     let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };
                     match olivin_tasks::query::parse(source, &defaults) {
