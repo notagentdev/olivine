@@ -5061,6 +5061,7 @@ dependencies = [
  "fastrand 2.5.0",
  "gpui",
  "htmd",
+ "iana-time-zone",
  "image",
  "olivin-agent-api",
  "olivin-base-view",
