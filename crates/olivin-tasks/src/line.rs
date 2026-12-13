@@ -93,7 +93,7 @@ fn emoji(text: &str) -> Option<(&str, &str)> {
     Some((sign, value))
 }
 
-// Only peel well-delimited fields from the right. Inline examples and ordinary prose stay intact.
+// Only consume a delimited value, not any prose following it.
 fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
     let Some((key, value)) = (match dialect {
         Dialect::Emoji if inline(raw).is_some() => {
@@ -150,6 +150,40 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
     true
 }
 
+fn field_prefix<'a>(task: &mut TaskLine, text: &'a str, dialect: Dialect) -> Option<(&'a str, String)> {
+    if text.starts_with(['[', '(']) {
+        let end = if text.starts_with('[') { ']' } else { ')' };
+        let raw = text.get(..=text.find(end)?)?;
+        let (key, _) = inline(raw)?;
+        if key.contains(['[', '(', ']']) || !read_field(task, raw, dialect) {
+            return None;
+        }
+        return Some((raw, key.into()));
+    }
+    let (sign, value) = emoji(text)?;
+    let name = match sign {
+        "🆔" => "id",
+        "⛔" => "dependsOn",
+        "🔁" => "repeat",
+        "🏁" => "onCompletion",
+        "🔺" | "⏫" | "🔼" | "🔽" | "⏬" => "priority",
+        _ => DATES.iter().find(|d| d.1 == sign)?.2,
+    };
+    let mut raw = if name == "priority" {
+        text.split_whitespace().next()?
+    } else if matches!(name, "repeat" | "dependsOn") {
+        text
+    } else {
+        text.get(..text.len() - value.len() + value.split_whitespace().next()?.len())?
+    };
+    loop {
+        if read_field(task, raw, dialect) {
+            return Some((raw, name.into()));
+        }
+        raw = raw.rsplit_once(char::is_whitespace)?.0.trim_end();
+    }
+}
+
 pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLine> {
     if !text.contains(global_filter) || text.contains('\n') {
         return None;
@@ -180,7 +214,7 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         ..Default::default()
     };
     let mut rest = body.trim();
-    let mut trailing_tags = vec![];
+    let mut fragments = Vec::new();
     if let Some((before, id)) = rest.rsplit_once('^')
         && (before.is_empty() || before.ends_with(char::is_whitespace))
         && valid_id(id)
@@ -188,27 +222,45 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         task.block_id = Some(id.into());
         rest = before.trim_end();
     }
-    while !rest.is_empty() {
-        let word = rest.split_whitespace().next_back()?;
-        if tag(word) == Some(word) {
-            trailing_tags.push(word);
-            rest = rest.strip_suffix(word)?.trim_end();
+    for (i, c) in rest.char_indices().rev() {
+        if !matches!(
+            c,
+            '[' | '('
+                | '🆔'
+                | '⛔'
+                | '🔺'
+                | '⏫'
+                | '🔼'
+                | '🔽'
+                | '⏬'
+                | '🔁'
+                | '🏁'
+                | '➕'
+                | '🛫'
+                | '⏳'
+                | '📅'
+                | '❌'
+                | '✅'
+        ) {
             continue;
         }
-        let start = match dialect {
-            Dialect::Emoji => rest.rfind([
-                '[', '(', '🆔', '⛔', '🔺', '⏫', '🔼', '🔽', '⏬', '🔁', '🏁', '➕', '🛫', '⏳', '📅', '❌', '✅',
-            ]),
-            Dialect::Dataview => rest.rfind(['[', '(']),
-        };
-        let Some((before, raw)) = start.and_then(|i| rest.split_at_checked(i)) else { break };
-        if (!before.is_empty() && !before.ends_with(char::is_whitespace)) || !read_field(&mut task, raw, dialect) {
-            break;
+        let Some((before, tail)) = rest.split_at_checked(i) else { continue };
+        if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            continue;
         }
-        rest = before.trim_end();
+        if let Some((raw, name)) = field_prefix(&mut task, tail, dialect) {
+            let fragment = tail.strip_prefix(raw)?.trim_start();
+            fragments.push(fragment);
+            task.field_layout.push((name, fragment.into()));
+            rest = before.trim_end();
+        }
     }
+    if fragments.iter().all(|s| s.is_empty()) {
+        task.field_layout.clear();
+    }
+    task.field_layout.reverse();
     task.description = std::iter::once(rest)
-        .chain(trailing_tags.into_iter().rev())
+        .chain(fragments.into_iter().rev())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
@@ -218,22 +270,21 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
 
 pub fn write(task: &TaskLine, dialect: Dialect) -> String {
     let mut text = format!("{}{}[{}]", task.prefix, task.marker, task.status);
-    if !task.description.is_empty() {
-        let _ = write!(text, " {}", task.description);
-    }
-    for raw in &task.unknown {
-        let _ = write!(text, " {raw}");
-    }
-    let mut field = |sign: &str, name: &str, value: &str| match dialect {
-        Dialect::Emoji if name == "priority" => {
-            let _ = write!(text, " {sign}");
-        }
-        Dialect::Emoji => {
-            let _ = write!(text, " {sign} {value}");
-        }
-        Dialect::Dataview => {
-            let _ = write!(text, " [{name}:: {value}]");
-        }
+    let mut fields: Vec<_> = task
+        .unknown
+        .iter()
+        .map(|raw| {
+            let name = inline(raw).or_else(|| emoji(raw)).map_or("", |(key, _)| key);
+            (name, raw.clone())
+        })
+        .collect();
+    let mut field = |sign: &str, name: &'static str, value: &str| {
+        let raw = match dialect {
+            Dialect::Emoji if name == "priority" => sign.into(),
+            Dialect::Emoji => format!("{sign} {value}"),
+            Dialect::Dataview => format!("[{name}:: {value}]"),
+        };
+        fields.push((name, raw));
     };
     if let Some(id) = &task.id {
         field("🆔", "id", id)
@@ -254,6 +305,26 @@ pub fn write(task: &TaskLine, dialect: Dialect) -> String {
         if let Some(day) = date.get(task) {
             field(sign, name, &day.to_string())
         }
+    }
+    let suffix =
+        task.field_layout.iter().map(|(_, s)| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let head = task.description.strip_suffix(&suffix);
+    let description = head.unwrap_or(&task.description).trim_end();
+    if !description.is_empty() {
+        let _ = write!(text, " {description}");
+    }
+    if head.is_some() {
+        for (name, fragment) in &task.field_layout {
+            if let Some(i) = fields.iter().position(|(key, _)| key == name) {
+                let _ = write!(text, " {}", fields.remove(i).1);
+            }
+            if !fragment.is_empty() {
+                let _ = write!(text, " {fragment}");
+            }
+        }
+    }
+    for (_, raw) in fields {
+        let _ = write!(text, " {raw}");
     }
     if let Some(id) = &task.block_id {
         let _ = write!(text, " ^{id}");

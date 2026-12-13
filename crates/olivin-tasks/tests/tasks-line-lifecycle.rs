@@ -61,7 +61,12 @@ fn dialect_round_trips_and_field_order() {
     assert_eq!(line::tags(&task("- [ ] #12.34 #123 #🏷/thing")).collect::<Vec<_>>(), ["#12", "#123", "#🏷/thing"]);
     assert_eq!(t.priority, Priority::High);
     assert!(t.due.is_some());
-    assert!(task("- [ ] Work 📅 2026-02-14 inline").due.is_none());
+    let raw = "- [ ] Work 📅 2026-02-14 inline [[Two words]] #tag ⏫ more ^block";
+    let mut parsed = task(raw);
+    assert_eq!(parsed.due, Some(day("2026-02-14")));
+    assert_eq!(line::write(&parsed, Emoji), raw);
+    parsed.due = Some(day("2026-02-15"));
+    assert_eq!(line::write(&parsed, Emoji), raw.replace("14", "15"));
     assert!(task("- [ ] Work 📅 2026-02-14T12:00").due.is_none());
 }
 

@@ -93,6 +93,8 @@ pub struct TaskLine {
     pub block_id: Option<String>,
     /// Fields of the line the codec does not know, kept in their order with their text.
     pub unknown: Vec<String>,
+    /// Field names and following description fragments when prose interleaves fields.
+    pub field_layout: Vec<(String, String)>,
 }
 
 /// One time entry of a task note (H03).
