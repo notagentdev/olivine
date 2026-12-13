@@ -954,8 +954,9 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
+        // The delta moves the content, `scroll` is how far down the content starts: the signs are opposite.
         let delta = event.delta.pixel_delta(window.line_height());
-        self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
+        self.scroll.set((self.scroll.get() - delta.y).max(px(0.)));
         self.reveal.set(false);
         self.hover_again(cx);
         cx.notify();
@@ -1725,8 +1726,8 @@ mod ui_tests {
     use super::*;
     use crate::inline::{Face, Tone};
     use gpui::{
-        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
-        TestAppContext, TouchPhase, VisualTestContext, size,
+        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle,
+        ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, size,
     };
 
     /// The editor fills the window, so window coordinates are view coordinates.
@@ -1933,7 +1934,7 @@ mod ui_tests {
         assert_eq!(scroll(&view, cx), px(0.0));
 
         // The middle, scrolled with the wheel.
-        cx.simulate_event(wheel(1500.0, point(px(400.0), px(300.0))));
+        cx.simulate_event(wheel(-1500.0, point(px(400.0), px(300.0))));
         paint(&view, cx);
         assert!(scroll(&view, cx) > px(0.0), "the wheel scrolls down");
         assert!(scroll(&view, cx) < height(&view, cx));
@@ -2554,24 +2555,70 @@ mod ui_tests {
         let at = point(px(WIDTH / 2.0), px(HEIGHT / 2.0));
 
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(120.0, at));
+        // The delta moves the content down, so the system's natural scrolling decides the sign.
+        cx.simulate_event(wheel(-120.0, at));
         paint(&view, cx);
         let down = scroll(&view, cx);
         assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
 
-        cx.simulate_event(wheel(-60.0, at));
+        cx.simulate_event(wheel(60.0, at));
         paint(&view, cx);
         assert!(scroll(&view, cx) < down, "the wheel up scrolls up");
 
         // Both ends are clamped, and scrolling is not an edit.
-        cx.simulate_event(wheel(-100_000.0, at));
+        cx.simulate_event(wheel(100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(100_000.0, at));
+        cx.simulate_event(wheel(-100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), height(&view, cx) - px(HEIGHT));
         assert_eq!(caret(&view, cx), 0);
         assert!(log.borrow().is_empty());
+    }
+
+    /// The editor above a gpui-scrolled `div`, to compare the two on one event.
+    struct Page {
+        editor: Entity<Editor>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(div().h(px(HEIGHT / 2.0)).child(self.editor.clone())).child(
+                div()
+                    .id("scrolled")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().h(px(5000.0)).child("tall")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_wheel_moves_the_editor_and_a_scrolled_div_the_same_way(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            editor: cx.new(|cx| Editor::new(paragraphs(100), cx)),
+            scroll: ScrollHandle::new(),
+        });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        let draw = |page: &Entity<Page>, cx: &mut VisualTestContext| {
+            cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(page.clone()))
+        };
+        draw(&page, cx);
+        let editor = page.read_with(cx, |page, _| page.editor.clone());
+
+        // The same event over the editor, then over the div: the content moves the same way.
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT / 4.0))));
+        draw(&page, cx);
+        let down = scroll(&editor, cx);
+        assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
+
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT * 3.0 / 4.0))));
+        draw(&page, cx);
+        let div_offset = page.read_with(cx, |page, _| page.scroll.offset().y);
+        assert_eq!(div_offset, -down, "the div and the editor follow the same delta");
     }
 
     #[gpui::test]

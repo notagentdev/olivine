@@ -40,7 +40,7 @@ fn a_lead_shifts_text_clicks_folds_and_line_numbers_and_scrolls_with_them(cx: &m
     let at = line + point(px(4.), px(4.));
     let wheel = ScrollWheelEvent {
         position: at,
-        delta: ScrollDelta::Pixels(point(px(0.), px(200.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
     };
