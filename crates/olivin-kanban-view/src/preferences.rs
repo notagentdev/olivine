@@ -105,6 +105,7 @@ fn rows(s: &Settings) -> Vec<Row> {
         row!("show-checkboxes", "Card checkboxes", "Show a completion box on each card", s.show_checkboxes),
         row!("olivin-completed-date", "Completion date", "Stamp completed cards with today's date", s.completed_date),
         row!("olivin-card-colors", "Card colours", "Show a colour bar by tag or priority", s.card_colors),
+        row!("olivin-lane-wrap", "Wrap lanes", "Start another row when lanes do not fit", s.lane_wrap),
         row!("olivin-swimlanes", "Swimlanes", "Group cards into rows", s.swimlanes),
         row!("new-line-trigger", "New line", "The other shortcut submits the card", s.new_line_trigger),
         row!(

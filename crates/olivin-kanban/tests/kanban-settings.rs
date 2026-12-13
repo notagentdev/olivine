@@ -38,8 +38,10 @@ fn defaults_need_no_footer() {
 
 #[test]
 fn every_stored_key_can_be_local_inherited_or_reset() {
-    let edits = map(json!({
-        "olivin-swimlanes":"tag", "olivin-card-colors":true, "olivin-completed-date":true,
+    let mut edits = map(json!({
+        "olivin-lane-wrap":true, "olivin-swimlanes":"tag", "olivin-card-colors":true, "olivin-completed-date":true
+    }));
+    edits.extend(map(json!({
         "show-checkboxes":true, "new-line-trigger":"enter", "new-card-insertion-method":"prepend-compact",
         "hide-card-count":true, "lane-width":350.5, "full-list-lane-width":true, "list-collapse":[false,true],
         "table-sizing":{"lane":100.5}, "kanban-plugin":"table", "max-archive-size":0, "archive-with-date":true,
@@ -53,7 +55,7 @@ fn every_stored_key_can_be_local_inherited_or_reset() {
         "metadata-keys":[{"metadataKey":"due","label":"Due","shouldHideLabel":true,"containsMarkdown":true}],
         "show-add-list":false, "show-archive-all":false, "show-view-as-markdown":false,
         "show-board-settings":false, "show-search":false, "show-set-view":false
-    }));
+    })));
     let s = resolve(&Map::new(), &edits);
     assert_eq!(s.archive_stamp(now()).as_deref(), Some("Mon 2nd"));
     assert_eq!(s.date_time_display_format, "MMMM Do h:mm a");

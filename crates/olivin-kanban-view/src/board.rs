@@ -163,7 +163,9 @@ impl KanbanView {
         .detach();
         let handle = match target {
             Target::NewCard((i, _)) | Target::Card((i, _))
-                if self.board.format == BoardFormat::Board && self.settings.swimlanes == Swimlanes::None =>
+                if self.board.format == BoardFormat::Board
+                    && self.settings.swimlanes == Swimlanes::None
+                    && !self.settings.lane_wrap =>
             {
                 self.board_state.stacks.entry(i).or_default().clone()
             }
@@ -1179,6 +1181,7 @@ fn lane_element(
 ) -> Stateful<Div> {
     let t = theme(cx).clone();
     let list = view.board.format == BoardFormat::List;
+    let scroll_stack = !list && members.is_none() && !view.settings.lane_wrap;
     let compact = view.settings.new_card_insertion_method == InsertionMethod::PrependCompact;
     let count = lane.cards.len();
     let collapsed = ops::collapsed(&view.board, i).unwrap_or_default();
@@ -1192,7 +1195,7 @@ fn lane_element(
         .rounded(RADIUS_M)
         .w(px(view.settings.lane_width as f32))
         .when(list && view.settings.full_list_lane_width, |d| d.w_full())
-        .when(!list && members.is_none(), |d| d.max_h_full())
+        .when(scroll_stack, |d| d.max_h_full())
         .drag_over::<CardDrag>(move |d, _, _, _| d.bg(t.surface_hover));
     let chevron = icon_button("collapse", if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, cx)
         .debug_selector(|| format!("collapse-{i}"))
@@ -1256,7 +1259,7 @@ fn lane_element(
         lane_box = lane_box.child(draggable(head, i, &lane.title, cx));
     }
     let handle = view.board_state.stacks.entry(i).or_default().clone();
-    let mut stack = column().id("stack").min_h(px(18.)).when(!list && members.is_none(), |d| {
+    let mut stack = column().id("stack").min_h(px(18.)).when(scroll_stack, |d| {
         d.overflow_y_scroll().track_scroll(&handle).on_drag_move::<CardDrag>(move |e, w, _| scroll_edge(&handle, e, w))
     });
     for j in 0..=count {
@@ -1333,6 +1336,10 @@ fn swimlanes(view: &mut KanbanView, mut body: Stateful<Div>, cx: &mut Context<Ka
             column().id(SharedString::from(format!("swim-{title}"))).flex_shrink_0().items_start().child(head);
         if !folded {
             let mut strip = div().flex().gap(px(12.)).items_start();
+            if view.settings.lane_wrap {
+                section = section.w_full();
+                strip = strip.w_full().flex_wrap().content_start();
+            }
             for (i, lane) in lanes.iter().enumerate() {
                 strip = strip.child(lane_element(view, i, lane, &group, Some(&members), cx));
             }
@@ -1361,7 +1368,8 @@ fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
         .p(px(16.))
         .overflow_scroll()
         .track_scroll(&view.board_state.scroll)
-        .when(list || grouped, |d| d.flex_col());
+        .when(list || grouped, |d| d.flex_col())
+        .when(!list && !grouped && view.settings.lane_wrap, |d| d.flex_wrap().content_start());
     body = body
         .on_drag_move(cx.listener(|v, e: &DragMoveEvent<CardDrag>, w, _| scroll_edge(&v.board_state.scroll, e, w)))
         .on_drag_move(cx.listener(|v, e: &DragMoveEvent<Drag<usize>>, w, _| scroll_edge(&v.board_state.scroll, e, w)));
@@ -1389,6 +1397,7 @@ fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
             .flex_shrink_0()
             .w(px(40.))
             .h_full()
+            .when(view.settings.lane_wrap, |d| d.h(px(40.)))
             .when(list || grouped, |d| d.w_full().h(px(40.))),
         count,
         list || grouped,

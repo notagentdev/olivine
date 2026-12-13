@@ -270,6 +270,17 @@ fn card_bar_prefers_first_rule_then_priority(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn wrap_reflows_lanes_on_resize(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { lane_wrap: true, ..Settings::default() }, cx);
+    assert_eq!(ui.center("head-0").y, ui.center("head-1").y);
+    let narrow = size(px(500.), px(840.));
+    ui.cx.simulate_resize(narrow);
+    ui.cx.draw(point(px(0.), px(0.)), narrow, |_, _| AnyView::from(ui.entity.clone()));
+    assert!(ui.center("head-1").y > ui.center("foot-0").y);
+    assert_eq!(ui.center("head-0").x, ui.center("head-1").x);
+}
+
+#[gpui::test]
 fn swimlanes_fold_and_change_tags_and_priority_on_drop(cx: &mut TestAppContext) {
     let mut board = sample();
     board.lanes[0].cards[0].text = "First #a 🔼".into();

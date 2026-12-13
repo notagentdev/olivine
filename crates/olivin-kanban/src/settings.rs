@@ -189,6 +189,7 @@ macro_rules! settings {
 }
 
 settings! {
+    "olivin-lane-wrap" => lane_wrap: bool = false;
     "olivin-swimlanes" => swimlanes: Swimlanes = Swimlanes::None;
     "olivin-card-colors" => card_colors: bool = false;
     "olivin-completed-date" => completed_date: bool = false;
