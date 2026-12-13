@@ -164,7 +164,7 @@ impl Workspace {
         self.note_menu.is_some()
     }
 
-    pub(super) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(command) = commands::find(id) else { return };
         if commands::is_note_command(id) && !self.note_shown() {
             return;
