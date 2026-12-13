@@ -12,6 +12,8 @@ use olivin_core::{Heading, Link, LinkKind, ParsedNote};
 pub mod blocks;
 pub mod properties;
 pub mod syntax;
+mod tags;
+pub use tags::{remove_tag, rename_tag};
 
 pub use blocks::{
     Block, BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs, crumbs_of, id_edit, section, section_of,
