@@ -23,7 +23,7 @@ pub struct State {
     #[cfg(test)]
     computed: std::cell::RefCell<std::collections::BTreeSet<usize>>,
     drag: Option<(usize, (f32, f32))>,
-    selection: Option<(usize, Selection)>,
+    selection: Vec<(usize, Selection)>,
     menu: Option<Vec2>,
     target: Option<Fragment>,
     restore: Option<Position>,
@@ -141,7 +141,7 @@ pub fn go_to(view: &mut PdfView, target: &Destination, cx: &mut Context<PdfView>
     }
     view.history.record(position(view));
     view.surface.target = None;
-    view.surface.selection = None;
+    view.surface.selection.clear();
     let zoom = view.zoom.for_destination(target);
     if zoom != view.zoom {
         rebuild(view, zoom);
@@ -289,10 +289,11 @@ fn hit(view: &PdfView, at: gpui::Point<Pixels>) -> Option<(usize, (f32, f32))> {
 fn press(view: &mut PdfView, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<PdfView>) {
     window.focus(&view.focus);
     if event.button == MouseButton::Right {
-        view.surface.menu = view.surface.selection.map(|_| to_vec2(event.position - view.surface.bounds.origin));
+        view.surface.menu =
+            (!view.surface.selection.is_empty()).then(|| to_vec2(event.position - view.surface.bounds.origin));
     } else {
         view.surface.menu = None;
-        view.surface.selection = None;
+        view.surface.selection.clear();
         view.surface.drag = hit(view, event.position);
     }
     cx.notify();
@@ -302,27 +303,43 @@ fn drag(view: &mut PdfView, event: &MouseMoveEvent, _: &mut Window, cx: &mut Con
     if let Some((page, from)) = view.surface.drag
         && event.pressed_button == Some(MouseButton::Left)
         && let Some((to_page, to)) = hit(view, event.position)
-        && page == to_page
-        && let Some(selection) = view.session.text(page).and_then(|t| t.drag(from, to))
+        && let Some(a) = view.session.text(page).and_then(|t| t.hit(from))
+        && let Some(b) = view.session.text(to_page).and_then(|t| t.hit(to))
     {
-        view.surface.selection = Some((page, selection));
+        let (first, [i, j, _, _]) = (page, a).min((to_page, b));
+        let (last, [_, _, k, l]) = (page, a).max((to_page, b));
+        view.surface.selection = (first..=last)
+            .filter_map(|p| {
+                let [a, b, c, d] = view.session.text(p)?.full_selection()?;
+                let (start, offset) = if p == first { (i, j) } else { (a, b) };
+                let (end, limit) = if p == last { (k, l) } else { (c, d) };
+                Some((p, [start, offset, end, limit]))
+            })
+            .collect();
         cx.notify();
     }
 }
 
 fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
     let at = view.surface.menu?;
-    let (page, selection) = view.surface.selection?;
-    let text = view.session.text(page)?.copy(selection)?;
     let file = VaultPath::new(&format!("{}.pdf", view.file))?;
-    let fragment = Fragment { page: Some(page + 1), selection: Some(selection), ..Fragment::default() };
-    let copy = CopyText {
-        file: &file,
-        fragment: &fragment,
-        text: &text,
-        page_label: view.session.pages().get(page)?.label.as_deref(),
-        use_wikilinks: view.options.use_wikilinks,
-    };
+    let mut texts = Vec::new();
+    let mut quotes = Vec::new();
+    let mut links = Vec::new();
+    for &(page, selection) in &view.surface.selection {
+        let text = view.session.text(page)?.copy(selection)?;
+        let fragment = Fragment { page: Some(page + 1), selection: Some(selection), ..Fragment::default() };
+        let copy = CopyText {
+            file: &file,
+            fragment: &fragment,
+            text: &text,
+            page_label: view.session.pages().get(page)?.label.as_deref(),
+            use_wikilinks: view.options.use_wikilinks,
+        };
+        quotes.push(copy.quote());
+        links.push(copy.link());
+        texts.push(text);
+    }
     let theme = theme(cx);
     let hover = theme.surface_hover;
     let max = view.surface.viewport() - Vec2::new(190., 98.);
@@ -340,9 +357,11 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
         .text_size(FONT_UI_SMALL)
         .text_color(theme.text)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    for (label, value) in
-        [("Copy", text.clone()), ("Copy as quote", copy.quote()), ("Copy link to selection", copy.link())]
-    {
+    for (label, value) in [
+        ("Copy", texts.join("\n")),
+        ("Copy as quote", quotes.join("\n\n")),
+        ("Copy link to selection", links.join(" ")),
+    ] {
         menu = menu.child(
             div()
                 .id(label)
@@ -364,7 +383,7 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
 }
 
 fn follow(view: &mut PdfView, target: &LinkTarget, cx: &mut Context<PdfView>) {
-    if view.surface.selection.is_some() {
+    if !view.surface.selection.is_empty() {
         return;
     }
     match target {
@@ -410,8 +429,8 @@ fn page_element(view: &PdfView, page: usize, bounds: Rect, scale: f32, cx: &Cont
         let color = target_color(view, fragment, theme);
         element = element.children(passage(view, page, fragment).into_iter().map(|r| mark(r, color)));
     }
-    if let Some((index, selection)) = view.surface.selection
-        && index == page
+    if let Ok(index) = view.surface.selection.binary_search_by_key(&page, |&(p, _)| p)
+        && let Some(&(_, selection)) = view.surface.selection.get(index)
         && let Some(text) = view.session.text(page)
     {
         element = element.children(text.rects(selection).into_iter().map(|r| mark(r, theme.selection)));

@@ -187,7 +187,7 @@ fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     paint(&view, cx);
     cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     paint(&view, cx);
-    assert_eq!(view.read_with(cx, |v, _| v.surface.selection), Some((0, [0, 0, 0, 2])));
+    assert_eq!(view.read_with(cx, |v, _| v.surface.selection.clone()), [(0, [0, 0, 0, 2])]);
     for label in ["Copy", "Copy as quote", "Copy link to selection", "escape"] {
         cx.simulate_mouse_down(to, MouseButton::Right, Modifiers::none());
         cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
@@ -233,6 +233,35 @@ fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     });
     paint(&view, cx);
     assert_eq!(events.borrow().last(), Some(&PdfEvent::OpenLink { target: "Source".into(), new_tab: false }));
+}
+
+#[gpui::test]
+fn reverse_drag_copies_text_and_links_in_page_order(cx: &mut TestAppContext) {
+    let (view, cx, events) = open(cx, pdf(false));
+    view.update(cx, |v, cx| set_zoom(v, Zoom::Scale(0.25), cx));
+    paint(&view, cx);
+    let (from, to) = view.read_with(cx, |v, _| {
+        let layout = v.layout.as_ref().unwrap();
+        let glyph = |page, n| {
+            let rects = v.session.text(page).unwrap().rects([0, n, 0, n + 1]);
+            let p = local(*rects.first().unwrap(), 800., 1.).center();
+            v.surface.bounds.origin + to_point(layout.page(page).unwrap().min + p * layout.scale - v.scroll)
+        };
+        (glyph(1, 0), glyph(0, 1))
+    });
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::none());
+    paint(&view, cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    for label in ["Copy", "Copy link to selection"] {
+        cx.simulate_mouse_down(to, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        named(&view, cx, label);
+    }
+    assert_eq!(events.borrow().as_slice(), &[PdfEvent::Copy("i\nH".into()), PdfEvent::Copy("[[Paper.pdf#page=1&selection=0,1,0,2|Paper, page 1]] [[Paper.pdf#page=2&selection=0,0,0,1|Paper, page 2]]".into())]);
 }
 
 #[gpui::test]
