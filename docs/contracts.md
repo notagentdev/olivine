@@ -5986,3 +5986,120 @@ issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), t
 An `.epub` opens in a file tab with `EpubView`; the position of each book is kept in `<vault>/.olivin/` and restored
 on open; links of notes to a book open it at the chapter and text; notes that link to a book with `text` give its
 highlights.
+
+## Stage 18: freehand drawing on whiteboards (olivin-canvas, olivin-whiteboard, olivin)
+
+Sources: JSON Canvas 1.0 (`https://jsoncanvas.org/spec/1.0/`) knows the node types `text`, `file`, `link` and `group`
+only and names no extension (read 2026-12-13); Obsidian accepts `.svg` as a picture (`obsidian-help`, "Accepted file
+formats"). So a drawing is a file of its own, and the board stays plain JSON Canvas (chosen):
+
+- **A drawing is an SVG file in the vault, shown on the board as a file card.** Other apps (Obsidian too) show it as a
+  picture. Olivine recognises its own drawings by `data-olivin-drawing="1"` on the root `<svg>` and edits them; any
+  other SVG stays a picture card.
+- The file: `<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1" viewBox="x y w h" width="W" height="H"
+  preserveAspectRatio="none">`, `viewBox` is the box the strokes were drawn in, `width`/`height` the card size. One
+  `<path>` per stroke, in drawing order: `d` with one `M` and then `L` commands, absolute, numbers with at most one
+  decimal; `fill="none"`, `stroke="#rrggbb"`, `stroke-width`, `stroke-opacity` (only when below 1),
+  `stroke-linecap="round"`, `stroke-linejoin="round"`. Nothing else is written. Reading takes exactly that form back
+  (any order of attributes, whitespace and commas as SVG allows); a file without the marker, or with a path it cannot
+  read, is not a drawing (`None`), never a panic.
+- The name of a new drawing: `Drawing <node id>.svg` in the folder the host gives (the vault's place for new
+  attachments, as for a pasted picture). The node id makes it unique.
+
+### olivin-canvas
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    /// Board points relative to the drawing's `view` origin.
+    pub points: Vec<Vec2>,
+    /// `#rrggbb`.
+    pub color: String,
+    /// In units of `view`.
+    pub width: f32,
+    /// 0..=1; a highlighter stroke is below 1.
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    /// The box of the strokes in their own units: the `viewBox`.
+    pub view: Rect,
+    pub strokes: Vec<Stroke>,
+}
+
+impl Drawing {
+    pub fn to_svg(&self, card_size: Vec2) -> String;
+    pub fn from_svg(text: &str) -> Option<Drawing>;
+}
+
+pub struct CanvasDoc {
+    // … the fields stay.
+    /// The drawings of file cards, by node id. Not part of the JSON: the host loads them from the SVG files
+    /// and writes them back. `History` keeps them with the rest of the document.
+    #[serde(skip)]
+    pub drawings: HashMap<String, Drawing>,
+}
+
+impl CanvasDoc {
+    /// Adds `stroke` (board points) to the drawing card `target`, or, with `None`, makes a new file card for
+    /// `folder/Drawing <id>.svg` around it; returns the node id. The card grows to contain the stroke
+    /// with a margin of 8 and its `view` grows with it, so nothing drawn before moves on the board.
+    pub fn add_stroke(&mut self, target: Option<&str>, stroke: Stroke, folder: &str) -> String;
+    /// Removes the strokes of drawing cards that pass within `radius` of `at` (a board point); returns whether
+    /// one was removed. A drawing card without strokes left is removed from the board (its file stays).
+    pub fn erase_at(&mut self, at: Vec2, radius: f32) -> bool;
+}
+```
+
+- A stroke is simplified when it is added (Ramer–Douglas–Peucker, tolerance 0.5 board units); a stroke of one point
+  is a dot (two equal points).
+- Moving a drawing card moves its drawing (points are relative). Resizing it scales the drawing with it (the `view`
+  stays, the card size changes: `preserveAspectRatio="none"`).
+- A document that is loaded and saved without edits stays JSON-equal (the drawings are not in the JSON).
+
+### olivin-whiteboard
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool { #[default] Select, Pen, Highlighter, Eraser }
+
+impl WhiteboardView {
+    pub fn tool(&self) -> Tool;
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>);
+    /// Where new drawings go (a vault folder, "" for the root). Without it the drawing tools are not shown.
+    pub fn set_drawing_folder(&mut self, folder: String, cx: &mut Context<Self>);
+}
+```
+
+- **Tools** (chosen). A group of four icon buttons stands at the left edge of the view, in the middle of its height:
+  Select, Pen, Highlighter, Eraser; the active one is marked. Keys while the board has the focus and no text is in
+  edit: `v` Select, `p` Pen, `h` Highlighter, `e` Eraser, `escape` back to Select. On a read-only board the group is
+  not drawn and the tool is Select.
+- **Pen and highlighter.** While one is active, a second panel beside the group shows the colours (the theme's `text`
+  colour first, then the six presets of `Theme::canvas_color`, as `#rrggbb` of the current theme) and three widths
+  (pen 2, 4, 8; highlighter 12, 20, 32 board units at zoom 1); the choice stays per tool while the app runs. A press
+  and drag with the left button draws a stroke that follows the pointer, drawn live; the release adds it
+  (`add_stroke`) as one undo step and emits `Changed`. A stroke that starts on a drawing card goes into that card;
+  otherwise it makes a new one. The highlighter draws with opacity 0.35. Wheel and pinch still pan and zoom; no card
+  is selected or moved while drawing.
+- **Eraser.** A press and drag removes the strokes the pointer passes over (radius 8 view pixels, `erase_at`); one
+  drag is one undo step; `Changed` once at the release when something was removed. The pointer shows a circle of
+  that radius.
+- **Drawing cards** are drawn from their strokes as vector paths at every zoom, without the fill and border of a card;
+  selected, they show the selection box and handles like any card. With Select they move, size, delete, copy and
+  colour-less like a file card. A double-click on one switches to the Pen with that card as target.
+- The view draws nothing of a drawing card it has no `Drawing` for: the host decides what a file card is.
+
+### olivin (the app)
+
+- Opening a board: for every file card whose file ends with `.svg`, read the file; when `Drawing::from_svg` gives a
+  drawing, put it into `doc.drawings` under the node id (the card is then a drawing, not a picture). Do this before
+  the view gets the document, and again on `set_doc` after a change on disk.
+- `set_drawing_folder`: the folder of the vault's place for new attachments, as a pasted picture would get it, for a
+  file in the folder of the board.
+- On `Changed`: write every drawing whose `Drawing` or card size differs from what was last written (`to_svg`) as an
+  SVG file (the guarded write of the app, so the watcher does not read it back as a change from outside), then the
+  board as today. A drawing card that is removed leaves its file.
+- Commands: `canvas:tool-select`, `canvas:tool-pen`, `canvas:tool-highlighter`, `canvas:tool-eraser` ("Canvas:
+  Select tool", "Canvas: Pen", "Canvas: Highlighter", "Canvas: Eraser").

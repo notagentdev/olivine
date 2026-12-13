@@ -701,6 +701,16 @@ indentation guide: 1 wide in `border`, at the x of the middle of the mark of its
 `<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
 `text_faint`, and its line has `text_muted` (c).
 
+**Whiteboard: drawing.** The tool group: one panel with the look of the controls, four icon buttons of 32 in a
+column, apart by 2, the panel 12 from the left edge of the view and in the middle of its height (c). Icons from the
+Codicon set, each with its name and key as tooltip ("Select (V)", "Pen (P)", "Highlighter (H)", "Eraser (E)"); the
+active button has `surface_hover` behind it and its icon in `accent_text` (c). The panel of pen and highlighter
+stands right of the group, apart by 8, its top at the top of the button of the tool: a column of seven colour circles
+of 20 (as "Set color", the chosen one with a ring of 2 in `accent`), a line of 1 in `border`, then three width rows of
+28 high with a round dot of the width (capped at 20) in `text` (c). A stroke is drawn with round caps and joins in its
+colour; the highlighter's opacity is 0.35 (c). The eraser pointer: a circle of 16 across, border 1 in `text_muted`,
+no fill (c).
+
 **Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
 `menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
 direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
