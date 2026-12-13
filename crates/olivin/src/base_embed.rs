@@ -246,6 +246,7 @@ impl Workspace {
     }
 
     fn query_host_bases(&mut self, changed: Vec<EntityId>, cx: &mut Context<Self>) {
+        self.pause_base_records_if_unused();
         if !changed.is_empty() {
             self.start_base_records(cx);
             for id in changed {
