@@ -74,6 +74,16 @@ fn dialect_round_trips_and_field_order() {
 }
 
 #[test]
+fn linked_dates_in_both_dialects() {
+    for (dialect, raw) in [(Emoji, "- [ ] Work 📅 [[2026-02-14]]"), (Dataview, "- [ ] Work [due:: [[2026-02-14]]]")] {
+        let t = task(raw);
+        assert_eq!(t.due, Some(day("2026-02-14")));
+        assert_eq!(line::write_formatted(&t, dialect, true), raw);
+        assert_eq!(line::write(&t, dialect), raw.replace("[[2026-02-14]]", "2026-02-14"));
+    }
+}
+
+#[test]
 fn filter_creation_and_filename_dates() {
     let today = day("2026-03-05");
     let t = line::create("first\nsecond", "#t.*", today, &Settings { stamp_created: true, ..Settings::default() });

@@ -80,6 +80,10 @@ fn replace_lines(text: &str, changes: &BTreeMap<usize, (String, String)>) -> Opt
 }
 
 impl Workspace {
+    fn linked_dates(&self) -> bool {
+        self.settings.as_ref().and_then(|(_, s)| s.tasks.get("date_format")?.as_str()) == Some("[[YYYY-MM-DD]]")
+    }
+
     pub(super) fn task_event(&mut self, event: TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
         let today = Local::now().date_naive();
         let statuses = &self.tasks.statuses;
@@ -146,7 +150,13 @@ impl Workspace {
                     && let TabKind::Note(editor) = &tab.kind
                 {
                     editor.update(cx, |e, cx| {
-                        e.edit(&Edit { range: e.selection(), text: line::write(&task, self.tasks.index.dialect) }, cx);
+                        e.edit(
+                            &Edit {
+                                range: e.selection(),
+                                text: line::write_formatted(&task, self.tasks.index.dialect, self.linked_dates()),
+                            },
+                            cx,
+                        );
                     });
                 }
             }
@@ -161,7 +171,11 @@ impl Workspace {
         let mut grouped = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (r, tasks) in edits {
             let dialect = line::dialect(&r.text, self.tasks.index.dialect);
-            let text = tasks.iter().map(|t| line::write(t, dialect)).collect::<Vec<_>>().join("\n");
+            let text = tasks
+                .iter()
+                .map(|t| line::write_formatted(t, dialect, self.linked_dates()))
+                .collect::<Vec<_>>()
+                .join("\n");
             grouped.entry(r.path).or_default().insert(r.line, (r.text, text));
         }
         let planned = grouped

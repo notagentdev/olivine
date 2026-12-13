@@ -102,6 +102,7 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
         return false;
     };
     if let Some(field) = date_field(key) {
+        let value = unlinked(value);
         if dialect == Dialect::Emoji && (value.len() != 10 || value.contains(char::is_whitespace)) {
             return false;
         }
@@ -149,7 +150,12 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
 fn field_prefix<'a>(task: &mut TaskLine, text: &'a str, dialect: Dialect) -> Option<(&'a str, String)> {
     if text.starts_with(['[', '(']) {
         let end = if text.starts_with('[') { ']' } else { ')' };
-        let raw = text.get(..=text.find(end)?)?;
+        let mut close = text.find(end)?;
+        if end == ']' && text.get(close..)?.starts_with("]]") && text.get(..close)?.contains("[[") {
+            close += 2;
+            close += text.get(close..)?.find(end)?;
+        }
+        let raw = text.get(..=close)?;
         let (key, _) = inline(raw)?;
         if key.contains(['[', '(', ']']) || !read_field(task, raw, dialect) {
             return None;
@@ -276,7 +282,15 @@ fn parse_source(text: &str, global_filter: &str) -> Option<(TaskLine, Option<Dia
     Some((task, source))
 }
 
+fn unlinked(value: &str) -> &str {
+    value.strip_prefix("[[").and_then(|v| v.strip_suffix("]]")).unwrap_or(value)
+}
+
 pub fn write(task: &TaskLine, dialect: Dialect) -> String {
+    write_formatted(task, dialect, false)
+}
+
+pub fn write_formatted(task: &TaskLine, dialect: Dialect, linked_dates: bool) -> String {
     let mut text = format!("{}{}[{}]", task.prefix, task.marker, task.status);
     let mut fields: Vec<_> = task
         .unknown
@@ -311,7 +325,8 @@ pub fn write(task: &TaskLine, dialect: Dialect) -> String {
     }
     for (date, sign, name) in DATES {
         if let Some(day) = date.get(task) {
-            field(sign, name, &day.to_string())
+            let value = if linked_dates { format!("[[{day}]]") } else { day.to_string() };
+            field(sign, name, &value)
         }
     }
     let suffix =
@@ -595,6 +610,7 @@ impl Default for Settings {
 
 fn invalid_date(raw: &str) -> Option<DateField> {
     let (key, value) = inline(raw).or_else(|| emoji(raw))?;
+    let value = unlinked(value);
     if value.len() == 10 && value.parse::<NaiveDate>().is_ok() {
         return None;
     }
