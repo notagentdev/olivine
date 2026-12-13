@@ -68,6 +68,14 @@ impl Curve {
     pub fn middle(self) -> Vec2 {
         (self.start + self.control_a * 3.0 + self.control_b * 3.0 + self.end) / 8.0
     }
+
+    /// The area the curve covers in world units, grown by `arrow` on every
+    /// side so that an arrowhead at either tip stays inside it. The control
+    /// points hold the whole curve, which is enough to tell an edge in view
+    /// from one far outside it.
+    pub fn bounds(self, arrow: f32) -> Rect {
+        Rect::bounding([self.start, self.control_a, self.control_b, self.end]).unwrap_or_default().expand(arrow)
+    }
 }
 
 /// The triangle of an arrowhead whose tip is `tip` and which points along
@@ -146,6 +154,15 @@ mod tests {
         let s_curve = curve(Vec2::new(0.0, 0.0), Side::Right, Vec2::new(100.0, 200.0), Side::Left);
         assert_eq!(s_curve.middle().x, 50.0);
         assert_eq!(s_curve.middle().y, 100.0);
+    }
+
+    #[test]
+    fn the_bounds_of_a_curve_are_its_box_grown_for_its_arrows() {
+        let straight = curve(Vec2::new(0.0, 0.0), Side::Right, Vec2::new(100.0, 0.0), Side::Left);
+        assert_eq!(straight.bounds(6.0), rect(-6.0, -6.0, 112.0, 12.0));
+        // A curve that bows out keeps the control points that pull it there.
+        let bowed = curve(Vec2::new(0.0, 0.0), Side::Left, Vec2::new(0.0, 100.0), Side::Left);
+        assert!(bowed.bounds(0.0).contains(Vec2::new(-50.0, 50.0)));
     }
 
     #[test]

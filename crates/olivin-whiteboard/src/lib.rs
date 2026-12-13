@@ -1347,7 +1347,7 @@ fn body(node: &Node) -> &str {
 }
 
 /// Shapes `body` for the given look, reusing the cached shape when it still
-/// fits.
+/// fits. `None` where nothing could be shaped.
 fn shape<'a>(
     cache: &'a mut HashMap<String, Shaped>,
     body: &str,
@@ -1356,19 +1356,24 @@ fn shape<'a>(
     color: Hsla,
     bold: bool,
     window: &mut Window,
-) -> &'a Shaped {
+) -> Option<&'a Shaped> {
     // shortcut: drop the whole cache instead of tracking which entries are
     // still used, where a board has hundreds of long cards.
     if cache.len() > MAX_SHAPES {
         cache.clear();
     }
     let rgba = Rgba::from(color);
-    let shaped =
-        cache.entry(body.to_owned()).or_insert_with(|| Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    // A body the cache already holds is looked up, never copied.
+    if !cache.contains_key(body) {
+        #[cfg(test)]
+        counted::add(&counted::COPIES);
+        cache.insert(body.to_owned(), Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    }
+    let shaped = cache.get_mut(body)?;
     if shaped.font_size != font_size || shaped.wrap != wrap || shaped.color != rgba || shaped.bold != bold {
         shaped.reshaped(body, font_size, wrap, color, bold, window);
     }
-    shaped
+    Some(shaped)
 }
 
 /// The colour a node carries, as the theme shows it: one of the six presets
@@ -1471,6 +1476,11 @@ fn above<'a>(
 
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
+        #[cfg(test)]
+        {
+            counted::DRAG_PATHS.set(0);
+            counted::EDGE_PATHS.set(0);
+        }
         self.dots(window);
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
@@ -1505,7 +1515,6 @@ impl Board<'_> {
         self.selecting(window);
         self.guide(window);
         self.dragging(window);
-        self.dragging(window);
     }
 
     /// A world point in window pixels.
@@ -1522,11 +1531,18 @@ impl Board<'_> {
 
     fn edges(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
         let size = ARROW_SIZE / self.camera.zoom;
+        let visible = self.camera.visible_world(self.viewport);
         for edge in &doc.edges {
             let Some((start, from_side, end, to_side)) = doc.edge_route(edge) else {
                 continue;
             };
             let curve = edge::curve(start, from_side, end, to_side);
+            // An edge wholly off the view is not drawn, and not shaped.
+            if !visible.intersects(curve.bounds(size)) {
+                continue;
+            }
+            #[cfg(test)]
+            counted::add(&counted::EDGE_PATHS);
             let selected = self.links.contains(&edge.id);
             let color = if selected {
                 self.palette.accent
@@ -1604,7 +1620,10 @@ impl Board<'_> {
         let color = self.palette.text;
         let patch = self.palette.background;
         let at = self.at(world);
-        let lines = &shape(self.text, body, font_size, None, color, false, window).lines;
+        let Some(shaped) = shape(self.text, body, font_size, None, color, false, window) else {
+            return;
+        };
+        let lines = &shaped.lines;
         // A label is one line: it is short and never wrapped.
         let Some(line) = lines.first() else {
             return;
@@ -1712,6 +1731,9 @@ impl Board<'_> {
             paragraph.bold,
             window,
         );
+        let Some(shaped) = shaped else {
+            return px(0.0);
+        };
         window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
             let mut y = top;
             for line in &shaped.lines {
@@ -1819,6 +1841,8 @@ impl Board<'_> {
         };
         let color = self.palette.accent;
         let curve = edge::curve(start, side, cursor, edge::opposite(side));
+        #[cfg(test)]
+        counted::add(&counted::DRAG_PATHS);
         let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
         path.move_to(self.at(curve.start));
         path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
@@ -1989,6 +2013,30 @@ mod tests {
         card.text = None;
         card.label = None;
         assert_eq!(body(&card), "");
+    }
+}
+
+/// What a frame painted, which is the only part of a frame a headless test can
+/// read back. Per thread, as every test draws in its own.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// The curves a connection drag painted, emptied by every frame, so a
+        /// test reads the last frame.
+        pub(crate) static DRAG_PATHS: Cell<usize> = const { Cell::new(0) };
+        /// The card bodies copied into the shape cache, which runs on.
+        pub(crate) static COPIES: Cell<usize> = const { Cell::new(0) };
+        /// The edges a frame drew, emptied by every frame, so a test reads the
+        /// last frame.
+        pub(crate) static EDGE_PATHS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts one more of `counter`.
+    pub(crate) fn add(counter: &'static LocalKey<Cell<usize>>) {
+        counter.set(counter.get() + 1);
     }
 }
 
