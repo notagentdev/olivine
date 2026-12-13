@@ -13,3 +13,6 @@ gpui.workspace = true
 olivin-core.workspace = true
 olivin-pdf.workspace = true
 olivin-ui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

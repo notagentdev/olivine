@@ -785,6 +785,21 @@ number in `text_muted` at `FONT_UI_SMALLER`, today in `accent_text`; an event a 
 `accent` at 20 % and text in `text`; a pattern occurrence the same with a dashed border and 70 % opacity; the hour
 rows 48 high (c); the line of now 2 in `error`.
 
+**PDF.** The reader fills its tab with `background`. The toolbar: 36 high, a line of 1 in `border` at its bottom;
+left, 8 from the edge: sidebar (`LayoutSidebarLeft`), back (`ArrowLeft`), forward (`ArrowRight`); in the middle the
+page field (48 wide, the look of the address field of the web viewer) with "of N" in `text_muted` at
+`FONT_UI_SMALL`; right: zoom out (`Remove`), the zoom in percent in `text_muted`, zoom in (`Add`), display options
+(`Settings`), search (`Search`); icon buttons 4 apart (c). The sidebar: 200 wide (c), `surface`, a line of 1 in
+`border` at its right; at its top two plain buttons "Thumbnails" and "Outline", the chosen one in `text`, the other
+in `text_muted`. A thumbnail: 120 wide (c), the page number under it in `text_faint` at `FONT_UI_SMALLER`, the
+current page with a border of 2 in `accent`. Outline: rows of 26 (c) indented 16 per level, the current item in
+`accent_text`. The pages: 12 apart (the layout's gap) on `background`, each with a shadow of `shadow` and no border;
+selection in `selection`; find matches in `highlight`, the current match in `accent` at 40 %; a highlight of a note
+in its colour at 35 % (c); a link under the mouse is underlined in `accent`. The find bar: 36 high under the
+toolbar, the field 240 wide, the count in `text_muted`, the option toggles as icon buttons with their state in
+`accent_text`. An error: in the middle, the message in `text` and "Open in default app" as a plain button. An
+embed: no toolbar until the mouse is over it, then the toolbar over the top edge at `surface` 90 %; no sidebar.
+
 **About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
 `border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
 picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in
