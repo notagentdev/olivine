@@ -21,9 +21,9 @@ mod fold_tests;
 #[cfg(test)]
 mod format_tests;
 mod host;
-pub mod host_toolbar;
 #[cfg(test)]
 mod host_tests;
+pub mod host_toolbar;
 mod hover;
 #[cfg(test)]
 mod hover_tests;
@@ -304,6 +304,8 @@ pub struct Editor {
     /// The column a run of up/down keeps.
     column_x: Column,
     selecting: bool,
+    brush: Option<host_toolbar::Brush>,
+    last_format: Option<host_toolbar::Brush>,
     rectangle_from: Option<Point<Pixels>>,
     #[cfg(test)]
     drawn_carets: RefCell<Vec<Bounds<Pixels>>>,
@@ -360,6 +362,8 @@ impl Editor {
             marked: None,
             column_x: Column::default(),
             selecting: false,
+            brush: None,
+            last_format: None,
             rectangle_from: None,
             #[cfg(test)]
             drawn_carets: RefCell::default(),
@@ -430,6 +434,7 @@ impl Editor {
         // Preserve the text at the top when switching between joined and source lines.
         self.reveal.set(!reading::on(mode) && !joins_change);
         if reading::on(mode) {
+            self.brush = None;
             self.update_suggestions(cx);
         }
         cx.notify();
@@ -887,6 +892,7 @@ impl Editor {
 
     fn select_all_key(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select_all(cx);
+        self.paint_brush(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
@@ -970,6 +976,9 @@ impl Editor {
         }
         let can_add = !reading::on(self.mode) && !self.passages.is_child() && !self.vim_command_mode();
         if event.button == MouseButton::Middle {
+            if self.cancel_brush(cx) {
+                return;
+            }
             if can_add {
                 self.passage_mouse_down(window, cx);
                 window.focus(&self.focus_handle);
@@ -1040,11 +1049,18 @@ impl Editor {
         }
         self.moved(from, cx);
         self.vim_mouse(false, cx);
+        if !self.selecting {
+            self.paint_brush(cx);
+        }
     }
 
     /// A right click: the block of the line under the pointer may claim it.
     fn right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Right || self.in_gutter(event.position.x) {
+            return;
+        }
+        if self.cancel_brush(cx) {
+            cx.stop_propagation();
             return;
         }
         self.passage_mouse_down(window, cx);
@@ -1088,7 +1104,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = false;
+        if std::mem::take(&mut self.selecting) {
+            self.paint_brush(cx);
+        }
         if let Some(from) = self.rectangle_from.take() {
             self.select_rectangle(from, self.document_point(event.position), cx);
         }
