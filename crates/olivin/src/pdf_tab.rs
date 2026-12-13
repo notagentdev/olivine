@@ -1,7 +1,8 @@
 //! PDF tabs and their reader events.
 
 use gpui::{App, ClipboardItem, Context, Div, Entity, Window, prelude::*};
-use olivin_pdf_view::{Options, PdfEvent};
+use olivin_pdf::layout::Zoom;
+use olivin_pdf_view::{Options, PdfEvent, chrome, surface};
 use reqwest::Url;
 use serde_json::Value;
 
@@ -13,7 +14,43 @@ use crate::commands::Command;
 #[path = "pdf_tab_tests.rs"]
 mod pdf_tab_tests;
 
-pub(crate) static COMMANDS: &[Command] = &[];
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Operation {
+    Outline,
+    Thumbnails,
+    CloseSidebar,
+    FitHeight,
+    FitWidth,
+    ZoomIn,
+    ZoomOut,
+    FocusPage,
+}
+
+#[derive(Debug, Clone, PartialEq, gpui::Action)]
+#[action(namespace = olivin, no_json)]
+struct PdfCommand(Operation);
+
+macro_rules! pdf_command {
+    ($id:literal, $title:literal, $op:ident) => {
+        Command {
+            id: concat!("pdf:", $id),
+            title: concat!("PDF: ", $title),
+            key: None,
+            action: || Box::new(PdfCommand(Operation::$op)),
+        }
+    };
+}
+
+pub(crate) static COMMANDS: &[Command] = &[
+    pdf_command!("show-outline", "Show outline", Outline),
+    pdf_command!("show-thumbnails", "Show thumbnails", Thumbnails),
+    pdf_command!("close-sidebar", "Close sidebar", CloseSidebar),
+    pdf_command!("fit-height", "Fit height", FitHeight),
+    pdf_command!("fit-width", "Fit width", FitWidth),
+    pdf_command!("zoom-in", "Zoom in", ZoomIn),
+    pdf_command!("zoom-out", "Zoom out", ZoomOut),
+    pdf_command!("focus-page", "Focus page field", FocusPage),
+];
 
 pub(crate) const DEFAULT_PALETTE: &str = "Yellow=#FFDC42, Red=#FF6060, Green=#50CE80, Blue=#6699FF";
 
@@ -42,8 +79,26 @@ impl Workspace {
         is_pdf(tab.path()?).then_some(file)
     }
 
-    pub(super) fn pdf_actions(root: Div, _cx: &Context<Self>) -> Div {
-        root
+    pub(super) fn pdf_actions(root: Div, cx: &Context<Self>) -> Div {
+        root.on_action(cx.listener(|this, action: &PdfCommand, window, cx| {
+            let Some(reader) = this.active_pdf_file().and_then(|file| file.read(cx).pdf()).cloned() else {
+                return;
+            };
+            reader.update(cx, |view, cx| match action.0 {
+                Operation::Outline => chrome::show_outline(view, window, cx),
+                Operation::Thumbnails => chrome::show_thumbnails(view, window, cx),
+                Operation::CloseSidebar => chrome::close_sidebar(view, window, cx),
+                Operation::FitHeight => chrome::fit_height(view, window, cx),
+                Operation::FocusPage => chrome::focus_page_field(view, window, cx),
+                Operation::FitWidth => surface::set_zoom(view, Zoom::FitWidth, cx),
+                Operation::ZoomIn | Operation::ZoomOut => {
+                    if let Some(layout) = &view.layout {
+                        let zoom = if action.0 == Operation::ZoomIn { layout.zoom_in() } else { layout.zoom_out() };
+                        surface::set_zoom(view, zoom, cx);
+                    }
+                }
+            });
+        }))
     }
 
     fn configure_pdf(&self, view: &Entity<FileView>, cx: &mut Context<Self>) {

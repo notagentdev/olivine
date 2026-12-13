@@ -415,32 +415,33 @@ impl Workspace {
                 .p(px(12.))
                 .child(img(file.clone()).size_full().object_fit(ObjectFit::Contain)),
         };
-        Some(
-            deferred(
-                named(menu_surface(&theme), "page-preview")
-                    .absolute()
-                    .left(origin.x)
-                    .top(origin.y)
-                    .w(px(WIDTH))
-                    .h(height)
-                    .p_0()
-                    .flex_col()
-                    .overflow_hidden()
-                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                        this.preview.over = *hovered;
-                        if *hovered {
-                            this.preview.close_task = None;
-                        } else {
-                            this.preview_close_soon(cx);
-                        }
-                    }))
-                    .on_mouse_down_out(cx.listener(|this, _, _, cx| this.preview_close(cx)))
-                    .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                    .child(title)
-                    .child(body),
-            )
-            .into_any_element(),
-        )
+        let panel = named(menu_surface(&theme), "page-preview")
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(px(WIDTH))
+            .h(height)
+            .p_0()
+            .flex_col()
+            .overflow_hidden()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                this.preview.over = *hovered;
+                if *hovered {
+                    this.preview.close_task = None;
+                } else {
+                    this.preview_close_soon(cx);
+                }
+            }))
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.preview_close(cx)))
+            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .child(title)
+            .child(body);
+        // The reader defers its own menus; gpui cannot nest deferred draws.
+        Some(if matches!(shown.body, Body::Pdf(_)) {
+            panel.into_any_element()
+        } else {
+            deferred(panel).into_any_element()
+        })
     }
 
     /// What the popover shows, for the tests: the name, the part named, the text.

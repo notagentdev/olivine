@@ -124,6 +124,14 @@ fn a_pdf_tab_routes_reader_events(cx: &mut TestAppContext) {
     let file = ws.read_with(cx, |ws, _| ws.file_view_for_test().unwrap().clone());
     let reader = file.read_with(cx, |file, _| file.pdf().unwrap().clone());
     assert!(reader.read_with(cx, |reader, _| reader.error.is_some()));
+    for (id, shown) in [("pdf:show-thumbnails", true), ("pdf:close-sidebar", false)] {
+        let command = crate::commands::find(id).unwrap();
+        cx.update(|window, app| window.dispatch_action((command.action)(), app));
+        repaint(cx);
+        let visible =
+            cx.update(|window, app| reader.update(app, |view, cx| chrome::sidebar(view, window, cx).is_some()));
+        assert_eq!(visible, shown, "{id}");
+    }
     let heading = "page=3&selection=1,0,2,1";
     ws.update(cx, |ws, cx| ws.open_pdf_fragment(&file.read(cx).path.clone(), Some(heading), cx));
     assert_eq!(reader.read_with(cx, |reader, _| reader.pending.clone()), Some(Fragment::parse(heading)));
