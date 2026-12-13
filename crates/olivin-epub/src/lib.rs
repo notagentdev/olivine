@@ -123,6 +123,16 @@ impl Chapter {
         self.anchors.get(id).copied()
     }
 
+    /// Resolve a quoted passage without searching unrelated chapters.
+    pub fn first_match(&self, quote: &str) -> Option<Range<usize>> {
+        if quote.is_empty() {
+            return None;
+        }
+        let (text, map) = self.visible(0..self.markdown.len());
+        let start = text.find(quote)?;
+        Some(*map.get(start)?..map.get(start + quote.len() - 1)? + 1)
+    }
+
     pub fn selected_text(&self, range: Range<usize>) -> String {
         self.visible(range).0
     }

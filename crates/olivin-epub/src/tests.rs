@@ -32,6 +32,8 @@ fn epub3_spine_navigation_resources_and_search() {
     assert!(book.find("chapter=", false).is_empty());
     let hit = &book.find("Hello Été", true)[0];
     assert_eq!(book.chapters()[0].selected_text(hit.range.clone()), "Hello Été");
+    assert_eq!(book.chapters()[0].first_match("Hello Été"), Some(hit.range.clone()));
+    assert_eq!(book.chapters()[0].first_match(""), None);
     assert!(book.chapters()[1].anchor("part").unwrap() > 0);
 }
 
