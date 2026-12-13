@@ -199,6 +199,15 @@ fn an_embed_nothing_resolved_is_a_box_with_its_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reader_picture_from_bytes(cx: &mut TestAppContext) {
+    let (view, cx) = open("![[pic.png]]\nnext", cx);
+    caret_away(&view, cx);
+    set_embeds(&view, cx, vec![(link("pic.png"), Embed::ImageBytes(PNG.into()))]);
+    paint(&view, cx);
+    assert_eq!(wait_for_height(&view, cx, 0, px(16.)), px(16.));
+}
+
+#[gpui::test]
 fn a_picture_takes_the_size_it_has_on_disk(cx: &mut TestAppContext) {
     let path = picture("pic.png");
     let (view, cx) = open("![[pic.png]]\nnext", cx);
