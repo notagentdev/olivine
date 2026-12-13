@@ -5630,3 +5630,62 @@ The functions of the Obsidian plugins "Tasks" (MIT) and "TaskNotes" (MIT), built
 Task line interactions in the editor (status menu, date and postpone, suggestions, overlays of task links), the
 create and edit dialog, query results in a `tasks` fence, the task note views (list, Kanban, calendar, mini calendar,
 agenda, Pomodoro, stats), the task index of the app, commands, settings pages, notices.
+
+## Stage 16: PDF viewer (olivin-pdf, olivin-pdf-view, olivin)
+
+Olivine reads PDFs natively in a tab and in an embed. The functions with ids (F1 … B10): `docs/features/pdf.md`,
+section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is `olivin-pdf/src/model.rs`
+(declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Engine: `hayro` 0.10 (pure Rust, MIT OR Apache-2.0) renders pages and gives the glyphs; `lopdf` 0.42 (MIT; the
+  version `pdf-extract` uses on the search branch) reads outline, links, named destinations, page labels and
+  annotations. No PDFium, no MuPDF (AGPL), no web view (no Linux view, no vault access).
+- A native gpui view, the same in a tab, an embed and a page preview.
+- The viewer is read only. Highlights are made the PDF++ way: a link from a note to a passage
+  (`#page=…&selection=…&color=…`) is drawn over the page (A2–A10); the PDF file is never written. W1–W6 (writing
+  PDFs), E1–E9 (export of notes to PDF), F5, L4, F13, E11–E14 and A1 are not part of the viewer.
+- Selection offsets of `#selection=a,b,c,d`: start text item, start character, end text item, end character, on the
+  page of `page=`, with text items as the engine's lines of glyphs (`text.rs` defines them and tests them against
+  fixtures the worker writes). Unknown fragment fields are kept; when a selection does not resolve, the page opens
+  without a highlight.
+- Search: one normalized text map per page (case, accents, whole words as in Q3–Q6), matches map back to glyph
+  rectangles. Pages without text say "No selectable text on this page".
+- Links: internal links jump; `http`, `https` and `mailto` open after the existing external-link rule; any other
+  action is shown in the tooltip and not run. No document scripts.
+- Limits: 200 MiB per file; rendering on a background thread, a page at most 64 megapixels; a file that fails shows
+  its error and "Open in default app".
+- Defaults: continuous scroll, single page, fit width; the position (page, zoom, scroll) is kept per tab and restored.
+  Keys use `secondary`.
+
+### olivin-pdf (no gpui): four packages, one file each, built side by side
+
+- **`engine.rs`** (F1, V2–V3, V13–V14, L8): `pub struct Document`; `Document::open(bytes: Vec<u8>, password:
+  Option<&str>) -> Result<Document, OpenError>` (`OpenError::{Encrypted, Damaged(String), TooLarge}`);
+  `page_count`, `page(i) -> Option<PageInfo>`, `render(i, scale: f32) -> Result<Rgba, String>` (`Rgba { width,
+  height, pixels: Vec<u8> }`, premultiplied no), `thumbnail(i, max_side: u32)`, `glyphs(i) -> Vec<Glyph>`,
+  `links(i) -> Vec<PageLink>`, `outline() -> Vec<OutlineItem>`, `annotations(i) -> Vec<Annotation>`,
+  `named(name) -> Option<Destination>`. `Document: Send`. Tests with PDFs the worker writes in the test (lopdf can
+  write them): rotation, crop box, labels, outline, links, annotations, an encrypted and a broken file.
+- **`links.rs`** (L2–L3, L5–L7, L9–L11, A4, B1, C1–C12, N3–N4): `pub struct Fragment { page, selection:
+  Option<[usize; 4]>, annotation: Option<u32>, height: Option<u32>, color: Option<String>, rect: Option<[f32; 4]>,
+  offset: Option<..>, other: Vec<(String, String)> }`; `Fragment::parse(&str)`, `to_string()` (order and unknown
+  fields kept); copy formats: page link, selection link with alias `File, page N`, quote (blockquote, blank line,
+  link), section link, in Wiki and Markdown form after the vault's link setting; copy templates with named
+  variables (`{{file}}`, `{{page}}`, `{{pageLabel}}`, `{{text}}`, `{{link}}`, `{{color}}`, `{{alias}}`), no
+  JavaScript (C5).
+- **`text.rs`** (L1, Q1–Q7, V4): text items (lines) from glyphs in reading order; hit test of a point and of a drag
+  between two points → a selection `[a, b, c, d]`; its text for copy (line joins, hyphens, ligatures); its
+  rectangles; `Fragment` selection → rectangles; search over a page map with case, accents, whole words → matches
+  with rectangles and the selection. Tests: ligatures, combining marks, right-to-left, rotated and vertical text,
+  pages without text.
+- **`layout.rs`** (V5–V12, V15, N2, N8): pages placed for single, two-page odd-left, two-page even-left; continuous
+  scroll; fit width, fit height, zoom steps 25 %–500 % (c); page at a scroll position and scroll position of a page
+  and of a destination; visible pages and the tiles to render; a history of positions for back and forward.
+
+### olivin-pdf-view and olivin: after the four packages (contract follows then)
+
+The reader (toolbar, sidebar with thumbnails and outline, find bar, page surface with selection, links, search and
+highlight overlays, menus), embeds with `#page` and `#height`, page previews, backlink highlights and the PDF++
+settings, and in the app: the PDF tab, embeds, commands, settings.

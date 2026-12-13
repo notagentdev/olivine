@@ -28,6 +28,8 @@ olivin-agent-api = { path = "crates/olivin-agent-api" }
 olivin-kanban = { path = "crates/olivin-kanban" }
 olivin-kanban-view = { path = "crates/olivin-kanban-view" }
 olivin-tasks = { path = "crates/olivin-tasks" }
+olivin-pdf = { path = "crates/olivin-pdf" }
+olivin-pdf-view = { path = "crates/olivin-pdf-view" }
 
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }

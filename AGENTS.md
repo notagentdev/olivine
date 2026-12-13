@@ -56,6 +56,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-kanban` | A Kanban board as one Markdown note: model, file format, operations. | no |
 | `olivin-kanban-view` | The Kanban board view. | yes |
 | `olivin-tasks` | Task lines (Tasks format) and task notes (TaskNotes format): model, codecs, recurrence, queries, capture, time. | no |
+| `olivin-pdf` | A PDF read for the viewer: pages, text, outline, links, fragments, selection, search, layout. | no |
+| `olivin-pdf-view` | The PDF reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
