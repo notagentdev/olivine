@@ -257,6 +257,12 @@ fn toolbar_custom_clipboard_and_image_link(cx: &mut TestAppContext) {
     cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("text".into())));
     click_on(cx, "toolbar-top-0");
     assert_eq!(text(cx, &setup.workspace).unwrap(), "{text}");
+    // With a selection the recipe wraps it in the editor (wrap_selection).
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{{text}}");
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{text}");
     cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("https://example.com".into())));
     press(cx, "secondary-a");
     click_on(cx, "toolbar-top-1");
@@ -290,11 +296,20 @@ fn toolbar_palette_and_callout(cx: &mut TestAppContext) {
     repaint(cx);
     click_on(cx, "toolbar-swatch-0");
     assert_ne!(saved(&setup)["editing_toolbar"]["font"], config.font);
+    let painted = text(cx, &setup.workspace).unwrap();
+    assert!(painted.contains("<font color=") && painted.contains("one</font>"), "{painted:?}");
+    // The brush stays on until its button is pressed again; turn it off before the callout.
+    cx.simulate_mouse_move(other, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-brush");
     press(cx, "secondary-a");
     click_on(cx, "toolbar-top-1");
     click_on(cx, "toolbar-fold");
     click_on(cx, "toolbar-apply");
-    assert!(text(cx, &setup.workspace).unwrap().starts_with("> [!note]"));
+    let note = text(cx, &setup.workspace).unwrap();
+    assert!(note.starts_with("> [!note]") && note.contains("one</font>"), "{note:?}");
 }
 
 #[gpui::test]
