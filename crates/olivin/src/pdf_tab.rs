@@ -1,11 +1,13 @@
 //! PDF tabs and their reader events.
 
 use gpui::{App, ClipboardItem, Context, Div, Entity, Window, prelude::*};
+use olivin_core::VaultPath;
+use olivin_pdf::links::Fragment;
 use olivin_pdf_view::PdfEvent;
 use reqwest::Url;
 
-use super::Workspace;
 use super::file_view::{FileView, is_pdf};
+use super::{TabKind, Workspace};
 use crate::commands::Command;
 
 #[cfg(test)]
@@ -15,6 +17,21 @@ mod pdf_tab_tests;
 pub(crate) static COMMANDS: &[Command] = &[];
 
 impl Workspace {
+    fn active_pdf_file(&self) -> Option<&Entity<FileView>> {
+        let tab = self.tabs.get(self.active?)?;
+        let TabKind::File(file) = &tab.kind else { return None };
+        is_pdf(tab.path()?).then_some(file)
+    }
+
+    pub(super) fn open_pdf_fragment(&self, path: &VaultPath, heading: Option<&str>, cx: &mut Context<Self>) {
+        if let Some(heading) = heading
+            && let Some(file) = self.active_pdf_file()
+            && &file.read(cx).path == path
+        {
+            file.update(cx, |file, cx| file.open_fragment(Fragment::parse(heading), cx));
+        }
+    }
+
     pub(super) fn pdf_actions(root: Div, _cx: &Context<Self>) -> Div {
         root
     }
@@ -37,12 +54,15 @@ impl Workspace {
                 let _ = workspace.update(cx, |this, cx| match event {
                     PdfEvent::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text.clone())),
                     PdfEvent::OpenLink { target, new_tab } => {
+                        let (target, heading) =
+                            target.split_once('#').map_or((target.as_str(), None), |(path, part)| (path, Some(part)));
                         if let Some(path) = this.session.index().resolve(target, &view.read(cx).path).cloned() {
                             if *new_tab {
                                 this.open_menu_tab(&path, window, cx);
                             } else {
                                 this.open_path(&path, window, cx);
                             }
+                            this.open_pdf_fragment(&path, heading, cx);
                         }
                     }
                     PdfEvent::OpenExternal(url) => {

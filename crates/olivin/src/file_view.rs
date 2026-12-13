@@ -12,6 +12,7 @@ use gpui::{
 };
 use olivin_core::{FileKind, VaultPath};
 use olivin_pdf::layout::Position;
+use olivin_pdf::links::Fragment;
 use olivin_pdf_view::{Options, PdfEvent, PdfView};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
@@ -164,6 +165,7 @@ pub(crate) struct FileView {
     root: PathBuf,
     pub(super) options: Options,
     pub(super) position: Option<Position>,
+    pending: Option<Fragment>,
     size: u64,
     content: Content,
     /// Whether the picture is shown in its own size (a click changes it).
@@ -186,6 +188,7 @@ impl FileView {
             root,
             options: Options::default(),
             position: None,
+            pending: None,
             size: 0,
             content: Content::Loading,
             own_size: false,
@@ -233,11 +236,22 @@ impl FileView {
         if let Content::Pdf(view) = &self.content { Some(view) } else { None }
     }
 
-    fn reader(&self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
+    pub(super) fn open_fragment(&mut self, fragment: Fragment, cx: &mut Context<Self>) {
+        if let Some(reader) = self.pdf() {
+            reader.update(cx, |reader, cx| reader.open_fragment(fragment, cx));
+        } else {
+            self.pending = Some(fragment);
+        }
+    }
+
+    fn reader(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
         let reader = cx.new(|cx| {
             let mut reader = PdfView::new(self.path.stem().to_owned(), bytes, self.options.clone(), cx);
             if let Some(position) = self.position {
                 reader.set_position(position, cx);
+            }
+            if let Some(fragment) = self.pending.take() {
+                reader.open_fragment(fragment, cx);
             }
             reader
         });
