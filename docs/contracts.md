@@ -5351,7 +5351,8 @@ first.
 The fourth set above is built in three parts. Parts A and B run side by side and share no file; part C joins them.
 
 **Part A: the settings page "Search"** (files: `settings.rs`, `settings_view.rs`, `settings_view_tests.rs`, a new
-`settings_search.rs`, `search_panel.rs`, `workspace.rs` for the settings events only).
+`settings_search.rs`, `search_panel.rs`, `workspace.rs` for the settings events only, `session.rs` for one
+method that sets the boosts).
 
 - App settings in `settings.json`: `search_typos` (true), `search_weights` (`FieldWeights::default()`),
   `search_recency` (`Off`), `search_downranked` (empty list of folders), `search_pdf`, `search_office`,
