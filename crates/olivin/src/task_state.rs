@@ -4,9 +4,11 @@
 
 use chrono::{DateTime, Utc};
 use gpui::{AnyElement, App, Context, Entity, IntoElement, Window};
-use olivin_editor::{Editor, SuggestRequest};
+use olivin_editor::{Editor, SuggestKind, SuggestRequest, Suggestion};
+use olivin_task_view::TaskRef;
+use olivin_tasks::line;
 
-use super::Workspace;
+use super::{TabKind, Workspace, task_tab::index::Index};
 
 /// Everything of tasks the workspace keeps. Declared; the worker fills it.
 #[derive(Default)]
@@ -54,21 +56,62 @@ impl Workspace {
         self.tasks.status()
     }
 
-    /// A note tab got its editor: give it the task statuses (`Editor::set_task_statuses`) and turn task suggestions
-    /// on or off (`Editor::set_task_suggestions`) from the settings. Declared; the worker fills it.
-    pub(super) fn connect_note_tasks(&mut self, _index: usize, _cx: &mut Context<Self>) {}
+    pub(super) fn connect_note_tasks(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(TabKind::Note(editor)) = self.tabs.get(index).map(|tab| &tab.kind) else { return };
+        let statuses = self.tasks.statuses.statuses.iter().map(|s| (s.symbol, s.name.clone())).collect();
+        let on = self.settings.as_ref().and_then(|(_, s)| s.tasks.get("suggestions")?.as_bool()).unwrap_or(true);
+        editor.update(cx, |editor, cx| {
+            editor.set_task_statuses(statuses, cx);
+            editor.set_task_suggestions(on, cx);
+        });
+    }
 
-    /// The user chose a status from a checkbox menu in the note of tab `index`: apply it to that line as the
-    /// status commands do. Declared; the worker fills it.
-    pub(super) fn task_status_chosen(&mut self, _index: usize, _line: usize, _symbol: char, _cx: &mut Context<Self>) {}
+    pub(super) fn task_status_chosen(&mut self, index: usize, line: usize, symbol: char, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let (TabKind::Note(editor), Some(path)) = (&tab.kind, tab.path()) else { return };
+        // Recheck the live buffer, including Markdown exclusions, just like a task command.
+        let mut current =
+            Index { dialect: self.tasks.index.dialect, filter: self.tasks.index.filter.clone(), ..Default::default() };
+        current.add(path, editor.read(cx).text());
+        let Some(item) = current.items.into_iter().find(|item| item.line == line) else { return };
+        let target = TaskRef { path: item.path, line, text: item.markdown };
+        let changes = line::set_status(
+            &item.task,
+            symbol,
+            &self.tasks.statuses,
+            chrono::Local::now().date_naive(),
+            &self.tasks.options,
+        );
+        self.edit_task_lines(vec![(target, changes)], cx);
+    }
 
-    /// Answers a `SuggestKind::Task` request with `olivin_tasks::line::suggestions` (`Editor::set_suggestions`).
-    /// Declared; the worker fills it.
     pub(super) fn answer_task_suggestions(
         &mut self,
-        _view: &Entity<Editor>,
-        _request: &SuggestRequest,
-        _cx: &mut Context<Self>,
+        view: &Entity<Editor>,
+        request: &SuggestRequest,
+        cx: &mut Context<Self>,
     ) {
+        let SuggestKind::Task { line } = &request.kind else { return };
+        let rows = self.task_suggestions(line, &request.query);
+        view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+    }
+
+    fn task_suggestions(&self, text: &str, query: &str) -> Vec<Suggestion> {
+        let index = &self.tasks.index;
+        let Some(task) = line::parse(text, index.dialect, &index.filter) else { return Vec::new() };
+        let limit = |key: &str, default| {
+            self.settings
+                .as_ref()
+                .and_then(|(_, s)| usize::try_from(s.tasks.get(key)?.as_u64()?).ok())
+                .unwrap_or(default)
+        };
+        line::suggestions(&task, index.dialect, query, limit("suggest_min", 1), limit("suggest_max", 10))
+            .into_iter()
+            .map(|insert| Suggestion { label: insert.clone(), detail: None, insert, whole: None })
+            .collect()
     }
 }
+
+#[cfg(test)]
+#[path = "task_state_tests.rs"]
+mod task_state_tests;
