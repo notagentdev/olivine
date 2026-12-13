@@ -33,6 +33,20 @@ fn ids(text: &str, tasks: &[TaskItem]) -> Vec<usize> {
 }
 
 #[test]
+fn date_filters_and_sort_use_minutes() {
+    let mut tasks = [item(1, "A"), item(2, "B")];
+    for (item, hour) in tasks.iter_mut().zip([16, 11]) {
+        item.task.due = Some(today());
+        item.task
+            .times
+            .insert(olivin_tasks::line::DateField::Due, chrono::NaiveTime::from_hms_opt(hour, 30, 0).unwrap());
+    }
+    assert_eq!(ids("due today\nsort by due", &tasks), [2, 1]);
+    assert_eq!(ids("due after today 11:30", &tasks), [1]);
+    assert_eq!(ids("due on 2025-03-03T11:30", &tasks), [2]);
+}
+
+#[test]
 fn comments_continuations_and_boolean_precedence() {
     let mut tasks = [item(1, "A"), item(2, "B"), item(3, "B C"), item(4, "D")];
     tasks[3].task.status = 'x';

@@ -70,7 +70,19 @@ fn dialect_round_trips_and_field_order() {
     assert_eq!(line::write(&parsed, Emoji), raw);
     parsed.due = Some(day("2026-02-15"));
     assert_eq!(line::write(&parsed, Emoji), raw.replace("14", "15"));
-    assert!(task("- [ ] Work 📅 2026-02-14T12:00").due.is_none());
+    let t = task("- [ ] Work 📅 2026-02-14 12:00");
+    let dv = "- [ ] Work [due:: 2026-02-14T12:00]";
+    assert_eq!(line::write(&t, Dataview), dv);
+    assert_eq!(task(dv), t);
+    let options = Settings { stamp_time: true, stamp_created: true, ..Default::default() };
+    let today = day("2026-02-14");
+    let t = line::create("Timed", "", today, &options);
+    assert!(t.times.contains_key(&Created));
+    for (status, field) in [('x', Done), ('-', Cancelled)] {
+        let closed = line::set_status(&t, status, &StatusSet::default(), today, &options);
+        assert!(closed[0].times.contains_key(&field));
+        assert_eq!(task(&line::write(&closed[0], Emoji)), closed[0]);
+    }
 }
 
 #[test]

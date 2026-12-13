@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, hash_map::RandomState};
 use std::hash::BuildHasher;
 use std::sync::LazyLock;
 
-use chrono::{Local, NaiveDate};
+use crate::line::{date_field as named_date, split_time};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
 use fancy_regex::{Regex, RegexBuilder};
 use olivin_core::VaultPath;
 use serde_json::{Map, Value};
@@ -117,17 +118,12 @@ impl TaskItem {
         }
     }
 
-    fn date(&self, field: &str) -> Option<NaiveDate> {
-        match field {
-            "start" => self.task.start,
-            "scheduled" => self.task.scheduled,
-            "due" => self.task.due,
-            "created" => self.task.created,
-            "done" => self.task.done,
-            "cancelled" => self.task.cancelled,
-            "happens" => [self.task.start, self.task.scheduled, self.task.due].into_iter().flatten().min(),
-            _ => None,
+    fn date(&self, field: &str) -> Option<NaiveDateTime> {
+        if field == "happens" {
+            return ["start", "scheduled", "due"].into_iter().filter_map(|f| self.date(f)).min();
         }
+        let field = named_date(field)?;
+        Some(field.get(&self.task)?.and_time(self.task.times.get(&field).copied().unwrap_or_default()))
     }
 
     fn invalid(&self, field: &str) -> bool {
@@ -546,7 +542,7 @@ enum Filter {
     Status(StatusType),
     Priority(String, Priority),
     Text(String, Matcher),
-    Date(String, String, NaiveDate, NaiveDate),
+    Date(String, String, NaiveDateTime, NaiveDateTime),
     Function(String),
 }
 
@@ -704,7 +700,10 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
                 .into_iter()
                 .find_map(|op| rest.strip_prefix(op).map(|s| (op.trim(), s)))
                 .unwrap_or(("on", rest));
+        let (phrase, time) = split_time(phrase);
         let (start, end) = parse_range(phrase, today).ok_or_else(|| format!("Invalid date: {phrase}"))?;
+        let start = start.and_time(time.unwrap_or_default());
+        let end = end.and_time(time.or_else(|| NaiveTime::from_hms_opt(23, 59, 59)).unwrap_or_default());
         return Ok(Filter::Date(field.into(), op.into(), start, end));
     }
     if !matches!(
@@ -815,7 +814,7 @@ impl Filter {
                 matcher.matches(value)
             }
             Self::Date(field, op, start, end) => {
-                let check = |d: NaiveDate| match op.as_str() {
+                let check = |d: NaiveDateTime| match op.as_str() {
                     "before" => d < *start,
                     "after" => d > *end,
                     "on or before" | "in or before" => d <= *end,
@@ -823,7 +822,7 @@ impl Filter {
                     _ => d >= *start && d <= *end,
                 };
                 if field == "happens" {
-                    [task.start, task.scheduled, task.due].into_iter().flatten().any(check)
+                    ["start", "scheduled", "due"].into_iter().filter_map(|f| item.date(f)).any(check)
                 } else {
                     item.date(field).map_or_else(|| field == "start" && !item.invalid(field), check)
                 }
@@ -845,16 +844,8 @@ impl ColumnEdit {
         match self {
             Self::Priority(p) => task.priority = *p,
             Self::Date(field, value) => {
-                let slot = match field.as_str() {
-                    "created" => &mut task.created,
-                    "start" => &mut task.start,
-                    "scheduled" => &mut task.scheduled,
-                    "due" => &mut task.due,
-                    "done" => &mut task.done,
-                    "cancelled" => &mut task.cancelled,
-                    _ => return,
-                };
-                *slot = *value;
+                let Some(slot) = named_date(field) else { return };
+                slot.set(task, *value);
                 item.invalid_dates.retain(|d| d != field);
             }
         }
@@ -865,7 +856,7 @@ impl ColumnEdit {
 enum Rank {
     Invalid,
     Number(i64),
-    Date(NaiveDate),
+    Date(NaiveDateTime),
     Text(String),
     Random(u64),
     Missing,
@@ -965,10 +956,10 @@ impl Key {
                     label(Rank::Invalid, format!("Invalid {field} date"), None)
                 } else {
                     let date = item.date(field);
-                    let edit = (field != "happens").then(|| ColumnEdit::Date(field.into(), date));
+                    let edit = (field != "happens").then(|| ColumnEdit::Date(field.into(), date.map(|d| d.date())));
                     label(
                         date.map_or(Rank::Missing, Rank::Date),
-                        date.map_or_else(|| format!("No {field} date"), |d| d.to_string()),
+                        date.map_or_else(|| format!("No {field} date"), |d| d.date().to_string()),
                         edit,
                     )
                 }

@@ -330,6 +330,11 @@ impl ResultsView {
                 } else {
                     colors.text_muted
                 };
+                let display = line::format_time(
+                    day,
+                    task.times.get(&field).copied(),
+                    if dataview { olivin_tasks::Dialect::Dataview } else { olivin_tasks::Dialect::Emoji },
+                );
                 let first = if history(field) { day.pred_opt() } else { day.max(self.today).succ_opt() };
                 let pick = target.clone();
                 let shift = target.clone();
@@ -340,7 +345,7 @@ impl ResultsView {
                     .items_center()
                     .text_color(color)
                     .cursor_pointer()
-                    .tooltip(tooltip(format!("{key}: {day}")))
+                    .tooltip(tooltip(format!("{key}: {display}")))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(&pick, Menu::Pick(field), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -350,11 +355,11 @@ impl ResultsView {
                     );
                 fields = fields.child(if dataview {
                     let name = if field == Done { "completion" } else { key.trim_end_matches(" date") };
-                    date.child(format!("[{name}:: {day}]"))
+                    date.child(format!("[{name}:: {display}]"))
                 } else if self.layout.short {
                     date.child(symbol)
                 } else {
-                    date.child(icon(IconName::Calendar).size(px(14.)).text_color(color)).child(day.to_string())
+                    date.child(icon(IconName::Calendar).size(px(14.)).text_color(color)).child(display)
                 });
             }
         }

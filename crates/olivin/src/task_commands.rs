@@ -159,6 +159,7 @@ impl Workspace {
     ) {
         let view = cx.new(|cx| {
             let mut view = TaskDialog::new(r, task, &self.tasks.statuses, Local::now().date_naive(), cx);
+            view.options = self.tasks.options;
             view.set_candidates(
                 self.tasks
                     .index

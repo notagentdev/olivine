@@ -83,6 +83,7 @@ pub struct TaskLine {
     pub due: Option<NaiveDate>,
     pub done: Option<NaiveDate>,
     pub cancelled: Option<NaiveDate>,
+    pub times: std::collections::BTreeMap<crate::line::DateField, chrono::NaiveTime>,
     /// The recurrence rule as written (`every week on Monday`), `when done` included.
     pub recurrence: Option<String>,
     /// `keep` or `delete` (T18).
