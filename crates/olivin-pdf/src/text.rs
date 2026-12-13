@@ -315,6 +315,20 @@ impl Find {
         self.matches.get(self.index)
     }
 
+    /// The number of matches in the document.
+    pub fn len(&self) -> usize {
+        self.matches.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.matches.is_empty()
+    }
+
+    /// The position of the current match among all matches, 0-based.
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
     pub fn step(&mut self, backwards: bool) -> Option<&(usize, SearchMatch)> {
         let len = self.matches.len();
         if len == 0 {

@@ -538,6 +538,20 @@ fn the_seven_new_switches_flip_twice_on_their_pages(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn the_pdf_theme_switch_writes_the_pdf_object_and_keeps_other_keys(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "files");
+    reveal(cx, "settings-row-pdf-adapt-to-theme");
+    click_on(cx, "settings-pdf-adapt-to-theme");
+    assert_eq!(saved(&setup)["pdf"]["adapt_to_theme"], true);
+    click_on(cx, "settings-pdf-adapt-to-theme");
+    assert_eq!(saved(&setup)["pdf"]["adapt_to_theme"], false);
+    assert_eq!(saved(&setup)["kanban"], serde_json::json!({}));
+    assert_eq!(crate::settings::load_from(&setup.file).pdf.get("adapt_to_theme"), Some(&false.into()));
+}
+
+#[gpui::test]
 fn search_finds_the_ribbon_and_its_switch_writes_the_setting(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
     open_settings(cx, &setup);

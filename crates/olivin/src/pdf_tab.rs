@@ -17,6 +17,9 @@ impl Workspace {
         root
     }
 
+    /// The PDF settings changed or were read (`Settings::pdf`).
+    pub(super) fn pdf_settings_changed(&mut self, _cx: &mut Context<Self>) {}
+
     /// Subscribes to the events of a file view (a PDF reader inside it).
     pub(super) fn connect_file(&self, _view: &Entity<FileView>, _window: &mut Window, _cx: &mut Context<Self>) {}
 }

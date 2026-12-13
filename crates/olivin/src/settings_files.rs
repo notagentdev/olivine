@@ -5,7 +5,10 @@ use olivin_index::LinkFormat;
 use olivin_vault::Trash;
 
 use super::{FieldId, Item, Place, SettingsEvent, SettingsView, button_group};
-use crate::settings::link_format_name;
+use crate::settings::{Feature, link_format_name};
+
+/// The key of "Adapt PDFs to the theme" in `Settings::pdf`.
+pub(crate) const PDF_ADAPT_TO_THEME: &str = "adapt_to_theme";
 
 impl SettingsView {
     pub(super) fn files_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
@@ -198,6 +201,20 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "pdf-adapt-to-theme",
+                "Adapt PDFs to the theme",
+                "Darken the pages of PDFs in the dark theme.",
+                self.switch(
+                    "settings-pdf-adapt-to-theme",
+                    self.pdf_flag(PDF_ADAPT_TO_THEME),
+                    |this, _, cx| {
+                        let on = !this.pdf_flag(PDF_ADAPT_TO_THEME);
+                        this.set_feature(Feature::Pdf, PDF_ADAPT_TO_THEME, on.into(), cx);
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
                 "rebuild-index",
                 "Rebuild vault index",
                 "Build the index of the vault again from its files. Unsaved tabs are written first.",
@@ -210,5 +227,10 @@ impl SettingsView {
                 ),
             ),
         ]
+    }
+
+    /// A switch of the PDF settings.
+    fn pdf_flag(&self, key: &str) -> bool {
+        self.feature(Feature::Pdf).get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
     }
 }

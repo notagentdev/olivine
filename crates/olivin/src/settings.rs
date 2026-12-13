@@ -220,6 +220,69 @@ pub(crate) struct Settings {
     pub pdf: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A feature whose settings are stored as one object of the settings file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Feature {
+    Kanban,
+    Tasks,
+    TaskNotes,
+    Pdf,
+}
+
+impl Feature {
+    pub(crate) const ALL: [Self; 4] = [Self::Kanban, Self::Tasks, Self::TaskNotes, Self::Pdf];
+}
+
+/// The stored objects of all features, as the settings view holds them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Features {
+    pub kanban: serde_json::Map<String, serde_json::Value>,
+    pub tasks: serde_json::Map<String, serde_json::Value>,
+    pub task_notes: serde_json::Map<String, serde_json::Value>,
+    pub pdf: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Features {
+    pub(crate) fn get(&self, feature: Feature) -> &serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &self.kanban,
+            Feature::Tasks => &self.tasks,
+            Feature::TaskNotes => &self.task_notes,
+            Feature::Pdf => &self.pdf,
+        }
+    }
+
+    pub(crate) fn get_mut(&mut self, feature: Feature) -> &mut serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &mut self.kanban,
+            Feature::Tasks => &mut self.tasks,
+            Feature::TaskNotes => &mut self.task_notes,
+            Feature::Pdf => &mut self.pdf,
+        }
+    }
+}
+
+impl Settings {
+    /// The stored objects of all features.
+    pub(crate) fn features(&self) -> Features {
+        Features {
+            kanban: self.kanban.clone(),
+            tasks: self.tasks.clone(),
+            task_notes: self.task_notes.clone(),
+            pdf: self.pdf.clone(),
+        }
+    }
+
+    pub(crate) fn feature_mut(&mut self, feature: Feature) -> &mut serde_json::Map<String, serde_json::Value> {
+        match feature {
+            Feature::Kanban => &mut self.kanban,
+            Feature::Tasks => &mut self.tasks,
+            Feature::TaskNotes => &mut self.task_notes,
+            Feature::Pdf => &mut self.pdf,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let options = EditorOptions::default();

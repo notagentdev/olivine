@@ -93,7 +93,10 @@ pub(crate) enum SettingsEvent {
     Toolbar(Box<crate::workspace::toolbar::Config>),
     InlineTitle(bool),
     FocusNewTabs(bool),
-    RibbonButton { name: &'static str, shown: bool },
+    RibbonButton {
+        name: &'static str,
+        shown: bool,
+    },
     Theme(ThemeMode),
     LinkFormat(LinkFormat),
     WindowFrame(settings::WindowFrame),
@@ -121,6 +124,8 @@ pub(crate) enum SettingsEvent {
     GitRemote(String),
     AgentsToggled,
     RebuildIndex,
+    /// The stored object of a feature changed (`Settings::kanban` …): the whole new object.
+    Feature(settings::Feature, serde_json::Map<String, serde_json::Value>),
 }
 
 /// What the modal starts from.
@@ -164,6 +169,8 @@ pub(crate) struct Initial {
     pub config: VaultConfig,
     pub git_branch: Option<Result<String, olivin_vault::GitError>>,
     pub git_origin: String,
+    /// The stored objects of the features.
+    pub features: settings::Features,
     pub hotkeys: Hotkeys,
     pub agents: Option<AgentsInitial>,
 }
@@ -539,6 +546,12 @@ pub(crate) struct SettingsView {
     waiting: Option<&'static str>,
     confirm_clear: bool,
     agents: Option<agents::AgentsSection>,
+    /// The stored objects of the features (`feature`, `set_feature`).
+    features: settings::Features,
+    /// The state of the page "Kanban" (`settings_kanban.rs`).
+    kanban_page: kanban::Page,
+    /// The state of the pages "Tasks" and "Task notes" (`settings_tasks.rs`).
+    tasks_page: tasks::Page,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -620,8 +633,30 @@ impl SettingsView {
             waiting: None,
             confirm_clear: false,
             agents: initial.agents.map(|init| agents::AgentsSection::new(init, window, cx)),
+            kanban_page: kanban::Page::new(&initial.features, window, cx),
+            tasks_page: tasks::Page::new(&initial.features, window, cx),
+            features: initial.features,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The stored object of a feature, as the page shows it.
+    pub(crate) fn feature(&self, feature: settings::Feature) -> &serde_json::Map<String, serde_json::Value> {
+        self.features.get(feature)
+    }
+
+    /// Sets one value of a feature's object and sends the whole object to the workspace, which stores it.
+    pub(crate) fn set_feature(
+        &mut self,
+        feature: settings::Feature,
+        key: &str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let object = self.features.get_mut(feature);
+        object.insert(key.to_owned(), value);
+        cx.emit(SettingsEvent::Feature(feature, object.clone()));
+        cx.notify();
     }
 
     fn editor(&self, id: FieldId) -> Option<&Entity<Editor>> {

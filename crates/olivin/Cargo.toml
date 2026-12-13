@@ -26,6 +26,8 @@ olivin-editor.workspace = true
 olivin-agent-api.workspace = true
 olivin-terminal.workspace = true
 olivin-terminal-view.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 olivin-kanban.workspace = true
 olivin-kanban-view.workspace = true
 olivin-tasks.workspace = true

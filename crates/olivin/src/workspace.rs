@@ -84,6 +84,8 @@ mod property_rename;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "task_state.rs"]
+mod task_state;
 #[path = "task_tab.rs"]
 pub(crate) mod task_tab;
 #[path = "terminal_tab.rs"]
@@ -517,6 +519,8 @@ pub struct Workspace {
     base_menu: Option<base_menus::Menu>,
     /// The picker of the board in front, while it is on screen.
     board_picker: Option<Entity<board_picker::BoardPicker>>,
+    /// The task index, timers and reminders (`task_state.rs`, `task_tab.rs`).
+    tasks: task_state::TaskState,
     /// What the commands asked the system to show or open, which a test window cannot.
     #[cfg(test)]
     system_requests: Vec<file_actions::SystemRequest>,
@@ -754,6 +758,7 @@ impl Workspace {
             board_menu: None,
             base_menu: None,
             board_picker: None,
+            tasks: task_state::TaskState::default(),
             #[cfg(test)]
             system_requests: Vec::new(),
             #[cfg(test)]
@@ -1243,6 +1248,7 @@ impl Workspace {
     /// Applies what a session change means for the views.
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.base_records_changed(&change.paths, cx);
+        self.tasks_changed(&change.paths, false, cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             self.refresh_git(cx);
@@ -1748,7 +1754,19 @@ impl Workspace {
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
         self.show_mentions(cx);
+        for feature in settings::Feature::ALL {
+            self.feature_settings_changed(feature, cx);
+        }
         cx.notify();
+    }
+
+    /// The stored object of a feature changed (or was read): tells the feature's file.
+    fn feature_settings_changed(&mut self, feature: settings::Feature, cx: &mut Context<Self>) {
+        match feature {
+            settings::Feature::Kanban => self.kanban_settings_changed(cx),
+            settings::Feature::Tasks | settings::Feature::TaskNotes => self.tasks_changed(&[], true, cx),
+            settings::Feature::Pdf => self.pdf_settings_changed(cx),
+        }
     }
 
     /// Whether the header of a tab is drawn; the settings file says, the default is yes.
@@ -2101,6 +2119,7 @@ impl Workspace {
     /// What the status box says: the last message first, then what the view holds.
     fn status_entries(&self, cx: &App) -> Vec<(String, bool)> {
         let mut entries: Vec<(String, bool)> = self.status.iter().map(|message| (message.clone(), true)).collect();
+        entries.extend(self.task_status(cx).map(|status| (status, false)));
         let Some(tab) = self.active.and_then(|index| self.tabs.get(index)) else { return entries };
         match &tab.kind {
             TabKind::Note(view) => {
@@ -2681,6 +2700,7 @@ impl Workspace {
             config: self.session.config().clone(),
             git_branch: self.git.branch(),
             git_origin: self.git.origin().to_owned(),
+            features: self.settings.as_ref().map(|(_, settings)| settings.features()).unwrap_or_default(),
             hotkeys,
             agents: self.agents_file().map(|file| AgentsInitial {
                 file: file.to_path_buf(),
@@ -2868,6 +2888,12 @@ impl Workspace {
                     settings.hotkeys = hotkeys.clone();
                 }
                 keys::apply_hotkeys(hotkeys, cx);
+            }
+            SettingsEvent::Feature(feature, values) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.feature_mut(*feature).clone_from(values);
+                }
+                self.feature_settings_changed(*feature, cx);
             }
         }
         self.save_settings(cx);
@@ -3319,7 +3345,6 @@ impl Workspace {
         if had_events && !combined.entries && combined.paths.is_empty() {
             self.refresh_git(cx);
         }
-        self.tasks_changed(&combined.paths, rescan, cx);
         self.changed(combined, cx);
         for (kind, path) in &emitted {
             self.emit_file_event(kind, path);
@@ -4035,6 +4060,7 @@ impl Workspace {
         .children(board_menu)
         .children(base_menu)
         .children(tab_menu)
+        .children(self.task_overlay(window, cx))
         .children(self.toolbar_menu(cx))
         .children(self.settings_view.clone())
         .children(self.recovery.view.clone())

@@ -93,12 +93,15 @@ fn find_steps_between_pages_and_clears_highlights() {
     let mut find = Find::default();
     find.search(&[row("a a"), PageText::default(), row("A")], "a", SearchOptions::default());
     assert_eq!(find.highlights(0).count(), 1);
+    assert_eq!((find.len(), find.index()), (3, 0));
     assert_eq!(find.step(true).unwrap().0, 2);
+    assert_eq!(find.index(), 2);
     assert_eq!(find.step(false).unwrap().0, 0);
     find.highlight_all = true;
     assert_eq!(find.highlights(0).count(), 2);
     assert_eq!(find.highlights(2).count(), 1);
     find.close();
+    assert!(find.is_empty());
     assert!(find.step(false).is_none());
     assert_eq!(find.highlights(0).count(), 0);
 }

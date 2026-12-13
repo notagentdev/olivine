@@ -32,6 +32,9 @@ impl Workspace {
     /// Subscribes to the board's events (`KanbanEvent`).
     pub(super) fn connect_kanban(&self, _view: &Entity<KanbanView>, _window: &mut Window, _cx: &mut Context<Self>) {}
 
+    /// The global Kanban settings changed or were read (`Settings::kanban`).
+    pub(super) fn kanban_settings_changed(&mut self, _cx: &mut Context<Self>) {}
+
     /// The note changed on disk while its tab showed the board without unsaved edits.
     pub(super) fn reload_kanban(
         &mut self,
