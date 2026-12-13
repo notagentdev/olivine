@@ -1,0 +1,296 @@
+use super::*;
+use gpui::{AnyView, Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
+use std::cell::RefCell;
+
+fn day() -> Day {
+    "2026-03-06".parse().unwrap()
+}
+fn note(name: &str, at: &str) -> (VaultPath, TaskNote) {
+    (VaultPath::new(name).unwrap(), TaskNote { title: name.into(), scheduled: Some(at.into()), ..Default::default() })
+}
+fn open(cx: &mut TestAppContext) -> (Entity<TaskCalendar>, &mut VisualTestContext) {
+    cx.update(olivin_ui::init);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut cal = TaskCalendar::new(midnight(day()).and_utc(), chrono_tz::UTC, cx);
+        cal.focus.focus(w);
+        cal.notes = vec![note("A.md", "2026-03-06T09:00"), note("B.md", "2026-03-06T10:00")];
+        cal.options.work_hours = 8..18;
+        cal.mode = Mode::Week;
+        cal
+    });
+    cx.simulate_resize(size(px(1150.), px(860.)));
+    paint(&view, cx);
+    paint(&view, cx);
+    (view, cx)
+}
+fn paint(view: &Entity<TaskCalendar>, cx: &mut VisualTestContext) {
+    cx.draw(point(px(0.), px(0.)), size(px(1150.), px(860.)), |_, _| AnyView::from(view.clone()));
+    cx.update(|w, _| w.refresh());
+}
+fn center(cx: &mut VisualTestContext, id: &'static str) -> Point<Pixels> {
+    cx.debug_bounds(id).unwrap_or_else(|| panic!("missing {id}")).center()
+}
+fn click(view: &Entity<TaskCalendar>, cx: &mut VisualTestContext, id: &'static str) {
+    let p = center(cx, id);
+    cx.simulate_click(p, Modifiers::none());
+    paint(view, cx);
+}
+fn events<E: Clone + 'static>(view: &Entity<TaskCalendar>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<E>>>
+where
+    TaskCalendar: EventEmitter<E>,
+{
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = log.clone();
+    cx.update(|_, app| app.subscribe(view, move |_, e: &E, _| sink.borrow_mut().push(e.clone())).detach());
+    log
+}
+
+#[gpui::test]
+fn overflow_and_mixed_selection_are_safe(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    v.update(cx, |s, cx| {
+        s.options.timed_limit = 1;
+        s.notes[0].1.due = Some(day().to_string());
+        cx.notify();
+    });
+    paint(&v, cx);
+    click(&v, cx, "cal-+1 more");
+    assert!(v.read_with(cx, |v, _| v.expanded.contains(&day())));
+    click(&v, cx, A);
+    let p = center(cx, "cal-Due-0-2026-03-06");
+    cx.simulate_click(p, Modifiers::secondary_key());
+    paint(&v, cx);
+    key(&v, cx, "alt-right");
+    assert!(log.borrow().is_empty());
+    key(&v, cx, "escape");
+    click(&v, cx, "cal-Mini");
+    click(&v, cx, "density-2026-03-06");
+    assert_eq!(v.read_with(cx, |s, _| (s.mode, s.day)), (Mode::Day, day()));
+}
+
+#[gpui::test]
+fn dst_gap_rejects_the_whole_batch(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    v.update(cx, |s, cx| {
+        s.zone = chrono_tz::America::New_York;
+        s.notes[0].1.scheduled = Some("2026-03-07T10:00".into());
+        s.notes[1].1.scheduled = Some("2026-03-07T02:30".into());
+        s.selection = s.project().remove(&days(day(), 1)).unwrap();
+        s.selection.reverse();
+        assert_eq!(s.selection.len(), 2);
+        assert!(s.change(Delta::days(1), None, None, cx).is_none());
+        s.selection.pop();
+        s.change(Delta::days(1), None, None, cx).unwrap();
+    });
+    assert!(
+        matches!(log.borrow().as_slice(),[TaskEvent::EditNote(_,n)] if n.scheduled.as_deref()==Some("2026-03-08T10:00"))
+    );
+}
+
+#[gpui::test]
+fn navigation_and_modes(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    click(&v, cx, "cal-next");
+    assert_eq!(v.read_with(cx, |v, _| v.day), days(day(), 7));
+    click(&v, cx, "cal-previous");
+    assert_eq!(v.read_with(cx, |v, _| v.day), day());
+    for (selector, mode) in [
+        ("cal-Year", Mode::Year),
+        ("cal-Mini", Mode::Mini),
+        ("cal-Month", Mode::Month),
+        ("cal-List", Mode::List),
+        ("cal-Agenda", Mode::Agenda),
+        ("cal-Custom", Mode::Custom),
+        ("cal-Day", Mode::Day),
+        ("cal-Week", Mode::Week),
+    ] {
+        click(&v, cx, selector);
+        assert_eq!(v.read_with(cx, |v, _| v.mode), mode);
+    }
+    cx.simulate_resize(size(px(620.), px(860.)));
+    paint(&v, cx);
+    assert_eq!(v.read_with(cx, |v, _| v.mode()), Mode::List);
+}
+
+fn key(v: &Entity<TaskCalendar>, cx: &mut VisualTestContext, key: &str) {
+    cx.simulate_keystrokes(key);
+    paint(v, cx);
+}
+fn slot(cx: &mut VisualTestContext, id: &'static str, hour: u32) -> Point<Pixels> {
+    let b = cx.debug_bounds(id).unwrap();
+    point(b.center().x, b.top() + b.size.height * ((hour - 8) as f32 / 10.))
+}
+fn drag(v: &Entity<TaskCalendar>, cx: &mut VisualTestContext, start: Point<Pixels>, end: Point<Pixels>) {
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, MouseButton::Left, Modifiers::none());
+    paint(v, cx);
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    paint(v, cx);
+}
+const A: &str = "cal-Scheduled-0-2026-03-06";
+const B: &str = "cal-Scheduled-1-2026-03-06";
+const FRI: &str = "hours-2026-03-06";
+const SAT: &str = "hours-2026-03-07";
+
+#[gpui::test]
+fn drag_resize_and_batch_moves(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    let from = center(cx, A);
+    let to = slot(cx, SAT, 11);
+    drag(&v, cx, from, to);
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.scheduled.as_deref()==Some("2026-03-07T11:00")),
+        "{:?}",
+        log.borrow()
+    );
+    let from = center(cx, "resize-Scheduled-0");
+    let to = slot(cx, FRI, 10);
+    drag(&v, cx, from, to);
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.time_estimate==Some(60)));
+    click(&v, cx, "cal-Open");
+    assert!(matches!(log.borrow().last(), Some(TaskEvent::Open { .. })));
+    let p = center(cx, B);
+    cx.simulate_click(p, Modifiers { shift: true, ..Modifiers::none() });
+    paint(&v, cx);
+    key(&v, cx, "alt-right");
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNotes(edits)) if edits.len()==2 && edits[1].1.scheduled.as_deref()==Some("2026-03-07T10:00"))
+    );
+    click(&v, cx, "cal-−1 day");
+    click(&v, cx, "cal-+1 day");
+    for key_name in ["alt-left", "alt-up", "alt-down"] {
+        key(&v, cx, key_name);
+    }
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNotes(edits)) if edits[0].1.scheduled.as_deref()==Some("2026-03-06T09:15"))
+    );
+    let p = center(cx, B);
+    cx.simulate_click(p, Modifiers::secondary_key());
+    paint(&v, cx);
+    assert_eq!(v.read_with(cx, |v, _| v.selection.len()), 1);
+    click(&v, cx, "cal-Close");
+    assert!(v.read_with(cx, |v, _| v.selection.is_empty()));
+}
+
+#[gpui::test]
+fn range_log_block_and_delete(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    let requests = events::<CalendarEvent>(&v, cx);
+    let start = slot(cx, FRI, 12);
+    let end = slot(cx, FRI, 13);
+    drag(&v, cx, start, end);
+    click(&v, cx, "cal-Log A.md");
+    click(&v, cx, "cal-Block B.md");
+    let Some(CalendarEvent::Block { block, .. }) = requests.borrow().last().cloned() else { panic!("no block") };
+    assert_eq!(block.tasks, ["[[B]]"]);
+    assert_eq!(block.end - block.start, Delta::hours(1));
+    let Some(TaskEvent::EditNote(_, n)) = log.borrow().last().cloned() else { panic!("no log") };
+    assert_eq!(time::total(&n), Delta::hours(1));
+    v.update(cx, |s, cx| {
+        s.clear();
+        s.notes[0].1 = n;
+        s.blocks.push(block);
+        cx.notify();
+    });
+    paint(&v, cx);
+    click(&v, cx, "cal-Entry(0)-0-2026-03-06");
+    click(&v, cx, "cal-Delete entry");
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.time_entries.is_empty()));
+    let from = center(cx, "cal-Block-0-2026-03-06");
+    let to = slot(cx, SAT, 11);
+    drag(&v, cx, from, to);
+    assert!(
+        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:Some(_),block}) if block.start.date_naive()==days(day(),1))
+    );
+    cx.simulate_mouse_down(start, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(start, MouseButton::Right, Modifiers::none());
+    paint(&v, cx);
+    click(&v, cx, "cal-Block");
+    assert!(
+        matches!(requests.borrow().last(),Some(CalendarEvent::Block{previous:None,block}) if block.tasks.is_empty())
+    );
+}
+
+#[gpui::test]
+fn recurrence_layers_and_feed_actions(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    let requests = events::<CalendarEvent>(&v, cx);
+    v.update(cx, |s, cx| {
+        s.notes[0].1.recurrence = Some("DTSTART:20260306T090000Z\nRRULE:FREQ=DAILY;COUNT=3".into());
+        s.notes[0].1.skipped_instances = vec!["2026-03-08".into()];
+        let feed = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:meet\nSUMMARY:Lunch\n\
+                    DTSTART:20260306T120000Z\nDTEND:20260306T130000Z\nEND:VEVENT\nEND:VCALENDAR";
+        s.feeds = ics::parse(feed, day(), s.zone);
+        assert!(!s.project().contains_key(&days(day(), 2)));
+        cx.notify();
+    });
+    paint(&v, cx);
+    let from = center(cx, "cal-Pattern-0-2026-03-07");
+    let to = slot(cx, FRI, 11);
+    drag(&v, cx, from, to);
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::CreateNote(n)) if n.extra["occurrence_date"]=="2026-03-07"));
+    let to = slot(cx, SAT, 11);
+    drag(&v, cx, from, to);
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.scheduled.as_deref()==Some("2026-03-06T11:00"))
+    );
+    click(&v, cx, "cal-Feed-0-2026-03-06");
+    click(&v, cx, "cal-Refresh");
+    click(&v, cx, "cal-Series");
+    click(&v, cx, "cal-Meeting note");
+    assert!(matches!(
+        requests.borrow().as_slice(),
+        [CalendarEvent::Refresh, CalendarEvent::Meeting { series: true, .. }]
+    ));
+    click(&v, cx, "cal-Meeting task");
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::CreateNote(n)) if n.time_estimate==Some(60)));
+    click(&v, cx, "cal-Link A.md");
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.tags.contains(&"ics_event".to_string())));
+    click(&v, cx, "cal-Layers");
+    click(&v, cx, "cal-Feeds");
+    click(&v, cx, "cal-Skipped");
+    assert!(v.read_with(cx, |s, _| !s.visible(Layer::Feeds) && s.project().contains_key(&days(day(), 2))));
+}
+
+#[gpui::test]
+fn keyboard_density_daily_create_and_agenda(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    let requests = events::<CalendarEvent>(&v, cx);
+    click(&v, cx, "daily-2026-03-06");
+    click(&v, cx, "create-2026-03-06");
+    assert!(matches!(requests.borrow().last(),Some(CalendarEvent::Daily{day:d,create:true}) if *d==day()));
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::CreateNote(n)) if n.scheduled.as_deref()==Some("2026-03-06")));
+    for k in ["m", "[", "]", "n", "p", "d", "w", "t"] {
+        key(&v, cx, k);
+    }
+    assert_eq!(v.read_with(cx, |s, _| (s.day, s.mode)), (day(), Mode::Week));
+    click(&v, cx, "cal-Mini");
+    click(&v, cx, "cal-By Scheduled");
+    assert_eq!(v.read_with(cx, |s, _| s.project()[&day()].len()), 2);
+    for k in ["down", "up", "left", "right", "right", "enter"] {
+        key(&v, cx, k);
+    }
+    assert_eq!(v.read_with(cx, |s, _| (s.day, s.mode)), (days(day(), 1), Mode::Day));
+    click(&v, cx, "cal-Search");
+    key(&v, cx, "a");
+    key(&v, cx, "enter");
+    assert_eq!(v.read_with(cx, |s, _| s.day), day());
+    click(&v, cx, "cal-Agenda");
+    click(&v, cx, "cal-1 month");
+    click(&v, cx, "cal-previous");
+    assert_eq!(v.read_with(cx, |s, _| s.bounds()), (days(day(), -33), days(day(), -6)));
+    click(&v, cx, "cal-Today");
+    click(&v, cx, "cal-365d");
+    click(&v, cx, "cal-Overdue");
+    assert_eq!(v.read_with(cx, |s, _| s.bounds()), (day(), days(day(), 364)));
+    click(&v, cx, "cal-Today");
+    click(&v, cx, "cal-Custom");
+    click(&v, cx, "cal-5d");
+    assert_eq!(v.read_with(cx, |s, _| s.bounds()), (day(), days(day(), 4)));
+}

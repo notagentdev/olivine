@@ -5708,8 +5708,39 @@ section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is
   scroll; fit width, fit height, zoom steps 25 %–500 % (c); page at a scroll position and scroll position of a page
   and of a destination; visible pages and the tiles to render; a history of positions for back and forward.
 
-### olivin-pdf-view and olivin: after the four packages (contract follows then)
+### olivin-pdf-view: the reader (three packages, one file each, side by side)
 
-The reader (toolbar, sidebar with thumbnails and outline, find bar, page surface with selection, links, search and
-highlight overlays, menus), embeds with `#page` and `#height`, page previews, backlink highlights and the PDF++
-settings, and in the app: the PDF tab, embeds, commands, settings.
+`lib.rs` (declared): `PdfView` with its shared state (layout, spread, zoom, scroll, history, find, highlights,
+pending fragment, error, options), `PdfEvent`, `Highlight`, `Options`, and the entry points of the three files. Look:
+`docs/design.md`, "PDF".
+
+- **`session.rs`** (F1, V2, V11 colours, limits of the decisions): `open` reads the bytes into
+  `olivin_pdf::engine::Document` on a background thread (`cx.background_spawn`), then sets `view.layout`
+  (`Layout::new` with the page sizes and the viewport) or `view.error` (with the password question for an
+  encrypted file); renders the visible pages at the layout scale and keeps them in a bounded cache (newest 24 page
+  images, (c)), thumbnails (max side 160), `PageText` per page from the glyphs, links, outline and annotations;
+  stale results of an old zoom are dropped; dark-theme adaptation inverts lightness of the rendered pixels when
+  `options.adapt_to_theme` and the theme is dark.
+- **`surface.rs`** (V5, V12–V14, L1–L3, L7, Q2, Q4, A2–A10, B3, N2, N8): the pages at their layout rectangles in a
+  scrolling area; wheel scroll, `secondary` + wheel and pinch zoom, keys (arrows, Page Up/Down, Home/End,
+  `secondary-=`/`-`/`0`); selection by drag with its rectangles in `selection`; the context menu: Copy, Copy as quote,
+  Copy link to selection (formats of `links.rs`), emitting `Copy`; link hover with the target in a tooltip, click
+  jumps (internal, recorded in `history`) or emits `OpenExternal`; find matches, the current match and the
+  highlights of notes drawn over the pages; hover on a highlight shows its source; double click on it emits
+  `OpenLink`; `show_pending` and `set_position`; `PositionChanged` after scrolling stops.
+- **`chrome.rs`** (V1–V11, V15, L5–L6, Q1–Q7, C13–C15): the toolbar (sidebar toggle, page field with label and
+  count, zoom out/in, the display menu: fit width, fit height, single page, two pages odd/even left, adapt to theme;
+  back and forward), the sidebar (thumbnails or outline with the current item, a click jumps, the context menu
+  copies a page or section link), the find bar (`secondary-f`: field, previous, next, match count, Aa, the options
+  highlight all, accents, whole words, close with Escape).
+
+Tests: headless UI tests for every click, key and drag (`docs/gpui.md`, "Headless UI tests"), with PDFs made in the
+test by `lopdf`.
+
+### olivin: the PDF tab and embeds (after the reader)
+
+The file view opens a `.pdf` as a `PdfView` (F1) with the position of the tab restored; `PdfEvent`s go to the
+clipboard, the link opener and the external-link rule; `![[file.pdf#page=3&height=400]]` in a note draws a
+`PdfView` with `options.embedded` (L9–L13); page previews of PDF links (L14); highlights of notes that link to the
+PDF with `selection` or `annotation` (A2–A10, from the index's links); the settings of the decisions on the page
+"Files and links" (adapt to theme, highlight all, palette).
