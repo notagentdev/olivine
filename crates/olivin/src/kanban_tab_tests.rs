@@ -46,3 +46,45 @@ fn board_edits_save_and_invalid_disk_changes_keep_last_good_board(cx: &mut TestA
     rename(cx);
     assert_eq!(disk(&fixture, "Work.md"), "broken");
 }
+
+fn emit(view: &Entity<KanbanView>, event: KanbanEvent, cx: &mut VisualTestContext) {
+    cx.update(|_, app| view.update(app, |_, cx| cx.emit(event)));
+}
+
+#[gpui::test]
+fn card_link_is_one_undo_step_in_markdown(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD)]);
+    let (ws, cx) = open(cx, &fixture);
+    let view = active(&ws, cx);
+    emit(&view, KanbanEvent::CopyCardLink((0, 0)), cx);
+    let clipboard = cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).unwrap();
+    assert!(clipboard.contains("Work#^"), "{clipboard}");
+    emit(&view, KanbanEvent::ShowMarkdown, cx);
+    crate::ui_tests::repaint(cx);
+    cx.simulate_keystrokes("secondary-z");
+    cx.update(|_, app| ws.update(app, |ws, cx| ws.save_all(cx)));
+    assert_eq!(disk(&fixture, "Work.md"), BOARD);
+}
+
+#[gpui::test]
+fn card_note_uses_template_and_replaces_title(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Template.md", "# {{title}}")]);
+    let (ws, cx) = open(cx, &fixture);
+    let view = active(&ws, cx);
+    emit(&view, KanbanEvent::SettingsChanged(Map::from_iter([("new-note-template".into(), "Template.md".into())])), cx);
+    emit(&view, KanbanEvent::NewNoteFromCard((0, 0)), cx);
+    cx.update(|_, app| ws.update(app, |ws, cx| ws.save_all(cx)));
+    assert_eq!(disk(&fixture, "First.md"), "# First");
+    assert!(disk(&fixture, "Work.md").contains("[[First]]"));
+}
+
+#[gpui::test]
+fn board_picker_moves_card_between_two_notes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Other.md", &codec::new_board()), ("Plain.md", "plain")]);
+    let (ws, cx) = open(cx, &fixture);
+    emit(&active(&ws, cx), KanbanEvent::MoveToBoard((0, 0)), cx);
+    crate::ui_tests::repaint(cx);
+    cx.simulate_keystrokes("enter");
+    assert!(disk(&fixture, "Other.md").contains("First"));
+    assert!(!disk(&fixture, "Work.md").contains("First"));
+}

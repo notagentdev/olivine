@@ -1068,7 +1068,7 @@ impl Workspace {
         self.sync_inline_title(index, cx);
         self.connect_note_bases(index, window, cx);
         self.connect_note_tasks(index, cx);
-        self.prepare_kanban(index, cx);
+        self.prepare_kanban(index, window, cx);
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);

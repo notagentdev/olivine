@@ -10,6 +10,9 @@ use olivin_kanban_view::{KanbanEvent, KanbanView};
 use super::{TabKind, Workspace};
 use crate::commands::Command;
 
+#[path = "kanban_cards.rs"]
+mod cards;
+
 #[cfg(test)]
 #[path = "kanban_tab_tests.rs"]
 mod kanban_tab_tests;
@@ -50,13 +53,74 @@ impl Workspace {
 
     /// Subscribes to the board's events (`KanbanEvent`).
     pub(super) fn connect_kanban(&self, view: &Entity<KanbanView>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, _window, cx| {
+        cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, window, cx| {
             let Some(index) = this.kanban_index(view) else { return };
-            if let KanbanEvent::Changed(board) = event {
-                this.change_kanban(index, board, cx);
+            let Some(path) = this.tabs.get(index).and_then(super::Tab::path).cloned() else { return };
+            match event {
+                KanbanEvent::Changed(board) => this.change_kanban(index, board, cx),
+                KanbanEvent::SettingsChanged(values) => {
+                    let mut board = view.read(cx).board().clone();
+                    board.settings.clone_from(values);
+                    this.change_kanban(index, &board, cx);
+                }
+                KanbanEvent::ShowMarkdown => this.toggle_kanban(index, window, cx),
+                KanbanEvent::OpenLink { target, new_tab } => this.kanban_link(&path, target, *new_tab, window, cx),
+                KanbanEvent::CopyCardLink(at) => this.copy_card_link(index, &path, *at, cx),
+                KanbanEvent::NewNoteFromCard(at) => this.card_note(index, &path, *at, window, cx),
+                KanbanEvent::MoveToBoard(at) => this.pick_kanban(view, path, *at, window, cx),
+                KanbanEvent::SearchTag(tag) => {
+                    if !this.panel_shown(super::PanelKind::Search) {
+                        this.show_panel(super::PanelKind::Search, window, cx);
+                    }
+                    if let Some(panel) = &this.search {
+                        panel.update(cx, |panel, cx| panel.set_query(format!("tag:{tag}"), cx));
+                    }
+                }
             }
         })
         .detach();
+    }
+
+    pub(super) fn toggle_kanban(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(path) = tab.path().cloned() else { return };
+        match &tab.kind {
+            TabKind::Kanban(_) => {
+                let Some(source) = tab.kanban_source.clone() else { return };
+                source.update(cx, |editor, cx| {
+                    editor.set_code_font(self.code_family(), cx);
+                    editor.set_mode(self.editor_mode, cx);
+                    editor.set_options(self.editor_options, cx);
+                    editor.set_scale(self.note_scale(), cx);
+                    editor.set_properties_hidden(self.properties_hidden, cx);
+                    editor.set_tab_width(self.indent_visual_width, cx);
+                    editor.set_strict_line_breaks(self.strict_line_breaks, cx);
+                    editor.set_html_paste(self.html_source(cx), cx);
+                    editor.set_vim_keys(self.vim_keys, cx);
+                });
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.kind = TabKind::Note(source);
+                    tab.kanban_source = None;
+                }
+                self.sync_inline_title(index, cx);
+                self.connect_note_bases(index, window, cx);
+                self.connect_note_tasks(index, cx);
+                self.show_embeds(index, cx);
+            }
+            TabKind::Note(source) => {
+                let source = source.clone();
+                let text = source.read(cx).text().to_owned();
+                let Some(view) = self.kanban_view_for(&path, &text, window, cx) else { return };
+                if let Some(tab) = self.tabs.get_mut(index) {
+                    tab.kind = TabKind::Kanban(view);
+                    tab.kanban_source = Some(source);
+                }
+                self.connect_view(index, window, cx);
+            }
+            _ => return,
+        }
+        self.focus_active(window, cx);
+        self.refresh(cx);
     }
 
     fn kanban_index(&self, view: &Entity<KanbanView>) -> Option<usize> {
@@ -109,6 +173,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.reload_note_copies(path, text, cx);
+        self.sync_kanban_copies(path, text, cx);
+    }
+
+    pub(super) fn sync_kanban_copies(&mut self, path: &VaultPath, text: &str, cx: &mut Context<Self>) {
         let parsed = codec::parse(text);
         let global = self.kanban_defaults();
         for tab in self.tabs.iter_mut().filter(|tab| tab.path() == Some(path)) {
