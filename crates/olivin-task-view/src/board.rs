@@ -121,6 +121,7 @@ impl Field {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub layout: Layout,
+    pub color_by: crate::ColorBy,
     pub preset: Preset,
     pub filters: Vec<(Field, String)>,
     pub sort: Vec<Field>,
@@ -146,6 +147,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             layout: Layout::List,
+            color_by: crate::ColorBy::None,
             preset: Preset::All,
             filters: vec![],
             sort: vec![],
@@ -1070,6 +1072,7 @@ impl TaskBoard {
         let card = self.layout() == Layout::Kanban;
         let inline = self.inline;
         let expanded = !self.folded.contains(path);
+        let bar = self.options.color_by.bar(n, t.accent);
         let chevron = || {
             icon_button("expand", if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, cx)
                 .debug_selector(|| format!("expand-{i}"))
@@ -1112,7 +1115,7 @@ impl TaskBoard {
             .items_center()
             .h(px(28.))
             .gap(px(4.))
-            .pl(px(row.depth.min(6) as f32 * 12.))
+            .pl(px(row.depth.min(6) as f32 * 12. + if !card && bar.is_some() { 5. } else { 0. }))
             .when(has_children && self.options.left_chevron, |d| d.child(chevron()))
             .child(
                 div()
@@ -1190,6 +1193,8 @@ impl TaskBoard {
         let d = div()
             .id(("row", i))
             .group("task")
+            .relative()
+            .children(bar)
             .w_full()
             .when(card, |d| {
                 d.bg(t.surface)

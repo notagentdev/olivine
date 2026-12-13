@@ -2,6 +2,19 @@ use super::*;
 use gpui::{AnyView, Entity, Pixels, Point, TestAppContext, VisualTestContext, point, size};
 use std::{cell::RefCell, rc::Rc};
 
+#[test]
+fn color_by_hashes_the_first_value_and_keeps_accent_tone() {
+    use crate::ColorBy;
+    let accent = gpui::hsla(0.1, 0.6, 0.8, 1.);
+    let mut n = TaskNote { projects: vec!["Work".into(), "Home".into()], ..Default::default() };
+    assert_eq!(ColorBy::None.color(&n, accent), None);
+    assert_eq!(ColorBy::Context.color(&n, accent), None);
+    let work = ColorBy::Project.color(&n, accent);
+    assert_eq!(work, Some(gpui::hsla(64. / 360., 0.6, 0.8, 1.)));
+    n.contexts = vec!["Work".into()];
+    assert_eq!(ColorBy::Context.color(&n, accent), work);
+}
+
 type Events = Rc<RefCell<Vec<TaskEvent>>>;
 fn today() -> NaiveDate {
     "2026-03-02".parse().unwrap()

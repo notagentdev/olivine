@@ -5,7 +5,7 @@
 use chrono::{Local, Utc};
 use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 use olivin_task_view::{
-    TaskEvent,
+    ColorBy, TaskEvent,
     board::TaskBoard,
     calendar::{Mode, TaskCalendar},
     results::ResultsView,
@@ -346,7 +346,11 @@ impl Workspace {
         let mut focus = cx.focus_handle();
         let view = match kind {
             Kind::Kanban => {
-                let board = cx.new(|cx| TaskBoard::new(self.task_notes(), today, cx));
+                let board = cx.new(|cx| {
+                    let mut board = TaskBoard::new(self.task_notes(), today, cx);
+                    board.options.color_by = self.task_color_by();
+                    board
+                });
                 focus = board.focus_handle(cx);
                 View::Board(board)
             }
@@ -357,6 +361,7 @@ impl Workspace {
                         calendar.mode = Mode::Mini;
                     }
                     calendar.options.first_weekday = self.task_week_start();
+                    calendar.options.color_by = self.task_color_by();
                     calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
                     calendar
                 });
@@ -384,6 +389,14 @@ impl Workspace {
             .trim()
     }
 
+    fn task_color_by(&self) -> ColorBy {
+        match self.task_note_setting("color_by") {
+            "project" => ColorBy::Project,
+            "context" => ColorBy::Context,
+            _ => ColorBy::None,
+        }
+    }
+
     fn task_week_start(&self) -> chrono::Weekday {
         self.task_note_setting("week_start").parse().unwrap_or(chrono::Weekday::Mon)
     }
@@ -406,9 +419,13 @@ impl Workspace {
         for tab in &self.tabs {
             let TabKind::Tasks(tab) = &tab.kind else { continue };
             match &tab.view {
-                View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
+                View::Board(board) => board.update(cx, |b, cx| {
+                    b.options.color_by = self.task_color_by();
+                    b.set_notes(self.task_notes(), today, cx);
+                }),
                 View::Calendar(calendar) => calendar.update(cx, |c, cx| {
                     c.options.first_weekday = self.task_week_start();
+                    c.options.color_by = self.task_color_by();
                     c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx)
                 }),
                 View::Results(view, source) => view.update(cx, |v, cx| {

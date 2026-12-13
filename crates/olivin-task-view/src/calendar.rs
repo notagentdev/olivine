@@ -81,6 +81,7 @@ pub struct Options {
     /// Zero selects a calendar month; otherwise 1–365 days.
     pub agenda_days: u16,
     pub first_weekday: Weekday,
+    pub color_by: crate::ColorBy,
     pub weekends: bool,
     pub week_numbers: bool,
     pub work_hours: std::ops::Range<u8>,
@@ -110,6 +111,7 @@ impl Default for Options {
             custom_days: 3,
             agenda_days: 7,
             first_weekday: Weekday::Mon,
+            color_by: crate::ColorBy::None,
             weekends: true,
             week_numbers: false,
             work_hours: 0..24,
@@ -959,6 +961,9 @@ impl TaskCalendar {
             .when(matches!(item.kind, Kind::Pattern | Kind::Due), |d| d.border_1().border_color(accent).border_dashed())
             .when(item.kind == Kind::Pattern, |d| d.opacity(0.7))
             .when(selected, |d| d.border_2().border_color(accent))
+            .when(!matches!(item.kind, Kind::Block | Kind::Feed), |d| {
+                d.children(self.notes.get(item.index).and_then(|(_, n)| self.options.color_by.bar(n, colors.accent)))
+            })
             .child(div().truncate().child(format!("{prefix}{time}{priority}{}", self.title(item))))
             .on_mouse_down(
                 MouseButton::Left,
