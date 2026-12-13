@@ -5855,11 +5855,14 @@ The most-liked issues of RyotaUshio/obsidian-pdf-plus (read 2026-12-13).
   across them. "Copy link" writes one `#page=N&selection=…` link per page, joined by a space (chosen).
 - **PG2, annotations panel (#502).** A sidebar tab "Annotations" beside outline and thumbnails: the PDF's own
   annotations (kind, page, contents, author when written), filter by kind, click goes to it, "Copy link" writes
-  `#page=N&annotation=ID`.
+  `#page=N&annotation=<object number>R`, as PDF++ writes it (`src/lib/copy-link.ts` of RyotaUshio/obsidian-pdf-plus,
+  line 164 and 324: `#page=1&annotation=123R`).
 - **PG3, many highlights (#234).** Highlights from notes are indexed per page and computed only for pages on screen;
   a PDF with 1000 highlights opens and scrolls without computing all of them (a test counts the computed pages).
 - **PG4, area selection (#82).** Dragging with Alt selects a rectangle; handles resize it; "Copy link" and "Copy embed"
-  write `#page=N&rect=x1,y1,x2,y2` in PDF points, as PDF++ does; an embed with `rect` shows that crop.
+  write `#page=N&rect=x1,y1,x2,y2`: four numbers rounded to integers, in the page's PDF space like an annotation's
+  `/Rect` (PDF++ `src/lib/copy-link.ts` lines 327 and 428 write an annotation rect and a selection rect into the same
+  field); an embed with `rect` shows that crop.
 
 Later: PDFs on the whiteboard (#43), EPUB (#63).
 
