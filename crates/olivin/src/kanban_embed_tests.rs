@@ -5,7 +5,32 @@ use olivin_vault::VaultEvent;
 
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, click, disk, opening, path, repaint, start, workspace};
+use crate::ui_tests::{Fixture, active_path, bounds, click, disk, drag, opening, path, repaint, start, workspace};
+
+#[gpui::test]
+fn query_board_opens_a_line_and_drag_changes_only_its_status_in_one_step(cx: &mut TestAppContext) {
+    let host = "Host\n\n```kanban\nnot done\n```\n";
+    let tasks = "Title\n- [ ] First\n- [x] Done\n";
+    let fixture = Fixture::new(&[("Host.md", host), ("Tasks.md", tasks)]);
+    let (ws, cx) = open(cx, &fixture);
+    let card = "query-card-Tasks.md-1";
+    assert!(cx.debug_bounds("query-card-Tasks.md-2").is_none());
+    click(cx, card);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Tasks.md"));
+    let editor = cx.read(|app| ws.read(app).open_editor(&path("Tasks.md")).unwrap().clone());
+    cx.read(|app| assert_eq!(editor.read(app).selection().start, "Title\n".len()));
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Host.md"), window, cx)));
+    repaint(cx);
+    let from = bounds(cx, card).center();
+    let to = bounds(cx, "query-lane-InProgress").center();
+    drag(cx, from, to);
+    cx.read(|app| assert_eq!(editor.read(app).text(), tasks.replace("[ ]", "[/]")));
+    click(cx, card);
+    cx.simulate_keystrokes("secondary-z");
+    repaint(cx);
+    cx.read(|app| assert_eq!(editor.read(app).text(), tasks));
+    assert_eq!(disk(&fixture, "Host.md"), host);
+}
 
 const BOARD: &str = "---\nkanban-plugin: board\n---\n\n## Todo\n\n- [ ] First ^first\n";
 

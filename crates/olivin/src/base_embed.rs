@@ -154,7 +154,9 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let TabKind::Note(editor) = &tab.kind else { return };
         tab.note_bases.window = Some(window.window_handle());
-        editor.update(cx, |editor, cx| editor.set_host_languages(vec!["base".to_owned(), "tasks".to_owned()], cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_host_languages(vec!["base".to_owned(), "tasks".to_owned(), "kanban".to_owned()], cx)
+        });
     }
 
     pub(super) fn refresh_base_embeds(&mut self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
@@ -204,12 +206,16 @@ impl Workspace {
         let root = self.session.vault().root();
         tab.note_bases.has_tasks = false;
         for block in editor.read(cx).host_blocks() {
-            if block.language == "tasks" {
+            if matches!(block.language.as_str(), "tasks" | "kanban") {
                 tab.note_bases.has_tasks = true;
                 let text = editor.read(cx).text().to_owned();
                 let file = tab.target.path().map(|path| (path, text.as_str()));
-                let view = self.tasks.results(&block.text, file, window, cx);
-                views.push(Some(HostView { view: view.into(), height: px(HEIGHT) }));
+                let view = if block.language == "kanban" {
+                    self.tasks.query_board(&block.text, file, cx)
+                } else {
+                    self.tasks.results(&block.text, file, window, cx).into()
+                };
+                views.push(Some(HostView { view, height: px(HEIGHT) }));
                 continue;
             }
             let source = Source::Block(block.text);

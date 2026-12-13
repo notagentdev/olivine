@@ -1,10 +1,14 @@
 //! Live boards hosted by a Markdown editor.
 
-use gpui::px;
+use gpui::{AnyView, Render, WeakEntity, div, prelude::*, px};
 use olivin_core::Link;
 use olivin_editor::{Embed, HostView};
+use olivin_task_view::{TaskEvent, TaskRef};
+use olivin_tasks::{Status, StatusType, query};
+use olivin_ui::theme;
+use std::collections::HashSet;
 
-use super::super::Target;
+use super::super::{Target, task_state::TaskState, task_tab::index};
 use super::*;
 
 impl Workspace {
@@ -70,6 +74,137 @@ impl Workspace {
             .detach();
             *answer = Embed::View(HostView { view: view.into(), height: px(360.) });
         }
+    }
+}
+
+struct QueryBoard {
+    workspace: WeakEntity<Workspace>,
+    lanes: Vec<(Status, Vec<QueryCard>)>,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct QueryCard {
+    title: String,
+    source: TaskRef,
+    kind: StatusType,
+}
+
+impl TaskState {
+    pub(in crate::workspace) fn query_board(
+        &self,
+        source: &str,
+        file: Option<(&VaultPath, &str)>,
+        cx: &mut Context<Workspace>,
+    ) -> AnyView {
+        let mut defaults = self.defaults.clone();
+        defaults.today = chrono::Local::now().date_naive();
+        if let Some((path, text)) = file {
+            defaults.file = Some(path.clone());
+            defaults.properties = index::properties(text);
+        }
+        let mut board = QueryBoard { workspace: cx.weak_entity(), lanes: Vec::new(), error: None };
+        match query::parse(source, &defaults) {
+            Ok(query) => board.populate(self, query),
+            Err(errors) => board.error = Some(query::diagnostics(&errors)),
+        }
+        cx.new(|_| board).into()
+    }
+}
+
+impl QueryBoard {
+    fn populate(&mut self, tasks: &TaskState, query: query::Query) {
+        use StatusType::*;
+        for kind in [Todo, InProgress, OnHold, Done, Cancelled] {
+            if let Some(status) = tasks.statuses.statuses.iter().find(|status| status.kind == kind) {
+                self.lanes.push((status.clone(), Vec::new()));
+            }
+        }
+        // Grouping (e.g. by tags) can return a source line more than once.
+        let mut seen = HashSet::new();
+        let result = query.run(&tasks.index.items, &tasks.query_context());
+        for row in result.groups.into_iter().flat_map(|group| group.rows) {
+            let item = row.item;
+            if item.list_item || !seen.insert((&item.path, item.line)) {
+                continue;
+            }
+            let kind = tasks.statuses.kind(item.task.status);
+            if let Some((_, cards)) = self.lanes.iter_mut().find(|(status, _)| status.kind == kind) {
+                cards.push(QueryCard {
+                    title: item.task.description.clone(),
+                    source: TaskRef { path: item.path.clone(), line: item.line, text: item.markdown.clone() },
+                    kind,
+                });
+            }
+        }
+    }
+
+    fn send(&self, event: TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let _ = self.workspace.update(cx, |ws, cx| ws.task_event(event, window, cx));
+    }
+}
+
+impl Render for QueryCard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().bg(theme(cx).surface).p_2().child(self.title.clone())
+    }
+}
+
+impl Render for QueryBoard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = theme(cx);
+        let mut board = div().id("query-board").size_full().flex().gap_2().overflow_x_scroll().text_color(colors.text);
+        if let Some(error) = &self.error {
+            return board.text_color(colors.error).child(error.clone());
+        }
+        for (i, (status, cards)) in self.lanes.iter().enumerate() {
+            let kind = status.kind;
+            let symbol = status.symbol;
+            let mut lane = div()
+                .id(("lane", i))
+                .debug_selector(|| format!("query-lane-{kind:?}"))
+                .w(px(186.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .rounded_md()
+                .bg(colors.surface)
+                .overflow_y_scroll()
+                .child(status.name.clone())
+                .on_drop(cx.listener(move |this, card: &QueryCard, window, cx| {
+                    if card.kind != kind {
+                        this.send(TaskEvent::SetStatus(card.source.clone(), symbol), window, cx);
+                    }
+                }));
+            for (j, card) in cards.iter().enumerate() {
+                let path = card.source.path.clone();
+                let line = card.source.line;
+                lane = lane.child(
+                    div()
+                        .id(("card", j))
+                        .debug_selector(|| format!("query-card-{path}-{line}"))
+                        .flex_none()
+                        .p_2()
+                        .rounded_md()
+                        .bg(colors.background)
+                        .cursor_pointer()
+                        .child(card.title.clone())
+                        .on_drag(card.clone(), |card, _, _, cx| cx.new(|_| card.clone()))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.send(
+                                TaskEvent::Open { path: path.clone(), line: Some(line), new_tab: false },
+                                window,
+                                cx,
+                            );
+                        })),
+                );
+            }
+            board = board.child(lane);
+        }
+        board
     }
 }
 
