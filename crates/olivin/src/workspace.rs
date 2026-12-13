@@ -1109,7 +1109,7 @@ impl Workspace {
     }
 
     fn activate(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(tab) = self.tabs.get(index).filter(|_| self.tab_available(index)) else { return };
         let group = tab.group;
         let local = self.tab_indexes(group).position(|candidate| candidate == index);
         let changed = self.groups.focused() != group || self.groups.active(group) != local;
@@ -2307,14 +2307,16 @@ impl Workspace {
             theme.text,
         )
         .on_click(cx.listener(|this, _, window, cx| this.toggle_links(window, cx)));
-        let left = self.dock_strip(Side::Left, 0, cx).unwrap_or_else(|| {
-            div().child(
-                chrome_icon_button("left-dock-toggle", IconName::Files, &theme, theme.text_muted, theme.text)
-                    .tooltip(olivin_ui::tooltip("Show left dock"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_dock(Side::Left, window, cx))),
-            )
-        });
-        let right = links_shown.then(|| self.dock_strip(Side::Right, 0, cx)).flatten();
+        let left =
+            self.dock_top(Side::Left).and_then(|row| self.dock_strip(Side::Left, row, cx)).unwrap_or_else(|| {
+                div().child(
+                    chrome_icon_button("left-dock-toggle", IconName::Files, &theme, theme.text_muted, theme.text)
+                        .tooltip(olivin_ui::tooltip("Show left dock"))
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_dock(Side::Left, window, cx))),
+                )
+            });
+        let right =
+            self.dock_top(Side::Right).filter(|_| links_shown).and_then(|row| self.dock_strip(Side::Right, row, cx));
         let title = self.title_bar.layout(window);
         let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
         let right_panel = if links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
@@ -2939,7 +2941,7 @@ impl Workspace {
                 }
             }
             SettingsEvent::Config(config) => {
-                self.apply_vault_config(config.as_ref().clone(), cx);
+                self.apply_vault_config(config.as_ref().clone(), window, cx);
             }
             SettingsEvent::Hotkeys(hotkeys) => {
                 if let Some((_, settings)) = &mut self.settings {
@@ -2958,7 +2960,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn apply_vault_config(&mut self, config: olivin_vault::VaultConfig, cx: &mut Context<Self>) -> bool {
+    fn apply_vault_config(
+        &mut self,
+        config: olivin_vault::VaultConfig,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let previous = self.session.config();
         let excluded_changed = config.excluded != previous.excluded;
         let git_changed = config.git.on != previous.git.on;
@@ -2978,8 +2985,19 @@ impl Workspace {
         }
         if git_changed {
             self.git_enabled_changed(cx);
+            self.load_shown_tabs(window, cx);
+            let active = self.active;
+            self.sync_active_index();
+            if active != self.active {
+                let settings_focus = self.settings_view.as_ref().and_then(|_| window.focused(cx));
+                self.update_active(window, cx);
+                if let Some(focus) = settings_focus {
+                    window.focus(&focus);
+                }
+            } else {
+                self.refresh_group_bars(cx);
+            }
             self.panels_changed(cx);
-            self.refresh_group_bars(cx);
         }
         if git_changed || interval_changed {
             self.schedule_git(cx);
@@ -2988,10 +3006,10 @@ impl Workspace {
         true
     }
 
-    fn toggle_git(&mut self, cx: &mut Context<Self>) {
+    fn toggle_git(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut config = self.session.config().clone();
         config.git.on = !config.git.on;
-        if self.apply_vault_config(config, cx) {
+        if self.apply_vault_config(config, window, cx) {
             self.report(if self.git_enabled() { "Git is on." } else { "Git is off." }, cx);
         }
     }
@@ -3202,8 +3220,10 @@ impl Workspace {
     /// Shows the tab numbered `number`, counting from one. Nine is the last tab.
     fn select_numbered(&mut self, number: usize, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.groups.focused();
-        let index =
-            if number == 9 { self.tab_indexes(group).last() } else { self.tab_index(group, number.saturating_sub(1)) };
+        let index = {
+            let mut tabs = self.available_tab_indexes(group);
+            if number == 9 { tabs.last() } else { tabs.nth(number.saturating_sub(1)) }
+        };
         if let Some(index) = index {
             self.activate(index, window, cx);
         }
@@ -3310,12 +3330,19 @@ impl Workspace {
     /// Shows the next tab, or with `forward` false the previous one. The ends wrap.
     fn step_tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         let group = self.groups.focused();
-        let len = self.tab_indexes(group).count();
-        if let Some(current) = self.groups.active(group).filter(|_| len > 0) {
-            let next = if forward { (current + 1) % len } else { (current + len - 1) % len };
-            if let Some(index) = self.tab_index(group, next) {
-                self.activate(index, window, cx);
-            }
+        let tabs: Vec<_> = self.available_tab_indexes(group).collect();
+        if tabs.is_empty() {
+            return;
+        }
+        let current = tabs.iter().position(|&index| Some(index) == self.active);
+        let next = match (current, forward) {
+            (Some(current), true) => (current + 1) % tabs.len(),
+            (Some(current), false) => (current + tabs.len() - 1) % tabs.len(),
+            (None, true) => 0,
+            (None, false) => tabs.len() - 1,
+        };
+        if let Some(&index) = tabs.get(next) {
+            self.activate(index, window, cx);
         }
     }
 
@@ -3855,8 +3882,6 @@ impl Workspace {
         }
         let left_shown = self.dock_shown(Side::Left);
         let links_shown = self.dock_shown(Side::Right);
-        let left = self.dock_body(Side::Left, window, cx);
-        let right_panel = self.dock_body(Side::Right, window, cx);
         let modal = self
             .switcher
             .clone()
@@ -4037,7 +4062,7 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
             this.open_recovery(window, cx);
         }))
-        .on_action(cx.listener(|this, _: &keys::GitToggle, _, cx| this.toggle_git(cx)))
+        .on_action(cx.listener(|this, _: &keys::GitToggle, window, cx| this.toggle_git(window, cx)))
         .on_action(cx.listener(|this, _: &keys::GitOpenSettings, window, cx| this.open_git_settings(window, cx)))
         .on_action(cx.listener(|this, _: &crate::commands::actions::GitSync, _, cx| {
             this.run_git(git::Run::Sync, cx);
@@ -4126,14 +4151,24 @@ impl Workspace {
                 .children(ribbon)
                 .when(left_shown, |body| {
                     body.child(
-                        div().w(px(self.sidebar_width)).h_full().flex_shrink_0().track_focus(&self.chrome).child(left),
+                        div()
+                            .w(px(self.sidebar_width))
+                            .h_full()
+                            .flex_shrink_0()
+                            .track_focus(&self.chrome)
+                            .child(self.dock_body(Side::Left, window, cx)),
                     )
                     .child(left_splitter)
                 })
                 .child(if isolated { self.isolated_note(window, cx) } else { centre })
                 .when(links_shown, |this| {
-                    this.child(right_splitter)
-                        .child(div().w(px(self.links_width)).h_full().flex_shrink_0().child(right_panel))
+                    this.child(right_splitter).child(
+                        div().w(px(self.links_width)).h_full().flex_shrink_0().child(self.dock_body(
+                            Side::Right,
+                            window,
+                            cx,
+                        )),
+                    )
                 }),
         )
         .children(self.tab_drag_layer(cx))

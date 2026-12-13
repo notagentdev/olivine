@@ -231,6 +231,82 @@ fn a_moved_git_panel_stays_in_place_but_is_not_drawn_when_off(cx: &mut TestAppCo
     bounds(view, FILES);
 }
 
+fn set_git_from_settings(view: &mut VisualTestContext) {
+    keys(view, "secondary-,");
+    click(view, "settings-section-git");
+    repaint(view);
+    click(view, "settings-git-on");
+    repaint(view);
+    click(view, "settings-close");
+    repaint(view);
+}
+
+#[gpui::test]
+fn a_disabled_git_dock_row_leaves_no_gap(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "# A"), (".olivin/config.json", r#"{"git":{"on":true}}"#)]);
+    let (ws, view) = open(cx, &fixture, true);
+    let original = bounds(view, "dock-right-body-0");
+    drop_panel(view, "right-tab-git", at(original, 0.5, 0.1));
+    let docks = layout(view, &ws)["docks"]["right"].clone();
+    assert_eq!(docks[0]["panels"], json!(["git"]));
+    assert!(bounds(view, "dock-right-body-1").size.height < original.size.height);
+
+    set_git_from_settings(view);
+    assert_eq!(bounds(view, "dock-right-body-1"), original);
+    assert_eq!(layout(view, &ws)["docks"]["right"], docks);
+
+    set_git_from_settings(view);
+    assert!(bounds(view, "dock-right-body-1").size.height < original.size.height);
+}
+
+#[gpui::test]
+fn a_disabled_git_tab_is_deselected_and_skipped_in_both_directions(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "# A"), ("b.md", "# B"), (".olivin/config.json", r#"{"git":{"on":true}}"#)]);
+    let (root, view) = start(cx, &fixture, Launch { open: vec!["a.md".into(), "b.md".into()], ..opening(&fixture) });
+    view.simulate_resize(size(px(1500.), px(800.)));
+    repaint(view);
+    let ws = workspace(view, &root);
+    before(view, "right-tab-git", "tab-1-label");
+    let tabs = layout(view, &ws)["groups"][0]["tabs"].clone();
+    assert_eq!(tabs, json!(["a.md", {"panel": "git"}, "b.md"]));
+    assert_eq!(layout(view, &ws)["groups"][0]["active"], 1);
+
+    set_git_from_settings(view);
+    assert_eq!(layout(view, &ws)["groups"][0]["active"], 0);
+    keys(view, "secondary-alt-right");
+    assert_eq!(layout(view, &ws)["groups"][0]["active"], 2);
+    keys(view, "secondary-alt-left");
+    assert_eq!(layout(view, &ws)["groups"][0]["active"], 0);
+    assert_eq!(layout(view, &ws)["groups"][0]["tabs"], tabs);
+    advance(view, 1200);
+
+    let (ws, view) = open(cx, &fixture, false);
+    assert_eq!(layout(view, &ws)["groups"][0]["tabs"], tabs);
+    set_git_from_settings(view);
+    keys(view, "secondary-alt-right");
+    assert_eq!(layout(view, &ws)["groups"][0]["active"], 1);
+}
+
+#[gpui::test]
+fn hidden_dock_bodies_are_not_built(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "# A")]);
+    let (ws, view) = open(cx, &fixture, true);
+    assert!(Workspace::take_dock_build_count_for_test() > 0);
+    keys(view, "secondary-shift-l");
+    click(view, FILES);
+    repaint(view);
+    assert_eq!(layout(view, &ws)["docks"]["left_shown"], false);
+    assert_eq!(layout(view, &ws)["links_shown"], false);
+    Workspace::take_dock_build_count_for_test();
+    view.update(|window, _| window.refresh());
+    repaint(view);
+    assert_eq!(Workspace::take_dock_build_count_for_test(), 0);
+    click(view, FILES);
+    repaint(view);
+    bounds(view, "dock-left-body-0");
+    assert!(Workspace::take_dock_build_count_for_test() > 0);
+}
+
 #[gpui::test]
 fn dragging_a_ribbon_button_changes_its_saved_order(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "# A")]);

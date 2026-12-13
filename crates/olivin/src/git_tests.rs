@@ -5,13 +5,15 @@ use std::path::Path;
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
-use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use gpui::{
+    Entity, Modifiers, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point, px,
+};
 use olivin_vault::{Git, GitError, Vault, VaultConfig, fill, now};
 
 use crate::commands::actions;
 use crate::root::Launch;
 use crate::settings::RightTab;
-use crate::settings_view::Section;
+use crate::settings_view::{FieldId, Section};
 use crate::ui_tests::{
     Fixture, active_path, advance, bounds, click, disk, opening, repaint, selector, start, status, text, workspace,
 };
@@ -282,6 +284,31 @@ fn git_settings_initialize_and_write_origin_on_blur_and_the_vault_config(cx: &mu
 }
 
 #[gpui::test]
+fn a_remote_change_during_a_git_run_is_reported_and_reset(cx: &mut TestAppContext) {
+    let fixture = repo(false, enabled_config());
+    let git = Git::new(&fixture.root);
+    let origin = git.remote().unwrap().unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    cx.update(|window, _| window.activate_window());
+    git_settings(cx);
+
+    ws.update(cx, |ws, _| ws.set_git_busy_for_test(true));
+    let rejected = "https://example.test/other.git";
+    type_field(cx, "settings-git-remote", rejected);
+    click_on(cx, "settings-field-git-auto-minutes");
+    bounds(cx, "settings-git-remote-error");
+    assert!(status_is(cx, &ws, "Git: remote not changed while another operation is running."));
+    assert_eq!(git.remote().unwrap().as_deref(), Some(origin.as_str()));
+    let text = cx.read(|app| ws.read(app).settings_view_for_test().unwrap().read(app).text(FieldId::GitRemote, app));
+    assert_eq!(text, origin);
+
+    ws.update(cx, |ws, _| ws.set_git_busy_for_test(false));
+    type_field(cx, "settings-git-remote", rejected);
+    click_on(cx, "settings-field-git-auto-minutes");
+    assert_eq!(git.remote().unwrap().as_deref(), Some(rejected));
+}
+
+#[gpui::test]
 fn sync_saves_notes_fills_the_message_and_pushes(cx: &mut TestAppContext) {
     let mut config = enabled_config();
     config.git.message = "Vault {{date}} at {{time}}".into();
@@ -380,6 +407,30 @@ fn pull_on_open_runs_once(cx: &mut TestAppContext) {
     push_from_clone(&fixture, "update after open\n");
     advance(cx, 120_000);
     assert_eq!(disk(&fixture, "a.md"), "ready at open\n");
+}
+
+#[gpui::test]
+fn git_changes_only_draw_rows_in_the_viewport_and_open_a_scrolled_file(cx: &mut TestAppContext) {
+    let fixture = repo(false, enabled_config());
+    for i in 0..120 {
+        fs::write(fixture.root.join(format!("change-{i:03}.md")), "new note").unwrap();
+    }
+    let (ws, cx) = launch(cx, &fixture, false);
+    click_on(cx, "right-tab-git");
+    bounds(cx, "git-change-change-000.md");
+    let last = "git-change-change-119.md";
+    assert!(cx.debug_bounds(selector(last)).is_none());
+
+    let position = bounds(cx, "git-panel").center();
+    cx.simulate_event(ScrollWheelEvent {
+        position,
+        delta: ScrollDelta::Pixels(point(px(0.), px(-10_000.))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    repaint(cx);
+    click_on(cx, last);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("change-119.md"));
 }
 
 #[gpui::test]

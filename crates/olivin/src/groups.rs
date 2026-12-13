@@ -468,10 +468,15 @@ impl Workspace {
                     tab.pinned = true;
                 }
             }
-            let mut active = active.unwrap_or(start);
-            while active < self.tabs.len() && !self.load_tab(active, window, cx) {
-                self.tabs.remove(active);
-                active = start;
+            let mut active = active.filter(|&index| self.tab_available(index));
+            loop {
+                active = active.or_else(|| self.available_tab_indexes(id).next());
+                let Some(index) = active else { break };
+                if self.load_tab(index, window, cx) {
+                    break;
+                }
+                self.tabs.remove(index);
+                active = None;
             }
             if self.tabs.len() > start {
                 if previous_column != Some(group.column) {
@@ -479,7 +484,7 @@ impl Workspace {
                     columns.push(Column::new(group.share));
                 }
                 let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
-                built.active = Some(active - start);
+                built.active = active.map(|index| index - start);
                 ordered.push(built);
                 if let Some(slot) = ids.get_mut(index) {
                     *slot = Some(id);
@@ -532,6 +537,16 @@ impl Workspace {
         self.tabs.iter().enumerate().filter_map(move |(index, tab)| (tab.group == group).then_some(index))
     }
 
+    pub(super) fn tab_available(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| !matches!(tab.target, Target::Panel(panel) if !self.panel_available(panel)))
+    }
+
+    pub(super) fn available_tab_indexes(&self, group: GroupId) -> impl Iterator<Item = usize> + '_ {
+        self.tab_indexes(group).filter(|&index| self.tab_available(index))
+    }
+
     pub(super) fn tab_index(&self, group: GroupId, local: usize) -> Option<usize> {
         self.tab_indexes(group).nth(local)
     }
@@ -548,7 +563,13 @@ impl Workspace {
         while let Some(group) = self.groups.ordered.get(at) {
             let id = group.id;
             let shown = group.active.and_then(|local| self.tab_index(id, local));
-            if let Some(index) = shown
+            let available =
+                shown.filter(|&index| self.tab_available(index)).or_else(|| self.available_tab_indexes(id).next());
+            if shown != available {
+                let local = available.and_then(|index| self.tab_indexes(id).position(|candidate| candidate == index));
+                self.groups.set_active(id, local);
+            }
+            if let Some(index) = available
                 && !self.load_tab(index, window, cx)
             {
                 self.take_group_tab(index);
