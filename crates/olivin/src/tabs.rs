@@ -457,6 +457,7 @@ impl Render for TabBar {
         }
 
         div()
+            .relative()
             .flex()
             .flex_row()
             .items_end()
@@ -483,6 +484,7 @@ impl Render for TabBar {
                         named(title_bar.drag_area(div().flex_1().min_w(px(0.)).h_full()), self.selector("tab-filler"))
                     })),
             )
+            .child(olivin_ui::scrollbar("tab-scrollbar", gpui::Axis::Horizontal, &self.scroll))
             .child(
                 div().flex().items_center().flex_none().px_1().pb(px(3.)).child(
                     chrome_icon_button(self.selector("new-tab"), IconName::Add, &theme, theme.text_muted, theme.text)

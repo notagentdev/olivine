@@ -103,6 +103,7 @@ impl Render for TagsPanel {
             named(div().p(px(12.)), "no-tags").text_color(theme.text_faint).child("No tags").into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .child(
@@ -112,6 +113,7 @@ impl Render for TagsPanel {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("tags-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()

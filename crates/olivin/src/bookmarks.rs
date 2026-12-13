@@ -800,6 +800,7 @@ impl Render for BookmarksPanel {
                 .into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .px(px(PADDING))
@@ -810,6 +811,7 @@ impl Render for BookmarksPanel {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("bookmarks-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()

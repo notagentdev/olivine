@@ -969,7 +969,20 @@ impl Workspace {
             // The strips and documents must scroll by the same amount.
             let mut row = row.id(id).overflow_x_scroll().track_scroll(&self.groups.scroll);
             row.style().restrict_scroll_to_axis = Some(true);
-            row.into_any_element()
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .child(row)
+                .child(olivin_ui::scrollbar(
+                    gpui::SharedString::from(format!("{id}-bar")),
+                    gpui::Axis::Horizontal,
+                    &self.groups.scroll,
+                ))
+                .into_any_element()
         } else {
             row.overflow_hidden().into_any_element()
         }
@@ -1091,7 +1104,8 @@ impl Workspace {
         });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
-        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
+        let mut row =
+            div().relative().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(first) = column.first() else { continue };
@@ -1104,9 +1118,9 @@ impl Workspace {
                 .when(self.groups.has_columns(), |stack| stack.flex_none().w(px(*width)))
                 .when(!self.groups.has_columns(), |stack| stack.flex_1().min_w(px(0.)));
             let mut stack = stack.id(("column", first.id.0));
-            if height < minimum_column_height(column.len())
-                && let Some(column) = self.groups.columns.get(first.column)
-            {
+            let scrolling =
+                self.groups.columns.get(first.column).filter(|_| height < minimum_column_height(column.len()));
+            if let Some(column) = scrolling {
                 stack = stack.overflow_y_scroll().track_scroll(&column.scroll);
                 stack.style().restrict_scroll_to_axis = Some(true);
             }
@@ -1125,7 +1139,9 @@ impl Workspace {
                 }
                 index += 1;
             }
-            row = row.child(stack);
+            row = row.child(stack).when_some(scrolling, |row, column| {
+                row.child(olivin_ui::scrollbar(("column-bar", first.id.0), gpui::Axis::Vertical, &column.scroll))
+            });
             if first.column + 1 < widths.len() {
                 let column = first.column;
                 row = row.child(self.splitter(Splitter::Group(first.id), format!("group-splitter-{column}"), cx));

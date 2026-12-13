@@ -4,11 +4,18 @@ use gpui::{anchored, deferred, point};
 use olivin_ui::{icon, tooltip};
 
 pub(super) struct Menu {
+    scroll: gpui::ScrollHandle,
     group: GroupId,
     position: Point<Pixels>,
     items: Vec<Button>,
     palette: Option<bool>,
 }
+impl Menu {
+    fn new(group: GroupId, position: Point<Pixels>, items: Vec<Button>, palette: Option<bool>) -> Self {
+        Self { scroll: gpui::ScrollHandle::new(), group, position, items, palette }
+    }
+}
+
 struct Strip<'a> {
     group: GroupId,
     bar: &'a Bar,
@@ -33,12 +40,7 @@ impl Workspace {
                     for name in ["Appearance", "Layout"] {
                         items.push(Button { name: name.into(), ..Button::new(name, IconName::Edit) });
                     }
-                    this.toolbar.menu = Some(Menu {
-                        group: this.groups.focused(),
-                        position: window.mouse_position(),
-                        items,
-                        palette: None,
-                    });
+                    this.toolbar.menu = Some(Menu::new(this.groups.focused(), window.mouse_position(), items, None));
                     cx.notify();
                 })),
         )
@@ -108,7 +110,7 @@ impl Workspace {
                 let context = if selected { range } else { line(editor.text(), range.start) };
                 let mut items = context_tools(editor.text().get(context).unwrap_or_default(), selected);
                 items.push(Button::new("toolbar:link", IconName::Link));
-                this.toolbar.menu = Some(Menu { group, position: event.position, items, palette: None });
+                this.toolbar.menu = Some(Menu::new(group, event.position, items, None));
                 cx.notify();
             }),
         );
@@ -264,7 +266,7 @@ impl Workspace {
                         if *over {
                             let mut position = window.mouse_position();
                             position.y += px(14.);
-                            this.toolbar.menu = Some(Menu { group, position, items: Vec::new(), palette: Some(font) });
+                            this.toolbar.menu = Some(Menu::new(group, position, Vec::new(), Some(font)));
                             cx.notify();
                         }
                         this.palette_hover(*over, cx);
@@ -301,7 +303,7 @@ impl Workspace {
         if let Some(page) = ["Appearance", "Layout"].into_iter().find(|name| *name == button.id) {
             self.open_toolbar_settings(page, window, cx);
         } else if let Some(items) = &button.menu {
-            self.toolbar.menu = Some(Menu { group, position, items: items.clone(), palette: None });
+            self.toolbar.menu = Some(Menu::new(group, position, items.clone(), None));
             cx.notify();
         } else {
             self.toolbar_run(&button.id, window, cx);
@@ -333,6 +335,7 @@ impl Workspace {
         let colors = theme(cx).clone();
         let mut panel = named(menu_surface(&colors).w(px(262.)).max_h(px(420.)), "toolbar-menu")
             .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.toolbar.menu = None;
                 cx.notify();
@@ -413,7 +416,7 @@ impl Workspace {
                     .when_some(palette, |s, font| {
                         s.on_hover(cx.listener(move |this, over: &bool, _, cx| {
                             if *over {
-                                this.toolbar.menu = Some(Menu { group, position, items: vec![], palette: Some(font) });
+                                this.toolbar.menu = Some(Menu::new(group, position, Vec::new(), Some(font)));
                                 cx.notify();
                             }
                         }))
@@ -421,6 +424,11 @@ impl Workspace {
                 );
             }
         }
+        let panel = div().relative().child(panel).child(olivin_ui::scrollbar(
+            "toolbar-menu-bar",
+            gpui::Axis::Vertical,
+            &menu.scroll,
+        ));
         Some(deferred(anchored().position(position).snap_to_window().child(panel)).into_any_element())
     }
 }

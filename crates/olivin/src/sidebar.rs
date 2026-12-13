@@ -1064,6 +1064,7 @@ impl Render for Sidebar {
             )
             .child(
                 div()
+                    .relative()
                     .flex_1()
                     .overflow_hidden()
                     .px(px(PADDING))
@@ -1086,7 +1087,8 @@ impl Render for Sidebar {
                         })
                         .track_scroll(scroll)
                         .h_full(),
-                    ),
+                    )
+                    .child(olivin_ui::scrollbar("sidebar-bar", gpui::Axis::Vertical, &self.scroll)),
             )
             .child(
                 div()

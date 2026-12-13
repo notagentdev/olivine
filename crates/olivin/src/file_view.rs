@@ -191,6 +191,7 @@ fn decode(
 }
 
 pub(crate) struct FileView {
+    scroll: gpui::ScrollHandle,
     pub(super) path: VaultPath,
     root: PathBuf,
     pub(super) epub: Reader,
@@ -216,6 +217,7 @@ impl FileView {
     pub(crate) fn new(path: VaultPath, root: PathBuf, cx: &mut Context<Self>) -> Self {
         let release = cx.on_release(|this, cx| this.drop_picture(cx));
         let mut view = Self {
+            scroll: gpui::ScrollHandle::new(),
             path,
             root,
             epub: Reader::default(),
@@ -344,14 +346,21 @@ impl FileView {
                 cx.notify();
             }));
         // Centred only where it fits: a picture larger than the tab starts at the edge, so all of it can be scrolled to.
-        named(div(), "file-scroll")
+        let image = named(div(), "file-scroll")
             .size_full()
             .flex()
             .p(px(MARGIN))
             .overflow_scroll()
+            .track_scroll(&self.scroll)
             .when(width + 2. * MARGIN <= self.tab.0, |scroller| scroller.justify_center())
             .when(height + 2. * MARGIN <= self.tab.1, |scroller| scroller.items_center())
-            .child(shown)
+            .child(shown);
+        div()
+            .relative()
+            .size_full()
+            .child(image)
+            .child(olivin_ui::scrollbar("file-vertical", gpui::Axis::Vertical, &self.scroll))
+            .child(olivin_ui::scrollbar("file-horizontal", gpui::Axis::Horizontal, &self.scroll))
             .into_any_element()
     }
 
