@@ -5941,6 +5941,15 @@ issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), t
 - `EpubEvent { OpenLink(String), OpenExternal(String), Copy(String), PositionChanged { chapter, offset } }`;
   `set_position(chapter, offset)`; `set_highlights(Vec<(usize, String)>)` for passages quoted by notes.
 
+### olivin-editor: what the reader needs (built with the reader)
+
+- `Embed::ImageBytes(Arc<[u8]>)`: a picture given as bytes (from a book), drawn like `Embed::Image`.
+- `Editor::set_highlights(&mut self, ranges: Vec<Range<usize>>, cx)`: passages marked with `theme.highlight`, in byte
+  ranges of the text, in every mode; an empty list removes them.
+- `Editor::top_offset(&self) -> usize`: the byte offset of the first visible line.
+- `Editor::scroll_to_offset(&mut self, offset: usize, cx)`: scrolls so that the line of `offset` is the first visible
+  line, in every mode, without moving the caret or the selection.
+
 ### olivin: the EPUB tab (after the view)
 
 An `.epub` opens in a file tab with `EpubView`; the position of each book is kept in `<vault>/.olivin/` and restored
