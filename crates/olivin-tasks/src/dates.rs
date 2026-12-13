@@ -122,8 +122,8 @@ pub fn parse_range(text: &str, today: NaiveDate) -> Option<(NaiveDate, NaiveDate
                 "year" => 12,
                 _ => 0,
             };
-            if length != 0 {
-                let date = NaiveDate::from_ymd_opt(today.year(), today.month0() / length * length + 1, 1)?;
+            if let Some(period_index) = today.month0().checked_div(length) {
+                let date = NaiveDate::from_ymd_opt(today.year(), period_index * length + 1, 1)?;
                 return period(months(date, n * i32::try_from(length).ok()?)?, length);
             }
         }
