@@ -66,6 +66,14 @@ fn board_inherits_and_emits_only_overrides(cx: &mut TestAppContext) {
     assert_eq!(*events.borrow(), vec![KanbanEvent::SettingsChanged(Map::from_iter([("future".into(), 1.into())]))]);
     click(&form, cx, "show-checkboxes");
     assert!(!board.read_with(cx, |b, _| b.settings.show_checkboxes));
+    click(&form, cx, "olivin-completed-date");
+    assert!(board.read_with(cx, |b, _| b.settings.completed_date));
+    click(&form, cx, "olivin-card-colors");
+    assert!(board.read_with(cx, |b, _| b.settings.card_colors));
+    click(&form, cx, "olivin-lane-wrap");
+    assert!(board.read_with(cx, |b, _| b.settings.lane_wrap));
+    click(&form, cx, "olivin-swimlanes-tag");
+    assert_eq!(board.read_with(cx, |b, _| b.settings.swimlanes), settings::Swimlanes::Tag);
     click(&form, cx, "close");
     assert!(board.read_with(cx, |b, _| b.preferences.is_none()));
 }

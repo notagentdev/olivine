@@ -241,17 +241,105 @@ fn check_destination(board: &Board, to: Address) -> Result<(), OpError> {
     Ok(())
 }
 
-fn receive(lane: &mut Lane, pos: usize, mut card: Card, was_complete: bool) {
+/// Empty values denote the ungrouped row. Only real Markdown tags and Tasks signs are editable.
+pub fn change_swimlane(
+    board: &mut Board,
+    at: Address,
+    mode: crate::settings::Swimlanes,
+    from: &str,
+    to: &str,
+) -> Result<(), OpError> {
+    use crate::settings::Swimlanes;
+    let card = card_mut(board, at)?;
+    if from == to || mode == Swimlanes::None {
+        return Ok(());
+    }
+    let mut ranges = Vec::new();
+    let mut replacement = to.to_owned();
+    if mode == Swimlanes::Tag {
+        if !to.is_empty() {
+            replacement.insert(0, '#');
+        }
+        for span in olivin_markdown::syntax(&card.text).spans {
+            if span.kind == olivin_markdown::SpanKind::Tag
+                && let Some(tag) = card.text.get(span.range.clone()).and_then(|s| s.strip_prefix('#'))
+            {
+                if tag == to {
+                    replacement.clear();
+                }
+                if to.is_empty() || tag == from {
+                    ranges.push(span.range);
+                }
+            }
+        }
+    } else {
+        ranges.extend(
+            crate::projection::facts(card, "@", "@@")
+                .tasks
+                .into_iter()
+                .filter(|f| f.key == "priority")
+                .map(|f| f.range),
+        );
+    }
+    if ranges.is_empty() && !replacement.is_empty() {
+        let end = card.text.find('\n').unwrap_or(card.text.len());
+        card.text.insert_str(end, &format!(" {replacement}"));
+    } else {
+        ranges.sort_by_key(|r| r.start);
+        for mut range in ranges.into_iter().rev() {
+            if replacement.is_empty() && card.text.get(..range.start).is_some_and(|s| s.ends_with(' ')) {
+                range.start -= 1;
+            }
+            if card.text.get(range.clone()).is_some() {
+                card.text.replace_range(range, &replacement);
+                replacement.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stamp(card: &mut Card, today: Option<chrono::NaiveDate>) {
+    let Some(today) = today else { return };
+    let done = crate::projection::facts(card, "@", "@@").tasks.into_iter().find(|f| f.key == "done");
+    if card.status == ' ' {
+        if let Some(field) = done {
+            let mut range = field.range;
+            if card.text.get(..range.start).is_some_and(|s| s.ends_with(' ')) {
+                range.start -= 1;
+            }
+            card.text.replace_range(range, "");
+        }
+    } else if done.is_none() {
+        // Tasks metadata belongs to the task line, not a nested checklist.
+        let end = card.text.find('\n').unwrap_or(card.text.len());
+        card.text.insert_str(end, &format!(" ✅ {today}"));
+    }
+}
+
+fn receive(lane: &mut Lane, pos: usize, mut card: Card, was_complete: bool, today: Option<chrono::NaiveDate>) {
     if lane.complete {
         card.status = 'x';
     } else if was_complete {
         card.status = ' ';
+    }
+    if lane.complete || was_complete {
+        stamp(&mut card, today);
     }
     lane.cards.insert(pos, card);
 }
 
 /// A drop at the old length of the same lane also means bottom.
 pub fn move_card(board: &mut Board, from: Address, to: Address) -> Result<(), OpError> {
+    move_card_dated(board, from, to, None)
+}
+
+pub fn move_card_dated(
+    board: &mut Board,
+    from: Address,
+    to: Address,
+    today: Option<chrono::NaiveDate>,
+) -> Result<(), OpError> {
     check_destination(board, to)?;
     let complete = lane_mut(board, from.0)?.complete;
     let card = delete_card(board, from)?;
@@ -259,22 +347,37 @@ pub fn move_card(board: &mut Board, from: Address, to: Address) -> Result<(), Op
     if from.0 == to.0 {
         lane.cards.insert(to.1.min(lane.cards.len()), card);
     } else {
-        receive(lane, to.1, card, complete);
+        receive(lane, to.1, card, complete, today);
     }
     Ok(())
 }
 
 pub fn transfer_card(board: &mut Board, from: Address, target: &mut Board, to: Address) -> Result<(), OpError> {
+    transfer_card_dated(board, from, target, to, None)
+}
+
+pub fn transfer_card_dated(
+    board: &mut Board,
+    from: Address,
+    target: &mut Board,
+    to: Address,
+    today: Option<chrono::NaiveDate>,
+) -> Result<(), OpError> {
     check_destination(target, to)?;
     let complete = lane_mut(board, from.0)?.complete;
     let card = delete_card(board, from)?;
-    receive(lane_mut(target, to.0)?, to.1, card, complete);
+    receive(lane_mut(target, to.0)?, to.1, card, complete, today);
     Ok(())
 }
 
 pub fn toggle_card(board: &mut Board, at: Address) -> Result<(), OpError> {
+    toggle_card_dated(board, at, None)
+}
+
+pub fn toggle_card_dated(board: &mut Board, at: Address, today: Option<chrono::NaiveDate>) -> Result<(), OpError> {
     let card = card_mut(board, at)?;
     card.status = if card.status == ' ' { 'x' } else { ' ' };
+    stamp(card, today);
     Ok(())
 }
 

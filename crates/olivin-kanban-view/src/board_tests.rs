@@ -132,6 +132,22 @@ fn empty_board_repeated_add_edit_cancel_layout_and_header(cx: &mut TestAppContex
     ui.click("settings");
 }
 #[gpui::test]
+fn click_away_saves_before_another_edit(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.click("add-0");
+    ui.input("Keep me");
+    ui.double("head-1");
+    assert_eq!(ui.board().lanes[0].cards[2].text, "Keep me");
+    ui.input(" now");
+    ui.click("end");
+    assert_eq!(ui.board().lanes[1].title, "Done now");
+    ui.click("add-list");
+    ui.click("head-0");
+    assert_eq!(ui.board().lanes.len(), 2);
+    assert!(ui.cx.update(|_, cx| ui.entity.read(cx).board_state.form.is_none()));
+}
+
+#[gpui::test]
 fn card_multiline_submit_edit_split_and_move(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings::default(), cx);
     ui.click("foot-1");
@@ -230,6 +246,109 @@ fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
     ui.card_menu("Archive card");
     assert_eq!(ui.board().archive.len(), 2);
 }
+#[gpui::test]
+fn card_bar_prefers_first_rule_then_priority(cx: &mut TestAppContext) {
+    use olivin_kanban::settings::TagColor;
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "#later #first 🔺".into();
+    let settings = Settings {
+        card_colors: true,
+        tag_colors: vec![
+            TagColor { tag_key: "#first".into(), color: "#ff0000".into(), background_color: String::new() },
+            TagColor { tag_key: "later".into(), color: "#000000".into(), background_color: String::new() },
+        ],
+        ..Settings::default()
+    };
+    let ui = open(board.clone(), settings.clone(), cx);
+    ui.cx.update(|_, cx| {
+        let mut f = super::project(&board.lanes[0].cards[0], &settings);
+        assert_eq!(super::card_color(&f, &settings, cx), Some(gpui::rgb(0xff0000).into()));
+        f.tags.clear();
+        assert_eq!(super::card_color(&f, &settings, cx), Some(super::theme(cx).error));
+        assert_eq!(super::card_color(&f, &Settings::default(), cx), None);
+    });
+}
+
+#[gpui::test]
+fn wrap_reflows_lanes_on_resize(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { lane_wrap: true, ..Settings::default() }, cx);
+    assert_eq!(ui.center("head-0").y, ui.center("head-1").y);
+    let narrow = size(px(500.), px(840.));
+    ui.cx.simulate_resize(narrow);
+    ui.cx.draw(point(px(0.), px(0.)), narrow, |_, _| AnyView::from(ui.entity.clone()));
+    assert!(ui.center("head-1").y > ui.center("foot-0").y);
+    assert_eq!(ui.center("head-0").x, ui.center("head-1").x);
+}
+
+#[gpui::test]
+fn swimlanes_fold_and_change_tags_and_priority_on_drop(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "First #a 🔼".into();
+    board.lanes[0].cards[1].text = "Second #b 🔽".into();
+    let mut ui = open(board, Settings::default(), cx);
+    ui.click("Swimlanes");
+    ui.click("Tag");
+    assert_eq!(ui.board().settings["olivin-swimlanes"], "tag");
+    let before = ui.center("#b");
+    ui.click("#a");
+    assert!(ui.center("#b").y < before.y);
+    ui.click("#a");
+    ui.drag("card-0-0", "foot-1-b");
+    assert_eq!(ui.board().lanes[1].cards[0].text, "First #b 🔼");
+    ui.drag("card-1-0", "foot-1-");
+    assert_eq!(ui.board().lanes[1].cards[0].text, "First 🔼");
+    ui.click("Swimlanes");
+    ui.click("Priority");
+    ui.drag("card-1-0", "foot-0-🔽");
+    assert_eq!(ui.board().lanes[0].cards[1].text, "First 🔽");
+    ui.click("Swimlanes");
+    ui.click("None");
+    assert!(!ui.board().settings.contains_key("olivin-swimlanes"));
+}
+
+#[gpui::test]
+fn completion_date_on_click_and_drag(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { completed_date: true, show_checkboxes: true, ..Settings::default() }, cx);
+    let stamp = format!(" ✅ {}", super::Local::now().date_naive());
+    ui.click("toggle-0-0");
+    assert!(ui.board().lanes[0].cards[0].text.ends_with(&stamp));
+    ui.click("toggle-0-0");
+    assert_eq!(ui.board(), sample());
+    ui.drag("card-0-0", "foot-1");
+    assert!(ui.board().lanes[1].cards[0].text.ends_with(&stamp));
+    ui.drag("card-1-0", "card-0-0");
+    assert_eq!(ui.board(), sample());
+}
+
+#[gpui::test]
+fn tag_filter_unions_counts_and_intersects_search(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[1].text = "Ant #work #work".into();
+    let mut ui = open(board.clone(), Settings::default(), cx);
+    let full = ui.center("foot-0");
+    ui.click("Filter by tag");
+    ui.click("#gh (1)");
+    ui.click("#work (1)");
+    ui.click("Done");
+    assert_eq!(ui.center("foot-0"), full);
+    ui.click("Filter by tag");
+    ui.click("#work (1)");
+    ui.click("Done");
+    let one = ui.center("foot-0");
+    assert!(one.y < full.y);
+    ui.click("search");
+    ui.input("Ant");
+    ui.cx.executor().advance_clock(Duration::from_millis(260));
+    ui.cx.run_until_parked();
+    ui.paint();
+    let empty = ui.center("foot-0");
+    assert!(empty.y < one.y);
+    ui.click("Clear tags");
+    assert!(ui.center("foot-0").y > empty.y);
+    assert_eq!(ui.board(), board);
+    assert!(ui.events.borrow().is_empty());
+}
+
 #[gpui::test]
 fn search_filter_cancel_and_local_tags(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings { tag_action: TagAction::Kanban, ..Settings::default() }, cx);

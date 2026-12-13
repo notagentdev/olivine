@@ -7,7 +7,7 @@ use olivin_kanban::{
     BoardFormat, Card, Lane,
     ops::{self, Address, Side},
     projection::{self, CardFacts},
-    settings::{self, InsertionMethod, MetadataPosition, NewLineTrigger, Settings, TagAction},
+    settings::{self, InsertionMethod, MetadataPosition, NewLineTrigger, Settings, Swimlanes, TagAction},
 };
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, IconName as Icon, RADIUS_M, RADIUS_S, icon, icon_button, theme};
 use std::{
@@ -19,10 +19,14 @@ use std::{
 #[derive(Default)]
 pub struct State {
     form: Option<Form>,
+    picker_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     menu: Option<Menu>,
     search: Option<Entity<Editor>>,
+    pub(crate) filter_tags: BTreeSet<String>,
     debounce: Option<Task<()>>,
-    readers: BTreeMap<Address, Entity<Editor>>,
+    readers: BTreeMap<(Address, String), Entity<Editor>>,
+    folded: BTreeSet<String>,
+    active_row: String,
     sorts: BTreeMap<usize, (Sort, bool)>,
     scroll: ScrollHandle,
     stacks: BTreeMap<usize, ScrollHandle>,
@@ -53,6 +57,8 @@ struct Picker {
 }
 #[derive(Clone, Copy)]
 enum Menu {
+    Swimlanes,
+    Tags,
     Lane(usize),
     Card(Address),
     Confirm(Destructive),
@@ -110,6 +116,10 @@ fn project(card: &Card, s: &Settings) -> CardFacts {
 }
 
 impl KanbanView {
+    pub(crate) fn completion_date(&self) -> Option<NaiveDate> {
+        self.settings.completed_date.then(|| Local::now().date_naive())
+    }
+
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.board_state.menu = None;
         self.board_state.form = None;
@@ -121,6 +131,7 @@ impl KanbanView {
     }
 
     fn start(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
         let mut complete = false;
         let text = match target {
             Target::Lane(i) => {
@@ -151,7 +162,11 @@ impl KanbanView {
         })
         .detach();
         let handle = match target {
-            Target::NewCard((i, _)) | Target::Card((i, _)) if self.board.format == BoardFormat::Board => {
+            Target::NewCard((i, _)) | Target::Card((i, _))
+                if self.board.format == BoardFormat::Board
+                    && self.settings.swimlanes == Swimlanes::None
+                    && !self.settings.lane_wrap =>
+            {
                 self.board_state.stacks.entry(i).or_default().clone()
             }
             _ => self.board_state.scroll.clone(),
@@ -162,14 +177,17 @@ impl KanbanView {
         cx.notify();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.board_state.form else { return };
         let text = form.editor.read(cx).text().trim().to_owned();
         if text.is_empty() {
+            self.cancel(window, cx);
             return;
         }
         let target = form.target;
         let complete = form.complete;
+        let mode = self.settings.swimlanes;
+        let group = self.board_state.active_row.clone();
         let result = self.edit(cx, |b| match target {
             Target::Lane(i) | Target::NewLane(i) => {
                 let (title, limit) = text
@@ -195,19 +213,19 @@ impl KanbanView {
                     let at = ops::insert_card(b, (i, j), Side::Before)?;
                     ops::edit_card(b, at, text)?;
                 }
-                Ok(())
+                ops::change_swimlane(b, (i, j), mode, "", &group)
             }
         });
         if result.is_ok() {
-            if let Target::NewLane(i) = target {
+            self.cancel(window, cx);
+            if repeat && let Target::NewLane(i) = target {
                 self.start(Target::NewLane(i + 1), window, cx);
-            } else {
-                self.cancel(window, cx);
             }
         }
     }
 
     fn find(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
         self.cancel(window, cx);
         self.search.clone_from(&query);
         let field = cx.new(|cx| Editor::single_line(query, "Search board", cx));
@@ -368,7 +386,25 @@ fn header(view: &KanbanView, cx: &mut Context<KanbanView>) -> impl IntoElement {
             );
         }
     }
-    bar
+    let active = !view.board_state.filter_tags.is_empty();
+    bar.child(
+        button("Filter by tag", cx)
+            .when(active, |d| d.bg(theme(cx).selection))
+            .on_click(cx.listener(|v, _, w, cx| v.popup(Menu::Tags, w, cx))),
+    )
+    .when(view.board.format == BoardFormat::Board, |bar| {
+        bar.child(
+            button("Swimlanes", cx)
+                .when(view.settings.swimlanes != Swimlanes::None, |d| d.bg(theme(cx).selection))
+                .on_click(cx.listener(|v, _, w, cx| v.popup(Menu::Swimlanes, w, cx))),
+        )
+    })
+    .when(active, |bar| {
+        bar.child(button("Clear tags", cx).on_click(cx.listener(|v, _, _, cx| {
+            v.board_state.filter_tags.clear();
+            cx.notify();
+        })))
+    })
 }
 
 impl KanbanView {
@@ -388,7 +424,7 @@ impl KanbanView {
     }
 
     fn layout(&mut self, format: BoardFormat, window: &mut Window, cx: &mut Context<Self>) {
-        self.board_state.form = None;
+        self.submit(false, window, cx);
         window.focus(&self.focus);
         if self.board.format != format {
             let _ = self.edit(cx, |b| {
@@ -433,6 +469,45 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .shadow_lg()
         .occlude();
     match menu {
+        Menu::Swimlanes => {
+            for (name, mode) in [("None", Swimlanes::None), ("Tag", Swimlanes::Tag), ("Priority", Swimlanes::Priority)]
+            {
+                list = list.child(
+                    option(name, cx, move |v, _, cx| {
+                        v.settings.swimlanes = mode;
+                        let key = "olivin-swimlanes";
+                        v.board.settings.remove(key);
+                        if let Some(value) = settings::overrides(&v.settings, &v.global).remove(key) {
+                            v.board.settings.insert(key.into(), value);
+                        }
+                        v.board_state.folded.clear();
+                        cx.emit(KanbanEvent::SettingsChanged(v.board.settings.clone()));
+                    })
+                    .when(view.settings.swimlanes == mode, |d| d.bg(theme(cx).selection)),
+                );
+            }
+        }
+        Menu::Tags => {
+            let mut counts = BTreeMap::new();
+            for card in view.board.lanes.iter().flat_map(|lane| &lane.cards) {
+                for tag in project(card, &view.settings).tags.into_iter().collect::<BTreeSet<_>>() {
+                    *counts.entry(tag).or_insert(0) += 1;
+                }
+            }
+            for (tag, count) in counts {
+                list = list.child(
+                    button(format!("#{tag} ({count})"), cx)
+                        .flex_shrink_0()
+                        .when(view.board_state.filter_tags.contains(&tag), |d| d.bg(theme(cx).selection))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if !v.board_state.filter_tags.remove(&tag) {
+                                v.board_state.filter_tags.insert(tag.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
         Menu::Confirm(action) => {
             list = list
                 .child("Are you sure?")
@@ -503,7 +578,8 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
                     };
                     for (name, pos) in targets {
                         list = list.child(option(name, cx, move |v, _, cx| {
-                            let _ = v.edit(cx, |b| ops::move_card(b, at, (k, pos)));
+                            let today = v.completion_date();
+                            let _ = v.edit(cx, |b| ops::move_card_dated(b, at, (k, pos), today));
                         }));
                     }
                 }
@@ -550,7 +626,7 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .items_center()
         .occlude()
         .bg(theme(cx).scrim)
-        .child(list.child(option("Cancel", cx, |_, _, _| {})))
+        .child(list.child(option(if matches!(menu, Menu::Tags) { "Done" } else { "Cancel" }, cx, |_, _, _| {})))
 }
 
 fn typed_picker(editor: &Editor, s: &Settings) -> Option<Picker> {
@@ -639,7 +715,7 @@ impl KanbanView {
             if f.picker.is_some() {
                 self.choose(cx);
             } else if modified == (self.settings.new_line_trigger == NewLineTrigger::Enter) {
-                self.submit(w, cx);
+                self.submit(true, w, cx);
             } else {
                 f.editor.update(cx, |e, cx| e.insert("\n", cx));
             }
@@ -713,7 +789,8 @@ struct Drag<T> {
     from: T,
     label: String,
 }
-fn draggable<T: Copy + 'static>(el: Stateful<Div>, from: T, label: &str, cx: &Context<KanbanView>) -> Stateful<Div> {
+type CardDrag = Drag<(Address, String)>;
+fn draggable<T: Clone + 'static>(el: Stateful<Div>, from: T, label: &str, cx: &Context<KanbanView>) -> Stateful<Div> {
     el.on_drag(Drag { source: cx.weak_entity(), from, label: label.into() }, |drag, _, window, cx| {
         if let Some(view) = drag.source.upgrade() {
             window.focus(&view.focus_handle(cx));
@@ -764,18 +841,27 @@ fn lane_drop(el: Stateful<Div>, i: usize, vertical: bool, cx: &mut Context<Kanba
         cx.stop_propagation();
     }))
 }
-fn card_drop(el: Stateful<Div>, to: Address, cx: &mut Context<KanbanView>) -> Stateful<Div> {
-    el.drag_over::<Drag<Address>>(|d, _, _, cx| d.border_t_2().border_color(theme(cx).accent)).on_drop(cx.listener(
-        move |v, drag: &Drag<Address>, _, cx| {
-            let from = drag.from;
+fn card_drop(el: Stateful<Div>, to: Address, group: &str, cx: &mut Context<KanbanView>) -> Stateful<Div> {
+    let group = group.to_owned();
+    el.drag_over::<CardDrag>(|d, _, _, cx| d.border_t_2().border_color(theme(cx).accent)).on_drop(cx.listener(
+        move |v, drag: &CardDrag, _, cx| {
+            let (from, ref old) = drag.from;
+            let mode = if v.board.format == BoardFormat::Board { v.settings.swimlanes } else { Swimlanes::None };
+            let today = v.completion_date();
             if drag.source == cx.weak_entity() {
                 let to = (to.0, to.1 - usize::from(from.0 == to.0 && from.1 < to.1));
-                if from != to {
-                    let _ = v.edit(cx, |b| ops::move_card(b, from, to));
+                if from != to || old != &group {
+                    let _ = v.edit(cx, |b| {
+                        ops::move_card_dated(b, from, to, today)?;
+                        ops::change_swimlane(b, to, mode, old, &group)
+                    });
                 }
-            } else if let Ok(Ok(())) =
-                drag.source.update(cx, |source, cx| source.edit(cx, |b| ops::transfer_card(b, from, &mut v.board, to)))
-            {
+            } else if let Ok(Ok(())) = drag.source.update(cx, |source, cx| {
+                source.edit(cx, |b| {
+                    ops::transfer_card_dated(b, from, &mut v.board, to, today)?;
+                    ops::change_swimlane(&mut v.board, to, mode, old, &group)
+                })
+            }) {
                 cx.emit(KanbanEvent::Changed(v.board.clone()));
                 cx.notify();
             }
@@ -815,9 +901,12 @@ fn markdown(card: &Card, f: &CardFacts, s: &Settings) -> String {
     if s.inline_metadata_position != MetadataPosition::Body {
         remove.extend(f.inline.iter().map(|t| t.range.clone()));
     }
-    if s.move_task_metadata {
-        remove.extend(f.tasks.iter().map(|t| t.range.clone()));
-    }
+    remove.extend(
+        f.tasks
+            .iter()
+            .filter(|t| s.move_task_metadata || (s.completed_date && t.key == "done"))
+            .map(|t| t.range.clone()),
+    );
     remove.sort_by_key(|r| r.start);
     let mut end = text.len();
     for r in remove.into_iter().rev() {
@@ -852,8 +941,15 @@ fn open_link(link: &olivin_core::Link, new_tab: bool, cx: &mut Context<KanbanVie
     }
     cx.emit(KanbanEvent::OpenLink { target, new_tab });
 }
-fn reader(view: &mut KanbanView, at: Address, text: String, cx: &mut Context<KanbanView>) -> Entity<Editor> {
-    if let Some(editor) = view.board_state.readers.get(&at)
+fn reader(
+    view: &mut KanbanView,
+    at: Address,
+    group: &str,
+    text: String,
+    cx: &mut Context<KanbanView>,
+) -> Entity<Editor> {
+    let key = (at, group.to_owned());
+    if let Some(editor) = view.board_state.readers.get(&key)
         && editor.read(cx).text() == text
     {
         return editor.clone();
@@ -884,17 +980,39 @@ fn reader(view: &mut KanbanView, at: Address, text: String, cx: &mut Context<Kan
         _ => {}
     })
     .detach();
-    view.board_state.readers.insert(at, editor.clone());
+    view.board_state.readers.insert(key, editor.clone());
     editor
 }
 fn color(d: Stateful<Div>, fg: Option<&str>, bg: Option<&str>) -> Stateful<Div> {
     d.when_some(fg.and_then(|c| Rgba::try_from(c).ok()), |d, c| d.text_color(c))
         .when_some(bg.and_then(|c| Rgba::try_from(c).ok()), |d, c| d.bg(c))
 }
+fn card_color(f: &CardFacts, s: &Settings, cx: &App) -> Option<Hsla> {
+    if !s.card_colors {
+        return None;
+    }
+    if let Some(rule) =
+        s.tag_colors.iter().find(|rule| f.tags.iter().any(|tag| tag == rule.tag_key.trim_start_matches('#')))
+    {
+        return Rgba::try_from(rule.color.as_str())
+            .or_else(|_| Rgba::try_from(rule.background_color.as_str()))
+            .ok()
+            .map(Into::into);
+    }
+    let t = theme(cx);
+    match f.priority()? {
+        "🔺" | "⏫" => Some(t.error),
+        "🔼" => Some(t.warning),
+        "🔽" | "⏬" => Some(t.success),
+        _ => None,
+    }
+}
+
 fn card_element(
     view: &mut KanbanView,
     at: Address,
     card: &Card,
+    group: &str,
     complete: bool,
     cx: &mut Context<KanbanView>,
 ) -> Option<Stateful<Div>> {
@@ -908,7 +1026,9 @@ fn card_element(
             .collect();
     }
     let moment = display(&mut f, &view.settings);
-    if !projection::matches(card, &f, &view.search) {
+    let tags = &view.board_state.filter_tags;
+    if !(tags.is_empty() || f.tags.iter().any(|tag| tags.contains(tag))) || !projection::matches(card, &f, &view.search)
+    {
         return None;
     }
     let t = theme(cx).clone();
@@ -916,7 +1036,7 @@ fn card_element(
     let text = markdown(card, &f, &view.settings);
     let chars = ((view.settings.lane_width - 48.) / 7.).max(8.) as usize;
     let lines: usize = text.lines().map(|l| l.chars().count().div_ceil(chars).max(1)).sum();
-    let editor = reader(view, at, text, cx);
+    let editor = reader(view, at, group, text, cx);
     let s = &view.settings;
     let mut controls = row().justify_end();
     if s.show_checkboxes || complete {
@@ -934,7 +1054,8 @@ fn card_element(
                     if archive || e.modifiers().secondary() {
                         v.archive(Some(at), None, cx);
                     } else {
-                        let _ = v.edit(cx, |b| ops::toggle_card(b, at));
+                        let today = v.completion_date();
+                        let _ = v.edit(cx, |b| ops::toggle_card_dated(b, at, today));
                     }
                     cx.stop_propagation();
                 }),
@@ -954,6 +1075,9 @@ fn card_element(
         .id(("card", j))
         .debug_selector(|| format!("card-{i}-{j}"))
         .group("card")
+        .when_some(card_color(&f, s, cx), |d, color| {
+            d.relative().child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(color))
+        })
         .hover(move |d| d.border_color(t.accent))
         .on_mouse_down(MouseButton::Right, cx.listener(move |v, _, w, cx| v.popup(Menu::Card(at), w, cx)))
         .on_mouse_down(
@@ -1029,11 +1153,14 @@ fn card_element(
             el = el.child(button("Edit time", cx).on_click(cx.listener(move |v, _, w, cx| v.pick(at, true, w, cx))));
         }
     }
+    for field in f.tasks.iter().filter(|t| s.completed_date && t.key == "done") {
+        el = el.child(row().text_color(t.text_muted).child("✅").child(field.value.clone()));
+    }
     for field in f
         .inline
         .iter()
         .filter(|_| s.inline_metadata_position != MetadataPosition::Body)
-        .chain(f.tasks.iter().filter(|_| s.move_task_metadata))
+        .chain(f.tasks.iter().filter(|t| s.move_task_metadata && !(s.completed_date && t.key == "done")))
     {
         el = el.child(row().text_color(t.text_muted).child(field.key.clone()).child(field.value.clone()));
     }
@@ -1041,12 +1168,20 @@ fn card_element(
         el = el
             .child(row().text_color(t.text_muted).when(!field.hide_label, |d| d.child(field.label)).child(field.value));
     }
-    Some(card_drop(draggable(el, at, &card.text, cx), at, cx))
+    Some(card_drop(draggable(el, (at, group.to_owned()), &card.text, cx), at, group, cx))
 }
 
-fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<KanbanView>) -> Stateful<Div> {
+fn lane_element(
+    view: &mut KanbanView,
+    i: usize,
+    lane: &Lane,
+    group: &str,
+    members: Option<&BTreeSet<Address>>,
+    cx: &mut Context<KanbanView>,
+) -> Stateful<Div> {
     let t = theme(cx).clone();
     let list = view.board.format == BoardFormat::List;
+    let scroll_stack = !list && members.is_none() && !view.settings.lane_wrap;
     let compact = view.settings.new_card_insertion_method == InsertionMethod::PrependCompact;
     let count = lane.cards.len();
     let collapsed = ops::collapsed(&view.board, i).unwrap_or_default();
@@ -1060,8 +1195,8 @@ fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<K
         .rounded(RADIUS_M)
         .w(px(view.settings.lane_width as f32))
         .when(list && view.settings.full_list_lane_width, |d| d.w_full())
-        .when(!list, |d| d.max_h_full())
-        .drag_over::<Drag<Address>>(move |d, _, _, _| d.bg(t.surface_hover));
+        .when(scroll_stack, |d| d.max_h_full())
+        .drag_over::<CardDrag>(move |d, _, _, _| d.bg(t.surface_hover));
     let chevron = icon_button("collapse", if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, cx)
         .debug_selector(|| format!("collapse-{i}"))
         .on_click(cx.listener(move |v, _, _, cx| {
@@ -1074,7 +1209,7 @@ fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<K
                 .text_color(t.text_muted)
                 .child(lane.title.chars().map(|c| c.to_string()).collect::<Vec<_>>().join("\n")),
         );
-        return lane_drop(card_drop(draggable(lane_box, i, &lane.title, cx), new, cx), i, list, cx);
+        return lane_drop(card_drop(draggable(lane_box, i, &lane.title, cx), new, group, cx), i, list, cx);
     }
     let mut head = row()
         .id("head")
@@ -1114,8 +1249,9 @@ fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<K
             .debug_selector(|| format!("menu-{i}"))
             .on_click(cx.listener(move |v, _, w, cx| v.popup(Menu::Lane(i), w, cx))),
     );
-    let target = view.board_state.form.as_ref().map(|f| f.target);
-    if let Some(f) = &view.board_state.form
+    let form = view.board_state.form.as_ref().filter(|_| group == view.board_state.active_row);
+    let target = form.map(|f| f.target);
+    if let Some(f) = form
         && f.target == Target::Lane(i)
     {
         lane_box = lane_box.child(form_element(f, cx));
@@ -1123,27 +1259,30 @@ fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<K
         lane_box = lane_box.child(draggable(head, i, &lane.title, cx));
     }
     let handle = view.board_state.stacks.entry(i).or_default().clone();
-    let mut stack = column().id("stack").min_h(px(18.)).when(!list, |d| {
-        d.overflow_y_scroll()
-            .track_scroll(&handle)
-            .on_drag_move::<Drag<Address>>(move |e, w, _| scroll_edge(&handle, e, w))
+    let mut stack = column().id("stack").min_h(px(18.)).when(scroll_stack, |d| {
+        d.overflow_y_scroll().track_scroll(&handle).on_drag_move::<CardDrag>(move |e, w, _| scroll_edge(&handle, e, w))
     });
     for j in 0..=count {
         let at = (i, j);
-        if let Some(f) = &view.board_state.form
-            && (f.target == Target::NewCard(at) || f.target == Target::Card(at))
+        if (target == Some(Target::NewCard(at)) || target == Some(Target::Card(at)))
+            && let Some(f) = &view.board_state.form
         {
             stack = stack.child(form_element(f, cx));
         }
         if target != Some(Target::Card(at))
             && let Some(card) = lane.cards.get(j)
-            && let Some(el) = card_element(view, at, card, lane.complete, cx)
+            && members.is_none_or(|m| m.contains(&at))
+            && let Some(el) = card_element(view, at, card, group, lane.complete, cx)
         {
             stack = stack.child(el);
         }
     }
-    let mut foot =
-        row().id("foot").debug_selector(|| format!("foot-{i}")).min_h(px(16.)).flex_shrink_0().text_color(t.text_muted);
+    let mut foot = row()
+        .id("foot")
+        .debug_selector(|| if members.is_some() { format!("foot-{i}-{group}") } else { format!("foot-{i}") })
+        .min_h(px(16.))
+        .flex_shrink_0()
+        .text_color(t.text_muted);
     if adding && !compact {
         foot = foot
             .cursor_pointer()
@@ -1151,12 +1290,74 @@ fn lane_element(view: &mut KanbanView, i: usize, lane: &Lane, cx: &mut Context<K
             .child("New")
             .on_click(cx.listener(move |v, _, w, cx| v.start(Target::NewCard(new), w, cx)));
     }
-    lane_box = lane_box.child(stack).child(card_drop(foot, (i, count), cx));
+    lane_box = lane_box.child(stack).child(card_drop(foot, (i, count), group, cx));
     lane_drop(lane_box, i, list, cx)
+}
+
+fn swimlanes(view: &mut KanbanView, mut body: Stateful<Div>, cx: &mut Context<KanbanView>) -> Stateful<Div> {
+    let tags = view.settings.swimlanes == Swimlanes::Tag;
+    let lanes = view.board.lanes.clone();
+    let mut groups = BTreeMap::<String, BTreeSet<Address>>::new();
+    for (i, lane) in lanes.iter().enumerate() {
+        for (j, card) in lane.cards.iter().enumerate() {
+            let facts = project(card, &view.settings);
+            if tags && !facts.tags.is_empty() {
+                for tag in facts.tags {
+                    groups.entry(tag).or_default().insert((i, j));
+                }
+            } else {
+                let value = if tags { "" } else { facts.priority().unwrap_or_default() };
+                groups.entry(value.into()).or_default().insert((i, j));
+            }
+        }
+    }
+    view.board_state.readers.retain(|(at, key), _| groups.get(key).is_some_and(|members| members.contains(at)));
+    let empty = groups.remove("").unwrap_or_default();
+    for (group, members) in groups.into_iter().chain([(String::new(), empty)]) {
+        let title = match (tags, group.is_empty()) {
+            (true, true) => "No tag".into(),
+            (false, true) => "No priority".into(),
+            (true, false) => format!("#{group}"),
+            _ => group.clone(),
+        };
+        let folded = view.board_state.folded.contains(&group);
+        let key = group.clone();
+        let head = button(title.clone(), cx)
+            .flex()
+            .items_center()
+            .child(icon(if folded { Icon::ChevronRight } else { Icon::ChevronDown }))
+            .on_click(cx.listener(move |v, _, _, cx| {
+                if !v.board_state.folded.remove(&key) {
+                    v.board_state.folded.insert(key.clone());
+                }
+                cx.notify();
+            }));
+        let mut section =
+            column().id(SharedString::from(format!("swim-{title}"))).flex_shrink_0().items_start().child(head);
+        if !folded {
+            let mut strip = div().flex().gap(px(12.)).items_start();
+            if view.settings.lane_wrap {
+                section = section.w_full();
+                strip = strip.w_full().flex_wrap().content_start();
+            }
+            for (i, lane) in lanes.iter().enumerate() {
+                strip = strip.child(lane_element(view, i, lane, &group, Some(&members), cx));
+            }
+            for mouse in [MouseButton::Left, MouseButton::Right] {
+                let key = group.clone();
+                section = section
+                    .on_mouse_down(mouse, cx.listener(move |v, _, _, _| v.board_state.active_row.clone_from(&key)));
+            }
+            section = section.child(strip);
+        }
+        body = body.child(section);
+    }
+    body
 }
 
 fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
     let list = view.board.format == BoardFormat::List;
+    let grouped = !list && view.settings.swimlanes != Swimlanes::None;
     let mut body = div()
         .id("lanes")
         .flex()
@@ -1167,9 +1368,10 @@ fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
         .p(px(16.))
         .overflow_scroll()
         .track_scroll(&view.board_state.scroll)
-        .when(list, |d| d.flex_col());
+        .when(list || grouped, |d| d.flex_col())
+        .when(!list && !grouped && view.settings.lane_wrap, |d| d.flex_wrap().content_start());
     body = body
-        .on_drag_move(cx.listener(|v, e: &DragMoveEvent<Drag<Address>>, w, _| scroll_edge(&v.board_state.scroll, e, w)))
+        .on_drag_move(cx.listener(|v, e: &DragMoveEvent<CardDrag>, w, _| scroll_edge(&v.board_state.scroll, e, w)))
         .on_drag_move(cx.listener(|v, e: &DragMoveEvent<Drag<usize>>, w, _| scroll_edge(&v.board_state.scroll, e, w)));
     let count = view.board.lanes.len();
     for i in 0..=count {
@@ -1178,9 +1380,15 @@ fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
         {
             body = body.child(form_element(f, cx).w(px(view.settings.lane_width as f32)));
         }
-        if let Some(lane) = view.board.lanes.get(i).cloned() {
-            body = body.child(lane_element(view, i, &lane, cx));
+        if !grouped && let Some(lane) = view.board.lanes.get(i).cloned() {
+            body = body.child(lane_element(view, i, &lane, "", None, cx));
         }
+    }
+    if grouped {
+        body = swimlanes(view, body, cx);
+    } else {
+        view.board_state.active_row.clear();
+        view.board_state.readers.retain(|(_, key), _| key.is_empty());
     }
     body.child(lane_drop(
         div()
@@ -1189,9 +1397,10 @@ fn lanes(view: &mut KanbanView, cx: &mut Context<KanbanView>) -> AnyElement {
             .flex_shrink_0()
             .w(px(40.))
             .h_full()
-            .when(list, |d| d.w_full().h(px(40.))),
+            .when(view.settings.lane_wrap, |d| d.h(px(40.)))
+            .when(list || grouped, |d| d.w_full().h(px(40.))),
         count,
-        list,
+        list || grouped,
         cx,
     ))
     .into_any_element()
@@ -1204,7 +1413,7 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
             view.start(Target::NewLane(0), window, cx);
         }
     }
-    view.board_state.readers.retain(|&(i, j), _| view.board.lanes.get(i).is_some_and(|l| j < l.cards.len()));
+    view.board_state.readers.retain(|&((i, j), _), _| view.board.lanes.get(i).is_some_and(|l| j < l.cards.len()));
     let body = if view.board.format == BoardFormat::Table { table::render(view, window, cx) } else { lanes(view, cx) };
     let mut root = div()
         .relative()
@@ -1265,7 +1474,11 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
         root = root.child(preview);
     }
     if let Some(p) = view.board_state.form.as_ref().and_then(|f| f.picker.as_ref()) {
-        root = root.child(picker_element(p, &view.settings, cx));
+        let bounds = view.board_state.picker_bounds.clone();
+        root = root.child(
+            picker_element(p, &view.settings, cx)
+                .child(canvas(|_, _, _| (), move |b, _, _, _| bounds.set(b)).absolute().inset_0()),
+        );
     }
     if let Some(menu) = view.board_state.menu {
         root = root.child(menu_element(view, menu, cx));
@@ -1277,6 +1490,13 @@ fn form_element(form: &Form, cx: &mut Context<KanbanView>) -> Stateful<Div> {
     let lane = matches!(form.target, Target::Lane(_) | Target::NewLane(_));
     let mut element = frame(cx)
         .id("form")
+        .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, w, cx| {
+            if v.board_state.form.as_ref().is_some_and(|f| f.picker.is_none())
+                || !v.board_state.picker_bounds.get().contains(&e.position)
+            {
+                v.submit(false, w, cx);
+            }
+        }))
         .anchor_scroll(Some(form.anchor.clone()))
         .border_color(theme(cx).accent)
         .child(div().h(px(124.)).child(form.editor.clone()));
@@ -1298,7 +1518,7 @@ fn form_element(form: &Form, cx: &mut Context<KanbanView>) -> Stateful<Div> {
                 button("Save", cx)
                     .bg(theme(cx).accent)
                     .text_color(theme(cx).on_accent)
-                    .on_click(cx.listener(|v, _, w, cx| v.submit(w, cx))),
+                    .on_click(cx.listener(|v, _, w, cx| v.submit(true, w, cx))),
             )
             .child(button("Cancel", cx).on_click(cx.listener(|v, _, w, cx| v.cancel(w, cx)))),
     )

@@ -81,6 +81,12 @@ fn rows(view: &KanbanView, state: &State, query: &str) -> Table {
         }
         f
     });
+    let tags = &view.board_state.filter_tags;
+    if !tags.is_empty() {
+        table
+            .rows
+            .retain(|row| row.cells.get("card-tags").is_some_and(|s| s.split(", ").any(|tag| tags.contains(tag))));
+    }
     if !query.is_empty() {
         let score = |row: &projection::Row| row.cells.values().filter_map(|value| rank(value, query)).min();
         table.rows.retain(|row| score(row).is_some());
@@ -291,10 +297,12 @@ fn act(
             }
         }
         Action::Move(lane) if lane != at.0 => {
-            let _ = view.edit(cx, |b| ops::move_card(b, at, (lane, 0)));
+            let today = view.completion_date();
+            let _ = view.edit(cx, |b| ops::move_card_dated(b, at, (lane, 0), today));
         }
         Action::Toggle => {
-            let _ = view.edit(cx, |b| ops::toggle_card(b, at));
+            let today = view.completion_date();
+            let _ = view.edit(cx, |b| ops::toggle_card_dated(b, at, today));
         }
         Action::Duplicate => {
             let _ = view.edit(cx, |b| ops::duplicate_card(b, at).map(drop));
