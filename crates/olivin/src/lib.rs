@@ -110,6 +110,8 @@ mod file_actions_tests;
 #[cfg(test)]
 mod file_view_tests;
 #[cfg(test)]
+mod flows_tests;
+#[cfg(test)]
 mod folds_tests;
 #[cfg(test)]
 mod footnotes_tests;
