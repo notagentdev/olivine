@@ -5345,3 +5345,50 @@ first.
   else the created time; a note with neither gets 1; a time in the future counts as age 0 (c).
 - Downranked: a note in a listed folder or below it (whole segments, case ignored) gets 0.5 (c).
 - The factor is recency times folder.
+
+### Stage 11, fourth set, split into parts (olivin)
+
+The fourth set above is built in three parts. Parts A and B run side by side and share no file; part C joins them.
+
+**Part A: the settings page "Search"** (files: `settings.rs`, `settings_view.rs`, `settings_view_tests.rs`, a new
+`settings_search.rs`, `search_panel.rs`, `workspace.rs` for the settings events only).
+
+- App settings in `settings.json`: `search_typos` (true), `search_weights` (`FieldWeights::default()`),
+  `search_recency` (`Off`), `search_downranked` (empty list of folders), `search_pdf`, `search_office`,
+  `search_images` (false). Missing or broken values load as the defaults.
+- The page "Search" after "Editor": the switch "Tolerate typos"; eight number fields for the weights (0 to 20, with
+  "Reset to defaults"); "Rank recent notes higher" with Off, Day, Week, Month; "Downranked folders", one folder per
+  line; the three switches of the fourth set, with the download question and progress for pictures (models in
+  `dirs::data_dir()/olivin/ocr/`, as `recovery.rs` builds its folder). The settings search finds the rows.
+- The search panel passes `typos` and `weights` in its `SearchOptions`; the workspace calls
+  `SearchIndex::set_boosts` (through a `Session` method) with recency and folders at load and on every change.
+- The three switches only save their value in part A; part C makes them read files.
+
+**Part B: the indexer of other files** (files: `extract_index.rs`, which is empty, and a new
+`extract_index_tests.rs`; no other file).
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExtractKinds { pub pdf: bool, pub office: bool, pub images: bool }
+pub(crate) struct TextCache { /* private */ }
+impl TextCache {
+    pub(crate) fn new(vault_root: &Path) -> Self;               // <vault>/.olivin/cache/text/
+    /// Blocking; run it on a background thread. The text of every file in `files` whose kind is on, from the
+    /// cache when the file's size and modified time are unchanged, else read with `olivin_extract::extract` and
+    /// cached. A file that cannot be read is left out with one `log::warn!` line. Stops early when `cancel` is set.
+    pub(crate) fn read_all(&self, files: &[(VaultPath, PathBuf)], kinds: ExtractKinds,
+                           ocr: Option<&olivin_extract::Ocr>, cancel: &AtomicBool) -> Vec<(VaultPath, String)>;
+    pub(crate) fn forget(&self, path: &VaultPath);              // removes its cache file
+}
+```
+
+- One cache file per vault file, named by a hash of the vault path that is the same on every run and platform
+  (not `std`'s `DefaultHasher`), holding the path, size, modified time and text as JSON (c).
+- At most 4 files are read at the same time (c).
+- Tests: the cache is written and used (a second `read_all` reads no file: count calls through a test hook), a
+  changed file is read again, kinds filter the files, `cancel` stops, a broken file is left out, `forget` removes.
+
+**Part C: joining** (after A and B are merged): the workspace starts `read_all` on a background task at load,
+for changed files from the watcher, and when a switch turns on; the texts go into the session's `SearchIndex`
+(`set` under the file's path); a switch turned off removes its files; results of such files show their icon and
+open as the app opens that file today. The tests of the fourth set.
