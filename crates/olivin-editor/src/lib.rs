@@ -336,6 +336,8 @@ pub struct Editor {
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
+    highlights: Vec<Range<usize>>,
+    scroll_target: Cell<Option<usize>>,
     suggest: suggest::State,
     tasks: tasks::State,
     passages: passage::State,
@@ -392,6 +394,8 @@ impl Editor {
             strict_line_breaks: false,
             center_vertically: false,
             find: None,
+            highlights: Vec::new(),
+            scroll_target: Cell::new(None),
             suggest: suggest::State::default(),
             tasks: tasks::State::default(),
             passages: passage::State::default(),
@@ -1633,7 +1637,20 @@ impl Render for Editor {
                             prepaint_column.set(column);
                             return;
                         }
-                        if prepaint_reveal.get() {
+                        if let Some(offset) = editor.scroll_target.take() {
+                            // First bring the paragraph into view, then use its measured wrap positions.
+                            for _ in 0..2 {
+                                let wanted = layout.caret(offset).y + px(PADDING);
+                                prepared = layout.prepare(
+                                    &editor.buffer,
+                                    window.text_system(),
+                                    &style,
+                                    &viewport,
+                                    wanted,
+                                    editor.mode,
+                                );
+                            }
+                        } else if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
                             let margin = px(PADDING);
                             let caret_y = layout.caret(cursor).y;
@@ -1956,6 +1973,29 @@ mod ui_tests {
     /// `count` paragraphs of a document longer than any window.
     fn paragraphs(count: usize) -> String {
         (0..count).map(|index| format!("paragraph {index}\n")).collect()
+    }
+
+    #[gpui::test]
+    fn reader_positions_and_highlights_preserve_selection(cx: &mut TestAppContext) {
+        let source = paragraphs(300);
+        let offset = source.find("paragraph 100").unwrap();
+        let (view, cx) = open(&source, cx);
+        for mode in [Mode::LivePreview, Mode::Source, Mode::Reading] {
+            view.update(cx, |v, cx| {
+                v.set_mode(mode, cx);
+                v.buffer.select_all();
+                v.set_highlights(vec![offset..offset + 2, offset + 1..offset + 5], cx);
+                v.scroll_to_offset(offset + 2, cx);
+            });
+            paint(&view, cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.top_offset(), offset);
+                assert_eq!(v.selection(), 0..source.len());
+                assert_eq!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).len(), 1);
+                v.set_highlights(Vec::new(), cx);
+                assert!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).is_empty());
+            });
+        }
     }
 
     #[gpui::test]
