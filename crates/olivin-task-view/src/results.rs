@@ -56,6 +56,7 @@ impl Render for Ghost {
 
 pub struct ResultsView {
     leaves: Vec<Leaf>,
+    expanded: HashSet<(olivin_core::VaultPath, usize)>,
     total: usize,
     explanation: Option<String>,
     error: Option<String>,
@@ -88,6 +89,7 @@ impl ResultsView {
         };
         let mut view = Self {
             leaves: Vec::new(),
+            expanded: HashSet::new(),
             total: 0,
             explanation: None,
             error: None,
@@ -458,6 +460,23 @@ impl ResultsView {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.show(&status, Menu::Status, cx)));
         let description =
             if self.layout.visible("tags") { task.description.clone() } else { item.description_without_tags() };
+        let key = (item.path.clone(), item.line);
+        let expanded = self.expanded.contains(&key);
+        if !item.continuation.is_empty() {
+            line = line.child(
+                div()
+                    .id("fold")
+                    .debug_selector(|| "fold".into())
+                    .cursor_pointer()
+                    .child(icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&key) {
+                            this.expanded.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         line = line
             .child(checkbox)
             .child(
@@ -465,9 +484,17 @@ impl ResultsView {
                     .id("description")
                     .min_w(px(28.))
                     .flex_1()
-                    .truncate()
                     .tooltip(tooltip(description.clone()))
-                    .child(description),
+                    .child(div().truncate().child(description))
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "continuation".into())
+                                .text_color(colors.text_muted)
+                                .text_size(FONT_UI_SMALLER)
+                                .child(item.continuation.join("\n")),
+                        )
+                    }),
             )
             .child(
                 self.fields(item, &target, cx).when(columns, |d| d.flex_wrap()).when(!columns, |d| d.overflow_hidden()),

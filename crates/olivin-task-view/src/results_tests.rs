@@ -82,6 +82,19 @@ impl Ui<'_> {
 }
 
 #[gpui::test]
+fn fold_and_expand_indented_lines(cx: &mut TestAppContext) {
+    let mut task = item(7, "- [ ] Review");
+    task.continuation = vec!["  notes".into(), "  - detail".into()];
+    let mut ui = open(cx, "", &[task]);
+    assert!(ui.cx.debug_bounds("continuation").is_none());
+    ui.click("fold");
+    assert!(ui.cx.debug_bounds("continuation").is_some());
+    ui.click("fold");
+    assert!(ui.cx.debug_bounds("continuation").is_none());
+    assert!(ui.log.borrow().is_empty());
+}
+
+#[gpui::test]
 fn checkbox_status_edit_and_backlink_keep_source(cx: &mut TestAppContext) {
     let task = item(7, "* [/] Review #work");
     let source = TaskRef { path: task.path.clone(), line: 7, text: task.markdown.clone() };

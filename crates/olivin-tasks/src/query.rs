@@ -66,6 +66,8 @@ pub struct TaskItem {
     pub properties: Map<String, Value>,
     /// Original source for copying results and for expression properties.
     pub markdown: String,
+    /// Contiguous deeper, non-task lines, with source indentation.
+    pub continuation: Vec<String>,
     /// Non-checkbox list items participate only as descendants in a tree.
     pub list_item: bool,
     /// A TaskLine has only optional valid dates. Preserve malformed fields separately at index time.
@@ -84,6 +86,7 @@ impl TaskItem {
             parent: None,
             properties: Map::new(),
             markdown: String::new(),
+            continuation: Vec::new(),
             list_item: false,
             invalid_dates: Vec::new(),
         }
