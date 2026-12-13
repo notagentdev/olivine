@@ -12,6 +12,7 @@ workspace = true
 arboard = { version = "3.7", default-features = false }
 olivin-core.workspace = true
 olivin-vault.workspace = true
+olivin-extract.workspace = true
 olivin-markdown.workspace = true
 olivin-index.workspace = true
 olivin-layout.workspace = true

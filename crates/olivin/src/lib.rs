@@ -37,6 +37,7 @@ pub(crate) fn html_paste(cx: &App) -> Option<olivin_editor::HtmlSource> {
 }
 
 pub mod commands;
+mod extract_index;
 pub mod footnotes;
 pub mod graph_bar;
 pub mod graph_slider;

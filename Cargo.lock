@@ -4919,6 +4919,7 @@ dependencies = [
  "olivin-canvas",
  "olivin-core",
  "olivin-editor",
+ "olivin-extract",
  "olivin-graph-view",
  "olivin-index",
  "olivin-layout",
