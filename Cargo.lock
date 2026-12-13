@@ -4918,6 +4918,9 @@ dependencies = [
 [[package]]
 name = "olivin-pdf"
 version = "0.1.0"
+dependencies = [
+ "olivin-core",
+]
 
 [[package]]
 name = "olivin-pdf-view"
