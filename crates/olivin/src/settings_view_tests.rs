@@ -1716,8 +1716,9 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
     assert!(titles.contains(&"toolbar:to-table") && titles.contains(&"toolbar:to-list"));
-    let mut tabs =
-        titles.iter().filter(|id| !matches!(**id, "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table"));
+    let mut tabs = titles.iter().filter(|id| {
+        !matches!(**id, "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table" | "kanban:view-table")
+    });
     assert_eq!(tabs.clone().count(), 23);
     assert!(tabs.all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"), "{titles:?}");
 
