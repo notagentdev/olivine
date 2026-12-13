@@ -1013,35 +1013,25 @@ impl Editor {
     }
 
     fn scroll_bar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let axis = if self.is_input() { gpui::Axis::Horizontal } else { gpui::Axis::Vertical };
         let reader = cx.entity();
         let writer = reader.clone();
         let source = olivin_ui::ScrollSource::custom(
             move |cx| {
                 let editor = reader.read(cx);
                 let area = editor.suggest.bounds.get();
-                if editor.is_input() {
-                    let end = editor.layout.borrow().caret(editor.text().len()).x;
-                    (area, end + px(PADDING), editor.scroll_x.get())
-                } else {
-                    let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
-                    (area, editor.content_height() + margin, editor.scroll.get())
-                }
+                let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
+                (area, editor.content_height() + margin, editor.scroll.get())
             },
             move |offset, cx| {
                 writer.update(cx, |editor, cx| {
-                    if editor.is_input() {
-                        editor.scroll_x.set(offset);
-                    } else {
-                        editor.scroll.set(offset);
-                    }
+                    editor.scroll.set(offset);
                     editor.reveal.set(false);
                     editor.hover_again(cx);
                     cx.notify();
                 })
             },
         );
-        olivin_ui::scrollbar(("editor-bar", cx.entity_id()), axis, source)
+        olivin_ui::scrollbar(("editor-bar", cx.entity_id()), gpui::Axis::Vertical, source)
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1817,7 +1807,7 @@ impl Render for Editor {
             )
             .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx, has_host_views))
-            .when(!nested, |view| view.child(self.scroll_bar(cx)))
+            .when(!nested && !self.is_input(), |view| view.child(self.scroll_bar(cx)))
             .children(bar);
         if let Some(layer) = host_views {
             // Focus inside the layer cannot dispatch through the editor's key handlers.
@@ -3405,14 +3395,6 @@ mod ui_tests {
         assert!(caret_x - scrolled >= px(0.), "the caret is not left of the field");
         assert!(caret_x - scrolled <= width, "the caret is not right of the field");
         assert_eq!(height(&view, cx), line_height(&view, cx));
-
-        let area = view.read_with(cx, |view, _| view.column.get());
-        let track = point(area.left() + px(10.), area.bottom() - px(5.));
-        cx.simulate_mouse_move(track, None, Modifiers::none());
-        paint(&view, cx);
-        cx.simulate_click(track, Modifiers::none());
-        paint(&view, cx);
-        assert!(scroll_x(&view, cx) < scrolled);
 
         // Back at the start of the text it scrolls back.
         press(&view, cx, "secondary-left");
