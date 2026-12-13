@@ -33,6 +33,7 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
   `RADIUS_S` corners, `text_faint`, under the pointer or while dragged `text_muted`; no track colour. The thumb's
   length is the visible share, at least 24 px. Shown while the pointer is over the area and for 1 s after a scroll.
   Dragging the thumb scrolls; a click on the track scrolls one page toward it. Always `olivin_ui::scrollbar`.
+  A single-line text field has no scrollbar: it follows the caret, as on every system (chosen).
 
 ## Window
 
