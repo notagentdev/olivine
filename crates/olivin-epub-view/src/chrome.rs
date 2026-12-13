@@ -154,14 +154,13 @@ impl EpubView {
         cx.notify();
     }
 
-    fn sidebar(&self, cx: &Context<Self>) -> Stateful<Div> {
+    fn sidebar(&self, cx: &Context<Self>) -> Div {
         let t = theme(cx);
-        div()
+        let list = div()
             .id("contents")
-            .flex_none()
-            .w(px(200.))
-            .h_full()
+            .size_full()
             .overflow_y_scroll()
+            .track_scroll(&self.contents)
             .bg(t.surface)
             .border_r_1()
             .border_color(t.border)
@@ -188,7 +187,12 @@ impl EpubView {
                         w.focus(&v.focus_handle(cx));
                         v.set_position(chapter, offset, cx);
                     }))
-            }))
+            }));
+        div().relative().flex_none().w(px(200.)).h_full().child(list).child(olivin_ui::scrollbar(
+            "contents-bar",
+            gpui::Axis::Vertical,
+            &self.contents,
+        ))
     }
 }
 

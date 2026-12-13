@@ -30,6 +30,8 @@ pub struct State {
     tab: Tab,
     kind: Option<String>,
     thumbnails: UniformListScrollHandle,
+    outline: gpui::ScrollHandle,
+    annotations: gpui::ScrollHandle,
     shown_page: Option<usize>,
     display: bool,
     copy: Option<(Point<Pixels>, Fragment, String, &'static str)>,
@@ -420,7 +422,7 @@ fn outline(view: &PdfView, current: usize, cx: &Context<PdfView>) -> AnyElement 
     let items = view.session.outline();
     let selected = current_outline(items, current);
     let mut pending: Vec<_> = items.iter().rev().map(|item| (item, 0)).collect();
-    let mut list = div().id("outline-list").flex_1().overflow_y_scroll();
+    let mut list = div().id("outline-list").size_full().overflow_y_scroll().track_scroll(&view.chrome.outline);
     let mut i = 0usize;
     while let Some((item, depth)) = pending.pop() {
         pending.extend(item.children.iter().rev().map(|child| (child, depth + 1)));
@@ -441,7 +443,13 @@ fn outline(view: &PdfView, current: usize, cx: &Context<PdfView>) -> AnyElement 
         list = list.child(line);
         i += 1;
     }
-    list.into_any_element()
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(list)
+        .child(olivin_ui::scrollbar("outline-bar", gpui::Axis::Vertical, &view.chrome.outline))
+        .into_any_element()
 }
 
 fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyElement {
@@ -451,7 +459,7 @@ fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyE
         view.chrome.shown_page = Some(current);
     }
     let entity = cx.entity();
-    uniform_list("thumbnails", view.session.pages().len(), move |range, _, app| {
+    let list = uniform_list("thumbnails", view.session.pages().len(), move |range, _, app| {
         entity.update(app, |view, cx| {
             range
                 .map(|page| {
@@ -483,13 +491,20 @@ fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyE
         })
     })
     .track_scroll(handle)
-    .flex_1()
-    .into_any_element()
+    .size_full();
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .child(list)
+        .child(olivin_ui::scrollbar("thumbnails-bar", gpui::Axis::Vertical, &view.chrome.thumbnails))
+        .into_any_element()
 }
 
 fn annotations(view: &PdfView, cx: &Context<PdfView>) -> AnyElement {
     let t = theme(cx);
-    let mut list = div().id("annotations").flex_1().overflow_y_scroll();
+    let mut list =
+        div().id("annotations").flex_1().min_h_0().overflow_y_scroll().track_scroll(&view.chrome.annotations);
     let mut kinds = std::collections::BTreeSet::new();
     for page in 0..view.session.pages().len() {
         for mark in view.session.annotations(page) {
@@ -543,7 +558,16 @@ fn annotations(view: &PdfView, cx: &Context<PdfView>) -> AnyElement {
                 })),
         );
     }
-    div().flex().flex_col().flex_1().min_h_0().child(filters).child(list).into_any_element()
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .child(filters)
+        .child(list)
+        .child(olivin_ui::scrollbar("annotations-bar", gpui::Axis::Vertical, &view.chrome.annotations))
+        .into_any_element()
 }
 
 pub fn sidebar(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> Option<AnyElement> {

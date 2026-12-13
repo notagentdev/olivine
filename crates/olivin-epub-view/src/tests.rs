@@ -86,6 +86,26 @@ impl<'a> Reader<'a> {
 }
 
 #[gpui::test]
+fn wheel_and_scrollbar_page_through_book(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    let book = r.cx.debug_bounds("book").unwrap();
+    r.cx.simulate_event(gpui::ScrollWheelEvent {
+        position: book.center(),
+        delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-80.))),
+        ..Default::default()
+    });
+    r.paint();
+    let before = r.scroll();
+    assert!(before > 0.);
+    let track = point(book.right() - px(5.), book.bottom() - px(20.));
+    r.cx.simulate_mouse_move(track, None, Modifiers::none());
+    r.paint();
+    r.cx.simulate_click(track, Modifiers::none());
+    r.paint();
+    assert!(r.scroll() > before);
+}
+
+#[gpui::test]
 fn contents_position_and_appearance(cx: &mut TestAppContext) {
     let mut r = Reader::new(cx);
     r.click("toc-1");

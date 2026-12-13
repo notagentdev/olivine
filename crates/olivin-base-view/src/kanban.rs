@@ -36,12 +36,15 @@ struct Positions {
 #[derive(Default)]
 pub(crate) struct Board {
     revision: usize,
+    pan: gpui::ScrollHandle,
+    columns: Vec<gpui::ScrollHandle>,
     positions: Rc<RefCell<Positions>>,
     drag: Option<Drag>,
 }
 
 impl Board {
-    pub(crate) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self, columns: usize) {
+        self.columns.resize_with(columns, gpui::ScrollHandle::new);
         self.revision = self.revision.wrapping_add(1);
         self.drag = None;
     }
@@ -259,6 +262,7 @@ impl BaseView {
     ) -> impl IntoElement {
         let by = self.group_by();
         let colors = theme(cx);
+        let scroll = self.board.columns.get(index).cloned().unwrap_or_default();
         let card_target = drag.is_some_and(|(drag, target)| drag.row.is_some() && target == index);
         let head_target = drag.filter(|(drag, _)| drag.row.is_none()).map(|(_, index)| index);
         let positions = self.board.positions.clone();
@@ -277,12 +281,13 @@ impl BaseView {
             .when(card_target, |d| d.bg(colors.surface_hover))
             .child(measure)
             .child(self.board_head(group, index, width, by, cx))
-            .child(div().id("base-kanban-scroll").overflow_y_scroll().flex_1().min_h_0().child(
+            .child(div().id("base-kanban-scroll").overflow_y_scroll().track_scroll(&scroll).flex_1().min_h_0().child(
                 div().flex().flex_col().gap(px(8.)).children(group.rows.iter().enumerate().map(|(row_index, row)| {
                     let card = self.card(row, row_index, width, cx);
                     if by.moves(&row.path) { self.draggable(card, index, Some(row_index), width, cx) } else { card }
                 })),
             ))
+            .child(olivin_ui::scrollbar(("column-bar", index), gpui::Axis::Vertical, &scroll))
             .when(by.editable(), |d| {
                 d.child(
                     div()
@@ -366,15 +371,22 @@ impl BaseView {
                 cx.notify();
             }))
             .child(
-                div().id("base-kanban-pan").size_full().overflow_x_scroll().child(
-                    div().flex().h_full().p(px(16.)).gap(GAP).children(
+                div()
+                    .id("base-kanban-pan")
+                    .size_full()
+                    .overflow_x_scroll()
+                    .track_scroll(&self.board.pan)
+                    .flex()
+                    .p(px(16.))
+                    .gap(GAP)
+                    .children(
                         self.result
                             .groups
                             .iter()
                             .enumerate()
                             .map(|(index, group)| self.board_column(group, index, width, drag, cx)),
                     ),
-                ),
             )
+            .child(olivin_ui::scrollbar("board-pan", gpui::Axis::Horizontal, &self.board.pan))
     }
 }

@@ -617,6 +617,26 @@ fn error_panel(view: &PdfView, cx: &Context<PdfView>) -> Div {
     panel.child(button("Open in default app").on_click(cx.listener(|_, _, _, cx| cx.emit(PdfEvent::OpenInDefaultApp))))
 }
 
+fn page_scroll(axis: gpui::Axis, cx: &Context<PdfView>) -> olivin_ui::ScrollSource {
+    use gpui::Along;
+    use olivin_ui::to_point;
+    let reader = cx.entity();
+    let writer = reader.clone();
+    olivin_ui::ScrollSource::custom(
+        move |cx| {
+            let view = reader.read(cx);
+            let length = view.layout.as_ref().map_or(px(0.), |layout| to_point(layout.size).along(axis));
+            (view.surface.bounds, length, to_point(view.scroll).along(axis))
+        },
+        move |distance, cx| {
+            writer.update(cx, |view, cx| {
+                let offset = to_point(view.scroll).apply_along(axis, |_| distance);
+                scroll(view, to_vec2(offset), cx);
+            })
+        },
+    )
+}
+
 pub fn render(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> AnyElement {
     let viewport = view.surface.viewport();
     session::refresh(view, viewport, cx);
@@ -686,7 +706,12 @@ pub fn render(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> 
             surface = surface.child(element);
         }
     }
-    surface.children(copy_menu(view, cx)).into_any_element()
+    use gpui::Axis::{Horizontal, Vertical};
+    surface
+        .child(olivin_ui::scrollbar("pdf-y", Vertical, page_scroll(Vertical, cx)))
+        .child(olivin_ui::scrollbar("pdf-x", Horizontal, page_scroll(Horizontal, cx)))
+        .children(copy_menu(view, cx))
+        .into_any_element()
 }
 
 #[cfg(test)]
