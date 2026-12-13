@@ -995,7 +995,6 @@ impl Render for Sidebar {
         let menu = self.menu_element(cx);
         let area = self.area.clone();
         let list_area = self.list_area.clone();
-        let list_theme = theme.clone();
         // A dragged row and where it would land, if anywhere.
         let drag = self.drag.as_ref().filter(|drag| drag.moved);
         let drop = drag.and_then(|drag| self.drop_target(drag));
@@ -1076,8 +1075,8 @@ impl Render for Sidebar {
                     .child(
                         // The list draws no rows without a height of its own: it is
                         // not a flex item, so nothing else gives it one.
-                        uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, _| {
-                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, &list_theme, outline.clone())
+                        uniform_list("sidebar-rows", rows.len(), move |range: Range<usize>, _, cx| {
+                            rows_in_range(&rows, range, active, rename.clone(), &sidebar, cx, outline.clone())
                         })
                         .track_scroll(scroll)
                         .h_full(),
@@ -1150,9 +1149,11 @@ fn rows_in_range(
     active: Option<usize>,
     rename: Option<(usize, Entity<Editor>)>,
     sidebar: &WeakEntity<Sidebar>,
-    theme: &Theme,
+    cx: &App,
     outline: Option<Range<usize>>,
 ) -> Vec<Stateful<Div>> {
+    let theme = theme(cx);
+    let file_icons = crate::file_icons(cx);
     let (text, muted, faint, hover, border, accent, background, badge_bg) = (
         theme.text,
         theme.text_muted,
@@ -1172,11 +1173,15 @@ fn rows_in_range(
             let is_dir = row.is_dir;
             let guides = guide_levels(row.depth)
                 .map(|_| div().flex_none().w(px(INDENT)).h_full().border_l_1().border_color(border));
-            let marker = row.is_dir.then(|| {
-                icon(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
-                    .size(px(CHEVRON))
-                    .text_color(faint)
-            });
+            let marker = if row.is_dir {
+                Some(
+                    icon(if row.expanded { IconName::ChevronDown } else { IconName::ChevronRight })
+                        .size(px(CHEVRON))
+                        .text_color(faint),
+                )
+            } else {
+                file_icons.then(|| olivin_ui::file_icon_element(row.path.file_name(), cx))
+            };
             let badge = row.badge.clone().map(|extension| {
                 div()
                     .flex_none()
@@ -1208,7 +1213,13 @@ fn rows_in_range(
                         cx.stop_propagation();
                     })
                     .into_any_element(),
-                None => div().flex_1().truncate().pl(px(4.0)).child(row.name.clone()).into_any_element(),
+                None => div()
+                    .flex_1()
+                    .truncate()
+                    .pl(px(4.0))
+                    .debug_selector(|| format!("row-{index}-name"))
+                    .child(row.name.clone())
+                    .into_any_element(),
             };
             let element = named(
                 div().flex().items_center().w_full().h(px(ROW_HEIGHT)).rounded(RADIUS_S).cursor_pointer(),

@@ -191,6 +191,7 @@ pub(crate) struct Settings {
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub ribbon_order: Vec<&'static str>,
     pub mode_in_status: bool,
+    pub file_icons: bool,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub link_format: LinkFormat,
@@ -252,6 +253,7 @@ impl Default for Settings {
             ribbon_hidden: BTreeSet::new(),
             ribbon_order: Vec::new(),
             mode_in_status: false,
+            file_icons: true,
             inline_title: false,
             focus_new_tabs: true,
             link_format: LinkFormat::default(),
@@ -413,6 +415,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
                 .collect()
         },
         mode_in_status: flag("mode_in_status", false),
+        file_icons: flag("file_icons", true),
         inline_title: flag("inline_title", false),
         focus_new_tabs: flag("focus_new_tabs", true),
         link_format: match json.get("link_format").and_then(serde_json::Value::as_str) {
@@ -523,6 +526,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
+        fields.insert("file_icons".into(), settings.file_icons.into());
         fields.insert("inline_title".into(), settings.inline_title.into());
         fields.insert("indent_visual_width".into(), settings.indent_visual_width.into());
         fields.insert("strict_line_breaks".into(), settings.strict_line_breaks.into());
@@ -730,7 +734,7 @@ mod tests {
 
     /// Settings switch key, default, and accessor.
     type Switch = (&'static str, bool, fn(&Settings) -> bool);
-    const SWITCHES: [Switch; 15] = [
+    const SWITCHES: [Switch; 16] = [
         ("fold_headings", true, |settings| settings.fold_headings),
         ("fold_indent", true, |settings| settings.fold_indent),
         ("smart_lists", true, |settings| settings.smart_lists),
@@ -744,6 +748,7 @@ mod tests {
         ("translucent_window", false, |settings| settings.translucent_window),
         ("startup_notice", false, |settings| settings.startup_notice),
         ("mode_in_status", false, |settings| settings.mode_in_status),
+        ("file_icons", true, |settings| settings.file_icons),
         ("inline_title", false, |settings| settings.inline_title),
         ("focus_new_tabs", true, |settings| settings.focus_new_tabs),
     ];
@@ -918,6 +923,7 @@ mod tests {
             tab_header: false,
             ribbon: false,
             mode_in_status: true,
+            file_icons: false,
             inline_title: true,
             focus_new_tabs: false,
             translucent_window: true,

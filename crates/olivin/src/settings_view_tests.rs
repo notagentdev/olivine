@@ -728,6 +728,37 @@ fn properties_in_document_buttons_reach_every_note_and_the_file(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn file_icons_switch_moves_file_and_tab_titles_but_not_folders_and_saves(cx: &mut TestAppContext) {
+    use crate::tabs::DrawnTabTitles;
+    use olivin_ui::ICON_SIZE;
+
+    cx.set_global(DrawnTabTitles::default());
+    let (setup, cx) = setup(cx, &[("folder/b.md", "two"), ("a.md", "one")], &["a.md"]);
+    let offsets = |cx: &mut VisualTestContext| {
+        let folder = bounds(cx, "row-0-name").left() - bounds(cx, "row-0").left();
+        let file = bounds(cx, "row-1-name").left() - bounds(cx, "row-1").left();
+        let title = cx.read(|app| app.global::<DrawnTabTitles>().0[&0].1.left());
+        (folder, file, title - bounds(cx, "tab-0-label").left())
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        open_settings(cx, &setup);
+        section(cx, "appearance");
+        reveal(cx, "settings-file-icons");
+        click_on(cx, "settings-file-icons");
+        press(cx, "escape");
+    };
+    let on = offsets(cx);
+    assert_eq!(on.1, ICON_SIZE);
+    assert!(on.2 >= ICON_SIZE);
+    toggle(cx);
+    assert_eq!(saved(&setup)["file_icons"], false);
+    assert_eq!(offsets(cx), (on.0, px(0.), px(0.)));
+    toggle(cx);
+    assert_eq!(saved(&setup)["file_icons"], true);
+    assert_eq!(offsets(cx), on);
+}
+
+#[gpui::test]
 fn inline_title_switch_reaches_open_and_new_notes_and_the_settings_file(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[("a.md", "one"), ("b.md", "two")], &["a.md", "b.md"]);
     let shown = |cx: &VisualTestContext| cx.read(|app| setup.workspace.read(app).note_inline_titles_for_test());
@@ -1939,6 +1970,7 @@ fn appearance_controls(cx: &VisualTestContext) -> Vec<String> {
     );
     keys.extend(
         [
+            "file-icons",
             "interface-font",
             "text-font",
             "monospace-font",

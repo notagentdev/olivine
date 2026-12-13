@@ -30,6 +30,21 @@ impl SettingsView {
                 "The colour of buttons, switches and links. \"Default\" is the colour of the theme.",
                 self.accent_swatches(cx),
             ),
+            Item::row(
+                "file-icons",
+                "File icons",
+                "Show the icons of VS Code before file names",
+                self.switch(
+                    "settings-file-icons",
+                    self.file_icons,
+                    |this, _, cx| {
+                        this.file_icons = !this.file_icons;
+                        cx.emit(SettingsEvent::FileIcons(this.file_icons));
+                        cx.notify();
+                    },
+                    cx,
+                ),
+            ),
             Item::Heading("Font"),
             Item::row(
                 "interface-font",
