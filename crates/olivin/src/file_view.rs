@@ -17,6 +17,7 @@ use olivin_pdf_view::{Highlight, Options, PdfEvent, PdfView};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
+use super::epub_tab::{Reader, is_epub};
 use super::{TabKind, Workspace};
 use crate::named;
 
@@ -45,6 +46,7 @@ pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
         || super::base_tab::is_base(path)
         || is_picture(path)
         || is_pdf(path)
+        || is_epub(path)
 }
 
 /// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large
@@ -83,6 +85,9 @@ struct Picture {
 enum Content<P = gpui::Entity<PdfView>> {
     Loading,
     Pdf(P),
+    // The reader takes the parsed book when a window is available on first render.
+    Epub(Option<Box<olivin_epub::Book>>),
+    EpubError(String),
     Picture(Picture),
     /// The page of a file: the line of a fault, when there is one.
     Page(Option<&'static str>),
@@ -98,11 +103,21 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     let page = |size, fault| Loaded { size, content: Content::Page(fault) };
     let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
     let size = metadata.len();
-    if is_pdf(path) {
+    if is_pdf(path) || is_epub(path) {
         if size > 200 * 1024 * 1024 {
-            return page(size, Some("PDF exceeds the 200 MiB limit"));
+            return page(
+                size,
+                Some(if is_pdf(path) { "PDF exceeds the 200 MiB limit" } else { "EPUB exceeds the 200 MiB limit" }),
+            );
         }
         return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
+            Ok(bytes) if is_epub(path) => {
+                let content = match olivin_epub::Book::open(&bytes) {
+                    Ok(book) => Content::Epub(Some(Box::new(book))),
+                    Err(error) => Content::EpubError(error.to_string()),
+                };
+                Loaded { size, content }
+            }
             Ok(bytes) => Loaded { size, content: Content::Pdf(bytes) },
             Err(_) => page(size, Some(CANNOT_READ)),
         };
@@ -178,6 +193,7 @@ fn decode(
 pub(crate) struct FileView {
     pub(super) path: VaultPath,
     root: PathBuf,
+    pub(super) epub: Reader,
     pub(super) options: Options,
     pub(super) position: Option<Position>,
     pending: Option<Fragment>,
@@ -202,6 +218,7 @@ impl FileView {
         let mut view = Self {
             path,
             root,
+            epub: Reader::default(),
             options: Options::default(),
             position: None,
             pending: None,
@@ -234,9 +251,12 @@ impl FileView {
             this.update(cx, |this, cx| {
                 if this.job == job {
                     this.drop_picture(cx);
+                    this.epub.view = None;
                     this.size = loaded.size;
                     this.content = match loaded.content {
                         Content::Pdf(bytes) => Content::Pdf(this.reader(bytes, cx)),
+                        Content::Epub(book) => Content::Epub(book),
+                        Content::EpubError(error) => Content::EpubError(error),
                         Content::Loading => Content::Loading,
                         Content::Picture(picture) => Content::Picture(picture),
                         Content::Page(error) => Content::Page(error),
@@ -335,7 +355,7 @@ impl FileView {
             .into_any_element()
     }
 
-    fn page(&self, fault: Option<&'static str>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn page(&self, fault: Option<&str>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = theme(cx).clone();
         let button = named(div(), "file-open")
             .px(px(10.))
@@ -375,7 +395,7 @@ impl FileView {
 impl gpui::EventEmitter<PdfEvent> for FileView {}
 
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -392,7 +412,16 @@ impl Render for FileView {
         )
         .absolute()
         .size_full();
+        if let Content::Epub(book) = &mut self.content
+            && let Some(book) = book.take()
+        {
+            self.epub.open(*book, &self.path, window, cx);
+        }
         let body = match &self.content {
+            Content::Epub(_) => {
+                self.epub.view.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+            }
+            Content::EpubError(error) => self.page(Some(error), cx),
             Content::Loading => div().into_any_element(),
             Content::Pdf(view) => view.clone().into_any_element(),
             Content::Picture(picture) => self.picture(picture, cx),
