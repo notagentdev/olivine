@@ -7,7 +7,7 @@ use std::sync::Arc;
 use gpui::{App, AppContext, Context, RenderImage, Subscription};
 use image::{Frame, RgbaImage};
 use olivin_core::Vec2;
-use olivin_pdf::engine::{Document, OpenError, Rgba};
+use olivin_pdf::engine::{Document, OpenError, PageSpace, Rgba};
 use olivin_pdf::layout::{Layout, Spread, Zoom};
 use olivin_pdf::model::{Annotation, OutlineItem, PageInfo, PageLink};
 use olivin_pdf::text::PageText;
@@ -18,6 +18,7 @@ use crate::{PdfView, surface};
 const CACHE_SIZE: usize = 24;
 
 struct PageData {
+    space: PageSpace,
     text: PageText,
     links: Vec<PageLink>,
     annotations: Vec<Annotation>,
@@ -36,6 +37,7 @@ impl Contents {
         for page in 0..doc.page_count() {
             contents.pages.push(doc.page(page).ok_or_else(|| OpenError::Damaged("Missing page".into()))?);
             contents.data.push(PageData {
+                space: doc.page_space(page).ok_or_else(|| OpenError::Damaged("Missing page".into()))?,
                 text: PageText::new(doc.glyphs(page)),
                 links: doc.links(page),
                 annotations: doc.annotations(page),
@@ -84,6 +86,10 @@ impl Session {
         self.requested.insert(page);
         self.render_next(cx);
         None
+    }
+
+    pub(crate) fn page_space(&self, page: usize) -> Option<PageSpace> {
+        self.contents.data.get(page).map(|data| data.space)
     }
 
     pub fn text(&self, page: usize) -> Option<&PageText> {

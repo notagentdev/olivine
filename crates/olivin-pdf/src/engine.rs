@@ -97,6 +97,10 @@ impl Document {
         Some(PageInfo { width, height, rotation, label })
     }
 
+    pub fn page_space(&self, i: usize) -> Option<PageSpace> {
+        Some(PageSpace(self.pdf.pages().get(i)?.initial_transform(false).to_kurbo()))
+    }
+
     pub fn render(&self, i: usize, scale: f32) -> Result<Rgba, String> {
         let page = self.pdf.pages().get(i).ok_or("No such PDF page")?;
         let (w, h) = page.render_dimensions();
@@ -309,6 +313,21 @@ impl Document {
                 }
             })
             .collect()
+    }
+}
+
+/// The same crop and rotation used to display annotation /Rect values.
+#[derive(Clone, Copy)]
+pub struct PageSpace(Affine);
+
+impl PageSpace {
+    pub fn display(self, [x0, y0, x1, y1]: [f32; 4]) -> PdfRect {
+        self.0.transform_rect_bbox(Rect::from_points((x0, y0), (x1, y1))).into()
+    }
+
+    pub fn pdf(self, r: PdfRect) -> [f32; 4] {
+        let rect: PdfRect = self.0.inverse().transform_rect_bbox(Rect::from_points((r.x0, r.y0), (r.x1, r.y1))).into();
+        [rect.x0, rect.y0, rect.x1, rect.y1].map(f32::round)
     }
 }
 

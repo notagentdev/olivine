@@ -122,6 +122,10 @@ fn named_destinations_outline_links_and_annotations() {
         ]
     );
     let marks = doc.annotations(0);
+    let space = doc.page_space(0).unwrap();
+    let raw = [30., 50., 70., 80.];
+    assert_eq!(space.display(raw), marks.first().unwrap().rect);
+    assert_eq!(space.pdf(space.display(raw)), raw);
     assert_eq!(marks.len(), 1);
     let mark = &marks[0];
     assert_eq!(mark.id, 4);

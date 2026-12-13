@@ -23,6 +23,8 @@ pub struct State {
     #[cfg(test)]
     computed: std::cell::RefCell<std::collections::BTreeSet<usize>>,
     drag: Option<(usize, (f32, f32))>,
+    drawing: bool,
+    region: Option<(usize, PdfRect)>,
     selection: Vec<(usize, Selection)>,
     menu: Option<Vec2>,
     target: Option<Fragment>,
@@ -141,6 +143,7 @@ pub fn go_to(view: &mut PdfView, target: &Destination, cx: &mut Context<PdfView>
     }
     view.history.record(position(view));
     view.surface.target = None;
+    view.surface.region = None;
     view.surface.selection.clear();
     let zoom = view.zoom.for_destination(target);
     if zoom != view.zoom {
@@ -158,10 +161,22 @@ fn passage(view: &PdfView, page: usize, fragment: &Fragment) -> Vec<PdfRect> {
     if let Some(selection) = fragment.selection {
         return view.session.text(page).map(|t| t.rects(selection)).unwrap_or_default();
     }
-    if let Some(annotation) = view.session.annotations(page).iter().find(|a| Some(a.id) == fragment.annotation) {
+    if let Some(id) = fragment.annotation
+        && let Some(annotation) = view.session.annotations(page).iter().find(|a| a.id == id)
+    {
         return if annotation.quads.is_empty() { vec![annotation.rect] } else { annotation.quads.clone() };
     }
-    fragment.rect.map(|[x0, y0, x1, y1]| PdfRect { x0, y0, x1, y1 }).into_iter().collect()
+    if let Some(raw) = fragment.rect
+        && let Some(space) = view.session.page_space(page)
+        && let Some(info) = view.session.pages().get(page)
+    {
+        let r = space.display(raw);
+        let rect = PdfRect { x0: r.x0.max(0.), y0: r.y0.max(0.), x1: r.x1.min(info.width), y1: r.y1.min(info.height) };
+        if rect.x1 > rect.x0 && rect.y1 > rect.y0 {
+            return vec![rect];
+        }
+    }
+    Vec::new()
 }
 
 fn local(r: PdfRect, height: f32, scale: f32) -> Rect {
@@ -198,7 +213,16 @@ pub fn show_pending(view: &mut PdfView, cx: &mut Context<PdfView>) {
     if let Some(&rect) = passage(view, dest.page, &fragment).first()
         && fragment.offset.is_none()
     {
-        reveal(view, dest.page, rect, cx);
+        if view.options.embedded && fragment.rect.is_some() && fragment.selection.is_none() {
+            let viewport = view.surface.viewport();
+            let scale = (viewport.x / (rect.x1 - rect.x0)).min(viewport.y / (rect.y1 - rect.y0)).clamp(0.25, 5.);
+            rebuild(view, Zoom::Scale(scale));
+            if let Some(bounds) = view.layout.as_ref().and_then(|l| l.page(dest.page)) {
+                scroll(view, bounds.min + local(rect, bounds.height(), scale).center() - viewport / 2., cx);
+            }
+        } else {
+            reveal(view, dest.page, rect, cx);
+        }
     }
     view.surface.target = Some(fragment);
 }
@@ -289,11 +313,13 @@ fn hit(view: &PdfView, at: gpui::Point<Pixels>) -> Option<(usize, (f32, f32))> {
 fn press(view: &mut PdfView, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<PdfView>) {
     window.focus(&view.focus);
     if event.button == MouseButton::Right {
-        view.surface.menu =
-            (!view.surface.selection.is_empty()).then(|| to_vec2(event.position - view.surface.bounds.origin));
+        view.surface.menu = (view.surface.region.is_some() || !view.surface.selection.is_empty())
+            .then(|| to_vec2(event.position - view.surface.bounds.origin));
     } else {
         view.surface.menu = None;
         view.surface.selection.clear();
+        view.surface.region = None;
+        view.surface.drawing = event.modifiers.alt;
         view.surface.drag = hit(view, event.position);
     }
     cx.notify();
@@ -303,9 +329,18 @@ fn drag(view: &mut PdfView, event: &MouseMoveEvent, _: &mut Window, cx: &mut Con
     if let Some((page, from)) = view.surface.drag
         && event.pressed_button == Some(MouseButton::Left)
         && let Some((to_page, to)) = hit(view, event.position)
-        && let Some(a) = view.session.text(page).and_then(|t| t.hit(from))
-        && let Some(b) = view.session.text(to_page).and_then(|t| t.hit(to))
     {
+        if view.surface.drawing {
+            if page == to_page {
+                let rect =
+                    PdfRect { x0: from.0.min(to.0), y0: from.1.min(to.1), x1: from.0.max(to.0), y1: from.1.max(to.1) };
+                view.surface.region = (rect.x1 - rect.x0 >= 1. && rect.y1 - rect.y0 >= 1.).then_some((page, rect));
+                cx.notify();
+            }
+            return;
+        }
+        let Some(a) = view.session.text(page).and_then(|t| t.hit(from)) else { return };
+        let Some(b) = view.session.text(to_page).and_then(|t| t.hit(to)) else { return };
         let (first, [i, j, _, _]) = (page, a).min((to_page, b));
         let (last, [_, _, k, l]) = (page, a).max((to_page, b));
         view.surface.selection = (first..=last)
@@ -357,11 +392,25 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
         .text_size(FONT_UI_SMALL)
         .text_color(theme.text)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    for (label, value) in [
-        ("Copy", texts.join("\n")),
-        ("Copy as quote", quotes.join("\n\n")),
-        ("Copy link to selection", links.join(" ")),
-    ] {
+    let actions = if let Some((page, rect)) = view.surface.region {
+        let fragment = Fragment {
+            page: Some(page + 1),
+            rect: Some(view.session.page_space(page)?.pdf(rect)),
+            ..Default::default()
+        };
+        let alias = format!("{}, page {}", view.file, page + 1);
+        vec![
+            ("Copy link", fragment.link(&file, &alias, view.options.use_wikilinks)),
+            ("Copy embed", fragment.embed(&file, view.options.use_wikilinks)),
+        ]
+    } else {
+        vec![
+            ("Copy", texts.join("\n")),
+            ("Copy as quote", quotes.join("\n\n")),
+            ("Copy link to selection", links.join(" ")),
+        ]
+    };
+    for (label, value) in actions {
         menu = menu.child(
             div()
                 .id(label)
@@ -383,7 +432,7 @@ fn copy_menu(view: &PdfView, cx: &Context<PdfView>) -> Option<Div> {
 }
 
 fn follow(view: &mut PdfView, target: &LinkTarget, cx: &mut Context<PdfView>) {
-    if !view.surface.selection.is_empty() {
+    if view.surface.region.is_some() || !view.surface.selection.is_empty() {
         return;
     }
     match target {
@@ -425,7 +474,9 @@ fn page_element(view: &PdfView, page: usize, bounds: Rect, scale: f32, cx: &Cont
         let color = if current { accent.opacity(0.4) } else { theme.highlight };
         element = element.children(found.rects.iter().map(|&r| mark(r, color)));
     }
-    if let Some(fragment) = &view.surface.target {
+    if let Some(fragment) = &view.surface.target
+        && !(view.options.embedded && fragment.rect.is_some())
+    {
         let color = target_color(view, fragment, theme);
         element = element.children(passage(view, page, fragment).into_iter().map(|r| mark(r, color)));
     }
@@ -477,6 +528,39 @@ fn page_element(view: &PdfView, page: usize, bounds: Rect, scale: f32, cx: &Cont
                 .hover(move |s| s.border_b_1().border_color(accent))
                 .on_click(cx.listener(move |view, _, _, cx| follow(view, &target, cx))),
         );
+    }
+    if let Some((index, r)) = view.surface.region
+        && index == page
+    {
+        element = element.child(mark(r, theme.selection).border_1().border_color(accent));
+        for (i, (x, y, opposite)) in [
+            (r.x0, r.y0, (r.x1, r.y1)),
+            (r.x0, r.y1, (r.x1, r.y0)),
+            (r.x1, r.y0, (r.x0, r.y1)),
+            (r.x1, r.y1, (r.x0, r.y0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let center = Vec2::new(x * scale, bounds.height() - y * scale);
+            element = element.child(
+                area(Rect::from_center_size(center, Vec2::new(10., 10.)))
+                    .id(("area-handle", i))
+                    .debug_selector(|| format!("area-handle-{i}"))
+                    .bg(accent)
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |v, _, _, cx| {
+                            v.surface.drag = Some((page, opposite));
+                            v.surface.drawing = true;
+                            v.surface.menu = None;
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
     }
     element
 }
@@ -587,10 +671,12 @@ pub fn render(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> 
                     .map(|r| local(r, bounds.height(), layout.scale))
                     .reduce(|a, b| a.union(b))
                 {
-                    let clip = crop.expand(view.surface.crop_margin.unwrap_or(12.));
+                    let clip =
+                        if target.rect.is_some() { crop } else { crop.expand(view.surface.crop_margin.unwrap_or(12.)) };
                     let origin = bounds.min - view.scroll + clip.min;
                     surface = surface.child(
                         area(Rect::from_origin_size(origin, clip.size()))
+                            .debug_selector(|| "pdf-crop".into())
                             .overflow_hidden()
                             .child(element.left(px(-clip.min.x)).top(px(-clip.min.y))),
                     );
