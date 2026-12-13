@@ -90,6 +90,8 @@ mod property_rename;
 mod same_note;
 #[path = "slides.rs"]
 pub(crate) mod slides;
+#[path = "tag_rename.rs"]
+mod tag_rename;
 #[path = "task_state.rs"]
 mod task_state;
 #[path = "task_tab.rs"]
@@ -423,6 +425,7 @@ pub struct Workspace {
     groups: Groups,
     layouts: layouts::Layouts,
     property_rename: property_rename::PropertyRename,
+    tag_rename: tag_rename::TagRename,
     graph_bar: Entity<GraphBar>,
     links: Entity<LinksPanel>,
     unlinked: unlinked::Unlinked,
@@ -643,7 +646,11 @@ impl Workspace {
         })
         .detach();
         cx.subscribe_in(&tags, window, |this, _, event: &TagsEvent, window, cx| {
-            let TagsEvent::Search(tag) = event;
+            let tag = match event {
+                TagsEvent::Search(tag) => tag,
+                TagsEvent::Rename(tag) => return this.tag_dialog(Some(tag), false, window, cx),
+                TagsEvent::Delete(tag) => return this.tag_dialog(Some(tag), true, window, cx),
+            };
             if !this.panel_shown(PanelKind::Search) {
                 this.show_panel(PanelKind::Search, window, cx);
             }
@@ -702,6 +709,7 @@ impl Workspace {
             folds: folds::Folds::load(session.vault().root()),
             layouts: layouts::Layouts::load(session.vault().root()),
             property_rename: property_rename::PropertyRename::default(),
+            tag_rename: tag_rename::TagRename::default(),
             session,
             base_records: base_records::BaseRecords::default(),
             passages: passages::Passages::default(),
@@ -2590,6 +2598,7 @@ impl Workspace {
         let switcher = self.switcher.take();
         let layouts = self.layouts.picker.take();
         let property_rename = self.property_rename.dialog.take();
+        let tag_rename = self.tag_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
         let about = self.about.take();
@@ -2599,6 +2608,7 @@ impl Workspace {
             && switcher.is_none()
             && layouts.is_none()
             && property_rename.is_none()
+            && tag_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
             && about.is_none()
@@ -3854,6 +3864,7 @@ impl Workspace {
             .or_else(|| self.palette.clone().map(IntoElement::into_any_element))
             .or_else(|| self.layouts.picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.property_rename.dialog.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.tag_rename.dialog.clone().map(IntoElement::into_any_element))
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
@@ -3898,6 +3909,7 @@ impl Workspace {
                 && self.recovery.view.is_none()
                 && self.layouts.picker.is_none()
                 && self.property_rename.dialog.is_none()
+                && self.tag_rename.dialog.is_none()
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
                 && self.about.is_none()
@@ -4016,6 +4028,12 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::GoBack, window, cx| this.go_back(window, cx)))
         .on_action(cx.listener(|this, _: &keys::GoForward, window, cx| this.go_forward(window, cx)))
         .on_action(cx.listener(|this, _: &keys::OpenSettings, window, cx| this.toggle_settings(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::RenameTag, window, cx| {
+            this.tag_dialog(None, false, window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::DeleteTag, window, cx| {
+            this.tag_dialog(None, true, window, cx);
+        }))
         .on_action(cx.listener(|this, _: &crate::commands::actions::OpenFileRecovery, window, cx| {
             this.open_recovery(window, cx);
         }))

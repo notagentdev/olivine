@@ -65,6 +65,8 @@ commands! {
     OpenQuickly, "switcher:open", "Open quick switcher", Some("secondary-o");
     Search, "global-search:open", "Search in all files", Some("secondary-shift-f");
     RenameFile, "file:rename", "Rename file", Some("f2");
+    RenameTag, "tags:rename", "Tags: Rename tag", None;
+    DeleteTag, "tags:delete", "Tags: Delete tag", None;
     ToggleEditorMode, "editor:toggle-source", "Toggle Live Preview and Source mode", Some("secondary-e");
     ToggleGraphMode, "graph:toggle-mode", "Toggle vault and note graph", Some("secondary-shift-g");
     ToggleLinksPanel, "app:toggle-links-panel", "Toggle links panel", Some("secondary-shift-l");
