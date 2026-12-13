@@ -123,6 +123,7 @@ impl Workspace {
         let mut embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
         self.passages.embed_links.insert(view.entity_id(), links);
         self.refresh_base_embeds(index, &mut embeds, cx);
+        self.refresh_pdf_embeds(index, &mut embeds, cx);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
         view.update(cx, |view, cx| view.set_embeds(embeds, cx));
@@ -475,6 +476,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_file(path, right, window, cx);
+        self.open_pdf_fragment(path, link.heading.as_deref(), cx);
         if let Some(heading) = link.heading.as_deref()
             && let Some(view) = self.open_editor(path)
         {

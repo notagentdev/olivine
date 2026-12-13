@@ -114,6 +114,8 @@ impl Editor {
             }
             SuggestKind::Tag => (query.start.saturating_sub(1), end, format!("#{} ", item.insert), 0),
             SuggestKind::Command => (query.start.saturating_sub(1), end, String::new(), 0),
+            // The token before the caret is replaced by the field (`tasks.rs`).
+            SuggestKind::Task { .. } => (query.start, end, item.insert.clone(), 0),
         };
         let changed = self.buffer.replace_range(start..end, &replacement);
         if cursor_extra > 0 {
@@ -225,10 +227,18 @@ impl Editor {
 pub enum SuggestKind {
     Link,
     Embed,
-    Heading { target: String },
-    Block { target: String },
+    Heading {
+        target: String,
+    },
+    Block {
+        target: String,
+    },
     Tag,
     Command,
+    /// A field of a task line (`tasks.rs`): the query is the token before the caret, `line` the whole task line.
+    Task {
+        line: String,
+    },
 }
 
 /// The query sent to the host.

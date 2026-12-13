@@ -331,3 +331,23 @@ fn calendar_and_time_menu_keyboard_and_triggers(cx: &mut TestAppContext) {
     ui.keys("enter enter");
     assert!(ui.board().lanes[0].cards[2].text.contains("@@{14:45}"));
 }
+
+#[gpui::test]
+fn the_public_commands_add_a_lane_archive_completed_and_switch_the_format(cx: &mut TestAppContext) {
+    let mut board = sample();
+    ops::add_card(&mut board, 1, "Shipped".into(), false).unwrap();
+    let mut ui = open(board, Settings::default(), cx);
+    let entity = ui.entity.clone();
+    ui.cx.update(|window, cx| entity.update(cx, |view, cx| view.add_lane(window, cx)));
+    ui.paint();
+    ui.input("Later");
+    ui.keys("enter");
+    assert_eq!(ui.board().lanes.len(), 3);
+    assert_eq!(ui.board().lanes.get(2).map(|lane| lane.title.as_str()), Some("Later"));
+    ui.cx.update(|_, cx| entity.update(cx, |view, cx| view.archive_completed(cx)));
+    assert!(ui.board().lanes.get(1).is_some_and(|lane| lane.cards.is_empty()));
+    assert_eq!(ui.board().archive.len(), 1);
+    ui.cx.update(|window, cx| entity.update(cx, |view, cx| view.set_format(BoardFormat::Table, window, cx)));
+    assert_eq!(ui.board().format, BoardFormat::Table);
+    assert!(ui.events.borrow().iter().any(|event| matches!(event, KanbanEvent::Changed(_))));
+}

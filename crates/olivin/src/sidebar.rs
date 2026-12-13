@@ -85,6 +85,8 @@ pub enum SidebarEvent {
     /// A whiteboard was asked for in this folder, `None` for the vault root.
     NewCanvasIn(Option<VaultPath>),
     NewBaseIn(VaultPath),
+    /// "New board" in the menu of a folder (`kanban_hooks.rs`).
+    NewBoardIn(VaultPath),
     CopyPath(VaultPath),
     OpenDefaultApp(VaultPath),
     ShowInSystem(VaultPath),
@@ -1594,6 +1596,7 @@ mod ui_tests {
             SidebarEvent::MoveTo(path) => format!("move {}", path.as_str()),
             SidebarEvent::NewCanvasIn(path) => format!("new whiteboard in {}", place(path)),
             SidebarEvent::NewBaseIn(path) => format!("new base in {path}"),
+            SidebarEvent::NewBoardIn(path) => format!("new board in {path}"),
             SidebarEvent::CopyPath(path) => format!("copy path of {}", path.as_str()),
             SidebarEvent::OpenDefaultApp(path) => format!("open {} by default", path.as_str()),
             SidebarEvent::ShowInSystem(path) => format!("show {} in the system", path.as_str()),
