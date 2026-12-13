@@ -37,7 +37,9 @@ const PLACE_LINE: f32 = 2.;
 pub struct TabLabel {
     pub title: String,
     pub dirty: bool,
-    /// The icon a whiteboard or a graph shows before its title.
+    /// The full file name, including any extension hidden from the title.
+    pub file_name: Option<String>,
+    /// The icon a whiteboard or a graph shows without a file icon.
     pub icon: Option<IconName>,
     /// The tab stands in front and shows `Pinned` where the close button stands.
     pub pinned: bool,
@@ -267,7 +269,12 @@ impl TabBar {
             tab.rounded(radius).text_color(muted).hover(move |style| style.bg(surface_hover))
         };
 
-        let tab_icon = label.icon.map(|name| icon(name).text_color(faint));
+        let tab_icon = label
+            .file_name
+            .as_deref()
+            .filter(|_| crate::file_icons(cx))
+            .map(|name| olivin_ui::file_icon_element(name, cx))
+            .or_else(|| label.icon.map(|name| icon(name).text_color(faint)));
         let pinned = label.pinned;
 
         tab.on_mouse_down(
@@ -493,7 +500,7 @@ mod tests {
     use super::*;
 
     fn label(title: &str, dirty: bool) -> TabLabel {
-        TabLabel { title: title.to_string(), dirty, icon: None, pinned: false }
+        TabLabel { title: title.to_string(), dirty, file_name: None, icon: None, pinned: false }
     }
 
     #[test]

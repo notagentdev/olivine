@@ -1685,6 +1685,7 @@ impl Workspace {
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
         cx.set_global(crate::Translucent(settings.translucent_window));
+        cx.set_global(crate::FileIcons(settings.file_icons));
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.set_legacy_right_tab(settings.right_tab);
@@ -1759,6 +1760,7 @@ impl Workspace {
         settings.strict_line_breaks = self.strict_line_breaks;
         settings.vim_keys = self.vim_keys;
         settings.convert_pasted_html = self.convert_pasted_html;
+        settings.file_icons = crate::file_icons(cx);
         settings.inline_title = self.inline_title;
         settings.editor_mode = self.editor_mode;
         settings.set_editor_options(self.editor_options);
@@ -2616,6 +2618,7 @@ impl Workspace {
                 .map(|(_, settings)| settings.ribbon_hidden.clone())
                 .unwrap_or_default(),
             mode_in_status: self.settings.as_ref().is_some_and(|(_, settings)| settings.mode_in_status),
+            file_icons: crate::file_icons(cx),
             inline_title: self.inline_title,
             focus_new_tabs: self.focus_new_tabs(),
             theme: theme_mode(cx),
@@ -2726,6 +2729,10 @@ impl Workspace {
                 if let Some((_, settings)) = &mut self.settings {
                     settings.mode_in_status = *on;
                 }
+            }
+            SettingsEvent::FileIcons(on) => {
+                cx.set_global(crate::FileIcons(*on));
+                cx.refresh_windows();
             }
             SettingsEvent::InlineTitle(on) => self.apply_inline_title(*on, cx),
             SettingsEvent::FocusNewTabs(on) => {

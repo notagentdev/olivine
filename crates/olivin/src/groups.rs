@@ -775,6 +775,7 @@ impl Workspace {
                 .map(|tab| TabLabel {
                     title: tab.title(),
                     dirty: tab.save.dirty,
+                    file_name: tab.path().map(|path| path.file_name().to_owned()),
                     icon: tab_icon(&tab.target),
                     pinned: tab.pinned,
                 })
