@@ -5,6 +5,33 @@ use olivin_pdf::layout::Position;
 use olivin_pdf::links::Fragment;
 
 #[gpui::test]
+fn pdf_backlinks_follow_index_changes(cx: &mut TestAppContext) {
+    use crate::ui_tests::{apply, path};
+    use olivin_vault::VaultEvent;
+    let fixture = Fixture::new(&[
+        ("Paper.pdf", "bad"),
+        ("other.pdf", "bad"),
+        (
+            "source.md",
+            "[[Paper.pdf#page=1&selection=1,0,2,1&color=rEd]] [[other.pdf#annotation=1]] [[Paper.pdf#page=2]]",
+        ),
+    ]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    click(cx, &row_of(cx, &ws, "Paper.pdf"));
+    repaint(cx);
+    let reader = ws.read_with(cx, |ws, cx| ws.active_pdf_file().unwrap().read(cx).pdf().unwrap().clone());
+    reader.read_with(cx, |reader, _| {
+        assert_eq!(reader.highlights.len(), 1);
+        assert_eq!(reader.highlights[0].source, "source.md");
+        assert_eq!(reader.highlights[0].color, [1., 96. / 255., 96. / 255.]);
+    });
+    std::fs::write(fixture.root.join("source.md"), "[[Paper.pdf#page=2&annotation=7]]").unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("source.md"))]);
+    assert_eq!(reader.read_with(cx, |reader, _| reader.highlights[0].fragment.annotation), Some(7));
+}
+
+#[gpui::test]
 fn a_pdf_preview_opens_the_same_fragment_in_a_tab(cx: &mut TestAppContext) {
     use gpui::{point, px};
     use olivin_core::{Link, LinkKind};

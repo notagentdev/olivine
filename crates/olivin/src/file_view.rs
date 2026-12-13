@@ -13,7 +13,7 @@ use gpui::{
 use olivin_core::{FileKind, VaultPath};
 use olivin_pdf::layout::Position;
 use olivin_pdf::links::Fragment;
-use olivin_pdf_view::{Options, PdfEvent, PdfView};
+use olivin_pdf_view::{Highlight, Options, PdfEvent, PdfView};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
@@ -166,6 +166,7 @@ pub(crate) struct FileView {
     pub(super) options: Options,
     pub(super) position: Option<Position>,
     pending: Option<Fragment>,
+    pub(super) highlights: Vec<Highlight>,
     size: u64,
     content: Content,
     /// Whether the picture is shown in its own size (a click changes it).
@@ -189,6 +190,7 @@ impl FileView {
             options: Options::default(),
             position: None,
             pending: None,
+            highlights: Vec::new(),
             size: 0,
             content: Content::Loading,
             own_size: false,
@@ -247,6 +249,7 @@ impl FileView {
     fn reader(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
         let reader = cx.new(|cx| {
             let mut reader = PdfView::new(self.path.stem().to_owned(), bytes, self.options.clone(), cx);
+            reader.set_highlights(self.highlights.clone(), cx);
             if let Some(position) = self.position {
                 reader.set_position(position, cx);
             }
@@ -387,8 +390,10 @@ impl Render for FileView {
 impl Workspace {
     /// Reads the file of every tab that shows `path` again.
     pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
-        for view in self.pdf.live().filter(|view| &view.read(cx).path == path).collect::<Vec<_>>() {
-            view.update(cx, |view, cx| view.reload(cx));
+        for view in self.pdf.live() {
+            if &view.read(cx).path == path {
+                view.update(cx, |view, cx| view.reload(cx));
+            }
         }
         for tab in &self.tabs {
             if let (TabKind::File(view), Some(shown)) = (&tab.kind, tab.path())

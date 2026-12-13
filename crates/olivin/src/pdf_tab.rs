@@ -35,7 +35,15 @@ impl Workspace {
         if !is_pdf(&view.read(cx).path) {
             return;
         }
-        view.update(cx, |file, _| file.options.use_wikilinks = self.use_wikilinks);
+        view.update(cx, |file, _| {
+            file.options.use_wikilinks = self.use_wikilinks;
+            file.options.palette =
+                [("Yellow", "#FFDC42"), ("Red", "#FF6060"), ("Green", "#50CE80"), ("Blue", "#6699FF")]
+                    .into_iter()
+                    .map(|(name, hex)| (name.to_owned(), hex.to_owned()))
+                    .collect();
+        });
+        self.update_pdf_highlights(view, cx);
         let window = self.window;
         let workspace = cx.weak_entity();
         App::subscribe(cx, view, move |view, event: &PdfEvent, cx| {
