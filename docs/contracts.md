@@ -5625,11 +5625,35 @@ The functions of the Obsidian plugins "Tasks" (MIT) and "TaskNotes" (MIT), built
   due times N26; the caller passes the clock. `ics.rs`: parse an ICS feed (VEVENT, recurring events through
   `rrule.rs`, cancelled and declined hidden, at most 3000 occurrences, H12) and write an export (H15).
 
-### Views and the app: after the three packages (contract follows then)
+### olivin-task-view (new crate, gpui): five packages, one file each, built side by side
 
-Task line interactions in the editor (status menu, date and postpone, suggestions, overlays of task links), the
-create and edit dialog, query results in a `tasks` fence, the task note views (list, Kanban, calendar, mini calendar,
-agenda, Pomodoro, stats), the task index of the app, commands, settings pages, notices.
+Declared by the orchestrator before the lanes start: `lib.rs` with `pub enum TaskEvent { Toggle(TaskRef),
+SetStatus(TaskRef, char), Edit(TaskRef, TaskLine), EditNote(VaultPath, TaskNote), Open { path: VaultPath, line:
+Option<usize>, new_tab: bool }, Create(TaskLine), CreateNote(TaskNote), Postpone(TaskRef, NaiveDate), Timer(VaultPath,
+bool) }` with `TaskRef { path: VaultPath, line: usize, text: String }` (the line's text guards against a stale edit).
+Every view emits events; the app writes. Look: `docs/design.md`, "Tasks" (written with the declaration).
+
+- **`results.rs`** (Q01, Q11–Q16, T19, T27–T28): the result of a `tasks` fence: list, tree and columns, groups with
+  counts, task count, backlinks, edit button, postpone button and menu, urgency, toolbar filter and copy; errors of
+  the query shown in place. Input: `query::Results`.
+- **`dialog.rs`** (T20–T23): the create and edit dialog of a task line: description, priority, recurrence, status,
+  the six dates with typed phrases (`dates::parse_day`), dependencies picker; customisable field order (T21).
+- **`note_dialog.rs`** (N12, N15–N25, I02, R02, H01): the create and edit dialog of a task note with natural language
+  capture (`capture::parse`), suggestions, the fields of `FieldMap`, reminders, the recurrence editor, complete and
+  skip of instances.
+- **`board.rs`** (V03, V05–V11, I05–I06): task note list and Kanban: groups, collapse, drag between groups and
+  manual order, swimlanes, selection and the keys of V11.
+- **`calendar.rs`** (V12–V18, R07, H04, H07, H12–H14): month, week, day, year, list, custom days, mini calendar,
+  agenda; drag and resize to reschedule; ICS events; time entries and time blocks.
+
+### olivin: the task index and the wiring (after the views)
+
+The app scans task lines of all notes (`line::parse`, skipping code blocks and comments with `olivin-markdown`) and
+task notes (`notes::read`), keeps both current on change, runs `tasks` fences through `Editor::set_host_languages`
+(Stage 6, `HostBlock`), applies `TaskEvent`s through the editor or the guarded file write, ticks timers and
+reminders (`time.rs`) as in-app notices, offers the commands of T25–T26 and N15, the status context menu and
+suggestions in the editor, the quick search T29, the Pomodoro view and status bar (H03, H05), the views of V01 as
+tabs, the settings pages "Tasks" and "Task notes", and ICS subscriptions and export (H12–H15).
 
 ## Stage 16: PDF viewer (olivin-pdf, olivin-pdf-view, olivin)
 
