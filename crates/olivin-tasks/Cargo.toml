@@ -12,6 +12,8 @@ workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 olivin-core.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+roxmltree = "0.21.2"
 chrono-tz = "0.10"
 fancy-regex = "0.16.2"
 regex = "1"

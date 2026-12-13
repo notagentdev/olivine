@@ -1,0 +1,163 @@
+use super::*;
+use std::{
+    io::{BufRead, BufReader, Read, Write as _},
+    net::TcpListener,
+    thread,
+};
+
+#[test]
+fn credentials_never_follow_foreign_hrefs() {
+    for url in ["http://example.org", "https://user:pw@example.org", "https://example.org/?user=x"] {
+        assert!(Account::new(url, "user").is_err());
+    }
+    let a = Account::new("https://example.org/tasks", "user").unwrap();
+    assert!(a.member("item.ics").is_ok());
+    for href in ["https://evil.com/tasks/x", "../x", "//elsewhere/x", "/tasks/a%2Fb", "/tasks/"] {
+        assert!(a.member(href).is_err());
+    }
+}
+
+fn serve(listener: TcpListener, responses: Vec<(String, String)>) -> thread::JoinHandle<Vec<String>> {
+    thread::spawn(move || {
+        responses
+            .into_iter()
+            .map(|(status, body)| {
+                let (mut socket, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&socket);
+                let mut request = String::new();
+                while !request.ends_with("\r\n\r\n") {
+                    assert_ne!(reader.read_line(&mut request).unwrap(), 0);
+                }
+                let length =
+                    request.lines().find_map(|s| s.strip_prefix("content-length: ")?.parse().ok()).unwrap_or(0);
+                let mut data = vec![0; length];
+                reader.read_exact(&mut data).unwrap();
+                request.push_str(&String::from_utf8(data).unwrap());
+                write!(
+                    socket,
+                    "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                request
+            })
+            .collect()
+    })
+}
+
+fn listing(etag: &str, title: &str) -> (String, String) {
+    let item = if title.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#"<response><href>/tasks/item.ics</href><propstat><prop><getetag>"{etag}"</getetag><calendar-data xmlns="urn:ietf:params:xml:ns:caldav">BEGIN:VCALENDAR
+BEGIN:VTODO
+UID:original
+SUMMARY:{title}
+END:VTODO
+END:VCALENDAR</calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#
+        )
+    };
+    ("207 Multi-Status".into(), format!(r#"<multistatus xmlns="DAV:">{item}</multistatus>"#))
+}
+
+fn fixture(dir: &tempfile::TempDir, listener: &TcpListener) -> Sync {
+    Sync {
+        vault: Vault::open(dir.path()).unwrap(),
+        account: Account::new(&format!("http://localhost:{}/tasks/", listener.local_addr().unwrap().port()), "tester")
+            .unwrap(),
+        notes: BTreeMap::new(),
+        identifier: notes::Identifier::default(),
+        fields: notes::FieldMap::default(),
+        folder: VaultPath::new("Tasks"),
+        zone: chrono_tz::UTC,
+    }
+}
+
+fn run(sync: &Sync) -> Result<(), String> {
+    let writes =
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(sync.run("dummy"))?;
+    commit(&sync.vault, &writes)
+}
+
+fn load(sync: &mut Sync, path: &VaultPath) -> String {
+    let text = sync.vault.read(path).unwrap();
+    let mut t = notes::read(text.get(index::front(&text).unwrap()).unwrap(), &sync.fields);
+    if t.title.is_empty() {
+        t.title = path.stem().into();
+    }
+    sync.notes.insert(path.clone(), t);
+    text
+}
+
+#[test]
+fn fake_server_conflict_preserves_body_then_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let server = serve(listener, vec![listing("a", "Original"), listing("b", "Server"), listing("", "")]);
+    run(&sync).unwrap();
+    let path = VaultPath::new("Tasks/Original.md").unwrap();
+    sync.vault.write(&path, "---\ntags: [task]\ntitle: Local\n---\nprivate").unwrap();
+    load(&mut sync, &path);
+    run(&sync).unwrap();
+    assert!(load(&mut sync, &path).ends_with("private"));
+    assert_eq!(sync.notes.get(&path).unwrap().title, "Server");
+    let copy = VaultPath::new("Tasks/Local (conflict).md").unwrap();
+    assert!(sync.vault.read(&copy).unwrap().ends_with("private"));
+    run(&sync).unwrap();
+    load(&mut sync, &path);
+    assert!(sync.notes.get(&path).unwrap().archived);
+    assert!(server.join().unwrap().iter().all(|r| r.starts_with("REPORT /tasks/") && r.contains("VTODO")));
+}
+
+#[test]
+fn fake_server_conditional_put_delete_and_failure_leave_local_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let server = serve(
+        listener,
+        vec![
+            listing("a", "Original"),
+            listing("a", "Original"),
+            ("412 Precondition Failed".into(), String::new()),
+            listing("a", "Original"),
+            ("204 No Content\r\nETag: \"b\"".into(), String::new()),
+            listing("b", "Edited"),
+            ("204 No Content".into(), String::new()),
+        ],
+    );
+    run(&sync).unwrap();
+    let path = VaultPath::new("Tasks/Original.md").unwrap();
+    let state = VaultPath::new(".olivin/caldav.json").unwrap();
+    let before = sync.vault.read(&state).unwrap();
+    sync.vault.write(&path, "---\ntags: [task]\ntitle: Edited\n---\nprivate").unwrap();
+    let text = load(&mut sync, &path);
+    assert!(run(&sync).unwrap_err().contains("412"));
+    assert_eq!(sync.vault.read(&state).unwrap(), before);
+    assert_eq!(sync.vault.read(&path).unwrap(), text);
+    run(&sync).unwrap();
+    sync.vault.delete(&path).unwrap();
+    sync.notes.clear();
+    run(&sync).unwrap();
+    let requests = server.join().unwrap();
+    let put = requests.iter().find(|r| r.starts_with("PUT ")).unwrap();
+    assert!(put.contains("if-match: \"a\"") && put.contains("SUMMARY:Edited") && put.contains("UID:original"));
+    assert!(!put.contains("private"));
+    assert!(requests.iter().any(|r| r.starts_with("DELETE /tasks/item.ics") && r.contains("if-match: \"b\"")));
+}
+
+#[test]
+fn failed_state_save_rolls_back_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let vault = Vault::open(dir.path()).unwrap();
+    let path = VaultPath::new("note.md").unwrap();
+    vault.write(&path, "original").unwrap();
+    let writes = [
+        Write { path: path.clone(), before: Some("original".into()), after: "edited".into() },
+        Write { path: path.clone(), before: None, after: "collision".into() },
+    ];
+    assert!(commit(&vault, &writes).is_err());
+    assert_eq!(vault.read(&path).unwrap(), "original");
+}

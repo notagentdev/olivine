@@ -2,6 +2,7 @@
 //! any note, in the format of the Obsidian plugin "Tasks", and a task note, one Markdown file per task, in the format
 //! of the plugin "TaskNotes". No gpui, no disk: functions take text and return text or plans.
 
+pub mod caldav;
 pub mod capture;
 pub mod dates;
 pub mod ics;

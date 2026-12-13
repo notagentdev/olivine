@@ -11,6 +11,8 @@ use olivin_task_view::{
     matrix::Matrix,
     results::ResultsView,
 };
+#[path = "task_caldav.rs"]
+mod caldav;
 #[path = "task_clock.rs"]
 mod clock;
 #[cfg(test)]
@@ -55,7 +57,9 @@ mod actions {
             OpenTaskMatrix,
             OpenAgenda,
             OpenPomodoro,
-            OpenTaskStats
+            OpenTaskStats,
+            SyncCalDav,
+            SetCalDavPassword
         ]
     );
 }
@@ -133,6 +137,8 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("new-note","Create task note",Operation::CreateNote),
     task_command!("edit-note","Edit current task note",Operation::EditNote),
     task_command!("quick-search","Quick search",Operation::Search),
+    Command { id: "tasks:sync-caldav", title: "Tasks: Sync with CalDAV", key: None, action: || Box::new(actions::SyncCalDav) },
+    Command { id: "tasks:set-caldav-password", title: "Tasks: Set CalDAV password", key: None, action: || Box::new(actions::SetCalDavPassword) },
     task_command!("export-ics","Export ICS now",Operation::Export),
     task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
     task_command!("timer","Start or stop task timer",Operation::Timer),
@@ -197,6 +203,8 @@ impl Workspace {
         root.on_action(
             cx.listener(|this, action: &actions::TaskCommand, window, cx| this.task_command(action.0, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &actions::SyncCalDav, _, cx| this.sync_caldav(true, cx)))
+        .on_action(cx.listener(|this, _: &actions::SetCalDavPassword, window, cx| this.caldav_password(window, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTaskCalendar, window, cx| {
             this.open_task_view(Kind::Calendar, window, cx)
@@ -275,6 +283,7 @@ impl Workspace {
             );
         }
         self.export_tasks(false, cx);
+        self.sync_caldav(false, cx);
         if self.tasks.status().is_some() || completed {
             self.refresh_clocks(cx);
             cx.notify();

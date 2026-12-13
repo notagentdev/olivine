@@ -25,6 +25,8 @@ pub(crate) struct TaskState {
     pub(super) feeds: Vec<olivin_tasks::ics::Event>,
     pub(super) feed_generation: u64,
     pub(super) last_export: Option<DateTime<Utc>>,
+    pub(super) last_caldav: Option<DateTime<Utc>>,
+    pub(super) caldav_running: bool,
     pub(super) zone: chrono_tz::Tz,
 }
 
