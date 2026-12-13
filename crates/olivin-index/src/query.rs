@@ -2,12 +2,17 @@
 //! path, text, tags and properties, alone or in groups, scopes, regular
 //! expressions and case rules.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ops::Range;
+use std::str::CharIndices;
 use std::time::{Duration, Instant};
 
 use fancy_regex::{Regex, RegexBuilder};
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_properties::{CodePointMapData, props::GeneralCategory};
 use olivin_core::VaultPath;
+use smallvec::{IntoIter, SmallVec};
 
 use crate::properties::IndexedProperty;
 
@@ -98,7 +103,7 @@ impl Query {
             match &mut term.kind {
                 Kind::Group(query) => query.expand_typos(variants_for),
                 Kind::Pattern(Pattern::Text { lower, case_insensitive: true, phrase: false, variants, .. })
-                    if lower.chars().all(char::is_alphanumeric) =>
+                    if !lower.is_empty() && lower.chars().all(char::is_alphanumeric) =>
                 {
                     *variants = variants_for(lower);
                 }
@@ -234,7 +239,7 @@ enum Pattern {
     Text {
         /// As written in the query.
         text: String,
-        /// `text` lower-cased, for the match that ignores case.
+        /// `text` lower-cased and accent-folded, for insensitive matches and candidate filtering.
         lower: String,
         case_insensitive: bool,
         /// Whether the term was a quoted part.
@@ -255,13 +260,11 @@ impl Pattern {
     }
 
     fn text(text: &str, match_case: bool, phrase: bool) -> Self {
-        Pattern::Text {
-            text: text.to_string(),
-            lower: fold(text),
-            case_insensitive: !match_case,
-            phrase,
-            variants: Vec::new(),
+        let mut lower = fold(text);
+        if let Cow::Owned(folded) = fold_accents(&lower) {
+            lower = folded;
         }
+        Pattern::Text { text: text.to_string(), lower, case_insensitive: !match_case, phrase, variants: Vec::new() }
     }
 
     fn matches(&self, viewed: &Viewed<'_>) -> bool {
@@ -330,7 +333,7 @@ enum Key {
 impl Key {
     fn matches(&self, property: &IndexedProperty) -> bool {
         match self {
-            Key::Text(key) => property.lower.as_str() == key.as_str(),
+            Key::Text(key) => eq_folded(&property.lower, &fold_accents(key)),
             Key::Regex(re) => re.is_match(&property.key).unwrap_or(false),
         }
     }
@@ -552,11 +555,16 @@ impl<'a> Viewed<'a> {
         }
     }
 
-    /// Whether `needle`, lower-cased when `case_insensitive`, is in the path or the text.
+    /// Whether `needle`, folded when `case_insensitive`, is in the path or the text.
     fn contains(&self, needle: &str, case_insensitive: bool, exact: bool) -> bool {
         let (path, text) =
             if case_insensitive { (self.lower_path, self.lower_text) } else { (self.raw_path, self.raw_text) };
-        [path, text].into_iter().flatten().any(|hay| if exact { hay == needle } else { hay.contains(needle) })
+        [path, text].into_iter().flatten().any(|hay| match (case_insensitive, exact) {
+            (true, true) => eq_folded(hay, needle),
+            (true, false) => contains_folded(hay, needle),
+            (false, true) => hay == needle,
+            (false, false) => hay.contains(needle),
+        })
     }
 
     /// Whether the expression matches the path or the text. An expression that
@@ -645,11 +653,11 @@ pub(crate) enum TextTerm {
 }
 
 impl TextTerm {
-    /// Whether the term is in `path`, which is `lower` with its case.
+    /// Whether the term is in `path`, or its lower-cased form `lower`.
     pub(crate) fn in_path(&self, path: &str, lower: &str, budget: &Budget) -> bool {
         match self {
             TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => {
-                lower.contains(needle.as_str()) || variants.iter().any(|variant| lower.contains(&*variant.word))
+                contains_folded(lower, needle) || variants.iter().any(|variant| contains_folded(lower, &variant.word))
             }
             TextTerm::Text { text: needle, .. } => path.contains(needle.as_str()),
             TextTerm::Regex(re) => budget.allows() && re.is_match(path).unwrap_or(false),
@@ -661,7 +669,7 @@ impl TextTerm {
         let found = match self {
             TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => std::iter::once(needle.as_str())
                 .chain(variants.iter().map(|variant| &*variant.word))
-                .map(|word| lower.matches(word).count())
+                .map(|word| count_folded(lower, word))
                 .fold(0usize, usize::saturating_add),
             TextTerm::Text { text: needle, .. } => text.matches(needle.as_str()).count(),
             TextTerm::Regex(re) if budget.allows() => {
@@ -679,7 +687,7 @@ impl TextTerm {
         match self {
             TextTerm::Text { lower: needle, case_insensitive: true, variants, .. } => {
                 for word in std::iter::once(needle.as_str()).chain(variants.iter().map(|variant| &*variant.word)) {
-                    ranges.extend(lower.match_indices(word).map(|(start, found)| start..start + found.len()));
+                    push_folded_ranges(lower, word, ranges);
                 }
             }
             TextTerm::Text { text: needle, .. } => {
@@ -1366,6 +1374,114 @@ pub(crate) fn fold(text: &str) -> String {
 fn fold_char(c: char) -> char {
     let lower = c.to_lowercase().next().unwrap_or(c);
     if lower.len_utf8() == c.len_utf8() { lower } else { c }
+}
+
+/// The accent-folded characters of a lower-cased string, each with its original byte span.
+#[derive(Clone)]
+pub(crate) struct Folded<'a> {
+    source: CharIndices<'a>,
+    parts: IntoIter<[char; 4]>,
+    span: Range<usize>,
+}
+
+impl<'a> Folded<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self { source: text.char_indices(), parts: SmallVec::new().into_iter(), span: 0..0 }
+    }
+}
+
+impl Iterator for Folded<'_> {
+    type Item = (char, Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(part) = self.parts.next() {
+                return Some((part, self.span.clone()));
+            }
+            let (start, c) = self.source.next()?;
+            self.span = start..start + c.len_utf8();
+            if c.is_ascii() {
+                return Some((c, self.span.clone()));
+            }
+            let categories = CodePointMapData::<GeneralCategory>::new();
+            self.parts = DecomposingNormalizerBorrowed::new_nfd()
+                .normalize_iter(std::iter::once(c))
+                // Some capitals were kept by the byte-aligned lowercase pass (e.g. İ).
+                .flat_map(char::to_lowercase)
+                .filter(|&part| categories.get(part) != GeneralCategory::NonspacingMark)
+                .collect::<SmallVec<_>>()
+                .into_iter();
+        }
+    }
+}
+
+/// Strip accents from a lower-cased query literal.
+fn fold_accents(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() {
+        return Cow::Borrowed(text);
+    }
+    let folded: String = Folded::new(text).map(|(c, _)| c).collect();
+    if folded == text { Cow::Borrowed(text) } else { Cow::Owned(folded) }
+}
+
+/// Whether folded `needle` occurs in lower-cased `hay`.
+pub(crate) fn contains_folded(hay: &str, needle: &str) -> bool {
+    !needle.is_empty() && (hay.contains(needle) || !hay.is_ascii() && folded_ranges(hay, needle).next().is_some())
+}
+
+/// Whether lower-cased `text` equals folded `folded`.
+pub(crate) fn eq_folded(text: &str, folded: &str) -> bool {
+    text == folded || !text.is_ascii() && Folded::new(text).map(|(c, _)| c).eq(folded.chars())
+}
+
+/// The number of non-overlapping occurrences of folded `needle` in lower-cased `hay`.
+fn count_folded(hay: &str, needle: &str) -> usize {
+    if needle.is_empty() {
+        0
+    } else if hay.is_ascii() {
+        hay.matches(needle).count()
+    } else {
+        folded_ranges(hay, needle).count()
+    }
+}
+
+/// Add matches of folded `needle` as byte ranges in the byte-aligned lowercase `hay`.
+fn push_folded_ranges(hay: &str, needle: &str, ranges: &mut Vec<Range<usize>>) {
+    if needle.is_empty() {
+        return;
+    }
+    if hay.is_ascii() {
+        ranges.extend(hay.match_indices(needle).map(|(start, found)| start..start + found.len()));
+    } else {
+        ranges.extend(folded_ranges(hay, needle));
+    }
+}
+
+fn folded_ranges<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = Range<usize>> + 'a {
+    let mut chars = Folded::new(hay).peekable();
+    let mut needle = needle.chars();
+    let first = needle.next();
+    std::iter::from_fn(move || {
+        let first = first?;
+        while let Some((c, mut range)) = chars.next() {
+            if c != first {
+                continue;
+            }
+            let mut probe = chars.clone();
+            let matched = needle.clone().all(|wanted| {
+                let Some((found, span)) = probe.next() else { return false };
+                range.end = span.end;
+                found == wanted
+            });
+            if matched {
+                // Include any stripped combining marks before the next visible character.
+                range.end = probe.peek().map_or(hay.len(), |(_, span)| range.end.max(span.start));
+                chars = probe;
+                return Some(range);
+            }
+        }
+        None
+    })
 }
 
 #[cfg(test)]

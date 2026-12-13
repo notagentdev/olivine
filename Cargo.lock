@@ -4858,8 +4858,11 @@ name = "olivin-index"
 version = "0.1.0"
 dependencies = [
  "fancy-regex",
+ "icu_normalizer",
+ "icu_properties",
  "olivin-core",
  "olivin-markdown",
+ "smallvec",
 ]
 
 [[package]]
