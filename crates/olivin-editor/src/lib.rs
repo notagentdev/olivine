@@ -156,6 +156,7 @@ pub fn init(cx: &mut App) {
     keys.extend(bindings("Input"));
     keys.extend(find::bindings());
     keys.extend(suggest::bindings());
+    keys.extend(tasks::bindings());
     keys.extend(passage::bindings());
     keys.extend(reading::bindings());
     keys.extend(fold::bindings());
@@ -336,6 +337,7 @@ pub struct Editor {
     /// The find bar, once it was opened.
     find: Option<find::State>,
     suggest: suggest::State,
+    tasks: tasks::State,
     passages: passage::State,
     reading: reading::State,
     hover: hover::State,
@@ -391,6 +393,7 @@ impl Editor {
             center_vertically: false,
             find: None,
             suggest: suggest::State::default(),
+            tasks: tasks::State::default(),
             passages: passage::State::default(),
             reading: reading::State::default(),
             hover: hover::State::default(),
@@ -437,6 +440,7 @@ impl Editor {
         }
         let joins_change = self.strict_line_breaks && (reading::on(self.mode) || reading::on(mode));
         let previous_vim = self.vim_mode();
+        self.tasks.menu = None;
         self.mode = mode;
         self.vim_view_changed(previous_vim, cx);
         self.set_passage_modes(mode, cx);
@@ -528,6 +532,7 @@ impl Editor {
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         let version = self.buffer.version();
+        self.tasks.menu = None;
         self.buffer.set_text(text);
         if self.buffer.version() != version {
             self.folds_after_edit(true, cx);
@@ -580,6 +585,7 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
+        self.tasks.menu = None;
         if changed && self.renumber && self.options.smart_lists {
             self.numbers_again(cx);
         }
@@ -732,6 +738,9 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(-1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(-1., cx);
         }
@@ -753,6 +762,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(1., cx);
         }
@@ -805,6 +817,9 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.tasks.menu {
+            return self.choose_status(menu.selected, cx);
+        }
         if reading::on(self.mode) {
             return;
         }
@@ -1091,7 +1106,12 @@ impl Editor {
         if self.fold_click(position, event, cx) {
             return true;
         }
-        let answer = self.layout.borrow().click(position, event.button, event.modifiers);
+        let answer =
+            self.layout.borrow().click_with_tasks(position, event.button, event.modifiers, Some(&mut self.tasks));
+        if self.tasks.menu.is_some() {
+            self.suggest.dismissed = true;
+            cx.stop_propagation();
+        }
         if reading::on(self.mode) {
             return self.reading_answer(answer, cx);
         }
@@ -1468,6 +1488,7 @@ impl Render for Editor {
         let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
             .key_context(self.vim_context(context))
+            .when(self.tasks.menu.is_some(), |editor| editor.key_context("TaskMenu"))
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
             .size_full()
@@ -1528,6 +1549,7 @@ impl Render for Editor {
             }))
             .on_modifiers_changed(cx.listener(Self::hover_modifiers))
             .children(self.suggest_element(cx))
+            .children(self.task_menu(cx))
             .child(
                 canvas(
                     move |bounds, window, cx| {
