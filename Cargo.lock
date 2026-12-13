@@ -4863,6 +4863,8 @@ name = "olivin-kanban"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "olivin-core",
+ "olivin-markdown",
  "serde",
  "serde_json",
 ]
