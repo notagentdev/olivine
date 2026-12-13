@@ -27,6 +27,12 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
   `accent_text` (m).
 - A floating thing (menu, modal, floating controls) has `surface` as background, a 1 px `border`, `RADIUS_M`
   corners and a shadow in `shadow` (m). A modal has `RADIUS_L` and `background` (d).
+- Every area that scrolls shows a scrollbar while its content is larger than the area (chosen, 2026-12-13): a
+  vertical bar at the right edge, and a horizontal bar at the bottom for areas that scroll sideways. It lies over
+  the content and takes no width. Hit area 10 px; thumb 4 px thick, 6 px under the pointer or while dragged,
+  `RADIUS_S` corners, `text_faint`, under the pointer or while dragged `text_muted`; no track colour. The thumb's
+  length is the visible share, at least 24 px. Shown while the pointer is over the area and for 1 s after a scroll.
+  Dragging the thumb scrolls; a click on the track scrolls one page toward it. Always `olivin_ui::scrollbar`.
 
 ## Window
 

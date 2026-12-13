@@ -5413,6 +5413,23 @@ Iconize, an Obsidian plugin with 2.3 million downloads, puts icons on files and 
 icons of VS Code: the Seti icon set (`github.com/jesseweed/seti-ui`, MIT licence, commit `2d6c5e6`), from which VS
 Code's default file icon theme "Seti" is built.
 
+### olivin-ui: scrollbars
+
+`olivin-ui/src/scrollbar.rs`, re-exported as `olivin_ui::scrollbar`: the scrollbar of `docs/design.md`, "Rules for
+every view", for every scrolled area of every crate.
+
+- It reads and moves the scroll position of `gpui::ScrollHandle` (a `div` with `overflow_y_scroll` and
+  `track_scroll`), `gpui::UniformListScrollHandle` and `gpui::ListState`; one entry point for each or one source
+  type with `From` for each (the worker chooses and documents it).
+- It is placed as a child of a `relative` container around the scrolled area and draws over it; vertical and
+  horizontal.
+- It keeps its own small state (hover, drag, the time of the last scroll) so a view adds it with one line and a
+  field at most.
+- Headless tests: the thumb's size and place follow the content; dragging the thumb and clicking the track scroll;
+  nothing is drawn when the content fits.
+
+First use: the vault list of `crates/olivin/src/picker.rs`, which does not scroll today.
+
 ### olivin-ui: the icons and the table
 
 ```rust
