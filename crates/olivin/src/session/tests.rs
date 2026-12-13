@@ -323,6 +323,25 @@ fn rescan_brings_everything_in_line() {
 }
 
 #[test]
+fn rescan_indexes_later_notes_after_an_unreadable_note() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "a.md", "a\n");
+    write(dir.path(), "b.md", "b\n");
+    write(dir.path(), "z.md", "[[a]] oldword\n");
+    let mut session = loaded(dir.path());
+
+    fs::write(dir.path().join("a.md"), [0xff]).unwrap();
+    write(dir.path(), "z.md", "[[b]] newword\n");
+
+    assert!(session.apply(&VaultEvent::Rescan).unwrap().graph);
+    assert!(backlinks(&session, "a.md").is_empty());
+    assert_eq!(backlinks(&session, "b.md"), ["z.md"]);
+    assert!(session.search_index().search("oldword", 10).is_empty());
+    let results = session.search_index().search("newword", 10);
+    assert_eq!(results.into_iter().map(|result| result.path).collect::<Vec<_>>(), [path("z.md")]);
+}
+
+#[test]
 fn a_session_agrees_with_a_fresh_load() {
     let dir = tempdir().unwrap();
     write(dir.path(), "a.md", "[[b]]\n");

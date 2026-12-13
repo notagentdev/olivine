@@ -119,6 +119,22 @@ fn a_file_is_copied_beside_itself_under_the_first_free_number(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn duplicating_a_dirty_note_saves_it_before_copying(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+    run(cx, "file:duplicate");
+    assert_eq!(disk(&fixture, "Plan.md"), "new plan");
+    assert_eq!(disk(&fixture, "Plan 1.md"), "new plan");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Plan 1.md"));
+}
+
+#[gpui::test]
 fn a_whiteboard_is_copied_too(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("board.canvas", r#"{"nodes":[],"edges":[]}"#)]);
     let (root, cx) = start(cx, &fixture, opened(&fixture, "board.canvas"));
@@ -289,6 +305,23 @@ fn a_confirming_delete_for_good_asks_and_deletes_as_before(cx: &mut TestAppConte
     assert!(!fixture.root.join("Plan.md").exists());
     assert!(!fixture.root.join(".trash/Plan.md").exists());
     assert_eq!(status(cx, &workspace).as_deref(), Some("Deleted Plan.md"));
+}
+
+#[gpui::test]
+fn deleting_a_dirty_note_stops_when_its_save_fails(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    fs::write(fixture.root.join("Plan.md"), "outside").unwrap();
+    run(cx, "file:delete");
+    assert_eq!(disk(&fixture, "Plan.md"), "outside");
+    assert!(!fixture.root.join(".trash/Plan.md").exists());
+    assert_eq!(text(cx, &workspace).as_deref(), Some("new plan"));
+    assert_eq!(tabs(cx, &workspace), [("Plan".to_owned(), true)]);
 }
 
 #[gpui::test]

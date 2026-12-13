@@ -991,6 +991,67 @@ fn files_write_conflict_and_force(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn failed_agent_write_keeps_the_note_draft_and_undo(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "original")]);
+    let launch = Launch { open: vec!["a.md".to_owned()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("unsaved ");
+    repaint(cx);
+    fs::write(fixture.root.join("a.md"), "outside").unwrap();
+    let p = full_profile();
+    let error = call_host(
+        cx,
+        &ws,
+        &p,
+        "files.write",
+        params(&[("path", json!("a.md")), ("text", json!("agent")), ("force", json!(true))]),
+    )
+    .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert_eq!(disk(&fixture, "a.md"), "outside");
+    let read = call_host(cx, &ws, &p, "files.read", params(&[("path", json!("a.md"))])).unwrap();
+    assert_eq!(read, json!({"path": "a.md", "text": "unsaved original", "unsaved": true}));
+
+    cx.simulate_keystrokes("secondary-z");
+    repaint(cx);
+    let read = call_host(cx, &ws, &p, "files.read", params(&[("path", json!("a.md"))])).unwrap();
+    assert_eq!(read["text"], "original");
+}
+
+#[gpui::test]
+fn agent_write_does_not_replace_a_conflicting_open_base_or_whiteboard(cx: &mut TestAppContext) {
+    let original_base = "views: [{type: table, name: Original}]\n";
+    let original_board = r#"{"nodes":[],"edges":[]}"#;
+    let fixture = Fixture::new(&[("Table.base", original_base), ("Board.canvas", original_board)]);
+    let launch = Launch { open: vec!["Table.base".to_owned(), "Board.canvas".to_owned()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let p = full_profile();
+    for (name, outside, agent) in [
+        ("Table.base", "views: [{type: table, name: Outside}]\n", "views: [{type: table, name: Agent}]\n"),
+        (
+            "Board.canvas",
+            "{\"nodes\":[], \"edges\":[]}",
+            r#"{"nodes":[{"id":"a","x":0,"y":0,"width":80,"height":60,"type":"text","text":"agent"}],"edges":[]}"#,
+        ),
+    ] {
+        let args = || params(&[("path", json!(name))]);
+        call_host(cx, &ws, &p, "workspace.open", args()).unwrap();
+        repaint(cx);
+        let original = call_host(cx, &ws, &p, "files.read", args()).unwrap();
+        fs::write(fixture.root.join(name), outside).unwrap();
+        let error = call_host(cx, &ws, &p, "files.write", params(&[("path", json!(name)), ("text", json!(agent))]))
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert_eq!(disk(&fixture, name), outside);
+        assert_eq!(call_host(cx, &ws, &p, "files.read", args()).unwrap(), original);
+    }
+}
+
+#[gpui::test]
 fn exact_path_case_mismatch_and_missing_parent_are_not_found(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Notes/alpha.md", "hello")]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));

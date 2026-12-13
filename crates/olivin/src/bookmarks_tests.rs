@@ -522,6 +522,45 @@ fn a_dragged_row_lands_between_two_rows_and_comes_back_out_of_a_group(cx: &mut T
 }
 
 #[gpui::test]
+fn dragging_a_child_into_a_later_group_preserves_it(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2")],
+        json!({"items": [
+            {"type": "group", "title": "First", "items": [{"type": "file", "path": "a.md"}]},
+            {"type": "file", "path": "b.md"},
+            {"type": "group", "title": "Last", "items": []},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    let from = bounds(cx, "bookmark-row-1").center();
+    let to = bounds(cx, "bookmark-row-3").center();
+    drag(cx, from, to);
+    assert_eq!(names(cx, &ws), ["First", "b", "Last", "a"]);
+    assert_eq!(depths(cx, &ws), [0, 0, 0, 1]);
+    assert_eq!(items(&fixture)[0]["items"], json!([]));
+    assert_eq!(items(&fixture)[2]["items"], json!([{"type": "file", "path": "a.md"}]));
+}
+
+#[gpui::test]
+fn dragging_down_within_a_list_lands_before_the_marked_row(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2"), ("c.md", "3")],
+        json!({"items": [
+            {"type": "file", "path": "a.md"},
+            {"type": "file", "path": "b.md"},
+            {"type": "file", "path": "c.md"},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    let from = bounds(cx, "bookmark-row-0").center();
+    let to = edge(cx, "bookmark-row-2", true);
+    drag(cx, from, to);
+    assert_eq!(names(cx, &ws), ["b", "a", "c"]);
+}
+
+#[gpui::test]
 fn a_bookmark_inside_a_group_is_renamed_moved_and_removed_there(cx: &mut TestAppContext) {
     let fixture = seed(
         &[("a.md", "1"), ("b.md", "2")],

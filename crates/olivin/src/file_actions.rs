@@ -8,7 +8,7 @@ use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_S, Theme, theme};
 use olivin_vault::Trash;
 
-use super::Workspace;
+use super::{Target, Workspace};
 use crate::modal::{self, Modal};
 use crate::named;
 use crate::switcher::{DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
@@ -94,6 +94,14 @@ impl Workspace {
 
     /// Copies `path` beside itself under the first free number, in a new tab.
     pub(super) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(&Target::File(path.clone()))
+            && self.tabs.get(index).is_some_and(|tab| tab.save.dirty)
+        {
+            self.save(index, cx);
+            if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+                return;
+            }
+        }
         let text = match self.session.vault().read(path) {
             Ok(text) => text,
             Err(error) => return self.report(format!("cannot copy {path}: {error}"), cx),

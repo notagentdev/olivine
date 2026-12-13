@@ -677,8 +677,10 @@ impl Session {
             .map(|entry| entry.path.clone())
             .collect();
         for path in notes {
-            let text = self.vault.read(&path)?;
-            change.graph |= self.set_note(path, &text);
+            match self.vault.read(&path) {
+                Ok(text) => change.graph |= self.set_note(path, &text),
+                Err(error) => eprintln!("cannot read {path} during vault rescan: {error}"),
+            }
         }
         Ok(change)
     }
