@@ -277,7 +277,9 @@ fn row(label: &'static str, active: bool, cx: &Context<PdfView>) -> Stateful<Div
         .child(label)
 }
 
-fn display(view: &PdfView, cx: &Context<PdfView>) -> AnyElement {
+/// The display menu. `defer`: drawn after the rest; false inside the embed toolbar, which is deferred itself and
+/// gpui cannot defer inside a deferred draw.
+fn display(view: &PdfView, defer: bool, cx: &Context<PdfView>) -> AnyElement {
     let mut panel = menu(cx).absolute().top(px(34.)).right(px(8.)).w(px(210.));
     for (label, zoom) in [("Fit width", Zoom::FitWidth), ("Fit height", Zoom::FitHeight)] {
         panel = panel.child(row(label, view.zoom == zoom, cx).on_click(cx.listener(move |v, _, _, cx| {
@@ -297,14 +299,13 @@ fn display(view: &PdfView, cx: &Context<PdfView>) -> AnyElement {
             cx.notify();
         })));
     }
-    deferred(panel.child(row("Adapt to theme", view.options.adapt_to_theme, cx).on_click(cx.listener(
-        |v, _, _, cx| {
+    let panel =
+        panel.child(row("Adapt to theme", view.options.adapt_to_theme, cx).on_click(cx.listener(|v, _, _, cx| {
             v.chrome.display = false;
             v.options.adapt_to_theme = !v.options.adapt_to_theme;
             cx.notify();
-        },
-    ))))
-    .into_any_element()
+        })));
+    if defer { deferred(panel).into_any_element() } else { panel.into_any_element() }
 }
 
 pub fn toolbar(view: &mut PdfView, window: &mut Window, cx: &mut Context<PdfView>) -> AnyElement {
@@ -360,7 +361,7 @@ pub fn toolbar(view: &mut PdfView, window: &mut Window, cx: &mut Context<PdfView
         .children(label)
         .child(count)
         .child(right)
-        .when(view.chrome.display, |d| d.child(display(view, cx)));
+        .when(view.chrome.display, |d| d.child(display(view, !view.options.embedded, cx)));
     if view.options.embedded {
         div()
             .absolute()

@@ -156,6 +156,13 @@ fn embed_shows_toolbar_on_hover(cx: &mut TestAppContext) {
     assert!(r.read(|v| v.chrome.finding));
     r.click("Close find");
     assert!(!r.read(|v| v.chrome.finding));
+    // The display menu inside the deferred embed toolbar is not deferred again (gpui would panic).
+    r.cx.simulate_mouse_move(point(px(300.), px(100.)), None, Modifiers::none());
+    r.paint();
+    r.click("Display");
+    assert!(r.read(|v| v.chrome.display));
+    r.click("Fit height");
+    assert!(!r.read(|v| v.chrome.display));
 }
 
 #[gpui::test]
