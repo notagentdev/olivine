@@ -1,8 +1,9 @@
 //! PDF tabs and their reader events.
 
 use gpui::{App, ClipboardItem, Context, Div, Entity, Window, prelude::*};
-use olivin_pdf_view::PdfEvent;
+use olivin_pdf_view::{Options, PdfEvent};
 use reqwest::Url;
+use serde_json::Value;
 
 use super::file_view::{FileView, is_pdf};
 use super::{TabKind, Workspace};
@@ -13,6 +14,26 @@ use crate::commands::Command;
 mod pdf_tab_tests;
 
 pub(crate) static COMMANDS: &[Command] = &[];
+
+pub(crate) const DEFAULT_PALETTE: &str = "Yellow=#FFDC42, Red=#FF6060, Green=#50CE80, Blue=#6699FF";
+
+/// The first name is the default color of unmarked passages.
+pub(crate) fn palette(text: &str) -> Option<Vec<(String, String)>> {
+    let mut entries = Vec::new();
+    for entry in text.split(',') {
+        let (name, hex) = entry.split_once('=')?;
+        let (name, hex) = (name.trim(), hex.trim());
+        if name.is_empty()
+            || name.contains(['&', '#', '|'])
+            || entries.iter().any(|(key, _): &(String, String)| key.eq_ignore_ascii_case(name))
+        {
+            return None;
+        }
+        super::pdf_hooks::color(hex)?;
+        entries.push((name.to_owned(), hex.to_owned()));
+    }
+    Some(entries)
+}
 
 impl Workspace {
     pub(super) fn active_pdf_file(&self) -> Option<&Entity<FileView>> {
@@ -25,7 +46,34 @@ impl Workspace {
         root
     }
 
-    pub(super) fn pdf_settings_changed(&mut self, _cx: &mut Context<Self>) {}
+    fn configure_pdf(&self, view: &Entity<FileView>, cx: &mut Context<Self>) {
+        let get = |key: &str| self.settings.as_ref().and_then(|(_, settings)| settings.pdf.get(key));
+        let flag = |key| get(key).and_then(Value::as_bool).unwrap_or_default();
+        let options = Options {
+            use_wikilinks: self.use_wikilinks,
+            embedded: view.read(cx).options.embedded,
+            adapt_to_theme: flag("adapt_to_theme"),
+            highlight_all: flag("highlight_all"),
+            palette: get("palette")
+                .and_then(Value::as_str)
+                .and_then(palette)
+                .or_else(|| palette(DEFAULT_PALETTE))
+                .unwrap_or_default(),
+        };
+        view.update(cx, |file, cx| {
+            if let Some(reader) = file.pdf() {
+                reader.update(cx, |reader, cx| reader.set_options(options.clone(), cx));
+            }
+            file.options = options;
+        });
+        self.update_pdf_highlights(view, cx);
+    }
+
+    pub(super) fn pdf_settings_changed(&mut self, cx: &mut Context<Self>) {
+        for file in self.pdf_files() {
+            self.configure_pdf(&file, cx);
+        }
+    }
 
     pub(super) fn connect_file(&self, view: &Entity<FileView>, _window: &mut Window, cx: &mut Context<Self>) {
         self.connect_pdf(view, cx);
@@ -35,15 +83,7 @@ impl Workspace {
         if !is_pdf(&view.read(cx).path) {
             return;
         }
-        view.update(cx, |file, _| {
-            file.options.use_wikilinks = self.use_wikilinks;
-            file.options.palette =
-                [("Yellow", "#FFDC42"), ("Red", "#FF6060"), ("Green", "#50CE80"), ("Blue", "#6699FF")]
-                    .into_iter()
-                    .map(|(name, hex)| (name.to_owned(), hex.to_owned()))
-                    .collect();
-        });
-        self.update_pdf_highlights(view, cx);
+        self.configure_pdf(view, cx);
         let window = self.window;
         let workspace = cx.weak_entity();
         App::subscribe(cx, view, move |view, event: &PdfEvent, cx| {

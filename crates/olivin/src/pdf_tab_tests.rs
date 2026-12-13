@@ -5,6 +5,42 @@ use olivin_pdf::layout::Position;
 use olivin_pdf::links::Fragment;
 
 #[gpui::test]
+fn pdf_settings_change_the_open_reader(cx: &mut TestAppContext) {
+    use crate::settings_view_tests::reveal;
+    let fixture = Fixture::new(&[("Paper.pdf", "bad"), ("a.md", "[[Paper.pdf#page=1&annotation=1]]")]);
+    let file = fixture.dir.path().join("settings.json");
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| ws.set_settings_file(file.clone(), cx));
+    click(cx, &row_of(cx, &ws, "Paper.pdf"));
+    repaint(cx);
+    let reader = ws.read_with(cx, |ws, cx| ws.active_pdf_file().unwrap().read(cx).pdf().unwrap().clone());
+    cx.simulate_keystrokes("secondary-,");
+    repaint(cx);
+    click(cx, "settings-section-files");
+    repaint(cx);
+    for key in ["adapt-to-theme", "highlight-all", "colored-only", "copy"] {
+        let key = format!("settings-pdf-{key}");
+        reveal(cx, &key);
+        click(cx, &key);
+        repaint(cx);
+    }
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(DEFAULT_PALETTE));
+    cx.write_to_clipboard(ClipboardItem::new_string("Mint=#00FFCC".into()));
+    click(cx, "settings-pdf-paste");
+    repaint(cx);
+    reader.read_with(cx, |reader, _| {
+        assert!(reader.options.highlight_all && reader.options.adapt_to_theme);
+        assert_eq!(reader.options.palette, [("Mint".to_owned(), "#00FFCC".to_owned())]);
+        assert!(reader.highlights.is_empty());
+    });
+    assert_eq!(crate::settings::load_from(&file).pdf.get("palette"), Some(&Value::from("Mint=#00FFCC")));
+    click(cx, "settings-pdf-reset");
+    repaint(cx);
+    assert_eq!(reader.read_with(cx, |reader, _| reader.options.palette.clone()), palette(DEFAULT_PALETTE).unwrap());
+}
+
+#[gpui::test]
 fn pdf_backlinks_follow_index_changes(cx: &mut TestAppContext) {
     use crate::ui_tests::{apply, path};
     use olivin_vault::VaultEvent;
