@@ -5771,7 +5771,14 @@ Task notes:
 - **NG5, no subtask twice (#1751).** In lists and on the board a subtask whose parent is shown is listed under the
   parent and not again on its own.
 
-Later: embedded task note views in notes (#357), CalDAV two-way sync (#811).
+- **NG6, task note views in notes (#357).** A fenced block with the language `tasknotes` (chosen) shows a live task
+  note view in the note. Lines: `view: board` (default), `calendar`, `agenda` or `matrix`; then filter lines
+  `<field>: <value>` with the fields and meaning of the board's filters (status, priority, project, context, tag,
+  due); unknown lines are shown as an error row under the view, never dropped. 360 px high (chosen), scrolls inside;
+  edits in the view (drag, status) go through the same paths as the view in a tab; a click on a card opens the note.
+  The block text is the only thing stored.
+
+Later: CalDAV two-way sync (#811).
 
 ### olivin-markdown: task boxes with any status (T01, T19)
 
