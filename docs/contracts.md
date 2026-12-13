@@ -5413,12 +5413,12 @@ pub fn file_icon_element(file_name: &str, cx: &App) -> Svg;   // ICON_SIZE, colo
 - The 169 SVGs of `seti-ui/icons/` go to `crates/olivin-ui/assets/file-icons/`, with the set's `LICENSE.md` beside
   them. `Assets` serves them under `file-icons/<name>.svg`; they are `include_bytes!`d as the other icons are.
 - The table comes from `seti-ui/styles/components/icons/mapping.less` (390 `.icon-set` lines), written as Rust
-  in a generated file whose head names the source file and commit. A whole file name (`Dockerfile`,
-  `package.json`) wins over an extension; the longest matching extension wins (`.d.ts` over `.ts`); case is ignored.
+  in a generated file whose head names the source file and commit, exactly as the set has it: no entries added or
+  changed. A whole file name wins over an extension; the longest matching extension wins; case is ignored.
 - Colours: each Seti colour variable as its hex value from `seti-ui/styles/ui-variables.less`; `@white` and the
   greys become `Muted`, so the icon reads on both themes (c). gpui draws an SVG as a mask in its text colour, so
   the colour comes from the table, not from the SVG.
-- Tests: `.md` gives `markdown` in Seti blue `#519ABA`; `README.MD` the same; an unknown name gives `default`,
+- Tests: `notes.md` gives `markdown` in Seti blue `#519ABA`, `NOTES.MD` the same; an unknown name gives `default`,
   `Muted`; a whole name and the longest extension win; every path in the table is served by `Assets`.
 
 ### olivin (the app): the setting and the places
