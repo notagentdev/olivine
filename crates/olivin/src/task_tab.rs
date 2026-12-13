@@ -5,7 +5,13 @@
 use gpui::{AnyElement, App, Context, Div, FocusHandle, Window, div, prelude::*};
 use olivin_core::VaultPath;
 
-use super::{Target, Workspace};
+use super::{TabKind, Target, Workspace};
+use olivin_tasks::{Dialect, notes};
+#[path = "task_index.rs"]
+pub(super) mod index;
+#[cfg(test)]
+#[path = "task_index_tests.rs"]
+mod task_index_tests;
 use crate::commands::Command;
 
 mod actions {
@@ -114,10 +120,66 @@ impl Workspace {
     }
 
     /// Called once when the vault opens: build the index, start timers and reminders.
-    pub(super) fn start_tasks(&mut self, _cx: &mut Context<Self>) {}
+    pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
+        self.tasks_changed(&[], true, cx);
+    }
+
+    fn task_source(&self, path: &VaultPath, cx: &App) -> Option<String> {
+        if let Some(tab) = self.tab_of(&Target::File(path.clone())).and_then(|i| self.tabs.get(i))
+            && let TabKind::Note(editor) = &tab.kind
+        {
+            return Some(editor.read(cx).text().to_owned());
+        }
+        self.session.vault().read(path).ok()
+    }
 
     /// Files changed in the vault (one batch of the watcher; `rescan` after a full rescan).
-    pub(super) fn tasks_changed(&mut self, _paths: &[VaultPath], _rescan: bool, _cx: &mut Context<Self>) {}
+    pub(super) fn tasks_changed(&mut self, paths: &[VaultPath], rescan: bool, cx: &mut Context<Self>) {
+        let state = &mut self.tasks;
+        let paths = if rescan {
+            state.index = index::Index::default();
+            if let Some((_, settings)) = &self.settings {
+                let lines = &settings.tasks;
+                let notes = &settings.task_notes;
+                if lines.get("dataview").and_then(|v| v.as_bool()) == Some(true) {
+                    state.index.dialect = Dialect::Dataview;
+                }
+                state.index.filter = lines.get("filter").and_then(|v| v.as_str()).unwrap_or_default().into();
+                state.defaults.global = lines.get("query").and_then(|v| v.as_str()).unwrap_or_default().into();
+                state.defaults.count_at_top = lines.get("count_at_top").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.stamp_created = lines.get("stamp_created").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.stamp_done = lines.get("stamp_done").and_then(|v| v.as_bool()).unwrap_or(true);
+                state.options.stamp_cancelled = lines.get("stamp_cancelled").and_then(|v| v.as_bool()).unwrap_or(true);
+                state.options.successor_below =
+                    lines.get("successor_below").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.remove_scheduled =
+                    lines.get("remove_scheduled").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.index.identifier =
+                    if let Some(key) = notes.get("property").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        notes::Identifier::Property {
+                            key: key.into(),
+                            value: notes.get("value").and_then(|v| v.as_str()).unwrap_or_default().into(),
+                        }
+                    } else {
+                        notes::Identifier::Tag(
+                            notes.get("tag").and_then(|v| v.as_str()).unwrap_or("task").trim_start_matches('#').into(),
+                        )
+                    };
+            }
+            self.session.file_paths()
+        } else {
+            let removed: std::collections::HashSet<_> = paths.iter().collect();
+            state.index.items.retain(|i| !removed.contains(&i.path));
+            state.index.notes.retain(|p, _| !removed.contains(p));
+            paths
+        };
+        for path in paths.iter().filter(|p| p.kind() == olivin_core::FileKind::Note) {
+            if let Some(text) = self.task_source(path, cx) {
+                self.tasks.index.add(path, &text);
+            }
+        }
+        self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
+    }
 
     /// The view for a task tab; `None` when it cannot be made.
     pub(super) fn build_task_tab(

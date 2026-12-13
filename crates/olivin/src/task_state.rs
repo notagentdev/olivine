@@ -8,7 +8,12 @@ use super::Workspace;
 
 /// Everything of tasks the workspace keeps. Declared; the worker fills it.
 #[derive(Default)]
-pub(crate) struct TaskState {}
+pub(crate) struct TaskState {
+    pub(super) index: super::task_tab::index::Index,
+    pub(super) statuses: olivin_tasks::StatusSet,
+    pub(super) options: olivin_tasks::line::Settings,
+    pub(super) defaults: olivin_tasks::query::Defaults,
+}
 
 impl TaskState {
     /// The entry of the status bar (a running timer or Pomodoro), if any.
