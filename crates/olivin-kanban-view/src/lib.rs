@@ -6,7 +6,7 @@ pub mod board;
 pub mod preferences;
 pub mod table;
 
-use gpui::{Context, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window, div};
+use gpui::{Context, EventEmitter, FocusHandle, Focusable, IntoElement, Render, Window};
 use std::collections::BTreeMap;
 
 use gpui::Entity;
@@ -120,7 +120,7 @@ impl Focusable for KanbanView {
 }
 
 impl Render for KanbanView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        board::render(self, window, cx)
     }
 }
