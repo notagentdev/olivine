@@ -5533,8 +5533,17 @@ Card text changes only by a user action.
 - **K6, lanes in rows (#193).** `olivin-lane-wrap` (bool, default false): lanes wrap onto further rows when the view is
   too narrow, instead of one row with horizontal scrolling.
 
-Later, in the app (after the board in a note tab): **K7** a board embedded in a note (`![[Board]]`, #4, #21) shows
-the live board; **K8** a board built from a query of tasks (#345, #85).
+In the app (after the board in a note tab):
+
+- **K7, board embeds (#4, #21).** `![[Board]]` of a note that is a board shows the live board in the note (360 px
+  high, chosen; it scrolls inside), not its Markdown. Changes in the embed are written to the board note through the
+  same guarded path as the board tab; a change of the board note elsewhere updates the embed. A heading or block
+  link into a board embeds as Markdown, as today.
+- **K8, query boards (#345, #85).** A fenced block with the language `kanban` (chosen) holds Tasks query lines, the
+  same language as `tasks` blocks. It shows a board: one lane per status type (to do, in progress, done, cancelled;
+  from the configured statuses), the matching task lines as cards. Dragging a card into another lane sets the status
+  of its source line (the shared task edit path, one undo step); a click opens the source line. The block text is
+  the only thing stored.
 
 ### olivin: the board in a note tab
 
