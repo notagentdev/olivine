@@ -22,6 +22,7 @@ pub struct State {
     picker_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     menu: Option<Menu>,
     search: Option<Entity<Editor>>,
+    pub(crate) filter_tags: BTreeSet<String>,
     debounce: Option<Task<()>>,
     readers: BTreeMap<Address, Entity<Editor>>,
     sorts: BTreeMap<usize, (Sort, bool)>,
@@ -54,6 +55,7 @@ struct Picker {
 }
 #[derive(Clone, Copy)]
 enum Menu {
+    Tags,
     Lane(usize),
     Card(Address),
     Confirm(Destructive),
@@ -371,7 +373,18 @@ fn header(view: &KanbanView, cx: &mut Context<KanbanView>) -> impl IntoElement {
             );
         }
     }
-    bar
+    let active = !view.board_state.filter_tags.is_empty();
+    bar.child(
+        button("Filter by tag", cx)
+            .when(active, |d| d.bg(theme(cx).selection))
+            .on_click(cx.listener(|v, _, w, cx| v.popup(Menu::Tags, w, cx))),
+    )
+    .when(active, |bar| {
+        bar.child(button("Clear tags", cx).on_click(cx.listener(|v, _, _, cx| {
+            v.board_state.filter_tags.clear();
+            cx.notify();
+        })))
+    })
 }
 
 impl KanbanView {
@@ -436,6 +449,27 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .shadow_lg()
         .occlude();
     match menu {
+        Menu::Tags => {
+            let mut counts = BTreeMap::new();
+            for card in view.board.lanes.iter().flat_map(|lane| &lane.cards) {
+                for tag in project(card, &view.settings).tags.into_iter().collect::<BTreeSet<_>>() {
+                    *counts.entry(tag).or_insert(0) += 1;
+                }
+            }
+            for (tag, count) in counts {
+                list = list.child(
+                    button(format!("#{tag} ({count})"), cx)
+                        .flex_shrink_0()
+                        .when(view.board_state.filter_tags.contains(&tag), |d| d.bg(theme(cx).selection))
+                        .on_click(cx.listener(move |v, _, _, cx| {
+                            if !v.board_state.filter_tags.remove(&tag) {
+                                v.board_state.filter_tags.insert(tag.clone());
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+        }
         Menu::Confirm(action) => {
             list = list
                 .child("Are you sure?")
@@ -553,7 +587,7 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .items_center()
         .occlude()
         .bg(theme(cx).scrim)
-        .child(list.child(option("Cancel", cx, |_, _, _| {})))
+        .child(list.child(option(if matches!(menu, Menu::Tags) { "Done" } else { "Cancel" }, cx, |_, _, _| {})))
 }
 
 fn typed_picker(editor: &Editor, s: &Settings) -> Option<Picker> {
@@ -911,7 +945,9 @@ fn card_element(
             .collect();
     }
     let moment = display(&mut f, &view.settings);
-    if !projection::matches(card, &f, &view.search) {
+    let tags = &view.board_state.filter_tags;
+    if !(tags.is_empty() || f.tags.iter().any(|tag| tags.contains(tag))) || !projection::matches(card, &f, &view.search)
+    {
         return None;
     }
     let t = theme(cx).clone();

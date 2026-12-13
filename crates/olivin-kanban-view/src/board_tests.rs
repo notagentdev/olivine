@@ -247,6 +247,35 @@ fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
     assert_eq!(ui.board().archive.len(), 2);
 }
 #[gpui::test]
+fn tag_filter_unions_counts_and_intersects_search(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[1].text = "Ant #work #work".into();
+    let mut ui = open(board.clone(), Settings::default(), cx);
+    let full = ui.center("foot-0");
+    ui.click("Filter by tag");
+    ui.click("#gh (1)");
+    ui.click("#work (1)");
+    ui.click("Done");
+    assert_eq!(ui.center("foot-0"), full);
+    ui.click("Filter by tag");
+    ui.click("#work (1)");
+    ui.click("Done");
+    let one = ui.center("foot-0");
+    assert!(one.y < full.y);
+    ui.click("search");
+    ui.input("Ant");
+    ui.cx.executor().advance_clock(Duration::from_millis(260));
+    ui.cx.run_until_parked();
+    ui.paint();
+    let empty = ui.center("foot-0");
+    assert!(empty.y < one.y);
+    ui.click("Clear tags");
+    assert!(ui.center("foot-0").y > empty.y);
+    assert_eq!(ui.board(), board);
+    assert!(ui.events.borrow().is_empty());
+}
+
+#[gpui::test]
 fn search_filter_cancel_and_local_tags(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings { tag_action: TagAction::Kanban, ..Settings::default() }, cx);
     let top = ui.center("card-0-0");

@@ -81,6 +81,12 @@ fn rows(view: &KanbanView, state: &State, query: &str) -> Table {
         }
         f
     });
+    let tags = &view.board_state.filter_tags;
+    if !tags.is_empty() {
+        table
+            .rows
+            .retain(|row| row.cells.get("card-tags").is_some_and(|s| s.split(", ").any(|tag| tags.contains(tag))));
+    }
     if !query.is_empty() {
         let score = |row: &projection::Row| row.cells.values().filter_map(|value| rank(value, query)).min();
         table.rows.retain(|row| score(row).is_some());
