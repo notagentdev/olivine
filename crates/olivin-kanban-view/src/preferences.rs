@@ -61,6 +61,8 @@ pub struct PreferencesForm {
     values: Map,
     focus: FocusHandle,
     edit: Option<Edit>,
+    settings_scroll: gpui::ScrollHandle,
+    editor_scroll: gpui::ScrollHandle,
     templates: Vec<String>,
 }
 
@@ -186,7 +188,15 @@ fn text(value: &Value) -> String {
 impl PreferencesForm {
     /// The app's global page. Subscribe to `PreferencesEvent::Changed` to persist its values.
     pub fn new(values: Map, cx: &mut Context<Self>) -> Self {
-        Self { global: None, values, focus: cx.focus_handle(), edit: None, templates: Vec::new() }
+        Self {
+            global: None,
+            values,
+            focus: cx.focus_handle(),
+            edit: None,
+            settings_scroll: gpui::ScrollHandle::new(),
+            editor_scroll: gpui::ScrollHandle::new(),
+            templates: Vec::new(),
+        }
     }
 
     pub fn set_templates(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
@@ -606,6 +616,7 @@ impl Render for PreferencesForm {
         let colors = theme(cx);
         let modal = self.global.is_some();
         let mut page = div()
+            .relative()
             .size_full()
             .flex()
             .flex_col()
@@ -662,15 +673,19 @@ impl Render for PreferencesForm {
                 .rounded(RADIUS_M)
                 .children(rows(&self.effective()).into_iter().map(|row| self.row(row, cx)))
         };
-        page = page.child(
-            div()
-                .id(if self.edit.is_some() { "rule-editor" } else { "settings-list" })
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p(px(24.))
-                .child(content),
-        );
+        let scroll = if self.edit.is_some() { &self.editor_scroll } else { &self.settings_scroll };
+        page = page
+            .child(
+                div()
+                    .id(if self.edit.is_some() { "rule-editor" } else { "settings-list" })
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(scroll)
+                    .p(px(24.))
+                    .child(content),
+            )
+            .child(olivin_ui::scrollbar("preferences-bar", gpui::Axis::Vertical, scroll));
         if modal {
             div()
                 .absolute()

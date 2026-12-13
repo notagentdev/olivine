@@ -285,6 +285,31 @@ fn keyboard_navigation_actions_search_and_batch_edits(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 1);
 }
 #[gpui::test]
+fn wheel_and_track_scroll_regular_and_virtual_rows(cx: &mut TestAppContext) {
+    for count in [60, 125] {
+        let notes = (0..count).map(|i| note(&i.to_string(), "open")).collect();
+        let (board, _, cx) = open(cx, Options::default(), notes);
+        let scroll = board.read_with(cx, |b, _| b.scrolls.get(&None).unwrap().0.borrow().base_handle.clone());
+        let area = scroll.bounds();
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: area.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        paint(&board, cx);
+        let end = scroll.offset().y;
+        assert!(end < px(0.));
+        let track = point(area.right() - px(5.), area.top() + px(5.));
+        cx.simulate_mouse_move(track, None, Modifiers::none());
+        paint(&board, cx);
+        cx.simulate_click(track, Modifiers::none());
+        paint(&board, cx);
+        assert!(scroll.offset().y > end);
+    }
+}
+
+#[gpui::test]
 fn virtualizes_large_lists_and_columns(cx: &mut TestAppContext) {
     let notes = (0..125).map(|i| note(&i.to_string(), "open")).collect();
     let (b, _, cx) = open(cx, Options::default(), notes);

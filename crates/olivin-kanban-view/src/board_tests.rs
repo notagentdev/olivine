@@ -94,6 +94,45 @@ impl Ui<'_> {
 }
 
 #[gpui::test]
+fn wheel_and_track_scroll_a_lane_and_the_board(cx: &mut TestAppContext) {
+    let mut board = sample();
+    for i in 0..50 {
+        ops::add_card(&mut board, 0, format!("Card {i}"), false).unwrap();
+    }
+    for i in 0..8 {
+        ops::add_lane(&mut board, format!("Lane {i}"), false);
+    }
+    let mut ui = open(board, Settings::default(), cx);
+    let (lane, board) = ui.entity.read_with(ui.cx, |view, _| {
+        (view.board_state.stacks.get(&(0, String::new())).unwrap().clone(), view.board_state.scroll.clone())
+    });
+    for (scroll, horizontal) in [(lane, false), (board, true)] {
+        let area = scroll.bounds();
+        let delta = if horizontal { point(px(-10000.), px(0.)) } else { point(px(0.), px(-10000.)) };
+        ui.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: area.center(),
+            delta: gpui::ScrollDelta::Pixels(delta),
+            modifiers: Modifiers::none(),
+            touch_phase: gpui::TouchPhase::Moved,
+        });
+        ui.paint();
+        let offset = || if horizontal { scroll.offset().x } else { scroll.offset().y };
+        let end = offset();
+        assert!(end < px(0.));
+        let track = if horizontal {
+            point(area.left() + px(5.), area.bottom() - px(5.))
+        } else {
+            point(area.right() - px(5.), area.top() + px(5.))
+        };
+        ui.cx.simulate_mouse_move(track, None, Modifiers::none());
+        ui.paint();
+        ui.cx.simulate_click(track, Modifiers::none());
+        ui.paint();
+        assert!(offset() > end);
+    }
+}
+
+#[gpui::test]
 fn empty_board_repeated_add_edit_cancel_layout_and_header(cx: &mut TestAppContext) {
     let mut ui = open(Board::default(), Settings::default(), cx);
     ui.input("Doing (2)");

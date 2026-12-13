@@ -709,6 +709,7 @@ impl Render for TaskDialog {
             .capture_key_down(cx.listener(Self::key))
             .child(
                 div()
+                    .relative()
                     .w(px(560.))
                     .max_w_full()
                     .h(px(600.))
@@ -729,6 +730,7 @@ impl Render for TaskDialog {
                     }))
                     .child(header)
                     .child(body)
+                    .child(olivin_ui::scrollbar("task-fields-bar", gpui::Axis::Vertical, &self.scroll))
                     .child(footer),
             )
     }

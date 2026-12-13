@@ -12,13 +12,13 @@ use chrono::{
 };
 use chrono_tz::Tz;
 use gpui::{
-    App, Context, Div, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, StatefulInteractiveElement,
-    Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
+    App, Axis, Context, Div, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point, Render, ScrollHandle,
+    StatefulInteractiveElement, Styled, Window, canvas, div, prelude::FluentBuilder, px, relative,
 };
 use olivin_core::VaultPath;
 use olivin_tasks::{TaskNote, dates, ics, notes, rrule, time};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon_button, scrollbar, theme};
 
 #[cfg(test)]
 #[path = "calendar_tests.rs"]
@@ -178,6 +178,8 @@ enum Drag {
 pub struct TaskCalendar {
     pub open_on_click: bool,
     focus: FocusHandle,
+    scroll: ScrollHandle,
+    panel_scroll: ScrollHandle,
     notes: Vec<(VaultPath, TaskNote)>,
     feeds: Vec<ics::Event>,
     blocks: Vec<time::TimeBlock>,
@@ -235,6 +237,8 @@ impl TaskCalendar {
         let now = now.with_timezone(&zone).naive_local();
         Self {
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
+            panel_scroll: ScrollHandle::new(),
             notes: vec![],
             feeds: vec![],
             blocks: vec![],
@@ -1263,7 +1267,7 @@ impl Render for TaskCalendar {
         let c = theme(cx);
         let schedule = self.project();
         let (first, last) = self.bounds();
-        let mut body = div().id("calendar-scroll").flex_1().min_h_0().overflow_y_scroll();
+        let mut body = div().id("calendar-scroll").track_scroll(&self.scroll).flex_1().min_h_0().overflow_y_scroll();
         match self.mode() {
             Mode::Year => {
                 for row in 0..4 {
@@ -1327,8 +1331,17 @@ impl Render for TaskCalendar {
             )
             .child(self.toolbar(cx))
             .child(body)
+            .child(scrollbar("calendar-bar", Axis::Vertical, &self.scroll))
             .when(!self.selection.is_empty() || self.range.is_some(), |d| {
-                d.child(div().id("calendar-panel").max_h(px(150.)).overflow_y_scroll().child(self.panel(cx)))
+                d.child(
+                    div()
+                        .id("calendar-panel")
+                        .max_h(px(150.))
+                        .overflow_y_scroll()
+                        .track_scroll(&self.panel_scroll)
+                        .child(self.panel(cx)),
+                )
+                .child(scrollbar("panel-bar", Axis::Vertical, &self.panel_scroll))
             })
     }
 }
