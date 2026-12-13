@@ -68,25 +68,48 @@ fn titlebar_options_for(frame: WindowFrame) -> gpui::TitlebarOptions {
 /// What the command line asked the app to do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launch {
-    /// The vault folder: the first argument that is not `--graph`.
+    /// The vault folder: the first positional argument.
     pub vault: Option<PathBuf>,
     /// Vault paths to open in that vault.
     pub open: Vec<String>,
     /// Show the graph.
     pub graph: bool,
+    /// Query to show in the search panel.
+    pub search: Option<String>,
+    /// Command palette ids, in argument order.
+    pub commands: Vec<String>,
+    /// Initial window size in points.
+    pub window: Option<(u32, u32)>,
 }
 
 impl Launch {
     /// Reads the arguments without the program name.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Self {
         let mut launch = Self::default();
-        for arg in args {
-            if arg == "--graph" {
-                launch.graph = true;
-            } else if launch.vault.is_some() {
-                launch.open.push(arg);
-            } else {
-                launch.vault = Some(PathBuf::from(arg));
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            match arg.as_str() {
+                "--graph" => launch.graph = true,
+                "--command" | "--search" | "--window" => {
+                    let Some(value) = args.next() else {
+                        eprintln!("olivin: missing value for {arg}");
+                        break;
+                    };
+                    if arg == "--command" {
+                        launch.commands.push(value);
+                    } else if arg == "--search" {
+                        launch.search = Some(value);
+                    } else {
+                        launch.window = value.split_once('x').and_then(|(w, h)| {
+                            Some((w.parse::<u32>().ok()?.max(600), h.parse::<u32>().ok()?.max(400)))
+                        });
+                        if launch.window.is_none() {
+                            eprintln!("olivin: bad window size {value}");
+                        }
+                    }
+                }
+                _ if launch.vault.is_some() => launch.open.push(arg),
+                _ => launch.vault = Some(PathBuf::from(arg)),
             }
         }
         launch
@@ -106,6 +129,7 @@ enum Phase {
 /// The window's root view.
 pub struct Root {
     phase: Phase,
+    launch_commands: Vec<String>,
     title_bar: TitleBar,
     registry: VaultRegistry,
     interface_font: Option<SharedString>,
@@ -164,6 +188,7 @@ impl Root {
         });
         let mut root = Self {
             phase: Phase::Loading(String::new()),
+            launch_commands: Vec::new(),
             title_bar,
             registry,
             interface_font: None,
@@ -301,6 +326,10 @@ impl Root {
         if launch.graph {
             workspace.update(app, |workspace, cx| workspace.open_graph(window, cx));
         }
+        if let Some(query) = launch.search {
+            workspace.update(app, |workspace, cx| workspace.open_search(query, window, cx));
+        }
+        self.launch_commands = launch.commands;
     }
 
     /// Reads the open vault again from its files, keeping its tabs and layout.
@@ -387,7 +416,20 @@ impl Render for Root {
                 .text_sm()
                 .child(format!("Opening {name}…"))
                 .into_any_element(),
-            Phase::Workspace(workspace) => return workspace.clone().into_any_element(),
+            Phase::Workspace(workspace) => {
+                // Action dispatch needs the workspace's first frame to register its handlers.
+                for id in std::mem::take(&mut self.launch_commands) {
+                    if crate::commands::find(&id).is_none() {
+                        eprintln!("olivin: no command {id}");
+                        continue;
+                    }
+                    let workspace = workspace.clone();
+                    window.defer(cx, move |window, cx| {
+                        workspace.update(cx, |workspace, cx| workspace.run_command(&id, window, cx));
+                    });
+                }
+                return workspace.clone().into_any_element();
+            }
         };
         let layout = self.title_bar.layout(window);
         let header = self
@@ -499,6 +541,69 @@ mod tests {
         assert_eq!(launch.vault.as_deref(), Some(std::path::Path::new("/vaults/notes")));
         assert_eq!(launch.open, ["a.md", "folder/b.canvas"]);
         assert!(!launch.graph);
+    }
+
+    #[test]
+    fn flags_leave_the_vault_and_paths_in_order() {
+        let launch = args(&[
+            "--command",
+            "terminal:open",
+            "vault",
+            "--search",
+            "two words",
+            "a.md",
+            "--graph",
+            "--window",
+            "1600x1000",
+            "b.md",
+            "--command",
+            "command-palette:open",
+        ]);
+        assert_eq!(launch.vault, Some(PathBuf::from("vault")));
+        assert_eq!(launch.open, ["a.md", "b.md"]);
+        assert!(launch.graph);
+        assert_eq!(launch.search.as_deref(), Some("two words"));
+        assert_eq!(launch.window, Some((1600, 1000)));
+        assert_eq!(launch.commands, ["terminal:open", "command-palette:open"]);
+    }
+
+    #[test]
+    fn missing_values_are_ignored() {
+        for flag in ["--command", "--search", "--window"] {
+            assert_eq!(args(&["vault", flag]), args(&["vault"]));
+        }
+    }
+
+    #[test]
+    fn window_size_requires_two_dimensions_and_clamps_each() {
+        for bad in ["800", "x400", "800x", "axb", "600x400x2", "-1x500"] {
+            assert_eq!(args(&["--window", bad]).window, None);
+        }
+        assert_eq!(args(&["--window", "1x800"]).window, Some((600, 800)));
+        assert_eq!(args(&["--window", "900x0"]).window, Some((900, 400)));
+    }
+
+    #[gpui::test]
+    fn launch_command_opens_settings_after_an_unknown_id(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{Fixture, repaint, start, workspace};
+        let fixture = Fixture::new(&[]);
+        let launch = args(&[fixture.root.to_str().unwrap(), "--command", "unknown", "--command", "app:open-settings"]);
+        let (root, cx) = start(cx, &fixture, launch);
+        repaint(cx);
+        let workspace = workspace(cx, &root);
+        assert!(cx.read(|app| workspace.read(app).settings_view_for_test().is_some()));
+    }
+
+    #[gpui::test]
+    fn launch_search_shows_matching_notes(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{Fixture, repaint, start, workspace};
+        let fixture = Fixture::new(&[("a.md", "needle"), ("b.md", "haystack")]);
+        let launch = args(&["--search", "needle", fixture.root.to_str().unwrap()]);
+        let (root, cx) = start(cx, &fixture, launch);
+        repaint(cx);
+        let workspace = workspace(cx, &root);
+        let panel = cx.read(|app| workspace.read(app).search_for_test().cloned()).unwrap();
+        assert_eq!(cx.read(|app| panel.read(app).count_for_test()).as_deref(), Some("1 note"));
     }
 
     #[test]

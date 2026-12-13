@@ -4,6 +4,11 @@
 //! Fields this crate does not know are kept in `extra` and written back, so
 //! a file edited here stays intact for other tools.
 
+mod drawing;
+
+pub use drawing::{Drawing, Stroke};
+
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -22,6 +27,9 @@ pub struct CanvasDoc {
     pub nodes: Vec<Node>,
     #[serde(default)]
     pub edges: Vec<Edge>,
+    /// SVGs live outside JSON Canvas, but participate in document history.
+    #[serde(skip)]
+    pub drawings: HashMap<String, Drawing>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -195,6 +203,9 @@ impl CanvasDoc {
 
     /// Removes the nodes and every edge attached to one of them.
     pub fn remove_nodes(&mut self, ids: &[&str]) {
+        for id in ids {
+            self.drawings.remove(*id);
+        }
         self.nodes.retain(|node| !ids.contains(&node.id.as_str()));
         self.edges.retain(|edge| !ids.contains(&edge.from_node.as_str()) && !ids.contains(&edge.to_node.as_str()));
     }

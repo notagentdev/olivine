@@ -155,6 +155,164 @@ fn the_modal_opens_and_closes_and_the_workspace_keys_sleep(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn toolbar_buttons_menus_and_position_switches(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-7");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "**one**");
+    click_on(cx, "toolbar-top-6");
+    click_on(cx, "toolbar-menu-0");
+    assert!(text(cx, &setup.workspace).unwrap().starts_with("# "));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    reveal(cx, "settings-toolbar-enabled");
+    click_on(cx, "settings-toolbar-enabled");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+    for id in ["enabled", "following", "fixed"] {
+        let key = format!("settings-toolbar-{id}");
+        reveal(cx, &key);
+        click_on(cx, &key);
+    }
+    press(cx, "escape");
+    press(cx, "secondary-a");
+    for label in ["toolbar-top", "toolbar-following", "toolbar-fixed"] {
+        assert!(cx.debug_bounds(label).is_some(), "{label}");
+    }
+}
+
+#[gpui::test]
+fn toolbar_layout_drag_and_atomic_import(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    click_on(cx, "settings-toolbar-Layout");
+    reveal(cx, "settings-toolbar-item-None-1");
+    let from = bounds(cx, "settings-toolbar-item-None-0").center();
+    let to = bounds(cx, "settings-toolbar-item-None-1").center();
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(7.), px(0.)), Some(gpui::MouseButton::Left), Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    scroll_settings_body(cx, 1000.);
+    let before = saved(&setup)["editing_toolbar"].clone();
+    assert_eq!(before["layout"][0]["id"], "toolbar:redo");
+    click_on(cx, "settings-toolbar-Import / Export");
+    click_on(cx, "settings-toolbar-JSON");
+    cx.simulate_input("{broken");
+    repaint(cx);
+    click_on(cx, "settings-toolbar-merge");
+    assert_eq!(saved(&setup)["editing_toolbar"], before);
+    click_on(cx, "settings-toolbar-JSON");
+    press(cx, "secondary-a");
+    cx.simulate_input(r#"{"enabled":false}"#);
+    repaint(cx);
+    click_on(cx, "settings-toolbar-overwrite");
+    assert_eq!(saved(&setup)["editing_toolbar"], before);
+    click_on(cx, "settings-toolbar-overwrite");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+}
+
+#[gpui::test]
+fn toolbar_status_appearance_and_focus(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config};
+    use olivin_ui::IconName;
+    let config = Config {
+        layout: vec![
+            Button::new("toolbar:note", IconName::ScreenFull),
+            Button::new("toolbar:workspace", IconName::Layout),
+        ],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "one")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    click_on(cx, "toolbar-status");
+    click_on(cx, "toolbar-menu-4");
+    click_on(cx, "settings-toolbar-Tiny");
+    assert_eq!(saved(&setup)["editing_toolbar"]["top"]["style"], "Tiny");
+    press(cx, "escape");
+    click_on(cx, "toolbar-top-0");
+    press(cx, "escape");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-status");
+    click_on(cx, "toolbar-menu-0");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+}
+
+#[gpui::test]
+fn toolbar_custom_clipboard_and_image_link(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config, Recipe};
+    use olivin_ui::IconName;
+    let mut button = Button::new("custom:braces", IconName::Edit);
+    button.name = "Braces".into();
+    let recipe =
+        Recipe { button: button.clone(), before: "{".into(), after: "}".into(), clipboard: true, ..Default::default() };
+    let config = Config {
+        layout: vec![button, Button::new("toolbar:link", IconName::Link)],
+        custom: vec![recipe],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("text".into())));
+    click_on(cx, "toolbar-top-0");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{text}");
+    // With a selection the recipe wraps it in the editor (wrap_selection).
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-0");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{{text}}");
+    press(cx, "secondary-z");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{text}");
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("https://example.com".into())));
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-Image");
+    click_on(cx, "toolbar-Fit width");
+    press(cx, "secondary-enter");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "![{text}|100%](https://example.com)");
+}
+
+#[gpui::test]
+fn toolbar_palette_and_callout(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config};
+    use olivin_ui::IconName;
+    let config = Config {
+        layout: vec![
+            Button::new("toolbar:font", IconName::SymbolColor),
+            Button::new("toolbar:callout", IconName::Info),
+        ],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "one")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    press(cx, "secondary-a");
+    let pos = bounds(cx, "toolbar-top-0").center();
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-brush");
+    let other = bounds(cx, "toolbar-top-1").center();
+    cx.simulate_mouse_move(other, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-swatch-0");
+    assert_ne!(saved(&setup)["editing_toolbar"]["font"], config.font);
+    let painted = text(cx, &setup.workspace).unwrap();
+    assert!(painted.contains("<font color=") && painted.contains("one</font>"), "{painted:?}");
+    // The brush stays on until its button is pressed again; turn it off before the callout.
+    cx.simulate_mouse_move(other, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-brush");
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-fold");
+    click_on(cx, "toolbar-apply");
+    let note = text(cx, &setup.workspace).unwrap();
+    assert!(note.starts_with("> [!note]") && note.contains("one</font>"), "{note:?}");
+}
+
+#[gpui::test]
 fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
     let (agents, cx) = setup_agents(cx);
     let view = open_settings(cx, &agents.setup);
@@ -167,6 +325,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
             &[
                 ("general", Section::General),
                 ("editor", Section::Editor),
+                ("editing-toolbar", Section::Toolbar),
                 ("files", Section::Files),
                 ("appearance", Section::Appearance),
                 ("interface", Section::Interface),
@@ -376,6 +535,20 @@ fn the_seven_new_switches_flip_twice_on_their_pages(cx: &mut TestAppContext) {
         click_on(cx, control);
         assert_eq!(saved(&setup)[key], default, "{key}");
     }
+}
+
+#[gpui::test]
+fn the_pdf_theme_switch_writes_the_pdf_object_and_keeps_other_keys(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "files");
+    reveal(cx, "settings-row-pdf-adapt-to-theme");
+    click_on(cx, "settings-pdf-adapt-to-theme");
+    assert_eq!(saved(&setup)["pdf"]["adapt_to_theme"], true);
+    click_on(cx, "settings-pdf-adapt-to-theme");
+    assert_eq!(saved(&setup)["pdf"]["adapt_to_theme"], false);
+    assert_eq!(saved(&setup)["kanban"], serde_json::json!({}));
+    assert_eq!(crate::settings::load_from(&setup.file).pdf.get("adapt_to_theme"), Some(&false.into()));
 }
 
 #[gpui::test]
@@ -725,6 +898,37 @@ fn properties_in_document_buttons_reach_every_note_and_the_file(cx: &mut TestApp
     repaint(cx);
     press(cx, "enter");
     assert_eq!(hidden(cx), [true; 4]);
+}
+
+#[gpui::test]
+fn file_icons_switch_moves_file_and_tab_titles_but_not_folders_and_saves(cx: &mut TestAppContext) {
+    use crate::tabs::DrawnTabTitles;
+    use olivin_ui::ICON_SIZE;
+
+    cx.set_global(DrawnTabTitles::default());
+    let (setup, cx) = setup(cx, &[("folder/b.md", "two"), ("a.md", "one")], &["a.md"]);
+    let offsets = |cx: &mut VisualTestContext| {
+        let folder = bounds(cx, "row-0-name").left() - bounds(cx, "row-0").left();
+        let file = bounds(cx, "row-1-name").left() - bounds(cx, "row-1").left();
+        let title = cx.read(|app| app.global::<DrawnTabTitles>().0[&0].1.left());
+        (folder, file, title - bounds(cx, "tab-0-label").left())
+    };
+    let toggle = |cx: &mut VisualTestContext| {
+        open_settings(cx, &setup);
+        section(cx, "appearance");
+        reveal(cx, "settings-file-icons");
+        click_on(cx, "settings-file-icons");
+        press(cx, "escape");
+    };
+    let on = offsets(cx);
+    assert_eq!(on.1, ICON_SIZE);
+    assert!(on.2 >= ICON_SIZE);
+    toggle(cx);
+    assert_eq!(saved(&setup)["file_icons"], false);
+    assert_eq!(offsets(cx), (on.0, px(0.), px(0.)));
+    toggle(cx);
+    assert_eq!(saved(&setup)["file_icons"], true);
+    assert_eq!(offsets(cx), on);
 }
 
 #[gpui::test]
@@ -1511,11 +1715,12 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     cx.simulate_input("tab");
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
-    assert_eq!(titles.len(), 23);
-    assert!(
-        titles.iter().all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"),
-        "{titles:?}"
-    );
+    assert!(titles.contains(&"toolbar:to-table") && titles.contains(&"toolbar:to-list"));
+    let mut tabs = titles.iter().filter(|id| {
+        !matches!(**id, "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table" | "kanban:view-table")
+    });
+    assert_eq!(tabs.clone().count(), 23);
+    assert!(tabs.all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"), "{titles:?}");
 
     press(cx, "secondary-a");
     cx.simulate_input("shift");
@@ -1939,6 +2144,7 @@ fn appearance_controls(cx: &VisualTestContext) -> Vec<String> {
     );
     keys.extend(
         [
+            "file-icons",
             "interface-font",
             "text-font",
             "monospace-font",

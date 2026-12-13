@@ -807,6 +807,7 @@ impl Render for BookmarksPanel {
                 .into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .px(px(PADDING))
@@ -817,6 +818,7 @@ impl Render for BookmarksPanel {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("bookmarks-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()
@@ -1055,7 +1057,7 @@ impl Workspace {
                 GraphMode::Vault => self.bookmark(Kind::Graph, cx),
                 GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
             },
-            Some(Target::Empty | Target::Web(_) | Target::Panel(_) | Target::Terminal(_)) | None => {
+            Some(Target::Empty | Target::Web(_) | Target::Panel(_) | Target::Terminal(_) | Target::Tasks(_)) | None => {
                 self.report("Only a file can be bookmarked", cx)
             }
         }

@@ -7,6 +7,9 @@
 mod arrange;
 mod cards;
 mod controls;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod edge;
 mod interact;
 mod links;
@@ -14,19 +17,21 @@ mod select;
 mod snap;
 
 pub use arrange::Arrange;
-pub use cards::CardInfo;
+pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
+pub use drawing::Tool;
 pub use links::LinkDirection;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, Entity, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, KeyBinding, KeyDownEvent, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Path, PathBuilder, Pixels, Point, Rgba, ScrollWheelEvent, SharedString, TextAlign, TextRun, Window,
-    WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
+    MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, TextAlign,
+    TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
 use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
 use olivin_core::{Camera, Rect, Vec2};
@@ -116,6 +121,8 @@ pub enum WhiteboardEvent {
     /// The user opened a file card; carries the vault path as written in the
     /// document.
     OpenFile(String),
+    /// A PDF card opens at its one-based page, including page one without a subpath.
+    OpenPdf { file: String, page: usize },
 
     /// The user asked for this address in the browser of the system.
     OpenUrl(String),
@@ -138,8 +145,15 @@ pub struct WhiteboardView {
     text: Rc<RefCell<HashMap<String, Shaped>>>,
     /// The opening text of file cards, by the path written in the document.
     file_texts: Rc<RefCell<HashMap<String, String>>>,
+    file_images: Rc<HashMap<String, Arc<RenderImage>>>,
+    image_messages: Rc<HashMap<String, String>>,
+    pdf_pages: HashMap<String, usize>,
+    hovered_pdf: Option<String>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
+    tool: Tool,
+    drawing_folder: Option<String>,
+    drawing_target: Option<String>,
     history: History,
     focus_handle: FocusHandle,
     /// The card whose text is being written, if any.
@@ -247,14 +261,27 @@ pub fn init(cx: &mut App) {
 
 impl WhiteboardView {
     pub fn new(doc: CanvasDoc, cx: &mut Context<Self>) -> Self {
+        cx.on_release(|view, cx| {
+            for image in view.file_images.values() {
+                cx.drop_image(image.clone(), None);
+            }
+        })
+        .detach();
         Self {
             doc,
             camera: Rc::new(Cell::new(None)),
             bounds: Rc::new(RefCell::new(Bounds::default())),
             text: Rc::new(RefCell::new(HashMap::new())),
             file_texts: Rc::new(RefCell::new(HashMap::new())),
+            file_images: Rc::default(),
+            image_messages: Rc::default(),
+            pdf_pages: HashMap::new(),
+            hovered_pdf: None,
             selected: Vec::new(),
             drag: None,
+            tool: Tool::Select,
+            drawing_folder: None,
+            drawing_target: None,
             history: History::new(),
             focus_handle: cx.focus_handle(),
             edit: None,
@@ -286,6 +313,9 @@ impl WhiteboardView {
         }
         let read_only = settings.read_only && !self.settings.read_only;
         self.settings = settings;
+        if read_only && self.tool != Tool::Select {
+            self.set_tool(Tool::Select, cx);
+        }
         if read_only && (self.edit.is_some() || self.label_edit.is_some()) {
             self.drop_edit(cx);
         }
@@ -327,12 +357,14 @@ impl WhiteboardView {
     /// reported as changed.
     pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>) {
         self.doc = doc;
+        self.drawing_target = None;
         self.selected.clear();
         self.drag = None;
         self.edit = None;
         self.label_edit = None;
         self.links.clear();
         self.hover = None;
+        self.hovered_pdf = None;
         self.panel = None;
         self.history = History::new();
         cx.notify();
@@ -342,6 +374,29 @@ impl WhiteboardView {
     /// A card whose path is not in `texts` shows its name alone.
     pub fn set_file_texts(&mut self, texts: HashMap<String, String>, cx: &mut Context<Self>) {
         *self.file_texts.borrow_mut() = texts;
+        cx.notify();
+    }
+
+    /// Pictures keyed by file and optional subpath, like the texts of note cards.
+    pub fn set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx: &mut Context<Self>) {
+        for (key, old) in self.file_images.iter() {
+            if !images.get(key).is_some_and(|new| Arc::ptr_eq(old, new)) {
+                cx.drop_image(old.clone(), None);
+            }
+        }
+        self.file_images = Rc::new(images);
+        cx.notify();
+    }
+
+    /// Loading and error messages, and the page counts of rendered PDFs.
+    pub fn set_file_image_status(
+        &mut self,
+        messages: HashMap<String, String>,
+        pdf_pages: HashMap<String, usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pdf_pages = pdf_pages;
+        self.image_messages = Rc::new(messages);
         cx.notify();
     }
 
@@ -717,6 +772,11 @@ impl WhiteboardView {
             return;
         }
 
+        if self.tool != Tool::Select {
+            self.start_drawing(world, cx);
+            return;
+        }
+
         // A press with the key of the platform on a web card opens its page, at
         // any zoom and on a read-only board.
         if event.modifiers.secondary()
@@ -731,9 +791,19 @@ impl WhiteboardView {
 
         if event.click_count >= 2 {
             match self.doc.node_at(world) {
+                Some(node) if !locked && self.drawing_folder.is_some() && self.doc.drawings.contains_key(&node.id) => {
+                    let id = node.id.clone();
+                    self.set_tool(Tool::Pen, cx);
+                    self.drawing_target = Some(id);
+                    return;
+                }
                 Some(node) if node.kind == NodeType::File => {
                     if let Some(file) = node.file.clone() {
-                        cx.emit(WhiteboardEvent::OpenFile(file));
+                        if let Some(page) = pdf_page(node) {
+                            cx.emit(WhiteboardEvent::OpenPdf { file, page });
+                        } else {
+                            cx.emit(WhiteboardEvent::OpenFile(file));
+                        }
                     }
                 }
                 // The page itself is not shown: gpui has no web view.
@@ -827,6 +897,7 @@ impl WhiteboardView {
     /// The middle button drags the camera, whatever lies under it.
     fn on_mouse_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        self.cancel_drawing();
         self.drag = Some(interact::pan(self.view_at(event.position)));
         cx.notify();
     }
@@ -836,7 +907,10 @@ impl WhiteboardView {
         // The link under the pointer shows its handles; a link is not shown
         // while a text is being written over the board.
         let camera = self.camera();
-        let hover = if self.edit.is_some() || self.label_edit.is_some() {
+        if self.tool == Tool::Eraser {
+            cx.notify();
+        }
+        let hover = if self.tool != Tool::Select || self.edit.is_some() || self.label_edit.is_some() {
             None
         } else {
             let world = camera.view_to_world(view, self.viewport());
@@ -864,6 +938,11 @@ impl WhiteboardView {
     fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let camera = self.camera();
         let world = camera.view_to_world(self.view_at(position), self.viewport());
+        let pdf = self.doc.node_at(world).filter(|node| pdf_page(node).is_some()).map(|node| node.id.clone());
+        if self.hovered_pdf != pdf {
+            self.hovered_pdf = pdf;
+            cx.notify();
+        }
         let cursor = match interact::target(&self.doc, &self.selected, world, camera.zoom) {
             interact::Target::Resize(handle) => resize_cursor(handle),
             _ => CursorStyle::Arrow,
@@ -877,6 +956,25 @@ impl WhiteboardView {
     /// Space held turns a drag of the board into a drag of the camera, and
     /// turns snapping off while a card moves or is sized.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drawing_folder.is_some()
+            && !self.locked()
+            && self.edit.is_none()
+            && self.label_edit.is_none()
+            && !event.keystroke.modifiers.modified()
+        {
+            let tool = match event.keystroke.key.as_str() {
+                "v" => Some(Tool::Select),
+                "p" => Some(Tool::Pen),
+                "h" => Some(Tool::Highlighter),
+                "e" => Some(Tool::Eraser),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                self.set_tool(tool, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if event.keystroke.key == "space" && !self.space {
             self.space = true;
             cx.notify();
@@ -960,6 +1058,9 @@ impl WhiteboardView {
     }
 
     fn escape(&mut self, _: &EndEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tool != Tool::Select && self.edit.is_none() && self.label_edit.is_none() {
+            self.set_tool(Tool::Select, cx);
+        }
         self.panel = None;
         self.end_edit(window, cx);
     }
@@ -989,6 +1090,7 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
+        self.cancel_drawing();
         if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
             self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
@@ -1001,6 +1103,7 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
+        self.cancel_drawing();
         if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
             self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
@@ -1033,6 +1136,8 @@ impl Render for WhiteboardView {
         let camera = self.camera.clone();
         let text = self.text.clone();
         let file_texts = self.file_texts.clone();
+        let images = self.file_images.clone();
+        let messages = self.image_messages.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
         let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
@@ -1040,8 +1145,15 @@ impl Render for WhiteboardView {
         let doc = self.doc.clone();
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
+        let tools = self.drawing_tools(&palette, cx);
+        let eraser = self.tool == Tool::Eraser;
+        let live = match &self.drag {
+            Some(interact::Drag::Draw { stroke, .. }) => Some(stroke.clone()),
+            _ => None,
+        };
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
+        let pages = self.page_controls(&palette, cx);
         let editing = self.edit_area().and_then(|area| {
             let editing = self.edit.as_ref()?;
             let node = self.doc.node(&editing.edit.id)?;
@@ -1092,7 +1204,7 @@ impl Render for WhiteboardView {
                         });
                         let mut cache = text.borrow_mut();
                         let file_texts = file_texts.borrow();
-                        Board {
+                        let mut board = Board {
                             camera: fitted,
                             viewport,
                             origin: to_vec2(bounds.origin),
@@ -1106,15 +1218,25 @@ impl Render for WhiteboardView {
                             guides,
                             text: &mut cache,
                             texts: &file_texts,
+                            images: &images,
+                            messages: &messages,
+                        };
+                        board.paint(&doc, window, cx);
+                        if let Some(stroke) = live {
+                            board.ink(&stroke, Vec2::ZERO, Vec2::new(1.0, 1.0), window);
                         }
-                        .paint(&doc, window, cx);
+                        if eraser {
+                            board.eraser(window);
+                        }
                     },
                 )
                 .size_full(),
             )
             .child(groups)
+            .children(tools)
             .children(add)
             .children(selection)
+            .children(pages)
             .children(editing.map(|(area, editor, color)| {
                 // The editor paints its own background, so the card colour and
                 // the accent frame are what is left around it.
@@ -1225,7 +1347,7 @@ fn body(node: &Node) -> &str {
 }
 
 /// Shapes `body` for the given look, reusing the cached shape when it still
-/// fits.
+/// fits. `None` where nothing could be shaped.
 fn shape<'a>(
     cache: &'a mut HashMap<String, Shaped>,
     body: &str,
@@ -1234,19 +1356,24 @@ fn shape<'a>(
     color: Hsla,
     bold: bool,
     window: &mut Window,
-) -> &'a Shaped {
+) -> Option<&'a Shaped> {
     // shortcut: drop the whole cache instead of tracking which entries are
     // still used, where a board has hundreds of long cards.
     if cache.len() > MAX_SHAPES {
         cache.clear();
     }
     let rgba = Rgba::from(color);
-    let shaped =
-        cache.entry(body.to_owned()).or_insert_with(|| Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    // A body the cache already holds is looked up, never copied.
+    if !cache.contains_key(body) {
+        #[cfg(test)]
+        counted::add(&counted::COPIES);
+        cache.insert(body.to_owned(), Shaped::new(body, font_size, wrap, color, bold, 1, window));
+    }
+    let shaped = cache.get_mut(body)?;
     if shaped.font_size != font_size || shaped.wrap != wrap || shaped.color != rgba || shaped.bold != bold {
         shaped.reshaped(body, font_size, wrap, color, bold, window);
     }
-    shaped
+    Some(shaped)
 }
 
 /// The colour a node carries, as the theme shows it: one of the six presets
@@ -1317,6 +1444,8 @@ struct Board<'a> {
     guides: Vec<snap::Guide>,
     text: &'a mut HashMap<String, Shaped>,
     texts: &'a HashMap<String, String>,
+    images: &'a HashMap<String, Arc<RenderImage>>,
+    messages: &'a HashMap<String, String>,
 }
 
 /// One run of text in a card: what to shape, and where it may show.
@@ -1347,6 +1476,11 @@ fn above<'a>(
 
 impl Board<'_> {
     fn paint(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
+        #[cfg(test)]
+        {
+            counted::DRAG_PATHS.set(0);
+            counted::EDGE_PATHS.set(0);
+        }
         self.dots(window);
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
@@ -1355,13 +1489,31 @@ impl Board<'_> {
                 continue;
             }
             let selected = self.selected.contains(&node.id);
-            self.node(node, selected, window, cx);
+            if let Some(drawing) = doc.drawings.get(&node.id) {
+                let card = node.rect();
+                let scale = drawing.scale(card);
+                let offset = card.min - Vec2::new(drawing.view.min.x * scale.x, drawing.view.min.y * scale.y);
+                for stroke in &drawing.strokes {
+                    self.ink(stroke, offset, scale, window);
+                }
+                if selected {
+                    window.paint_quad(quad(
+                        self.area(card),
+                        RADIUS_M,
+                        transparent_black(),
+                        px(CARD_BORDER),
+                        self.palette.accent,
+                        BorderStyle::default(),
+                    ));
+                }
+            } else {
+                self.node(node, selected, window, cx);
+            }
         }
         self.selection(doc, window);
         self.link_handles(doc, window);
         self.selecting(window);
         self.guide(window);
-        self.dragging(window);
         self.dragging(window);
     }
 
@@ -1379,11 +1531,18 @@ impl Board<'_> {
 
     fn edges(&mut self, doc: &CanvasDoc, window: &mut Window, cx: &mut App) {
         let size = ARROW_SIZE / self.camera.zoom;
+        let visible = self.camera.visible_world(self.viewport);
         for edge in &doc.edges {
             let Some((start, from_side, end, to_side)) = doc.edge_route(edge) else {
                 continue;
             };
             let curve = edge::curve(start, from_side, end, to_side);
+            // An edge wholly off the view is not drawn, and not shaped.
+            if !visible.intersects(curve.bounds(size)) {
+                continue;
+            }
+            #[cfg(test)]
+            counted::add(&counted::EDGE_PATHS);
             let selected = self.links.contains(&edge.id);
             let color = if selected {
                 self.palette.accent
@@ -1461,7 +1620,10 @@ impl Board<'_> {
         let color = self.palette.text;
         let patch = self.palette.background;
         let at = self.at(world);
-        let lines = &shape(self.text, body, font_size, None, color, false, window).lines;
+        let Some(shaped) = shape(self.text, body, font_size, None, color, false, window) else {
+            return;
+        };
+        let lines = &shaped.lines;
         // A label is one line: it is short and never wrapped.
         let Some(line) = lines.first() else {
             return;
@@ -1529,7 +1691,16 @@ impl Board<'_> {
                 // mutable use of the shape cache below.
                 let texts = self.texts;
                 let key = cards::text_key(body, node.subpath.as_deref());
-                let note = texts.get(key.as_ref()).map_or("", |text| card_body(text));
+                if let Some(image) = self.images.get(key.as_ref()) {
+                    let bounds = gpui::ObjectFit::Contain.get_bounds(inner, image.size(0));
+                    let _ = window.paint_image(bounds, Default::default(), image.clone(), 0, false);
+                    return;
+                }
+                let note = self
+                    .messages
+                    .get(key.as_ref())
+                    .map(String::as_str)
+                    .unwrap_or_else(|| texts.get(key.as_ref()).map_or("", |text| card_body(text)));
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,
@@ -1560,6 +1731,9 @@ impl Board<'_> {
             paragraph.bold,
             window,
         );
+        let Some(shaped) = shaped else {
+            return px(0.0);
+        };
         window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
             let mut y = top;
             for line in &shaped.lines {
@@ -1667,6 +1841,8 @@ impl Board<'_> {
         };
         let color = self.palette.accent;
         let curve = edge::curve(start, side, cursor, edge::opposite(side));
+        #[cfg(test)]
+        counted::add(&counted::DRAG_PATHS);
         let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
         path.move_to(self.at(curve.start));
         path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
@@ -1837,6 +2013,30 @@ mod tests {
         card.text = None;
         card.label = None;
         assert_eq!(body(&card), "");
+    }
+}
+
+/// What a frame painted, which is the only part of a frame a headless test can
+/// read back. Per thread, as every test draws in its own.
+#[cfg(test)]
+pub(crate) mod counted {
+    use std::cell::Cell;
+    use std::thread::LocalKey;
+
+    thread_local! {
+        /// The curves a connection drag painted, emptied by every frame, so a
+        /// test reads the last frame.
+        pub(crate) static DRAG_PATHS: Cell<usize> = const { Cell::new(0) };
+        /// The card bodies copied into the shape cache, which runs on.
+        pub(crate) static COPIES: Cell<usize> = const { Cell::new(0) };
+        /// The edges a frame drew, emptied by every frame, so a test reads the
+        /// last frame.
+        pub(crate) static EDGE_PATHS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Counts one more of `counter`.
+    pub(crate) fn add(counter: &'static LocalKey<Cell<usize>>) {
+        counter.set(counter.get() + 1);
     }
 }
 

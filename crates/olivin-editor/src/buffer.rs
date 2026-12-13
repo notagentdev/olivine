@@ -2,17 +2,40 @@
 
 use std::ops::Range;
 
-use unicode_segmentation::UnicodeSegmentation;
+use unicode_segmentation::GraphemeCursor;
 
 use crate::carets::{self, Caret};
 
 /// How many undo steps are kept.
 pub const MAX_UNDO: usize = 200;
 
-/// One undo step.
+/// One replacement, at its offset when the edit was made.
 #[derive(Clone, Debug)]
-struct Snapshot {
-    text: String,
+struct Change {
+    start: usize,
+    old: String,
+    new: String,
+}
+
+impl Change {
+    fn new(text: &str, range: Range<usize>, replacement: &str) -> Self {
+        Self { start: range.start, old: text.get(range).unwrap_or_default().to_owned(), new: replacement.to_owned() }
+    }
+
+    fn reverse(&self, text: &mut String, base: usize) {
+        let start = self.start - base;
+        text.replace_range(start..start + self.new.len(), &self.old);
+    }
+
+    fn apply(&self, text: &mut String) {
+        text.replace_range(self.start..self.start + self.old.len(), &self.new);
+    }
+}
+
+/// One undo step. The offsets record the selection to restore when replayed.
+#[derive(Clone, Debug)]
+struct Step {
+    changes: Vec<Change>,
     anchor: usize,
     head: usize,
 }
@@ -20,7 +43,7 @@ struct Snapshot {
 #[derive(Clone, Debug)]
 struct Batch {
     main: Caret,
-    before: Option<Snapshot>,
+    changes: Vec<Change>,
     start: usize,
     suffix: usize,
     steps: Vec<(Range<usize>, usize)>,
@@ -40,8 +63,8 @@ pub struct Buffer {
     extra: Vec<Caret>,
     batch: Option<Batch>,
     pub(crate) last_batch: bool,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// The last edit was a single typed character, so the next one joins it.
     merging: bool,
     /// Whether a modal Insert command has already recorded its undo step.
@@ -191,51 +214,28 @@ impl Buffer {
 
     /// The largest grapheme boundary at or before `offset`, clamped to the text.
     pub fn clamp_offset(&self, offset: usize) -> usize {
-        if offset >= self.text.len() {
-            return self.text.len();
-        }
-        // Between two ASCII characters no grapheme cluster spans the offset,
-        // except for the `\r\n` pair. The walk below is only needed otherwise.
-        let bytes = self.text.as_bytes();
-        let before = offset.checked_sub(1).and_then(|index| bytes.get(index));
-        let after = bytes.get(offset);
-        if let (Some(before), Some(after)) = (before, after)
-            && before.is_ascii()
-            && after.is_ascii()
-            && !(*before == b'\r' && *after == b'\n')
-        {
+        let offset = self.text.floor_char_boundary(offset);
+        let mut cursor = GraphemeCursor::new(offset, self.text.len(), true);
+        if cursor.is_boundary(&self.text, 0) == Ok(true) {
             return offset;
         }
-        let mut boundary = 0;
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start > offset {
-                break;
-            }
-            boundary = start;
-        }
-        boundary
+        cursor.prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
     }
 
     /// The first grapheme boundary after `offset`, or the end of the text.
     pub fn next_boundary(&self, offset: usize) -> usize {
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start > offset {
-                return start;
-            }
-        }
-        self.text.len()
+        let offset = self.text.floor_char_boundary(offset);
+        GraphemeCursor::new(offset, self.text.len(), true)
+            .next_boundary(&self.text, 0)
+            .ok()
+            .flatten()
+            .unwrap_or(self.text.len())
     }
 
     /// The grapheme boundary before `offset`, or 0.
     pub fn prev_boundary(&self, offset: usize) -> usize {
-        let mut boundary = 0;
-        for (start, _) in self.text.grapheme_indices(true) {
-            if start >= offset {
-                break;
-            }
-            boundary = start;
-        }
-        boundary
+        let offset = self.text.ceil_char_boundary(offset);
+        GraphemeCursor::new(offset, self.text.len(), true).prev_boundary(&self.text, 0).ok().flatten().unwrap_or(0)
     }
 
     /// Whether the grapheme at `offset` is part of a word.
@@ -249,22 +249,18 @@ impl Buffer {
         self.merging = false;
     }
 
-    /// Pushes the current state as an undo step, unless it continues the last one.
+    /// Starts an undo step unless the replacement continues the last one.
     fn record(&mut self, merging: bool) {
-        if self.insert_undo == Some(true) || (self.insert_undo.is_none() && merging && self.merging) {
+        if self.insert_undo.unwrap_or(merging && self.merging) {
             return;
         }
         self.merging = merging;
-        self.push_undo(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
+        self.push_undo(self.active());
     }
 
-    fn push_undo(&mut self, before: Snapshot) {
-        if let Some(recorded) = &mut self.insert_undo
-            && std::mem::replace(recorded, true)
-        {
-            return;
-        }
-        self.undo.push(before);
+    fn push_undo(&mut self, caret: Caret) {
+        self.insert_undo = self.insert_undo.map(|_| true);
+        self.undo.push(Step { changes: Vec::new(), anchor: caret.anchor, head: caret.head });
         if self.undo.len() > MAX_UNDO {
             self.undo.remove(0);
         }
@@ -274,7 +270,7 @@ impl Buffer {
     pub(crate) fn begin_batch(&mut self, merge_undo: bool) {
         self.batch = Some(Batch {
             main: self.active(),
-            before: None,
+            changes: Vec::new(),
             start: self.text.len(),
             suffix: self.text.len(),
             steps: Vec::new(),
@@ -302,18 +298,37 @@ impl Buffer {
     }
 
     pub(crate) fn finish_batch(&mut self) {
-        let Some(batch) = self.batch.take() else { return };
-        let Some(before) = batch.before else { return };
-        let old = batch.start..before.text.len() - batch.suffix;
-        let new = batch.start..self.text.len() - batch.suffix;
-        self.last_splice =
-            Some(crate::fold::Splice::new(&before.text, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
-        self.last_edit = Some((new, before.text.get(old).unwrap_or_default().to_owned()));
+        let Some(batch) = self.batch.take().filter(|batch| !batch.changes.is_empty()) else { return };
+        // Metadata needs the bounding span. History keeps the individual changes
+        // so it does not retain the unchanged text between distant carets.
+        let mut removed = self.text.get(batch.start..self.text.len() - batch.suffix).unwrap_or_default().to_owned();
+        for change in batch.changes.iter().rev() {
+            change.reverse(&mut removed, batch.start);
+        }
+        self.describe_batch(batch.start, batch.suffix, removed);
         self.version += 1;
         self.last_batch = true;
-        if !batch.merge_undo {
-            self.push_undo(before);
+        if !batch.merge_undo && self.insert_undo != Some(true) {
+            self.push_undo(batch.main);
         }
+        if let Some(step) = self.undo.last_mut() {
+            step.changes.extend(batch.changes);
+        }
+    }
+
+    fn describe_batch(&mut self, start: usize, suffix: usize, removed: String) {
+        let new = start..self.text.len() - suffix;
+        let replacement = self.text.get(new.clone()).unwrap_or_default();
+        let previous = start.checked_sub(1).and_then(|i| self.text.as_bytes().get(i)).copied();
+        let at_end = removed.is_empty() && suffix == 0;
+        self.last_splice = Some(crate::fold::Splice::from_parts(
+            start..start + removed.len(),
+            &removed,
+            replacement,
+            previous,
+            at_end,
+        ));
+        self.last_edit = Some((new, removed));
     }
 
     fn replace_with(&mut self, range: Range<usize>, text: &str, merging: bool) -> bool {
@@ -322,22 +337,21 @@ impl Buffer {
         if start == end && text.is_empty() {
             return false;
         }
+        let change = Change::new(&self.text, start..end, text);
         if let Some(batch) = &mut self.batch {
-            batch.before.get_or_insert_with(|| Snapshot {
-                text: self.text.clone(),
-                anchor: batch.main.anchor,
-                head: batch.main.head,
-            });
             batch.start = batch.start.min(start);
             batch.suffix = batch.suffix.min(self.text.len() - end);
             batch.steps.push((start..end, text.len()));
+            batch.changes.push(change);
         } else {
             self.collapse();
             self.last_batch = false;
             self.record(merging);
             self.last_splice = Some(crate::fold::Splice::new(&self.text, start..end, text));
-            self.last_edit =
-                Some((start..start + text.len(), self.text.get(start..end).unwrap_or_default().to_owned()));
+            self.last_edit = Some((start..start + text.len(), change.old.clone()));
+            if let Some(step) = self.undo.last_mut() {
+                step.changes.push(change);
+            }
             self.version += 1;
         }
         self.text.replace_range(start..end, text);
@@ -369,20 +383,20 @@ impl Buffer {
     pub(crate) fn amend_batch(&mut self, range: Range<usize>, text: &str, map: impl Fn(usize) -> usize) {
         let Some((at, removed)) = self.last_edit.take() else { return };
         let start = at.start.min(range.start);
-        let suffix = self.text.len() - at.end.max(range.end);
-        let mut before = self.text.clone();
-        before.replace_range(at, &removed);
+        let end = at.end.max(range.end);
+        let suffix = self.text.len() - end;
+        let mut before = self.text.get(start..end).unwrap_or_default().to_owned();
+        before.replace_range(at.start - start..at.end - start, &removed);
         let mut carets = self.take_carets();
+        if let Some(step) = self.undo.last_mut() {
+            step.changes.push(Change::new(&self.text, range.clone(), text));
+        }
         self.text.replace_range(range, text);
         for caret in &mut carets {
             caret.map(&map);
         }
         self.set_carets(carets);
-        let old = start..before.len() - suffix;
-        let new = start..self.text.len() - suffix;
-        self.last_splice =
-            Some(crate::fold::Splice::new(&before, old.clone(), self.text.get(new.clone()).unwrap_or_default()));
-        self.last_edit = Some((new, before.get(old).unwrap_or_default().to_owned()));
+        self.describe_batch(start, suffix, before);
     }
 
     pub(crate) fn keep_composing(&mut self, changed: bool) {
@@ -546,29 +560,43 @@ impl Buffer {
 
     pub fn undo(&mut self) -> bool {
         self.collapse();
-        let Some(snapshot) = self.undo.pop() else {
+        let Some(mut step) = self.undo.pop() else {
             return false;
         };
-        self.redo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
-        self.restore(snapshot);
+        self.restore(&mut step, true);
+        self.redo.push(step);
         true
     }
 
     pub fn redo(&mut self) -> bool {
         self.collapse();
-        let Some(snapshot) = self.redo.pop() else {
+        let Some(mut step) = self.redo.pop() else {
             return false;
         };
-        self.undo.push(Snapshot { text: self.text.clone(), anchor: self.anchor, head: self.head });
-        self.restore(snapshot);
+        self.restore(&mut step, false);
+        self.undo.push(step);
         true
     }
 
-    fn restore(&mut self, snapshot: Snapshot) {
-        self.last_splice = crate::fold::Splice::between(&self.text, &snapshot.text);
-        self.text = snapshot.text;
-        self.anchor = self.clamp_offset(snapshot.anchor);
-        self.head = self.clamp_offset(snapshot.head);
+    fn restore(&mut self, step: &mut Step, undo: bool) {
+        // Compare both versions for the same minimal splice used by the folds.
+        let before = self.text.clone();
+        if undo {
+            for change in step.changes.iter().rev() {
+                change.reverse(&mut self.text, 0);
+            }
+        } else {
+            for change in &step.changes {
+                change.apply(&mut self.text);
+            }
+        }
+        self.last_splice = crate::fold::Splice::between(&before, &self.text);
+        self.last_edit = self.last_splice.as_ref().map(|splice| {
+            let (old, inserted) = splice.change();
+            (old.start..old.start + inserted, before.get(old.clone()).unwrap_or_default().to_owned())
+        });
+        self.anchor = self.clamp_offset(std::mem::replace(&mut step.anchor, self.anchor));
+        self.head = self.clamp_offset(std::mem::replace(&mut step.head, self.head));
         self.merging = false;
         self.insert_undo = self.insert_undo.map(|_| false);
         self.version += 1;
@@ -584,11 +612,28 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+// ASCII uses one byte and one UTF-16 code unit. Only the prefix up to the
+// requested offset matters, even when the rest of the text is non-ASCII.
+fn ascii_offset(text: &str, offset: usize) -> Option<usize> {
+    let offset = offset.min(text.len());
+    text.as_bytes().get(..offset)?.is_ascii().then_some(offset)
+}
+
+#[cfg(test)]
+thread_local! {
+    static UTF16_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The byte offset of the UTF-16 offset `offset`, clamped to the text.
 ///
 /// An offset inside a surrogate pair or inside a multi-byte character rounds
 /// down to the start of that character.
 pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
+    if let Some(offset) = ascii_offset(text, offset) {
+        return offset;
+    }
+    #[cfg(test)]
+    UTF16_WALKS.set(UTF16_WALKS.get() + 1);
     let mut utf16 = 0;
     for (byte, c) in text.char_indices() {
         if utf16 >= offset {
@@ -604,6 +649,11 @@ pub fn utf16_to_byte(text: &str, offset: usize) -> usize {
 
 /// The UTF-16 offset of the byte offset `byte`, clamped to the text.
 pub fn byte_to_utf16(text: &str, byte: usize) -> usize {
+    if let Some(offset) = ascii_offset(text, byte) {
+        return offset;
+    }
+    #[cfg(test)]
+    UTF16_WALKS.set(UTF16_WALKS.get() + 1);
     let mut utf16 = 0;
     for (start, c) in text.char_indices() {
         if start + c.len_utf8() > byte {
@@ -617,6 +667,7 @@ pub fn byte_to_utf16(text: &str, byte: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use unicode_segmentation::UnicodeSegmentation;
 
     fn buffer(text: &str) -> Buffer {
         Buffer::new(text.to_string())
@@ -758,6 +809,24 @@ mod tests {
         assert_eq!(buffer.prev_boundary(5), 1);
         assert_eq!(buffer.prev_boundary(2), 1);
         assert_eq!(buffer.prev_boundary(0), 0);
+    }
+
+    #[test]
+    fn local_grapheme_boundaries_match_a_full_walk() {
+        let prefix = "a".repeat(16_384);
+        let text = format!("{prefix}\r\ne\u{301}👩🏽‍💻🇺🇸🇨🇦🇲🇽\u{600}xक्‍ष");
+        let mut starts: Vec<_> = text.grapheme_indices(true).map(|(start, _)| start).collect();
+        starts.push(text.len());
+        let buffer = buffer(&text);
+        for offset in prefix.len() - 1..=text.len() + 1 {
+            let clamped = offset.min(text.len());
+            assert_eq!(buffer.clamp_offset(offset), *starts.iter().rfind(|&&start| start <= clamped).unwrap());
+            assert_eq!(
+                buffer.next_boundary(offset),
+                starts.iter().copied().find(|&start| start > offset).unwrap_or(text.len())
+            );
+            assert_eq!(buffer.prev_boundary(offset), *starts.iter().rfind(|&&start| start < clamped).unwrap());
+        }
     }
 
     #[test]
@@ -932,6 +1001,49 @@ mod tests {
         assert!(buffer.redo());
         assert_eq!(buffer.text(), "abcd");
         assert_eq!(buffer.cursor(), 4);
+    }
+
+    #[test]
+    fn history_retains_only_the_replaced_bytes() {
+        let note = "x".repeat(32_768);
+        let mut buffer = buffer(&note);
+        for _ in 0..MAX_UNDO {
+            buffer.move_to(1, false);
+            assert!(buffer.insert("a"));
+        }
+        buffer.begin_batch(false);
+        assert!(buffer.replace_range(note.len()..note.len(), "b"));
+        assert!(buffer.replace_range(0..1, "c"));
+        buffer.finish_batch();
+        let caret_after_batch = buffer.cursor();
+        let edited = buffer.text().to_owned();
+        let payload = |steps: &[Step]| {
+            steps.iter().flat_map(|step| &step.changes).map(|change| change.old.len() + change.new.len()).sum::<usize>()
+        };
+        assert_eq!(buffer.undo_depth(), MAX_UNDO);
+        assert_eq!(payload(&buffer.undo), MAX_UNDO + 2);
+        assert!(buffer.undo());
+        assert_eq!(payload(&buffer.redo), 3);
+        assert_eq!(buffer.cursor(), 2);
+        assert!(buffer.text().starts_with('x'));
+        assert!(buffer.redo());
+        assert_eq!(buffer.cursor(), caret_after_batch);
+        assert_eq!(buffer.text(), edited);
+    }
+
+    #[test]
+    fn ascii_offsets_do_not_walk_unicode_characters() {
+        let ascii = "x".repeat(16_384);
+        UTF16_WALKS.set(0);
+        assert_eq!(utf16_to_byte(&ascii, 10_000), 10_000);
+        assert_eq!(byte_to_utf16(&ascii, usize::MAX), ascii.len());
+        let unicode = format!("{ascii}😀");
+        assert_eq!(utf16_to_byte(&unicode, ascii.len()), ascii.len());
+        assert_eq!(byte_to_utf16(&unicode, ascii.len()), ascii.len());
+        assert_eq!(UTF16_WALKS.get(), 0);
+        assert_eq!(utf16_to_byte(&unicode, ascii.len() + 1), ascii.len());
+        assert_eq!(byte_to_utf16(&unicode, unicode.len()), ascii.len() + 2);
+        assert_eq!(UTF16_WALKS.get(), 2);
     }
 
     #[test]

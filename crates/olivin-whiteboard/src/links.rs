@@ -281,7 +281,7 @@ pub fn set_color(
         return false;
     }
     let before = doc.clone();
-    for node in doc.nodes.iter_mut().filter(|node| nodes.contains(&node.id)) {
+    for node in doc.nodes.iter_mut().filter(|node| nodes.contains(&node.id) && !doc.drawings.contains_key(&node.id)) {
         node.color.clone_from(&color);
     }
     for link in doc.edges.iter_mut().filter(|link| links.contains(&link.id)) {

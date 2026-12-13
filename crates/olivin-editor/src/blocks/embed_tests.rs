@@ -199,6 +199,15 @@ fn an_embed_nothing_resolved_is_a_box_with_its_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reader_picture_from_bytes(cx: &mut TestAppContext) {
+    let (view, cx) = open("![[pic.png]]\nnext", cx);
+    caret_away(&view, cx);
+    set_embeds(&view, cx, vec![(link("pic.png"), Embed::ImageBytes(PNG.into()))]);
+    paint(&view, cx);
+    assert_eq!(wait_for_height(&view, cx, 0, px(16.)), px(16.));
+}
+
+#[gpui::test]
 fn a_picture_takes_the_size_it_has_on_disk(cx: &mut TestAppContext) {
     let path = picture("pic.png");
     let (view, cx) = open("![[pic.png]]\nnext", cx);
@@ -325,6 +334,38 @@ fn typing_an_embed_tells_the_host_its_embeds_changed(cx: &mut TestAppContext) {
     view.update(cx, |view, cx| view.set_text("![[c]]".to_owned(), cx));
     paint(&view, cx);
     assert!(!embeds_changed(&log), "set text: {:?}", log.borrow());
+}
+
+#[gpui::test]
+fn typing_above_an_embed_reuses_links_and_placement(cx: &mut TestAppContext) {
+    let (view, cx) = open("before\n![[Note]]", cx);
+    focus(&view, cx);
+    let link = view.read_with(cx, |view, _| view.embeds().remove(0));
+    let old_range = link.range.clone();
+    set_embeds(&view, cx, vec![(link, Embed::Note { name: "Note".into(), text: "Body".into() })]);
+    paint(&view, cx);
+    let log = events(&view, cx);
+    let parses = view.read_with(cx, |view, _| view.markdown_embed_parses());
+
+    cx.simulate_input("x");
+    assert!(!embeds_changed(&log));
+    let new_start = old_range.start + 1;
+    view.read_with(cx, |view, _| {
+        let links = view.embeds();
+        assert_eq!(links.first().unwrap().range, new_start..old_range.end + 1);
+        assert_eq!(view.markdown_embed_parses(), parses);
+        let whole = gpui::Bounds::new(point(px(0.), px(0.)), size(px(WIDTH), px(HEIGHT)));
+        assert!(view.state.borrow().embed.placed_bounds(new_start, whole).is_some());
+    });
+
+    view.update(cx, |view, cx| view.move_to(new_start + 3, cx));
+    paint(&view, cx);
+    cx.simulate_input("A");
+    assert!(embeds_changed(&log));
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.embeds().first().unwrap().target, "ANote");
+        assert_eq!(view.markdown_embed_parses(), parses + 1);
+    });
 }
 
 #[gpui::test]

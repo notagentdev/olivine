@@ -39,6 +39,12 @@ mod general;
 mod hotkeys;
 #[path = "settings_interface.rs"]
 mod interface;
+#[path = "settings_kanban.rs"]
+mod kanban;
+#[path = "settings_tasks.rs"]
+mod tasks;
+#[path = "settings_toolbar.rs"]
+mod toolbar;
 
 pub(crate) use agents::AgentsInitial;
 #[cfg(test)]
@@ -83,9 +89,14 @@ pub(crate) enum SettingsEvent {
     TranslucentWindow(bool),
     StartupNotice(bool),
     ModeInStatus(bool),
+    FileIcons(bool),
+    Toolbar(Box<crate::workspace::toolbar::Config>),
     InlineTitle(bool),
     FocusNewTabs(bool),
-    RibbonButton { name: &'static str, shown: bool },
+    RibbonButton {
+        name: &'static str,
+        shown: bool,
+    },
     Theme(ThemeMode),
     LinkFormat(LinkFormat),
     WindowFrame(settings::WindowFrame),
@@ -113,6 +124,8 @@ pub(crate) enum SettingsEvent {
     GitRemote(String),
     AgentsToggled,
     RebuildIndex,
+    /// The stored object of a feature changed (`Settings::kanban` …): the whole new object.
+    Feature(settings::Feature, serde_json::Map<String, serde_json::Value>),
 }
 
 /// What the modal starts from.
@@ -131,6 +144,8 @@ pub(crate) struct Initial {
     pub startup_time: Option<String>,
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub mode_in_status: bool,
+    pub file_icons: bool,
+    pub editing_toolbar: crate::workspace::toolbar::Config,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub theme: ThemeMode,
@@ -154,6 +169,8 @@ pub(crate) struct Initial {
     pub config: VaultConfig,
     pub git_branch: Option<Result<String, olivin_vault::GitError>>,
     pub git_origin: String,
+    /// The stored objects of the features.
+    pub features: settings::Features,
     pub hotkeys: Hotkeys,
     pub agents: Option<AgentsInitial>,
 }
@@ -162,6 +179,7 @@ pub(crate) struct Initial {
 pub(crate) enum Section {
     General,
     Editor,
+    Toolbar,
     Files,
     Appearance,
     Interface,
@@ -172,6 +190,9 @@ pub(crate) enum Section {
     Recovery,
     Git,
     Terminal,
+    Kanban,
+    Tasks,
+    TaskNotes,
     Agents,
 }
 
@@ -182,9 +203,10 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 13] = [
+const SECTIONS: [SectionEntry; 17] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
+    (Section::Toolbar, "editing-toolbar", "Editing toolbar", IconName::Bold, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
     (Section::Appearance, "appearance", "Appearance", IconName::ColorMode, Group::Options),
     (Section::Interface, "interface", "Interface", IconName::Window, Group::Options),
@@ -196,6 +218,9 @@ const SECTIONS: [SectionEntry; 13] = [
     (Section::Recovery, "recovery", "File recovery", IconName::History, Group::CoreFeatures),
     (Section::Git, "git", "Git", IconName::GitMerge, Group::CoreFeatures),
     (Section::Terminal, "terminal", "Terminal", IconName::Terminal, Group::CoreFeatures),
+    (Section::Kanban, "kanban", "Kanban", IconName::Layout, Group::CoreFeatures),
+    (Section::Tasks, "tasks", "Tasks", IconName::Checklist, Group::CoreFeatures),
+    (Section::TaskNotes, "task-notes", "Task notes", IconName::Tasklist, Group::CoreFeatures),
 ];
 
 pub(crate) enum Item {
@@ -473,6 +498,8 @@ pub(crate) struct HotRow {
 }
 
 pub(crate) struct SettingsView {
+    sections_scroll: gpui::ScrollHandle,
+    body_scroll: gpui::ScrollHandle,
     focus: FocusHandle,
     /// Takes the focus while a key is awaited.
     capture: FocusHandle,
@@ -491,6 +518,8 @@ pub(crate) struct SettingsView {
     startup_time: Option<String>,
     ribbon_hidden: BTreeSet<&'static str>,
     mode_in_status: bool,
+    file_icons: bool,
+    toolbar: toolbar::Page,
     inline_title: bool,
     focus_new_tabs: bool,
     theme: ThemeMode,
@@ -519,6 +548,12 @@ pub(crate) struct SettingsView {
     waiting: Option<&'static str>,
     confirm_clear: bool,
     agents: Option<agents::AgentsSection>,
+    /// The stored objects of the features (`feature`, `set_feature`).
+    features: settings::Features,
+    /// The state of the page "Kanban" (`settings_kanban.rs`).
+    kanban_page: kanban::Page,
+    /// The state of the pages "Tasks" and "Task notes" (`settings_tasks.rs`).
+    tasks_page: tasks::Page,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -557,6 +592,8 @@ impl SettingsView {
         Self {
             focus: cx.focus_handle(),
             capture: cx.focus_handle(),
+            sections_scroll: gpui::ScrollHandle::new(),
+            body_scroll: gpui::ScrollHandle::new(),
             section: Section::General,
             editor_mode: initial.editor_mode,
             editor_options: initial.editor_options,
@@ -572,6 +609,8 @@ impl SettingsView {
             startup_time: initial.startup_time,
             ribbon_hidden: initial.ribbon_hidden,
             mode_in_status: initial.mode_in_status,
+            file_icons: initial.file_icons,
+            toolbar: toolbar::Page::new(initial.editing_toolbar, cx),
             inline_title: initial.inline_title,
             focus_new_tabs: initial.focus_new_tabs,
             theme: initial.theme,
@@ -598,8 +637,30 @@ impl SettingsView {
             waiting: None,
             confirm_clear: false,
             agents: initial.agents.map(|init| agents::AgentsSection::new(init, window, cx)),
+            kanban_page: kanban::Page::new(&initial.features, window, cx),
+            tasks_page: tasks::Page::new(&initial.features, window, cx),
+            features: initial.features,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The stored object of a feature, as the page shows it.
+    pub(crate) fn feature(&self, feature: settings::Feature) -> &serde_json::Map<String, serde_json::Value> {
+        self.features.get(feature)
+    }
+
+    /// Sets one value of a feature's object and sends the whole object to the workspace, which stores it.
+    pub(crate) fn set_feature(
+        &mut self,
+        feature: settings::Feature,
+        key: &str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let object = self.features.get_mut(feature);
+        object.insert(key.to_owned(), value);
+        cx.emit(SettingsEvent::Feature(feature, object.clone()));
+        cx.notify();
     }
 
     fn editor(&self, id: FieldId) -> Option<&Entity<Editor>> {
@@ -1075,6 +1136,7 @@ impl SettingsView {
         match section {
             Section::General => self.general_items(cx),
             Section::Editor => self.editor_items(cx),
+            Section::Toolbar => self.toolbar_items(window, cx),
             Section::Files => self.files_items(window, cx),
             Section::Appearance => self.appearance_items(window, cx),
             Section::Interface => self.interface_items(cx),
@@ -1085,6 +1147,9 @@ impl SettingsView {
             Section::Recovery => self.recovery_items(window, cx),
             Section::Terminal => self.terminal_items(window, cx),
             Section::Git => self.git_items(window, cx),
+            Section::Kanban => self.kanban_items(window, cx),
+            Section::Tasks => self.tasks_items(window, cx),
+            Section::TaskNotes => self.task_notes_items(window, cx),
             Section::Agents => self.agent_items(window, cx),
         }
     }
@@ -1137,6 +1202,7 @@ impl SettingsView {
             .p(px(8.))
             .gap(px(12.))
             .overflow_y_scroll()
+            .track_scroll(&self.sections_scroll)
             .border_r_1()
             .border_color(colors.border)
             .child(self.field(FieldId::Search, window, cx).w_full().h(px(30.)).flex_shrink_0().on_mouse_down(
@@ -1297,6 +1363,7 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_h(px(0.))
                     .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
                     .p(px(24.))
                     .when(!searching, |body| {
                         body.child(
@@ -1342,8 +1409,11 @@ impl Render for SettingsView {
                 blur_radius: px(24.),
                 spread_radius: px(0.),
             }])
+            .relative()
             .child(sections)
+            .child(olivin_ui::scrollbar("settings-sections-bar", gpui::Axis::Vertical, &self.sections_scroll))
             .child(content)
+            .child(olivin_ui::scrollbar("settings-body-bar", gpui::Axis::Vertical, &self.body_scroll))
             // The element that takes the focus while a key is awaited.
             .child(div().track_focus(&self.capture).when(capturing, |this| this.key_context("Capturing")).on_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {

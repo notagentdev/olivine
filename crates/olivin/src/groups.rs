@@ -11,7 +11,7 @@ const MIN_WIDTH: f32 = 240.;
 pub(super) const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct GroupId(usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -775,6 +775,7 @@ impl Workspace {
                 .map(|tab| TabLabel {
                     title: tab.title(),
                     dirty: tab.save.dirty,
+                    file_name: tab.path().map(|path| path.file_name().to_owned()),
                     icon: tab_icon(&tab.target),
                     pinned: tab.pinned,
                 })
@@ -968,7 +969,20 @@ impl Workspace {
             // The strips and documents must scroll by the same amount.
             let mut row = row.id(id).overflow_x_scroll().track_scroll(&self.groups.scroll);
             row.style().restrict_scroll_to_axis = Some(true);
-            row.into_any_element()
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .child(row)
+                .child(olivin_ui::scrollbar(
+                    gpui::SharedString::from(format!("{id}-bar")),
+                    gpui::Axis::Horizontal,
+                    &self.groups.scroll,
+                ))
+                .into_any_element()
         } else {
             row.overflow_hidden().into_any_element()
         }
@@ -1006,18 +1020,14 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
         let document = tab.and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(
-                div()
-                    .size_full()
-                    .when_some(self.text_family(), |note, family| note.font_family(family))
-                    .child(view.clone())
-                    .into_any_element(),
-            ),
+            TabKind::Note(view) => Some(self.toolbar_document(group.id, view, window, cx).into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
+            TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
+            TabKind::Tasks(tab) => Some(super::task_tab::document(tab, cx)),
             TabKind::Panel(panel) => self.panel_body(*panel, cx),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),
@@ -1077,7 +1087,10 @@ impl Workspace {
             })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {
-                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, false, cx)),
+                TabKind::Base(base) if base.current().is_some() => {
+                    Some(Self::base_toolbar(base, false, cx).into_any_element())
+                }
+                TabKind::Note(view) => self.toolbar_top(group.id, view, window, cx),
                 _ => None,
             }))
             .child(body);
@@ -1091,7 +1104,8 @@ impl Workspace {
         });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
-        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
+        let mut row =
+            div().relative().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(first) = column.first() else { continue };
@@ -1104,9 +1118,9 @@ impl Workspace {
                 .when(self.groups.has_columns(), |stack| stack.flex_none().w(px(*width)))
                 .when(!self.groups.has_columns(), |stack| stack.flex_1().min_w(px(0.)));
             let mut stack = stack.id(("column", first.id.0));
-            if height < minimum_column_height(column.len())
-                && let Some(column) = self.groups.columns.get(first.column)
-            {
+            let scrolling =
+                self.groups.columns.get(first.column).filter(|_| height < minimum_column_height(column.len()));
+            if let Some(column) = scrolling {
                 stack = stack.overflow_y_scroll().track_scroll(&column.scroll);
                 stack.style().restrict_scroll_to_axis = Some(true);
             }
@@ -1125,7 +1139,9 @@ impl Workspace {
                 }
                 index += 1;
             }
-            row = row.child(stack);
+            row = row.child(stack).when_some(scrolling, |row, column| {
+                row.child(olivin_ui::scrollbar(("column-bar", first.id.0), gpui::Axis::Vertical, &column.scroll))
+            });
             if first.column + 1 < widths.len() {
                 let column = first.column;
                 row = row.child(self.splitter(Splitter::Group(first.id), format!("group-splitter-{column}"), cx));

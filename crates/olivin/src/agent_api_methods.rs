@@ -293,6 +293,16 @@ impl Workspace {
                     self.saved_document(path.clone(), new_text.to_owned(), result, cx);
                     return Ok(());
                 }
+                TabKind::Kanban(view) => {
+                    let view = view.clone();
+                    let change = self.session.save_file(path, new_text).map_err(session_err)?;
+                    self.set_save_base(&target, new_text);
+                    self.update_save_state(&target, |save| save.saved(true));
+                    self.reload_kanban(&view, path, new_text, cx);
+                    self.changed(change, cx);
+                    self.emit_file_event("file.changed", path);
+                    return Ok(());
+                }
                 TabKind::File(_) => {
                     let change = self.session.save_file(path, new_text).map_err(session_err)?;
                     self.reload_file_tabs(path, cx);
@@ -303,6 +313,7 @@ impl Workspace {
                 TabKind::Graph(_)
                 | TabKind::Web(_)
                 | TabKind::Terminal(_)
+                | TabKind::Tasks(_)
                 | TabKind::Panel(_)
                 | TabKind::Empty
                 | TabKind::Parked => {}

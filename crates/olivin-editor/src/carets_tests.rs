@@ -192,8 +192,13 @@ fn enter_tab_and_bold_reuse_the_single_caret_commands(cx: &mut TestAppContext) {
         assert_eq!(view.buffer.version(), version + 1);
         assert_eq!(view.buffer.undo_depth(), 1);
     });
+    let after_enter = view.read_with(cx, |view, _| view.cursor());
     cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&view, cx), "8. one\n9. two\n10. tail");
+    assert_eq!(selections(&view, cx).as_slice(), std::slice::from_ref(&(13..13)));
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(text(&view, cx), "8. one\n9. \n10. two\n11. \n12. tail");
+    assert_eq!(selections(&view, cx).as_slice(), std::slice::from_ref(&(after_enter..after_enter)));
     view.update(cx, |view, cx| view.set_text("one\ntwo".into(), cx));
     install(&view, cx, &[(1, 1), (5, 5)]);
     cx.simulate_keystrokes("tab");

@@ -328,10 +328,6 @@ impl Workspace {
             } else {
                 None
             };
-            let board = match tab {
-                Some(Tab { kind: TabKind::Canvas(board), .. }) => Some(board.clone()),
-                _ => None,
-            };
             let saved = if before.is_none() {
                 self.session
                     .vault()
@@ -345,8 +341,8 @@ impl Workspace {
                 Ok(change) => change,
                 Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
             };
-            if let Some((board, canvas)) = board.zip(canvas) {
-                board.update(cx, |board, cx| board.set_doc(canvas, cx));
+            if let Some((index, canvas)) = index.zip(canvas) {
+                self.set_board_doc(index, canvas, cx);
                 self.set_save_base(&Target::File(path.clone()), text);
                 self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
             } else if let Some(index) = index.filter(|_| super::base_tab::is_base(path)) {
@@ -721,7 +717,14 @@ impl Render for RecoveryView {
                                 .child(self.field.clone()),
                         ),
                     )
-                    .child(div().flex_1().overflow_hidden().child(self.notes_list(&theme, cx))),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(self.notes_list(&theme, cx))
+                            .child(olivin_ui::scrollbar("recovery-notes-bar", gpui::Axis::Vertical, &self.note_scroll)),
+                    ),
             )
             .child(
                 div()
@@ -729,7 +732,9 @@ impl Render for RecoveryView {
                     .w(px(200_f32.min(width / 3.)))
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(self.snapshots_list(&theme, cx)),
+                    .relative()
+                    .child(self.snapshots_list(&theme, cx))
+                    .child(olivin_ui::scrollbar("recovery-snapshots-bar", gpui::Axis::Vertical, &self.snapshot_scroll)),
             )
             .child(
                 div()
@@ -747,6 +752,8 @@ impl Render for RecoveryView {
                             .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
                             .children(self.text.clone()),
                     )
+                    .relative()
+                    .child(olivin_ui::scrollbar("recovery-preview-bar", gpui::Axis::Vertical, &self.text_scroll))
                     .child(
                         div()
                             .h(px(44.))
@@ -832,7 +839,7 @@ impl RecoveryView {
         (self.selected.as_ref(), self.text.as_ref().map(AsRef::as_ref))
     }
 
-    pub(crate) fn preview_scrolled_for_test(&self) -> bool {
-        self.text_scroll.offset().y < px(0.)
+    pub(crate) fn preview_offset_for_test(&self) -> gpui::Pixels {
+        self.text_scroll.offset().y
     }
 }

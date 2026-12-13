@@ -385,6 +385,10 @@ impl Editor {
         (Viewport { width, height: visible.size.height }, visible.top() - bounds.top())
     }
 
+    pub(crate) fn content_height(&self) -> Pixels {
+        self.layout.borrow().height() + self.passages.height()
+    }
+
     pub(crate) fn mentions_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.passages.mentions.is_empty() && self.passages.live.is_empty() {
             return None;
@@ -621,10 +625,6 @@ impl Editor {
                 Some((is_group, id, Bounds::new(point(x, y), size(column.right() - x, height))))
             })
             .collect()
-    }
-
-    pub(crate) fn content_height(&self) -> Pixels {
-        self.layout.borrow().height() + self.passages.height()
     }
 
     pub(crate) fn live_mentions(&self) -> impl Iterator<Item = (&str, &Entity<Self>)> {

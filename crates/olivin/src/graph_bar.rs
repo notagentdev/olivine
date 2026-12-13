@@ -564,7 +564,15 @@ impl Render for GraphBar {
             content = content.child(self.slider_row(knob, &theme, cx));
         }
 
-        named(box_.child(content), "graph-controls-box").into_any_element()
+        named(
+            box_.relative().child(content).child(olivin_ui::scrollbar(
+                "graph-controls-bar",
+                gpui::Axis::Vertical,
+                &scroll,
+            )),
+            "graph-controls-box",
+        )
+        .into_any_element()
     }
 }
 

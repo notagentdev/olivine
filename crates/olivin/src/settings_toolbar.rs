@@ -1,0 +1,621 @@
+use super::*;
+#[path = "settings_toolbar_layout.rs"]
+mod layout;
+use crate::workspace::toolbar::{self, Bar, Button, Config, Recipe};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+const PAGES: [&str; 6] = ["General", "Appearance", "Colours", "Layout", "Commands", "Import / Export"];
+const TARGETS: [&str; 3] = ["Top", "Following", "Fixed"];
+const PRESETS: [(&str, &str, &str, u8); 5] = [
+    ("Light", "#F5F8FA", "#4A5568", 18),
+    ("Dark", "#2D3033", "#E2E8F0", 18),
+    ("Vibrant", "#7E57C2", "#FFFFFF", 20),
+    ("Minimal", "#F8F9FA", "#6B7280", 16),
+    ("Elegant", "#1A2F28", "#D4AF37", 19),
+];
+const EXAMPLES: [(&str, &str, &str); 11] = [
+    ("URLs", r"(https?://\S+)", "[link]($1)"),
+    ("Dates", r"(\d{4})/(\d{2})/(\d{2})", "$1-$2-$3"),
+    ("Bold", r"\b(keyword)\b", "**$1**"),
+    ("Phones", r"(\d{3})(\d{3})(\d{4})", "$1-$2-$3"),
+    ("Spaces", r" +", " "),
+    ("HTML bold", r"<b>(.*?)</b>", "**$1**"),
+    ("Quotes", r#""([^"]*)""#, "“$1”"),
+    ("Aliases", r"\[\[([^|]+)\|([^\]]+)\]\]", "$2"),
+    ("Empty lines", r"(?m)^\s*\n", ""),
+    ("Bullets", r"(?m)^\* ", "- "),
+    ("Highlight", r"(important)", "==$1=="),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Slot(Option<usize>, usize);
+struct DragLabel(String);
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div().bg(theme(cx).surface).p_2().child(self.0.clone())
+    }
+}
+
+pub(super) struct Page {
+    config: Config,
+    page: &'static str,
+    target: &'static str,
+    fields: BTreeMap<&'static str, Entity<Editor>>,
+    slot: Option<Slot>,
+    parent: Option<usize>,
+    draft: Recipe,
+    editing: Option<String>,
+    message: String,
+    confirm: Option<String>,
+    scope: &'static str,
+}
+impl Page {
+    pub(super) fn new(config: Config, cx: &mut Context<SettingsView>) -> Self {
+        let fields = [
+            "Search",
+            "Name",
+            "Icon",
+            "ID",
+            "Before",
+            "After",
+            "Condition",
+            "Lines",
+            "Columns",
+            "Sample",
+            "JSON",
+            "Fill",
+            "Ink",
+            "Colour",
+        ]
+        .into_iter()
+        .map(|name| {
+            let editor = cx.new(|cx| {
+                Editor::single_line(if name == "Sample" { "Sample text".into() } else { String::new() }, name, cx)
+            });
+            cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+            (name, editor)
+        })
+        .collect();
+        Self {
+            config,
+            page: "General",
+            target: "Top",
+            fields,
+            slot: None,
+            parent: None,
+            draft: Recipe::default(),
+            editing: None,
+            message: String::new(),
+            confirm: None,
+            scope: "All",
+        }
+    }
+    fn set(&self, key: &str, text: &str, cx: &mut Context<SettingsView>) {
+        if let Some(view) = self.fields.get(key) {
+            view.update(cx, |v, cx| v.set_text(text.to_owned(), cx));
+        }
+    }
+    fn value(&self, key: &str, cx: &App) -> String {
+        self.fields.get(key).map(|v| v.read(cx).text().to_owned()).unwrap_or_default()
+    }
+    fn bar(&self) -> &Bar {
+        match self.target {
+            "Fixed" => &self.config.fixed,
+            "Following" => &self.config.following,
+            _ => &self.config.top,
+        }
+    }
+    fn bar_mut(&mut self) -> &mut Bar {
+        match self.target {
+            "Fixed" => &mut self.config.fixed,
+            "Following" => &mut self.config.following,
+            _ => &mut self.config.top,
+        }
+    }
+    fn layout(&self) -> &[Button] {
+        self.config.layout(self.bar())
+    }
+    fn layout_mut(&mut self) -> &mut Vec<Button> {
+        if !self.config.independent {
+            return &mut self.config.layout;
+        }
+        if self.bar().layout.is_none() {
+            self.bar_mut().layout = Some(self.config.layout.clone());
+        }
+        self.bar_mut().layout.get_or_insert_default()
+    }
+    fn list(&mut self, parent: Option<usize>) -> Option<&mut Vec<Button>> {
+        let list = self.layout_mut();
+        match parent {
+            None => Some(list),
+            Some(i) => list.get_mut(i)?.menu.as_mut(),
+        }
+    }
+    fn reorder(&mut self, from: Slot, to: Slot) {
+        if from == to {
+            return;
+        }
+        let Some(source) = self.list(from.0) else {
+            return;
+        };
+        let Some(item) = source.get(from.1) else {
+            return;
+        };
+        if item.menu.is_some() && to.0.is_some() {
+            self.message = "Submenus cannot be nested".into();
+            return;
+        }
+        let item = source.remove(from.1);
+        let target = to.0.map(|i| if from.0.is_none() && from.1 < i { i - 1 } else { i });
+        if let Some(list) = self.list(target) {
+            list.insert(to.1.min(list.len()), item);
+        }
+        self.slot = None;
+        self.parent = None;
+    }
+    fn add(&mut self, item: Button) {
+        let parent = if item.menu.is_some() { None } else { self.parent };
+        if let Some(list) = self.list(parent) {
+            if item.menu.is_none() && item.id != "divider" && list.iter().any(|b| b.id == item.id) {
+                self.message = "Command already in this list".into();
+                return;
+            }
+            list.push(item);
+            self.message = "Added command".into();
+        }
+    }
+    fn edit_recipe(&mut self, recipe: Option<Recipe>, cx: &mut Context<SettingsView>) {
+        self.editing = recipe.as_ref().map(|r| r.button.id.clone());
+        let r = recipe.unwrap_or_default();
+        for (key, value) in [
+            ("ID", r.button.id.trim_start_matches("custom:")),
+            ("Name", &r.button.name),
+            ("Before", &r.before),
+            ("After", &r.after),
+            ("Condition", &r.condition),
+            ("Icon", &r.button.icon),
+        ] {
+            self.set(key, value, cx);
+        }
+        self.set("Lines", &r.lines.to_string(), cx);
+        self.set("Columns", &r.columns.to_string(), cx);
+        self.draft = r;
+    }
+    fn recipe(&self, cx: &App) -> Option<Recipe> {
+        let mut r = self.draft.clone();
+        r.button.id = format!("custom:{}", self.value("ID", cx));
+        r.button.name = self.value("Name", cx);
+        r.button.icon = self.value("Icon", cx);
+        r.before = self.value("Before", cx);
+        r.after = self.value("After", cx);
+        r.condition = self.value("Condition", cx);
+        r.lines = self.value("Lines", cx).parse().ok()?;
+        r.columns = self.value("Columns", cx).parse().ok()?;
+        (r.valid()
+            && !self
+                .config
+                .custom
+                .iter()
+                .any(|old| old.button.id == r.button.id && Some(&old.button.id) != self.editing.as_ref()))
+        .then_some(r)
+    }
+    fn replace_recipe(&mut self, id: &str, replacement: Option<Recipe>) {
+        self.config.custom.retain(|r| r.button.id != id);
+        let change = |b: &mut Button| {
+            if b.id != id {
+                return true;
+            }
+            if let Some(recipe) = &replacement {
+                *b = recipe.button.clone();
+                true
+            } else {
+                false
+            }
+        };
+        for list in std::iter::once(&mut self.config.layout).chain(
+            [&mut self.config.top.layout, &mut self.config.following.layout, &mut self.config.fixed.layout]
+                .into_iter()
+                .flatten(),
+        ) {
+            list.retain_mut(change);
+            for menu in list.iter_mut().filter_map(|b| b.menu.as_mut()) {
+                menu.retain_mut(change);
+            }
+        }
+        self.config.custom.extend(replacement);
+    }
+    fn export(&self) -> Value {
+        match self.scope {
+            "Commands" => json!({"custom":self.config.custom}),
+            "Layout" => json!({"layout":self.layout()}),
+            "Layouts" => {
+                json!({"layout":self.config.layout,"top":self.config.top,"following":self.config.following,"fixed":self.config.fixed,"independent":self.config.independent})
+            }
+            _ => json!(self.config),
+        }
+    }
+    fn import(&mut self, text: &str, merge: bool) -> Option<()> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        let fields = value.as_object()?;
+        if fields.is_empty() {
+            return None;
+        }
+        let mut next = json!(self.config);
+        let dest = next.as_object_mut()?;
+        let single_layout = fields.len() == 1 && fields.contains_key("layout") && self.config.independent;
+        if single_layout {
+            dest.insert("layout".into(), json!(self.layout()));
+        }
+        for (key, value) in fields {
+            let old = dest.get_mut(key)?;
+            if merge && matches!(key.as_str(), "custom" | "layout") {
+                let list = old.as_array_mut()?;
+                for item in value.as_array()? {
+                    let id = |v: &Value| {
+                        if key == "custom" { v.pointer("/button/id").cloned() } else { v.get("id").cloned() }
+                    };
+                    if let Some(entry) = list.iter_mut().find(|e| {
+                        id(e) == id(item) && !matches!(item.get("id").and_then(Value::as_str), Some("menu" | "divider"))
+                    }) {
+                        *entry = item.clone();
+                    } else {
+                        list.push(item.clone());
+                    }
+                }
+            } else {
+                *old = value.clone();
+            }
+        }
+        let mut config = Config::parse(next)?;
+        if single_layout {
+            let layout = std::mem::replace(&mut config.layout, self.config.layout.clone());
+            self.config = config;
+            *self.layout_mut() = layout;
+        } else {
+            self.config = config;
+        }
+        self.parent = None;
+        self.slot = None;
+        Some(())
+    }
+}
+
+impl SettingsView {
+    pub(crate) fn open_toolbar_page(&mut self, page: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.toolbar.page = page;
+        if page == "Appearance" && self.toolbar.config.fixed.enabled {
+            self.toolbar.target = "Fixed";
+        }
+        self.open(Section::Toolbar, window, cx);
+    }
+    fn toolbar_save(&self, cx: &mut Context<Self>) {
+        cx.emit(SettingsEvent::Toolbar(Box::new(self.toolbar.config.clone())));
+        cx.notify();
+    }
+    fn toolbar_button(
+        &self,
+        key: &str,
+        label: impl Into<SharedString>,
+        chosen: bool,
+        change: impl Fn(&mut Page, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.button(
+            &format!("settings-toolbar-{key}"),
+            label,
+            chosen,
+            move |this, _, cx| {
+                let old = this.toolbar.config.clone();
+                this.toolbar.message.clear();
+                change(&mut this.toolbar, cx);
+                if old != this.toolbar.config {
+                    this.toolbar_save(cx);
+                }
+                cx.notify();
+            },
+            cx,
+        )
+    }
+    fn toolbar_field(&self, name: &'static str, label: &'static str, cx: &App) -> Div {
+        let colors = theme(cx);
+        div().flex().gap_2().items_center().child(div().w(px(124.)).child(label)).child(
+            named(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(28.))
+                    .bg(colors.background)
+                    .border_1()
+                    .border_color(colors.border)
+                    .rounded(RADIUS_S),
+                format!("settings-toolbar-{name}"),
+            )
+            .children(self.toolbar.fields.get(name).cloned()),
+        )
+    }
+    pub(super) fn toolbar_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let page = &self.toolbar;
+        let config = &page.config;
+        let mut result = vec![Item::Custom(
+            button_group(
+                PAGES
+                    .into_iter()
+                    .map(|name| {
+                        self.toolbar_button(
+                            name,
+                            name,
+                            name == page.page,
+                            move |p, cx| {
+                                p.page = name;
+                                p.confirm = None;
+                                p.slot = None;
+                                p.parent = None;
+                                if name == "Commands" {
+                                    p.edit_recipe(None, cx);
+                                }
+                                if name == "Layout" {
+                                    p.set("Search", "", cx);
+                                }
+                            },
+                            cx,
+                        )
+                    })
+                    .collect(),
+            )
+            .into_any_element(),
+        )];
+        if !page.message.is_empty() {
+            result.push(Item::Custom(
+                div().text_color(theme(cx).accent_text).child(page.message.clone()).into_any_element(),
+            ));
+        }
+        if matches!(page.page, "Appearance" | "Layout" | "Commands" | "Import / Export") {
+            result.push(Item::Custom(
+                button_group(
+                    TARGETS
+                        .into_iter()
+                        .map(|name| {
+                            self.toolbar_button(
+                                name,
+                                name,
+                                name == page.target,
+                                move |p, _| {
+                                    p.target = name;
+                                    p.slot = None;
+                                    p.parent = None;
+                                    p.confirm = None;
+                                },
+                                cx,
+                            )
+                        })
+                        .collect(),
+                )
+                .into_any_element(),
+            ));
+        }
+        match page.page {
+            "General" => {
+                for (key, label, on) in [
+                    ("enabled", "Editing toolbar", config.enabled),
+                    ("top", "Top", config.top.enabled),
+                    ("following", "Following", config.following.enabled),
+                    ("fixed", "Fixed", config.fixed.enabled),
+                    ("independent", "Independent layouts", config.independent),
+                ] {
+                    result.push(Item::row(
+                        key,
+                        label,
+                        match key {
+                            "enabled" => "Show editing controls on notes without changing the layout.",
+                            "top" => "Above the note.",
+                            "fixed" => "At a fixed offset inside the note.",
+                            "following" => "Beside selected text, or on a quick middle click.",
+                            _ => "Give each position its own list, starting with the shared layout.",
+                        },
+                        self.switch(
+                            &format!("settings-toolbar-{key}"),
+                            on,
+                            move |this, _, cx| {
+                                let c = &mut this.toolbar.config;
+                                match key {
+                                    "enabled" => c.enabled = !on,
+                                    "top" => c.top.enabled = !on,
+                                    "following" => c.following.enabled = !on,
+                                    "fixed" => c.fixed.enabled = !on,
+                                    _ => c.independent = !on,
+                                }
+                                this.toolbar_save(cx);
+                            },
+                            cx,
+                        ),
+                    ));
+                }
+            }
+            "Appearance" => result.push(Item::Custom(self.toolbar_appearance(window, cx).into_any_element())),
+            "Colours" => result.push(Item::Custom(self.toolbar_colours(cx).into_any_element())),
+            "Layout" => result.push(Item::Custom(self.toolbar_layout(cx).into_any_element())),
+            "Commands" => result.push(Item::Custom(self.toolbar_commands(cx).into_any_element())),
+            _ => result.push(Item::Custom(self.toolbar_transfer(cx).into_any_element())),
+        }
+        result
+    }
+    fn toolbar_appearance(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let page = &self.toolbar;
+        let bar = page.bar();
+        let colors = theme(cx).clone();
+        let mut body = column().child(button_group(
+            ["Default", "Tiny", "Glass", "Custom"]
+                .into_iter()
+                .map(|name| {
+                    self.toolbar_button(name, name, name == bar.style, move |p, _| p.bar_mut().style = name.into(), cx)
+                })
+                .collect(),
+        ));
+        let mut preview = div()
+            .flex()
+            .gap_2()
+            .p_2()
+            .rounded(RADIUS_S)
+            .overflow_hidden()
+            .bg(toolbar::color(&bar.fill).unwrap_or(colors.surface.opacity(0.7)));
+        for item in page.layout().iter().take(9) {
+            preview = preview.child(
+                icon(item.symbol())
+                    .size(px(f32::from(bar.size)))
+                    .text_color(toolbar::color(&bar.ink).unwrap_or(colors.text)),
+            );
+        }
+        body = body.child(preview);
+        if page.target == "Top" {
+            body = body.child(button_group(vec![
+                self.toolbar_button("hide", "Auto-hide", bar.hide, |p, _| p.bar_mut().hide = !p.bar().hide, cx),
+                self.toolbar_button("center", "Centred", bar.center, |p, _| p.bar_mut().center = !p.bar().center, cx),
+            ]));
+        }
+        let width = f32::from(window.viewport_size().width) as i32;
+        let height = f32::from(window.viewport_size().height) as i32;
+        for (key, value, step, min, max) in [
+            ("Size", i32::from(bar.size), 1, 12, 32),
+            ("Columns", i32::from(bar.columns), 1, 1, 32),
+            ("Horizontal", bar.x, 10, -width / 2, width / 2),
+            ("Vertical", bar.y, 5, -height, height / 3),
+        ] {
+            if (key == "Columns" && page.target == "Top")
+                || (matches!(key, "Horizontal" | "Vertical") && page.target != "Fixed")
+            {
+                continue;
+            }
+            let adjust = |delta: i32, label: &str, cx: &mut Context<Self>| {
+                self.toolbar_button(
+                    &format!("{key}-{label}"),
+                    label.to_owned(),
+                    false,
+                    move |p, _| {
+                        let bar = p.bar_mut();
+                        let n = value.saturating_add(delta).clamp(min, max);
+                        match key {
+                            "Size" => {
+                                bar.size = n as u8;
+                                bar.style = "Custom".into();
+                            }
+                            "Columns" => bar.columns = n as u8,
+                            "Horizontal" => bar.x = n,
+                            _ => bar.y = n,
+                        }
+                    },
+                    cx,
+                )
+            };
+            body = body.child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(format!("{key}: {value}"))
+                    .child(button_group(vec![adjust(-step, "−", cx), adjust(step, "+", cx)])),
+            );
+        }
+        body.child(self.toolbar_field("Fill", "Background", cx))
+            .child(self.toolbar_field("Ink", "Icon colour", cx))
+            .child(button_group(vec![
+                self.toolbar_button(
+                    "apply",
+                    "Apply colours",
+                    false,
+                    |p, cx| {
+                        let fill = p.value("Fill", cx);
+                        let ink = p.value("Ink", cx);
+                        if [&fill, &ink].iter().all(|s| s.is_empty() || toolbar::color(s).is_some()) {
+                            let bar = p.bar_mut();
+                            bar.fill = fill;
+                            bar.ink = ink;
+                            bar.style = "Custom".into();
+                        } else {
+                            p.message = "Use #RRGGBB or #RRGGBBAA".into();
+                        }
+                    },
+                    cx,
+                ),
+                self.toolbar_button(
+                    "reset",
+                    "Reset",
+                    false,
+                    |p, _| {
+                        let bar = p.bar_mut();
+                        *bar = Bar { enabled: bar.enabled, layout: bar.layout.take(), ..Default::default() };
+                    },
+                    cx,
+                ),
+            ]))
+            .child(button_group(
+                PRESETS
+                    .into_iter()
+                    .map(|(name, fill, ink, size)| {
+                        self.toolbar_button(
+                            name,
+                            name,
+                            false,
+                            move |p, _| {
+                                let b = p.bar_mut();
+                                b.style = "Custom".into();
+                                b.fill = fill.into();
+                                b.ink = ink.into();
+                                b.size = size;
+                            },
+                            cx,
+                        )
+                    })
+                    .collect(),
+            ))
+    }
+    fn toolbar_colours(&self, cx: &mut Context<Self>) -> Div {
+        let mut body = column()
+            .child(self.toolbar_field("Colour", "Hex colour", cx))
+            .child("Enter #RRGGBB or #RRGGBBAA, then choose a slot to replace.");
+        for (name, values) in [("Font", &self.toolbar.config.fonts), ("Background", &self.toolbar.config.backgrounds)] {
+            body = body.child(name);
+            for (i, value) in values.iter().enumerate() {
+                let mut swatch = div().size(px(22.)).rounded(RADIUS_S);
+                if let Some(tint) = toolbar::color(value) {
+                    swatch = swatch.bg(tint);
+                }
+                body = body.child(div().flex().items_center().gap_2().child(swatch).child(value.clone()).child(
+                    self.toolbar_button(
+                        &format!("slot-{name}-{i}"),
+                        "Set",
+                        false,
+                        move |p, cx| {
+                            let value = p.value("Colour", cx);
+                            if toolbar::color(&value).is_none() {
+                                p.message = "Invalid colour".into();
+                                return;
+                            }
+                            let list = if name == "Font" { &mut p.config.fonts } else { &mut p.config.backgrounds };
+                            if let Some(slot) = list.get_mut(i) {
+                                *slot = value;
+                            }
+                        },
+                        cx,
+                    ),
+                ));
+            }
+            body = body.child(self.toolbar_button(
+                &format!("reset-{name}"),
+                "Reset slots",
+                false,
+                move |p, _| {
+                    if name == "Font" {
+                        p.config.fonts = toolbar::FONT.map(String::from);
+                    } else {
+                        p.config.backgrounds = toolbar::BACKGROUND.map(String::from);
+                    }
+                },
+                cx,
+            ));
+        }
+        body
+    }
+}
+fn column() -> Div {
+    div().flex().flex_col().gap_2().py_2()
+}

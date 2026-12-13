@@ -485,7 +485,13 @@ impl BaseView {
                         .child("No files match")
                         .into_any_element()
                 } else {
-                    viewport_body.into_any_element()
+                    div()
+                        .relative()
+                        .size_full()
+                        .child(viewport_body)
+                        .child(olivin_ui::scrollbar("table-y", gpui::Axis::Vertical, &self.table.scroll))
+                        .child(olivin_ui::scrollbar("table-x", gpui::Axis::Horizontal, &self.table.scroll))
+                        .into_any_element()
                 },
             ))
             .when(with_summaries, |d| d.child(self.table_summaries(columns, offset.x, cx)))
