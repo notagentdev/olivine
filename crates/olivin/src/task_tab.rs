@@ -320,6 +320,9 @@ impl Workspace {
         self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
         self.refresh_task_tabs(cx);
         if rescan {
+            for index in 0..self.tabs.len() {
+                self.connect_note_tasks(index, cx);
+            }
             self.refresh_feeds(cx);
         }
         let hosts: Vec<_> =

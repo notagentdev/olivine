@@ -153,7 +153,11 @@ impl Workspace {
         }
     }
 
-    pub(super) fn edit_task_lines(&mut self, edits: Vec<(TaskRef, Vec<TaskLine>)>, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn edit_task_lines(
+        &mut self,
+        edits: Vec<(TaskRef, Vec<TaskLine>)>,
+        cx: &mut Context<Self>,
+    ) {
         let mut grouped = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (r, tasks) in edits {
             let text = tasks.iter().map(|t| line::write(t, self.tasks.index.dialect)).collect::<Vec<_>>().join("\n");
