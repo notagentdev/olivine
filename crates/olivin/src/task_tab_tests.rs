@@ -56,9 +56,10 @@ fn task_settings_apply_to_the_index(cx: &mut TestAppContext) {
     click(cx, "tasks-tag");
     repaint(cx);
     cx.simulate_keystrokes("secondary-a");
+    repaint(cx);
     cx.simulate_input("work");
     repaint(cx);
-    click(cx, "tasks-folder");
+    click(cx, "settings-field-search");
     repaint(cx);
     cx.read(|app| {
         let state = &ws.read(app).tasks;
@@ -68,6 +69,35 @@ fn task_settings_apply_to_the_index(cx: &mut TestAppContext) {
             "{:?}",
             state.index.identifier
         );
+    });
+}
+
+#[gpui::test]
+fn calendar_export_and_local_refresh_protect_other_feeds(cx: &mut TestAppContext) {
+    let day = chrono::Utc::now().format("%F");
+    let task = format!("---\ntitle: Study\ntags: [task]\ndue: {day}\n---\n");
+    let f = Fixture::new(&[("a.md", &task), ("outside.ics", "Other calendar")]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |w, cx| {
+        w.set_settings_file(f.dir.path().join("settings.json"), cx);
+        let s = &mut w.settings.as_mut().unwrap().1.task_notes;
+        s.insert("export_path".into(), "tasks.ics".into());
+        s.insert("subscriptions".into(), "tasks.ics".into());
+    });
+    command(cx, "tasks:export-ics");
+    command(cx, "tasks:refresh-ics");
+    cx.run_until_parked();
+    ws.update(cx, |w, _| {
+        assert_eq!(w.tasks.feeds.len(), 1);
+        w.settings.as_mut().unwrap().1.task_notes.insert("export_path".into(), "outside.ics".into());
+    });
+    command(cx, "tasks:export-ics");
+    cx.read(|app| {
+        assert_eq!(
+            ws.read(app).session.vault().read(&olivin_core::VaultPath::new("outside.ics").unwrap()).unwrap(),
+            "Other calendar"
+        )
     });
 }
 

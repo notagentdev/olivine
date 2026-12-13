@@ -23,20 +23,33 @@ pub(super) enum Operation {
     Timer,
     Archive,
     Status,
+    NotePriority,
+    DueToday,
+    ScheduleToday,
     Search,
+    Export,
+    Refresh,
 }
 
 impl Workspace {
     pub(super) fn task_command(&mut self, op: Operation, window: &mut Window, cx: &mut Context<Self>) {
         let today = Local::now().date_naive();
         match op {
+            Operation::Export => return self.export_tasks(true, cx),
+            Operation::Refresh => return self.refresh_feeds(cx),
             Operation::Search => {
                 let search = cx.new(|cx| Search::new(self, cx));
                 self.show_task_dialog(search, window, cx);
                 return;
             }
             Operation::CreateNote => return self.note_dialog(None, TaskNote::default(), window, cx),
-            Operation::EditNote | Operation::Timer | Operation::Archive | Operation::Status => {
+            Operation::EditNote
+            | Operation::Timer
+            | Operation::Archive
+            | Operation::Status
+            | Operation::NotePriority
+            | Operation::DueToday
+            | Operation::ScheduleToday => {
                 let Some(path) = self.active_note() else { return };
                 let Some(mut note) = self.tasks.index.notes.get(&path).cloned() else {
                     return self.report("Open a task note first", cx);
@@ -46,6 +59,16 @@ impl Workspace {
                         return self.task_timer(path, !note.time_entries.iter().any(|e| e.end.is_none()), cx);
                     }
                     Operation::Archive => note.archived = !note.archived,
+                    Operation::DueToday => note.due = Some(today.to_string()),
+                    Operation::ScheduleToday => note.scheduled = Some(today.to_string()),
+                    Operation::NotePriority => {
+                        let priorities = notes::priorities();
+                        if let Some(next) =
+                            notes::next_status(&priorities, &note.priority).or_else(|| priorities.first())
+                        {
+                            note.priority.clone_from(&next.value);
+                        }
+                    }
                     Operation::Status => {
                         if let Some(next) = notes::next_status(&notes::statuses(), &note.status) {
                             note.status.clone_from(&next.value);

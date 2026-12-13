@@ -23,6 +23,8 @@ use olivin_tasks::{Dialect, notes};
 mod events;
 #[path = "task_index.rs"]
 pub(super) mod index;
+#[path = "task_ics.rs"]
+mod subscriptions;
 #[cfg(test)]
 #[path = "task_index_tests.rs"]
 mod task_index_tests;
@@ -111,9 +113,14 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("new-note","Create task note",Operation::CreateNote),
     task_command!("edit-note","Edit current task note",Operation::EditNote),
     task_command!("quick-search","Quick search",Operation::Search),
+    task_command!("export-ics","Export ICS now",Operation::Export),
+    task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
     task_command!("timer","Start or stop task timer",Operation::Timer),
     task_command!("archive","Archive or restore task note",Operation::Archive),
     task_command!("status","Cycle task note status",Operation::Status),
+    task_command!("note-priority","Cycle task note priority",Operation::NotePriority),
+    task_command!("note-due","Set task note due today",Operation::DueToday),
+    task_command!("note-schedule","Schedule task note today",Operation::ScheduleToday),
     $(
     task_command!(concat!($name,"-today"),concat!("Set ",$name," date to today"),Operation::Set(DateField::$field,0,false)),
     task_command!(concat!($name,"-add-today"),concat!("Add missing ",$name," date today"),Operation::Set(DateField::$field,0,true)),
@@ -241,6 +248,7 @@ impl Workspace {
                 cx,
             );
         }
+        self.export_tasks(false, cx);
         if self.tasks.status().is_some() || completed {
             self.refresh_clocks(cx);
             cx.notify();
@@ -311,6 +319,9 @@ impl Workspace {
         }
         self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
         self.refresh_task_tabs(cx);
+        if rescan {
+            self.refresh_feeds(cx);
+        }
         let hosts: Vec<_> =
             self.tabs.iter().enumerate().filter_map(|(i, tab)| tab.note_bases.has_tasks.then_some(i)).collect();
         for host in hosts {
@@ -339,7 +350,7 @@ impl Workspace {
                     if kind == Kind::MiniCalendar {
                         calendar.mode = Mode::Mini;
                     }
-                    calendar.set(self.task_notes(), vec![], vec![], cx);
+                    calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
                     calendar
                 });
                 focus = calendar.focus_handle(cx);
@@ -376,7 +387,9 @@ impl Workspace {
             let TabKind::Tasks(tab) = &tab.kind else { continue };
             match &tab.view {
                 View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
-                View::Calendar(calendar) => calendar.update(cx, |c, cx| c.set(self.task_notes(), vec![], vec![], cx)),
+                View::Calendar(calendar) => {
+                    calendar.update(cx, |c, cx| c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx))
+                }
                 View::Results(view, source) => view.update(cx, |v, cx| {
                     let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };
                     match olivin_tasks::query::parse(source, &defaults) {
@@ -401,11 +414,14 @@ impl Workspace {
                     this.task_event(event.clone(), window, cx)
                 })
                 .detach(),
-            View::Calendar(view) => cx
-                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+            View::Calendar(view) => {
+                cx.subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
                     this.task_event(event.clone(), window, cx)
                 })
-                .detach(),
+                .detach();
+                cx.subscribe_in(view, window, |this, _, event, window, cx| this.calendar_event(event, window, cx))
+                    .detach();
+            }
             _ => (),
         }
     }
