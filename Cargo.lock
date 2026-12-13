@@ -5219,8 +5219,10 @@ name = "olivin-canvas"
 version = "0.1.0"
 dependencies = [
  "olivin-core",
+ "roxmltree 0.21.2",
  "serde",
  "serde_json",
+ "svgtypes",
 ]
 
 [[package]]
@@ -5466,6 +5468,7 @@ name = "olivin-whiteboard"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "lyon",
  "olivin-canvas",
  "olivin-core",
  "olivin-editor",

@@ -7,6 +7,9 @@
 mod arrange;
 mod cards;
 mod controls;
+mod drawing;
+#[cfg(test)]
+mod drawing_tests;
 mod edge;
 mod interact;
 mod links;
@@ -16,6 +19,7 @@ mod snap;
 pub use arrange::Arrange;
 pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
+pub use drawing::Tool;
 pub use links::LinkDirection;
 
 use std::cell::{Cell, RefCell};
@@ -147,6 +151,9 @@ pub struct WhiteboardView {
     hovered_pdf: Option<String>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
+    tool: Tool,
+    drawing_folder: Option<String>,
+    drawing_target: Option<String>,
     history: History,
     focus_handle: FocusHandle,
     /// The card whose text is being written, if any.
@@ -272,6 +279,9 @@ impl WhiteboardView {
             hovered_pdf: None,
             selected: Vec::new(),
             drag: None,
+            tool: Tool::Select,
+            drawing_folder: None,
+            drawing_target: None,
             history: History::new(),
             focus_handle: cx.focus_handle(),
             edit: None,
@@ -303,6 +313,9 @@ impl WhiteboardView {
         }
         let read_only = settings.read_only && !self.settings.read_only;
         self.settings = settings;
+        if read_only && self.tool != Tool::Select {
+            self.set_tool(Tool::Select, cx);
+        }
         if read_only && (self.edit.is_some() || self.label_edit.is_some()) {
             self.drop_edit(cx);
         }
@@ -344,6 +357,7 @@ impl WhiteboardView {
     /// reported as changed.
     pub fn set_doc(&mut self, doc: CanvasDoc, cx: &mut Context<Self>) {
         self.doc = doc;
+        self.drawing_target = None;
         self.selected.clear();
         self.drag = None;
         self.edit = None;
@@ -758,6 +772,11 @@ impl WhiteboardView {
             return;
         }
 
+        if self.tool != Tool::Select {
+            self.start_drawing(world, cx);
+            return;
+        }
+
         // A press with the key of the platform on a web card opens its page, at
         // any zoom and on a read-only board.
         if event.modifiers.secondary()
@@ -772,6 +791,12 @@ impl WhiteboardView {
 
         if event.click_count >= 2 {
             match self.doc.node_at(world) {
+                Some(node) if !locked && self.drawing_folder.is_some() && self.doc.drawings.contains_key(&node.id) => {
+                    let id = node.id.clone();
+                    self.set_tool(Tool::Pen, cx);
+                    self.drawing_target = Some(id);
+                    return;
+                }
                 Some(node) if node.kind == NodeType::File => {
                     if let Some(file) = node.file.clone() {
                         if let Some(page) = pdf_page(node) {
@@ -872,6 +897,7 @@ impl WhiteboardView {
     /// The middle button drags the camera, whatever lies under it.
     fn on_mouse_middle(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle);
+        self.cancel_drawing();
         self.drag = Some(interact::pan(self.view_at(event.position)));
         cx.notify();
     }
@@ -881,7 +907,10 @@ impl WhiteboardView {
         // The link under the pointer shows its handles; a link is not shown
         // while a text is being written over the board.
         let camera = self.camera();
-        let hover = if self.edit.is_some() || self.label_edit.is_some() {
+        if self.tool == Tool::Eraser {
+            cx.notify();
+        }
+        let hover = if self.tool != Tool::Select || self.edit.is_some() || self.label_edit.is_some() {
             None
         } else {
             let world = camera.view_to_world(view, self.viewport());
@@ -927,6 +956,25 @@ impl WhiteboardView {
     /// Space held turns a drag of the board into a drag of the camera, and
     /// turns snapping off while a card moves or is sized.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.drawing_folder.is_some()
+            && !self.locked()
+            && self.edit.is_none()
+            && self.label_edit.is_none()
+            && !event.keystroke.modifiers.modified()
+        {
+            let tool = match event.keystroke.key.as_str() {
+                "v" => Some(Tool::Select),
+                "p" => Some(Tool::Pen),
+                "h" => Some(Tool::Highlighter),
+                "e" => Some(Tool::Eraser),
+                _ => None,
+            };
+            if let Some(tool) = tool {
+                self.set_tool(tool, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         if event.keystroke.key == "space" && !self.space {
             self.space = true;
             cx.notify();
@@ -1010,6 +1058,9 @@ impl WhiteboardView {
     }
 
     fn escape(&mut self, _: &EndEdit, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tool != Tool::Select && self.edit.is_none() && self.label_edit.is_none() {
+            self.set_tool(Tool::Select, cx);
+        }
         self.panel = None;
         self.end_edit(window, cx);
     }
@@ -1039,6 +1090,7 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
+        self.cancel_drawing();
         if interact::undo(&mut self.doc, &mut self.history, &mut self.selected) {
             self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
@@ -1051,6 +1103,7 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
+        self.cancel_drawing();
         if interact::redo(&mut self.doc, &mut self.history, &mut self.selected) {
             self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
@@ -1092,6 +1145,12 @@ impl Render for WhiteboardView {
         let doc = self.doc.clone();
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
+        let tools = self.drawing_tools(&palette, cx);
+        let eraser = self.tool == Tool::Eraser;
+        let live = match &self.drag {
+            Some(interact::Drag::Draw { stroke, .. }) => Some(stroke.clone()),
+            _ => None,
+        };
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
         let pages = self.page_controls(&palette, cx);
@@ -1145,7 +1204,7 @@ impl Render for WhiteboardView {
                         });
                         let mut cache = text.borrow_mut();
                         let file_texts = file_texts.borrow();
-                        Board {
+                        let mut board = Board {
                             camera: fitted,
                             viewport,
                             origin: to_vec2(bounds.origin),
@@ -1161,13 +1220,20 @@ impl Render for WhiteboardView {
                             texts: &file_texts,
                             images: &images,
                             messages: &messages,
+                        };
+                        board.paint(&doc, window, cx);
+                        if let Some(stroke) = live {
+                            board.ink(&stroke, Vec2::ZERO, Vec2::new(1.0, 1.0), window);
                         }
-                        .paint(&doc, window, cx);
+                        if eraser {
+                            board.eraser(window);
+                        }
                     },
                 )
                 .size_full(),
             )
             .child(groups)
+            .children(tools)
             .children(add)
             .children(selection)
             .children(pages)
@@ -1413,7 +1479,26 @@ impl Board<'_> {
                 continue;
             }
             let selected = self.selected.contains(&node.id);
-            self.node(node, selected, window, cx);
+            if let Some(drawing) = doc.drawings.get(&node.id) {
+                let card = node.rect();
+                let scale = drawing.scale(card);
+                let offset = card.min - Vec2::new(drawing.view.min.x * scale.x, drawing.view.min.y * scale.y);
+                for stroke in &drawing.strokes {
+                    self.ink(stroke, offset, scale, window);
+                }
+                if selected {
+                    window.paint_quad(quad(
+                        self.area(card),
+                        RADIUS_M,
+                        transparent_black(),
+                        px(CARD_BORDER),
+                        self.palette.accent,
+                        BorderStyle::default(),
+                    ));
+                }
+            } else {
+                self.node(node, selected, window, cx);
+            }
         }
         self.selection(doc, window);
         self.link_handles(doc, window);

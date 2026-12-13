@@ -1,11 +1,87 @@
 use std::fs;
 
-use gpui::TestAppContext;
-use olivin_vault::VaultEvent;
+use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
+use olivin_vault::{AttachmentPlace, Vault, VaultConfig, VaultEvent};
 
 use super::*;
 use crate::root::Launch;
-use crate::ui_tests::{Fixture, apply, opening, path, repaint, start, workspace};
+use crate::ui_tests::{Fixture, advance, apply, bounds, disk, opening, path, repaint, start, workspace};
+
+#[gpui::test]
+fn whiteboard_opens_and_reloads_only_marked_svg_as_ink(cx: &mut TestAppContext) {
+    let board = r#"{"nodes":[
+        {"id":"a","type":"file","file":"a.svg","x":0,"y":0,"width":80,"height":80},
+        {"id":"b","type":"file","file":"b.svg","x":100,"y":0,"width":80,"height":80}],"edges":[]}"#;
+    let ink = r##"<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1" viewBox="0 0 80 80" width="80" height="80" preserveAspectRatio="none">
+        <path d="M10 10 L70 70" fill="none" stroke="#123456" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>"##;
+    let picture = ink.replace("data-olivin-drawing=\"1\"", "");
+    let fixture = Fixture::new(&[("board.canvas", board), ("a.svg", ink), ("b.svg", &picture)]);
+    let launch = Launch { open: vec!["board.canvas".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let check = |cx: &TestAppContext, id: &str| {
+        cx.read(|app| {
+            let ws = ws.read(app);
+            let doc = ws.whiteboard_for_test().unwrap().read(app).doc();
+            assert_eq!(doc.drawings.len(), 1);
+            assert_eq!(doc.drawings[id], Drawing::from_svg(ink).unwrap());
+            let pictures = &ws.tabs[0].file_images.0;
+            assert_eq!(pictures.len(), 1);
+            assert!(pictures.contains_key("b.svg"));
+        });
+    };
+    check(cx, "a");
+    fs::write(fixture.root.join("board.canvas"), board.replace("\"a\"", "\"changed\"")).unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("board.canvas"))]);
+    check(cx, "changed");
+}
+
+#[gpui::test]
+fn whiteboard_commands_and_ink_save_before_the_board(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("notes/board.canvas", "")]);
+    let vault = Vault::open(&fixture.root).unwrap();
+    let mut config = VaultConfig::load(&vault);
+    config.attachments = AttachmentPlace::Subfolder("assets".into());
+    config.save(&vault).unwrap();
+    let launch = Launch { open: vec!["notes/board.canvas".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let board = cx.read(|app| ws.read(app).whiteboard_for_test().unwrap().clone());
+    repaint(cx);
+    for (id, tool) in [
+        ("canvas:tool-highlighter", Tool::Highlighter),
+        ("canvas:tool-eraser", Tool::Eraser),
+        ("canvas:tool-select", Tool::Select),
+        ("canvas:tool-pen", Tool::Pen),
+    ] {
+        cx.update(|window, app| window.dispatch_action((crate::commands::find(id).unwrap().action)(), app));
+        repaint(cx);
+        assert_eq!(cx.read(|app| board.read(app).tool()), tool);
+    }
+    let start = bounds(cx, "document").center();
+    let end = start + point(px(60.), px(40.));
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(end, MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    let node = cx.read(|app| board.read(app).doc().nodes[0].clone());
+    let file = node.file.as_deref().unwrap();
+    assert_eq!(file, format!("notes/assets/Drawing {}.svg", node.id));
+    let svg = disk(&fixture, file);
+    assert!(svg.contains("data-olivin-drawing=\"1\""));
+    assert_eq!(Drawing::from_svg(&svg).unwrap().strokes.len(), 1);
+    assert_eq!(disk(&fixture, "notes/board.canvas"), "");
+    advance(cx, 1100);
+    let saved = CanvasDoc::from_json(&disk(&fixture, "notes/board.canvas")).unwrap();
+    assert_eq!(saved.nodes, std::slice::from_ref(&node));
+    assert!(saved.drawings.is_empty());
+    cx.simulate_keystrokes("secondary-z");
+    advance(cx, 1100);
+    assert!(CanvasDoc::from_json(&disk(&fixture, "notes/board.canvas")).unwrap().nodes.is_empty());
+    assert_eq!(disk(&fixture, file), svg);
+}
 
 #[gpui::test]
 fn pdf_card_renders_its_subpath_at_card_size(cx: &mut TestAppContext) {

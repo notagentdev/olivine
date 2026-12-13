@@ -192,6 +192,9 @@ pub fn set_file(doc: &mut CanvasDoc, history: &mut History, id: &str, file: &str
     let before = doc.clone();
     if let Some(node) = doc.nodes.iter_mut().find(|node| node.id == id) {
         node.kind = NodeType::File;
+        if node.file.as_deref() != Some(file) {
+            doc.drawings.remove(id);
+        }
         node.file = Some(file.to_owned());
         node.subpath = None;
         node.text = None;

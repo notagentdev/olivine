@@ -145,6 +145,10 @@ commands! {
     Duplicate, "file:duplicate", "Make a copy of the current file", None;
     MoveFile, "file:move", "Move current file to another folder", None;
     JumpToGroup, "canvas:jump-to-group", "Jump to group", None;
+    CanvasSelect, "canvas:tool-select", "Canvas: Select tool", None;
+    CanvasPen, "canvas:tool-pen", "Canvas: Pen", None;
+    CanvasHighlighter, "canvas:tool-highlighter", "Canvas: Highlighter", None;
+    CanvasEraser, "canvas:tool-eraser", "Canvas: Eraser", None;
     @toolbar
     ToggleToolbar, "toggle", "Toggle editing toolbar";
     ToggleTop, "top", "Toggle top toolbar";

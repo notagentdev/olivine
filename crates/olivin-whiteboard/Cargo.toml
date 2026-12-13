@@ -17,3 +17,4 @@ olivin-canvas.workspace = true
 olivin-ui.workspace = true
 olivin-editor.workspace = true
 gpui.workspace = true
+lyon = "1.0.19"

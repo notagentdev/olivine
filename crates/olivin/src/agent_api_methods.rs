@@ -285,12 +285,10 @@ impl Workspace {
                     }
                     return Ok(());
                 }
-                TabKind::Canvas(view) => {
+                TabKind::Canvas(_) => {
                     let doc = CanvasDoc::from_json(new_text)
                         .map_err(|error| ApiError::new(ErrorCode::Failed, error.to_string()))?;
-                    let view = view.clone();
-                    view.update(cx, |view, cx| view.set_doc(doc, cx));
-                    self.show_file_texts(index, &[], cx);
+                    self.set_board_doc(index, doc, cx);
                     self.update_save_state(&target, |save| {
                         save.changed();
                     });
