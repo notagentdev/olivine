@@ -5,6 +5,30 @@ use std::{
     thread,
 };
 
+#[gpui::test]
+fn password_dialog_cancels_and_rejects_empty_input(cx: &mut gpui::TestAppContext) {
+    use crate::{
+        root::Launch,
+        ui_tests::{Fixture, opening, repaint, start, workspace},
+    };
+    let f = Fixture::new(&[("a.md", "note")]);
+    let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, _| {
+        let settings = &mut ws.settings.get_or_insert_with(Default::default).1.task_notes;
+        settings.insert("caldav_user".into(), "test".into());
+        settings.insert("caldav_url".into(), "https://example.org/tasks/".into());
+    });
+    for keys in ["x escape", "enter"] {
+        cx.update(|window, app| window.dispatch_action(Box::new(super::super::actions::SetCalDavPassword), app));
+        repaint(cx);
+        cx.read(|app| assert!(ws.read(app).tasks.dialog.is_some()));
+        cx.simulate_keystrokes(keys);
+        repaint(cx);
+        cx.read(|app| assert!(ws.read(app).tasks.dialog.is_none()));
+    }
+}
+
 #[test]
 fn credentials_never_follow_foreign_hrefs() {
     for url in ["http://example.org", "https://user:pw@example.org", "https://example.org/?user=x"] {

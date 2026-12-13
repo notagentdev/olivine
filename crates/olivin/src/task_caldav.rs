@@ -2,8 +2,9 @@
 use super::super::TabWrite;
 use super::{Workspace, index};
 use chrono::Utc;
-use gpui::{AppContext, Context};
+use gpui::{Context, Entity, EventEmitter, Focusable, KeyDownEvent, Window, div, prelude::*, px};
 use olivin_core::VaultPath;
+use olivin_editor::Editor;
 use olivin_tasks::{
     TaskNote,
     caldav::{self, Action, Item, Link, State},
@@ -197,7 +198,12 @@ struct Sync {
 }
 
 fn hash(task: &TaskNote) -> Result<String, String> {
-    Ok(format!("{:x}", Sha256::digest(caldav::fields(task)?)))
+    use std::fmt::Write as _;
+    let mut hash = String::with_capacity(64);
+    for byte in Sha256::digest(caldav::fields(task)?) {
+        let _ = write!(hash, "{byte:02x}");
+    }
+    Ok(hash)
 }
 
 impl Sync {
@@ -368,6 +374,44 @@ impl Workspace {
         Account::new(self.dav_setting("caldav_url"), self.dav_setting("caldav_user"))
     }
 
+    pub(super) fn caldav_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = match self.dav_account() {
+            Ok(account) => account,
+            Err(e) => return self.report(e, cx),
+        };
+        let dialog = cx.new(Password::new);
+        cx.subscribe_in(&dialog, window, move |this, dialog, save: &bool, window, cx| {
+            this.tasks.dialog = None;
+            this.focus_active(window, cx);
+            cx.notify();
+            if !save {
+                return;
+            }
+            let password = dialog.read(cx).field.read(cx).text().to_owned();
+            if password.is_empty() {
+                return this.report("CalDAV password cannot be empty", cx);
+            }
+            let account = account.clone();
+            let work = cx.background_spawn(async move {
+                account
+                    .entry()
+                    .and_then(|entry| entry.set_password(&password).map_err(|_| "Cannot save CalDAV password".into()))
+            });
+            cx.spawn(async move |this, cx| {
+                let result = work.await;
+                let _ = this.update(cx, |this, cx| match result {
+                    Ok(()) => this.report("CalDAV password saved", cx),
+                    Err(e) => this.report(e, cx),
+                });
+            })
+            .detach();
+        })
+        .detach();
+        window.focus(&dialog.read(cx).field.focus_handle(cx));
+        self.tasks.dialog = Some(dialog.into());
+        cx.notify();
+    }
+
     pub(super) fn sync_caldav(&mut self, manual: bool, cx: &mut Context<Self>) {
         if self.tasks.caldav_running {
             return;
@@ -438,6 +482,51 @@ impl Workspace {
             });
         })
         .detach();
+    }
+}
+
+struct Password {
+    field: Entity<Editor>,
+}
+
+impl Password {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self { field: cx.new(|cx| Editor::password("CalDAV password", cx)) }
+    }
+}
+
+impl EventEmitter<bool> for Password {}
+
+impl Render for Password {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = olivin_ui::theme(cx);
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .justify_center()
+            .pt(px(80.))
+            .occlude()
+            .capture_key_down(cx.listener(|_, event: &KeyDownEvent, _, cx| {
+                match event.keystroke.key.as_str() {
+                    "escape" => cx.emit(false),
+                    "enter" => cx.emit(true),
+                    _ => return,
+                }
+                cx.stop_propagation();
+            }))
+            .child(
+                div()
+                    .w(px(400.))
+                    .h_auto()
+                    .flex_none()
+                    .bg(colors.background)
+                    .text_color(colors.text)
+                    .p_3()
+                    .rounded_lg()
+                    .child("CalDAV password · Enter to save, Esc to cancel")
+                    .child(self.field.clone()),
+            )
     }
 }
 
