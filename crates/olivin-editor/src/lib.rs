@@ -417,6 +417,13 @@ impl Editor {
         editor
     }
 
+    /// A masked one-line field. Only `text()` exposes the value, not copy or cut.
+    pub fn password(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let editor = Self::single_line(String::new(), placeholder.to_owned(), cx);
+        editor.layout.borrow_mut().password = true;
+        editor
+    }
+
     /// A one-line field drawn as a level-one heading, scaled with note text and
     /// read-only in Reading mode.
     pub fn single_line_heading(text: String, cx: &mut Context<Self>) -> Self {
@@ -925,6 +932,9 @@ impl Editor {
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.borrow().password {
+            return;
+        }
         if self.buffer.multiple() {
             self.copy_selections(cx);
             return;
@@ -939,7 +949,7 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if reading::on(self.mode) {
+        if self.layout.borrow().password || reading::on(self.mode) {
             return;
         }
         if self.buffer.multiple() {
@@ -1313,6 +1323,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.layout.borrow().password {
+            return None;
+        }
         let text = self.buffer.text();
         let range = self.byte_range(range_utf16);
         let range = range.start..range.end.min(text.len());
@@ -3252,6 +3265,23 @@ mod ui_tests {
     }
 
     // --------------------------------------------------------------- one-line fields
+
+    #[gpui::test]
+    fn password_masks_unicode_and_blocks_copy_and_cut(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|_, cx| Editor::password("Password", cx));
+        focus(&view, cx);
+        cx.simulate_input("xΩ🔑");
+        paint(&view, cx);
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.layout.borrow().paragraph_text(0), Some("•••"));
+            assert!(view.text_for_range(0..4, &mut None, window, cx).is_none());
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
+        press(&view, cx, "secondary-a secondary-c secondary-x");
+        assert_eq!(clipboard(cx), "untouched");
+        assert_eq!(text(&view, cx), "xΩ🔑");
+    }
 
     #[gpui::test]
     fn a_one_line_field_types_without_styles_or_wrapping(cx: &mut TestAppContext) {

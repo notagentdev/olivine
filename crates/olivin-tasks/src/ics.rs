@@ -89,7 +89,7 @@ impl Event {
         .collect()
     }
 }
-fn unescape(s: &str) -> String {
+pub(crate) fn unescape(s: &str) -> String {
     let mut chars = s.chars();
     let mut out = String::new();
     while let Some(c) = chars.next() {
@@ -106,15 +106,15 @@ fn unescape(s: &str) -> String {
     out
 }
 #[derive(Default)]
-struct Component(Vec<(String, String)>);
+pub(crate) struct Component(Vec<(String, String)>);
 impl Component {
-    fn fields<'a>(&'a self, key: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
+    pub(crate) fn fields<'a>(&'a self, key: &'a str) -> impl Iterator<Item = (&'a str, &'a str)> {
         self.0
             .iter()
             .filter(move |(k, _)| k.split(';').next().is_some_and(|s| s.eq_ignore_ascii_case(key)))
             .map(|(k, v)| (k.as_str(), v.as_str()))
     }
-    fn get(&self, key: &str) -> Option<&str> {
+    pub(crate) fn get(&self, key: &str) -> Option<&str> {
         self.0
             .iter()
             .find(|(k, _)| k.split(';').next().is_some_and(|s| s.eq_ignore_ascii_case(key)))
@@ -154,7 +154,7 @@ fn event_zone(k: &str, v: &str, fallback: Tz) -> Tz {
     }
 }
 // Rule arithmetic uses the series wall clock, including for UTC exclusions and UNTIL.
-fn local_date(key: &str, value: &str, zone: Tz) -> Option<String> {
+pub(crate) fn local_date(key: &str, value: &str, zone: Tz) -> Option<String> {
     if !value.contains('T') {
         return Some(value.into());
     }
@@ -164,7 +164,7 @@ fn local_date(key: &str, value: &str, zone: Tz) -> Option<String> {
 fn instant(dt: NaiveDateTime, zone: Tz) -> Option<DateTime<Utc>> {
     zone.from_local_datetime(&dt).earliest().map(|v| v.to_utc())
 }
-fn components(text: &str) -> (String, Vec<Component>) {
+pub(crate) fn unfold(text: &str) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     for line in text.lines() {
         if let Some(tail) = line.strip_prefix([' ', '\t'])
@@ -175,16 +175,19 @@ fn components(text: &str) -> (String, Vec<Component>) {
             lines.push(line.into())
         }
     }
+    lines
+}
+pub(crate) fn components(text: &str, kind: &str) -> (String, Vec<Component>) {
     let mut owner = String::new();
     let mut events = Vec::new();
     let mut current = None;
     let mut alarm = false;
-    for line in lines {
+    for line in unfold(text) {
         let Some((k, v)) = line.split_once(':') else { continue };
         match (k, v) {
             ("X-WR-CALNAME", _) => owner = v.trim().into(),
-            ("BEGIN", "VEVENT") => current = Some(Component::default()),
-            ("END", "VEVENT") => {
+            ("BEGIN", v) if v == kind => current = Some(Component::default()),
+            ("END", v) if v == kind => {
                 if let Some(e) = current.take() {
                     events.push(e)
                 }
@@ -203,7 +206,7 @@ fn components(text: &str) -> (String, Vec<Component>) {
 }
 /// Expand each series from thirty days before today through one calendar year ahead.
 pub fn parse(text: &str, today: NaiveDate, zone: Tz) -> Vec<Event> {
-    let (owner, components) = components(text);
+    let (owner, components) = components(text, "VEVENT");
     let mut out = Vec::new();
     let first = today.checked_sub_days(Days::new(30)).unwrap_or(today);
     let last = today.checked_add_months(Months::new(12)).unwrap_or(today);
@@ -303,10 +306,10 @@ impl Export {
         last.checked_add_signed(TimeDelta::minutes(i64::from(self.interval_minutes.filter(|n| *n > 0)?)))
     }
 }
-fn escape(s: &str) -> String {
+pub(crate) fn escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('\r', "").replace('\n', "\\n").replace(';', "\\;").replace(',', "\\,")
 }
-fn line(out: &mut String, s: &str) {
+pub(crate) fn line(out: &mut String, s: &str) {
     let mut bytes = 0;
     for c in s.chars() {
         if bytes + c.len_utf8() > 75 {

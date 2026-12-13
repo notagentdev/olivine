@@ -336,6 +336,7 @@ pub struct Layout {
     lead_height: Pixels,
     tail_height: Pixels,
     pub(crate) heading_input: bool,
+    pub(crate) password: bool,
     hide_caret_markup: bool,
     embed_revision: u64,
     /// What the blocks keep between frames.
@@ -371,6 +372,7 @@ impl Layout {
             lead_height: px(0.),
             tail_height: px(0.),
             heading_input: false,
+            password: false,
             hide_caret_markup: false,
             embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
@@ -719,7 +721,14 @@ impl Layout {
                     after = next_line.range.end;
                 }
             }
-            let pieces = pieces_of(&drawn, paragraph.start);
+            let pieces = if self.password {
+                source
+                    .char_indices()
+                    .map(|(i, ch)| Piece { range: i..i + ch.len_utf8(), shown: Some("•".to_owned()) })
+                    .collect()
+            } else {
+                pieces_of(&drawn, paragraph.start)
+            };
             // Where a `<br>` is in the drawn text: a row starts there, at the same inset.
             let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
             if !pass.single_line {
