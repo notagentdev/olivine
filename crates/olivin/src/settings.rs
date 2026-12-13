@@ -7,7 +7,7 @@ use std::{
 };
 
 use olivin_editor::{EditorOptions, Mode};
-use olivin_index::{LinkFormat, SearchSort};
+use olivin_index::{Boosts, FieldWeights, LinkFormat, Recency, SearchSort};
 use olivin_ui::{Hue, ThemeCatalog, ThemeMode};
 use olivin_vault::Trash;
 
@@ -131,6 +131,80 @@ pub(crate) fn trash_from_name(name: &str) -> Option<Trash> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Search {
+    pub typos: bool,
+    pub weights: FieldWeights,
+    pub boosts: Boosts,
+    pub pdf: bool,
+    pub office: bool,
+    pub images: bool,
+}
+
+impl Default for Search {
+    fn default() -> Self {
+        Self {
+            typos: true,
+            weights: FieldWeights::default(),
+            boosts: Boosts::default(),
+            pdf: false,
+            office: false,
+            images: false,
+        }
+    }
+}
+
+pub(crate) const MAX_WEIGHT: u16 = 20;
+
+pub(crate) struct Weight {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub field: fn(&mut FieldWeights) -> &mut u16,
+}
+
+pub(crate) const WEIGHTS: [Weight; 8] = [
+    Weight { key: "name", title: "File name", field: |w| &mut w.name },
+    Weight { key: "aliases", title: "Aliases", field: |w| &mut w.aliases },
+    Weight { key: "directory", title: "Directory", field: |w| &mut w.directory },
+    Weight { key: "heading1", title: "Heading 1", field: |w| &mut w.heading1 },
+    Weight { key: "heading2", title: "Heading 2", field: |w| &mut w.heading2 },
+    Weight { key: "heading3", title: "Headings 3 to 6", field: |w| &mut w.heading3 },
+    Weight { key: "tags", title: "Tags", field: |w| &mut w.tags },
+    Weight { key: "body", title: "Body", field: |w| &mut w.body },
+];
+
+fn search_from_json(json: &serde_json::Value) -> Search {
+    let mut search = Search::default();
+    let flag = |key: &str, default| json.get(key).and_then(serde_json::Value::as_bool).unwrap_or(default);
+    search.typos = flag("search_typos", search.typos);
+    search.pdf = flag("search_pdf", false);
+    search.office = flag("search_office", false);
+    search.images = flag("search_images", false);
+    if let Some(weights) = json.get("search_weights") {
+        for weight in WEIGHTS {
+            if let Some(n) =
+                weights.get(weight.key).and_then(serde_json::Value::as_u64).filter(|n| *n <= u64::from(MAX_WEIGHT))
+            {
+                *(weight.field)(&mut search.weights) = n as u16;
+            }
+        }
+    }
+    search.boosts.recency = match json.get("search_recency").and_then(serde_json::Value::as_str) {
+        Some("day") => Recency::Day,
+        Some("week") => Recency::Week,
+        Some("month") => Recency::Month,
+        _ => Recency::Off,
+    };
+    if let Some(folders) = json.get("search_downranked") {
+        search.boosts.downranked = serde_json::from_value::<Vec<olivin_core::VaultPath>>(folders.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(String::from)
+            .collect();
+    }
+    search
+}
+
 /// What the app keeps between windows.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settings {
@@ -151,6 +225,7 @@ pub(crate) struct Settings {
     pub hotkeys: BTreeMap<String, Option<String>>,
     /// Whether the search compares the terms with their case.
     pub search_match_case: bool,
+    pub search: Search,
     /// The order the search results come in.
     pub search_sort: SearchSort,
     /// Whether the search panel explains the query above the results.
@@ -227,6 +302,7 @@ impl Default for Settings {
             web_viewer_links: false,
             hotkeys: BTreeMap::new(),
             search_match_case: false,
+            search: Search::default(),
             search_sort: SearchSort::default(),
             search_explain: false,
             search_collapse: false,
@@ -360,6 +436,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
             })
             .collect(),
         search_match_case: json.get("search_match_case").and_then(serde_json::Value::as_bool).unwrap_or(false),
+        search: search_from_json(json),
         search_sort: json
             .get("search_sort")
             .and_then(serde_json::Value::as_str)
@@ -476,6 +553,10 @@ fn width(json: &serde_json::Value, key: &str, default: f32) -> f32 {
 
 /// Serializes `settings` to the JSON object stored in the settings file.
 pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
+    let search = &settings.search;
+    let mut weights = search.weights;
+    let weights =
+        WEIGHTS.map(|weight| (weight.key, *(weight.field)(&mut weights))).into_iter().collect::<BTreeMap<_, _>>();
     let mut json = serde_json::json!({
         "theme": settings.theme.as_str(),
         "editor_mode": editor_mode_name(settings.editor_mode),
@@ -520,6 +601,19 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         "accent": accent_name(settings.accent),
     });
     if let Some(fields) = json.as_object_mut() {
+        let recency = match search.boosts.recency {
+            Recency::Off => "off",
+            Recency::Day => "day",
+            Recency::Week => "week",
+            Recency::Month => "month",
+        };
+        fields.insert("search_typos".into(), search.typos.into());
+        fields.insert("search_weights".into(), serde_json::json!(weights));
+        fields.insert("search_recency".into(), recency.into());
+        fields.insert("search_downranked".into(), serde_json::json!(search.boosts.downranked));
+        fields.insert("search_pdf".into(), search.pdf.into());
+        fields.insert("search_office".into(), search.office.into());
+        fields.insert("search_images".into(), search.images.into());
         fields.insert("window_frame".into(), window_frame_name(settings.window_frame).into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
@@ -674,10 +768,32 @@ mod tests {
     }
 
     #[test]
+    fn missing_or_broken_search_values_use_defaults() {
+        for json in [
+            serde_json::json!({}),
+            serde_json::json!({
+                "search_typos": 0, "search_pdf": "yes", "search_office": null, "search_images": [],
+                "search_weights": {"name": 21, "aliases": -1, "tags": "2", "body": 1.5},
+                "search_recency": "year", "search_downranked": ["Archive", false]
+            }),
+        ] {
+            assert_eq!(search_from_json(&json), Search::default());
+        }
+    }
+
+    #[test]
     fn the_search_options_round_trip() {
         let (_dir, file) = temporary();
         let settings = Settings {
             search_match_case: true,
+            search: Search {
+                typos: false,
+                weights: FieldWeights { name: 0, body: 20, ..FieldWeights::default() },
+                boosts: Boosts { recency: Recency::Week, downranked: vec!["Archive".into()] },
+                pdf: true,
+                office: true,
+                images: true,
+            },
             search_sort: SearchSort::NameDescending,
             search_explain: true,
             search_collapse: true,
