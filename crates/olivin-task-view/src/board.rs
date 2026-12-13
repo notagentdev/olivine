@@ -282,7 +282,8 @@ pub struct TaskBoard {
     pub options: Options,
     links: HashMap<String, usize>,
     children: HashMap<usize, Vec<usize>>,
-    expanded: HashSet<VaultPath>,
+    folded: HashSet<VaultPath>,
+    visible_parents: HashSet<usize>,
     related: Option<(VaultPath, Relation, bool)>,
     scrolls: HashMap<Option<Cell>, gpui::UniformListScrollHandle>,
     cells: HashMap<Cell, Vec<Row>>,
@@ -316,7 +317,8 @@ impl TaskBoard {
             options: Options::default(),
             links: HashMap::new(),
             children: HashMap::new(),
-            expanded: HashSet::new(),
+            folded: HashSet::new(),
+            visible_parents: HashSet::new(),
             related: None,
             scrolls: HashMap::new(),
             cells: HashMap::new(),
@@ -473,6 +475,7 @@ impl TaskBoard {
         let o = &self.options;
         self.cells.clear();
         self.visible.clear();
+        self.visible_parents.clear();
         let mut ids = if let Some((path, r, closed)) = &self.related {
             if *closed {
                 return;
@@ -501,10 +504,41 @@ impl TaskBoard {
         });
         let mut columns = BTreeMap::new();
         let mut lanes = BTreeMap::new();
-        for index in ids {
-            let Some((_, n)) = self.notes.get(index) else { continue };
-            if !n.title.to_lowercase().contains(&self.search) {
+        ids.retain(|i| self.notes.get(*i).is_some_and(|(_, n)| n.title.to_lowercase().contains(&self.search)));
+        let shown: HashSet<_> = ids.iter().copied().collect();
+        let mut nested = HashSet::new();
+        let mut children = HashMap::<usize, Vec<usize>>::new();
+        for &i in &ids {
+            let Some((_, n)) = self.notes.get(i) else { continue };
+            // A subtask can inherit several project links. Prefer its first visible parent.
+            if let Some(&parent) =
+                n.projects.iter().filter_map(|s| self.links.get(s)).find(|&&j| j != i && shown.contains(&j))
+            {
+                nested.insert(i);
+                children.entry(parent).or_default().push(i);
+            }
+        }
+        let mut seen = HashSet::new();
+        // Visit roots first, then any cycles imported from disk that have no root.
+        for &index in ids.iter().filter(|i| !nested.contains(i)).chain(&ids) {
+            if seen.contains(&index) {
                 continue;
+            }
+            let Some((_, n)) = self.notes.get(index) else { continue };
+            let mut tree = Vec::new();
+            let mut stack = vec![(index, 0, true)];
+            while let Some((i, depth, visible)) = stack.pop() {
+                if !seen.insert(i) {
+                    continue;
+                }
+                if visible {
+                    tree.push((i, depth));
+                }
+                if let Some(subtasks) = children.get(&i) {
+                    self.visible_parents.insert(i);
+                    let expanded = visible && self.notes.get(i).is_some_and(|(path, _)| !self.folded.contains(path));
+                    stack.extend(subtasks.iter().rev().map(|j| (*j, depth + 1, expanded)));
+                }
             }
             let values = |field: Option<Field>| field.map_or_else(|| vec![String::new()], |f| f.values(n));
             for column in values(o.group) {
@@ -513,19 +547,7 @@ impl TaskBoard {
                     lanes.insert(lane.clone(), ());
                     let cell = Cell { column: column.clone(), lane };
                     let rows = self.cells.entry(cell.clone()).or_default();
-                    let mut stack = vec![(index, 0)];
-                    let mut seen = HashSet::new();
-                    while let Some((i, depth)) = stack.pop() {
-                        if !seen.insert(i) {
-                            continue;
-                        }
-                        rows.push(Row { index: i, cell: cell.clone(), depth });
-                        if self.notes.get(i).is_some_and(|(path, _)| self.expanded.contains(path))
-                            && let Some(children) = self.children.get(&i)
-                        {
-                            stack.extend(children.iter().rev().map(|j| (*j, depth + 1)))
-                        }
-                    }
+                    rows.extend(tree.iter().map(|&(index, depth)| Row { index, cell: cell.clone(), depth }));
                 }
             }
         }
@@ -1047,20 +1069,20 @@ impl TaskBoard {
         let hover = t.surface_hover;
         let card = self.layout() == Layout::Kanban;
         let inline = self.inline;
-        let expanded = self.expanded.contains(path);
+        let expanded = !self.folded.contains(path);
         let chevron = || {
             icon_button("expand", if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, cx)
                 .debug_selector(|| format!("expand-{i}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some((path, _)) = this.notes.get(i)
-                        && !this.expanded.remove(path)
+                        && !this.folded.remove(path)
                     {
-                        this.expanded.insert(path.clone());
+                        this.folded.insert(path.clone());
                     }
                     cx.notify()
                 }))
         };
-        let has_children = self.children.contains_key(&i);
+        let has_children = self.visible_parents.contains(&i);
         let toggle = row.clone();
         let edit = row.clone();
         let postpone = row.clone();

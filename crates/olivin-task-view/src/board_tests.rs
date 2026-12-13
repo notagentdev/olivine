@@ -177,7 +177,9 @@ fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     drag(&b, cx, "title-2", "parent-1", false);
     assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.projects==["[[B]]"]));
     click(&b, cx, "expand-0", m);
-    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 4);
+    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 2);
+    click(&b, cx, "expand-0", m);
+    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 3);
     b.update(cx, |b, cx| b.relationships(Some(root), cx));
     paint(&b, cx);
     assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 1);
@@ -187,11 +189,46 @@ fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     assert!(b.read_with(cx, |b, _| matches!(b.related, Some((_, Relation::Blocking, false)))));
 }
 #[gpui::test]
+fn subtask_once_across_groups_and_visible_without_parent(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[0].1.projects = vec!["[[C]]".into(), "[[B]]".into()];
+    notes[2].1.projects = vec!["[[B]]".into()];
+    let (b, _, cx) = open(cx, Options::default(), notes.clone());
+    let rows = |cx: &mut VisualTestContext| {
+        b.read_with(cx, |b, _| b.visible.iter().map(|r| (r.index, r.depth)).collect::<Vec<_>>())
+    };
+    assert_eq!(rows(cx), [(1, 0), (2, 1), (0, 2)]);
+    click(&b, cx, "layout", Modifiers::none());
+    assert_eq!(rows(cx), [(1, 0), (2, 1), (0, 2)]);
+    b.update(cx, |b, cx| {
+        b.search = "a".into();
+        cx.notify();
+    });
+    paint(&b, cx);
+    assert_eq!(rows(cx), [(0, 0)]);
+    notes[1].1.projects.push("[[A]]".into());
+    b.update(cx, |b, cx| {
+        b.search.clear();
+        b.set_notes(notes, today(), cx);
+    });
+    paint(&b, cx);
+    assert_eq!(rows(cx).len(), 3);
+}
+#[gpui::test]
 fn rank_confirmation_project_jump_and_guarded_undo(cx: &mut TestAppContext) {
     let mut notes = sample();
     notes[0].1.projects.push("[[C]]".into());
     notes[1].1.projects.push("[[C]]".into());
-    let (b, log, cx) = open(cx, Options { group: Some(Projects), sort: vec![Manual], ..Default::default() }, notes);
+    let (b, log, cx) = open(
+        cx,
+        Options {
+            group: Some(Projects),
+            filters: vec![(Status, "open".into())],
+            sort: vec![Manual],
+            ..Default::default()
+        },
+        notes,
+    );
     click(&b, cx, "jump-2", Modifiers::none());
     drag(&b, cx, "title-1", "title-0", false);
     assert_eq!(b.read_with(cx, |b, _| b.prompt), Some(Prompt::Confirm));
