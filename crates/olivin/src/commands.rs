@@ -24,9 +24,9 @@ impl From<&EditorCommand> for Command {
 }
 
 macro_rules! commands {
-    ($($action:ident, $id:literal, $title:literal, $key:expr;)*) => {
+    ($($action:ident, $id:literal, $title:literal, $key:expr;)* @toolbar $($tool:ident, $name:literal, $label:literal;)*) => {
         pub(crate) mod actions {
-            gpui::actions!(olivin, [$($action),*]);
+            gpui::actions!(olivin, [$($action,)* $($tool),*]);
         }
 
         static COMMANDS: &[Command] = &[$(Command {
@@ -34,7 +34,14 @@ macro_rules! commands {
             title: $title,
             key: $key,
             action: || Box::new(actions::$action),
+        },)* $(Command {
+            id: concat!("toolbar:", $name), title: $label, key: None, action: || Box::new(actions::$tool),
         }),*];
+
+        pub(crate) fn toolbar_actions(root: gpui::Div, cx: &mut gpui::Context<crate::workspace::Workspace>) -> gpui::Div {
+            use gpui::InteractiveElement;
+            root$(.on_action(cx.listener(|this, _: &actions::$tool, window, cx| this.toolbar_command($name, window, cx))))*
+        }
     };
 }
 
@@ -138,6 +145,38 @@ commands! {
     Duplicate, "file:duplicate", "Make a copy of the current file", None;
     MoveFile, "file:move", "Move current file to another folder", None;
     JumpToGroup, "canvas:jump-to-group", "Jump to group", None;
+    @toolbar
+    ToggleToolbar, "toggle", "Toggle editing toolbar";
+    ToggleTop, "top", "Toggle top toolbar";
+    ToggleFollowing, "following", "Toggle following toolbar";
+    ToggleFixed, "fixed", "Toggle fixed toolbar";
+    FocusNote, "note", "Toggle note focus";
+    FocusWorkspace, "workspace", "Toggle workspace focus";
+    ToolbarUndo, "undo", "Undo";
+    ToolbarRedo, "redo", "Redo";
+    ToolbarCut, "cut", "Cut";
+    ToolbarCopy, "copy", "Copy";
+    ToolbarPaste, "paste", "Paste plain text";
+    AttachFile, "attach", "Attach file";
+    CalloutDialog, "callout", "Insert callout…";
+    LinkDialog, "link", "Insert or edit link…";
+    PaintFont, "font", "Font colour";
+    PaintBackground, "background", "Background colour";
+    CopyPlain, "plain", "Copy plain text";
+    SmartSymbols, "symbols", "Convert punctuation";
+    InsertBlanks, "blanks", "Insert blank lines";
+    RemoveBlanks, "remove-blanks", "Remove blank lines";
+    SplitLines, "split", "Split lines";
+    MergeLines, "merge", "Merge lines…";
+    DedupeLines, "dedupe", "Deduplicate lines";
+    WrapLines, "wrap", "Wrap lines…";
+    NumberLines, "number", "Number lines…";
+    TrimLines, "trim", "Trim lines";
+    CompressSpaces, "compress", "Compress spaces";
+    RemoveWhitespace, "whitespace", "Remove whitespace";
+    ListToTable, "to-table", "List to table";
+    TableToList, "to-list", "Table to list";
+    ExtractBetween, "extract", "Extract between…";
 }
 
 pub fn all() -> &'static [Command] {

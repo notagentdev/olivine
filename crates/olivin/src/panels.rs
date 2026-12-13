@@ -276,7 +276,9 @@ impl Workspace {
     }
 
     pub(super) fn dock_shown(&self, side: Side) -> bool {
-        self.dock_open(side) && self.docks.groups(side).iter().any(|group| self.shown_panel(group).is_some())
+        !self.toolbar_focused()
+            && self.dock_open(side)
+            && self.docks.groups(side).iter().any(|group| self.shown_panel(group).is_some())
     }
 
     pub(super) fn left_width(&self) -> f32 {

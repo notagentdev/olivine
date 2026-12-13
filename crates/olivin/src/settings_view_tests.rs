@@ -155,6 +155,149 @@ fn the_modal_opens_and_closes_and_the_workspace_keys_sleep(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn toolbar_buttons_menus_and_position_switches(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-7");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "**one**");
+    click_on(cx, "toolbar-top-6");
+    click_on(cx, "toolbar-menu-0");
+    assert!(text(cx, &setup.workspace).unwrap().starts_with("# "));
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    reveal(cx, "settings-toolbar-enabled");
+    click_on(cx, "settings-toolbar-enabled");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+    for id in ["enabled", "following", "fixed"] {
+        let key = format!("settings-toolbar-{id}");
+        reveal(cx, &key);
+        click_on(cx, &key);
+    }
+    press(cx, "escape");
+    press(cx, "secondary-a");
+    for label in ["toolbar-top", "toolbar-following", "toolbar-fixed"] {
+        assert!(cx.debug_bounds(label).is_some(), "{label}");
+    }
+}
+
+#[gpui::test]
+fn toolbar_layout_drag_and_atomic_import(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", "one")], &["a.md"]);
+    open_settings(cx, &setup);
+    section(cx, "editing-toolbar");
+    click_on(cx, "settings-toolbar-Layout");
+    reveal(cx, "settings-toolbar-item-None-1");
+    let from = bounds(cx, "settings-toolbar-item-None-0").center();
+    let to = bounds(cx, "settings-toolbar-item-None-1").center();
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(from + point(px(7.), px(0.)), Some(gpui::MouseButton::Left), Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(to, Some(gpui::MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(to, gpui::MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    scroll_settings_body(cx, 1000.);
+    let before = saved(&setup)["editing_toolbar"].clone();
+    assert_eq!(before["layout"][0]["id"], "toolbar:redo");
+    click_on(cx, "settings-toolbar-Import / Export");
+    click_on(cx, "settings-toolbar-JSON");
+    cx.simulate_input("{broken");
+    repaint(cx);
+    click_on(cx, "settings-toolbar-merge");
+    assert_eq!(saved(&setup)["editing_toolbar"], before);
+    click_on(cx, "settings-toolbar-JSON");
+    press(cx, "secondary-a");
+    cx.simulate_input(r#"{"enabled":false}"#);
+    repaint(cx);
+    click_on(cx, "settings-toolbar-overwrite");
+    assert_eq!(saved(&setup)["editing_toolbar"], before);
+    click_on(cx, "settings-toolbar-overwrite");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+}
+
+#[gpui::test]
+fn toolbar_status_appearance_and_focus(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config};
+    use olivin_ui::IconName;
+    let config = Config {
+        layout: vec![
+            Button::new("toolbar:note", IconName::ScreenFull),
+            Button::new("toolbar:workspace", IconName::Layout),
+        ],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "one")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    click_on(cx, "toolbar-status");
+    click_on(cx, "toolbar-menu-4");
+    click_on(cx, "settings-toolbar-Tiny");
+    assert_eq!(saved(&setup)["editing_toolbar"]["top"]["style"], "Tiny");
+    press(cx, "escape");
+    click_on(cx, "toolbar-top-0");
+    press(cx, "escape");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-status");
+    click_on(cx, "toolbar-menu-0");
+    assert_eq!(saved(&setup)["editing_toolbar"]["enabled"], false);
+}
+
+#[gpui::test]
+fn toolbar_custom_clipboard_and_image_link(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config, Recipe};
+    use olivin_ui::IconName;
+    let mut button = Button::new("custom:braces", IconName::Edit);
+    button.name = "Braces".into();
+    let recipe =
+        Recipe { button: button.clone(), before: "{".into(), after: "}".into(), clipboard: true, ..Default::default() };
+    let config = Config {
+        layout: vec![button, Button::new("toolbar:link", IconName::Link)],
+        custom: vec![recipe],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("text".into())));
+    click_on(cx, "toolbar-top-0");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "{text}");
+    cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_string("https://example.com".into())));
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-Image");
+    click_on(cx, "toolbar-Fit width");
+    press(cx, "secondary-enter");
+    assert_eq!(text(cx, &setup.workspace).unwrap(), "![{text}|100%](https://example.com)");
+}
+
+#[gpui::test]
+fn toolbar_palette_and_callout(cx: &mut TestAppContext) {
+    use crate::workspace::toolbar::{Button, Config};
+    use olivin_ui::IconName;
+    let config = Config {
+        layout: vec![
+            Button::new("toolbar:font", IconName::SymbolColor),
+            Button::new("toolbar:callout", IconName::Info),
+        ],
+        ..Default::default()
+    };
+    let (setup, cx) = setup_from(cx, &[("a.md", "one")], &["a.md"], Some(json!({"editing_toolbar":config})));
+    press(cx, "secondary-a");
+    let pos = bounds(cx, "toolbar-top-0").center();
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-brush");
+    let other = bounds(cx, "toolbar-top-1").center();
+    cx.simulate_mouse_move(other, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_mouse_move(pos, None, Modifiers::none());
+    repaint(cx);
+    click_on(cx, "toolbar-swatch-0");
+    assert_ne!(saved(&setup)["editing_toolbar"]["font"], config.font);
+    press(cx, "secondary-a");
+    click_on(cx, "toolbar-top-1");
+    click_on(cx, "toolbar-fold");
+    click_on(cx, "toolbar-apply");
+    assert!(text(cx, &setup.workspace).unwrap().starts_with("> [!note]"));
+}
+
+#[gpui::test]
 fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
     let (agents, cx) = setup_agents(cx);
     let view = open_settings(cx, &agents.setup);
@@ -167,6 +310,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
             &[
                 ("general", Section::General),
                 ("editor", Section::Editor),
+                ("editing-toolbar", Section::Toolbar),
                 ("files", Section::Files),
                 ("appearance", Section::Appearance),
                 ("interface", Section::Interface),
@@ -1542,13 +1686,11 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     cx.simulate_input("tab");
     repaint(cx);
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
-    assert_eq!(titles.len(), 24);
-    assert!(
-        titles.iter().all(|id| id.starts_with("workspace:")
-            || *id == "bookmarks:bookmark-current-view"
-            || *id == "editor:insert-table"),
-        "{titles:?}"
-    );
+    assert!(titles.contains(&"toolbar:to-table") && titles.contains(&"toolbar:to-list"));
+    let mut tabs =
+        titles.iter().filter(|id| !matches!(**id, "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table"));
+    assert_eq!(tabs.clone().count(), 23);
+    assert!(tabs.all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"), "{titles:?}");
 
     press(cx, "secondary-a");
     cx.simulate_input("shift");

@@ -39,6 +39,8 @@ mod general;
 mod hotkeys;
 #[path = "settings_interface.rs"]
 mod interface;
+#[path = "settings_toolbar.rs"]
+mod toolbar;
 
 pub(crate) use agents::AgentsInitial;
 #[cfg(test)]
@@ -84,6 +86,7 @@ pub(crate) enum SettingsEvent {
     StartupNotice(bool),
     ModeInStatus(bool),
     FileIcons(bool),
+    Toolbar(Box<crate::workspace::toolbar::Config>),
     InlineTitle(bool),
     FocusNewTabs(bool),
     RibbonButton { name: &'static str, shown: bool },
@@ -133,6 +136,7 @@ pub(crate) struct Initial {
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub mode_in_status: bool,
     pub file_icons: bool,
+    pub editing_toolbar: crate::workspace::toolbar::Config,
     pub inline_title: bool,
     pub focus_new_tabs: bool,
     pub theme: ThemeMode,
@@ -164,6 +168,7 @@ pub(crate) struct Initial {
 pub(crate) enum Section {
     General,
     Editor,
+    Toolbar,
     Files,
     Appearance,
     Interface,
@@ -184,9 +189,10 @@ enum Group {
 }
 
 type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
-const SECTIONS: [SectionEntry; 13] = [
+const SECTIONS: [SectionEntry; 14] = [
     (Section::General, "general", "General", IconName::Info, Group::Options),
     (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
+    (Section::Toolbar, "editing-toolbar", "Editing toolbar", IconName::Bold, Group::Options),
     (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
     (Section::Appearance, "appearance", "Appearance", IconName::ColorMode, Group::Options),
     (Section::Interface, "interface", "Interface", IconName::Window, Group::Options),
@@ -494,6 +500,7 @@ pub(crate) struct SettingsView {
     ribbon_hidden: BTreeSet<&'static str>,
     mode_in_status: bool,
     file_icons: bool,
+    toolbar: toolbar::Page,
     inline_title: bool,
     focus_new_tabs: bool,
     theme: ThemeMode,
@@ -576,6 +583,7 @@ impl SettingsView {
             ribbon_hidden: initial.ribbon_hidden,
             mode_in_status: initial.mode_in_status,
             file_icons: initial.file_icons,
+            toolbar: toolbar::Page::new(initial.editing_toolbar, cx),
             inline_title: initial.inline_title,
             focus_new_tabs: initial.focus_new_tabs,
             theme: initial.theme,
@@ -1079,6 +1087,7 @@ impl SettingsView {
         match section {
             Section::General => self.general_items(cx),
             Section::Editor => self.editor_items(cx),
+            Section::Toolbar => self.toolbar_items(window, cx),
             Section::Files => self.files_items(window, cx),
             Section::Appearance => self.appearance_items(window, cx),
             Section::Interface => self.interface_items(cx),
