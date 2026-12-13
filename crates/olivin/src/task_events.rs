@@ -49,7 +49,9 @@ impl TaskState {
     }
 }
 
-fn replace_lines(text: &str, changes: &BTreeMap<usize, (String, String)>) -> Option<Edit> {
+pub(super) type Changes = BTreeMap<usize, (String, String)>;
+
+pub(super) fn replace_lines(text: &str, changes: &Changes) -> Option<Edit> {
     let mut offset = 0;
     let mut edits = Vec::new();
     for (number, raw) in text.split_inclusive('\n').enumerate() {
@@ -178,15 +180,7 @@ impl Workspace {
                 .join("\n");
             grouped.entry(r.path).or_default().insert(r.line, (r.text, text));
         }
-        let planned = grouped
-            .into_iter()
-            .map(|(path, changes)| {
-                let text = self.task_source(&path, cx)?;
-                let edit = replace_lines(&text, &changes)?;
-                Some((path, text, edit))
-            })
-            .collect();
-        self.apply_task_edits(planned, cx);
+        self.apply_line_changes(grouped, false, cx);
     }
 
     pub(super) fn edit_task_notes(&mut self, edits: Vec<(VaultPath, TaskNote)>, cx: &mut Context<Self>) {
@@ -211,7 +205,7 @@ impl Workspace {
         self.apply_task_edits(planned, cx);
     }
 
-    fn apply_task_edits(&mut self, planned: Option<Vec<(VaultPath, String, Edit)>>, cx: &mut Context<Self>) {
+    pub(super) fn apply_task_edits(&mut self, planned: Option<Vec<(VaultPath, String, Edit)>>, cx: &mut Context<Self>) {
         let Some(planned) = planned else { return self.report("Task changed; refresh and try again", cx) };
         for (path, mut text, edit) in planned {
             if let Some(tab) = self.tab_of(&Target::File(path.clone())).and_then(|i| self.tabs.get(i))
