@@ -85,6 +85,9 @@ impl Workspace {
 
     pub(super) fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
         self.open_editor(path)
+            .or_else(|| {
+                self.tabs.iter().filter(|tab| tab.path() == Some(path)).find_map(|tab| tab.kanban_source.as_ref())
+            })
             .map(|view| view.read(cx).text())
             .or_else(|| self.passages.pending.get(path).map(|pending| pending.text.as_str()))
     }

@@ -84,6 +84,10 @@ impl Switcher {
         matches!(self.form, Form::Quick)
     }
 
+    pub(crate) fn boards(cx: &mut Context<Self>) -> Self {
+        Self::with_form(Form::Templates, "Move card to board…".into(), String::new(), cx)
+    }
+
     pub(crate) fn templates(cx: &mut Context<Self>) -> Self {
         Self::with_form(Form::Templates, "Insert template…".into(), String::new(), cx)
     }

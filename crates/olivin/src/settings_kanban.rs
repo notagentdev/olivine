@@ -1,26 +1,32 @@
-//! The settings page "Kanban" (`docs/contracts.md`, "Stage 13", global Kanban settings). Declared by the
-//! orchestrator; the Kanban app worker fills it.
+//! Global Kanban preferences share the board's form, including resets to defaults.
 
-use gpui::{Context, Window};
+use gpui::{AppContext, Context, Entity, IntoElement, Window};
+use olivin_kanban_view::preferences::{PreferencesEvent, PreferencesForm};
 
-use super::{Item, SettingsView};
-use crate::settings::Features;
+use super::{Item, SettingsEvent, SettingsView};
+use crate::settings::{Feature, Features};
 
-/// The state of the page (text fields, open editors). Declared by the orchestrator; the worker fills it.
-pub(super) struct Page {}
+pub(super) struct Page {
+    form: Entity<PreferencesForm>,
+}
 
 impl Page {
-    pub(super) fn new(_features: &Features, _window: &mut Window, _cx: &mut Context<SettingsView>) -> Self {
-        Self {}
-    }
-
-    fn items(&self, _window: &Window, _cx: &mut Context<SettingsView>) -> Vec<Item> {
-        Vec::new()
+    pub(super) fn new(features: &Features, _window: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let form = cx.new(|cx| PreferencesForm::new(features.kanban.clone(), cx));
+        cx.subscribe(&form, |this, _, event, cx| {
+            if let PreferencesEvent::Changed { values, .. } = event {
+                this.features.kanban.clone_from(values);
+                cx.emit(SettingsEvent::Feature(Feature::Kanban, values.clone()));
+                cx.notify();
+            }
+        })
+        .detach();
+        Self { form }
     }
 }
 
 impl SettingsView {
-    pub(super) fn kanban_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
-        self.kanban_page.items(window, cx)
+    pub(super) fn kanban_items(&self, _window: &Window, _cx: &mut Context<Self>) -> Vec<Item> {
+        vec![Item::Custom(self.kanban_page.form.clone().into_any_element())]
     }
 }
