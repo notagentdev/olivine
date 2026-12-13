@@ -81,6 +81,7 @@ pub struct Annotation {
     /// The quadrilaterals of a markup annotation, as rectangles.
     pub quads: Vec<PdfRect>,
     pub contents: Option<String>,
+    pub author: Option<String>,
     /// RGB 0..=1.
     pub color: Option<[f32; 3]>,
 }

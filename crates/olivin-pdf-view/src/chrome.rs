@@ -16,10 +16,19 @@ use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, icon_b
 
 use crate::{PdfEvent, PdfView, surface};
 
+#[derive(Default, Debug, PartialEq)]
+enum Tab {
+    #[default]
+    Thumbnails,
+    Outline,
+    Annotations,
+}
+
 #[derive(Default)]
 pub struct State {
     sidebar: bool,
-    outline: bool,
+    tab: Tab,
+    kind: Option<String>,
     thumbnails: UniformListScrollHandle,
     shown_page: Option<usize>,
     display: bool,
@@ -50,7 +59,7 @@ impl Field {
 pub fn show_outline(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) {
     if !view.options.embedded && !view.session.outline().is_empty() {
         view.chrome.sidebar = true;
-        view.chrome.outline = true;
+        view.chrome.tab = Tab::Outline;
         cx.notify();
     }
 }
@@ -58,7 +67,7 @@ pub fn show_outline(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView
 pub fn show_thumbnails(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) {
     if !view.options.embedded {
         view.chrome.sidebar = true;
-        view.chrome.outline = false;
+        view.chrome.tab = Tab::Thumbnails;
         view.chrome.shown_page = None;
         cx.notify();
     }
@@ -323,8 +332,9 @@ pub fn toolbar(view: &mut PdfView, window: &mut Window, cx: &mut Context<PdfView
             d.child(button("Sidebar", IconName::LayoutSidebarLeft, cx, |v, w, cx| {
                 if v.chrome.sidebar {
                     close_sidebar(v, w, cx);
-                } else if v.chrome.outline {
-                    show_outline(v, w, cx);
+                } else if v.chrome.tab != Tab::Thumbnails {
+                    v.chrome.sidebar = true;
+                    cx.notify();
                 } else {
                     show_thumbnails(v, w, cx);
                 }
@@ -477,28 +487,99 @@ fn thumbnails(view: &mut PdfView, current: usize, cx: &Context<PdfView>) -> AnyE
     .into_any_element()
 }
 
+fn annotations(view: &PdfView, cx: &Context<PdfView>) -> AnyElement {
+    let t = theme(cx);
+    let mut list = div().id("annotations").flex_1().overflow_y_scroll();
+    let mut kinds = std::collections::BTreeSet::new();
+    for page in 0..view.session.pages().len() {
+        for mark in view.session.annotations(page) {
+            kinds.insert(&mark.kind);
+            if view.chrome.kind.as_ref().is_some_and(|kind| kind != &mark.kind) {
+                continue;
+            }
+            let id = mark.id;
+            let number = page + 1;
+            let fragment = Fragment { page: Some(number), annotation: Some(id), ..Default::default() };
+            let link = fragment.clone();
+            list = list.child(
+                div()
+                    .id(("annotation", id as usize))
+                    .debug_selector(|| format!("annotation-{id}"))
+                    .p_2()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(t.surface_hover))
+                    .child(format!("{} · Page {number}", mark.kind))
+                    .children(mark.contents.clone().map(|text| div().text_color(t.text).child(text)))
+                    .children(mark.author.clone().map(|author| div().child(author)))
+                    .on_click(cx.listener(move |v, _, _, cx| v.open_fragment(fragment.clone(), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |v, e: &gpui::MouseDownEvent, _, cx| {
+                            v.chrome.copy =
+                                Some((e.position, link.clone(), format!("{}, page {number}", v.file), "Copy link"));
+                            cx.stop_propagation();
+                            cx.notify();
+                        }),
+                    ),
+            );
+        }
+    }
+    let mut filters = div().flex().flex_wrap();
+    for kind in kinds {
+        let active = view.chrome.kind.as_ref() == Some(kind);
+        let kind = kind.clone();
+        filters = filters.child(
+            div()
+                .id(gpui::SharedString::from(kind.clone()))
+                .debug_selector(|| format!("filter-{kind}"))
+                .cursor_pointer()
+                .p_1()
+                .hover(|s| s.bg(t.surface_hover))
+                .when(active, |d| d.text_color(t.accent_text))
+                .child(kind.clone())
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    v.chrome.kind = (!active).then(|| kind.clone());
+                    cx.notify();
+                })),
+        );
+    }
+    div().flex().flex_col().flex_1().min_h_0().child(filters).child(list).into_any_element()
+}
+
 pub fn sidebar(view: &mut PdfView, _: &mut Window, cx: &mut Context<PdfView>) -> Option<AnyElement> {
     if !view.chrome.sidebar || view.options.embedded {
         return None;
     }
     let current = surface::current_page(view).unwrap_or_default();
-    let outline_mode = view.chrome.outline && !view.session.outline().is_empty();
-    let list = if outline_mode { outline(view, current, cx) } else { thumbnails(view, current, cx) };
+    let list = match view.chrome.tab {
+        Tab::Outline => outline(view, current, cx),
+        Tab::Thumbnails => thumbnails(view, current, cx),
+        Tab::Annotations => annotations(view, cx),
+    };
     let t = theme(cx);
     let tabs = div()
         .flex()
+        .flex_wrap()
         .flex_none()
         .justify_center()
         .py(px(4.))
         .child(
             row("Thumbnails", false, cx)
-                .when(!outline_mode, |d| d.text_color(t.text))
+                .when(view.chrome.tab == Tab::Thumbnails, |d| d.text_color(t.text))
                 .on_click(cx.listener(|v, _, w, cx| show_thumbnails(v, w, cx))),
         )
         .child(
             row("Outline", false, cx)
-                .when(outline_mode, |d| d.text_color(t.text))
+                .when(view.chrome.tab == Tab::Outline, |d| d.text_color(t.text))
                 .on_click(cx.listener(|v, _, w, cx| show_outline(v, w, cx))),
+        )
+        .child(
+            row("Annotations", false, cx).when(view.chrome.tab == Tab::Annotations, |d| d.text_color(t.text)).on_click(
+                cx.listener(|v, _, _, cx| {
+                    v.chrome.tab = Tab::Annotations;
+                    cx.notify();
+                }),
+            ),
         );
     let panel = div()
         .flex()

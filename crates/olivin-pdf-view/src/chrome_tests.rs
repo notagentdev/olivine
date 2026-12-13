@@ -10,7 +10,11 @@ fn document() -> Vec<u8> {
     let text = pdf.add_object(Stream::new(dictionary! {}, b"BT /F1 14 Tf 10 60 Td (Hi hi hill) Tj ET".to_vec()));
     let first = pdf.add_object(dictionary! {"Type"=>"Page", "Parent"=>pages, "Contents"=>text,
     "Resources"=>dictionary! {"Font"=>dictionary! {"F1"=>font}}});
-    let last = pdf.add_object(dictionary! {"Type"=>"Page", "Parent"=>pages});
+    let note = pdf.add_object(dictionary! {"Subtype"=>"Text", "Rect"=>vec![20.into(),480.into(),80.into(),520.into()],
+    "T"=>lopdf::text_string("Ana"), "Contents"=>lopdf::text_string("Read this")});
+    let mark =
+        pdf.add_object(dictionary! {"Subtype"=>"Highlight", "Rect"=>vec![20.into(),80.into(),80.into(),120.into()]});
+    let last = pdf.add_object(dictionary! {"Type"=>"Page", "Parent"=>pages,"Annots"=>vec![note.into(),mark.into()]});
     pdf.objects.insert(
         pages,
         dictionary! {"Type"=>"Pages", "Kids"=>vec![first.into(),last.into()], "Count"=>2,
@@ -133,14 +137,25 @@ fn sidebar_switch_jump_and_copy_links(cx: &mut TestAppContext) {
     r.right("thumb-1");
     r.click("Copy page link");
     r.click("Outline");
-    assert!(r.read(|v| v.chrome.outline));
+    assert!(r.read(|v| v.chrome.tab == Tab::Outline));
     r.click("section-0");
     assert_eq!(r.read(surface::current_page), Some(0));
     r.right("section-0");
     r.click("Copy section link");
     assert_eq!(*copies.borrow(), ["[[Book.pdf#page=2|Book, page 2]]", "[[Book.pdf#page=1|Intro]]"]);
+    r.click("Annotations");
+    assert!(r.read(|v| v.session.annotations(1).first().unwrap().author.as_deref() == Some("Ana")));
+    r.click("filter-Text");
+    assert!(r.read(|v| v.chrome.kind.as_deref() == Some("Text")));
+    r.click("annotation-5");
+    assert_eq!(r.read(surface::current_page), Some(1));
+    r.right("annotation-5");
+    r.click("Copy link");
+    assert_eq!(copies.borrow().last().unwrap(), "[[Book.pdf#page=2&annotation=5R|Book, page 2]]");
+    r.click("filter-Text");
+    assert!(r.read(|v| v.chrome.kind.is_none()));
     r.click("Thumbnails");
-    assert!(!r.read(|v| v.chrome.outline));
+    assert!(r.read(|v| v.chrome.tab == Tab::Thumbnails));
     r.click("Sidebar");
     assert!(!r.read(|v| v.chrome.sidebar));
 }

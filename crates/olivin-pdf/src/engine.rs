@@ -297,7 +297,16 @@ impl Document {
                     .collect();
                 let color = mark.get_deref(b"C", &self.objects).ok().and_then(color);
                 let contents = mark.get_deref(b"Contents", &self.objects).and_then(decode_text_string).ok();
-                Annotation { id, kind: String::from_utf8_lossy(kind).into_owned(), rect, quads, contents, color }
+                let author = mark.get_deref(b"T", &self.objects).and_then(decode_text_string).ok();
+                Annotation {
+                    id,
+                    kind: String::from_utf8_lossy(kind).into_owned(),
+                    rect,
+                    quads,
+                    contents,
+                    author,
+                    color,
+                }
             })
             .collect()
     }
