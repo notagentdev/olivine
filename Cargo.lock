@@ -4929,6 +4929,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-task-view"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "gpui",
+ "olivin-core",
+ "olivin-editor",
+ "olivin-tasks",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-tasks"
 version = "0.1.0"
 dependencies = [

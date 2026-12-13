@@ -773,6 +773,18 @@ table. The list layout: lanes one below the other, full width with `full-list-la
 "Base: table". The board settings dialog: the modal of the settings page, 640 wide (c), each row with
 "Inherit" as a plain button at its right when the board sets the key.
 
+**Tasks.** A task row (results of a `tasks` fence, the quick search, the task note list): 28 high (c), the box of
+a task (16, as in the editor; a custom status shows its character in `text_muted` inside the box), the description
+in `text` at `FONT_UI_SMALL`, then its fields in `text_muted` at `FONT_UI_SMALLER`: priority as its emoji, dates as
+`Calendar` 14 and the date, recurrence as `Refresh` 14; an overdue due date in `error`, today in `warning`. Under
+the mouse `surface_hover` and at the right end the edit (`Edit`) and postpone (`ArrowRight`) icon buttons. A group
+head: as "Base: table" groups. Columns of results and the task note Kanban: "Base: kanban", a column 280 wide (c).
+The two dialogs: the modal of the settings page, 560 wide (c), fields one below the other with their labels in
+`text_muted` at `FONT_UI_SMALL` at the left, 120 wide (c). The calendar: a grid of `border` lines of 1; the day
+number in `text_muted` at `FONT_UI_SMALLER`, today in `accent_text`; an event a block of `RADIUS_S` with fill
+`accent` at 20 % and text in `text`; a pattern occurrence the same with a dashed border and 70 % opacity; the hour
+rows 48 high (c); the line of now 2 in `error`.
+
 **About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
 `border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
 picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in
