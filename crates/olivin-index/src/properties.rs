@@ -43,6 +43,10 @@ pub(crate) struct IndexedProperty {
     pub(crate) lower_values: Vec<String>,
 }
 
+pub(crate) fn aliases(facts: &[IndexedProperty]) -> impl Iterator<Item = &str> {
+    facts.iter().filter(|fact| fact.lower == "aliases").flat_map(|fact| fact.values.iter().map(String::as_str))
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct PropertyIndex {
     by_note: BTreeMap<VaultPath, Arc<Vec<IndexedProperty>>>,
@@ -96,7 +100,9 @@ impl SearchIndex {
         if facts == self.data.property_index.for_note(path) {
             return;
         }
-        let index = &mut Arc::make_mut(&mut self.data).property_index;
+        let data = Arc::make_mut(&mut self.data);
+        data.update_ranked_aliases(path, &facts);
+        let index = &mut data.property_index;
         index.remove(path);
         if facts.is_empty() {
             return;
