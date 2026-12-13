@@ -1,10 +1,13 @@
 //! Eisenhower matrix over the host's task note snapshot.
 use crate::{ColorBy, TaskEvent, board::Ghost};
 use chrono::NaiveDate;
-use gpui::{App, Context, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, Window, div, prelude::*, px};
+use gpui::{
+    App, Axis, Context, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, ScrollHandle, Window, div,
+    prelude::*, px,
+};
 use olivin_core::VaultPath;
 use olivin_tasks::TaskNote;
-use olivin_ui::{FONT_UI_SMALL, RADIUS_M, theme};
+use olivin_ui::{FONT_UI_SMALL, RADIUS_M, scrollbar, theme};
 
 type Note = (VaultPath, TaskNote);
 
@@ -15,6 +18,7 @@ pub struct Matrix {
     color_by: ColorBy,
     focus: FocusHandle,
     revision: u64,
+    scrolls: [[ScrollHandle; 2]; 2],
 }
 
 #[derive(Clone)]
@@ -36,7 +40,15 @@ fn quadrant(note: &TaskNote, today: NaiveDate) -> (bool, bool) {
 
 impl Matrix {
     pub fn new(notes: Vec<Note>, today: NaiveDate, color_by: ColorBy, cx: &mut Context<Self>) -> Self {
-        Self { open_on_click: false, notes, today, color_by, focus: cx.focus_handle(), revision: 0 }
+        Self {
+            open_on_click: false,
+            notes,
+            today,
+            color_by,
+            focus: cx.focus_handle(),
+            revision: 0,
+            scrolls: Default::default(),
+        }
     }
 
     pub fn set_notes(&mut self, notes: Vec<Note>, today: NaiveDate, color_by: ColorBy, cx: &mut Context<Self>) {
@@ -47,7 +59,7 @@ impl Matrix {
         cx.notify();
     }
 
-    fn cell(&self, important: bool, urgent: bool, cx: &Context<Self>) -> impl IntoElement {
+    fn cell(&self, important: bool, urgent: bool, scroll: &ScrollHandle, cx: &Context<Self>) -> impl IntoElement {
         let t = theme(cx);
         let title = match (important, urgent) {
             (true, true) => "Important · Urgent",
@@ -58,9 +70,8 @@ impl Matrix {
         let mut cell = div()
             .id(title)
             .debug_selector(move || title.into())
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
+            .track_scroll(scroll)
             .flex()
             .flex_col()
             .gap(px(6.))
@@ -68,7 +79,7 @@ impl Matrix {
             .overflow_y_scroll()
             .border_1()
             .border_color(t.border)
-            .child(div().font_weight(FontWeight::BOLD).child(title))
+            .child(div().flex_none().font_weight(FontWeight::BOLD).child(title))
             .drag_over::<Drag>(|s, _, _, cx| s.bg(theme(cx).surface_hover).border_color(theme(cx).accent))
             .on_drop(cx.listener(move |this, drag: &Drag, _, cx| {
                 if drag.owner != cx.entity_id() || drag.revision != this.revision {
@@ -115,7 +126,11 @@ impl Matrix {
                     .on_drag(drag, move |_, _, _, cx| cx.new(|_| Ghost(label.clone()))),
             );
         }
-        cell
+        div().id(title).relative().flex_1().min_w_0().h_full().child(cell).child(scrollbar(
+            "cell-bar",
+            Axis::Vertical,
+            scroll,
+        ))
     }
 }
 
@@ -136,13 +151,13 @@ impl Render for Matrix {
             .bg(t.background)
             .text_color(t.text)
             .text_size(FONT_UI_SMALL)
-            .children([true, false].map(|important| {
+            .children([true, false].into_iter().zip(&self.scrolls).map(|(important, [urgent, later])| {
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .child(self.cell(important, true, cx))
-                    .child(self.cell(important, false, cx))
+                    .child(self.cell(important, true, urgent, cx))
+                    .child(self.cell(important, false, later, cx))
             }))
     }
 }

@@ -9,7 +9,7 @@ use olivin_kanban::{
     projection::{self, CardFacts},
     settings::{self, InsertionMethod, MetadataPosition, NewLineTrigger, Settings, Swimlanes, TagAction},
 };
-use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, IconName as Icon, RADIUS_M, RADIUS_S, icon, icon_button, theme};
+use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, IconName as Icon, RADIUS_M, RADIUS_S, icon, icon_button, scrollbar, theme};
 use std::{
     collections::{BTreeMap, BTreeSet},
     ops::Range,
@@ -29,7 +29,8 @@ pub struct State {
     active_row: String,
     sorts: BTreeMap<usize, (Sort, bool)>,
     scroll: ScrollHandle,
-    stacks: BTreeMap<usize, ScrollHandle>,
+    stacks: BTreeMap<(usize, String), ScrollHandle>,
+    menu_scroll: ScrollHandle,
     hovered: Option<(Address, olivin_editor::HoveredLink)>,
     new_tab: bool,
     started: bool,
@@ -50,6 +51,7 @@ struct Form {
     anchor: ScrollAnchor,
 }
 struct Picker {
+    scroll: ScrollHandle,
     range: Range<usize>,
     day: NaiveDate,
     time: Option<String>,
@@ -162,12 +164,8 @@ impl KanbanView {
         })
         .detach();
         let handle = match target {
-            Target::NewCard((i, _)) | Target::Card((i, _))
-                if self.board.format == BoardFormat::Board
-                    && self.settings.swimlanes == Swimlanes::None
-                    && !self.settings.lane_wrap =>
-            {
-                self.board_state.stacks.entry(i).or_default().clone()
+            Target::NewCard((i, _)) | Target::Card((i, _)) if self.board.format == BoardFormat::Board => {
+                self.board_state.stacks.entry((i, self.board_state.active_row.clone())).or_default().clone()
             }
             _ => self.board_state.scroll.clone(),
         };
@@ -247,6 +245,7 @@ impl KanbanView {
     }
 
     fn popup(&mut self, menu: Menu, window: &mut Window, cx: &mut Context<Self>) {
+        self.board_state.menu_scroll.set_offset(Point::default());
         self.board_state.menu = Some(menu);
         window.focus(&self.focus);
         cx.notify();
@@ -462,6 +461,7 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .gap_0()
         .w(px(260.))
         .max_h(relative(0.9))
+        .track_scroll(&view.board_state.menu_scroll)
         .overflow_y_scroll()
         .bg(theme(cx).surface)
         .p(px(8.))
@@ -627,6 +627,7 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
         .occlude()
         .bg(theme(cx).scrim)
         .child(list.child(option(if matches!(menu, Menu::Tags) { "Done" } else { "Cancel" }, cx, |_, _, _| {})))
+        .child(scrollbar("actions-bar", Axis::Vertical, &view.board_state.menu_scroll))
 }
 
 fn typed_picker(editor: &Editor, s: &Settings) -> Option<Picker> {
@@ -642,7 +643,13 @@ fn typed_picker(editor: &Editor, s: &Settings) -> Option<Picker> {
     } else {
         return None;
     };
-    Some(Picker { range: end - word.len()..end, day: Local::now().date_naive(), time, selected: 0 })
+    Some(Picker {
+        scroll: ScrollHandle::new(),
+        range: end - word.len()..end,
+        day: Local::now().date_naive(),
+        time,
+        selected: 0,
+    })
 }
 fn times(prefix: &str, s: &Settings) -> Vec<String> {
     (0..96)
@@ -664,7 +671,8 @@ impl KanbanView {
         let range = if time { facts.time } else { facts.date }.map_or(end..end, |t| t.range);
         self.start(Target::Card(at), w, cx);
         if let Some(form) = &mut self.board_state.form {
-            form.picker = Some(Picker { range, day, time: time.then(String::new), selected: 0 });
+            form.picker =
+                Some(Picker { scroll: ScrollHandle::new(), range, day, time: time.then(String::new), selected: 0 });
         }
     }
     fn choose(&mut self, cx: &mut Context<Self>) {
@@ -695,6 +703,7 @@ impl KanbanView {
                     .selected
                     .saturating_add_signed(delta.signum() as isize)
                     .min(times(prefix, &self.settings).len().saturating_sub(1));
+                p.scroll.scroll_to_item(p.selected);
             } else {
                 p.day = if delta == 30 {
                     p.day.checked_add_months(Months::new(1))
@@ -725,7 +734,7 @@ impl KanbanView {
 fn picker_element(p: &Picker, s: &Settings, cx: &mut Context<KanbanView>) -> Div {
     let mut panel = frame(cx).absolute().top(px(42.)).right(px(12.)).w(px(256.)).occlude().shadow_lg();
     if let Some(prefix) = &p.time {
-        let mut items = column().gap_0().id("times").max_h(px(280.)).overflow_y_scroll();
+        let mut items = column().gap_0().id("times").max_h(px(280.)).overflow_y_scroll().track_scroll(&p.scroll);
         for (i, t) in times(prefix, s).into_iter().enumerate() {
             items = items.child(
                 button(t, cx).flex_shrink_0().when(i == p.selected, |d| d.bg(theme(cx).selection)).on_click(
@@ -738,7 +747,7 @@ fn picker_element(p: &Picker, s: &Settings, cx: &mut Context<KanbanView>) -> Div
                 ),
             );
         }
-        return panel.child(items);
+        return panel.child(items).child(scrollbar("times-bar", Axis::Vertical, &p.scroll));
     }
     panel = panel.child(
         row()
@@ -1181,7 +1190,6 @@ fn lane_element(
 ) -> Stateful<Div> {
     let t = theme(cx).clone();
     let list = view.board.format == BoardFormat::List;
-    let scroll_stack = !list && members.is_none() && !view.settings.lane_wrap;
     let compact = view.settings.new_card_insertion_method == InsertionMethod::PrependCompact;
     let count = lane.cards.len();
     let collapsed = ops::collapsed(&view.board, i).unwrap_or_default();
@@ -1195,7 +1203,9 @@ fn lane_element(
         .rounded(RADIUS_M)
         .w(px(view.settings.lane_width as f32))
         .when(list && view.settings.full_list_lane_width, |d| d.w_full())
-        .when(scroll_stack, |d| d.max_h_full())
+        .relative()
+        .when(!list && members.is_none(), |d| d.max_h_full())
+        .when(members.is_some(), |d| d.max_h(px(600.)))
         .drag_over::<CardDrag>(move |d, _, _, _| d.bg(t.surface_hover));
     let chevron = icon_button("collapse", if collapsed { Icon::ChevronRight } else { Icon::ChevronDown }, cx)
         .debug_selector(|| format!("collapse-{i}"))
@@ -1258,9 +1268,10 @@ fn lane_element(
     } else {
         lane_box = lane_box.child(draggable(head, i, &lane.title, cx));
     }
-    let handle = view.board_state.stacks.entry(i).or_default().clone();
-    let mut stack = column().id("stack").min_h(px(18.)).when(scroll_stack, |d| {
-        d.overflow_y_scroll().track_scroll(&handle).on_drag_move::<CardDrag>(move |e, w, _| scroll_edge(&handle, e, w))
+    let handle = view.board_state.stacks.entry((i, group.to_owned())).or_default().clone();
+    let mut stack = column().id("stack").min_h(px(18.)).when(!list, |d| {
+        let drag = handle.clone();
+        d.overflow_y_scroll().track_scroll(&handle).on_drag_move::<CardDrag>(move |e, w, _| scroll_edge(&drag, e, w))
     });
     for j in 0..=count {
         let at = (i, j);
@@ -1290,7 +1301,10 @@ fn lane_element(
             .child("New")
             .on_click(cx.listener(move |v, _, w, cx| v.start(Target::NewCard(new), w, cx)));
     }
-    lane_box = lane_box.child(stack).child(card_drop(foot, (i, count), group, cx));
+    lane_box = lane_box
+        .child(stack)
+        .when(!list, |d| d.child(scrollbar("stack-bar", Axis::Vertical, &handle)))
+        .child(card_drop(foot, (i, count), group, cx));
     lane_drop(lane_box, i, list, cx)
 }
 
@@ -1312,6 +1326,7 @@ fn swimlanes(view: &mut KanbanView, mut body: Stateful<Div>, cx: &mut Context<Ka
         }
     }
     view.board_state.readers.retain(|(at, key), _| groups.get(key).is_some_and(|members| members.contains(at)));
+    view.board_state.stacks.retain(|(i, key), _| *i < lanes.len() && (key.is_empty() || groups.contains_key(key)));
     let empty = groups.remove("").unwrap_or_default();
     for (group, members) in groups.into_iter().chain([(String::new(), empty)]) {
         let title = match (tags, group.is_empty()) {
@@ -1425,7 +1440,14 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
         .text_size(FONT_UI_SMALL)
         .text_color(theme(cx).text)
         .child(header(view, cx))
-        .child(body);
+        .child(body)
+        .when(view.board.format != BoardFormat::Table, |d| {
+            d.child(scrollbar("lanes-x", Axis::Horizontal, &view.board_state.scroll)).child(scrollbar(
+                "lanes-y",
+                Axis::Vertical,
+                &view.board_state.scroll,
+            ))
+        });
     if view.preferences.is_none() {
         root = root
             .capture_key_down(cx.listener(|v, e: &KeyDownEvent, w, cx| match e.keystroke.key.as_str() {

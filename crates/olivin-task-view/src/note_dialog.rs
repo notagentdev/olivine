@@ -12,7 +12,7 @@ use olivin_tasks::{
     rrule::{self, Action, Rule},
     time,
 };
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_M, RADIUS_S, scrollbar, theme};
 use std::{
     collections::{BTreeMap, HashSet},
     ops::Range,
@@ -87,6 +87,8 @@ pub struct TaskNoteDialog {
     chosen: Option<NaiveDate>,
     form: Form,
     page: usize,
+    fields_scroll: ScrollHandle,
+    suggestions_scroll: ScrollHandle,
     editors: BTreeMap<String, Entity<Editor>>,
     raw: Entity<Editor>,
     parsed: Captured,
@@ -168,6 +170,8 @@ impl TaskNoteDialog {
             chosen: None,
             form: standard_form(),
             page: 0,
+            fields_scroll: ScrollHandle::new(),
+            suggestions_scroll: ScrollHandle::new(),
             editors: BTreeMap::new(),
             raw,
             parsed: Captured::default(),
@@ -988,7 +992,13 @@ impl TaskNoteDialog {
             view = view.child(div().child(styled));
         }
         if !self.suggestions.is_empty() {
-            let mut list = div().id("suggestions").max_h(px(126.)).overflow_y_scroll().flex().flex_col();
+            let mut list = div()
+                .id("suggestions")
+                .track_scroll(&self.suggestions_scroll)
+                .max_h(px(126.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col();
             for (i, item) in self.suggestions.iter().enumerate() {
                 list = list.child(
                     button(format!("choice-{i}"), item.label.clone(), cx, move |this, cx| this.choose(i, cx))
@@ -996,7 +1006,11 @@ impl TaskNoteDialog {
                         .when(i == self.selected, |b| b.bg(t.selection)),
                 );
             }
-            view = view.child(list);
+            view = view.relative().child(list).child(scrollbar(
+                "suggestions-bar",
+                Axis::Vertical,
+                &self.suggestions_scroll,
+            ));
         }
         view
     }
@@ -1071,13 +1085,21 @@ impl Render for TaskNoteDialog {
             tabs = tabs.child(
                 button(format!("page-{name}"), name.clone(), cx, move |this, _| {
                     this.page = i;
+                    this.fields_scroll.set_offset(Point::default());
                     this.suggestions.clear();
                 })
                 .when(i == self.page, |b| b.text_color(theme(cx).accent_text)),
             );
         }
-        let mut fields =
-            div().id(("note-fields", self.page)).flex().flex_col().gap(px(8.)).flex_1().min_h_0().overflow_y_scroll();
+        let mut fields = div()
+            .id(("note-fields", self.page))
+            .track_scroll(&self.fields_scroll)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
         if let Some((key, month)) = &self.calendar {
             fields = fields.child(self.calendar(key, *month, cx));
         } else if let Some((_, keys)) = self.form.groups.get(self.page).cloned() {
@@ -1090,6 +1112,7 @@ impl Render for TaskNoteDialog {
         let t = theme(cx);
         div().size_full().flex().justify_center().items_center().p(px(32.)).bg(t.scrim).occlude().child(
             div()
+                .relative()
                 .w(px(560.))
                 .h(px(600.))
                 .max_w_full()
@@ -1112,6 +1135,7 @@ impl Render for TaskNoteDialog {
                 })
                 .when(self.calendar.is_none(), |view| view.child(tabs))
                 .child(fields)
+                .child(scrollbar("note-fields-bar", Axis::Vertical, &self.fields_scroll))
                 .when(self.calendar.is_none(), |view| {
                     view.child(
                         row()

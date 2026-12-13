@@ -2,8 +2,8 @@
 
 use chrono::{Datelike, Local, Months, NaiveDate};
 use gpui::{
-    AnyElement, App, Context, CursorStyle, Div, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, Pixels, Window, div, prelude::*, px,
+    AnyElement, App, Axis, Context, CursorStyle, Div, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, ScrollHandle, Window, div, prelude::*, px,
 };
 use olivin_editor::Editor;
 use olivin_kanban::{
@@ -12,7 +12,7 @@ use olivin_kanban::{
     projection::{self, Table},
     settings::{self, NewLineTrigger},
 };
-use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, icon, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, icon, icon_button, scrollbar, theme};
 
 use crate::{KanbanEvent, KanbanView};
 
@@ -22,6 +22,8 @@ mod table_tests;
 
 #[derive(Default)]
 struct State {
+    scroll: ScrollHandle,
+    picker_scroll: ScrollHandle,
     sort: Option<(String, bool)>,
     resize: Option<Resize>,
     active: Option<(Address, Card, Panel)>,
@@ -339,6 +341,7 @@ fn picker(view: &KanbanView, state: &Entity<State>, at: Address, panel: Panel, c
                 }),
             )
     };
+    let scroll = &state.read(cx).picker_scroll;
     let popup = div()
         .id("table-picker")
         .flex()
@@ -346,6 +349,7 @@ fn picker(view: &KanbanView, state: &Entity<State>, at: Address, panel: Panel, c
         .w(px(260.))
         .max_h(gpui::relative(1.))
         .overflow_y_scroll()
+        .track_scroll(scroll)
         .bg(t.surface)
         .border_1()
         .border_color(t.border)
@@ -406,6 +410,7 @@ fn picker(view: &KanbanView, state: &Entity<State>, at: Address, panel: Panel, c
         .items_center()
         .justify_center()
         .child(popup.child(choice("Cancel".into(), Action::Close)))
+        .child(scrollbar("picker-bar", Axis::Vertical, scroll))
         .into_any_element()
 }
 
@@ -550,13 +555,23 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
     let t = theme(cx);
     let total = table.columns.iter().fold(px(0.), |sum, (id, _)| sum + width(view, current, id));
     let head = band(cx)
+        .relative()
+        .left(current.scroll.offset().x)
         .w(total)
         .bg(t.surface)
         .text_color(t.text_muted)
         .children(table.columns.iter().map(|(id, name)| header(view, &state, id, name.clone(), cx)));
     let empty = table.rows.is_empty();
-    let body = div().id("table-body").flex().flex_col().flex_1().min_h_0().w(total).overflow_y_scroll().children(
-        table.rows.into_iter().enumerate().map(|(index, mut row)| {
+    let body = div()
+        .id("table-body")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_scroll()
+        .track_scroll(&current.scroll)
+        .when(empty, |d| d.child(div().w(total)))
+        .children(table.rows.into_iter().enumerate().map(|(index, mut row)| {
             let at = (row.lane, row.index);
             let editing = matches!(&current.active, Some((a, _, Panel::Edit(_))) if *a == at);
             band(cx)
@@ -567,8 +582,7 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
                 .children(table.columns.iter().map(|(id, _)| {
                     data_cell(view, &state, at, id, row.cells.remove(id).unwrap_or_default(), &query, cx)
                 }))
-        }),
-    );
+        }));
     let finish = || {
         let state = state.clone();
         cx.listener(move |view, e: &MouseUpEvent, _, cx| resize(view, &state, e.position.x, true, cx))
@@ -586,7 +600,15 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
             .on_mouse_up(MouseButton::Left, finish())
             .on_mouse_up_out(MouseButton::Left, finish())
         })
-        .child(div().id("table-scroll").size_full().flex().flex_col().overflow_x_scroll().child(head).child(body))
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .overflow_hidden()
+        .child(head)
+        .child(body)
+        .child(scrollbar("table-x", Axis::Horizontal, &current.scroll))
+        .child(scrollbar("table-y", Axis::Vertical, &current.scroll))
         .when(empty, |d| {
             d.child(
                 div()

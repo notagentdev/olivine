@@ -4,8 +4,8 @@ use std::{collections::HashSet, rc::Rc, time::Duration};
 
 use chrono::{NaiveDate, TimeDelta};
 use gpui::{
-    ClipboardItem, Context, Div, Entity, EntityId, EventEmitter, FontWeight, MouseButton, Task, Window, div,
-    prelude::*, px,
+    Axis, ClipboardItem, Context, Div, Entity, EntityId, EventEmitter, FontWeight, MouseButton, ScrollHandle, Task,
+    Window, div, prelude::*, px,
 };
 use olivin_editor::{Editor, EditorEvent};
 use olivin_tasks::{
@@ -14,7 +14,7 @@ use olivin_tasks::{
     line::{self, DateCommand, DateField, Postpone},
     query::{self, ColumnEdit, Group, Layout, Results, Row, TaskItem},
 };
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, icon_button, theme, tooltip};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, icon, icon_button, scrollbar, theme, tooltip};
 
 use crate::{TaskEvent, TaskRef};
 
@@ -56,6 +56,9 @@ impl Render for Ghost {
 
 pub struct ResultsView {
     leaves: Vec<Leaf>,
+    list_scroll: ScrollHandle,
+    board_scroll: ScrollHandle,
+    column_scrolls: Vec<ScrollHandle>,
     expanded: HashSet<(olivin_core::VaultPath, usize)>,
     total: usize,
     explanation: Option<String>,
@@ -89,6 +92,9 @@ impl ResultsView {
         };
         let mut view = Self {
             leaves: Vec::new(),
+            list_scroll: ScrollHandle::new(),
+            board_scroll: ScrollHandle::new(),
+            column_scrolls: Vec::new(),
             expanded: HashSet::new(),
             total: 0,
             explanation: None,
@@ -114,6 +120,9 @@ impl ResultsView {
         self.today = today;
         self.total = results.total;
         self.explanation = results.explanation;
+        if self.layout.columns.is_some() {
+            self.column_scrolls.resize_with(results.groups.len(), ScrollHandle::new);
+        }
         self.leaves = results
             .groups
             .into_iter()
@@ -563,16 +572,22 @@ impl ResultsView {
 
     fn columns(&self, results: &Results, cx: &Context<Self>) -> impl IntoElement {
         let columns = results.groups.chunk_by(|a, b| a.headings.first() == b.headings.first());
-        div().id("board").flex().gap(px(12.)).p(px(16.)).size_full().overflow_x_scroll().children(
-            columns.enumerate().map(|(i, groups)| {
+        div()
+            .id("board")
+            .flex()
+            .gap(px(12.))
+            .p(px(16.))
+            .size_full()
+            .overflow_x_scroll()
+            .track_scroll(&self.board_scroll)
+            .children(columns.zip(&self.column_scrolls).enumerate().map(|(i, (groups, scroll))| {
                 let edit = groups.first().and_then(|g| g.column_edit.clone());
-                div()
+                let column = div()
                     .id(("column", i))
                     .debug_selector(|| format!("column:{i}"))
-                    .flex_none()
-                    .w(px(280.))
-                    .h_full()
+                    .size_full()
                     .overflow_y_scroll()
+                    .track_scroll(scroll)
                     .when_some(edit, |column, edit| {
                         column
                             .drag_over::<Drag>(|s, _, _, cx| {
@@ -591,9 +606,13 @@ impl ResultsView {
                                 }
                             }))
                     })
-                    .child(self.groups(groups, cx))
-            }),
-        )
+                    .child(self.groups(groups, cx));
+                div().relative().flex_none().w(px(280.)).h_full().child(column).child(scrollbar(
+                    ("column-bar", i),
+                    Axis::Vertical,
+                    scroll,
+                ))
+            }))
     }
 }
 
@@ -644,11 +663,24 @@ impl Render for ResultsView {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .when(self.layout.columns.is_some(), |d| d.child(self.columns(&results, cx)))
+                    .relative()
+                    .when(self.layout.columns.is_some(), |d| {
+                        d.child(self.columns(&results, cx)).child(scrollbar(
+                            "board-bar",
+                            Axis::Horizontal,
+                            &self.board_scroll,
+                        ))
+                    })
                     .when(self.layout.columns.is_none(), |d| {
                         d.child(
-                            div().id("list").size_full().overflow_y_scroll().child(self.groups(&results.groups, cx)),
+                            div()
+                                .id("list")
+                                .size_full()
+                                .overflow_y_scroll()
+                                .track_scroll(&self.list_scroll)
+                                .child(self.groups(&results.groups, cx)),
                         )
+                        .child(scrollbar("list-bar", Axis::Vertical, &self.list_scroll))
                     }),
             )
             .when(show && !self.layout.count_at_top, |d| d.child(count()))

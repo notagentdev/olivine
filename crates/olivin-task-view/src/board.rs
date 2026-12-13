@@ -2,12 +2,12 @@
 use crate::TaskEvent;
 use chrono::{Datelike, NaiveDate};
 use gpui::{
-    App, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Modifiers,
-    MouseButton, Stateful, Window, div, prelude::*, px, uniform_list,
+    App, Axis, Context, Div, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight, KeyDownEvent, Modifiers,
+    MouseButton, ScrollHandle, Stateful, Window, div, prelude::*, px, uniform_list,
 };
 use olivin_core::VaultPath;
 use olivin_tasks::{TaskNote, dates, notes, time};
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, icon, icon_button, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, icon, icon_button, scrollbar, theme};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[cfg(test)]
@@ -291,6 +291,7 @@ pub struct TaskBoard {
     folded: HashSet<VaultPath>,
     visible_parents: HashSet<usize>,
     related: Option<(VaultPath, Relation, bool)>,
+    board_scroll: ScrollHandle,
     scrolls: HashMap<Option<Cell>, gpui::UniformListScrollHandle>,
     cells: HashMap<Cell, Vec<Row>>,
     columns: Vec<String>,
@@ -326,6 +327,7 @@ impl TaskBoard {
             folded: HashSet::new(),
             visible_parents: HashSet::new(),
             related: None,
+            board_scroll: ScrollHandle::new(),
             scrolls: HashMap::new(),
             cells: HashMap::new(),
             columns: vec![],
@@ -1242,7 +1244,7 @@ impl TaskBoard {
         {
             if virtualized { scroll.scroll_to_item(i, gpui::ScrollStrategy::Center) } else { handle.scroll_to_item(i) }
         }
-        let d = div().id("rows").min_h_0().on_drag_move::<Drag>(move |event, _, cx| {
+        let d = div().id("rows").relative().min_h_0().on_drag_move::<Drag>(move |event, _, cx| {
             let p = event.event.position;
             let bounds = event.bounds;
             if bounds.contains(&p) {
@@ -1258,11 +1260,15 @@ impl TaskBoard {
                 cx.refresh_windows();
             }
         });
+        let bar = scrollbar("rows-bar", Axis::Vertical, &scroll);
         if !virtualized {
-            return d
+            let rows = div()
+                .id("items")
+                .min_h_0()
                 .track_scroll(&scroll.0.borrow().base_handle)
                 .overflow_y_scroll()
                 .children(items.into_iter().map(|item| self.item(item, cx)));
+            return d.flex().flex_col().child(rows).child(bar);
         }
         let weak = cx.weak_entity();
         let height = if card {
@@ -1272,16 +1278,21 @@ impl TaskBoard {
         } else {
             50.
         };
-        d.flex_1().overflow_hidden().child(
-            uniform_list("virtual", items.len(), move |range, _, cx| {
-                weak.update(cx, |this, cx| {
-                    range.filter_map(|i| Some(this.item(items.get(i)?.clone(), cx).h(px(height)))).collect::<Vec<_>>()
+        d.flex_1()
+            .overflow_hidden()
+            .child(
+                uniform_list("virtual", items.len(), move |range, _, cx| {
+                    weak.update(cx, |this, cx| {
+                        range
+                            .filter_map(|i| Some(this.item(items.get(i)?.clone(), cx).h(px(height))))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
                 })
-                .unwrap_or_default()
-            })
-            .track_scroll(scroll)
-            .h_full(),
-        )
+                .track_scroll(scroll.clone())
+                .h_full(),
+            )
+            .child(bar)
     }
     fn list(&self, cx: &Context<Self>) -> Div {
         let o = &self.options;
@@ -1314,8 +1325,16 @@ impl TaskBoard {
     fn kanban(&self, cx: &Context<Self>) -> Stateful<Div> {
         let o = &self.options;
         let t = theme(cx);
-        let mut board =
-            div().id("kanban").p(px(16.)).flex_1().min_h_0().overflow_scroll().flex().flex_col().gap(px(12.));
+        let mut board = div()
+            .id("kanban")
+            .track_scroll(&self.board_scroll)
+            .p(px(16.))
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(12.));
         for lane in &self.lanes {
             if o.lane.is_some() {
                 board = board.child(self.head(
@@ -1456,6 +1475,7 @@ impl Render for TaskBoard {
         let t = theme(cx);
         let mut d = div()
             .id("task-board")
+            .relative()
             .track_focus(&self.focus)
             .key_context("TaskBoard")
             .on_key_down(cx.listener(Self::key))
@@ -1478,7 +1498,10 @@ impl Render for TaskBoard {
         }
         let board = match self.layout() {
             Layout::List => d.child(self.list(cx)),
-            Layout::Kanban => d.child(self.kanban(cx)),
+            Layout::Kanban => d
+                .child(self.kanban(cx))
+                .child(scrollbar("board-x", Axis::Horizontal, &self.board_scroll))
+                .child(scrollbar("board-y", Axis::Vertical, &self.board_scroll)),
         };
         self.reveal = false;
         board
