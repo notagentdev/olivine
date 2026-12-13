@@ -90,6 +90,30 @@ fn board_picker_moves_card_between_two_notes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn split_keeps_unsaved_board_and_tab_local_source(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD)]);
+    let (ws, cx) = open(cx, &fixture);
+    let left = active(&ws, cx);
+    emit(&left, KanbanEvent::CopyCardLink((0, 0)), cx);
+    let text = cx.read(|app| ws.read(app).note_memory(&path("Work.md"), app).unwrap().to_owned());
+    assert!(text.contains('^'));
+    cx.simulate_keystrokes("secondary-p");
+    repaint(cx);
+    cx.simulate_input("Split right");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    let right = active(&ws, cx);
+    assert_ne!(left, right);
+    emit(&right, KanbanEvent::ShowMarkdown, cx);
+    cx.read(|app| {
+        let ws = ws.read(app);
+        assert_eq!(ws.note_for_test().unwrap().read(app).text(), text);
+        assert!(ws.kanban_index(&left).is_some());
+    });
+}
+
+#[gpui::test]
 fn global_preferences_apply_to_open_board_and_reset(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD)]);
     let (ws, cx) = open(cx, &fixture);

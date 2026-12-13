@@ -96,6 +96,12 @@ impl Workspace {
         let target = tab.target.clone();
         let view = match &tab.kind {
             TabKind::Note(view) => Some((TabKind::Note(self.copy_note(view, cx)), tab.save.clone())),
+            TabKind::Kanban(_) => {
+                let Some(path) = target.path() else { return };
+                let Some(text) = self.note_memory(path, cx).map(str::to_owned) else { return };
+                let save = tab.save.clone();
+                self.kanban_view_for(path, &text, window, cx).map(|view| (TabKind::Kanban(view), save))
+            }
             TabKind::Parked if target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
                 self.build_view(&target, true, window, cx)
             }

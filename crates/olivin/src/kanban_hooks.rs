@@ -12,14 +12,16 @@ use super::{Tab, TabKind, Workspace};
 impl Workspace {
     /// Called after a tab's view is connected: for a board tab, sets `Tab::kanban_source` (undo, indent).
     pub(super) fn prepare_kanban(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tabs.get_mut(index) else { return };
+        let Some(tab) = self.tabs.get(index) else { return };
         let source = if let TabKind::Note(source) = &tab.kind {
             source.clone()
         } else if matches!(tab.kind, TabKind::Kanban(_))
             && tab.kanban_source.is_none()
             && let Some(base) = &tab.save.base
         {
-            let source = cx.new(|cx| Editor::new(base.to_string(), cx));
+            // A split may have edits newer than the shared disk base.
+            let text = tab.path().and_then(|path| self.note_memory(path, cx)).unwrap_or(base).to_owned();
+            let source = cx.new(|cx| Editor::new(text, cx));
             // Connect once: switching back and forth keeps this editor and its undo history.
             Self::observe_web_cover(&source, cx);
             cx.observe(&source, |this, view, cx| this.toolbar_changed(view, cx)).detach();
@@ -27,7 +29,9 @@ impl Workspace {
                 this.editor_event(view, event, window, cx);
             })
             .detach();
-            tab.kanban_source = Some(source.clone());
+            if let Some(tab) = self.tabs.get_mut(index) {
+                tab.kanban_source = Some(source.clone());
+            }
             source
         } else {
             return;
