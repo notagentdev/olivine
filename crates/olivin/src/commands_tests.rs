@@ -201,6 +201,8 @@ fn known_command_ids_and_default_keys_are_unique() {
         "graph:toggle-mode",
         "editor:toggle-source",
         "file:rename",
+        "tags:rename",
+        "tags:delete",
         "command-palette:open",
         "app:open-settings",
         "app:about",
