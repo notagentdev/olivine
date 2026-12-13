@@ -1,0 +1,333 @@
+use super::{BoardFormat, Duration, KanbanEvent, KanbanView, Settings, TagAction, ops};
+use gpui::{
+    AnyView, Entity, Modifiers, MouseButton, MouseDownEvent, Pixels, Point, TestAppContext, VisualTestContext, point,
+    px, size,
+};
+use olivin_kanban::Board;
+use std::{cell::RefCell, rc::Rc};
+
+struct Ui<'a> {
+    entity: Entity<KanbanView>,
+    cx: &'a mut VisualTestContext,
+    events: Rc<RefCell<Vec<KanbanEvent>>>,
+}
+fn open(board: Board, settings: Settings, cx: &mut TestAppContext) -> Ui<'_> {
+    cx.update(|app| {
+        olivin_ui::init(app);
+        olivin_editor::init(app);
+    });
+    let (entity, cx) = cx.add_window_view(|_, cx| KanbanView::new(board, settings, cx));
+    cx.simulate_resize(size(px(1040.), px(840.)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    cx.update(|_, app| app.subscribe(&entity, move |_, e: &KanbanEvent, _| sink.borrow_mut().push(e.clone())).detach());
+    let mut ui = Ui { entity, cx, events };
+    ui.paint();
+    ui
+}
+fn sample() -> Board {
+    let mut board = Board::default();
+    ops::add_lane(&mut board, "Ideas".into(), false);
+    ops::add_lane(&mut board, "Done".into(), true);
+    ops::add_card(&mut board, 0, "Zephyr #gh @[ [x] @{2026-03-16} [rank:: 1]".into(), false).unwrap();
+    ops::add_card(&mut board, 0, "Ant [rank:: 2]".into(), false).unwrap();
+    board
+}
+impl Ui<'_> {
+    fn paint(&mut self) {
+        self.cx.draw(point(px(0.), px(0.)), size(px(1040.), px(840.)), |_, _| AnyView::from(self.entity.clone()));
+        self.cx.update(|w, _| w.refresh());
+    }
+    fn center(&mut self, key: &'static str) -> Point<Pixels> {
+        self.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}")).center()
+    }
+    fn click(&mut self, key: &'static str) {
+        let p = self.center(key);
+        self.cx.simulate_mouse_move(p, None, Modifiers::none());
+        self.cx.simulate_click(p, Modifiers::none());
+        self.paint();
+    }
+    fn double(&mut self, key: &'static str) {
+        let position = self.center(key);
+        self.cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            click_count: 2,
+            ..Default::default()
+        });
+        self.cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+        self.paint();
+    }
+    fn keys(&mut self, keys: &str) {
+        self.cx.simulate_keystrokes(keys);
+        self.paint();
+    }
+    fn input(&mut self, text: &str) {
+        self.cx.simulate_input(text);
+        self.paint();
+    }
+    fn board(&mut self) -> Board {
+        self.cx.update(|_, cx| self.entity.read(cx).board.clone())
+    }
+    fn card_menu(&mut self, action: &'static str) {
+        let p = self.center("card-0-0");
+        self.cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+        self.cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+        self.paint();
+        self.click(action);
+    }
+    fn lane_menu(&mut self, action: &'static str) {
+        self.click("menu-0");
+        self.click(action);
+    }
+    fn drag(&mut self, from: &'static str, to: &'static str) {
+        let a = self.center(from);
+        let b = self.center(to);
+        let m = Modifiers::none();
+        self.cx.simulate_mouse_move(a, None, m);
+        self.cx.simulate_mouse_down(a, MouseButton::Left, m);
+        self.cx.simulate_mouse_move(point(a.x + px(10.), a.y), MouseButton::Left, m);
+        self.cx.simulate_mouse_move(b, MouseButton::Left, m);
+        self.cx.simulate_mouse_up(b, MouseButton::Left, m);
+        self.paint();
+    }
+}
+
+#[gpui::test]
+fn empty_board_repeated_add_edit_cancel_layout_and_header(cx: &mut TestAppContext) {
+    let mut ui = open(Board::default(), Settings::default(), cx);
+    ui.input("Doing (2)");
+    ui.keys("enter");
+    ui.input("Done");
+    ui.click("Completion list");
+    ui.click("Save");
+    ui.keys("escape");
+    assert_eq!(ui.board().lanes[0].wip_limit, Some(2));
+    assert!(ui.board().lanes[1].complete);
+    ui.click("add-list");
+    ui.click("Cancel");
+    ui.double("head-0");
+    assert!(ui.cx.update(|_, cx| matches!(
+        ui.entity.read(cx).board_state.form.as_ref().map(|f| f.target),
+        Some(super::Target::Lane(0))
+    )));
+    ui.keys("secondary-a");
+    ui.input("Working");
+    assert_eq!(
+        ui.cx.update(|_, cx| ui.entity.read(cx).board_state.form.as_ref().unwrap().editor.read(cx).text().to_string()),
+        "Working"
+    );
+    ui.keys("enter");
+    assert_eq!(ui.board().lanes[0].title, "Working");
+    ui.click("collapse-0");
+    assert_eq!(ui.cx.debug_bounds("lane-0").unwrap().size.width, px(40.));
+    ui.click("collapse-0");
+    ui.click("list");
+    assert!(ui.center("head-0").y < ui.center("head-1").y);
+    ui.click("table");
+    assert_eq!(ui.board().format, BoardFormat::Table);
+    ui.click("board");
+    ui.click("markdown");
+    assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::ShowMarkdown));
+    ui.click("settings");
+}
+#[gpui::test]
+fn card_multiline_submit_edit_split_and_move(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.click("foot-1");
+    ui.input("A");
+    ui.keys("shift-enter");
+    ui.input("B");
+    ui.keys("enter");
+    assert_eq!(ui.board().lanes[1].cards[0].status, 'x');
+    ui.click("add-0");
+    ui.input("C");
+    ui.keys("escape");
+    assert_eq!(ui.board().lanes[0].cards.len(), 2);
+    ui.double("card-0-0");
+    ui.keys("secondary-a");
+    ui.input("First");
+    ui.keys("secondary-enter");
+    ui.input("Second");
+    ui.click("Save");
+    ui.card_menu("Split card");
+    assert_eq!(ui.board().lanes[0].cards[1].text, "Second");
+    ui.card_menu("Duplicate card");
+    ui.card_menu("Delete card");
+    ui.card_menu("Move to bottom");
+    ui.card_menu("Move to top");
+    ui.card_menu("Move to 2 · Done");
+    assert_eq!(ui.board().lanes[1].cards[0].text, "Second");
+    for action in ["Insert card before", "Insert card after", "Edit card"] {
+        ui.card_menu(action);
+        ui.input("Inserted");
+        ui.keys("enter");
+    }
+    assert_eq!(ui.board().lanes[0].cards.len(), 4);
+}
+#[gpui::test]
+fn sort_insert_confirm_and_cancel(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.lane_menu("Sort by Text");
+    assert!(ui.board().lanes[0].cards[0].text.starts_with("Ant"));
+    ui.lane_menu("Sort by Text");
+    assert!(ui.board().lanes[0].cards[0].text.starts_with("Zephyr"));
+    for name in ["Sort by Date", "Sort by Tags", "Sort by Field: rank"] {
+        ui.lane_menu(name);
+    }
+    ui.lane_menu("Archive cards");
+    ui.click("Cancel");
+    assert!(ui.board().archive.is_empty());
+    ui.lane_menu("Archive cards");
+    ui.click("Confirm");
+    assert_eq!(ui.board().archive.len(), 2);
+    for name in ["Insert list before", "Insert list after", "Edit list"] {
+        ui.lane_menu(name);
+        ui.input("Testing");
+        ui.keys("enter escape");
+    }
+    for action in ["Delete list", "Archive list"] {
+        ui.lane_menu(action);
+        ui.click("Confirm");
+    }
+    assert_eq!(ui.board().lanes.len(), 2);
+}
+#[gpui::test]
+fn drag_cards_and_lanes_including_collapsed_target(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.drag("card-0-1", "card-0-0");
+    assert!(ui.board().lanes[0].cards[0].text.starts_with("Ant"));
+    ui.drag("card-0-0", "foot-1");
+    assert_eq!(ui.board().lanes[1].cards[0].status, 'x');
+    ui.click("collapse-0");
+    ui.drag("card-1-0", "lane-0");
+    assert_eq!(ui.board().lanes[0].cards[1].status, ' ');
+    ui.drag("head-1", "lane-0");
+    assert_eq!(ui.board().lanes[0].title, "Done");
+    assert!(ops::collapsed(&ui.board(), 1).unwrap());
+    ui.drag("head-0", "end");
+    assert_eq!(ui.board().lanes[1].title, "Done");
+}
+#[gpui::test]
+fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { show_checkboxes: true, ..Settings::default() }, cx);
+    ui.click("tag-0-0-0");
+    ui.card_menu("Copy link to card");
+    ui.card_menu("New note from card");
+    ui.card_menu("Move to board");
+    assert_eq!(
+        ui.events.borrow().as_slice(),
+        [
+            KanbanEvent::SearchTag("#gh".into()),
+            KanbanEvent::CopyCardLink((0, 0)),
+            KanbanEvent::NewNoteFromCard((0, 0)),
+            KanbanEvent::MoveToBoard((0, 0))
+        ]
+    );
+    ui.click("toggle-0-0");
+    ui.click("archive");
+    assert_eq!(ui.board().archive.len(), 1);
+    ui.card_menu("Archive card");
+    assert_eq!(ui.board().archive.len(), 2);
+}
+#[gpui::test]
+fn search_filter_cancel_and_local_tags(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { tag_action: TagAction::Kanban, ..Settings::default() }, cx);
+    let top = ui.center("card-0-0");
+    ui.click("search");
+    ui.input("  ANT ");
+    ui.cx.executor().advance_clock(Duration::from_millis(260));
+    ui.cx.run_until_parked();
+    ui.paint();
+    assert_eq!(ui.cx.update(|_, cx| ui.entity.read(cx).search.clone()), "ANT");
+    assert!(ui.center("card-0-1").y <= top.y);
+    ui.click("cancel");
+    ui.click("tag-0-0-0");
+    let short = ui.center("foot-0");
+    ui.keys("escape");
+    assert!(ui.center("foot-0").y > short.y);
+}
+#[gpui::test]
+fn compact_prepend_reverse_enter_ellipsis_and_modifier_archive(cx: &mut TestAppContext) {
+    let mut ui = open(
+        sample(),
+        Settings {
+            new_line_trigger: super::NewLineTrigger::Enter,
+            new_card_insertion_method: super::InsertionMethod::PrependCompact,
+            show_checkboxes: true,
+            ..Settings::default()
+        },
+        cx,
+    );
+    ui.click("add-0");
+    ui.input("First");
+    ui.keys("enter");
+    ui.input("Second");
+    ui.keys("shift-enter");
+    assert_eq!(ui.board().lanes[0].cards[0].text, "First\nSecond");
+    let p = ui.center("card-0-0");
+    ui.cx.simulate_mouse_move(p, None, Modifiers::none());
+    ui.paint();
+    ui.click("actions-0-0");
+    ui.click("Duplicate card");
+    assert_eq!(ui.board().lanes[0].cards.len(), 4);
+    let p = ui.center("toggle-0-0");
+    ui.cx.simulate_click(p, Modifiers::secondary_key());
+    ui.paint();
+    assert_eq!(ui.board().archive.len(), 1);
+}
+#[gpui::test]
+fn nested_task_and_link(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "- [ ] Task".into();
+    board.lanes[0].cards[1].text = "[[Linked]]".into();
+    let mut ui = open(board, Settings::default(), cx);
+    let p = ui.cx.debug_bounds("reader-0-0").unwrap().origin + point(px(10.), px(10.));
+    ui.cx.simulate_click(p, Modifiers::none());
+    ui.paint();
+    assert_eq!(ui.board().lanes[0].cards[0].text, "- [x] Task");
+    let p = ui.cx.debug_bounds("reader-0-1").unwrap().origin + point(px(10.), px(10.));
+    ui.cx.simulate_mouse_move(p, None, Modifiers::none());
+    ui.paint();
+    ui.cx.simulate_click(p, Modifiers::none());
+    ui.paint();
+    assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked".into(), new_tab: false }));
+    ui.cx.simulate_mouse_move(p, None, Modifiers::secondary_key());
+    ui.paint();
+    ui.cx.simulate_click(p, Modifiers::secondary_key());
+    ui.paint();
+    assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked".into(), new_tab: true }));
+    ui.events.borrow_mut().clear();
+    ui.cx.simulate_mouse_move(p, None, Modifiers::none());
+    ui.paint();
+    ui.cx.simulate_mouse_down(p, MouseButton::Middle, Modifiers::none());
+    ui.cx.simulate_mouse_up(p, MouseButton::Middle, Modifiers::none());
+    ui.paint();
+    assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked".into(), new_tab: true }));
+}
+#[gpui::test]
+fn calendar_and_time_menu_keyboard_and_triggers(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.click("date-0-0");
+    ui.click("prev");
+    ui.click("next");
+    ui.keys("left right up down right enter enter");
+    assert!(ui.board().lanes[0].cards[0].text.contains("2026-03-17"));
+    ui.card_menu("Add time");
+    ui.click("00:15");
+    ui.keys("enter");
+    assert!(ui.board().lanes[0].cards[0].text.contains("@@{00:15}"));
+    ui.card_menu("Edit time");
+    ui.keys("down enter enter");
+    ui.card_menu("Remove time");
+    ui.card_menu("Remove date");
+    ui.card_menu("Add date");
+    ui.click("15");
+    ui.keys("enter");
+    ui.click("add-0");
+    ui.input("When @");
+    ui.keys("enter");
+    ui.input(" @@14:4");
+    ui.keys("enter enter");
+    assert!(ui.board().lanes[0].cards[2].text.contains("@@{14:45}"));
+}
