@@ -40,6 +40,38 @@ fn priority_dialog_and_search_jump_to_source(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn task_settings_apply_to_the_index(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("a.md", "- [ ] Read")]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |w, cx| w.set_settings_file(f.dir.path().join("settings.json"), cx));
+    cx.simulate_keystrokes("secondary-,");
+    repaint(cx);
+    click(cx, "settings-section-tasks");
+    repaint(cx);
+    click(cx, "tasks-dataview");
+    repaint(cx);
+    click(cx, "settings-section-task-notes");
+    repaint(cx);
+    click(cx, "tasks-tag");
+    repaint(cx);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("work");
+    repaint(cx);
+    click(cx, "tasks-folder");
+    repaint(cx);
+    cx.read(|app| {
+        let state = &ws.read(app).tasks;
+        assert_eq!(state.index.dialect, olivin_tasks::Dialect::Dataview);
+        assert!(
+            matches!(&state.index.identifier,olivin_tasks::notes::Identifier::Tag(tag) if tag=="work"),
+            "{:?}",
+            state.index.identifier
+        );
+    });
+}
+
+#[gpui::test]
 fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("a.md", "- [ ] Read")]);
     let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
