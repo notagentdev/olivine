@@ -1,13 +1,18 @@
 //! A Kanban board in a note tab (`docs/contracts.md`, "Stage 13: Kanban", "olivin: the board in a note tab").
 
 use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, Window};
-use olivin_kanban::settings::{self, Map};
-use olivin_core::VaultPath;
+use olivin_core::{Edit, VaultPath};
+use olivin_kanban::Board;
 use olivin_kanban::codec::{self, Indent};
-use olivin_kanban_view::KanbanView;
+use olivin_kanban::settings::{self, Map};
+use olivin_kanban_view::{KanbanEvent, KanbanView};
 
-use super::Workspace;
+use super::{TabKind, Workspace};
 use crate::commands::Command;
+
+#[cfg(test)]
+#[path = "kanban_tab_tests.rs"]
+mod kanban_tab_tests;
 
 /// The commands `kanban:*` (each with an action of this file's own `gpui::actions!`).
 pub(crate) static COMMANDS: &[Command] = &[];
@@ -44,7 +49,53 @@ impl Workspace {
     }
 
     /// Subscribes to the board's events (`KanbanEvent`).
-    pub(super) fn connect_kanban(&self, _view: &Entity<KanbanView>, _window: &mut Window, _cx: &mut Context<Self>) {}
+    pub(super) fn connect_kanban(&self, view: &Entity<KanbanView>, window: &mut Window, cx: &mut Context<Self>) {
+        cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, _window, cx| {
+            let Some(index) = this.kanban_index(view) else { return };
+            if let KanbanEvent::Changed(board) = event {
+                this.change_kanban(index, board, cx);
+            }
+        })
+        .detach();
+    }
+
+    fn kanban_index(&self, view: &Entity<KanbanView>) -> Option<usize> {
+        self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Kanban(other) if view == other))
+    }
+
+    fn kanban_indent(&self) -> Indent {
+        if self.editor_options.indent_with_tabs { Indent::Tab } else { Indent::Spaces }
+    }
+
+    fn change_kanban(&mut self, index: usize, board: &Board, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        let Some(source) = tab.kanban_source.clone() else { return };
+        let old = source.read(cx).text();
+        if let Err(error) = codec::parse(old) {
+            return self.report(format!("Cannot save board: {error}"), cx);
+        }
+        let text = codec::write(board, self.kanban_indent());
+        if old == text {
+            return;
+        }
+        let target = tab.target.clone();
+        let edit = Edit { range: 0..old.len(), text };
+        if !source.update(cx, |editor, cx| editor.edit(&edit, cx)) {
+            return;
+        }
+        let global = self.kanban_defaults();
+        for tab in self.tabs.iter().filter(|tab| tab.target == target) {
+            if let TabKind::Kanban(view) = &tab.kind {
+                if let Some(peer) = &tab.kanban_source
+                    && peer != &source
+                {
+                    peer.update(cx, |editor, cx| editor.set_text(edit.text.clone(), cx));
+                }
+                apply_board(view, board, &global, cx);
+            }
+        }
+        self.note_changed(index, &source, cx);
+    }
 
     /// The global Kanban settings changed or were read (`Settings::kanban`).
     pub(super) fn kanban_settings_changed(&mut self, _cx: &mut Context<Self>) {}
@@ -53,11 +104,36 @@ impl Workspace {
     pub(super) fn reload_kanban(
         &mut self,
         _view: &Entity<KanbanView>,
-        _path: &VaultPath,
-        _text: &str,
-        _cx: &mut Context<Self>,
+        path: &VaultPath,
+        text: &str,
+        cx: &mut Context<Self>,
     ) {
+        self.reload_note_copies(path, text, cx);
+        let parsed = codec::parse(text);
+        let global = self.kanban_defaults();
+        for tab in self.tabs.iter_mut().filter(|tab| tab.path() == Some(path)) {
+            if let TabKind::Kanban(view) = &tab.kind {
+                if let Some(source) = &tab.kanban_source {
+                    source.update(cx, |editor, cx| editor.set_text(text.to_owned(), cx));
+                }
+                if let Ok(board) = &parsed {
+                    apply_board(view, board, &global, cx);
+                }
+            }
+        }
+        if let Err(error) = parsed {
+            self.report(format!("{path}: {error}"), cx);
+        }
     }
+}
+
+fn apply_board(view: &Entity<KanbanView>, board: &Board, global: &Map, cx: &mut App) {
+    view.update(cx, |view, cx| {
+        if view.board() != board {
+            view.set_board(board.clone(), cx);
+        }
+        view.set_settings(settings::resolve(global, &board.settings), cx);
+    });
 }
 
 /// The text a board tab saves.
