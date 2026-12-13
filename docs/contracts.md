@@ -5707,6 +5707,50 @@ its checkbox sends `EditorEvent::Suggest(Some(SuggestRequest { kind: SuggestKind
 token before the caret as `query` and the whole line as `line`; the host answers with `set_suggestions`; taking one
 replaces the token (`suggest.rs`, declared). Enter with no suggestion selected is an ordinary newline (T24).
 
+### Tasks and TaskNotes: what users ask for (TG1–TG8, NG1–NG5)
+
+The most-liked issues of obsidian-tasks-group/obsidian-tasks and callumalpass/tasknotes (read 2026-12-13). A note
+changes only by a user action; what Olivine adds is plain text that the plugins keep.
+
+Tasks lines:
+
+- **TG1, archive done tasks (#2855, #2856).** Setting `archive_target` (Tasks page): a note path, or `## Heading` for
+  a heading in the same note (made at the end when missing). "Tasks: Move done tasks to the archive" moves every done
+  or cancelled task of the active note there, with its indented lines, in one undo step. When the setting is not
+  empty, completing a task in Olivine also moves it there. Empty (default): nothing moves.
+- **TG2, times on dates (#3307, #3306).** A date field may carry a time: `📅 2026-12-13 14:30`, `[due:: 2026-12-13T14:30]`
+  in Dataview. Read always; sorted and filtered by date and time; written when the user gives a time in the dialog.
+  Setting `stamp_time` (Tasks page, default off): done, created and cancelled stamps get the time.
+- **TG3, date format (#3372).** After any date signifier `[[2026-12-13]]` reads like `2026-12-13`. Setting
+  `date_format`: `YYYY-MM-DD` (default) or `[[YYYY-MM-DD]]` for dates Olivine writes.
+- **TG4, estimate (#1649).** `⏱️ 1h30m`, Dataview `[estimate:: 1h30m]` (chosen): read and written, a dialog field,
+  query `estimate` filter, sort and group, shown in results.
+- **TG5, multi-line tasks (#2061).** Lines directly below a task that are indented deeper (text and items that are
+  not tasks) belong to it: query results show them under the task, folded with a toggle; moves take them along.
+- **TG6, text after fields (#1505).** Fields are found when text follows them (tags, links, `^block-id`); writing keeps
+  that text where it was.
+- **TG7, both dialects (#1889, #1890, #1891).** Every line is read in both dialects, whatever the setting; results and
+  edits keep the dialect a line is written in.
+- **TG8, suggestions in the task dialog (#1763).** The description field suggests notes after `[[` and tags after `#`
+  from the vault (the host passes the lists).
+
+Task notes:
+
+- **NG1, colour by project or context (#462).** Setting `color_by` (TaskNotes page): `none` (default), `project` or
+  `context`. A 3 px bar on board cards, calendar events and agenda rows; hue from a stable hash of the value,
+  saturation and lightness of `theme.accent` (chosen).
+- **NG2, Eisenhower matrix (#614).** View "Tasks: Open Eisenhower matrix" (`Kind::Matrix`): four quadrants, important
+  = priority high or higher, urgent = due within 2 days (chosen) or overdue; open task notes only. Dragging a card
+  sets the priority (important: high, else normal) and the due date (urgent: today when later or none; not urgent:
+  removed).
+- **NG3, week start (#2106).** Setting `week_start` (default `monday`) is used by every calendar, the mini calendar
+  and date pickers.
+- **NG4, subtasks inherit projects (#214, #1466).** A subtask made from a task note gets that note's projects.
+- **NG5, no subtask twice (#1751).** In lists and on the board a subtask whose parent is shown is listed under the
+  parent and not again on its own.
+
+Later: embedded task note views in notes (#357), CalDAV two-way sync (#811).
+
 ### olivin-markdown: task boxes with any status (T01, T19)
 
 `Task` gets `pub symbol: char`: the character between the brackets (`' '` for `[ ]`). A list item whose text starts
@@ -5802,6 +5846,22 @@ pending fragment, error, options), `PdfEvent`, `Highlight`, `Options`, and the e
 
 Tests: headless UI tests for every click, key and drag (`docs/gpui.md`, "Headless UI tests"), with PDFs made in the
 test by `lopdf`.
+
+### PDF: what users ask for (PG1–PG4)
+
+The most-liked issues of RyotaUshio/obsidian-pdf-plus (read 2026-12-13).
+
+- **PG1, selection across pages (#116).** A text selection may run over several pages: drawn, copied and highlighted
+  across them. "Copy link" writes one `#page=N&selection=…` link per page, joined by a space (chosen).
+- **PG2, annotations panel (#502).** A sidebar tab "Annotations" beside outline and thumbnails: the PDF's own
+  annotations (kind, page, contents, author when written), filter by kind, click goes to it, "Copy link" writes
+  `#page=N&annotation=ID`.
+- **PG3, many highlights (#234).** Highlights from notes are indexed per page and computed only for pages on screen;
+  a PDF with 1000 highlights opens and scrolls without computing all of them (a test counts the computed pages).
+- **PG4, area selection (#82).** Dragging with Alt selects a rectangle; handles resize it; "Copy link" and "Copy embed"
+  write `#page=N&rect=x1,y1,x2,y2` in PDF points, as PDF++ does; an embed with `rect` shows that crop.
+
+Later: PDFs on the whiteboard (#43), EPUB (#63).
 
 ### olivin: the PDF tab and embeds (after the reader)
 

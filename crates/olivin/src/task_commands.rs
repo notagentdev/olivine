@@ -29,6 +29,7 @@ pub(super) enum Operation {
     Search,
     Export,
     Refresh,
+    ArchiveDone,
 }
 
 impl Workspace {
@@ -37,6 +38,7 @@ impl Workspace {
         match op {
             Operation::Export => return self.export_tasks(true, cx),
             Operation::Refresh => return self.refresh_feeds(cx),
+            Operation::ArchiveDone => return self.archive_done_tasks(cx),
             Operation::Search => {
                 let search = cx.new(|cx| Search::new(self, cx));
                 self.show_task_dialog(search, window, cx);

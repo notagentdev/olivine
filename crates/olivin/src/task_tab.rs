@@ -30,6 +30,8 @@ mod subscriptions;
 mod task_index_tests;
 use crate::commands::Command;
 
+#[path = "task_archive.rs"]
+mod archive;
 #[path = "task_commands.rs"]
 mod commands;
 #[path = "task_search.rs"]
@@ -117,6 +119,7 @@ pub(crate) static COMMANDS: &[Command] = &[
     task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
     task_command!("timer","Start or stop task timer",Operation::Timer),
     task_command!("archive","Archive or restore task note",Operation::Archive),
+    task_command!("archive-done","Move done tasks to the archive",Operation::ArchiveDone),
     task_command!("status","Cycle task note status",Operation::Status),
     task_command!("note-priority","Cycle task note priority",Operation::NotePriority),
     task_command!("note-due","Set task note due today",Operation::DueToday),
