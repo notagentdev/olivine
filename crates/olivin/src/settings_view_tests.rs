@@ -167,6 +167,7 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
             &[
                 ("general", Section::General),
                 ("editor", Section::Editor),
+                ("search", Section::Search),
                 ("files", Section::Files),
                 ("appearance", Section::Appearance),
                 ("interface", Section::Interface),
@@ -198,6 +199,114 @@ fn every_section_is_reached_by_its_row(cx: &mut TestAppContext) {
             assert_eq!(cx.read(|app| view.read(app).section_for_test()), *expected);
         }
     }
+}
+
+#[gpui::test]
+fn search_lists_rows_and_saves_typos_and_weights(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    let view = open_settings(cx, &setup);
+    section(cx, "search");
+    let mut above = bounds(cx, "settings-row-search-typos").top();
+    for key in [
+        "search-reset",
+        "name",
+        "aliases",
+        "directory",
+        "heading1",
+        "heading2",
+        "heading3",
+        "tags",
+        "body",
+        "search-recency",
+        "search-downranked",
+        "search-pdf",
+        "search-office",
+        "search-images",
+    ] {
+        let row = bounds(cx, &format!("settings-row-{key}"));
+        assert!(row.top() > above);
+        above = row.top();
+    }
+    click_on(cx, "settings-search-typos");
+    assert_eq!(saved(&setup)["search_typos"], false);
+    let defaults = saved(&setup)["search_weights"].clone();
+    type_in(cx, "name", "20");
+    assert_eq!(saved(&setup)["search_weights"]["name"], 20);
+    type_in(cx, "name", "21");
+    assert!(marked(cx, &view, FieldId::Weight("name")));
+    assert_eq!(saved(&setup)["search_weights"]["name"], 20);
+    click_on(cx, "settings-search-reset");
+    assert_eq!(saved(&setup)["search_weights"], defaults);
+    assert!(!marked(cx, &view, FieldId::Weight("name")));
+}
+
+#[gpui::test]
+fn search_saves_recency_and_folders(cx: &mut TestAppContext) {
+    let notes = [("Archive/a.md", "pear"), ("New/b.md", "pear")];
+    let (setup, cx) = setup_from(cx, &notes, &[], Some(json!({"search_downranked": ["New"]})));
+    let first = |cx: &VisualTestContext| {
+        cx.read(|app| {
+            let index = setup.workspace.read(app).session_for_test().search_index();
+            index.search("pear", 2).into_iter().next().unwrap().path
+        })
+    };
+    assert_eq!(first(cx), path("Archive/a.md"));
+    let view = open_settings(cx, &setup);
+    section(cx, "search");
+    reveal(cx, "settings-field-downranked");
+    click_on(cx, "settings-recency-Week");
+    assert_eq!(saved(&setup)["search_recency"], "week");
+    click_on(cx, "settings-field-downranked");
+    press(cx, "secondary-a");
+    cx.simulate_input("Archive");
+    press(cx, "enter");
+    cx.simulate_input("Old notes");
+    repaint(cx);
+    assert_eq!(cx.read(|app| view.read(app).text(FieldId::Downranked, app)), "Archive\nOld notes");
+    section(cx, "editor");
+    assert!(!marked(cx, &view, FieldId::Downranked));
+    assert_eq!(saved(&setup)["search_downranked"], json!(["Archive", "Old notes"]));
+    assert_eq!(first(cx), path("New/b.md"));
+}
+
+#[gpui::test]
+fn search_saves_file_types_and_asks_before_downloading_models(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    section(cx, "search");
+    reveal(cx, "settings-search-images");
+    click_on(cx, "settings-search-pdf");
+    click_on(cx, "settings-search-office");
+    assert_eq!(saved(&setup)["search_pdf"], true);
+    assert_eq!(saved(&setup)["search_office"], true);
+    click_on(cx, "settings-search-images");
+    reveal(cx, "settings-ocr-cancel");
+    bounds(cx, "settings-ocr-download");
+    click_on(cx, "settings-ocr-cancel");
+    assert_eq!(saved(&setup)["search_images"], false);
+    let dir = setup.fixture.dir.path().join("olivin").join("ocr");
+    fs::create_dir_all(&dir).unwrap();
+    for file in olivin_extract::Ocr::MODEL_FILES {
+        fs::write(dir.join(file), "model").unwrap();
+    }
+    click_on(cx, "settings-search-images");
+    assert_eq!(saved(&setup)["search_images"], true);
+}
+
+#[gpui::test]
+fn search_picture_download_failure_keeps_the_switch_off(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    // A file in place of the model directory fails before any network request.
+    let dir = setup.fixture.dir.path().join("olivin");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("ocr"), "not a directory").unwrap();
+    open_settings(cx, &setup);
+    type_in(cx, "search", "Search text in pictures");
+    click_on(cx, "settings-search-images");
+    click_on(cx, "settings-ocr-download");
+    bounds(cx, "settings-ocr-error");
+    click_on(cx, "settings-search-images");
+    bounds(cx, "settings-ocr-cancel");
 }
 
 #[gpui::test]
