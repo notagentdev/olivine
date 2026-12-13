@@ -2,6 +2,19 @@ use super::*;
 use gpui::{AnyView, Entity, Pixels, Point, TestAppContext, VisualTestContext, point, size};
 use std::{cell::RefCell, rc::Rc};
 
+#[test]
+fn color_by_hashes_the_first_value_and_keeps_accent_tone() {
+    use crate::ColorBy;
+    let accent = gpui::hsla(0.1, 0.6, 0.8, 1.);
+    let mut n = TaskNote { projects: vec!["Work".into(), "Home".into()], ..Default::default() };
+    assert_eq!(ColorBy::None.color(&n, accent), None);
+    assert_eq!(ColorBy::Context.color(&n, accent), None);
+    let work = ColorBy::Project.color(&n, accent);
+    assert_eq!(work, Some(gpui::hsla(64. / 360., 0.6, 0.8, 1.)));
+    n.contexts = vec!["Work".into()];
+    assert_eq!(ColorBy::Context.color(&n, accent), work);
+}
+
 type Events = Rc<RefCell<Vec<TaskEvent>>>;
 fn today() -> NaiveDate {
     "2026-03-02".parse().unwrap()
@@ -151,6 +164,21 @@ fn swimlane_card_drop_and_multi_membership(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |b, _| b.lanes.first().cloned()), Some("low".into()));
 }
 #[gpui::test]
+fn new_subtask_keeps_parent_and_inherits_projects(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[0].1.projects = vec!["[[Work]]".into(), "[[Work]]".into(), "[[House]]".into()];
+    let root = notes[0].0.clone();
+    let (b, log, cx) = open(cx, Options::default(), notes);
+    click(&b, cx, "parent-0", Modifiers::none());
+    b.update(cx, |b, cx| b.relationships(Some(root), cx));
+    paint(&b, cx);
+    keys(&b, cx, "c");
+    assert_eq!(log.borrow().len(), 2);
+    for event in log.borrow().iter() {
+        assert!(matches!(event, TaskEvent::CreateNote(n) if n.projects == ["[[A]]", "[[Work]]", "[[House]]"]));
+    }
+}
+#[gpui::test]
 fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     let mut notes = sample();
     notes[1].1.projects.push("[[A]]".into());
@@ -162,7 +190,9 @@ fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     drag(&b, cx, "title-2", "parent-1", false);
     assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.projects==["[[B]]"]));
     click(&b, cx, "expand-0", m);
-    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 4);
+    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 2);
+    click(&b, cx, "expand-0", m);
+    assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 3);
     b.update(cx, |b, cx| b.relationships(Some(root), cx));
     paint(&b, cx);
     assert_eq!(b.read_with(cx, |b, _| b.visible.len()), 1);
@@ -172,11 +202,46 @@ fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     assert!(b.read_with(cx, |b, _| matches!(b.related, Some((_, Relation::Blocking, false)))));
 }
 #[gpui::test]
+fn subtask_once_across_groups_and_visible_without_parent(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[0].1.projects = vec!["[[C]]".into(), "[[B]]".into()];
+    notes[2].1.projects = vec!["[[B]]".into()];
+    let (b, _, cx) = open(cx, Options::default(), notes.clone());
+    let rows = |cx: &mut VisualTestContext| {
+        b.read_with(cx, |b, _| b.visible.iter().map(|r| (r.index, r.depth)).collect::<Vec<_>>())
+    };
+    assert_eq!(rows(cx), [(1, 0), (2, 1), (0, 2)]);
+    click(&b, cx, "layout", Modifiers::none());
+    assert_eq!(rows(cx), [(1, 0), (2, 1), (0, 2)]);
+    b.update(cx, |b, cx| {
+        b.search = "a".into();
+        cx.notify();
+    });
+    paint(&b, cx);
+    assert_eq!(rows(cx), [(0, 0)]);
+    notes[1].1.projects.push("[[A]]".into());
+    b.update(cx, |b, cx| {
+        b.search.clear();
+        b.set_notes(notes, today(), cx);
+    });
+    paint(&b, cx);
+    assert_eq!(rows(cx).len(), 3);
+}
+#[gpui::test]
 fn rank_confirmation_project_jump_and_guarded_undo(cx: &mut TestAppContext) {
     let mut notes = sample();
     notes[0].1.projects.push("[[C]]".into());
     notes[1].1.projects.push("[[C]]".into());
-    let (b, log, cx) = open(cx, Options { group: Some(Projects), sort: vec![Manual], ..Default::default() }, notes);
+    let (b, log, cx) = open(
+        cx,
+        Options {
+            group: Some(Projects),
+            filters: vec![(Status, "open".into())],
+            sort: vec![Manual],
+            ..Default::default()
+        },
+        notes,
+    );
     click(&b, cx, "jump-2", Modifiers::none());
     drag(&b, cx, "title-1", "title-0", false);
     assert_eq!(b.read_with(cx, |b, _| b.prompt), Some(Prompt::Confirm));

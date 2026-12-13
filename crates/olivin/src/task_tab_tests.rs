@@ -111,6 +111,7 @@ fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
         "tasks:open-calendar",
         "tasks:open-mini-calendar",
         "tasks:open-board",
+        "tasks:open-matrix",
         "tasks:open-agenda",
         "tasks:open-stats",
         "tasks:open-pomodoro",
@@ -120,7 +121,7 @@ fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
     }
     cx.read(|app| {
         let ws = ws.read(app);
-        assert_eq!(ws.tabs.iter().filter(|tab| matches!(tab.target, Target::Tasks(_))).count(), 7);
+        assert_eq!(ws.tabs.iter().filter(|tab| matches!(tab.target, Target::Tasks(_))).count(), 8);
         assert!(ws.tab_of(&Target::Tasks(Kind::Pomodoro)).is_some());
     });
     for label in ["Start", "Pause", "Start", "Stop", "Reset"] {

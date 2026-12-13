@@ -96,6 +96,7 @@ fn navigation_and_modes(cx: &mut TestAppContext) {
     assert_eq!(v.read_with(cx, |v, _| v.day), days(day(), 7));
     click(&v, cx, "cal-previous");
     assert_eq!(v.read_with(cx, |v, _| v.day), day());
+    v.update(cx, |v, _| v.options.first_weekday = Weekday::Sun);
     for (selector, mode) in [
         ("cal-Year", Mode::Year),
         ("cal-Mini", Mode::Mini),
@@ -108,6 +109,9 @@ fn navigation_and_modes(cx: &mut TestAppContext) {
     ] {
         click(&v, cx, selector);
         assert_eq!(v.read_with(cx, |v, _| v.mode), mode);
+        if matches!(mode, Mode::Month | Mode::Mini | Mode::Week) {
+            assert_eq!(v.read_with(cx, |v, _| v.bounds().0.weekday()), Weekday::Sun);
+        }
     }
     cx.simulate_resize(size(px(620.), px(860.)));
     paint(&v, cx);

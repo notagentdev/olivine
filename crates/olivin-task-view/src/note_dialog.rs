@@ -82,6 +82,7 @@ pub struct TaskNoteDialog {
     map: FieldMap,
     settings: CaptureSettings,
     today: NaiveDate,
+    pub first_weekday: chrono::Weekday,
     calendar: Option<(String, NaiveDate)>,
     chosen: Option<NaiveDate>,
     form: Form,
@@ -162,6 +163,7 @@ impl TaskNoteDialog {
             map: map.clone(),
             settings: settings.clone(),
             today,
+            first_weekday: chrono::Weekday::Mon,
             calendar: None,
             chosen: None,
             form: standard_form(),
@@ -567,12 +569,12 @@ impl TaskNoteDialog {
                 head = head.child(button(name, name, cx, move |this, _| this.calendar = Some((key.clone(), date))));
             }
         }
-        let mut grid = column()
-            .child(head)
-            .child(row().children(["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"].map(|day| div().w(px(42.)).child(day))));
+        let mut headers = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+        headers.rotate_left(self.first_weekday.num_days_from_monday() as usize);
+        let mut grid = column().child(head).child(row().children(headers.map(|day| div().w(px(42.)).child(day))));
         let mut week = row();
         let first = month.with_day(1).unwrap_or(month);
-        for _ in 0..first.weekday().num_days_from_monday() {
+        for _ in 0..first.weekday().days_since(self.first_weekday) {
             week = week.child(div().w(px(42.)));
         }
         for day in first.iter_days().take_while(|day| day.month() == month.month()) {
@@ -591,7 +593,7 @@ impl TaskNoteDialog {
                 .w(px(42.))
                 .when(day == self.today, |b| b.text_color(theme(cx).accent_text)),
             );
-            if day.weekday().num_days_from_monday() == 6 {
+            if day.weekday().succ() == self.first_weekday {
                 grid = grid.child(week);
                 week = row();
             }

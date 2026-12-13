@@ -121,6 +121,7 @@ impl Field {
 #[derive(Clone, Debug)]
 pub struct Options {
     pub layout: Layout,
+    pub color_by: crate::ColorBy,
     pub preset: Preset,
     pub filters: Vec<(Field, String)>,
     pub sort: Vec<Field>,
@@ -146,6 +147,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             layout: Layout::List,
+            color_by: crate::ColorBy::None,
             preset: Preset::All,
             filters: vec![],
             sort: vec![],
@@ -247,7 +249,7 @@ struct Drag {
     source: Target,
     label: String,
 }
-struct Ghost(String);
+pub(crate) struct Ghost(pub(crate) String);
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().opacity(0.8).bg(theme(cx).surface).text_color(theme(cx).text).p(px(8.)).child(self.0.clone())
@@ -282,7 +284,8 @@ pub struct TaskBoard {
     pub options: Options,
     links: HashMap<String, usize>,
     children: HashMap<usize, Vec<usize>>,
-    expanded: HashSet<VaultPath>,
+    folded: HashSet<VaultPath>,
+    visible_parents: HashSet<usize>,
     related: Option<(VaultPath, Relation, bool)>,
     scrolls: HashMap<Option<Cell>, gpui::UniformListScrollHandle>,
     cells: HashMap<Cell, Vec<Row>>,
@@ -316,7 +319,8 @@ impl TaskBoard {
             options: Options::default(),
             links: HashMap::new(),
             children: HashMap::new(),
-            expanded: HashSet::new(),
+            folded: HashSet::new(),
+            visible_parents: HashSet::new(),
             related: None,
             scrolls: HashMap::new(),
             cells: HashMap::new(),
@@ -473,6 +477,7 @@ impl TaskBoard {
         let o = &self.options;
         self.cells.clear();
         self.visible.clear();
+        self.visible_parents.clear();
         let mut ids = if let Some((path, r, closed)) = &self.related {
             if *closed {
                 return;
@@ -501,10 +506,41 @@ impl TaskBoard {
         });
         let mut columns = BTreeMap::new();
         let mut lanes = BTreeMap::new();
-        for index in ids {
-            let Some((_, n)) = self.notes.get(index) else { continue };
-            if !n.title.to_lowercase().contains(&self.search) {
+        ids.retain(|i| self.notes.get(*i).is_some_and(|(_, n)| n.title.to_lowercase().contains(&self.search)));
+        let shown: HashSet<_> = ids.iter().copied().collect();
+        let mut nested = HashSet::new();
+        let mut children = HashMap::<usize, Vec<usize>>::new();
+        for &i in &ids {
+            let Some((_, n)) = self.notes.get(i) else { continue };
+            // A subtask can inherit several project links. Prefer its first visible parent.
+            if let Some(&parent) =
+                n.projects.iter().filter_map(|s| self.links.get(s)).find(|&&j| j != i && shown.contains(&j))
+            {
+                nested.insert(i);
+                children.entry(parent).or_default().push(i);
+            }
+        }
+        let mut seen = HashSet::new();
+        // Visit roots first, then any cycles imported from disk that have no root.
+        for &index in ids.iter().filter(|i| !nested.contains(i)).chain(&ids) {
+            if seen.contains(&index) {
                 continue;
+            }
+            let Some((_, n)) = self.notes.get(index) else { continue };
+            let mut tree = Vec::new();
+            let mut stack = vec![(index, 0, true)];
+            while let Some((i, depth, visible)) = stack.pop() {
+                if !seen.insert(i) {
+                    continue;
+                }
+                if visible {
+                    tree.push((i, depth));
+                }
+                if let Some(subtasks) = children.get(&i) {
+                    self.visible_parents.insert(i);
+                    let expanded = visible && self.notes.get(i).is_some_and(|(path, _)| !self.folded.contains(path));
+                    stack.extend(subtasks.iter().rev().map(|j| (*j, depth + 1, expanded)));
+                }
             }
             let values = |field: Option<Field>| field.map_or_else(|| vec![String::new()], |f| f.values(n));
             for column in values(o.group) {
@@ -513,19 +549,7 @@ impl TaskBoard {
                     lanes.insert(lane.clone(), ());
                     let cell = Cell { column: column.clone(), lane };
                     let rows = self.cells.entry(cell.clone()).or_default();
-                    let mut stack = vec![(index, 0)];
-                    let mut seen = HashSet::new();
-                    while let Some((i, depth)) = stack.pop() {
-                        if !seen.insert(i) {
-                            continue;
-                        }
-                        rows.push(Row { index: i, cell: cell.clone(), depth });
-                        if self.notes.get(i).is_some_and(|(path, _)| self.expanded.contains(path))
-                            && let Some(children) = self.children.get(&i)
-                        {
-                            stack.extend(children.iter().rev().map(|j| (*j, depth + 1)))
-                        }
-                    }
+                    rows.extend(tree.iter().map(|&(index, depth)| Row { index, cell: cell.clone(), depth }));
                 }
             }
         }
@@ -611,7 +635,7 @@ impl TaskBoard {
             }
             Target::Parent(parent) => {
                 let Some((path, _)) = self.notes.get(*parent) else { return false };
-                if index.is_none_or(|i| !self.safe_parent(i, *parent))
+                if index.is_some_and(|i| !self.safe_parent(i, *parent))
                     || n.projects.iter().any(|key| self.links.get(key) == Some(parent))
                 {
                     return false;
@@ -630,6 +654,21 @@ impl TaskBoard {
             f.assign(&mut n, "", v, self.today);
         }
         if self.apply_cell(None, &mut n, &Cell::default(), target) {
+            if let Some((path, Relation::Subtasks, _)) = &self.related {
+                let link = notes::link(path, false);
+                if !n.projects.contains(&link) {
+                    n.projects.push(link);
+                }
+            }
+            for link in n.projects.clone() {
+                if let Some((_, parent)) = self.links.get(&link).and_then(|i| self.notes.get(*i)) {
+                    for project in &parent.projects {
+                        if !n.projects.contains(project) {
+                            n.projects.push(project.clone());
+                        }
+                    }
+                }
+            }
             cx.emit(TaskEvent::CreateNote(n))
         }
     }
@@ -1032,20 +1071,21 @@ impl TaskBoard {
         let hover = t.surface_hover;
         let card = self.layout() == Layout::Kanban;
         let inline = self.inline;
-        let expanded = self.expanded.contains(path);
+        let expanded = !self.folded.contains(path);
+        let bar = self.options.color_by.bar(n, t.accent);
         let chevron = || {
             icon_button("expand", if expanded { IconName::ChevronDown } else { IconName::ChevronRight }, cx)
                 .debug_selector(|| format!("expand-{i}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if let Some((path, _)) = this.notes.get(i)
-                        && !this.expanded.remove(path)
+                        && !this.folded.remove(path)
                     {
-                        this.expanded.insert(path.clone());
+                        this.folded.insert(path.clone());
                     }
                     cx.notify()
                 }))
         };
-        let has_children = self.children.contains_key(&i);
+        let has_children = self.visible_parents.contains(&i);
         let toggle = row.clone();
         let edit = row.clone();
         let postpone = row.clone();
@@ -1075,7 +1115,7 @@ impl TaskBoard {
             .items_center()
             .h(px(28.))
             .gap(px(4.))
-            .pl(px(row.depth.min(6) as f32 * 12.))
+            .pl(px(row.depth.min(6) as f32 * 12. + if !card && bar.is_some() { 5. } else { 0. }))
             .when(has_children && self.options.left_chevron, |d| d.child(chevron()))
             .child(
                 div()
@@ -1142,7 +1182,9 @@ impl TaskBoard {
                         .id("parent")
                         .debug_selector(|| format!("parent-{i}"))
                         .text_color(t.text_faint)
-                        .tooltip(olivin_ui::tooltip("Drop to add parent"))
+                        .cursor_pointer()
+                        .tooltip(olivin_ui::tooltip("Create subtask · Drop to add parent"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.create(&Target::Parent(i), cx)))
                         .child("↳"),
                     Target::Parent(i),
                     cx,
@@ -1151,6 +1193,8 @@ impl TaskBoard {
         let d = div()
             .id(("row", i))
             .group("task")
+            .relative()
+            .children(bar)
             .w_full()
             .when(card, |d| {
                 d.bg(t.surface)

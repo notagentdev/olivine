@@ -5,9 +5,10 @@
 use chrono::{Local, Utc};
 use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 use olivin_task_view::{
-    TaskEvent,
+    ColorBy, TaskEvent,
     board::TaskBoard,
     calendar::{Mode, TaskCalendar},
+    matrix::Matrix,
     results::ResultsView,
 };
 #[path = "task_clock.rs"]
@@ -44,7 +45,16 @@ mod actions {
     pub struct TaskCommand(pub(super) super::Operation);
     gpui::actions!(
         olivin,
-        [OpenTasks, OpenTaskCalendar, OpenMiniCalendar, OpenTaskBoard, OpenAgenda, OpenPomodoro, OpenTaskStats]
+        [
+            OpenTasks,
+            OpenTaskCalendar,
+            OpenMiniCalendar,
+            OpenTaskBoard,
+            OpenTaskMatrix,
+            OpenAgenda,
+            OpenPomodoro,
+            OpenTaskStats
+        ]
     );
 }
 
@@ -84,6 +94,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         title: "Tasks: Open task board",
         key: None,
         action: || Box::new(actions::OpenTaskBoard),
+    },
+    Command {
+        id: "tasks:open-matrix",
+        title: "Tasks: Open Eisenhower matrix",
+        key: None,
+        action: || Box::new(actions::OpenTaskMatrix),
     },
     Command {
         id: "tasks:open-agenda",
@@ -154,6 +170,7 @@ pub(crate) enum Kind {
     Calendar,
     MiniCalendar,
     Kanban,
+    Matrix,
     Agenda,
     Pomodoro,
     Stats,
@@ -166,6 +183,7 @@ pub(crate) struct TaskTab {
 
 enum View {
     Board(Entity<TaskBoard>),
+    Matrix(Entity<Matrix>),
     Calendar(Entity<TaskCalendar>),
     Results(Entity<ResultsView>, &'static str),
     Clock(Entity<clock::Clock>),
@@ -186,6 +204,9 @@ impl Workspace {
         }))
         .on_action(
             cx.listener(|this, _: &actions::OpenTaskBoard, window, cx| this.open_task_view(Kind::Kanban, window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &actions::OpenTaskMatrix, window, cx| this.open_task_view(Kind::Matrix, window, cx)),
         )
         .on_action(
             cx.listener(|this, _: &actions::OpenAgenda, window, cx| this.open_task_view(Kind::Agenda, window, cx)),
@@ -346,9 +367,18 @@ impl Workspace {
         let mut focus = cx.focus_handle();
         let view = match kind {
             Kind::Kanban => {
-                let board = cx.new(|cx| TaskBoard::new(self.task_notes(), today, cx));
+                let board = cx.new(|cx| {
+                    let mut board = TaskBoard::new(self.task_notes(), today, cx);
+                    board.options.color_by = self.task_color_by();
+                    board
+                });
                 focus = board.focus_handle(cx);
                 View::Board(board)
+            }
+            Kind::Matrix => {
+                let matrix = cx.new(|cx| Matrix::new(self.task_notes(), today, self.task_color_by(), cx));
+                focus = matrix.focus_handle(cx);
+                View::Matrix(matrix)
             }
             Kind::Calendar | Kind::MiniCalendar => {
                 let calendar = cx.new(|cx| {
@@ -356,6 +386,8 @@ impl Workspace {
                     if kind == Kind::MiniCalendar {
                         calendar.mode = Mode::Mini;
                     }
+                    calendar.options.first_weekday = self.task_week_start();
+                    calendar.options.color_by = self.task_color_by();
                     calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
                     calendar
                 });
@@ -372,6 +404,27 @@ impl Workspace {
             }
         };
         Some(TaskTab { focus, view })
+    }
+
+    fn task_note_setting(&self, key: &str) -> &str {
+        self.settings
+            .as_ref()
+            .and_then(|(_, s)| s.task_notes.get(key))
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .trim()
+    }
+
+    fn task_color_by(&self) -> ColorBy {
+        match self.task_note_setting("color_by") {
+            "project" => ColorBy::Project,
+            "context" => ColorBy::Context,
+            _ => ColorBy::None,
+        }
+    }
+
+    fn task_week_start(&self) -> chrono::Weekday {
+        self.task_note_setting("week_start").parse().unwrap_or(chrono::Weekday::Mon)
     }
 
     fn task_notes(&self) -> Vec<(VaultPath, olivin_tasks::TaskNote)> {
@@ -392,10 +445,18 @@ impl Workspace {
         for tab in &self.tabs {
             let TabKind::Tasks(tab) = &tab.kind else { continue };
             match &tab.view {
-                View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
-                View::Calendar(calendar) => {
-                    calendar.update(cx, |c, cx| c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx))
-                }
+                View::Board(board) => board.update(cx, |b, cx| {
+                    b.options.color_by = self.task_color_by();
+                    b.set_notes(self.task_notes(), today, cx);
+                }),
+                View::Matrix(matrix) => matrix.update(cx, |m, cx| {
+                    m.set_notes(self.task_notes(), today, self.task_color_by(), cx);
+                }),
+                View::Calendar(calendar) => calendar.update(cx, |c, cx| {
+                    c.options.first_weekday = self.task_week_start();
+                    c.options.color_by = self.task_color_by();
+                    c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx)
+                }),
                 View::Results(view, source) => view.update(cx, |v, cx| {
                     let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };
                     match olivin_tasks::query::parse(source, &defaults) {
@@ -415,6 +476,11 @@ impl Workspace {
 
     pub(super) fn connect_task_tab(&self, tab: &TaskTab, window: &mut Window, cx: &mut Context<Self>) {
         match &tab.view {
+            View::Matrix(view) => cx
+                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach(),
             View::Board(view) => cx
                 .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
                     this.task_event(event.clone(), window, cx)
@@ -437,6 +503,7 @@ impl Workspace {
 pub(super) fn document(tab: &TaskTab, _cx: &App) -> AnyElement {
     match &tab.view {
         View::Board(view) => view.clone().into_any_element(),
+        View::Matrix(view) => view.clone().into_any_element(),
         View::Calendar(view) => view.clone().into_any_element(),
         View::Results(view, _) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
         View::Clock(view) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
@@ -455,6 +522,7 @@ pub(super) fn title(kind: Kind) -> String {
         Kind::Calendar => "Calendar",
         Kind::MiniCalendar => "Mini calendar",
         Kind::Kanban => "Task board",
+        Kind::Matrix => "Eisenhower matrix",
         Kind::Agenda => "Agenda",
         Kind::Pomodoro => "Pomodoro",
         Kind::Stats => "Task statistics",

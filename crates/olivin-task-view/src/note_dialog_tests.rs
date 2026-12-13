@@ -194,7 +194,11 @@ fn dates_recurrence_skip_complete_and_undo(cx: &mut TestAppContext) {
 fn calendar_navigation_and_chosen_day(cx: &mut TestAppContext) {
     let mut d = Dialog::new(cx, Some(TaskNote { title: "Day".into(), ..Default::default() }));
     d.click("page-Dates");
+    d.view.update(d.cx, |view, _| view.first_weekday = chrono::Weekday::Sun);
     d.click("pick-due");
+    let sunday = d.cx.debug_bounds("2026-03-01").unwrap().origin;
+    let monday = d.cx.debug_bounds("2026-03-02").unwrap().origin;
+    assert!(sunday.x < monday.x && sunday.y == monday.y);
     d.click("Next");
     d.click("2026-04-04");
     assert_eq!(d.task().due.as_deref(), Some("2026-04-04"));
