@@ -260,6 +260,11 @@ impl TaskDialog {
         cx.notify();
     }
 
+    /// Host subscribes to this editor's suggestion requests with the source vault in scope.
+    pub fn description_editor(&self) -> Option<&Entity<Editor>> {
+        self.inputs.get(&Description)
+    }
+
     fn text<'a>(&'a self, field: Field, cx: &'a App) -> &'a str {
         self.inputs.get(&field).map_or("", |input| input.read(cx).text())
     }
@@ -407,6 +412,12 @@ impl TaskDialog {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let key = k.key.as_str();
+        if self.description_editor().is_some_and(|input| {
+            let editor = input.read(cx);
+            editor.focus_handle(cx).is_focused(window) && editor.suggestions_shown()
+        }) {
+            return;
+        }
         let back = matches!(key, "left" | "up");
         match key {
             "escape" => cx.emit(DismissEvent),
