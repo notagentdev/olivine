@@ -151,6 +151,26 @@ fn links_obey_scheme_policy_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn thousand_highlights_only_compute_visible_pages(cx: &mut TestAppContext) {
+    let (view, cx, _) = open(cx, pdf(false));
+    let highlights = (0..1000)
+        .map(|i| Highlight {
+            source: format!("Source {i}"),
+            color: [1., 0., 0.],
+            fragment: Fragment { page: Some(i % 2 + 1), selection: Some([0, 0, 0, 2]), ..Default::default() },
+        })
+        .collect();
+    view.update(cx, |v, cx| v.set_highlights(highlights, cx));
+    paint(&view, cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(v.surface.computed.take(), [0].into());
+        go_to_page(v, 1, cx);
+    });
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.surface.computed.take()), [1].into());
+}
+
+#[gpui::test]
 fn drag_copy_and_open_highlight(cx: &mut TestAppContext) {
     let (view, cx, events) = open(cx, pdf(false));
     let glyph = |n| {

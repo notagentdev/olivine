@@ -19,6 +19,9 @@ use crate::{PdfEvent, PdfView, session};
 #[derive(Default)]
 pub struct State {
     bounds: Bounds<Pixels>,
+    highlights: std::collections::HashMap<usize, Vec<usize>>,
+    #[cfg(test)]
+    computed: std::cell::RefCell<std::collections::BTreeSet<usize>>,
     drag: Option<(usize, (f32, f32))>,
     selection: Option<(usize, Selection)>,
     menu: Option<Vec2>,
@@ -31,6 +34,15 @@ pub struct State {
 }
 
 impl State {
+    pub(crate) fn index_highlights(&mut self, highlights: &[crate::Highlight]) {
+        self.highlights.clear();
+        for (index, highlight) in highlights.iter().enumerate() {
+            if let Some(page) = highlight.fragment.page.and_then(|n| n.checked_sub(1)) {
+                self.highlights.entry(page).or_default().push(index);
+            }
+        }
+    }
+
     fn viewport(&self) -> Vec2 {
         Vec2::new(self.bounds.size.width.into(), self.bounds.size.height.into())
     }
@@ -405,7 +417,10 @@ fn page_element(view: &PdfView, page: usize, bounds: Rect, scale: f32, cx: &Cont
         element = element.children(text.rects(selection).into_iter().map(|r| mark(r, theme.selection)));
     }
     let mut id = 0usize;
-    for highlight in &view.highlights {
+    for &index in view.surface.highlights.get(&page).into_iter().flatten() {
+        let Some(highlight) = view.highlights.get(index) else { continue };
+        #[cfg(test)]
+        view.surface.computed.borrow_mut().insert(page);
         let [r, g, b] = highlight.color;
         for box_ in passage(view, page, &highlight.fragment) {
             let source = highlight.source.clone();

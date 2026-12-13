@@ -102,6 +102,7 @@ impl PdfView {
     }
 
     pub fn set_highlights(&mut self, highlights: Vec<Highlight>, cx: &mut Context<Self>) {
+        self.surface.index_highlights(&highlights);
         self.highlights = highlights;
         cx.notify();
     }
