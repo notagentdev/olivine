@@ -7,6 +7,8 @@ use olivin_core::VaultPath;
 
 use super::{TabKind, Target, Workspace};
 use olivin_tasks::{Dialect, notes};
+#[path = "task_events.rs"]
+mod events;
 #[path = "task_index.rs"]
 pub(super) mod index;
 #[cfg(test)]
@@ -179,6 +181,11 @@ impl Workspace {
             }
         }
         self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
+        let hosts: Vec<_> =
+            self.tabs.iter().enumerate().filter_map(|(i, tab)| tab.note_bases.has_tasks.then_some(i)).collect();
+        for host in hosts {
+            self.refresh_base_blocks(host, cx);
+        }
     }
 
     /// The view for a task tab; `None` when it cannot be made.
