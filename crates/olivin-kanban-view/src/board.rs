@@ -19,6 +19,7 @@ use std::{
 #[derive(Default)]
 pub struct State {
     form: Option<Form>,
+    picker_bounds: std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>,
     menu: Option<Menu>,
     search: Option<Entity<Editor>>,
     debounce: Option<Task<()>>,
@@ -121,6 +122,7 @@ impl KanbanView {
     }
 
     fn start(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
         let mut complete = false;
         let text = match target {
             Target::Lane(i) => {
@@ -162,10 +164,11 @@ impl KanbanView {
         cx.notify();
     }
 
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn submit(&mut self, repeat: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = &self.board_state.form else { return };
         let text = form.editor.read(cx).text().trim().to_owned();
         if text.is_empty() {
+            self.cancel(window, cx);
             return;
         }
         let target = form.target;
@@ -199,15 +202,15 @@ impl KanbanView {
             }
         });
         if result.is_ok() {
-            if let Target::NewLane(i) = target {
+            self.cancel(window, cx);
+            if repeat && let Target::NewLane(i) = target {
                 self.start(Target::NewLane(i + 1), window, cx);
-            } else {
-                self.cancel(window, cx);
             }
         }
     }
 
     fn find(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit(false, window, cx);
         self.cancel(window, cx);
         self.search.clone_from(&query);
         let field = cx.new(|cx| Editor::single_line(query, "Search board", cx));
@@ -388,7 +391,7 @@ impl KanbanView {
     }
 
     fn layout(&mut self, format: BoardFormat, window: &mut Window, cx: &mut Context<Self>) {
-        self.board_state.form = None;
+        self.submit(false, window, cx);
         window.focus(&self.focus);
         if self.board.format != format {
             let _ = self.edit(cx, |b| {
@@ -639,7 +642,7 @@ impl KanbanView {
             if f.picker.is_some() {
                 self.choose(cx);
             } else if modified == (self.settings.new_line_trigger == NewLineTrigger::Enter) {
-                self.submit(w, cx);
+                self.submit(true, w, cx);
             } else {
                 f.editor.update(cx, |e, cx| e.insert("\n", cx));
             }
@@ -1265,7 +1268,11 @@ pub fn render(view: &mut KanbanView, window: &mut Window, cx: &mut Context<Kanba
         root = root.child(preview);
     }
     if let Some(p) = view.board_state.form.as_ref().and_then(|f| f.picker.as_ref()) {
-        root = root.child(picker_element(p, &view.settings, cx));
+        let bounds = view.board_state.picker_bounds.clone();
+        root = root.child(
+            picker_element(p, &view.settings, cx)
+                .child(canvas(|_, _, _| (), move |b, _, _, _| bounds.set(b)).absolute().inset_0()),
+        );
     }
     if let Some(menu) = view.board_state.menu {
         root = root.child(menu_element(view, menu, cx));
@@ -1277,6 +1284,13 @@ fn form_element(form: &Form, cx: &mut Context<KanbanView>) -> Stateful<Div> {
     let lane = matches!(form.target, Target::Lane(_) | Target::NewLane(_));
     let mut element = frame(cx)
         .id("form")
+        .on_mouse_down_out(cx.listener(|v, e: &MouseDownEvent, w, cx| {
+            if v.board_state.form.as_ref().is_some_and(|f| f.picker.is_none())
+                || !v.board_state.picker_bounds.get().contains(&e.position)
+            {
+                v.submit(false, w, cx);
+            }
+        }))
         .anchor_scroll(Some(form.anchor.clone()))
         .border_color(theme(cx).accent)
         .child(div().h(px(124.)).child(form.editor.clone()));
@@ -1298,7 +1312,7 @@ fn form_element(form: &Form, cx: &mut Context<KanbanView>) -> Stateful<Div> {
                 button("Save", cx)
                     .bg(theme(cx).accent)
                     .text_color(theme(cx).on_accent)
-                    .on_click(cx.listener(|v, _, w, cx| v.submit(w, cx))),
+                    .on_click(cx.listener(|v, _, w, cx| v.submit(true, w, cx))),
             )
             .child(button("Cancel", cx).on_click(cx.listener(|v, _, w, cx| v.cancel(w, cx)))),
     )

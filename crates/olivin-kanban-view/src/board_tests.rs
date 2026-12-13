@@ -132,6 +132,22 @@ fn empty_board_repeated_add_edit_cancel_layout_and_header(cx: &mut TestAppContex
     ui.click("settings");
 }
 #[gpui::test]
+fn click_away_saves_before_another_edit(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.click("add-0");
+    ui.input("Keep me");
+    ui.double("head-1");
+    assert_eq!(ui.board().lanes[0].cards[2].text, "Keep me");
+    ui.input(" now");
+    ui.click("end");
+    assert_eq!(ui.board().lanes[1].title, "Done now");
+    ui.click("add-list");
+    ui.click("head-0");
+    assert_eq!(ui.board().lanes.len(), 2);
+    assert!(ui.cx.update(|_, cx| ui.entity.read(cx).board_state.form.is_none()));
+}
+
+#[gpui::test]
 fn card_multiline_submit_edit_split_and_move(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings::default(), cx);
     ui.click("foot-1");
