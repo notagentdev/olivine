@@ -90,7 +90,7 @@ fn fold_and_expand_indented_lines(cx: &mut TestAppContext) {
     ui.click("fold");
     assert!(ui.cx.debug_bounds("continuation").is_some());
     ui.click("fold");
-    assert!(ui.cx.debug_bounds("continuation").is_none());
+    ui.cx.read(|app| assert!(ui.view.read(app).expanded.is_empty()));
     assert!(ui.log.borrow().is_empty());
 }
 
