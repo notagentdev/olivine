@@ -134,7 +134,8 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 - File tree: a row is 26 high (d), text `text_muted`, 8 away from both edges of the sidebar, `RADIUS_S` (m). The row
   of the open file: `surface_hover` and `text` (m). A level is 16 further in (c), with a guide line of 1 in `border`
   down each open folder (m). A folder has `ChevronRight` or `ChevronDown` (14, `text_faint`) before its name; a file
-  has no icon (m). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
+  has its file icon before its name when the setting "File icons" is on (the default), else no icon (see "File icons" in
+  `docs/contracts.md`). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
   10, semibold, `badge` behind, `text_muted`, `RADIUS_S`, padding 1 and 4 (m).
 - Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right two icon buttons with a gap of
   4: the settings (`Gear`, tooltip "Settings"), then the one to close the vault (`ArrowSwap`) (m). The gear is the

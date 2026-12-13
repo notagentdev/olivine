@@ -5393,3 +5393,41 @@ impl TextCache {
 for changed files from the watcher, and when a switch turns on; the texts go into the session's `SearchIndex`
 (`set` under the file's path); a switch turned off removes its files; results of such files show their icon and
 open as the app opens that file today. The tests of the fourth set.
+
+## Stage 12: file icons (olivin-ui, olivin)
+
+Iconize, an Obsidian plugin with 2.3 million downloads, puts icons on files and folders. Olivine shows the file
+icons of VS Code: the Seti icon set (`github.com/jesseweed/seti-ui`, MIT licence, commit `2d6c5e6`), from which VS
+Code's default file icon theme "Seti" is built.
+
+### olivin-ui: the icons and the table
+
+```rust
+pub struct FileIcon { pub path: &'static str, pub color: FileIconColor }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileIconColor { Seti(u32), Muted }       // Seti: 0xRRGGBB of the set's colour variable; Muted: `text_muted`
+pub fn file_icon(file_name: &str) -> FileIcon;     // never fails: unknown names get the set's "default" icon
+pub fn file_icon_element(file_name: &str, cx: &App) -> Svg;   // ICON_SIZE, coloured, for a row or a tab
+```
+
+- The 169 SVGs of `seti-ui/icons/` go to `crates/olivin-ui/assets/file-icons/`, with the set's `LICENSE.md` beside
+  them. `Assets` serves them under `file-icons/<name>.svg`; they are `include_bytes!`d as the other icons are.
+- The table comes from `seti-ui/styles/components/icons/mapping.less` (390 `.icon-set` lines), written as Rust
+  in a generated file whose head names the source file and commit. A whole file name (`Dockerfile`,
+  `package.json`) wins over an extension; the longest matching extension wins (`.d.ts` over `.ts`); case is ignored.
+- Colours: each Seti colour variable as its hex value from `seti-ui/styles/ui-variables.less`; `@white` and the
+  greys become `Muted`, so the icon reads on both themes (c). gpui draws an SVG as a mask in its text colour, so
+  the colour comes from the table, not from the SVG.
+- Tests: `.md` gives `markdown` in Seti blue `#519ABA`; `README.MD` the same; an unknown name gives `default`,
+  `Muted`; a whole name and the longest extension win; every path in the table is served by `Assets`.
+
+### olivin (the app): the setting and the places
+
+- App setting `file_icons` in `settings.json`, true by default and when missing. Settings page "Appearance": a
+  switch "File icons" with the description "Show the icons of VS Code before file names".
+- On: the file tree shows the icon before a file's name (folders keep their chevron) and each tab shows it before
+  its title. A note, a whiteboard, a base: by their file name. A tab without a file (graph, web page, terminal,
+  empty tab) keeps what it shows today. Off: everything as before.
+- The extension badge of the tree stays.
+- Headless UI tests: the tree draws an icon for a file and none for a folder; a tab draws one; the switch turns
+  both off and on and saves the setting.
