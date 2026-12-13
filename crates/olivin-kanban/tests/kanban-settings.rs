@@ -39,7 +39,7 @@ fn defaults_need_no_footer() {
 #[test]
 fn every_stored_key_can_be_local_inherited_or_reset() {
     let edits = map(json!({
-        "olivin-card-colors":true, "olivin-completed-date":true,
+        "olivin-swimlanes":"tag", "olivin-card-colors":true, "olivin-completed-date":true,
         "show-checkboxes":true, "new-line-trigger":"enter", "new-card-insertion-method":"prepend-compact",
         "hide-card-count":true, "lane-width":350.5, "full-list-lane-width":true, "list-collapse":[false,true],
         "table-sizing":{"lane":100.5}, "kanban-plugin":"table", "max-archive-size":0, "archive-with-date":true,

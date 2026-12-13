@@ -94,6 +94,22 @@ fn split_replaces_in_place_and_keeps_one_anchor() {
 }
 
 #[test]
+fn swimlane_edits_replace_only_projected_values() {
+    use olivin_kanban::settings::Swimlanes::{Priority, Tag};
+    let mut b = board();
+    let at = add_card(&mut b, 0, "Job #red #blue `#red` 🔼".into(), false).unwrap();
+    change_swimlane(&mut b, at, Tag, "red", "green").unwrap();
+    change_swimlane(&mut b, at, Priority, "🔼", "🔽").unwrap();
+    assert_eq!(card(&b, at).text, "Job #green #blue `#red` 🔽");
+    change_swimlane(&mut b, at, Tag, "green", "blue").unwrap();
+    assert_eq!(card(&b, at).text, "Job #blue `#red` 🔽");
+    change_swimlane(&mut b, at, Tag, "blue", "").unwrap();
+    change_swimlane(&mut b, at, Priority, "🔽", "").unwrap();
+    change_swimlane(&mut b, at, Tag, "", "new").unwrap();
+    assert_eq!(card(&b, at).text, "Job `#red` #new");
+}
+
+#[test]
 fn completion_dates_follow_checks_and_transfers_without_touching_nested_tasks() {
     let mut b = board();
     let today = chrono::NaiveDate::from_ymd_opt(2026, 1, 5);

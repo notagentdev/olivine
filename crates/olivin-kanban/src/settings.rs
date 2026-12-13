@@ -28,6 +28,14 @@ pub enum InsertionMethod {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+pub enum Swimlanes {
+    None,
+    Tag,
+    Priority,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TagAction {
     Obsidian,
     Kanban,
@@ -181,6 +189,7 @@ macro_rules! settings {
 }
 
 settings! {
+    "olivin-swimlanes" => swimlanes: Swimlanes = Swimlanes::None;
     "olivin-card-colors" => card_colors: bool = false;
     "olivin-completed-date" => completed_date: bool = false;
     "show-checkboxes" => show_checkboxes: bool = false;

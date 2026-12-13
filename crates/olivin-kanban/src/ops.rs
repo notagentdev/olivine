@@ -241,6 +241,64 @@ fn check_destination(board: &Board, to: Address) -> Result<(), OpError> {
     Ok(())
 }
 
+/// Empty values denote the ungrouped row. Only real Markdown tags and Tasks signs are editable.
+pub fn change_swimlane(
+    board: &mut Board,
+    at: Address,
+    mode: crate::settings::Swimlanes,
+    from: &str,
+    to: &str,
+) -> Result<(), OpError> {
+    use crate::settings::Swimlanes;
+    let card = card_mut(board, at)?;
+    if from == to || mode == Swimlanes::None {
+        return Ok(());
+    }
+    let mut ranges = Vec::new();
+    let mut replacement = to.to_owned();
+    if mode == Swimlanes::Tag {
+        if !to.is_empty() {
+            replacement.insert(0, '#');
+        }
+        for span in olivin_markdown::syntax(&card.text).spans {
+            if span.kind == olivin_markdown::SpanKind::Tag
+                && let Some(tag) = card.text.get(span.range.clone()).and_then(|s| s.strip_prefix('#'))
+            {
+                if tag == to {
+                    replacement.clear();
+                }
+                if to.is_empty() || tag == from {
+                    ranges.push(span.range);
+                }
+            }
+        }
+    } else {
+        ranges.extend(
+            crate::projection::facts(card, "@", "@@")
+                .tasks
+                .into_iter()
+                .filter(|f| f.key == "priority")
+                .map(|f| f.range),
+        );
+    }
+    if ranges.is_empty() && !replacement.is_empty() {
+        let end = card.text.find('\n').unwrap_or(card.text.len());
+        card.text.insert_str(end, &format!(" {replacement}"));
+    } else {
+        ranges.sort_by_key(|r| r.start);
+        for mut range in ranges.into_iter().rev() {
+            if replacement.is_empty() && card.text.get(..range.start).is_some_and(|s| s.ends_with(' ')) {
+                range.start -= 1;
+            }
+            if card.text.get(range.clone()).is_some() {
+                card.text.replace_range(range, &replacement);
+                replacement.clear();
+            }
+        }
+    }
+    Ok(())
+}
+
 fn stamp(card: &mut Card, today: Option<chrono::NaiveDate>) {
     let Some(today) = today else { return };
     let done = crate::projection::facts(card, "@", "@@").tasks.into_iter().find(|f| f.key == "done");

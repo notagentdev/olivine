@@ -270,6 +270,32 @@ fn card_bar_prefers_first_rule_then_priority(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn swimlanes_fold_and_change_tags_and_priority_on_drop(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "First #a 🔼".into();
+    board.lanes[0].cards[1].text = "Second #b 🔽".into();
+    let mut ui = open(board, Settings::default(), cx);
+    ui.click("Swimlanes");
+    ui.click("Tag");
+    assert_eq!(ui.board().settings["olivin-swimlanes"], "tag");
+    let before = ui.center("#b");
+    ui.click("#a");
+    assert!(ui.center("#b").y < before.y);
+    ui.click("#a");
+    ui.drag("card-0-0", "foot-1-b");
+    assert_eq!(ui.board().lanes[1].cards[0].text, "First #b 🔼");
+    ui.drag("card-1-0", "foot-1-");
+    assert_eq!(ui.board().lanes[1].cards[0].text, "First 🔼");
+    ui.click("Swimlanes");
+    ui.click("Priority");
+    ui.drag("card-1-0", "foot-0-🔽");
+    assert_eq!(ui.board().lanes[0].cards[1].text, "First 🔽");
+    ui.click("Swimlanes");
+    ui.click("None");
+    assert!(!ui.board().settings.contains_key("olivin-swimlanes"));
+}
+
+#[gpui::test]
 fn completion_date_on_click_and_drag(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings { completed_date: true, show_checkboxes: true, ..Settings::default() }, cx);
     let stamp = format!(" ✅ {}", super::Local::now().date_naive());

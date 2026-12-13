@@ -70,6 +70,8 @@ fn board_inherits_and_emits_only_overrides(cx: &mut TestAppContext) {
     assert!(board.read_with(cx, |b, _| b.settings.completed_date));
     click(&form, cx, "olivin-card-colors");
     assert!(board.read_with(cx, |b, _| b.settings.card_colors));
+    click(&form, cx, "olivin-swimlanes-tag");
+    assert_eq!(board.read_with(cx, |b, _| b.settings.swimlanes), settings::Swimlanes::Tag);
     click(&form, cx, "close");
     assert!(board.read_with(cx, |b, _| b.preferences.is_none()));
 }
