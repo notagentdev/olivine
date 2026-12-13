@@ -160,7 +160,8 @@ impl Workspace {
     ) {
         let mut grouped = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (r, tasks) in edits {
-            let text = tasks.iter().map(|t| line::write(t, self.tasks.index.dialect)).collect::<Vec<_>>().join("\n");
+            let dialect = line::dialect(&r.text, self.tasks.index.dialect);
+            let text = tasks.iter().map(|t| line::write(t, dialect)).collect::<Vec<_>>().join("\n");
             grouped.entry(r.path).or_default().insert(r.line, (r.text, text));
         }
         let planned = grouped

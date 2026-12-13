@@ -48,8 +48,11 @@ fn dialect_round_trips_and_field_order() {
     let dv = "  - [ ] Do exercises #todo #health [id:: abcdef] [dependsOn:: 123456,abc123] [priority:: medium] [repeat:: every day when done] [onCompletion:: delete] [created:: 2023-07-01] [start:: 2023-07-02] [scheduled:: 2023-07-03] [due:: 2023-07-04] [cancelled:: 2023-07-06] [completion:: 2023-07-05] ^dcf64c";
     assert_eq!(line::write(&t, Dataview), dv);
     assert_eq!(line::parse(dv, Dataview, "").unwrap(), t);
-    assert_eq!(line::parse(dv, Emoji, "").unwrap().due, None);
-    assert_eq!(line::parse(raw, Dataview, "").unwrap().due, None);
+    assert_eq!(line::parse(dv, Emoji, "").unwrap(), t);
+    assert_eq!(line::parse(raw, Dataview, "").unwrap(), t);
+    assert_eq!(line::dialect(dv, Emoji), Dataview);
+    assert_eq!(line::dialect(raw, Dataview), Emoji);
+    assert_eq!(line::dialect("- [ ] plain", Dataview), Dataview);
     let dv = "- [ ] Work [extra:: old data] (due:: 2026-02-14) #A (other:: x) #B";
     let t = line::parse(dv, Dataview, "").unwrap();
     assert_eq!(t.unknown, ["[extra:: old data]", "(other:: x)"]);

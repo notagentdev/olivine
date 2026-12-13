@@ -96,10 +96,6 @@ fn emoji(text: &str) -> Option<(&str, &str)> {
 // Only consume a delimited value, not any prose following it.
 fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
     let Some((key, value)) = (match dialect {
-        Dialect::Emoji if inline(raw).is_some() => {
-            task.unknown.push(raw.into());
-            return true;
-        }
         Dialect::Emoji => emoji(raw),
         Dialect::Dataview => inline(raw),
     }) else {
@@ -184,7 +180,17 @@ fn field_prefix<'a>(task: &mut TaskLine, text: &'a str, dialect: Dialect) -> Opt
     }
 }
 
-pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLine> {
+pub fn parse(text: &str, _dialect: Dialect, global_filter: &str) -> Option<TaskLine> {
+    parse_source(text, global_filter).map(|(task, _)| task)
+}
+
+/// The configured dialect is only a fallback for lines without fields.
+pub fn dialect(text: &str, fallback: Dialect) -> Dialect {
+    parse_source(text, "").and_then(|(_, dialect)| dialect).unwrap_or(fallback)
+}
+
+fn parse_source(text: &str, global_filter: &str) -> Option<(TaskLine, Option<Dialect>)> {
+    let mut source = None;
     if !text.contains(global_filter) || text.contains('\n') {
         return None;
     }
@@ -248,7 +254,9 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         if !before.is_empty() && !before.ends_with(char::is_whitespace) {
             continue;
         }
+        let dialect = if matches!(c, '[' | '(') { Dialect::Dataview } else { Dialect::Emoji };
         if let Some((raw, name)) = field_prefix(&mut task, tail, dialect) {
+            source = Some(dialect);
             let fragment = tail.strip_prefix(raw)?.trim_start();
             fragments.push(fragment);
             task.field_layout.push((name, fragment.into()));
@@ -265,7 +273,7 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         .collect::<Vec<_>>()
         .join(" ");
     task.unknown.reverse();
-    Some(task)
+    Some((task, source))
 }
 
 pub fn write(task: &TaskLine, dialect: Dialect) -> String {

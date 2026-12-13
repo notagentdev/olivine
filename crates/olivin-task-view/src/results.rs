@@ -269,6 +269,7 @@ impl ResultsView {
         let task = &item.task;
         let mut fields =
             div().flex().items_center().gap(px(4.)).text_size(FONT_UI_SMALLER).text_color(colors.text_muted);
+        let dataview = line::dialect(&item.markdown, Default::default()) == olivin_tasks::Dialect::Dataview;
         let priority = match task.priority {
             Priority::Highest => "🔺",
             Priority::High => "⏫",
@@ -278,8 +279,9 @@ impl ResultsView {
             Priority::Lowest => "⏬",
         };
         if self.layout.visible("priority") && !priority.is_empty() {
-            fields =
-                fields.child(div().id("priority").tooltip(tooltip(format!("{:?}", task.priority))).child(priority));
+            let label =
+                if dataview { format!("[priority:: {:?}]", task.priority).to_lowercase() } else { priority.into() };
+            fields = fields.child(div().id("priority").tooltip(tooltip(format!("{:?}", task.priority))).child(label));
         }
         for (key, symbol, value) in [
             ("id", "🆔", task.id.clone()),
@@ -291,6 +293,16 @@ impl ResultsView {
                 && let Some(value) = value
             {
                 let field = div().id(key).flex().items_center().tooltip(tooltip(format!("{key}: {value}")));
+                if dataview {
+                    let name = match key {
+                        "depends on" => "dependsOn",
+                        "recurrence rule" => "repeat",
+                        "on completion" => "onCompletion",
+                        _ => key,
+                    };
+                    fields = fields.child(field.child(format!("[{name}:: {value}]")));
+                    continue;
+                }
                 let field = if key == "recurrence rule" {
                     field.child(icon(IconName::Refresh).size(px(14.)).text_color(colors.text_muted))
                 } else {
@@ -336,7 +348,10 @@ impl ResultsView {
                             this.show(&shift, Menu::Date(field, first.unwrap_or(day), false), cx)
                         }),
                     );
-                fields = fields.child(if self.layout.short {
+                fields = fields.child(if dataview {
+                    let name = if field == Done { "completion" } else { key.trim_end_matches(" date") };
+                    date.child(format!("[{name}:: {day}]"))
+                } else if self.layout.short {
                     date.child(symbol)
                 } else {
                     date.child(icon(IconName::Calendar).size(px(14.)).text_color(color)).child(day.to_string())
