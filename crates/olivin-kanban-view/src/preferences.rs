@@ -1,1 +1,8 @@
-//! See `docs/contracts.md`, "Stage 13: Kanban".
+//! The board settings (`docs/contracts.md`, "Stage 13: Kanban", "olivin-kanban-view", `preferences.rs`).
+
+use gpui::{Context, Window};
+
+use crate::KanbanView;
+
+/// Shows the board settings dialog over the view. Declared by the orchestrator; the preferences worker fills it.
+pub fn open(_view: &mut KanbanView, _window: &mut Window, _cx: &mut Context<KanbanView>) {}
