@@ -6,7 +6,7 @@ use chrono::{Local, Utc};
 use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*};
 use olivin_task_view::{
     ColorBy, TaskEvent,
-    board::TaskBoard,
+    board::{Field, Layout, TaskBoard},
     calendar::{Mode, TaskCalendar},
     matrix::Matrix,
     results::ResultsView,
@@ -20,6 +20,8 @@ use olivin_core::VaultPath;
 
 use super::{TabKind, Target, Workspace};
 use olivin_tasks::{Dialect, notes};
+#[path = "task_embed.rs"]
+mod embed;
 #[path = "task_events.rs"]
 mod events;
 #[path = "task_index.rs"]
@@ -364,47 +366,76 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<TaskTab> {
+        Some(self.task_view(kind, None, window, cx))
+    }
+
+    fn task_view(
+        &self,
+        kind: Kind,
+        embed: Option<&[(Field, String)]>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> TaskTab {
         let today = Local::now().date_naive();
+        let filtered_notes = || {
+            let mut notes = self.task_notes();
+            if let Some(filters) = embed {
+                notes.retain(|(_, note)| filters.iter().all(|(field, value)| field.matches(note, value)));
+            }
+            notes
+        };
         let mut focus = cx.focus_handle();
-        let view = match kind {
-            Kind::Kanban => {
+        let view = match (kind, embed) {
+            (Kind::Kanban, _) => {
                 let board = cx.new(|cx| {
                     let mut board = TaskBoard::new(self.task_notes(), today, cx);
                     board.options.color_by = self.task_color_by();
+                    if let Some(filters) = embed {
+                        board.options.layout = Layout::Kanban;
+                        board.options.filters = filters.to_vec();
+                    }
                     board
                 });
                 focus = board.focus_handle(cx);
                 View::Board(board)
             }
-            Kind::Matrix => {
-                let matrix = cx.new(|cx| Matrix::new(self.task_notes(), today, self.task_color_by(), cx));
+            (Kind::Matrix, _) => {
+                let matrix = cx.new(|cx| {
+                    let mut matrix = Matrix::new(filtered_notes(), today, self.task_color_by(), cx);
+                    matrix.open_on_click = embed.is_some();
+                    matrix
+                });
                 focus = matrix.focus_handle(cx);
                 View::Matrix(matrix)
             }
-            Kind::Calendar | Kind::MiniCalendar => {
+            (Kind::Tasks, _) | (Kind::Agenda, None) => {
+                let query = if kind == Kind::Agenda { "not done\nhas due date\ngroup by due\nsort by due" } else { "" };
+                View::Results(self.tasks.results(query, None, window.window_handle(), cx), query)
+            }
+            (Kind::Calendar | Kind::MiniCalendar | Kind::Agenda, _) => {
                 let calendar = cx.new(|cx| {
                     let mut calendar = TaskCalendar::new(Utc::now(), self.tasks.zone, cx);
-                    if kind == Kind::MiniCalendar {
-                        calendar.mode = Mode::Mini;
-                    }
+                    calendar.open_on_click = embed.is_some();
+                    calendar.mode = match kind {
+                        Kind::MiniCalendar => Mode::Mini,
+                        Kind::Agenda => Mode::Agenda,
+                        _ => Mode::Month,
+                    };
                     calendar.options.first_weekday = self.task_week_start();
                     calendar.options.color_by = self.task_color_by();
-                    calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
+                    let feeds = if embed.is_some() { vec![] } else { self.tasks.feeds.clone() };
+                    calendar.set(filtered_notes(), feeds, vec![], cx);
                     calendar
                 });
                 focus = calendar.focus_handle(cx);
                 View::Calendar(calendar)
             }
-            Kind::Tasks | Kind::Agenda => {
-                let query = if kind == Kind::Agenda { "not done\nhas due date\ngroup by due\nsort by due" } else { "" };
-                View::Results(self.tasks.results(query, None, window.window_handle(), cx), query)
-            }
-            Kind::Pomodoro | Kind::Stats => {
+            (Kind::Pomodoro | Kind::Stats, _) => {
                 let workspace = cx.weak_entity();
                 View::Clock(cx.new(|_| clock::Clock { workspace, stats: kind == Kind::Stats }))
             }
         };
-        Some(TaskTab { focus, view })
+        TaskTab { focus, view }
     }
 
     fn task_note_setting(&self, key: &str) -> &str {

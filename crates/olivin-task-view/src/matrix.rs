@@ -9,6 +9,7 @@ use olivin_ui::{FONT_UI_SMALL, RADIUS_M, theme};
 type Note = (VaultPath, TaskNote);
 
 pub struct Matrix {
+    pub open_on_click: bool,
     notes: Vec<Note>,
     today: NaiveDate,
     color_by: ColorBy,
@@ -35,7 +36,7 @@ fn quadrant(note: &TaskNote, today: NaiveDate) -> (bool, bool) {
 
 impl Matrix {
     pub fn new(notes: Vec<Note>, today: NaiveDate, color_by: ColorBy, cx: &mut Context<Self>) -> Self {
-        Self { notes, today, color_by, focus: cx.focus_handle(), revision: 0 }
+        Self { open_on_click: false, notes, today, color_by, focus: cx.focus_handle(), revision: 0 }
     }
 
     pub fn set_notes(&mut self, notes: Vec<Note>, today: NaiveDate, color_by: ColorBy, cx: &mut Context<Self>) {
@@ -104,6 +105,13 @@ impl Matrix {
                     .truncate()
                     .children(self.color_by.bar(note, t.accent))
                     .child(label.clone())
+                    .when(self.open_on_click, |d| {
+                        d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some((path, _)) = this.notes.get(index) {
+                                cx.emit(TaskEvent::Open { path: path.clone(), line: None, new_tab: false });
+                            }
+                        }))
+                    })
                     .on_drag(drag, move |_, _, _, cx| cx.new(|_| Ghost(label.clone()))),
             );
         }

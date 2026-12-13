@@ -155,7 +155,10 @@ impl Workspace {
         let TabKind::Note(editor) = &tab.kind else { return };
         tab.note_bases.window = Some(window.window_handle());
         editor.update(cx, |editor, cx| {
-            editor.set_host_languages(vec!["base".to_owned(), "tasks".to_owned(), "kanban".to_owned()], cx)
+            editor.set_host_languages(
+                vec!["base".to_owned(), "tasks".to_owned(), "kanban".to_owned(), "tasknotes".to_owned()],
+                cx,
+            )
         });
     }
 
@@ -206,6 +209,11 @@ impl Workspace {
         let root = self.session.vault().root();
         tab.note_bases.has_tasks = false;
         for block in editor.read(cx).host_blocks() {
+            if block.language == "tasknotes" {
+                tab.note_bases.has_tasks = true;
+                views.push(Some(Self::task_embed(&block.text, cx)));
+                continue;
+            }
             if matches!(block.language.as_str(), "tasks" | "kanban") {
                 tab.note_bases.has_tasks = true;
                 let text = editor.read(cx).text().to_owned();

@@ -64,6 +64,10 @@ pub enum Field {
 }
 use Field::*;
 impl Field {
+    pub fn matches(self, note: &TaskNote, value: &str) -> bool {
+        self.values(note).iter().any(|v| v == value)
+    }
+
     fn values(self, n: &TaskNote) -> Vec<String> {
         let values = match self {
             Status => vec![n.status.clone()],
@@ -458,7 +462,7 @@ impl TaskBoard {
                 Preset::Unscheduled => active && scheduled.is_none(),
                 _ => true,
             }
-            && self.options.filters.iter().all(|(f, v)| f.values(n).contains(v))
+            && self.options.filters.iter().all(|(f, v)| f.matches(n, v))
     }
     fn manual(&self) -> bool {
         self.options.preset == Preset::Manual || self.options.sort.first() == Some(&Manual)
