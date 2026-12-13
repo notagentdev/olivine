@@ -55,6 +55,7 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-terminal` | A shell in a pseudo-terminal (port of NotTerm's terminal core). | no |
 | `olivin-kanban` | A Kanban board as one Markdown note: model, file format, operations. | no |
 | `olivin-kanban-view` | The Kanban board view. | yes |
+| `olivin-tasks` | Task lines (Tasks format) and task notes (TaskNotes format): model, codecs, recurrence, queries, capture, time. | no |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 

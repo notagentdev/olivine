@@ -5536,3 +5536,62 @@ a page title from the web), E54 (other plugins), K15 (Olivine keeps its own sett
 - Headless UI tests for every interaction: a click on a button runs its command, the switches hide and show, the
   following bar appears on a selection, a submenu opens, a colour applies, a custom command wraps the selection, the
   layout editor reorders, import rejects broken JSON whole.
+
+## Stage 15: tasks (olivin-tasks, then views and the app)
+
+The functions of the Obsidian plugins "Tasks" (MIT) and "TaskNotes" (MIT), built in. Behaviour with ids (T01 … X07):
+`docs/features/tasks.md`, section 1. The shared model is `olivin-tasks/src/model.rs` (declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Two record forms side by side: a task line stays a line in its note, a task note stays a file. A common read-only
+  projection joins both for views; converting a line into a note (I02–I04) is an explicit action, never automatic.
+- Both dialects of task lines (emoji and Dataview), one chosen per vault (T03); reading accepts the chosen one.
+- Queries: the Tasks query language Q01–Q20 completely. "by function" instructions (Q21) and the scripting API (Q22)
+  use the expression language of `olivin-bases` (Stage 6) with the task properties of `docs/features/tasks.md`
+  S/Task Properties; no JavaScript is run.
+- Dates: task lines are days (T05). Task notes keep `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`. Time zone: the vault setting,
+  else the device (N03).
+- Writes: one action is all or nothing; an action over more than one file shows what it changes and asks first; each
+  file keeps the no-write-over-unseen-version rule.
+- Reminders and timers run while Olivine runs, as an in-app notice (H02); no OS scheduler.
+- Calendars: ICS subscriptions and ICS export are built (H12–H15). Google and Microsoft with the user's own OAuth
+  client (H08–H11) follow in a later stage; the hosted Google sign-in of TaskNotes is not built (it needs their
+  service). The HTTP API, webhooks and CLI (X04–X07) are offered through Olivine's agent API (Stage 7) in a later
+  stage. Mobile items (X03, phone-only parts of T20, I01, V10, V16) are not built. mdbase files (X01–X02) are read
+  and written as plain YAML.
+
+### olivin-tasks (no gpui): three packages, built side by side
+
+- **Task lines: `line.rs`, `recur.rs`** (T01–T28 without the query parts). `line::parse(text_of_line, dialect,
+  global_filter) -> Option<TaskLine>`; `line::write(&TaskLine, dialect) -> String`; `parse(write(t)) == t`; fields
+  after the description in the plugin's order; unknown fields kept. `line::toggle(&TaskLine, &StatusSet, today,
+  settings) -> Vec<TaskLine>` (the changed line plus a successor for a recurring task, above or below by setting,
+  T16–T18; empty for delete on completion); `line::set_status`, priority up, down and set, the date commands of T26
+  and postpone of T28 as pure functions. `recur::Rule::parse(text) -> Result<Rule, String>`,
+  `Rule::next(&self, anchor: NaiveDate) -> Option<NaiveDate>`, `Rule::text()` (T15, all forms of the inventory).
+  Status sets: import of the named collections of T13 as data, the check report of T14 as Markdown text.
+- **Queries: `query.rs`, `dates.rs`** (Q01–Q21, T29). `query::parse(source, &Defaults) -> Result<Query, Vec<Error>>`
+  with every instruction of the inventory; `Query::run(&self, tasks: &[TaskItem], ctx: &Context) -> Results`
+  (filter, sort, group, limit, the default sort Q09, urgency Q10, tree Q15); `Query::explain() -> String` (Q20);
+  presets and placeholders (Q19–Q20); query file defaults (Q18); global query (Q17). `TaskItem` (declared in
+  `query.rs` by its worker): a `TaskLine` with its file path, heading, line number, parent line and the note's
+  properties. `dates.rs`: `parse_day` (declared with a basic body) extended to every absolute and relative phrase of
+  Q05 and T22, plus `parse_range`. Tests per instruction.
+- **Task notes: `notes.rs`, `capture.rs`, `rrule.rs`, `time.rs`, `ics.rs`** (N01–N28, I02–I04, R01–R08, H01–H07,
+  H12–H15). `notes::FieldMap` (the property names of N04, defaults of TaskNotes); `notes::read(front_matter_yaml,
+  &FieldMap) -> TaskNote`; `notes::write(&TaskNote, &FieldMap, original_yaml) -> String` (unknown properties and
+  their order kept); identification N01; filename and folder templates N05, N13; body template N14; conversion plans
+  I02–I04; archive plans N26; repeat N25. `capture::parse(text, &CaptureSettings, today) -> Captured` (N16–N19, the
+  date and time words of English and German; other languages of N17 as later tables). `rrule.rs`: RFC 5545 rules
+  with DTSTART, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH, BYSETPOS, INTERVAL, EXDATE, RDATE; occurrences in a range;
+  complete and skip of instances R02, materialized occurrences R03–R05, reanchor R06. `time.rs`: time entries,
+  timers H03, the Pomodoro state machine H05, reminder due times with catch-up and deduplication H01–H02, auto-archive
+  due times N26; the caller passes the clock. `ics.rs`: parse an ICS feed (VEVENT, recurring events through
+  `rrule.rs`, cancelled and declined hidden, at most 3000 occurrences, H12) and write an export (H15).
+
+### Views and the app: after the three packages (contract follows then)
+
+Task line interactions in the editor (status menu, date and postpone, suggestions, overlays of task links), the
+create and edit dialog, query results in a `tasks` fence, the task note views (list, Kanban, calendar, mini calendar,
+agenda, Pomodoro, stats), the task index of the app, commands, settings pages, notices.
