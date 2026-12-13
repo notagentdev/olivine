@@ -45,7 +45,7 @@ fn completing_recurrence_archives_only_the_closed_copy(cx: &mut TestAppContext) 
     });
     repaint(cx);
     cx.read(|app| assert_eq!(editor.read(app).text(), "- [ ] A 🔁 every day 📅 2024-01-02\n- [ ] B"));
-    let log = std::fs::read_to_string(f.dir.path().join("Log.md")).unwrap();
+    let log = std::fs::read_to_string(f.root.join("Log.md")).unwrap();
     assert!(log.starts_with("- [x] A 🔁 every day 📅 2024-01-01"));
     assert!(log.ends_with("\n  detail"));
 }
