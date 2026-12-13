@@ -5778,7 +5778,21 @@ Task notes:
   edits in the view (drag, status) go through the same paths as the view in a tab; a click on a card opens the note.
   The block text is the only thing stored.
 
-Later: CalDAV two-way sync (#811).
+- **NG7, CalDAV two-way sync (#811).** Task notes and the `VTODO`s of one CalDAV calendar are kept in step.
+  - Settings (TaskNotes page): `caldav_url` (the calendar collection), `caldav_user`, `caldav_minutes` (empty: only
+    by command). The password is kept in the system's credential store through the `keyring` crate (service
+    `olivin-caldav`, account `<user>@<host>`; chosen), set by "Tasks: Set CalDAV password" in a masked field; it is
+    never written to a file, a log or a message. HTTPS only, except `localhost`.
+  - Mapping: title `SUMMARY`; status type `STATUS` (`NEEDS-ACTION`, `IN-PROCESS`, `COMPLETED`, `CANCELLED`); due
+    `DUE`; scheduled `DTSTART`; priority `PRIORITY` (highest and high 1, normal 5, low and lowest 9; chosen); tags
+    `CATEGORIES`; completed date `COMPLETED`; recurrence `RRULE`. The note body is not sent (chosen).
+  - "Tasks: Sync with CalDAV" (and every `caldav_minutes`): `REPORT` calendar-query for `VTODO` with ETags; changed
+    local notes are sent with `PUT` and `If-Match`; new server items become task notes in the task folder; an item
+    gone from the server sets `archived: true` on its note (nothing is deleted locally); a synced note deleted
+    locally is deleted on the server. Changed on both sides since the last sync: the server version goes into the
+    note, the local version is kept as a copy note "<title> (conflict)" (chosen). Sync state (href, ETag, last synced
+    hash per note) is kept in `<vault>/.olivin/caldav.json`.
+  - Errors are shown as a report line with the HTTP status, never a panic; a failed sync changes nothing locally.
 
 ### olivin-markdown: task boxes with any status (T01, T19)
 
