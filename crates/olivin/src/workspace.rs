@@ -3739,6 +3739,13 @@ impl Workspace {
                 Some(path) => self.open_path(&path, window, cx),
                 None => self.report(format!("cannot open {file}"), cx),
             },
+            WhiteboardEvent::OpenPdf { file, page } => match VaultPath::new(file) {
+                Some(path) => {
+                    self.open_path(&path, window, cx);
+                    self.open_pdf_fragment(&path, Some(&format!("page={page}")), cx);
+                }
+                None => self.report(format!("cannot open {file}"), cx),
+            },
             // The browser of the system is the host's to open.
             WhiteboardEvent::OpenUrl(address) => self.open_board_address(address, window, cx),
             WhiteboardEvent::Menu { target, position } => self.open_board_menu(target.clone(), *position, window, cx),

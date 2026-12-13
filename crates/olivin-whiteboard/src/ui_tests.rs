@@ -226,6 +226,7 @@ pub(crate) fn events(view: &Entity<WhiteboardView>, cx: &mut TestAppContext) -> 
             sink.borrow_mut().push(match event {
                 WhiteboardEvent::Changed => "changed".to_owned(),
                 WhiteboardEvent::OpenFile(file) => format!("open {file}"),
+                WhiteboardEvent::OpenPdf { file, page } => format!("open {file}#page={page}"),
                 WhiteboardEvent::OpenUrl(url) => format!("open url {url}"),
                 WhiteboardEvent::Menu { target, position } => match target {
                     MenuTarget::Board(at) => {
@@ -1159,11 +1160,35 @@ fn a_file_card_shows_its_name_and_the_start_of_its_note(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn pdf_card_turns_pages_with_undo_and_opens_at_that_page(cx: &mut TestAppContext) {
+    let (view, cx) = open(file_board("book.PDF"), cx);
+    place(&view, cx, camera());
+    let log = events(&view, cx);
+    assert!(cx.debug_bounds("board-page-next").is_none());
+    let counts = [("book.PDF".into(), 2), ("book.PDF#page=2".into(), 2)].into();
+    view.update(cx, |view, cx| view.set_file_image_status(Default::default(), counts, cx));
+    let center = at(camera(), Vec2::new(120., 70.));
+    cx.simulate_mouse_move(center, None, Modifiers::none());
+    repaint(&view, cx);
+    press_control(&view, cx, "board-page-prev");
+    press_control(&view, cx, "board-page-next");
+    press_control(&view, cx, "board-page-next");
+    assert_eq!(log.borrow().as_slice(), ["changed"]);
+    press_control(&view, cx, "board-page-prev");
+    assert_eq!(board_of(&view, cx).node("note").unwrap().subpath.as_deref(), Some("#page=1"));
+    keys(&view, cx, "secondary-z");
+    double_click(&view, cx, center);
+    assert_eq!(log.borrow().as_slice(), ["changed", "changed", "changed", "open book.PDF#page=2"]);
+}
+
+#[gpui::test]
 fn picture_status_keeps_the_file_name(cx: &mut TestAppContext) {
     let (view, cx) = open(file_board("Photos/Sky.png"), cx);
     place(&view, cx, camera());
     for message in ["Loading…", "Cannot read this file"] {
-        view.update(cx, |view, cx| view.set_image_messages([("Photos/Sky.png".into(), message.into())].into(), cx));
+        view.update(cx, |view, cx| {
+            view.set_file_image_status([("Photos/Sky.png".into(), message.into())].into(), Default::default(), cx)
+        });
         repaint(&view, cx);
         assert!(text_size(&view, cx, "Sky.png").is_some());
         assert!(text_size(&view, cx, message).is_some());

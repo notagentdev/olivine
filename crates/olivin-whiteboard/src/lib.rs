@@ -14,7 +14,7 @@ mod select;
 mod snap;
 
 pub use arrange::Arrange;
-pub use cards::CardInfo;
+pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
 pub use links::LinkDirection;
 
@@ -117,6 +117,8 @@ pub enum WhiteboardEvent {
     /// The user opened a file card; carries the vault path as written in the
     /// document.
     OpenFile(String),
+    /// A PDF card opens at its one-based page, including page one without a subpath.
+    OpenPdf { file: String, page: usize },
 
     /// The user asked for this address in the browser of the system.
     OpenUrl(String),
@@ -141,6 +143,8 @@ pub struct WhiteboardView {
     file_texts: Rc<RefCell<HashMap<String, String>>>,
     file_images: Rc<HashMap<String, Arc<RenderImage>>>,
     image_messages: Rc<HashMap<String, String>>,
+    pdf_pages: HashMap<String, usize>,
+    hovered_pdf: Option<String>,
     selected: Vec<String>,
     drag: Option<interact::Drag>,
     history: History,
@@ -264,6 +268,8 @@ impl WhiteboardView {
             file_texts: Rc::new(RefCell::new(HashMap::new())),
             file_images: Rc::default(),
             image_messages: Rc::default(),
+            pdf_pages: HashMap::new(),
+            hovered_pdf: None,
             selected: Vec::new(),
             drag: None,
             history: History::new(),
@@ -344,6 +350,7 @@ impl WhiteboardView {
         self.label_edit = None;
         self.links.clear();
         self.hover = None;
+        self.hovered_pdf = None;
         self.panel = None;
         self.history = History::new();
         cx.notify();
@@ -367,8 +374,14 @@ impl WhiteboardView {
         cx.notify();
     }
 
-    /// Status of cards still loading or whose image could not be read.
-    pub fn set_image_messages(&mut self, messages: HashMap<String, String>, cx: &mut Context<Self>) {
+    /// Loading and error messages, and the page counts of rendered PDFs.
+    pub fn set_file_image_status(
+        &mut self,
+        messages: HashMap<String, String>,
+        pdf_pages: HashMap<String, usize>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pdf_pages = pdf_pages;
         self.image_messages = Rc::new(messages);
         cx.notify();
     }
@@ -761,7 +774,11 @@ impl WhiteboardView {
             match self.doc.node_at(world) {
                 Some(node) if node.kind == NodeType::File => {
                     if let Some(file) = node.file.clone() {
-                        cx.emit(WhiteboardEvent::OpenFile(file));
+                        if let Some(page) = pdf_page(node) {
+                            cx.emit(WhiteboardEvent::OpenPdf { file, page });
+                        } else {
+                            cx.emit(WhiteboardEvent::OpenFile(file));
+                        }
                     }
                 }
                 // The page itself is not shown: gpui has no web view.
@@ -892,6 +909,11 @@ impl WhiteboardView {
     fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let camera = self.camera();
         let world = camera.view_to_world(self.view_at(position), self.viewport());
+        let pdf = self.doc.node_at(world).filter(|node| pdf_page(node).is_some()).map(|node| node.id.clone());
+        if self.hovered_pdf != pdf {
+            self.hovered_pdf = pdf;
+            cx.notify();
+        }
         let cursor = match interact::target(&self.doc, &self.selected, world, camera.zoom) {
             interact::Target::Resize(handle) => resize_cursor(handle),
             _ => CursorStyle::Arrow,
@@ -1072,6 +1094,7 @@ impl Render for WhiteboardView {
         let groups = self.control_groups(&palette, cx);
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
+        let pages = self.page_controls(&palette, cx);
         let editing = self.edit_area().and_then(|area| {
             let editing = self.edit.as_ref()?;
             let node = self.doc.node(&editing.edit.id)?;
@@ -1147,6 +1170,7 @@ impl Render for WhiteboardView {
             .child(groups)
             .children(add)
             .children(selection)
+            .children(pages)
             .children(editing.map(|(area, editor, color)| {
                 // The editor paints its own background, so the card colour and
                 // the accent frame are what is left around it.

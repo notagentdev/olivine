@@ -128,9 +128,11 @@ pub(super) fn load_card(
     root: &Path,
     path: &VaultPath,
     decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
-) -> Result<Arc<RenderImage>, String> {
+    render_pdf: impl FnOnce(Vec<u8>) -> Result<(Arc<RenderImage>, usize), String>,
+) -> Result<(Arc<RenderImage>, Option<usize>), String> {
     match load(root, path, decode_with).content {
-        Content::Picture(picture) => Ok(picture.image),
+        Content::Picture(picture) => Ok((picture.image, None)),
+        Content::Pdf(bytes) => render_pdf(bytes).map(|(image, pages)| (image, Some(pages))),
         Content::Page(Some(message)) => Err(message.into()),
         _ => Err(CANNOT_READ.into()),
     }
