@@ -1,4 +1,8 @@
 use super::*;
+
+#[cfg(test)]
+#[path = "pdf_hooks_tests.rs"]
+mod pdf_hooks_tests;
 use crate::ui_tests::{Fixture, active_path, click, opening, repaint, row_of, start, workspace};
 use gpui::TestAppContext;
 use olivin_pdf::layout::Position;
