@@ -1,7 +1,7 @@
 //! A Kanban board in a note tab (`docs/contracts.md`, "Stage 13: Kanban", "olivin: the board in a note tab").
-//! Declared by the orchestrator with stub bodies; the Kanban app worker fills it and keeps the signatures.
 
-use gpui::{AnyElement, App, Context, Div, Entity, IntoElement, Window};
+use gpui::{AnyElement, App, AppContext, Context, Div, Entity, IntoElement, Window};
+use olivin_kanban::settings::{self, Map};
 use olivin_core::VaultPath;
 use olivin_kanban::codec::{self, Indent};
 use olivin_kanban_view::KanbanView;
@@ -21,12 +21,26 @@ impl Workspace {
     /// A board view for a note whose text is a board, unless this tab shows it as Markdown (F01).
     pub(super) fn kanban_view_for(
         &mut self,
-        _path: &VaultPath,
-        _text: &str,
+        path: &VaultPath,
+        text: &str,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Entity<KanbanView>> {
-        None
+        if !codec::is_board(text) {
+            return None;
+        }
+        let board = codec::parse(text).map_err(|error| self.report(format!("{path}: {error}"), cx)).ok()?;
+        let global = self.kanban_defaults();
+        Some(cx.new(|cx| {
+            let settings = settings::resolve(&global, &board.settings);
+            let mut view = KanbanView::new(board, settings, cx);
+            view.set_global(global, cx);
+            view
+        }))
+    }
+
+    fn kanban_defaults(&self) -> Map {
+        self.settings.as_ref().map(|(_, settings)| settings.kanban.clone()).unwrap_or_default()
     }
 
     /// Subscribes to the board's events (`KanbanEvent`).
