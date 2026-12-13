@@ -171,11 +171,12 @@ impl Item {
 
 #[derive(Clone, Copy)]
 enum Drag {
-    Event(Item, Point<Pixels>, bool),
+    Event { item: Item, from: Point<Pixels>, resize: bool, open: bool },
     Range(Stamp),
 }
 
 pub struct TaskCalendar {
+    pub open_on_click: bool,
     focus: FocusHandle,
     notes: Vec<(VaultPath, TaskNote)>,
     feeds: Vec<ics::Event>,
@@ -241,6 +242,7 @@ impl TaskCalendar {
             now,
             day: now.date(),
             mode: Mode::Month,
+            open_on_click: false,
             options: Options::default(),
             selection: vec![],
             drag: None,
@@ -510,7 +512,9 @@ impl TaskCalendar {
         if !self.selection.contains(&item) {
             self.selection.push(item);
         }
-        self.drag = item.editable(self.mode()).then_some(Drag::Event(item, e.position, resize));
+        let open = self.open_on_click && !multiple && !resize && !matches!(item.kind, Kind::Block | Kind::Feed);
+        self.drag =
+            (open || item.editable(self.mode())).then_some(Drag::Event { item, from: e.position, resize, open });
     }
 
     fn drop_at(&mut self, day: Day, time: Option<NaiveTime>, pos: Point<Pixels>, cx: &mut Context<Self>) {
@@ -520,7 +524,12 @@ impl TaskCalendar {
                 let end = if end == start { start.checked_add_signed(self.snap()).unwrap_or(start) } else { end };
                 self.range = Some((start.min(end), start.max(end)));
             }
-            Some(Drag::Event(item, from, resize)) if (pos.x - from.x).abs() + (pos.y - from.y).abs() > px(3.) => {
+            Some(Drag::Event { item, from, open, .. }) if (pos.x - from.x).abs() + (pos.y - from.y).abs() <= px(3.) => {
+                if open && let Some((path, _)) = self.notes.get(item.index) {
+                    cx.emit(TaskEvent::Open { path: path.clone(), line: None, new_tab: false });
+                }
+            }
+            Some(Drag::Event { item, resize, .. }) if item.editable(self.mode()) => {
                 let grid = matches!(self.mode(), Mode::Week | Mode::Custom | Mode::Day);
                 let timed = if grid { time.is_some() } else { item.timed };
                 let target = day.and_time(time.unwrap_or(if timed { item.start.time() } else { NaiveTime::MIN }));
