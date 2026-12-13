@@ -758,6 +758,21 @@ with `Add` as a plain button in `text_muted`. A dragged card follows the mouse a
 it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
 same line between two columns.
 
+**Kanban.** The board of a Kanban note takes the look of "Base: kanban" with these changes. A lane is 272 wide
+(the setting `lane-width`), `surface`, `RADIUS_M`, padding 8 (c). Its head: the title in `text` at `FONT_UI_SMALL`
+in bold, the count in `text_faint` (in `error` when the WIP limit is passed), a collapse chevron at the left,
+`Ellipsis` for the menu at the right. A collapsed lane is 40 wide with its title turned 90° (c). A complete lane
+has `Check` before its title in `text_faint`. A card: `background`, a border of 1 in `border`, `RADIUS_S`, padding
+8; under the mouse the border is `accent` (c); its Markdown in the reading look of the editor at
+`FONT_UI_SMALL`; its tags as chips below when they are moved to the footer; dates in `text_muted` with `Calendar`
+16, coloured by the date colour rules; `Ellipsis` at the top right under the mouse. The form of a new card or lane:
+the card look with the editor in `Mode::LivePreview` and a border of 1 in `accent`. The header actions (S21) are
+icon buttons in the view header: `Add` add list, `Archive` archive completed, `File` open as Markdown, `Settings`
+board settings, `Search` search, and the layout switch with `SplitHorizontal` board, `ListUnordered` list, `Table`
+table. The list layout: lanes one below the other, full width with `full-list-lane-width`, else 272 (c). The table:
+"Base: table". The board settings dialog: the modal of the settings page, 640 wide (c), each row with
+"Inherit" as a plain button at its right when the board sets the key.
+
 **About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
 `border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
 picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in

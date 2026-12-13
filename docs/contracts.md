@@ -5482,11 +5482,46 @@ behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md
   facts: &CardFacts, query: &str) -> bool` (Q02, lowercase substring); `pub fn table(board: &Board, …) -> Table`
   with the columns of V07. Dates stay token text here; the view formats them with `settings`. Tests per item.
 
-### olivin-kanban-view and olivin: after the four packages (contract follows then)
+### olivin-kanban-view: the view (three packages, one file each, side by side)
 
-The board and list layouts with cards, drag and search (`board.rs`), the table layout (`table.rs`), the board
-settings (`preferences.rs`), and in the app: opening, switching to Markdown and back, commands, new board, the
-global settings page. Written when the packages above are merged.
+`lib.rs` (the orchestrator declares it before the lanes start): `pub struct KanbanView` (a gpui entity);
+`KanbanView::new(board: Board, settings: Settings, cx)`, `set_board(&mut self, Board, cx)` (a change from outside:
+the view keeps scroll, collapse and the edit in progress when the card still exists), `set_settings`, `board()`;
+`pub enum KanbanEvent { Changed(Board), OpenLink { target: String, new_tab: bool }, ShowMarkdown,
+NewNoteFromCard(Address), CopyCardLink(Address), MoveToBoard(Address), SearchTag(String), SettingsChanged(Map) }`.
+Every edit runs an `ops` function on the board and emits `Changed` once (one undo step in the host). Look:
+`docs/design.md`, "Kanban".
+
+- **`board.rs`** (V05, V06, V11, L01–L07, E01–E10, E12–E16, K02, K05, Q01–Q02, M01–M06 shown, D01–D04): the
+  header with the actions of S21, the board layout (lanes side by side) and the list layout (lanes one below the
+  other); lane head with title, count, WIP, menu (L02–L06); cards drawn by `olivin_editor::Editor` in
+  `Mode::Reading` (one per visible card), edited in place in `Mode::LivePreview` (E02); the card menu (E02–E13);
+  checkbox (S02, E08–E09); drag of cards and lanes with the drop line (E06–E07, L07); search (Q01–Q02 through
+  `projection::matches`); dates and times formatted by `settings` with colours (S18) and relative text (S16); the
+  date picker and the time list (D01–D03, K03).
+- **`table.rs`** (V07–V09, S06): `projection::table` as rows, header click sorts, divider drag sizes and is stored
+  in `table-sizing`, a double-click edits the card, a cell toggles, dates and lanes change through pickers.
+- **`preferences.rs`** (S01–S21, K04): the board settings dialog: each key with "inherit" (reset to the global
+  value), the editors of tag sort, tag colours, date colours and metadata keys; emits `SettingsChanged` with
+  `settings::overrides`.
+
+Tests: headless UI tests for every click, key and drag of the list above (`docs/gpui.md`, "Headless UI tests").
+
+### olivin: the board in a note tab
+
+- A note whose text `codec::is_board` opens as a `KanbanView` in its tab, unless the user switched this tab to
+  Markdown (F01, kept per tab). The header has a button "Open as Markdown" / "Open as board" (V04); commands
+  `kanban:toggle-view`, `kanban:new-board` (V02: `codec::new_board()` in the folder of the active file, name
+  "Untitled Kanban" made unique), `kanban:convert-to-board` (V03, empty notes only), `kanban:add-lane`,
+  `kanban:archive-completed`, `kanban:open-settings`, `kanban:view-board`, `kanban:view-list`, `kanban:view-table`
+  (V11–V12); "New board" in the folder menu of the file tree.
+- `Changed(board)` writes `codec::write(board, indent)` (tabs when the vault indents with tabs) through the same save
+  path as the editor: one undo step, the no-write-over-unseen-version rule; a change on disk parses and calls
+  `set_board`; a parse error shows the error and keeps the last good board, without saving (F16).
+- Links, new note from card (E13 with the note folder and template of S09), copy link (E12, `ensure_block_id`), move
+  to board (a picker of boards, `ops::transfer_card`, two saves), tag search (S10).
+- Global Kanban settings: a page "Kanban" under core features, the same editors as `preferences.rs` with global
+  values, stored in `settings.json` under `kanban`.
 
 ## Stage 14: editing toolbar (olivin-editor, olivin)
 

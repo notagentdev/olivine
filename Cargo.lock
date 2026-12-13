@@ -4876,8 +4876,11 @@ name = "olivin-kanban-view"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "olivin-core",
+ "olivin-editor",
  "olivin-kanban",
  "olivin-ui",
+ "serde_json",
 ]
 
 [[package]]
