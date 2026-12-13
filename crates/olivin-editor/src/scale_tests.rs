@@ -93,7 +93,7 @@ fn vertical_centering_shifts_hit_tests_and_still_allows_scrolling(cx: &mut TestA
     assert_eq!(origin(cx).y, px(PADDING));
     cx.simulate_event(ScrollWheelEvent {
         position: point(px(WIDTH / 2.), px(HEIGHT / 2.)),
-        delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });

@@ -11,6 +11,13 @@ use olivin_ui::{IconName, RADIUS_S, icon};
 
 pub(crate) const TRANSLUCENT_ALPHA: f32 = 0.75;
 
+struct FileIcons(bool);
+impl gpui::Global for FileIcons {}
+
+fn file_icons(cx: &App) -> bool {
+    cx.try_global::<FileIcons>().is_none_or(|setting| setting.0)
+}
+
 struct Translucent(bool);
 impl gpui::Global for Translucent {}
 

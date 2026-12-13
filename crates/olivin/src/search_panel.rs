@@ -667,15 +667,20 @@ impl Render for SearchPanel {
                 .child(line)
             }))
             .child(
-                div().flex_1().overflow_hidden().child(
-                    // The list draws no rows without a height of its own: it is
-                    // not a flex item, so nothing else gives it one.
-                    uniform_list("search-rows", visible.len(), move |range: Range<usize>, _, _| {
-                        rows_in_range(&rows, &visible, range, marked, &folded, &entity, &row_theme)
-                    })
-                    .track_scroll(scroll)
-                    .h_full(),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                        // The list draws no rows without a height of its own: it is
+                        // not a flex item, so nothing else gives it one.
+                        uniform_list("search-rows", visible.len(), move |range: Range<usize>, _, _| {
+                            rows_in_range(&rows, &visible, range, marked, &folded, &entity, &row_theme)
+                        })
+                        .track_scroll(scroll)
+                        .h_full(),
+                    )
+                    .child(olivin_ui::scrollbar("search-bar", gpui::Axis::Vertical, &self.scroll)),
             )
     }
 }

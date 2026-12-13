@@ -336,6 +336,7 @@ pub struct Layout {
     lead_height: Pixels,
     tail_height: Pixels,
     pub(crate) heading_input: bool,
+    pub(crate) password: bool,
     hide_caret_markup: bool,
     embed_revision: u64,
     /// What the blocks keep between frames.
@@ -371,6 +372,7 @@ impl Layout {
             lead_height: px(0.),
             tail_height: px(0.),
             heading_input: false,
+            password: false,
             hide_caret_markup: false,
             embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
@@ -719,7 +721,14 @@ impl Layout {
                     after = next_line.range.end;
                 }
             }
-            let pieces = pieces_of(&drawn, paragraph.start);
+            let pieces = if self.password {
+                source
+                    .char_indices()
+                    .map(|(i, ch)| Piece { range: i..i + ch.len_utf8(), shown: Some("•".to_owned()) })
+                    .collect()
+            } else {
+                pieces_of(&drawn, paragraph.start)
+            };
             // Where a `<br>` is in the drawn text: a row starts there, at the same inset.
             let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
             if !pass.single_line {
@@ -871,8 +880,11 @@ impl Layout {
         &mut self,
         text: &str,
         caret: usize,
+        tasks: bool,
     ) -> Option<(crate::suggest::SuggestRequest, Range<usize>)> {
-        crate::suggest::query_at(text, caret, self.syntax.update(text))
+        let syntax = self.syntax.update(text);
+        crate::suggest::query_at(text, caret, syntax)
+            .or_else(|| if tasks { crate::tasks::query(text, caret, syntax) } else { None })
     }
 
     pub(crate) fn list_item_at(&mut self, text: &str, offset: usize) -> bool {
@@ -948,6 +960,16 @@ impl Layout {
 
     /// What a click at `position` does, in document pixels (see `blocks`, place 8).
     pub fn click(&self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers) -> blocks::Answer {
+        self.click_with_tasks(position, button, modifiers, None)
+    }
+
+    pub(crate) fn click_with_tasks(
+        &self,
+        position: Point<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+        tasks: Option<&mut crate::tasks::State>,
+    ) -> blocks::Answer {
         let Some(paragraph) = self.paragraphs.iter().find(|paragraph| position.y < paragraph.top + paragraph.height)
         else {
             return blocks::Answer::Pass;
@@ -1008,6 +1030,9 @@ impl Layout {
             mode: self.drawn_mode(),
             offset: self.index_for_point(position),
         };
+        if tasks.is_some_and(|tasks| tasks.open(line, &click, self.syntax())) {
+            return blocks::Answer::Repaint;
+        }
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
     }
 

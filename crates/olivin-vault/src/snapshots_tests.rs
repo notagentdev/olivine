@@ -42,6 +42,19 @@ fn forced_copy_keeps_distinct_text_in_the_same_second() {
 }
 
 #[test]
+fn base_files_can_be_recovered_as_text() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let base = path("views/Reviews.BASE");
+    assert_eq!(base.kind(), olivin_core::FileKind::Other);
+    assert!(Snapshots::supports(&base));
+    assert!(store.take(&base, "old", 100, 300).unwrap());
+    assert!(store.take_forced(&base, "outside edit\r\n", 101).unwrap());
+    assert_eq!(store.notes().unwrap(), vec![base.clone()]);
+    assert_eq!(store.text(&store.of(&base).unwrap()[0]).unwrap(), "outside edit\r\n");
+}
+
+#[test]
 fn paths_and_collision() {
     let dir = tempdir().unwrap();
     let snapshots = Snapshots::open(dir.path());

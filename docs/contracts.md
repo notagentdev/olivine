@@ -2474,6 +2474,19 @@ impl WhiteboardView {
 - Not built here: the help panel of the shortcuts; the menus (the host: a later task); a button for a group
   or a web card (the menu of the host).
 
+### Whiteboard: pictures and PDFs on file cards (PDF++ #43)
+
+- A file card of a picture (`file_view::is_picture`) shows the picture, fitted into the card with its aspect ratio kept.
+- A file card of a PDF shows one page: the page of its subpath `#page=N` (page 1 without one), rendered for the card
+  size by `olivin_pdf::engine` (the reader's renderer; no theme adaptation). On hover the card shows "Previous page" and
+  "Next page" buttons that change the card's subpath (one undo step each). Double-click opens the PDF in a tab at that
+  page, as for other file cards.
+- `WhiteboardView::set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx)`: the host gives the
+  pictures by the same keys as `set_file_texts` (file, or file and subpath). The host decodes and renders off the main
+  thread, only for cards it has no picture for or whose file changed, and drops pictures of cards that are gone.
+- A card whose picture is not there yet shows its file name and a quiet "Loading…"; a file that cannot be read shows
+  its name and the error, never a panic.
+
 ### olivin-whiteboard: groups, web cards and what the host does with a card
 
 ```rust
@@ -5393,3 +5406,740 @@ impl TextCache {
 for changed files from the watcher, and when a switch turns on; the texts go into the session's `SearchIndex`
 (`set` under the file's path); a switch turned off removes its files; results of such files show their icon and
 open as the app opens that file today. The tests of the fourth set.
+
+## Stage 12: file icons (olivin-ui, olivin)
+
+Iconize, an Obsidian plugin with 2.3 million downloads, puts icons on files and folders. Olivine shows the file
+icons of VS Code: the Seti icon set (`github.com/jesseweed/seti-ui`, MIT licence, commit `2d6c5e6`), from which VS
+Code's default file icon theme "Seti" is built.
+
+### olivin-ui: scrollbars
+
+`olivin-ui/src/scrollbar.rs`, re-exported as `olivin_ui::scrollbar`: the scrollbar of `docs/design.md`, "Rules for
+every view", for every scrolled area of every crate.
+
+- It reads and moves the scroll position of `gpui::ScrollHandle` (a `div` with `overflow_y_scroll` and
+  `track_scroll`), `gpui::UniformListScrollHandle` and `gpui::ListState`; one entry point for each or one source
+  type with `From` for each (the worker chooses and documents it).
+- It is placed as a child of a `relative` container around the scrolled area and draws over it; vertical and
+  horizontal.
+- It keeps its own small state (hover, drag, the time of the last scroll) so a view adds it with one line and a
+  field at most.
+- Headless tests: the thumb's size and place follow the content; dragging the thumb and clicking the track scroll;
+  nothing is drawn when the content fits.
+
+First use: the vault list of `crates/olivin/src/picker.rs`, which does not scroll today.
+
+### olivin-ui: the icons and the table
+
+```rust
+pub struct FileIcon { pub path: &'static str, pub color: FileIconColor }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileIconColor { Seti(u32), Muted }       // Seti: 0xRRGGBB of the set's colour variable; Muted: `text_muted`
+pub fn file_icon(file_name: &str) -> FileIcon;     // never fails: unknown names get the set's "default" icon
+pub fn file_icon_element(file_name: &str, cx: &App) -> Svg;   // ICON_SIZE, coloured, for a row or a tab
+```
+
+- The 169 SVGs of `seti-ui/icons/` go to `crates/olivin-ui/assets/file-icons/`, with the set's `LICENSE.md` beside
+  them. `Assets` serves them under `file-icons/<name>.svg`; they are `include_bytes!`d as the other icons are.
+- The table comes from `seti-ui/styles/components/icons/mapping.less` (390 `.icon-set` lines), written as Rust
+  in a generated file whose head names the source file and commit, exactly as the set has it: no entries added or
+  changed. A whole file name wins over an extension; the longest matching extension wins; case is ignored.
+- Colours: each Seti colour variable as its hex value from `seti-ui/styles/ui-variables.less`; `@white` and the
+  greys become `Muted`, so the icon reads on both themes (c). gpui draws an SVG as a mask in its text colour, so
+  the colour comes from the table, not from the SVG.
+- Tests: `notes.md` gives `markdown` in Seti blue `#519ABA`, `NOTES.MD` the same; an unknown name gives `default`,
+  `Muted`; a whole name and the longest extension win; every path in the table is served by `Assets`.
+
+### olivin (the app): the setting and the places
+
+- App setting `file_icons` in `settings.json`, true by default and when missing. Settings page "Appearance": a
+  switch "File icons" with the description "Show the icons of VS Code before file names".
+- On: the file tree shows the icon before a file's name (folders keep their chevron) and each tab shows it before
+  its title. A note, a whiteboard, a base: by their file name. A tab without a file (graph, web page, terminal,
+  empty tab) keeps what it shows today. Off: everything as before.
+- The extension badge of the tree stays.
+- Headless UI tests: the tree draws an icon for a file and none for a folder; a tab draws one; the switch turns
+  both off and on and saves the setting.
+
+## Stage 13: Kanban (olivin-kanban, olivin-kanban-view, olivin)
+
+Olivine opens a note whose front matter has a truthy `kanban-plugin` as a board, in the file format of the Obsidian
+plugin "Kanban" (2.9 million downloads, GPL-3.0: only the file format and the behaviour are taken, never code). The
+behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md`, section 1. The model is
+`olivin-kanban/src/model.rs` (declared). Mobile-only items (K06, K07) and installation (V01) are not built.
+
+**Decisions** (the open points of `docs/features/kanban.md`, section 4; all (c)):
+
+- A save writes the canonical form of F13–F14 for lanes, cards, archive and settings, and writes `Board::kept` back
+  where it was read: Olivine loses nothing the plugin would drop. A file the plugin wrote reads and writes back to the
+  same bytes.
+- Markers are the English ones (`Complete`, `Archive`, `Untitled Kanban`); an unknown truthy `kanban-plugin` value
+  opens as a board.
+- `max-archive-size`: -1 and 0 keep all; N > 0 keeps the newest N (the archive is newest first).
+- Every move (menu, drag, table) applies the completion rule E07 the same way.
+- Tasks syntax (M06) is read and shown; Templater scripts are not run; templates are Olivine's own.
+- Global defaults are app settings (`settings.json`, key `kanban`, the same JSON keys as the footer); a board's
+  footer overrides them (S01).
+- Layout (`kanban-plugin`) is stored in the front matter as the plugin does; list collapse in the footer.
+- Moves between boards: through the card menu "Move to board…", saved as two notes, each with the existing
+  no-write-over-unseen-version rule; dragging between two open boards is the same operation.
+- New board width default 272 (S05).
+
+### olivin-kanban (no gpui): four packages, one file each, built side by side
+
+- **`codec.rs`** (F01–F16): `pub fn is_board(text: &str) -> bool`; `pub fn parse(text: &str) -> Result<Board,
+  ParseError>`; `pub fn write(board: &Board, indent: Indent) -> String`; `pub fn new_board() -> String` (F02);
+  `pub enum Indent { Tab, Spaces }`; `pub struct ParseError { pub line: usize, pub message: String }`. Tests:
+  fixtures written by the worker for every F line, CRLF, tabs, nested lists, custom status marks, empty lanes,
+  archive, unknown footer keys, text the plugin would drop; `write(parse(x)) == x` for canonical files;
+  `parse(write(b)) == b`.
+- **`settings.rs`** (S01–S21, D-formats): `pub struct Settings` with one typed field per key of S02–S21 and its
+  default; `pub fn resolve(global: &Map, board: &Map) -> Settings`; `pub fn overrides(settings: &Settings, global:
+  &Map) -> Map` (only what differs, unknown keys kept by the caller); Moment-style date and time formatting and
+  parsing for the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd Do HH H hh h mm ss A a` with `chrono` 0.4 (in
+  `Cargo.lock`, used by `olivin-vault`); relative date text (S16); date colour rules (S18, first match wins); tag
+  colours and tag sort (S11, S12). Tests per key, per token, per rule kind.
+- **`ops.rs`** (L01–L07, E01–E13): pure changes of a `Board`, cards addressed as `(lane, index)`: add, rename, insert
+  before/after, move, collapse, set WIP, set complete, archive, archive cards, delete lanes; add (append, prepend),
+  edit, insert, duplicate, delete, split, move, toggle, archive cards; `archive_completed(board, stamp:
+  Option<String>, max: i64)`; `ensure_block_id(card) -> String` (six characters, `[a-z0-9]`, unique in the board);
+  `note_title(card) -> String` (E13); `sort_lane(board, lane, by, reverse)`. No disk, no clock: the caller passes
+  stamps. Tests per operation, the completion rule on every move, archive order and limit.
+- **`projection.rs`** (M01–M06, D01–D04 parsing, Q01–Q02, V07 columns): `pub struct CardFacts` (tags, links, date
+  and time token texts with their byte ranges, inline fields, Tasks fields, the plain title for search);
+  `pub fn facts(card: &Card, date_trigger: &str, time_trigger: &str) -> CardFacts`; `pub fn matches(card: &Card,
+  facts: &CardFacts, query: &str) -> bool` (Q02, lowercase substring); `pub fn table(board: &Board, …) -> Table`
+  with the columns of V07. Dates stay token text here; the view formats them with `settings`. Tests per item.
+
+### olivin-kanban-view: the view (three packages, one file each, side by side)
+
+`lib.rs` (the orchestrator declares it before the lanes start): `pub struct KanbanView` (a gpui entity);
+`KanbanView::new(board: Board, settings: Settings, cx)`, `set_board(&mut self, Board, cx)` (a change from outside:
+the view keeps scroll, collapse and the edit in progress when the card still exists), `set_settings`, `board()`;
+`pub enum KanbanEvent { Changed(Board), OpenLink { target: String, new_tab: bool }, ShowMarkdown,
+NewNoteFromCard(Address), CopyCardLink(Address), MoveToBoard(Address), SearchTag(String), SettingsChanged(Map) }`.
+Every edit runs an `ops` function on the board and emits `Changed` once (one undo step in the host). Look:
+`docs/design.md`, "Kanban".
+
+- **`board.rs`** (V05, V06, V11, L01–L07, E01–E10, E12–E16, K02, K05, Q01–Q02, M01–M06 shown, D01–D04): the
+  header with the actions of S21, the board layout (lanes side by side) and the list layout (lanes one below the
+  other); lane head with title, count, WIP, menu (L02–L06); cards drawn by `olivin_editor::Editor` in
+  `Mode::Reading` (one per visible card), edited in place in `Mode::LivePreview` (E02); the card menu (E02–E13);
+  checkbox (S02, E08–E09); drag of cards and lanes with the drop line (E06–E07, L07); search (Q01–Q02 through
+  `projection::matches`); dates and times formatted by `settings` with colours (S18) and relative text (S16); the
+  date picker and the time list (D01–D03, K03).
+- **`table.rs`** (V07–V09, S06): `projection::table` as rows, header click sorts, divider drag sizes and is stored
+  in `table-sizing`, a double-click edits the card, a cell toggles, dates and lanes change through pickers.
+- **`preferences.rs`** (S01–S21, K04): the board settings dialog: each key with "inherit" (reset to the global
+  value), the editors of tag sort, tag colours, date colours and metadata keys; emits `SettingsChanged` with
+  `settings::overrides`.
+
+Tests: headless UI tests for every click, key and drag of the list above (`docs/gpui.md`, "Headless UI tests").
+
+### Kanban: what users of the plugin ask for (K1–K6, olivin-kanban, olivin-kanban-view)
+
+The most-liked open issues of the Obsidian Kanban plugin (community-archive/obsidian-kanban, read 2026-12-13). New board
+settings are Olivine keys in the board's settings block; unknown keys are kept by the codec, so the plugin keeps them.
+Card text changes only by a user action.
+
+- **K1, keep text (#1032).** An open card or lane form keeps what was typed: a click outside it, on another card or
+  lane, or on another edit saves the text first (the same path as Enter). Escape still cancels. An empty form for a
+  new card or lane is dropped without a card.
+- **K2, filter by tag (#503).** The header gets "Filter by tag": a menu of the board's tags with counts; chosen tags
+  hide the cards that have none of them. View state, not written to the file; it works together with search; the
+  header shows that a filter is on and how to clear it.
+- **K3, completion date (#309).** `olivin-completed-date` (bool, default false): checking a card done, or moving it into
+  a lane marked complete, appends ` ✅ YYYY-MM-DD` (today, the Tasks format, so `olivin-tasks` reads it); unchecking or
+  moving it out removes that stamp. Shown with the other dates.
+- **K4, card colour (#108).** `olivin-card-colors` (bool, default false): a card gets a 3 px left bar. Colour: the first
+  `tag-colors` rule that matches a tag of the card; else its Tasks priority: 🔺 and ⏫ `theme.error`, 🔼
+  `theme.warning`, 🔽 and ⏬ `theme.success` (chosen); else no bar. The preferences form gets the switch.
+- **K5, swimlanes (#237).** `olivin-swimlanes`: `"none"` (default), `"tag"` or `"priority"`. Rows, one per value that
+  a card of the board has, then a row "No tag" / "No priority"; each row shows every lane with the cards of that value;
+  a row header folds the row. Dragging a card in a row moves it between lanes; dragging it into another row also
+  changes the value: the row's tag replaces the old row tag, or the priority sign is replaced. The header menu
+  "Swimlanes" switches it.
+- **K6, lanes in rows (#193).** `olivin-lane-wrap` (bool, default false): lanes wrap onto further rows when the view is
+  too narrow, instead of one row with horizontal scrolling.
+
+In the app (after the board in a note tab):
+
+- **K7, board embeds (#4, #21).** `![[Board]]` of a note that is a board shows the live board in the note (360 px
+  high, chosen; it scrolls inside), not its Markdown. Changes in the embed are written to the board note through the
+  same guarded path as the board tab; a change of the board note elsewhere updates the embed. A heading or block
+  link into a board embeds as Markdown, as today.
+- **K8, query boards (#345, #85).** A fenced block with the language `kanban` (chosen) holds Tasks query lines, the
+  same language as `tasks` blocks. It shows a board: one lane per status type (to do, in progress, done, cancelled;
+  from the configured statuses), the matching task lines as cards. Dragging a card into another lane sets the status
+  of its source line (the shared task edit path, one undo step); a click opens the source line. The block text is
+  the only thing stored.
+
+### olivin: the board in a note tab
+
+Files of this lane: `kanban_tab.rs` (declared: `COMMANDS`, `kanban_actions`, `kanban_view_for`, `connect_kanban`,
+`reload_kanban`, `text`, `document`), `settings_kanban.rs` (`kanban_items`), new files `kanban_*.rs` declared from
+`kanban_tab.rs`, and in `sidebar.rs` only the item "New board" of the folder menu. The tab kind
+`TabKind::Kanban`, its arms, the stored object `Settings::kanban` and the page "Kanban" are declared by the
+orchestrator.
+
+- A note whose text `codec::is_board` opens as a `KanbanView` in its tab, unless the user switched this tab to
+  Markdown (F01, kept per tab). The header has a button "Open as Markdown" / "Open as board" (V04); commands
+  `kanban:toggle-view`, `kanban:new-board` (V02: `codec::new_board()` in the folder of the active file, name
+  "Untitled Kanban" made unique), `kanban:convert-to-board` (V03, empty notes only), `kanban:add-lane`,
+  `kanban:archive-completed`, `kanban:open-settings`, `kanban:view-board`, `kanban:view-list`, `kanban:view-table`
+  (V11–V12); "New board" in the folder menu of the file tree.
+- `Changed(board)` writes `codec::write(board, indent)` (tabs when the vault indents with tabs) through the same save
+  path as the editor: one undo step, the no-write-over-unseen-version rule; a change on disk parses and calls
+  `set_board`; a parse error shows the error and keeps the last good board, without saving (F16).
+- Links, new note from card (E13 with the note folder and template of S09), copy link (E12, `ensure_block_id`), move
+  to board (a picker of boards, `ops::transfer_card`, two saves), tag search (S10).
+- Global Kanban settings: a page "Kanban" under core features, the same editors as `preferences.rs` with global
+  values, stored in `settings.json` under `kanban`.
+
+## Stage 14: editing toolbar (olivin-editor, olivin)
+
+The functions of the Obsidian plugin "Editing Toolbar" (2.3 million downloads, MPL-2.0: behaviour only), built in,
+**turned on and off by the user**. The functions with ids (V1 … Q19): `docs/features/editing-toolbar.md`, section 1.
+
+**Scope.** Built: V1–V7, V9–V11, E1–E31, E33–E53, X1–X16, B1–B15, K1–K14, K16–K18. Not built: V8 (mobile), E32 (fetching
+a page title from the web), E54 (other plugins), K15 (Olivine keeps its own settings), K19 (PKMer sync), Q1–Q19 (AI).
+
+**Decisions** (section 4 of the inventory; all (c)):
+
+- On by default, in the top position, as the plugin is right after its installation. A master switch "Editing
+  toolbar" on the settings page and the command "Toggle editing toolbar" turn it off and on without losing the
+  layout (V1). Top, following and fixed are three more switches (V2); following and fixed are off by default.
+- Settings are app settings in `settings.json`, key `editing_toolbar`, one JSON object; missing or broken values load
+  as the defaults. Import and export (K16–K17) use the same JSON.
+- The toolbar runs commands of `commands::all()`; every button is a command id. The default layout is the plugin's
+  default order (D menuCommands of the inventory) with Olivine's command ids. No new default key bindings.
+- Formats the plugin writes as HTML (underline, superscript, subscript, alignment, font and background colour) are
+  written the same way; the editor shows them as it shows HTML today.
+- Selection-only semantics for the toolbar's own text tools; the existing cut, copy and paste commands stay as they
+  are. X3, X8 (without selection) and X15 change the whole note, as the inventory says; one undo step each.
+- Shown only on a note in editing modes (source, live preview), not in the reading view, not on other tabs (V6).
+
+### olivin-editor: the commands and the host API
+
+- `host_toolbar.rs` (declared, bodies empty): `CaretAfter`, `RegexEdit`, `TextTool`, `Editor::selection_bounds`,
+  `wrap_selection`, `regex_replace_selection`, `run_text_tool`, `set_text_color`. The editor worker fills the bodies
+  and may add methods for the format brush and eraser (E3, E4, B4, B5) there.
+- New commands in the command table of `format.rs`, ids `editor:` + name: `toggle-underline`, `toggle-superscript`,
+  `toggle-subscript`, `insert-code-block`, `insert-horizontal-rule`, `toggle-inline-math`, `insert-math-block`,
+  `renumber-list`, `indent-list`, `outdent-list`, `align-left`, `align-center`, `align-right`, `align-justify`,
+  `insert-table` (a header row and one row of two columns), `cycle-list-checklist` (plain → bullet → task → plain),
+  `insert-embed`, `insert-tag`, `insert-callout` (a `> [!note]` block around the selection), `clear-formatting` (E4),
+  `format-brush` (E3).
+- Tests per command and per host method, one undo step each, the reading view refusing edits, more than one caret.
+
+### olivin (the app): the toolbar, its settings and dialogs
+
+- A module `toolbar/` (surface, placement, menus, the colour palettes B1–B7, the "More" overflow V7), mounted above the
+  editor of a note tab (top), beside the selection (following, from `selection_bounds`) and at a fixed offset.
+- Dialogs: insert callout (E23–E24), insert or edit a link with image options (E31, E33), the prompts of X6, X8, X9,
+  X15. Focus modes V9, V10 as commands.
+- The settings page "Editing toolbar" after "Editor": the switches, the appearance (B8–B15), the layout editor
+  (K2–K7: add any command, rename, icon from `olivin_ui::IconName`, reorder by drag, submenus, dividers), the user's
+  own commands (K9–K14, run through `wrap_selection` and `regex_replace_selection`), import and export (K16–K18).
+- Headless UI tests for every interaction: a click on a button runs its command, the switches hide and show, the
+  following bar appears on a selection, a submenu opens, a colour applies, a custom command wraps the selection, the
+  layout editor reorders, import rejects broken JSON whole.
+
+## Stage 15: tasks (olivin-tasks, then views and the app)
+
+The functions of the Obsidian plugins "Tasks" (MIT) and "TaskNotes" (MIT), built in. Behaviour with ids (T01 … X07):
+`docs/features/tasks.md`, section 1. The shared model is `olivin-tasks/src/model.rs` (declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Two record forms side by side: a task line stays a line in its note, a task note stays a file. A common read-only
+  projection joins both for views; converting a line into a note (I02–I04) is an explicit action, never automatic.
+- Both dialects of task lines (emoji and Dataview), one chosen per vault (T03); reading accepts the chosen one.
+- Queries: the Tasks query language Q01–Q20 completely. "by function" instructions (Q21) and the scripting API (Q22)
+  use the expression language of `olivin-bases` (Stage 6) with the task properties of `docs/features/tasks.md`
+  S/Task Properties; no JavaScript is run.
+- Dates: task lines are days (T05). Task notes keep `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`. Time zone: the vault setting,
+  else the device (N03).
+- Writes: one action is all or nothing; an action over more than one file shows what it changes and asks first; each
+  file keeps the no-write-over-unseen-version rule.
+- Reminders and timers run while Olivine runs, as an in-app notice (H02); no OS scheduler.
+- Calendars: ICS subscriptions and ICS export are built (H12–H15). Google and Microsoft with the user's own OAuth
+  client (H08–H11) follow in a later stage; the hosted Google sign-in of TaskNotes is not built (it needs their
+  service). The HTTP API, webhooks and CLI (X04–X07) are offered through Olivine's agent API (Stage 7) in a later
+  stage. Mobile items (X03, phone-only parts of T20, I01, V10, V16) are not built. mdbase files (X01–X02) are read
+  and written as plain YAML.
+
+### olivin-tasks (no gpui): three packages, built side by side
+
+- **Task lines: `line.rs`, `recur.rs`** (T01–T28 without the query parts). `line::parse(text_of_line, dialect,
+  global_filter) -> Option<TaskLine>`; `line::write(&TaskLine, dialect) -> String`; `parse(write(t)) == t`; fields
+  after the description in the plugin's order; unknown fields kept. `line::toggle(&TaskLine, &StatusSet, today,
+  settings) -> Vec<TaskLine>` (the changed line plus a successor for a recurring task, above or below by setting,
+  T16–T18; empty for delete on completion); `line::set_status`, priority up, down and set, the date commands of T26
+  and postpone of T28 as pure functions. `recur::Rule::parse(text) -> Result<Rule, String>`,
+  `Rule::next(&self, anchor: NaiveDate) -> Option<NaiveDate>`, `Rule::text()` (T15, all forms of the inventory).
+  Status sets: import of the named collections of T13 as data, the check report of T14 as Markdown text.
+- **Queries: `query.rs`, `dates.rs`** (Q01–Q21, T29). `query::parse(source, &Defaults) -> Result<Query, Vec<Error>>`
+  with every instruction of the inventory; `Query::run(&self, tasks: &[TaskItem], ctx: &Context) -> Results`
+  (filter, sort, group, limit, the default sort Q09, urgency Q10, tree Q15); `Query::explain() -> String` (Q20);
+  presets and placeholders (Q19–Q20); query file defaults (Q18); global query (Q17). `TaskItem` (declared in
+  `query.rs` by its worker): a `TaskLine` with its file path, heading, line number, parent line and the note's
+  properties. `dates.rs`: `parse_day` (declared with a basic body) extended to every absolute and relative phrase of
+  Q05 and T22, plus `parse_range`. Tests per instruction.
+- **Task notes: `notes.rs`, `capture.rs`, `rrule.rs`, `time.rs`, `ics.rs`** (N01–N28, I02–I04, R01–R08, H01–H07,
+  H12–H15). `notes::FieldMap` (the property names of N04, defaults of TaskNotes); `notes::read(front_matter_yaml,
+  &FieldMap) -> TaskNote`; `notes::write(&TaskNote, &FieldMap, original_yaml) -> String` (unknown properties and
+  their order kept); identification N01; filename and folder templates N05, N13; body template N14; conversion plans
+  I02–I04; archive plans N26; repeat N25. `capture::parse(text, &CaptureSettings, today) -> Captured` (N16–N19, the
+  date and time words of English and German; other languages of N17 as later tables). `rrule.rs`: RFC 5545 rules
+  with DTSTART, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH, BYSETPOS, INTERVAL, EXDATE, RDATE; occurrences in a range;
+  complete and skip of instances R02, materialized occurrences R03–R05, reanchor R06. `time.rs`: time entries,
+  timers H03, the Pomodoro state machine H05, reminder due times with catch-up and deduplication H01–H02, auto-archive
+  due times N26; the caller passes the clock. `ics.rs`: parse an ICS feed (VEVENT, recurring events through
+  `rrule.rs`, cancelled and declined hidden, at most 3000 occurrences, H12) and write an export (H15).
+
+### olivin-task-view (new crate, gpui): five packages, one file each, built side by side
+
+Declared by the orchestrator before the lanes start: `lib.rs` with `pub enum TaskEvent { Toggle(TaskRef),
+SetStatus(TaskRef, char), Edit(TaskRef, TaskLine), EditNote(VaultPath, TaskNote), Open { path: VaultPath, line:
+Option<usize>, new_tab: bool }, Create(TaskLine), CreateNote(TaskNote), Postpone(TaskRef, NaiveDate), Timer(VaultPath,
+bool) }` with `TaskRef { path: VaultPath, line: usize, text: String }` (the line's text guards against a stale edit).
+Every view emits events; the app writes. Look: `docs/design.md`, "Tasks" (written with the declaration).
+
+- **`results.rs`** (Q01, Q11–Q16, T19, T27–T28): the result of a `tasks` fence: list, tree and columns, groups with
+  counts, task count, backlinks, edit button, postpone button and menu, urgency, toolbar filter and copy; errors of
+  the query shown in place. Input: `query::Results`.
+- **`dialog.rs`** (T20–T23): the create and edit dialog of a task line: description, priority, recurrence, status,
+  the six dates with typed phrases (`dates::parse_day`), dependencies picker; customisable field order (T21).
+- **`note_dialog.rs`** (N12, N15–N25, I02, R02, H01): the create and edit dialog of a task note with natural language
+  capture (`capture::parse`), suggestions, the fields of `FieldMap`, reminders, the recurrence editor, complete and
+  skip of instances.
+- **`board.rs`** (V03, V05–V11, I05–I06): task note list and Kanban: groups, collapse, drag between groups and
+  manual order, swimlanes, selection and the keys of V11.
+- **`calendar.rs`** (V12–V18, R07, H04, H07, H12–H14): month, week, day, year, list, custom days, mini calendar,
+  agenda; drag and resize to reschedule; ICS events; time entries and time blocks.
+
+### olivin: the task index and the wiring (after the views)
+
+Files of this lane: `task_tab.rs` (declared: `COMMANDS` with the seven V01 open commands, `task_actions`,
+`open_task_view`, `start_tasks`, `tasks_changed`, `build_task_tab`, `connect_task_tab`, `document`, `focus`,
+`title`, `Kind`, `TaskTab`), `settings_tasks.rs` (`tasks_items`, `task_notes_items`), `base_embed.rs` (the host
+languages: `base` and `tasks` blocks side by side), new files `task_*.rs` declared from `task_tab.rs`. The target
+`Target::Tasks`, the tab kind `TabKind::Tasks`, their arms, the stored objects `Settings::tasks` and
+`Settings::task_notes` and the two settings pages are declared by the orchestrator.
+
+The app scans task lines of all notes (`line::parse`, skipping code blocks and comments with `olivin-markdown`) and
+task notes (`notes::read`), keeps both current on change, runs `tasks` fences through `Editor::set_host_languages`
+(Stage 6, `HostBlock`), applies `TaskEvent`s through the editor or the guarded file write, ticks timers and
+reminders (`time.rs`) as in-app notices, offers the commands of T25–T26 and N15, the status context menu and
+suggestions in the editor, the quick search T29, the Pomodoro view and status bar (H03, H05), the views of V01 as
+tabs, the settings pages "Tasks" and "Task notes", and ICS subscriptions and export (H12–H15).
+
+### olivin-editor: task statuses and suggestions (T19, T24)
+
+`tasks.rs` (declared): `Editor::set_task_statuses(statuses: Vec<(char, String)>, cx)`: a right click on a task
+checkbox in Live Preview and Reading opens a menu of the statuses (symbol and name, the current one checked, the look
+of the editor's other menus); a choice emits `EditorEvent::TaskStatus { line, symbol }` (0-based line) and does not
+change the text. Empty list: no menu. `Editor::set_task_suggestions(on, cx)`: when on, typing in a task line after
+its checkbox sends `EditorEvent::Suggest(Some(SuggestRequest { kind: SuggestKind::Task { line }, query }))` with the
+token before the caret as `query` and the whole line as `line`; the host answers with `set_suggestions`; taking one
+replaces the token (`suggest.rs`, declared). Enter with no suggestion selected is an ordinary newline (T24).
+
+### Tasks and TaskNotes: what users ask for (TG1–TG8, NG1–NG5)
+
+The most-liked issues of obsidian-tasks-group/obsidian-tasks and callumalpass/tasknotes (read 2026-12-13). A note
+changes only by a user action; what Olivine adds is plain text that the plugins keep.
+
+Tasks lines:
+
+- **TG1, archive done tasks (#2855, #2856).** Setting `archive_target` (Tasks page): a note path, or `## Heading` for
+  a heading in the same note (made at the end when missing). "Tasks: Move done tasks to the archive" moves every done
+  or cancelled task of the active note there, with its indented lines, in one undo step. When the setting is not
+  empty, completing a task in Olivine also moves it there. Empty (default): nothing moves.
+- **TG2, times on dates (#3307, #3306).** A date field may carry a time: `📅 2026-12-13 14:30`, `[due:: 2026-12-13T14:30]`
+  in Dataview. Read always; sorted and filtered by date and time; written when the user gives a time in the dialog.
+  Setting `stamp_time` (Tasks page, default off): done, created and cancelled stamps get the time.
+- **TG3, date format (#3372).** After any date signifier `[[2026-12-13]]` reads like `2026-12-13`. Setting
+  `date_format`: `YYYY-MM-DD` (default) or `[[YYYY-MM-DD]]` for dates Olivine writes.
+- **TG4, estimate (#1649).** `⏱️ 1h30m`, Dataview `[estimate:: 1h30m]` (chosen): read and written, a dialog field,
+  query `estimate` filter, sort and group, shown in results.
+- **TG5, multi-line tasks (#2061).** Lines directly below a task that are indented deeper (text and items that are
+  not tasks) belong to it: query results show them under the task, folded with a toggle; moves take them along.
+- **TG6, text after fields (#1505).** Fields are found when text follows them (tags, links, `^block-id`); writing keeps
+  that text where it was.
+- **TG7, both dialects (#1889, #1890, #1891).** Every line is read in both dialects, whatever the setting; results and
+  edits keep the dialect a line is written in.
+- **TG8, suggestions in the task dialog (#1763).** The description field suggests notes after `[[` and tags after `#`
+  from the vault (the host passes the lists).
+
+Task notes:
+
+- **NG1, colour by project or context (#462).** Setting `color_by` (TaskNotes page): `none` (default), `project` or
+  `context`. A 3 px bar on board cards, calendar events and agenda rows; hue from a stable hash of the value,
+  saturation and lightness of `theme.accent` (chosen).
+- **NG2, Eisenhower matrix (#614).** View "Tasks: Open Eisenhower matrix" (`Kind::Matrix`): four quadrants, important
+  = priority high or higher, urgent = due within 2 days (chosen) or overdue; open task notes only. Dragging a card
+  sets the priority (important: high, else normal) and the due date (urgent: today when later or none; not urgent:
+  removed).
+- **NG3, week start (#2106).** Setting `week_start` (default `monday`) is used by every calendar, the mini calendar
+  and date pickers.
+- **NG4, subtasks inherit projects (#214, #1466).** A subtask made from a task note gets that note's projects.
+- **NG5, no subtask twice (#1751).** In lists and on the board a subtask whose parent is shown is listed under the
+  parent and not again on its own.
+
+- **NG6, task note views in notes (#357).** A fenced block with the language `tasknotes` (chosen) shows a live task
+  note view in the note. Lines: `view: board` (default), `calendar`, `agenda` or `matrix`; then filter lines
+  `<field>: <value>` with the fields and meaning of the board's filters (status, priority, project, context, tag,
+  due); unknown lines are shown as an error row under the view, never dropped. 360 px high (chosen), scrolls inside;
+  edits in the view (drag, status) go through the same paths as the view in a tab; a click on a card opens the note.
+  The block text is the only thing stored.
+
+- **NG7, CalDAV two-way sync (#811).** Task notes and the `VTODO`s of one CalDAV calendar are kept in step.
+  - Settings (TaskNotes page): `caldav_url` (the calendar collection), `caldav_user`, `caldav_minutes` (empty: only
+    by command). The password is kept in the system's credential store through the `keyring` crate (service
+    `olivin-caldav`, account `<user>@<host>`; chosen), set by "Tasks: Set CalDAV password" in a masked field; it is
+    never written to a file, a log or a message. HTTPS only, except `localhost`.
+  - Mapping: title `SUMMARY`; status type `STATUS` (`NEEDS-ACTION`, `IN-PROCESS`, `COMPLETED`, `CANCELLED`); due
+    `DUE`; scheduled `DTSTART`; priority `PRIORITY` (highest and high 1, normal 5, low and lowest 9; chosen); tags
+    `CATEGORIES`; completed date `COMPLETED`; recurrence `RRULE`. The note body is not sent (chosen).
+  - "Tasks: Sync with CalDAV" (and every `caldav_minutes`): `REPORT` calendar-query for `VTODO` with ETags; changed
+    local notes are sent with `PUT` and `If-Match`; new server items become task notes in the task folder; an item
+    gone from the server sets `archived: true` on its note (nothing is deleted locally); a synced note deleted
+    locally is deleted on the server. Changed on both sides since the last sync: the server version goes into the
+    note, the local version is kept as a copy note "<title> (conflict)" (chosen). Sync state (href, ETag, last synced
+    hash per note) is kept in `<vault>/.olivin/caldav.json`.
+  - Errors are shown as a report line with the HTTP status, never a panic; a failed sync changes nothing locally.
+
+### olivin-markdown: task boxes with any status (T01, T19)
+
+`Task` gets `pub symbol: char`: the character between the brackets (`' '` for `[ ]`). A list item whose text starts
+with `[c]` and one character `c` that is not a line break and not `]`, followed by a space or the end of the line, is
+a task item, as in Obsidian: `[/]`, `[-]`, `[>]`, `[!]` too, not only `[ ]` and `[x]`. `done` stays true for `x` and
+`X` only; what another symbol means is the host's (`olivin-tasks` statuses).
+
+### olivin: task statuses and suggestions in notes (after the editor part)
+
+`task_state.rs` (declared): `connect_note_tasks` gives every note editor the statuses of `Settings::tasks` and the
+suggestion switch; `task_status_chosen` applies the status to the line as the status commands do (done date,
+recurrence through `olivin-tasks`, one edit of the editor); `answer_task_suggestions` answers with
+`olivin_tasks::line::suggestions` (minimum length and maximum count from the settings).
+
+## Stage 16: PDF viewer (olivin-pdf, olivin-pdf-view, olivin)
+
+Olivine reads PDFs natively in a tab and in an embed. The functions with ids (F1 … B10): `docs/features/pdf.md`,
+section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is `olivin-pdf/src/model.rs`
+(declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Engine: `hayro` 0.10 (pure Rust, MIT OR Apache-2.0) renders pages and gives the glyphs; `lopdf` 0.42 (MIT; the
+  version `pdf-extract` uses on the search branch) reads outline, links, named destinations, page labels and
+  annotations. No PDFium, no MuPDF (AGPL), no web view (no Linux view, no vault access).
+- A native gpui view, the same in a tab, an embed and a page preview.
+- The viewer is read only. Highlights are made the PDF++ way: a link from a note to a passage
+  (`#page=…&selection=…&color=…`) is drawn over the page (A2–A10); the PDF file is never written. W1–W6 (writing
+  PDFs), E1–E9 (export of notes to PDF), F5, L4, F13, E11–E14 and A1 are not part of the viewer.
+- Selection offsets of `#selection=a,b,c,d`: start text item, start character, end text item, end character, on the
+  page of `page=`, with text items as the engine's lines of glyphs (`text.rs` defines them and tests them against
+  fixtures the worker writes). Unknown fragment fields are kept; when a selection does not resolve, the page opens
+  without a highlight.
+- Search: one normalized text map per page (case, accents, whole words as in Q3–Q6), matches map back to glyph
+  rectangles. Pages without text say "No selectable text on this page".
+- Links: internal links jump; `http`, `https` and `mailto` open after the existing external-link rule; any other
+  action is shown in the tooltip and not run. No document scripts.
+- Limits: 200 MiB per file; rendering on a background thread, a page at most 64 megapixels; a file that fails shows
+  its error and "Open in default app".
+- Defaults: continuous scroll, single page, fit width; the position (page, zoom, scroll) is kept per tab and restored.
+  Keys use `secondary`.
+
+### olivin-pdf (no gpui): four packages, one file each, built side by side
+
+- **`engine.rs`** (F1, V2–V3, V13–V14, L8): `pub struct Document`; `Document::open(bytes: Vec<u8>, password:
+  Option<&str>) -> Result<Document, OpenError>` (`OpenError::{Encrypted, Damaged(String), TooLarge}`);
+  `page_count`, `page(i) -> Option<PageInfo>`, `render(i, scale: f32) -> Result<Rgba, String>` (`Rgba { width,
+  height, pixels: Vec<u8> }`, premultiplied no), `thumbnail(i, max_side: u32)`, `glyphs(i) -> Vec<Glyph>`,
+  `links(i) -> Vec<PageLink>`, `outline() -> Vec<OutlineItem>`, `annotations(i) -> Vec<Annotation>`,
+  `named(name) -> Option<Destination>`. `Document: Send`. Tests with PDFs the worker writes in the test (lopdf can
+  write them): rotation, crop box, labels, outline, links, annotations, an encrypted and a broken file.
+- **`links.rs`** (L2–L3, L5–L7, L9–L11, A4, B1, C1–C12, N3–N4): `pub struct Fragment { page, selection:
+  Option<[usize; 4]>, annotation: Option<u32>, height: Option<u32>, color: Option<String>, rect: Option<[f32; 4]>,
+  offset: Option<..>, other: Vec<(String, String)> }`; `Fragment::parse(&str)`, `to_string()` (order and unknown
+  fields kept); copy formats: page link, selection link with alias `File, page N`, quote (blockquote, blank line,
+  link), section link, in Wiki and Markdown form after the vault's link setting; copy templates with named
+  variables (`{{file}}`, `{{page}}`, `{{pageLabel}}`, `{{text}}`, `{{link}}`, `{{color}}`, `{{alias}}`), no
+  JavaScript (C5).
+- **`text.rs`** (L1, Q1–Q7, V4): text items (lines) from glyphs in reading order; hit test of a point and of a drag
+  between two points → a selection `[a, b, c, d]`; its text for copy (line joins, hyphens, ligatures); its
+  rectangles; `Fragment` selection → rectangles; search over a page map with case, accents, whole words → matches
+  with rectangles and the selection. Tests: ligatures, combining marks, right-to-left, rotated and vertical text,
+  pages without text.
+- **`layout.rs`** (V5–V12, V15, N2, N8): pages placed for single, two-page odd-left, two-page even-left; continuous
+  scroll; fit width, fit height, zoom steps 25 %–500 % (c); page at a scroll position and scroll position of a page
+  and of a destination; visible pages and the tiles to render; a history of positions for back and forward.
+
+### olivin-pdf-view: the reader (three packages, one file each, side by side)
+
+`lib.rs` (declared): `PdfView` with its shared state (layout, spread, zoom, scroll, history, find, highlights,
+pending fragment, error, options), `PdfEvent`, `Highlight`, `Options`, and the entry points of the three files. Look:
+`docs/design.md`, "PDF".
+
+- **`session.rs`** (F1, V2, V11 colours, limits of the decisions): `open` reads the bytes into
+  `olivin_pdf::engine::Document` on a background thread (`cx.background_spawn`), then sets `view.layout`
+  (`Layout::new` with the page sizes and the viewport) or `view.error` (with the password question for an
+  encrypted file); renders the visible pages at the layout scale and keeps them in a bounded cache (newest 24 page
+  images, (c)), thumbnails (max side 160), `PageText` per page from the glyphs, links, outline and annotations;
+  stale results of an old zoom are dropped; dark-theme adaptation inverts lightness of the rendered pixels when
+  `options.adapt_to_theme` and the theme is dark.
+- **`surface.rs`** (V5, V12–V14, L1–L3, L7, Q2, Q4, A2–A10, B3, N2, N8): the pages at their layout rectangles in a
+  scrolling area; wheel scroll, `secondary` + wheel and pinch zoom, keys (arrows, Page Up/Down, Home/End,
+  `secondary-=`/`-`/`0`); selection by drag with its rectangles in `selection`; the context menu: Copy, Copy as quote,
+  Copy link to selection (formats of `links.rs`), emitting `Copy`; link hover with the target in a tooltip, click
+  jumps (internal, recorded in `history`) or emits `OpenExternal`; find matches, the current match and the
+  highlights of notes drawn over the pages; hover on a highlight shows its source; double click on it emits
+  `OpenLink`; `show_pending` and `set_position`; `PositionChanged` after scrolling stops.
+- **`chrome.rs`** (V1–V11, V15, L5–L6, Q1–Q7, C13–C15): the toolbar (sidebar toggle, page field with label and
+  count, zoom out/in, the display menu: fit width, fit height, single page, two pages odd/even left, adapt to theme;
+  back and forward), the sidebar (thumbnails or outline with the current item, a click jumps, the context menu
+  copies a page or section link), the find bar (`secondary-f`: field, previous, next, match count, Aa, the options
+  highlight all, accents, whole words, close with Escape).
+
+Tests: headless UI tests for every click, key and drag (`docs/gpui.md`, "Headless UI tests"), with PDFs made in the
+test by `lopdf`.
+
+### PDF: what users ask for (PG1–PG4)
+
+The most-liked issues of RyotaUshio/obsidian-pdf-plus (read 2026-12-13).
+
+- **PG1, selection across pages (#116).** A text selection may run over several pages: drawn, copied and highlighted
+  across them. "Copy link" writes one `#page=N&selection=…` link per page, joined by a space (chosen).
+- **PG2, annotations panel (#502).** A sidebar tab "Annotations" beside outline and thumbnails: the PDF's own
+  annotations (kind, page, contents, author when written), filter by kind, click goes to it, "Copy link" writes
+  `#page=N&annotation=<object number>R`, as PDF++ writes it (`src/lib/copy-link.ts` of RyotaUshio/obsidian-pdf-plus,
+  line 164 and 324: `#page=1&annotation=123R`).
+- **PG3, many highlights (#234).** Highlights from notes are indexed per page and computed only for pages on screen;
+  a PDF with 1000 highlights opens and scrolls without computing all of them (a test counts the computed pages).
+- **PG4, area selection (#82).** Dragging with Alt selects a rectangle; handles resize it; "Copy link" and "Copy embed"
+  write `#page=N&rect=x1,y1,x2,y2`: four numbers rounded to integers, in the page's PDF space like an annotation's
+  `/Rect` (PDF++ `src/lib/copy-link.ts` lines 327 and 428 write an annotation rect and a selection rect into the same
+  field); an embed with `rect` shows that crop.
+
+Later: PDFs on the whiteboard (#43), EPUB (#63).
+
+### olivin: the PDF tab and embeds (after the reader)
+
+Files of this lane: `pdf_tab.rs` (declared: `COMMANDS`, `pdf_actions`, `connect_file`), `file_view.rs` (a `.pdf`
+shows a `PdfView` inside the file view), `embeds.rs` (PDF embeds), `preview.rs` (page previews of PDF links),
+`settings_files.rs` (the PDF settings on "Files and links"), new files `pdf_*.rs` declared from `pdf_tab.rs`. The
+stored object `Settings::pdf` is declared by the orchestrator.
+
+The file view opens a `.pdf` as a `PdfView` (F1) with the position of the tab restored; `PdfEvent`s go to the
+clipboard, the link opener and the external-link rule; `![[file.pdf#page=3&height=400]]` in a note draws a
+`PdfView` with `options.embedded` (L9–L13); page previews of PDF links (L14); highlights of notes that link to the
+PDF with `selection` or `annotation` (A2–A10, from the index's links); the settings of the decisions on the page
+"Files and links" (adapt to theme, highlight all, palette).
+
+
+## Stage 17: EPUB reader (olivin-epub, olivin-epub-view, then olivin)
+
+What users of the Obsidian EPUB readers ask for (elias-sundqvist/obsidian-annotator, caronchen/obsidian-epub-plugin,
+issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), their own look and dark mode (#185,
+#2, #21), arrow keys only in the focused reader (#6), highlights that come back (#139). The book file is never written.
+
+### olivin-epub (no gpui)
+
+- `Book::open(bytes: &[u8]) -> Result<Book, EpubError>`: the ZIP container, `META-INF/container.xml`, the OPF
+  package (title, author, language), the spine in reading order, the table of contents from `nav.xhtml` (EPUB 3) or
+  `toc.ncx` (EPUB 2). A damaged or DRM-protected book gives an `EpubError` with a readable message, never a panic.
+- `Book::chapters() -> &[Chapter]`, `Chapter { href, title, markdown }`: each spine item's XHTML as Markdown
+  (headings, paragraphs, emphasis, lists, tables, block quotes, links, pictures; `htmd` is in the lock); links inside
+  the book become `#chapter=<index>&anchor=<id>` (chosen); pictures keep their book path.
+- `Book::toc() -> &[TocItem]`, `TocItem { title, chapter, anchor: Option<String>, depth }`.
+- `Book::resource(href) -> Option<&[u8]>`: pictures and other files of the book.
+- `Book::find(query, case) -> Vec<Hit>`: hits in the chapters' text, `Hit { chapter, range }`.
+
+### olivin-epub-view
+
+- `EpubView::new(book, options, window, cx)`: the chapters in reading order, scrolled continuously, shown read-only
+  by `olivin-editor` in Reading mode, with the book's pictures. A sidebar shows the table of contents; a click goes
+  there; the current chapter is marked.
+- Look: font size (minus, plus, reset), line width (narrow, normal, wide), always in the app's theme (the book's own
+  colours and fonts are not used, chosen). Options are kept by the host.
+- Find bar (`secondary-f`): all chapters, next and previous, hit count, all hits highlighted.
+- Keys only while the reader has focus: arrows, Page Up, Page Down, Space, Home, End.
+- Selection: "Copy" and "Copy link" (`[[book.epub#chapter=N&text=<first words>]]`, chosen); a link with `text`
+  scrolls to and highlights the first match in that chapter.
+- `EpubEvent { OpenLink(String), OpenExternal(String), Copy(String), PositionChanged { chapter, offset } }`;
+  `set_position(chapter, offset)`; `set_highlights(Vec<(usize, String)>)` for passages quoted by notes.
+
+### olivin-editor: what the reader needs (built with the reader)
+
+- `Embed::ImageBytes(Arc<[u8]>)`: a picture given as bytes (from a book), drawn like `Embed::Image`.
+- `Editor::set_highlights(&mut self, ranges: Vec<Range<usize>>, cx)`: passages marked with `theme.highlight`, in byte
+  ranges of the text, in every mode; an empty list removes them.
+- `Editor::top_offset(&self) -> usize`: the byte offset of the first visible line.
+- `Editor::scroll_to_offset(&mut self, offset: usize, cx)`: scrolls so that the line of `offset` is the first visible
+  line, in every mode, without moving the caret or the selection.
+
+### olivin: the EPUB tab (after the view)
+
+An `.epub` opens in a file tab with `EpubView`; the position of each book is kept in `<vault>/.olivin/` and restored
+on open; links of notes to a book open it at the chapter and text; notes that link to a book with `text` give its
+highlights.
+
+## Stage 18: freehand drawing on whiteboards (olivin-canvas, olivin-whiteboard, olivin)
+
+Sources: JSON Canvas 1.0 (`https://jsoncanvas.org/spec/1.0/`) knows the node types `text`, `file`, `link` and `group`
+only and names no extension (read 2026-12-13); Obsidian accepts `.svg` as a picture (`obsidian-help`, "Accepted file
+formats"). So a drawing is a file of its own, and the board stays plain JSON Canvas (chosen):
+
+- **A drawing is an SVG file in the vault, shown on the board as a file card.** Other apps (Obsidian too) show it as a
+  picture. Olivine recognises its own drawings by `data-olivin-drawing="1"` on the root `<svg>` and edits them; any
+  other SVG stays a picture card.
+- The file: `<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1" viewBox="x y w h" width="W" height="H"
+  preserveAspectRatio="none">`, `viewBox` is the box the strokes were drawn in, `width`/`height` the card size. One
+  `<path>` per stroke, in drawing order: `d` with one `M` and then `L` commands, absolute, numbers with at most one
+  decimal; `fill="none"`, `stroke="#rrggbb"`, `stroke-width`, `stroke-opacity` (only when below 1),
+  `stroke-linecap="round"`, `stroke-linejoin="round"`. Nothing else is written. Reading takes exactly that form back
+  (any order of attributes, whitespace and commas as SVG allows); a file without the marker, or with a path it cannot
+  read, is not a drawing (`None`), never a panic.
+- The name of a new drawing: `Drawing <node id>.svg` in the folder the host gives (the vault's place for new
+  attachments, as for a pasted picture). The node id makes it unique.
+
+### olivin-canvas
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    /// Board points relative to the drawing's `view` origin.
+    pub points: Vec<Vec2>,
+    /// `#rrggbb`.
+    pub color: String,
+    /// In units of `view`.
+    pub width: f32,
+    /// 0..=1; a highlighter stroke is below 1.
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    /// The box of the strokes in their own units: the `viewBox`.
+    pub view: Rect,
+    pub strokes: Vec<Stroke>,
+}
+
+impl Drawing {
+    pub fn to_svg(&self, card_size: Vec2) -> String;
+    pub fn from_svg(text: &str) -> Option<Drawing>;
+}
+
+pub struct CanvasDoc {
+    // … the fields stay.
+    /// The drawings of file cards, by node id. Not part of the JSON: the host loads them from the SVG files
+    /// and writes them back. `History` keeps them with the rest of the document.
+    #[serde(skip)]
+    pub drawings: HashMap<String, Drawing>,
+}
+
+impl CanvasDoc {
+    /// Adds `stroke` (board points) to the drawing card `target`, or, with `None`, makes a new file card for
+    /// `folder/Drawing <id>.svg` around it; returns the node id. The card grows to contain the stroke
+    /// with a margin of 8 and its `view` grows with it, so nothing drawn before moves on the board.
+    pub fn add_stroke(&mut self, target: Option<&str>, stroke: Stroke, folder: &str) -> String;
+    /// Removes the strokes of drawing cards that pass within `radius` of `at` (a board point); returns whether
+    /// one was removed. A drawing card without strokes left is removed from the board (its file stays).
+    pub fn erase_at(&mut self, at: Vec2, radius: f32) -> bool;
+}
+```
+
+- A stroke is simplified when it is added (Ramer–Douglas–Peucker, tolerance 0.5 board units); a stroke of one point
+  is a dot (two equal points).
+- Moving a drawing card moves its drawing (points are relative). Resizing it scales the drawing with it (the `view`
+  stays, the card size changes: `preserveAspectRatio="none"`).
+- A document that is loaded and saved without edits stays JSON-equal (the drawings are not in the JSON).
+
+### olivin-whiteboard
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool { #[default] Select, Pen, Highlighter, Eraser }
+
+impl WhiteboardView {
+    pub fn tool(&self) -> Tool;
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>);
+    /// Where new drawings go (a vault folder, "" for the root). Without it the drawing tools are not shown.
+    pub fn set_drawing_folder(&mut self, folder: String, cx: &mut Context<Self>);
+}
+```
+
+- **Tools** (chosen). A group of four icon buttons stands at the left edge of the view, in the middle of its height:
+  Select, Pen, Highlighter, Eraser; the active one is marked. Keys while the board has the focus and no text is in
+  edit: `v` Select, `p` Pen, `h` Highlighter, `e` Eraser, `escape` back to Select. On a read-only board the group is
+  not drawn and the tool is Select.
+- **Pen and highlighter.** While one is active, a second panel beside the group shows the colours (the theme's `text`
+  colour first, then the six presets of `Theme::canvas_color`, as `#rrggbb` of the current theme) and three widths
+  (pen 2, 4, 8; highlighter 12, 20, 32 board units at zoom 1); the choice stays per tool while the app runs. A press
+  and drag with the left button draws a stroke that follows the pointer, drawn live; the release adds it
+  (`add_stroke`) as one undo step and emits `Changed`. A stroke that starts on a drawing card goes into that card;
+  otherwise it makes a new one. The highlighter draws with opacity 0.35. Wheel and pinch still pan and zoom; no card
+  is selected or moved while drawing.
+- **Eraser.** A press and drag removes the strokes the pointer passes over (radius 8 view pixels, `erase_at`); one
+  drag is one undo step; `Changed` once at the release when something was removed. The pointer shows a circle of
+  that radius.
+- **Drawing cards** are drawn from their strokes as vector paths at every zoom, without the fill and border of a card;
+  selected, they show the selection box and handles like any card. With Select they move, size, delete, copy and
+  colour-less like a file card. A double-click on one switches to the Pen with that card as target.
+- The view draws nothing of a drawing card it has no `Drawing` for: the host decides what a file card is.
+
+### olivin (the app)
+
+- Opening a board: for every file card whose file ends with `.svg`, read the file; when `Drawing::from_svg` gives a
+  drawing, put it into `doc.drawings` under the node id (the card is then a drawing, not a picture). Do this before
+  the view gets the document, and again on `set_doc` after a change on disk.
+- `set_drawing_folder`: the folder of the vault's place for new attachments, as a pasted picture would get it, for a
+  file in the folder of the board.
+- On `Changed`: write every drawing whose `Drawing` or card size differs from what was last written (`to_svg`) as an
+  SVG file (the guarded write of the app, so the watcher does not read it back as a change from outside), then the
+  board as today. A drawing card that is removed leaves its file.
+- Commands: `canvas:tool-select`, `canvas:tool-pen`, `canvas:tool-highlighter`, `canvas:tool-eraser` ("Canvas:
+  Select tool", "Canvas: Pen", "Canvas: Highlighter", "Canvas: Eraser").
+
+## Stage 19: rename and delete a tag in every note (olivin-markdown, olivin)
+
+Source: the Obsidian forum request "Tag Mass Action: Add, Rename, and Delete a tag in multiple files" (813 likes,
+2026-12-13). Obsidian has no core command for it (c: a community plugin fills it).
+
+### olivin-markdown
+
+```rust
+/// The edits that rename the tag `from` to `to` in a note, and every tag under it (`from/x` becomes `to/x`).
+/// `from` and `to` are given without `#`. Matching is case-insensitive per segment, as tags are.
+pub fn rename_tag(text: &str, from: &str, to: &str) -> Vec<Edit>;
+/// The edits that remove the tag `tag` and every tag under it from a note.
+pub fn remove_tag(text: &str, tag: &str) -> Vec<Edit>;
+```
+
+- Where tags are: in the body, a `#tag` that `parse` counts as a tag (not in code, math, links, URLs, comments or
+  HTML); in the front matter, the property `tags` (also `tag`) as a list or as one string, with or without `#`. Both
+  functions touch exactly those and nothing else; the edits do not overlap and are in text order.
+- Renaming keeps the form it finds: a body tag keeps its `#`, a front matter value keeps its quoting and the presence
+  or absence of `#`. A rename to a tag the note already has in the same front matter list leaves one entry (merge).
+- Removing: a front matter entry goes (an empty list stays as an empty list); a body `#tag` goes with one space next to
+  it, so no double space is left; a line that held only the tag keeps its list marker or becomes empty, never joins the
+  next line.
+- No match: no edits. A note without front matter is valid input.
+
+### olivin (the app)
+
+- **The tags pane.** A right click on a tag row opens a menu (as the properties pane does): "Rename tag…" and
+  "Delete tag…". Commands `tags:rename` ("Tags: Rename tag") and `tags:delete` ("Tags: Delete tag") ask for the tag
+  with the quick switcher's list of all tags first.
+- **Rename dialog** (the property rename dialog is the template): the old name, a field for the new one (a leading
+  `#` is dropped; empty, a space or a name that is not a valid tag disables "Rename"), the count "N notes", and the
+  line "Notes that have both tags keep one." when the new tag exists. Enter runs, Escape closes.
+- **Delete dialog**: "Delete #tag from N notes? Nested tags go too." with "Delete" (danger colour) and "Cancel".
+- Running: in the background like the property rename, one note at a time; an open note is changed through its
+  editor (one undo step there), a closed one with the guarded write; a snapshot of each changed file is taken first
+  (file recovery), so every change can be brought back. A notice at the end: "Renamed #a to #b in N notes" or
+  "Deleted #a from N notes", and the number of notes that failed with the first error. A second run while one runs is
+  refused with a notice.

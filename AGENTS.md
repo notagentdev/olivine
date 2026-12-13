@@ -54,6 +54,14 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-cli` | The command line program of the agent API. | no |
 | `olivin-terminal` | A shell in a pseudo-terminal (port of NotTerm's terminal core). | no |
 | `olivin-extract` | The text of PDF, Word, Excel files and pictures, for the search. | no |
+| `olivin-kanban` | A Kanban board as one Markdown note: model, file format, operations. | no |
+| `olivin-kanban-view` | The Kanban board view. | yes |
+| `olivin-tasks` | Task lines (Tasks format) and task notes (TaskNotes format): model, codecs, recurrence, queries, capture, time. | no |
+| `olivin-task-view` | The task views: query results, task dialogs, task note board, calendars. | yes |
+| `olivin-pdf` | A PDF read for the viewer: pages, text, outline, links, fragments, selection, search, layout. | no |
+| `olivin-pdf-view` | The PDF reader view. | yes |
+| `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
+| `olivin-epub-view` | The EPUB reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 

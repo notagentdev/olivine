@@ -24,9 +24,9 @@ impl From<&EditorCommand> for Command {
 }
 
 macro_rules! commands {
-    ($($action:ident, $id:literal, $title:literal, $key:expr;)*) => {
+    ($($action:ident, $id:literal, $title:literal, $key:expr;)* @toolbar $($tool:ident, $name:literal, $label:literal;)*) => {
         pub(crate) mod actions {
-            gpui::actions!(olivin, [$($action),*]);
+            gpui::actions!(olivin, [$($action,)* $($tool),*]);
         }
 
         static COMMANDS: &[Command] = &[$(Command {
@@ -34,7 +34,14 @@ macro_rules! commands {
             title: $title,
             key: $key,
             action: || Box::new(actions::$action),
+        },)* $(Command {
+            id: concat!("toolbar:", $name), title: $label, key: None, action: || Box::new(actions::$tool),
         }),*];
+
+        pub(crate) fn toolbar_actions(root: gpui::Div, cx: &mut gpui::Context<crate::workspace::Workspace>) -> gpui::Div {
+            use gpui::InteractiveElement;
+            root$(.on_action(cx.listener(|this, _: &actions::$tool, window, cx| this.toolbar_command($name, window, cx))))*
+        }
     };
 }
 
@@ -138,13 +145,48 @@ commands! {
     Duplicate, "file:duplicate", "Make a copy of the current file", None;
     MoveFile, "file:move", "Move current file to another folder", None;
     JumpToGroup, "canvas:jump-to-group", "Jump to group", None;
+    CanvasSelect, "canvas:tool-select", "Canvas: Select tool", None;
+    CanvasPen, "canvas:tool-pen", "Canvas: Pen", None;
+    CanvasHighlighter, "canvas:tool-highlighter", "Canvas: Highlighter", None;
+    CanvasEraser, "canvas:tool-eraser", "Canvas: Eraser", None;
+    @toolbar
+    ToggleToolbar, "toggle", "Toggle editing toolbar";
+    ToggleTop, "top", "Toggle top toolbar";
+    ToggleFollowing, "following", "Toggle following toolbar";
+    ToggleFixed, "fixed", "Toggle fixed toolbar";
+    FocusNote, "note", "Toggle note focus";
+    FocusWorkspace, "workspace", "Toggle workspace focus";
+    ToolbarUndo, "undo", "Undo";
+    ToolbarRedo, "redo", "Redo";
+    ToolbarCut, "cut", "Cut";
+    ToolbarCopy, "copy", "Copy";
+    ToolbarPaste, "paste", "Paste plain text";
+    AttachFile, "attach", "Attach file";
+    CalloutDialog, "callout", "Insert callout…";
+    LinkDialog, "link", "Insert or edit link…";
+    PaintFont, "font", "Font colour";
+    PaintBackground, "background", "Background colour";
+    CopyPlain, "plain", "Copy plain text";
+    SmartSymbols, "symbols", "Convert punctuation";
+    InsertBlanks, "blanks", "Insert blank lines";
+    RemoveBlanks, "remove-blanks", "Remove blank lines";
+    SplitLines, "split", "Split lines";
+    MergeLines, "merge", "Merge lines…";
+    DedupeLines, "dedupe", "Deduplicate lines";
+    WrapLines, "wrap", "Wrap lines…";
+    NumberLines, "number", "Number lines…";
+    TrimLines, "trim", "Trim lines";
+    CompressSpaces, "compress", "Compress spaces";
+    RemoveWhitespace, "whitespace", "Remove whitespace";
+    ListToTable, "to-table", "List to table";
+    TableToList, "to-list", "Table to list";
+    ExtractBetween, "extract", "Extract between…";
 }
 
 pub fn all() -> &'static [Command] {
     static ALL: LazyLock<Vec<Command>> = LazyLock::new(|| {
         let mut ids = BTreeSet::new();
-        COMMANDS
-            .iter()
+        app_commands()
             .map(|command| Command { ..*command })
             .chain(olivin_editor::commands().iter().map(Command::from))
             .filter(|command| ids.insert(command.id))
@@ -153,8 +195,17 @@ pub fn all() -> &'static [Command] {
     &ALL
 }
 
+/// The commands of the app: the table above, then those of the feature files (Kanban, tasks, PDF).
+fn app_commands() -> impl Iterator<Item = &'static Command> {
+    COMMANDS
+        .iter()
+        .chain(crate::workspace::kanban_tab::COMMANDS)
+        .chain(crate::workspace::task_tab::COMMANDS)
+        .chain(crate::workspace::pdf_tab::COMMANDS)
+}
+
 fn editor_commands() -> impl Iterator<Item = &'static Command> {
-    all().iter().skip(COMMANDS.len())
+    all().iter().skip(app_commands().count())
 }
 
 pub(crate) fn is_note_command(id: &str) -> bool {
@@ -188,8 +239,7 @@ fn app_context(command: &Command) -> &'static str {
 
 /// The bindings owned by the app. The editor registers its own defaults.
 pub fn bindings(hotkeys: &BTreeMap<String, Option<String>>) -> Vec<KeyBinding> {
-    COMMANDS
-        .iter()
+    app_commands()
         .filter_map(|command| binding(&key_of(command, hotkeys)?, (command.action)(), app_context(command)))
         .collect()
 }
@@ -199,8 +249,7 @@ pub(crate) fn overrides(defaults: &[KeyBinding], old: &Hotkeys, new: &Hotkeys) -
     if all().iter().all(|command| key_of(command, old) == key_of(command, new)) {
         return None;
     }
-    let commands = COMMANDS
-        .iter()
+    let commands = app_commands()
         .map(|command| (command, app_context(command)))
         .chain(editor_commands().map(|command| (command, EDITOR_CONTEXT)));
     let mut changed = Vec::new();

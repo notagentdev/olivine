@@ -5,7 +5,11 @@ use olivin_index::LinkFormat;
 use olivin_vault::Trash;
 
 use super::{FieldId, Item, Place, SettingsEvent, SettingsView, button_group};
-use crate::settings::link_format_name;
+use crate::settings::{Feature, link_format_name};
+use crate::workspace::pdf_tab::{DEFAULT_PALETTE, palette};
+
+/// The key of "Adapt PDFs to the theme" in `Settings::pdf`.
+pub(crate) const PDF_ADAPT_TO_THEME: &str = "adapt_to_theme";
 
 impl SettingsView {
     pub(super) fn files_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
@@ -198,6 +202,91 @@ impl SettingsView {
                 ),
             ),
             Item::row(
+                "pdf-adapt-to-theme",
+                "Adapt PDFs to the theme",
+                "Darken the pages of PDFs in the dark theme.",
+                self.switch(
+                    "settings-pdf-adapt-to-theme",
+                    self.pdf_flag(PDF_ADAPT_TO_THEME),
+                    |this, _, cx| {
+                        let on = !this.pdf_flag(PDF_ADAPT_TO_THEME);
+                        this.set_feature(Feature::Pdf, PDF_ADAPT_TO_THEME, on.into(), cx);
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
+                "pdf-highlight-all",
+                "Highlight all PDF search results",
+                "Show every match, not just the current one.",
+                self.switch(
+                    "settings-pdf-highlight-all",
+                    self.pdf_flag("highlight_all"),
+                    |this, _, cx| {
+                        this.set_feature(Feature::Pdf, "highlight_all", (!this.pdf_flag("highlight_all")).into(), cx);
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
+                "pdf-colored-only",
+                "Only highlight colored PDF links",
+                "Hide highlights without a registered color.",
+                self.switch(
+                    "settings-pdf-colored-only",
+                    self.pdf_flag("colored_only"),
+                    |this, _, cx| {
+                        this.set_feature(Feature::Pdf, "colored_only", (!this.pdf_flag("colored_only")).into(), cx);
+                    },
+                    cx,
+                ),
+            ),
+            Item::row(
+                "pdf-palette",
+                "PDF highlight colors",
+                "Copy the palette to edit it, then paste names and colors like Yellow=#FFDC42, Red=#FF6060. The first is the default.",
+                button_group(vec![
+                    self.button(
+                        "settings-pdf-copy",
+                        "Copy",
+                        false,
+                        |this, _, cx| {
+                            let text = this
+                                .feature(Feature::Pdf)
+                                .get("palette")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or(DEFAULT_PALETTE);
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(text.to_owned()));
+                        },
+                        cx,
+                    ),
+                    self.button(
+                        "settings-pdf-paste",
+                        "Paste",
+                        false,
+                        |this, _, cx| {
+                            if let Some(text) = cx
+                                .read_from_clipboard()
+                                .and_then(|item| item.text())
+                                .filter(|text| palette(text).is_some())
+                            {
+                                this.set_feature(Feature::Pdf, "palette", text.into(), cx);
+                            }
+                        },
+                        cx,
+                    ),
+                    self.button(
+                        "settings-pdf-reset",
+                        "Reset",
+                        false,
+                        |this, _, cx| {
+                            this.set_feature(Feature::Pdf, "palette", DEFAULT_PALETTE.into(), cx);
+                        },
+                        cx,
+                    ),
+                ]),
+            ),
+            Item::row(
                 "rebuild-index",
                 "Rebuild vault index",
                 "Build the index of the vault again from its files. Unsaved tabs are written first.",
@@ -210,5 +299,10 @@ impl SettingsView {
                 ),
             ),
         ]
+    }
+
+    /// A switch of the PDF settings.
+    fn pdf_flag(&self, key: &str) -> bool {
+        self.feature(Feature::Pdf).get(key).and_then(serde_json::Value::as_bool).unwrap_or(false)
     }
 }

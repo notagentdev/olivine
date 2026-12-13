@@ -205,7 +205,7 @@ fn a_long_slide_scrolls_and_a_new_slide_starts_at_its_top(cx: &mut TestAppContex
     let position = bounds(cx, "slides").center();
     cx.simulate_event(ScrollWheelEvent {
         position,
-        delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });

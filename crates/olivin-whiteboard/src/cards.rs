@@ -49,6 +49,24 @@ impl CardInfo {
     }
 }
 
+/// The one-based page used both for a PDF card's picture and for opening it.
+pub fn pdf_page(node: &Node) -> Option<usize> {
+    if node.kind != NodeType::File
+        || !olivin_core::VaultPath::new(node.file.as_deref()?)?.extension()?.eq_ignore_ascii_case("pdf")
+    {
+        return None;
+    }
+    let page = node
+        .subpath
+        .as_deref()
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches('#')
+        .split('&')
+        .find_map(|field| field.strip_prefix("page=")?.parse::<usize>().ok().filter(|n| *n > 0));
+    Some(page.unwrap_or(1))
+}
+
 /// The label of a file card: the name of its file, and the part the card is
 /// narrowed to, without its "#" or "#^".
 pub fn file_label(file: &str, subpath: Option<&str>) -> String {
@@ -174,6 +192,9 @@ pub fn set_file(doc: &mut CanvasDoc, history: &mut History, id: &str, file: &str
     let before = doc.clone();
     if let Some(node) = doc.nodes.iter_mut().find(|node| node.id == id) {
         node.kind = NodeType::File;
+        if node.file.as_deref() != Some(file) {
+            doc.drawings.remove(id);
+        }
         node.file = Some(file.to_owned());
         node.subpath = None;
         node.text = None;

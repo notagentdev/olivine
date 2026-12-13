@@ -241,6 +241,8 @@ impl Cache {
                     .collect()
             }
             SuggestKind::Command => command_rows(&request.query, &commands::Hotkeys::new()),
+            // Answered by the workspace from the task index (`task_state.rs`).
+            SuggestKind::Task { .. } => Vec::new(),
         }
     }
 }

@@ -169,19 +169,19 @@ fn text_with_the_ending_of_a_picture_is_shown_as_another_file(cx: &mut TestAppCo
 fn the_page_of_another_file_has_its_name_its_size_and_the_button(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     fs::create_dir_all(fixture.root.join("docs")).expect("a folder");
-    put(&fixture, "docs/paper.pdf", &vec![0; 1_258_291]);
+    put(&fixture, "docs/paper.bin", &vec![0; 1_258_291]);
     let (ws, cx) = open(cx, &fixture, &["a.md"]);
-    show(cx, &ws, "docs/paper.pdf");
+    show(cx, &ws, "docs/paper.bin");
     repaint(cx);
-    assert_eq!(titles(cx, &ws), ["a", "paper.pdf"]);
+    assert_eq!(titles(cx, &ws), ["a", "paper.bin"]);
     let page = view(cx, &ws);
-    assert_eq!(page.read_with(cx, |view, _| view.name().to_owned()), "paper.pdf");
+    assert_eq!(page.read_with(cx, |view, _| view.name().to_owned()), "paper.bin");
     assert_eq!(page.read_with(cx, |view, _| view.size_line()), "1.2 MB");
     bounds(cx, "file-name");
     bounds(cx, "file-size");
     assert_eq!(page.read_with(cx, |view, _| view.fault()), None);
     click(cx, "file-open");
-    let expected = fixture.root.join("docs").join("paper.pdf");
+    let expected = fixture.root.join("docs").join("paper.bin");
     assert_eq!(page.read_with(cx, |view, _| view.opened().to_vec()), vec![expected.clone()]);
     assert_eq!(page.read_with(cx, |view, _| view.system_path()), expected);
 }
