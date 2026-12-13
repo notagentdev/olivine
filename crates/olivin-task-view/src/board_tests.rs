@@ -151,6 +151,21 @@ fn swimlane_card_drop_and_multi_membership(cx: &mut TestAppContext) {
     assert_eq!(b.read_with(cx, |b, _| b.lanes.first().cloned()), Some("low".into()));
 }
 #[gpui::test]
+fn new_subtask_keeps_parent_and_inherits_projects(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[0].1.projects = vec!["[[Work]]".into(), "[[Work]]".into(), "[[House]]".into()];
+    let root = notes[0].0.clone();
+    let (b, log, cx) = open(cx, Options::default(), notes);
+    click(&b, cx, "parent-0", Modifiers::none());
+    b.update(cx, |b, cx| b.relationships(Some(root), cx));
+    paint(&b, cx);
+    keys(&b, cx, "c");
+    assert_eq!(log.borrow().len(), 2);
+    for event in log.borrow().iter() {
+        assert!(matches!(event, TaskEvent::CreateNote(n) if n.projects == ["[[A]]", "[[Work]]", "[[House]]"]));
+    }
+}
+#[gpui::test]
 fn parents_cycles_and_relationship_tabs(cx: &mut TestAppContext) {
     let mut notes = sample();
     notes[1].1.projects.push("[[A]]".into());

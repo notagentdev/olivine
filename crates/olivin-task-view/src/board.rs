@@ -611,7 +611,7 @@ impl TaskBoard {
             }
             Target::Parent(parent) => {
                 let Some((path, _)) = self.notes.get(*parent) else { return false };
-                if index.is_none_or(|i| !self.safe_parent(i, *parent))
+                if index.is_some_and(|i| !self.safe_parent(i, *parent))
                     || n.projects.iter().any(|key| self.links.get(key) == Some(parent))
                 {
                     return false;
@@ -630,6 +630,21 @@ impl TaskBoard {
             f.assign(&mut n, "", v, self.today);
         }
         if self.apply_cell(None, &mut n, &Cell::default(), target) {
+            if let Some((path, Relation::Subtasks, _)) = &self.related {
+                let link = notes::link(path, false);
+                if !n.projects.contains(&link) {
+                    n.projects.push(link);
+                }
+            }
+            for link in n.projects.clone() {
+                if let Some((_, parent)) = self.links.get(&link).and_then(|i| self.notes.get(*i)) {
+                    for project in &parent.projects {
+                        if !n.projects.contains(project) {
+                            n.projects.push(project.clone());
+                        }
+                    }
+                }
+            }
             cx.emit(TaskEvent::CreateNote(n))
         }
     }
@@ -1142,7 +1157,9 @@ impl TaskBoard {
                         .id("parent")
                         .debug_selector(|| format!("parent-{i}"))
                         .text_color(t.text_faint)
-                        .tooltip(olivin_ui::tooltip("Drop to add parent"))
+                        .cursor_pointer()
+                        .tooltip(olivin_ui::tooltip("Create subtask · Drop to add parent"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.create(&Target::Parent(i), cx)))
                         .child("↳"),
                     Target::Parent(i),
                     cx,
