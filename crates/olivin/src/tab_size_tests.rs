@@ -116,8 +116,9 @@ fn drawn_title(cx: &mut VisualTestContext, index: usize) -> SharedString {
 #[gpui::test]
 fn narrowed_tabs_draw_an_ellipsis_and_recover_the_full_title(cx: &mut TestAppContext) {
     cx.set_global(DrawnTabTitles::default());
-    let mut names: Vec<_> = (0..11).map(|i| format!("A longer title {i:02}")).collect();
-    names.push("OK".to_string());
+    // Leave room for the file icon at the widest and narrowest tab sizes.
+    let mut names: Vec<_> = (0..11).map(|i| format!("Long title {i:02}")).collect();
+    names.push("A".to_string());
     let files: Vec<_> = names.iter().map(|name| format!("{name}.md")).collect();
     let fixture = Fixture::new(&files.iter().map(|name| (name.as_str(), "one")).collect::<Vec<_>>());
     let (_, cx) = open(cx, &fixture, &names.iter().map(String::as_str).collect::<Vec<_>>());
@@ -125,7 +126,7 @@ fn narrowed_tabs_draw_an_ellipsis_and_recover_the_full_title(cx: &mut TestAppCon
     resize(cx, 3000.);
     let wide = tabs_inside(cx, None, names.len());
     assert_eq!(drawn_title(cx, 0).as_ref(), names[0]);
-    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "OK");
+    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "A");
 
     resize(cx, 1760.);
     let narrow = tabs_inside(cx, None, names.len());
@@ -133,7 +134,7 @@ fn narrowed_tabs_draw_an_ellipsis_and_recover_the_full_title(cx: &mut TestAppCon
     let drawn = drawn_title(cx, 0);
     let prefix = drawn.strip_suffix('…').expect("the drawn title ends with an ellipsis");
     assert!(!prefix.is_empty() && names[0].starts_with(prefix));
-    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "OK");
+    assert_eq!(drawn_title(cx, names.len() - 1).as_ref(), "A");
 
     resize(cx, 3000.);
     assert_eq!(drawn_title(cx, 0).as_ref(), names[0]);

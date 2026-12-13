@@ -330,6 +330,35 @@ impl WhiteboardView {
         )
     }
 
+    pub(crate) fn page_controls(&self, palette: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        if self.locked() || self.drag.is_some() || self.edit.is_some() || self.label_edit.is_some() {
+            return None;
+        }
+        let node = self.doc.node(self.hovered_pdf.as_deref()?)?;
+        let page = crate::pdf_page(node)?;
+        let key = crate::cards::text_key(node.file.as_deref()?, node.subpath.as_deref());
+        let last = self.pdf_pages.get(key.as_ref()).copied().unwrap_or(page);
+        let corner = self.camera().world_to_view(node.rect().min, self.viewport());
+        let mut bar =
+            panel(palette).flex_row().absolute().left(px(corner.x + BAR_OFFSET)).top(px(corner.y + BAR_OFFSET));
+        for (id, icon, tip, next) in [
+            ("board-page-prev", IconName::ChevronLeft, "Previous page", page.checked_sub(1).filter(|n| *n > 0)),
+            ("board-page-next", IconName::ChevronRight, "Next page", page.checked_add(1).filter(|n| *n <= last)),
+        ] {
+            let card = node.id.clone();
+            bar = bar.child(
+                control(id, icon, tip, BAR_BUTTON, cx, move |view, _, window, cx| {
+                    window.focus(&view.focus_handle);
+                    if let Some(next) = next {
+                        view.set_card_subpath(&card, Some(format!("#page={next}")), cx);
+                    }
+                })
+                .when(next.is_none(), |button| button.opacity(0.4)),
+            );
+        }
+        Some(bar)
+    }
+
     /// The bar over the selection with its panel, if anything is selected and
     /// nothing is being dragged or written.
     pub(crate) fn selection_controls(&self, palette: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -505,6 +534,9 @@ pub(crate) fn bar_buttons(view: &WhiteboardView) -> Vec<Button> {
         },
         zoom,
     ];
+    if view.links.is_empty() && view.selected.iter().all(|id| view.doc.drawings.contains_key(id)) {
+        buttons.retain(|button| button.id != "selection-color");
+    }
     if one_text_card && view.links.is_empty() {
         buttons.push(Button {
             id: "selection-edit",
@@ -658,7 +690,7 @@ fn panel_button(panel: Panel) -> &'static str {
 }
 
 /// The look of a panel of a control: a group of controls.
-fn panel(palette: &Theme) -> Div {
+pub(crate) fn panel(palette: &Theme) -> Div {
     div()
         .flex()
         .flex_col()
@@ -684,7 +716,7 @@ fn control(
     tip: &'static str,
     side: f32,
     cx: &mut Context<WhiteboardView>,
-    on_click: Action,
+    on_click: impl Fn(&mut WhiteboardView, &ClickEvent, &mut Window, &mut Context<WhiteboardView>) + 'static,
 ) -> Stateful<Div> {
     icon_button(id, name, cx)
         .size(px(side))

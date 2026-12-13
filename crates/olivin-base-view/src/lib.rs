@@ -82,6 +82,10 @@ impl BaseView {
 
     pub fn set(&mut self, view: View, result: ViewResult, cx: &mut Context<Self>) {
         let same_view = self.view.kind == view.kind && self.view.name == view.name;
+        if !same_view {
+            self.cards = cards::Cards::default();
+            self.list = list::Lines::default();
+        }
         self.shown = result.columns.iter().enumerate().filter_map(|(i, column)| column.shown.then_some(i)).collect();
         self.view = view;
         self.result = Rc::new(result);
@@ -173,11 +177,17 @@ impl Render for BaseView {
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| this.table_key(e, window, cx)))
                 .child(self.render_table(window, cx));
         }
-        if self.kind() == "list" {
-            return body.child(self.render_list(cx));
-        }
-        if self.kind() == "cards" {
-            return body.child(self.render_cards(window, cx));
+        if matches!(self.kind(), "list" | "cards") {
+            let (rows, state) = if self.kind() == "list" {
+                (self.render_list(cx).into_any_element(), &self.list.state)
+            } else {
+                (self.render_cards(window, cx).into_any_element(), &self.cards.state)
+            };
+            return body.relative().child(rows).child(olivin_ui::scrollbar(
+                "base-rows-bar",
+                gpui::Axis::Vertical,
+                state,
+            ));
         }
         if self.kind() == "kanban" {
             return body

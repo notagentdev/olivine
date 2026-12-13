@@ -19,7 +19,7 @@ enum Line {
 
 /// The list layout, drawn by a virtualized list so only the lines near the viewport are built.
 pub(crate) struct Lines {
-    state: ListState,
+    pub(super) state: ListState,
     lines: Vec<Line>,
     #[cfg(test)]
     pub(crate) drawn: std::cell::Cell<usize>,

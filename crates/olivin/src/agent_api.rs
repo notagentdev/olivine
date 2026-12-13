@@ -96,6 +96,8 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
         TabKind::Graph(_) => "graph",
         TabKind::Web(_) => "web",
         TabKind::Terminal(_) => "terminal",
+        TabKind::Kanban(_) => "kanban",
+        TabKind::Tasks(_) => "tasks",
         TabKind::Panel(_) => "panel",
         TabKind::Empty => "empty",
         TabKind::File(_) => "file",
@@ -103,6 +105,7 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
             Target::Graph => "graph",
             Target::Web(_) => "web",
             Target::Terminal(_) => "terminal",
+            Target::Tasks(_) => "tasks",
             Target::Empty => "empty",
             Target::Panel(_) => "panel",
             Target::File(path) => {

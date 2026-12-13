@@ -27,6 +27,13 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
   `accent_text` (m).
 - A floating thing (menu, modal, floating controls) has `surface` as background, a 1 px `border`, `RADIUS_M`
   corners and a shadow in `shadow` (m). A modal has `RADIUS_L` and `background` (d).
+- Every area that scrolls shows a scrollbar while its content is larger than the area (chosen, 2026-12-13): a
+  vertical bar at the right edge, and a horizontal bar at the bottom for areas that scroll sideways. It lies over
+  the content and takes no width. Hit area 10 px; thumb 4 px thick, 6 px under the pointer or while dragged,
+  `RADIUS_S` corners, `text_faint`, under the pointer or while dragged `text_muted`; no track colour. The thumb's
+  length is the visible share, at least 24 px. Shown while the pointer is over the area and for 1 s after a scroll.
+  Dragging the thumb scrolls; a click on the track scrolls one page toward it. Always `olivin_ui::scrollbar`.
+  A single-line text field has no scrollbar: it follows the caret, as on every system (chosen).
 
 ## Window
 
@@ -134,7 +141,8 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 - File tree: a row is 26 high (d), text `text_muted`, 8 away from both edges of the sidebar, `RADIUS_S` (m). The row
   of the open file: `surface_hover` and `text` (m). A level is 16 further in (c), with a guide line of 1 in `border`
   down each open folder (m). A folder has `ChevronRight` or `ChevronDown` (14, `text_faint`) before its name; a file
-  has no icon (m). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
+  has its file icon before its name when the setting "File icons" is on (the default), else no icon (see "File icons" in
+  `docs/contracts.md`). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
   10, semibold, `badge` behind, `text_muted`, `RADIUS_S`, padding 1 and 4 (m).
 - Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right two icon buttons with a gap of
   4: the settings (`Gear`, tooltip "Settings"), then the one to close the vault (`ArrowSwap`) (m). The gear is the
@@ -693,6 +701,16 @@ indentation guide: 1 wide in `border`, at the x of the middle of the mark of its
 `<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
 `text_faint`, and its line has `text_muted` (c).
 
+**Whiteboard: drawing.** The tool group: one panel with the look of the controls, four icon buttons of 32 in a
+column, apart by 2, the panel 12 from the left edge of the view and in the middle of its height (c). Icons from the
+Codicon set, each with its name and key as tooltip ("Select (V)", "Pen (P)", "Highlighter (H)", "Eraser (E)"); the
+active button has `surface_hover` behind it and its icon in `accent_text` (c). The panel of pen and highlighter
+stands right of the group, apart by 8, its top at the top of the button of the tool: a column of seven colour circles
+of 20 (as "Set color", the chosen one with a ring of 2 in `accent`), a line of 1 in `border`, then three width rows of
+28 high with a round dot of the width (capped at 20) in `text` (c). A stroke is drawn with round caps and joins in its
+colour; the highlighter's opacity is 0.35 (c). The eraser pointer: a circle of 16 across, border 1 in `text_muted`,
+no fill (c).
+
 **Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
 `menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
 direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
@@ -756,6 +774,48 @@ its right end `Add` as an icon button; below it the cards, 8 apart, a column scr
 with `Add` as a plain button in `text_muted`. A dragged card follows the mouse at 80 % opacity; the column under
 it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
 same line between two columns.
+
+**Kanban.** The board of a Kanban note takes the look of "Base: kanban" with these changes. A lane is 272 wide
+(the setting `lane-width`), `surface`, `RADIUS_M`, padding 8 (c). Its head: the title in `text` at `FONT_UI_SMALL`
+in bold, the count in `text_faint` (in `error` when the WIP limit is passed), a collapse chevron at the left,
+`Ellipsis` for the menu at the right. A collapsed lane is 40 wide with its title turned 90° (c). A complete lane
+has `Check` before its title in `text_faint`. A card: `background`, a border of 1 in `border`, `RADIUS_S`, padding
+8; under the mouse the border is `accent` (c); its Markdown in the reading look of the editor at
+`FONT_UI_SMALL`; its tags as chips below when they are moved to the footer; dates in `text_muted` with `Calendar`
+16, coloured by the date colour rules; `Ellipsis` at the top right under the mouse. The form of a new card or lane:
+the card look with the editor in `Mode::LivePreview` and a border of 1 in `accent`. The header actions (S21) are
+icon buttons in the view header: `Add` add list, `Archive` archive completed, `File` open as Markdown, `Settings`
+board settings, `Search` search, and the layout switch with `SplitHorizontal` board, `ListUnordered` list, `Table`
+table. The list layout: lanes one below the other, full width with `full-list-lane-width`, else 272 (c). The table:
+"Base: table". The board settings dialog: the modal of the settings page, 640 wide (c), each row with
+"Inherit" as a plain button at its right when the board sets the key.
+
+**Tasks.** A task row (results of a `tasks` fence, the quick search, the task note list): 28 high (c), the box of
+a task (16, as in the editor; a custom status shows its character in `text_muted` inside the box), the description
+in `text` at `FONT_UI_SMALL`, then its fields in `text_muted` at `FONT_UI_SMALLER`: priority as its emoji, dates as
+`Calendar` 14 and the date, recurrence as `Refresh` 14; an overdue due date in `error`, today in `warning`. Under
+the mouse `surface_hover` and at the right end the edit (`Edit`) and postpone (`ArrowRight`) icon buttons. A group
+head: as "Base: table" groups. Columns of results and the task note Kanban: "Base: kanban", a column 280 wide (c).
+The two dialogs: the modal of the settings page, 560 wide (c), fields one below the other with their labels in
+`text_muted` at `FONT_UI_SMALL` at the left, 120 wide (c). The calendar: a grid of `border` lines of 1; the day
+number in `text_muted` at `FONT_UI_SMALLER`, today in `accent_text`; an event a block of `RADIUS_S` with fill
+`accent` at 20 % and text in `text`; a pattern occurrence the same with a dashed border and 70 % opacity; the hour
+rows 48 high (c); the line of now 2 in `error`.
+
+**PDF.** The reader fills its tab with `background`. The toolbar: 36 high, a line of 1 in `border` at its bottom;
+left, 8 from the edge: sidebar (`LayoutSidebarLeft`), back (`ArrowLeft`), forward (`ArrowRight`); in the middle the
+page field (48 wide, the look of the address field of the web viewer) with "of N" in `text_muted` at
+`FONT_UI_SMALL`; right: zoom out (`Remove`), the zoom in percent in `text_muted`, zoom in (`Add`), display options
+(`Settings`), search (`Search`); icon buttons 4 apart (c). The sidebar: 200 wide (c), `surface`, a line of 1 in
+`border` at its right; at its top two plain buttons "Thumbnails" and "Outline", the chosen one in `text`, the other
+in `text_muted`. A thumbnail: 120 wide (c), the page number under it in `text_faint` at `FONT_UI_SMALLER`, the
+current page with a border of 2 in `accent`. Outline: rows of 26 (c) indented 16 per level, the current item in
+`accent_text`. The pages: 12 apart (the layout's gap) on `background`, each with a shadow of `shadow` and no border;
+selection in `selection`; find matches in `highlight`, the current match in `accent` at 40 %; a highlight of a note
+in its colour at 35 % (c); a link under the mouse is underlined in `accent`. The find bar: 36 high under the
+toolbar, the field 240 wide, the count in `text_muted`, the option toggles as icon buttons with their state in
+`accent_text`. An error: in the middle, the message in `text` and "Open in default app" as a plain button. An
+embed: no toolbar until the mouse is over it, then the toolbar over the top edge at `surface` 90 %; no sidebar.
 
 **About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
 `border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault

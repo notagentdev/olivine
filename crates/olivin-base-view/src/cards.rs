@@ -26,7 +26,7 @@ enum Item {
 
 /// The card grid, drawn by a virtualized list so only the lines near the viewport are built.
 pub(crate) struct Cards {
-    state: ListState,
+    pub(super) state: ListState,
     items: Vec<Item>,
     columns: usize,
     width: Pixels,

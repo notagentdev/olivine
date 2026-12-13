@@ -1,5 +1,6 @@
 //! Changes made on disk by other programs, delivered on the UI thread. Contract: `docs/contracts.md`.
 
+use std::collections::HashSet;
 use std::time::Duration;
 
 use gpui::{App, Task};
@@ -47,22 +48,23 @@ pub fn watch(
 
 /// For each path only its last event survives, in the order of those last events.
 /// A batch that contains [`VaultEvent::Rescan`] becomes `[Rescan]`.
-pub fn coalesce(events: Vec<VaultEvent>) -> Vec<VaultEvent> {
+pub fn coalesce(mut events: Vec<VaultEvent>) -> Vec<VaultEvent> {
     if events.iter().any(|event| matches!(event, VaultEvent::Rescan)) {
         return vec![VaultEvent::Rescan];
     }
-    let mut kept: Vec<VaultEvent> = Vec::with_capacity(events.len());
-    for event in events {
-        if let Some(path) = path_of(&event) {
-            kept.retain(|kept| path_of(kept) != Some(path));
-        }
-        kept.push(event);
-    }
-    kept
+    let keep: Vec<_> = {
+        let mut seen = HashSet::new();
+        events.iter().rev().map(|event| path_of(event).is_some_and(|path| seen.insert(path))).collect()
+    };
+    let mut keep = keep.into_iter().rev();
+    events.retain(|_| keep.next().unwrap_or_default());
+    events
 }
 
 /// The path an event is about, unless it is about the whole vault.
 fn path_of(event: &VaultEvent) -> Option<&VaultPath> {
+    #[cfg(test)]
+    PATH_VISITS.set(PATH_VISITS.get() + 1);
     match event {
         VaultEvent::Changed(path) | VaultEvent::Removed(path) => Some(path),
         VaultEvent::Rescan => None,
@@ -89,6 +91,11 @@ pub fn disk_change(open_text: &str, dirty: bool, disk_text: &str) -> DiskChange 
     } else {
         DiskChange::Reload
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    static PATH_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -127,6 +134,17 @@ mod tests {
     fn coalesce_orders_paths_by_their_last_event() {
         let events = vec![changed("a.md"), changed("b.md"), changed("c.md"), changed("a.md")];
         assert_eq!(coalesce(events), vec![changed("b.md"), changed("c.md"), changed("a.md")]);
+    }
+
+    #[test]
+    fn coalesce_checks_each_event_path_once_in_a_large_batch() {
+        let changes = (0..4096).map(|i| changed(&format!("{i}.md")));
+        let removals: Vec<_> = (0..4096).rev().map(|i| removed(&format!("{i}.md"))).collect();
+        let batch: Vec<_> = changes.chain(removals.iter().cloned()).collect();
+        let count = batch.len();
+        PATH_VISITS.set(0);
+        assert_eq!(coalesce(batch), removals);
+        assert_eq!(PATH_VISITS.get(), count);
     }
 
     #[test]
