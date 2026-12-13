@@ -1,30 +1,117 @@
-//! The settings pages "Tasks" and "Task notes" (`docs/contracts.md`, "Stage 15"). Declared by the orchestrator; the
-//! tasks app worker fills them.
-
-use gpui::{Context, Window};
-
+//! Task preferences are kept separately from the contents of a vault.
 use super::{Item, SettingsView};
-use crate::settings::Features;
+use crate::settings::{Feature, Features};
+use gpui::{Context, Entity, Window, div, prelude::*, px};
+use olivin_editor::{Editor, EditorEvent};
 
-/// The state of the page (text fields, open editors). Declared by the orchestrator; the worker fills it.
-pub(super) struct Page {}
+struct Field {
+    feature: Feature,
+    key: &'static str,
+    title: &'static str,
+    editor: Entity<Editor>,
+}
+pub(super) struct Page(Vec<Field>);
 
 impl Page {
-    pub(super) fn new(_features: &Features, _window: &mut Window, _cx: &mut Context<SettingsView>) -> Self {
-        Self {}
-    }
-
-    fn items(&self, _notes: bool, _window: &Window, _cx: &mut Context<SettingsView>) -> Vec<Item> {
-        Vec::new()
+    pub(super) fn new(features: &Features, _: &mut Window, cx: &mut Context<SettingsView>) -> Self {
+        let fields = [
+            (Feature::Tasks, "filter", "Global filter", "Required text or tag"),
+            (Feature::Tasks, "query", "Global query", "Query applied to every search"),
+            (Feature::TaskNotes, "folder", "New task folder", "Vault root"),
+            (Feature::TaskNotes, "tag", "Task tag", "task"),
+            (Feature::TaskNotes, "property", "Identify by property instead", "Property name"),
+            (Feature::TaskNotes, "value", "Required property value", "Value"),
+            (Feature::TaskNotes, "timezone", "Time zone", "Device time zone"),
+            (Feature::TaskNotes, "subscriptions", "ICS URLs or vault files", "Separate with semicolons"),
+            (Feature::TaskNotes, "meeting_folder", "Meeting folder", "Vault root"),
+            (Feature::TaskNotes, "meeting_name", "Meeting filename", "{{icsEventTitle}}"),
+            (Feature::TaskNotes, "meeting_template", "Meeting template", "Template note path"),
+            (Feature::TaskNotes, "export_path", "Export calendar to", "Tasks.ics"),
+            (Feature::TaskNotes, "export_minutes", "Export every (minutes)", "Manual only"),
+            (
+                Feature::TaskNotes,
+                "export_exclude",
+                "Exclude from export",
+                "archived, completed, missing due, missing scheduled",
+            ),
+        ];
+        Self(
+            fields
+                .into_iter()
+                .map(|(feature, key, title, placeholder)| {
+                    let text = features.get(feature).get(key).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+                    let editor = cx.new(|cx| Editor::single_line(text, placeholder, cx));
+                    cx.subscribe(&editor, move |this, field, event, cx| {
+                        if !matches!(event, EditorEvent::Changed) {
+                            return;
+                        }
+                        let value = field.read(cx).text().trim();
+                        if this.feature(feature).get(key).and_then(|v| v.as_str()).unwrap_or_default() != value {
+                            this.set_feature(feature, key, value.into(), cx);
+                        }
+                    })
+                    .detach();
+                    Field { feature, key, title, editor }
+                })
+                .collect(),
+        )
     }
 }
-
 impl SettingsView {
-    pub(super) fn tasks_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
-        self.tasks_page.items(false, window, cx)
+    fn task_fields(&self, feature: Feature, cx: &gpui::App) -> Vec<Item> {
+        let theme = olivin_ui::theme(cx);
+        self.tasks_page
+            .0
+            .iter()
+            .filter(|f| f.feature == feature)
+            .map(|f| {
+                Item::row(
+                    f.key,
+                    f.title,
+                    "",
+                    crate::named(div(), format!("tasks-{}", f.key))
+                        .flex()
+                        .items_center()
+                        .w(px(250.))
+                        .h(px(28.))
+                        .px(px(8.))
+                        .rounded(olivin_ui::RADIUS_S)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(f.editor.clone()),
+                )
+            })
+            .collect()
     }
-
-    pub(super) fn task_notes_items(&self, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
-        self.tasks_page.items(true, window, cx)
+    pub(super) fn tasks_items(&self, _: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let mut items = self.task_fields(Feature::Tasks, cx);
+        for (key, title, default) in [
+            ("dataview", "Use Dataview fields", false),
+            ("count_at_top", "Show count at top", false),
+            ("stamp_created", "Record creation date", false),
+            ("stamp_done", "Record completion date", true),
+            ("stamp_cancelled", "Record cancellation date", true),
+            ("successor_below", "Insert next occurrence below", false),
+            ("remove_scheduled", "Remove scheduled date on completion", false),
+            ("fuzzy", "Fuzzy quick search", true),
+        ] {
+            let on = self.feature(Feature::Tasks).get(key).and_then(|v| v.as_bool()).unwrap_or(default);
+            items.push(Item::row(
+                key,
+                title,
+                "",
+                self.switch(
+                    &format!("tasks-{key}"),
+                    on,
+                    move |this, _, cx| this.set_feature(Feature::Tasks, key, (!on).into(), cx),
+                    cx,
+                ),
+            ));
+        }
+        items
+    }
+    pub(super) fn task_notes_items(&self, _: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        self.task_fields(Feature::TaskNotes, cx)
     }
 }

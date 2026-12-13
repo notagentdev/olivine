@@ -2,20 +2,62 @@
 //! index, `tasks` fences, commands, the task views as tabs, timers and reminders. Declared by the orchestrator with
 //! stub bodies; the tasks app worker fills it, adds files of its own beside it, and keeps the signatures.
 
-use gpui::{AnyElement, App, Context, Div, FocusHandle, Window, div, prelude::*};
+use chrono::{Local, Utc};
+use gpui::{AnyElement, App, Context, Div, Entity, FocusHandle, Focusable, Window, div, prelude::*};
+use olivin_task_view::{
+    TaskEvent,
+    board::TaskBoard,
+    calendar::{Mode, TaskCalendar},
+    results::ResultsView,
+};
+#[path = "task_clock.rs"]
+mod clock;
+#[cfg(test)]
+#[path = "task_tab_tests.rs"]
+mod task_tab_tests;
 use olivin_core::VaultPath;
 
-use super::{Target, Workspace};
+use super::{TabKind, Target, Workspace};
+use olivin_tasks::{Dialect, notes};
+#[path = "task_events.rs"]
+mod events;
+#[path = "task_index.rs"]
+pub(super) mod index;
+#[path = "task_ics.rs"]
+mod subscriptions;
+#[cfg(test)]
+#[path = "task_index_tests.rs"]
+mod task_index_tests;
 use crate::commands::Command;
 
+#[path = "task_commands.rs"]
+mod commands;
+#[path = "task_search.rs"]
+pub(super) mod search;
+use commands::Operation;
+use olivin_tasks::{Priority, line::DateField};
 mod actions {
+    #[derive(Debug, Clone, PartialEq, gpui::Action)]
+    #[action(namespace = olivin, no_json)]
+    pub struct TaskCommand(pub(super) super::Operation);
     gpui::actions!(
         olivin,
         [OpenTasks, OpenTaskCalendar, OpenMiniCalendar, OpenTaskBoard, OpenAgenda, OpenPomodoro, OpenTaskStats]
     );
 }
 
-/// The commands of tasks and task notes. The worker adds the others here, with their actions in `actions`.
+macro_rules! task_command {
+    ($id:expr,$title:expr,$op:expr) => {
+        Command {
+            id: concat!("tasks:", $id),
+            title: concat!("Tasks: ", $title),
+            key: None,
+            action: || Box::new(actions::TaskCommand($op)),
+        }
+    };
+}
+macro_rules! task_commands {
+    ($($field:ident, $name:literal, $relative:literal, $offset:expr;)*) => {
 pub(crate) static COMMANDS: &[Command] = &[
     Command {
         id: "tasks:open-tasks",
@@ -59,7 +101,48 @@ pub(crate) static COMMANDS: &[Command] = &[
         key: None,
         action: || Box::new(actions::OpenTaskStats),
     },
+    task_command!("priority-highest","Set highest priority",Operation::Priority(Priority::Highest)),
+    task_command!("priority-high","Set high priority",Operation::Priority(Priority::High)),
+    task_command!("priority-medium","Set medium priority",Operation::Priority(Priority::Medium)),
+    task_command!("priority-normal","Remove priority",Operation::Priority(Priority::Normal)),
+    task_command!("priority-low","Set low priority",Operation::Priority(Priority::Low)),
+    task_command!("priority-lowest","Set lowest priority",Operation::Priority(Priority::Lowest)),
+    task_command!("priority-up","Raise priority",Operation::Raise),
+    task_command!("priority-down","Lower priority",Operation::Lower),
+    task_command!("edit","Create or edit task",Operation::Edit),
+    task_command!("new-note","Create task note",Operation::CreateNote),
+    task_command!("edit-note","Edit current task note",Operation::EditNote),
+    task_command!("quick-search","Quick search",Operation::Search),
+    task_command!("export-ics","Export ICS now",Operation::Export),
+    task_command!("refresh-ics","Refresh calendar subscriptions",Operation::Refresh),
+    task_command!("timer","Start or stop task timer",Operation::Timer),
+    task_command!("archive","Archive or restore task note",Operation::Archive),
+    task_command!("status","Cycle task note status",Operation::Status),
+    task_command!("note-priority","Cycle task note priority",Operation::NotePriority),
+    task_command!("note-due","Set task note due today",Operation::DueToday),
+    task_command!("note-schedule","Schedule task note today",Operation::ScheduleToday),
+    $(
+    task_command!(concat!($name,"-today"),concat!("Set ",$name," date to today"),Operation::Set(DateField::$field,0,false)),
+    task_command!(concat!($name,"-add-today"),concat!("Add missing ",$name," date today"),Operation::Set(DateField::$field,0,true)),
+    task_command!(concat!($name,"-",$relative),concat!("Set ",$name," date to ",$relative),Operation::Set(DateField::$field,$offset,false)),
+    task_command!(concat!($name,"-add-",$relative),concat!("Add missing ",$name," date ",$relative),Operation::Set(DateField::$field,$offset,true)),
+    task_command!(concat!($name,"-previous-day"),concat!("Move ",$name," date back one day"),Operation::Shift(DateField::$field,-1)),
+    task_command!(concat!($name,"-next-day"),concat!("Move ",$name," date forward one day"),Operation::Shift(DateField::$field,1)),
+    task_command!(concat!($name,"-previous-week"),concat!("Move ",$name," date back one week"),Operation::Shift(DateField::$field,-7)),
+    task_command!(concat!($name,"-next-week"),concat!("Move ",$name," date forward one week"),Operation::Shift(DateField::$field,7)),
+    task_command!(concat!($name,"-remove"),concat!("Remove ",$name," date"),Operation::Remove(DateField::$field)),
+    )*
 ];
+    };
+}
+task_commands! {
+    Created,"created","yesterday",-1;
+    Start,"start","tomorrow",1;
+    Scheduled,"scheduled","tomorrow",1;
+    Due,"due","tomorrow",1;
+    Done,"done","yesterday",-1;
+    Cancelled,"cancelled","yesterday",-1;
+}
 
 /// Which task view a tab shows (V01).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,15 +156,25 @@ pub(crate) enum Kind {
     Stats,
 }
 
-/// The view behind a task tab. Declared; the worker fills it.
-pub(crate) struct TaskTab {}
+pub(crate) struct TaskTab {
+    focus: FocusHandle,
+    view: View,
+}
+
+enum View {
+    Board(Entity<TaskBoard>),
+    Calendar(Entity<TaskCalendar>),
+    Results(Entity<ResultsView>, &'static str),
+    Clock(Entity<clock::Clock>),
+}
 
 impl Workspace {
     /// The listeners of the actions of [`COMMANDS`] on the root of the workspace.
     pub(super) fn task_actions(root: Div, cx: &Context<Self>) -> Div {
         root.on_action(
-            cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)),
+            cx.listener(|this, action: &actions::TaskCommand, window, cx| this.task_command(action.0, window, cx)),
         )
+        .on_action(cx.listener(|this, _: &actions::OpenTasks, window, cx| this.open_task_view(Kind::Tasks, window, cx)))
         .on_action(cx.listener(|this, _: &actions::OpenTaskCalendar, window, cx| {
             this.open_task_view(Kind::Calendar, window, cx)
         }))
@@ -114,33 +207,239 @@ impl Workspace {
     }
 
     /// Called once when the vault opens: build the index, start timers and reminders.
-    pub(super) fn start_tasks(&mut self, _cx: &mut Context<Self>) {}
+    pub(super) fn start_tasks(&mut self, cx: &mut Context<Self>) {
+        self.tasks_changed(&[], true, cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                if this.update(cx, |this, cx| this.task_tick(cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn task_tick(&mut self, cx: &mut Context<Self>) {
+        let now = chrono::Utc::now();
+        let state = &mut self.tasks;
+        let since = state.last_tick.replace(now).unwrap_or(now - chrono::TimeDelta::hours(24));
+        let delivery = olivin_tasks::time::catch_up(
+            state.index.notes.iter().map(|(p, n)| (p.as_str(), n)),
+            &notes::statuses(),
+            state.zone,
+            since,
+            now,
+            &mut state.seen,
+        );
+        let finished = state.pomodoro.tick(now, None);
+        let completed = finished.is_some();
+        if let Some(session) = finished {
+            let phase = session.phase;
+            state.history.save(session, true);
+            self.report(format!("{phase:?} complete"), cx);
+        } else if let Some(notice) = delivery.notices.first() {
+            self.report(
+                if delivery.grouped {
+                    format!("{} task reminders", delivery.notices.len())
+                } else {
+                    format!("Reminder: {}", notice.task)
+                },
+                cx,
+            );
+        }
+        self.export_tasks(false, cx);
+        if self.tasks.status().is_some() || completed {
+            self.refresh_clocks(cx);
+            cx.notify();
+        }
+    }
+
+    fn task_source(&self, path: &VaultPath, cx: &App) -> Option<String> {
+        if let Some(tab) = self.tab_of(&Target::File(path.clone())).and_then(|i| self.tabs.get(i))
+            && let TabKind::Note(editor) = &tab.kind
+        {
+            return Some(editor.read(cx).text().to_owned());
+        }
+        self.session.vault().read(path).ok()
+    }
 
     /// Files changed in the vault (one batch of the watcher; `rescan` after a full rescan).
-    pub(super) fn tasks_changed(&mut self, _paths: &[VaultPath], _rescan: bool, _cx: &mut Context<Self>) {}
+    pub(super) fn tasks_changed(&mut self, paths: &[VaultPath], rescan: bool, cx: &mut Context<Self>) {
+        let state = &mut self.tasks;
+        if rescan {
+            let zone = self.settings.as_ref().and_then(|(_, s)| s.task_notes.get("timezone")).and_then(|v| v.as_str());
+            state.zone = olivin_tasks::time::zone(
+                None,
+                zone,
+                iana_time_zone::get_timezone().ok().and_then(|name| name.parse().ok()).unwrap_or_default(),
+            );
+        }
+        let paths = if rescan {
+            state.index = index::Index::default();
+            if let Some((_, settings)) = &self.settings {
+                let lines = &settings.tasks;
+                let notes = &settings.task_notes;
+                if lines.get("dataview").and_then(|v| v.as_bool()) == Some(true) {
+                    state.index.dialect = Dialect::Dataview;
+                }
+                state.index.filter = lines.get("filter").and_then(|v| v.as_str()).unwrap_or_default().into();
+                state.defaults.global = lines.get("query").and_then(|v| v.as_str()).unwrap_or_default().into();
+                state.defaults.count_at_top = lines.get("count_at_top").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.stamp_created = lines.get("stamp_created").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.stamp_done = lines.get("stamp_done").and_then(|v| v.as_bool()).unwrap_or(true);
+                state.options.stamp_cancelled = lines.get("stamp_cancelled").and_then(|v| v.as_bool()).unwrap_or(true);
+                state.options.successor_below =
+                    lines.get("successor_below").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.remove_scheduled =
+                    lines.get("remove_scheduled").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.index.identifier =
+                    if let Some(key) = notes.get("property").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                        notes::Identifier::Property {
+                            key: key.into(),
+                            value: notes.get("value").and_then(|v| v.as_str()).unwrap_or_default().into(),
+                        }
+                    } else {
+                        notes::Identifier::Tag(
+                            notes.get("tag").and_then(|v| v.as_str()).unwrap_or("task").trim_start_matches('#').into(),
+                        )
+                    };
+            }
+            self.session.file_paths()
+        } else {
+            let removed: std::collections::HashSet<_> = paths.iter().collect();
+            state.index.items.retain(|i| !removed.contains(&i.path));
+            state.index.notes.retain(|p, _| !removed.contains(p));
+            paths
+        };
+        for path in paths.iter().filter(|p| p.kind() == olivin_core::FileKind::Note) {
+            if let Some(text) = self.task_source(path, cx) {
+                self.tasks.index.add(path, &text);
+            }
+        }
+        self.tasks.statuses.add_unknown(self.tasks.index.items.iter().map(|i| i.task.status));
+        self.refresh_task_tabs(cx);
+        if rescan {
+            self.refresh_feeds(cx);
+        }
+        let hosts: Vec<_> =
+            self.tabs.iter().enumerate().filter_map(|(i, tab)| tab.note_bases.has_tasks.then_some(i)).collect();
+        for host in hosts {
+            self.refresh_base_blocks(host, cx);
+        }
+    }
 
     /// The view for a task tab; `None` when it cannot be made.
     pub(super) fn build_task_tab(
         &mut self,
-        _kind: Kind,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        kind: Kind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<TaskTab> {
-        None
+        let today = Local::now().date_naive();
+        let mut focus = cx.focus_handle();
+        let view = match kind {
+            Kind::Kanban => {
+                let board = cx.new(|cx| TaskBoard::new(self.task_notes(), today, cx));
+                focus = board.focus_handle(cx);
+                View::Board(board)
+            }
+            Kind::Calendar | Kind::MiniCalendar => {
+                let calendar = cx.new(|cx| {
+                    let mut calendar = TaskCalendar::new(Utc::now(), self.tasks.zone, cx);
+                    if kind == Kind::MiniCalendar {
+                        calendar.mode = Mode::Mini;
+                    }
+                    calendar.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx);
+                    calendar
+                });
+                focus = calendar.focus_handle(cx);
+                View::Calendar(calendar)
+            }
+            Kind::Tasks | Kind::Agenda => {
+                let query = if kind == Kind::Agenda { "not done\nhas due date\ngroup by due\nsort by due" } else { "" };
+                View::Results(self.tasks.results(query, None, window.window_handle(), cx), query)
+            }
+            Kind::Pomodoro | Kind::Stats => {
+                let workspace = cx.weak_entity();
+                View::Clock(cx.new(|_| clock::Clock { workspace, stats: kind == Kind::Stats }))
+            }
+        };
+        Some(TaskTab { focus, view })
     }
 
-    /// Subscribes to the events of a task tab.
-    pub(super) fn connect_task_tab(&self, _tab: &TaskTab, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn task_notes(&self) -> Vec<(VaultPath, olivin_tasks::TaskNote)> {
+        self.tasks.index.notes.iter().map(|(p, n)| (p.clone(), n.clone())).collect()
+    }
+
+    fn refresh_clocks(&self, cx: &mut Context<Self>) {
+        for tab in &self.tabs {
+            if let TabKind::Tasks(TaskTab { view: View::Clock(clock), .. }) = &tab.kind {
+                clock.update(cx, |_, cx| cx.notify());
+            }
+        }
+        cx.notify();
+    }
+
+    fn refresh_task_tabs(&self, cx: &mut Context<Self>) {
+        let today = Local::now().date_naive();
+        for tab in &self.tabs {
+            let TabKind::Tasks(tab) = &tab.kind else { continue };
+            match &tab.view {
+                View::Board(board) => board.update(cx, |b, cx| b.set_notes(self.task_notes(), today, cx)),
+                View::Calendar(calendar) => {
+                    calendar.update(cx, |c, cx| c.set(self.task_notes(), self.tasks.feeds.clone(), vec![], cx))
+                }
+                View::Results(view, source) => view.update(cx, |v, cx| {
+                    let defaults = olivin_tasks::query::Defaults { today, ..self.tasks.defaults.clone() };
+                    match olivin_tasks::query::parse(source, &defaults) {
+                        Ok(q) => v.set_results(
+                            q.run(&self.tasks.index.items, &self.tasks.query_context()),
+                            q.layout,
+                            today,
+                            cx,
+                        ),
+                        Err(errors) => v.set_errors(&errors, cx),
+                    }
+                }),
+                View::Clock(_) => (),
+            }
+        }
+    }
+
+    pub(super) fn connect_task_tab(&self, tab: &TaskTab, window: &mut Window, cx: &mut Context<Self>) {
+        match &tab.view {
+            View::Board(view) => cx
+                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach(),
+            View::Calendar(view) => {
+                cx.subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach();
+                cx.subscribe_in(view, window, |this, _, event, window, cx| this.calendar_event(event, window, cx))
+                    .detach();
+            }
+            _ => (),
+        }
+    }
 }
 
 /// The body of a task tab.
-pub(super) fn document(_tab: &TaskTab, _cx: &App) -> AnyElement {
-    div().into_any_element()
+pub(super) fn document(tab: &TaskTab, _cx: &App) -> AnyElement {
+    match &tab.view {
+        View::Board(view) => view.clone().into_any_element(),
+        View::Calendar(view) => view.clone().into_any_element(),
+        View::Results(view, _) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
+        View::Clock(view) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
+    }
 }
 
 /// What a task tab focuses.
-pub(super) fn focus(_tab: &TaskTab, cx: &mut App) -> FocusHandle {
-    cx.focus_handle()
+pub(super) fn focus(tab: &TaskTab, _cx: &mut App) -> FocusHandle {
+    tab.focus.clone()
 }
 
 /// The title of a task tab.
