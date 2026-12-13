@@ -132,6 +132,10 @@ impl Render for PdfView {
         let surface = surface::render(self, window, cx);
         div()
             .track_focus(&self.focus)
+            .on_key_down(cx.listener(chrome::key_down))
+            .on_key_down(cx.listener(surface::key_down))
+            .group("pdf-reader")
+            .relative()
             .size_full()
             .flex()
             .flex_col()

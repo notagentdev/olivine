@@ -1,6 +1,6 @@
 //! Toolbar, sidebar and find bar (`docs/contracts.md`, "Stage 16", `chrome.rs`).
 
-use gpui::{AnyElement, Context, IntoElement, Window, div};
+use gpui::{AnyElement, Context, IntoElement, KeyDownEvent, Window, div};
 
 use crate::PdfView;
 
@@ -22,3 +22,7 @@ pub fn sidebar(_view: &mut PdfView, _window: &mut Window, _cx: &mut Context<PdfV
 pub fn find_bar(_view: &mut PdfView, _window: &mut Window, _cx: &mut Context<PdfView>) -> Option<AnyElement> {
     None
 }
+
+/// Keys of the chrome: `secondary-f` opens the find bar, Escape closes it, Enter and `shift-enter` step through
+/// matches. Wired on the root of the view; handles only these keys and stops propagation for them.
+pub fn key_down(_view: &mut PdfView, _event: &KeyDownEvent, _window: &mut Window, _cx: &mut Context<PdfView>) {}
