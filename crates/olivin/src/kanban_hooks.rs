@@ -46,7 +46,8 @@ impl Workspace {
             if this.tabs.iter().any(|tab| {
                 tab.path() == Some(path) && tab.kanban_source.as_ref().is_some_and(|peer| peer.read(cx).text() != text)
             }) {
-                this.sync_kanban_copies(&path.clone(), &text.to_owned(), cx);
+                let text = text.to_owned();
+                this.sync_kanban_copies(&path.clone(), &text, cx);
             }
         })
         .detach();

@@ -89,6 +89,27 @@ fn board_picker_moves_card_between_two_notes(cx: &mut TestAppContext) {
     assert!(!disk(&fixture, "Work.md").contains("First"));
 }
 
+#[gpui::test]
+fn global_preferences_apply_to_open_board_and_reset(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD)]);
+    let (ws, cx) = open(cx, &fixture);
+    let file = fixture.dir.path().join("settings.json");
+    ws.update(cx, |ws, cx| ws.set_settings_file(file.clone(), cx));
+    let view = active(&ws, cx);
+    cx.simulate_keystrokes("secondary-,");
+    repaint(cx);
+    click(cx, "settings-section-kanban");
+    repaint(cx);
+    click(cx, "hide-card-count");
+    repaint(cx);
+    cx.read(|app| assert!(view.read(app).settings().hide_card_count));
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+    assert_eq!(saved.get("kanban").unwrap().get("hide-card-count"), Some(&true.into()));
+    click(cx, "hide-card-count-reset");
+    cx.read(|app| assert!(!view.read(app).settings().hide_card_count));
+    assert_eq!(disk(&fixture, "Work.md"), BOARD);
+}
+
 fn command(cx: &mut VisualTestContext, title: &str) {
     cx.simulate_keystrokes("secondary-p");
     repaint(cx);
@@ -96,6 +117,22 @@ fn command(cx: &mut VisualTestContext, title: &str) {
     repaint(cx);
     cx.simulate_keystrokes("enter");
     repaint(cx);
+}
+
+#[gpui::test]
+fn archive_completed_add_lane_and_toggle_source(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", &BOARD.replace("[ ]", "[x]"))]);
+    let (ws, cx) = open(cx, &fixture);
+    let view = active(&ws, cx);
+    command(cx, "Archive completed cards");
+    cx.read(|app| assert!(view.read(app).board().lanes.first().unwrap().cards.is_empty()));
+    command(cx, "Add lane");
+    cx.simulate_input("Next");
+    cx.simulate_keystrokes("enter escape");
+    repaint(cx);
+    cx.read(|app| assert_eq!(view.read(app).board().lanes.len(), 2));
+    command(cx, "Toggle board and Markdown");
+    cx.read(|app| assert!(ws.read(app).active_note().is_some()));
 }
 
 #[gpui::test]

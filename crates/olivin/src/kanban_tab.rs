@@ -126,6 +126,33 @@ impl Workspace {
 
     /// Subscribes to the board's events (`KanbanEvent`).
     pub(super) fn connect_kanban(&self, view: &Entity<KanbanView>, window: &mut Window, cx: &mut Context<Self>) {
+        let mut previous = None;
+        cx.observe(view, move |this, view, cx| {
+            let form = view.read(cx).preferences.as_ref().map(Entity::entity_id);
+            if form == previous {
+                return;
+            }
+            previous = form;
+            if form.is_some()
+                && let Some(folder) = &this.session.config().templates.folder
+            {
+                let root = this.session.vault().root();
+                let folder = folder.to_fs(root);
+                let paths = this
+                    .session
+                    .entries()
+                    .iter()
+                    .filter(|entry| {
+                        !entry.is_dir
+                            && entry.path.kind() == olivin_core::FileKind::Note
+                            && entry.path.to_fs(root).starts_with(&folder)
+                    })
+                    .map(|entry| entry.path.to_string())
+                    .collect();
+                view.update(cx, |view, cx| view.set_preference_templates(paths, cx));
+            }
+        })
+        .detach();
         cx.subscribe_in(view, window, |this, view, event: &KanbanEvent, window, cx| {
             let Some(index) = this.kanban_index(view) else { return };
             let Some(path) = this.tabs.get(index).and_then(super::Tab::path).cloned() else { return };
@@ -235,7 +262,17 @@ impl Workspace {
     }
 
     /// The global Kanban settings changed or were read (`Settings::kanban`).
-    pub(super) fn kanban_settings_changed(&mut self, _cx: &mut Context<Self>) {}
+    pub(super) fn kanban_settings_changed(&mut self, cx: &mut Context<Self>) {
+        let global = self.kanban_defaults();
+        for tab in &self.tabs {
+            if let TabKind::Kanban(view) = &tab.kind {
+                view.update(cx, |view, cx| {
+                    view.set_global(global.clone(), cx);
+                    view.set_settings(settings::resolve(&global, &view.board().settings), cx);
+                });
+            }
+        }
+    }
 
     /// The note changed on disk while its tab showed the board without unsaved edits.
     pub(super) fn reload_kanban(
