@@ -1054,6 +1054,7 @@ impl Workspace {
         }
         self.sync_inline_title(index, cx);
         self.connect_note_bases(index, window, cx);
+        self.connect_note_tasks(index, cx);
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
@@ -3649,6 +3650,10 @@ impl Workspace {
                 }
             }
             EditorEvent::OpenUrl(url) => self.open_note_url(url, window, cx),
+            EditorEvent::TaskStatus { line, symbol } => self.task_status_chosen(index, *line, *symbol, cx),
+            EditorEvent::Suggest(Some(request)) if matches!(request.kind, SuggestKind::Task { .. }) => {
+                self.answer_task_suggestions(view, request, cx);
+            }
             EditorEvent::Suggest(Some(request)) if request.kind == SuggestKind::Command => {
                 let rows = crate::suggest::command_rows(&request.query, keys::hotkeys(cx));
                 view.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));

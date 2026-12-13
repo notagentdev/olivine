@@ -68,6 +68,10 @@ pub mod suggest;
 mod suggest_tests;
 #[cfg(test)]
 mod tab_width_tests;
+mod tasks;
+#[cfg(test)]
+#[path = "tasks_tests.rs"]
+mod tasks_tests;
 #[cfg(test)]
 mod timing;
 mod vim;
@@ -268,6 +272,12 @@ pub enum EditorEvent {
     LinkHovered(Option<HoveredLink>),
     /// The Vim mode changed, also when the Vim keys were turned on or off.
     VimModeChanged,
+    /// The user chose a status for the task on `line` (0-based) from its checkbox menu (`tasks.rs`). The editor does
+    /// not change the text: the host applies the status (done date, recurrence) and edits the line.
+    TaskStatus {
+        line: usize,
+        symbol: char,
+    },
 }
 
 /// How much of the Markdown source the editor draws.

@@ -5668,6 +5668,23 @@ reminders (`time.rs`) as in-app notices, offers the commands of T25–T26 and N1
 suggestions in the editor, the quick search T29, the Pomodoro view and status bar (H03, H05), the views of V01 as
 tabs, the settings pages "Tasks" and "Task notes", and ICS subscriptions and export (H12–H15).
 
+### olivin-editor: task statuses and suggestions (T19, T24)
+
+`tasks.rs` (declared): `Editor::set_task_statuses(statuses: Vec<(char, String)>, cx)`: a right click on a task
+checkbox in Live Preview and Reading opens a menu of the statuses (symbol and name, the current one checked, the look
+of the editor's other menus); a choice emits `EditorEvent::TaskStatus { line, symbol }` (0-based line) and does not
+change the text. Empty list: no menu. `Editor::set_task_suggestions(on, cx)`: when on, typing in a task line after
+its checkbox sends `EditorEvent::Suggest(Some(SuggestRequest { kind: SuggestKind::Task { line }, query }))` with the
+token before the caret as `query` and the whole line as `line`; the host answers with `set_suggestions`; taking one
+replaces the token (`suggest.rs`, declared). Enter with no suggestion selected is an ordinary newline (T24).
+
+### olivin: task statuses and suggestions in notes (after the editor part)
+
+`task_state.rs` (declared): `connect_note_tasks` gives every note editor the statuses of `Settings::tasks` and the
+suggestion switch; `task_status_chosen` applies the status to the line as the status commands do (done date,
+recurrence through `olivin-tasks`, one edit of the editor); `answer_task_suggestions` answers with
+`olivin_tasks::line::suggestions` (minimum length and maximum count from the settings).
+
 ## Stage 16: PDF viewer (olivin-pdf, olivin-pdf-view, olivin)
 
 Olivine reads PDFs natively in a tab and in an embed. The functions with ids (F1 … B10): `docs/features/pdf.md`,
