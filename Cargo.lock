@@ -5183,7 +5183,15 @@ dependencies = [
 name = "olivin-epub"
 version = "0.1.0"
 dependencies = [
- "olivin-core",
+ "async_zip",
+ "futures-lite 2.7.0",
+ "htmd",
+ "percent-encoding",
+ "pulldown-cmark",
+ "regex",
+ "roxmltree 0.21.2",
+ "thiserror 2.0.21",
+ "url",
 ]
 
 [[package]]
