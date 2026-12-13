@@ -31,7 +31,7 @@ pub(super) fn front(text: &str) -> Option<Range<usize>> {
     None
 }
 
-pub(super) fn properties(text: &str) -> notes::Properties {
+pub(in crate::workspace) fn properties(text: &str) -> notes::Properties {
     olivin_markdown::properties(text)
         .into_iter()
         .map(|p| {

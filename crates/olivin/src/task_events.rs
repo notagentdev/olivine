@@ -44,7 +44,7 @@ impl TaskState {
         view
     }
 
-    pub(super) fn query_context(&self) -> query::Context<'static> {
+    pub(in crate::workspace) fn query_context(&self) -> query::Context<'static> {
         query::Context { statuses: self.statuses.clone(), ..Default::default() }
     }
 }
@@ -80,7 +80,7 @@ fn replace_lines(text: &str, changes: &BTreeMap<usize, (String, String)>) -> Opt
 }
 
 impl Workspace {
-    pub(super) fn task_event(&mut self, event: TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(in crate::workspace) fn task_event(&mut self, event: TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
         let today = Local::now().date_naive();
         let statuses = &self.tasks.statuses;
         let options = &self.tasks.options;
