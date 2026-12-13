@@ -37,4 +37,12 @@ pub enum TaskEvent {
     Postpone(TaskRef, NaiveDate),
     /// Start (`true`) or stop the timer of a task note.
     Timer(VaultPath, bool),
+    /// Several task lines changed together (dependencies, a selection): written all or nothing.
+    EditLines(Vec<(TaskRef, TaskLine)>),
+    /// Several task notes changed together (a selection, a drop of several): written all or nothing.
+    EditNotes(Vec<(VaultPath, TaskNote)>),
+    /// Open beside the current tab.
+    OpenSide(VaultPath),
+    /// Open in a new window.
+    OpenWindow(VaultPath),
 }

@@ -6,3 +6,7 @@ use crate::KanbanView;
 
 /// Shows the board settings dialog over the view. Declared by the orchestrator; the preferences worker fills it.
 pub fn open(_view: &mut KanbanView, _window: &mut Window, _cx: &mut Context<KanbanView>) {}
+
+/// The board settings form, also used by the app for its global Kanban page. Declared by the orchestrator; the
+/// preferences worker fills it.
+pub struct PreferencesForm {}

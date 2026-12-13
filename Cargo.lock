@@ -4891,6 +4891,7 @@ dependencies = [
 name = "olivin-kanban-view"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "gpui",
  "olivin-core",
  "olivin-editor",
@@ -4933,6 +4934,7 @@ name = "olivin-task-view"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
  "gpui",
  "olivin-core",
  "olivin-editor",

@@ -10,8 +10,12 @@ workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono-tz = "0.10"
 gpui.workspace = true
 olivin-core.workspace = true
 olivin-editor.workspace = true
 olivin-tasks.workspace = true
 olivin-ui.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
