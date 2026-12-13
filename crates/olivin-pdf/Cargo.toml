@@ -9,3 +9,5 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+hayro = "0.10"
+lopdf = "0.42"
