@@ -6103,3 +6103,43 @@ impl WhiteboardView {
   board as today. A drawing card that is removed leaves its file.
 - Commands: `canvas:tool-select`, `canvas:tool-pen`, `canvas:tool-highlighter`, `canvas:tool-eraser` ("Canvas:
   Select tool", "Canvas: Pen", "Canvas: Highlighter", "Canvas: Eraser").
+
+## Stage 19: rename and delete a tag in every note (olivin-markdown, olivin)
+
+Source: the Obsidian forum request "Tag Mass Action: Add, Rename, and Delete a tag in multiple files" (813 likes,
+2026-12-13). Obsidian has no core command for it (c: a community plugin fills it).
+
+### olivin-markdown
+
+```rust
+/// The edits that rename the tag `from` to `to` in a note, and every tag under it (`from/x` becomes `to/x`).
+/// `from` and `to` are given without `#`. Matching is case-insensitive per segment, as tags are.
+pub fn rename_tag(text: &str, from: &str, to: &str) -> Vec<Edit>;
+/// The edits that remove the tag `tag` and every tag under it from a note.
+pub fn remove_tag(text: &str, tag: &str) -> Vec<Edit>;
+```
+
+- Where tags are: in the body, a `#tag` that `parse` counts as a tag (not in code, math, links, URLs, comments or
+  HTML); in the front matter, the property `tags` (also `tag`) as a list or as one string, with or without `#`. Both
+  functions touch exactly those and nothing else; the edits do not overlap and are in text order.
+- Renaming keeps the form it finds: a body tag keeps its `#`, a front matter value keeps its quoting and the presence
+  or absence of `#`. A rename to a tag the note already has in the same front matter list leaves one entry (merge).
+- Removing: a front matter entry goes (an empty list stays as an empty list); a body `#tag` goes with one space next to
+  it, so no double space is left; a line that held only the tag keeps its list marker or becomes empty, never joins the
+  next line.
+- No match: no edits. A note without front matter is valid input.
+
+### olivin (the app)
+
+- **The tags pane.** A right click on a tag row opens a menu (as the properties pane does): "Rename tag…" and
+  "Delete tag…". Commands `tags:rename` ("Tags: Rename tag") and `tags:delete` ("Tags: Delete tag") ask for the tag
+  with the quick switcher's list of all tags first.
+- **Rename dialog** (the property rename dialog is the template): the old name, a field for the new one (a leading
+  `#` is dropped; empty, a space or a name that is not a valid tag disables "Rename"), the count "N notes", and the
+  line "Notes that have both tags keep one." when the new tag exists. Enter runs, Escape closes.
+- **Delete dialog**: "Delete #tag from N notes? Nested tags go too." with "Delete" (danger colour) and "Cancel".
+- Running: in the background like the property rename, one note at a time; an open note is changed through its
+  editor (one undo step there), a closed one with the guarded write; a snapshot of each changed file is taken first
+  (file recovery), so every change can be brought back. A notice at the end: "Renamed #a to #b in N notes" or
+  "Deleted #a from N notes", and the number of notes that failed with the first error. A second run while one runs is
+  refused with a notice.
