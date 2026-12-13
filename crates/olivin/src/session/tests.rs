@@ -764,7 +764,8 @@ fn search_follows_the_notes() {
     assert_eq!(found(&session, "delta"), vec!["notes/delta.md", "a.md"]);
     write(dir.path(), "notes/delta.md", "gamma\n");
     session.apply(&VaultEvent::Changed(created)).unwrap();
-    assert_eq!(found(&session, "gamma"), vec!["notes/b.md", "notes/delta.md"]);
+    // BM25 length normalization ranks the shorter note first for the same hit count.
+    assert_eq!(found(&session, "gamma"), vec!["notes/delta.md", "notes/b.md"]);
 
     // A rename takes the text along, and a delete takes it away.
     session.rename(&path("notes/b.md"), &path("notes/zeta.md")).unwrap();

@@ -18,7 +18,7 @@ use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorEvent};
 #[cfg(test)]
 use olivin_index::SearchOutcome;
-use olivin_index::{Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
+use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
 use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
@@ -64,8 +64,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// How the search compares and orders, and what it shows around its results.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchPreferences {
+    pub typos: bool,
+    pub weights: FieldWeights,
     /// Whether a term is matched with its case.
     pub match_case: bool,
     /// The order of the results.
@@ -78,10 +80,24 @@ pub struct SearchPreferences {
     pub more_context: bool,
 }
 
+impl Default for SearchPreferences {
+    fn default() -> Self {
+        Self {
+            typos: true,
+            weights: FieldWeights::default(),
+            match_case: false,
+            sort: SearchSort::default(),
+            explain: false,
+            collapse: false,
+            more_context: false,
+        }
+    }
+}
+
 impl SearchPreferences {
     /// The options a search of the index runs with.
     fn options(self) -> SearchOptions {
-        SearchOptions { match_case: self.match_case, sort: self.sort, ..SearchOptions::default() }
+        SearchOptions { match_case: self.match_case, sort: self.sort, typos: self.typos, weights: self.weights }
     }
 }
 
@@ -230,6 +246,17 @@ impl SearchPanel {
             #[cfg(test)]
             delay: Duration::ZERO,
         }
+    }
+
+    pub(crate) fn apply_search_settings(
+        &mut self,
+        settings: &crate::settings::Search,
+        index: SearchIndex,
+        cx: &mut Context<Self>,
+    ) {
+        self.preferences.typos = settings.typos;
+        self.preferences.weights = settings.weights;
+        self.set_index(index, cx);
     }
 
     /// Takes a snapshot of the index to search, and searches again when the
@@ -876,6 +903,16 @@ fn rows_in_range(
             Some(element)
         })
         .collect()
+}
+
+#[test]
+fn options_carry_typos_and_weights() {
+    let weights = FieldWeights { tags: 20, ..FieldWeights::default() };
+    for typos in [true, false] {
+        let options = SearchPreferences { typos, weights, ..Default::default() }.options();
+        assert_eq!(options.typos, typos);
+        assert_eq!(options.weights, weights);
+    }
 }
 
 #[cfg(test)]

@@ -1716,6 +1716,7 @@ impl Workspace {
         self.sync_note_settings(cx);
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
+        self.apply_search_settings(&settings.search, cx);
         self.settings = Some((file, settings));
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
@@ -2597,7 +2598,13 @@ impl Workspace {
         let flags =
             self.settings.as_ref().map(|(_, settings)| (settings.confirm_delete, settings.tab_header, settings.ribbon));
         let (confirm_delete, tab_header, ribbon) = flags.unwrap_or((false, true, true));
+        #[cfg(not(test))]
+        let data_dir = dirs::data_dir();
+        #[cfg(test)]
+        let data_dir = self.settings.as_ref().and_then(|(file, _)| file.parent().map(PathBuf::from));
         let initial = Initial {
+            search: self.settings.as_ref().map(|(_, settings)| settings.search.clone()).unwrap_or_default(),
+            ocr_dir: data_dir.map(|dir| dir.join("olivin").join("ocr")),
             editor_mode: self.editor_mode,
             editor_options: self.editor_options,
             mentions_in_note,
@@ -2685,6 +2692,12 @@ impl Workspace {
             SettingsEvent::AgentsToggled => {
                 agent_api::notify_agents_switch(cx);
                 return;
+            }
+            SettingsEvent::Search(search) => {
+                if let Some((_, settings)) = &mut self.settings {
+                    settings.search.clone_from(search);
+                }
+                self.apply_search_settings(search, cx);
             }
             SettingsEvent::EditorMode(mode) => self.apply_editor_mode(*mode, cx),
             SettingsEvent::EditorOptions(options) => self.apply_editor_options(*options, cx),
@@ -2948,9 +2961,18 @@ impl Workspace {
         }
     }
 
+    fn apply_search_settings(&mut self, search: &settings::Search, cx: &mut Context<Self>) {
+        self.session.set_search_boosts(search.boosts.clone());
+        if let Some(panel) = &self.search {
+            panel.update(cx, |panel, cx| panel.apply_search_settings(search, self.session.visible_search_index(), cx));
+        }
+    }
+
     /// The search switches and order the settings file holds.
     fn search_preferences(&self) -> SearchPreferences {
         self.settings.as_ref().map_or_else(SearchPreferences::default, |(_, settings)| SearchPreferences {
+            typos: settings.search.typos,
+            weights: settings.search.weights,
             match_case: settings.search_match_case,
             sort: settings.search_sort,
             explain: settings.search_explain,

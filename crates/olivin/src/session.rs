@@ -223,6 +223,10 @@ impl Session {
         Ok(self.vault.read(path)?)
     }
 
+    pub(crate) fn set_search_boosts(&mut self, boosts: olivin_index::Boosts) {
+        self.texts.set_boosts(boosts);
+    }
+
     pub(crate) fn search_index(&self) -> &SearchIndex {
         &self.texts
     }
