@@ -4,7 +4,7 @@
 //! No window and no gpui here, so every rule below is tested directly. The
 //! view only turns mouse events into these calls.
 
-use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side};
+use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side, Stroke};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
@@ -108,10 +108,25 @@ impl Snapping {
 
 /// What the pointer is doing between press and release.
 pub enum Drag {
+    Draw {
+        stroke: Stroke,
+        target: Option<String>,
+        folder: String,
+    },
+    Erase {
+        last: Vec2,
+        before: CanvasDoc,
+    },
     /// Dragging the background moves the camera.
-    Pan { last: Vec2 },
+    Pan {
+        last: Vec2,
+    },
     /// Dragging the background draws a box and selects what it touches.
-    Select { start: Vec2, cursor: Vec2, before: Vec<String> },
+    Select {
+        start: Vec2,
+        cursor: Vec2,
+        before: Vec<String>,
+    },
     /// Dragging a selected node moves the whole selection.
     Move {
         grab: Vec2,
@@ -123,13 +138,30 @@ pub enum Drag {
         before: CanvasDoc,
     },
     /// Dragging a handle sizes the one selected node.
-    Resize { grab: Vec2, handle: Handle, id: String, start: Rect, snap: Snapping, options: Options, before: CanvasDoc },
+    Resize {
+        grab: Vec2,
+        handle: Handle,
+        id: String,
+        start: Rect,
+        snap: Snapping,
+        options: Options,
+        before: CanvasDoc,
+    },
     /// Dragging from a port draws an edge to the node it is released over.
-    Connect { from: String, side: Side, start: Vec2, cursor: Vec2 },
+    Connect {
+        from: String,
+        side: Side,
+        start: Vec2,
+        cursor: Vec2,
+    },
     /// Pressing a link selects it; the view owns which links that is.
     Link(String),
     /// Dragging the handle at one end of a link moves that end.
-    LinkEnd { id: String, end: LinkEnd, before: CanvasDoc },
+    LinkEnd {
+        id: String,
+        end: LinkEnd,
+        before: CanvasDoc,
+    },
 }
 
 /// The curve a connection drag is drawing: where it starts, the side it
@@ -303,6 +335,17 @@ pub fn pointer(doc: &mut CanvasDoc, camera: &mut Camera, viewport: Vec2, drag: &
             camera.pan_by_view(view - *last);
             *last = view;
         }
+        Drag::Erase { last, .. } => {
+            let world = camera.view_to_world(view, viewport);
+            let radius = crate::drawing::ERASER_RADIUS / camera.zoom;
+            // Cover the space between events even on a fast pass.
+            let delta = world - *last;
+            let steps = (delta.length() / radius).ceil().max(1.0) as u32;
+            for i in 1..=steps {
+                doc.erase_at(*last + delta * (i as f32 / steps as f32), radius);
+            }
+            *last = world;
+        }
         _ => edit(doc, drag, camera.view_to_world(view, viewport)),
     }
 }
@@ -321,7 +364,14 @@ pub fn release(
     pointer(doc, camera, viewport, &mut drag, view);
     match drag {
         Drag::Pan { .. } | Drag::Select { .. } => false,
-        Drag::Move { before, .. } | Drag::Resize { before, .. } => commit(history, doc, before),
+        Drag::Draw { stroke, target, folder } => {
+            history.record(doc);
+            doc.add_stroke(target.as_deref(), stroke, &folder);
+            true
+        }
+        Drag::Move { before, .. } | Drag::Resize { before, .. } | Drag::Erase { before, .. } => {
+            commit(history, doc, before)
+        }
         Drag::Connect { from, side, .. } => connect(doc, history, &from, side, camera.view_to_world(view, viewport)),
         Drag::Link(_) => false,
         Drag::LinkEnd { id, end, before } => {
@@ -465,7 +515,12 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
         }
         Drag::Connect { cursor, .. } => *cursor = world,
         Drag::Select { cursor, .. } => *cursor = world,
-        Drag::Pan { .. } | Drag::Link(_) | Drag::LinkEnd { .. } => {}
+        Drag::Draw { stroke, .. } => {
+            if stroke.points.last() != Some(&world) {
+                stroke.points.push(world);
+            }
+        }
+        Drag::Pan { .. } | Drag::Link(_) | Drag::LinkEnd { .. } | Drag::Erase { .. } => {}
     }
 }
 

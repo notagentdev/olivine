@@ -4,7 +4,7 @@
 //! No window and no gpui here, so every rule below is tested directly.
 
 use olivin_canvas::{CanvasDoc, Edge, MIN_NODE_SIZE, Node};
-use olivin_core::{Rect, Vec2};
+use olivin_core::{Rect, VaultPath, Vec2};
 
 /// Side of the square painted on a corner, in view pixels.
 pub const CORNER: f32 = 8.0;
@@ -102,6 +102,13 @@ pub fn duplicate(doc: &mut CanvasDoc, ids: &[String]) -> Vec<String> {
         if let Some(node) = doc.nodes.iter_mut().find(|node| node.id == id) {
             *node = source.clone();
             node.id = id.clone();
+            // Give the copy its own attachment so editing it cannot overwrite the original.
+            if let Some(drawing) = doc.drawings.get(&source.id).cloned() {
+                let name = format!("Drawing {id}.svg");
+                let folder = source.file.as_deref().and_then(VaultPath::new).and_then(|path| path.parent());
+                node.file = Some(folder.and_then(|path| path.join(&name)).map(String::from).unwrap_or(name));
+                doc.drawings.insert(id.clone(), drawing);
+            }
         }
         doc.bring_to_front(&id);
         copies.push(id);

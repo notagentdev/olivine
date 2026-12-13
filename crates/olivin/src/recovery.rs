@@ -326,10 +326,6 @@ impl Workspace {
             } else {
                 None
             };
-            let board = match tab {
-                Some(Tab { kind: TabKind::Canvas(board), .. }) => Some(board.clone()),
-                _ => None,
-            };
             let saved = if before.is_none() {
                 self.session
                     .vault()
@@ -343,10 +339,10 @@ impl Workspace {
                 Ok(change) => change,
                 Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
             };
-            if let Some((board, canvas)) = board.zip(canvas) {
-                board.update(cx, |board, cx| board.set_doc(canvas, cx));
+            if let Some((index, canvas)) = index.zip(canvas) {
+                self.set_board_doc(index, canvas, cx);
                 self.set_save_base(&Target::File(path.clone()), text);
-                if let Some(tab) = index.and_then(|index| self.tabs.get_mut(index)) {
+                if let Some(tab) = self.tabs.get_mut(index) {
                     tab.save.saved(true);
                 }
             }

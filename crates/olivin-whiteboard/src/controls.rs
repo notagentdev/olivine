@@ -534,6 +534,9 @@ pub(crate) fn bar_buttons(view: &WhiteboardView) -> Vec<Button> {
         },
         zoom,
     ];
+    if view.links.is_empty() && view.selected.iter().all(|id| view.doc.drawings.contains_key(id)) {
+        buttons.retain(|button| button.id != "selection-color");
+    }
     if one_text_card && view.links.is_empty() {
         buttons.push(Button {
             id: "selection-edit",
@@ -687,7 +690,7 @@ fn panel_button(panel: Panel) -> &'static str {
 }
 
 /// The look of a panel of a control: a group of controls.
-fn panel(palette: &Theme) -> Div {
+pub(crate) fn panel(palette: &Theme) -> Div {
     div()
         .flex()
         .flex_col()

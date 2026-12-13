@@ -138,7 +138,7 @@ use olivin_ui::{
     FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, ThemeMode, theme_catalog, theme_mode,
 };
 use olivin_vault::{Trash, VaultError, VaultEvent};
-use olivin_whiteboard::{WhiteboardEvent, WhiteboardView};
+use olivin_whiteboard::{Tool, WhiteboardEvent, WhiteboardView};
 
 use crate::Change;
 use crate::Session;
@@ -358,6 +358,7 @@ impl Tab {
 struct SaveState {
     /// Exact disk text, shared by every writable tab on this file.
     base: Option<Rc<str>>,
+    drawings: whiteboard_files::Drawings,
     dirty: bool,
     /// Bumped by every change and every save, so a timer can tell it was overtaken.
     generation: u64,
@@ -926,6 +927,7 @@ impl Workspace {
             }
         };
         let base = Some(Rc::<str>::from(self.pending_passage_base(path).unwrap_or(&text)));
+        let mut save = SaveState { base, ..SaveState::default() };
         let kind = match path.kind() {
             FileKind::Note if let Some(view) = self.kanban_view_for(path, &text, window, cx) => TabKind::Kanban(view),
             FileKind::Note => {
@@ -949,7 +951,18 @@ impl Workspace {
                 }))
             }
             FileKind::Canvas => match CanvasDoc::from_json(&text) {
-                Ok(doc) => TabKind::Canvas(cx.new(|cx| WhiteboardView::new(doc, cx))),
+                Ok(mut doc) => {
+                    save.drawings = self.load_drawings(&mut doc);
+                    let attachment =
+                        self.session.vault().attachment_path(path, "Drawing.svg", &self.session.config().attachments);
+                    TabKind::Canvas(cx.new(|cx| {
+                        let mut view = WhiteboardView::new(doc, cx);
+                        if let Ok(path) = attachment {
+                            view.set_drawing_folder(path.parent().map(String::from).unwrap_or_default(), cx);
+                        }
+                        view
+                    }))
+                }
                 Err(error) => {
                     self.report(format!("{path}: {error}"), cx);
                     return None;
@@ -957,7 +970,7 @@ impl Workspace {
             },
             FileKind::Other => return None,
         };
-        Some((kind, SaveState { base, ..SaveState::default() }))
+        Some((kind, save))
     }
 
     /// Shows the graph, or activates it when it is already open.
@@ -1129,6 +1142,10 @@ impl Workspace {
 
     /// Writes one tab, and says so in the status bar when it cannot.
     fn save(&mut self, index: usize, cx: &mut Context<Self>) {
+        // Retry any failed attachment write before committing references to it.
+        if let Err(error) = self.save_drawings(index, cx) {
+            return self.report(error, cx);
+        }
         let Some(tab) = self.tabs.get(index) else { return };
         let Some(path) = tab.path().cloned() else { return };
         let text = match tab.document(cx) {
@@ -3428,13 +3445,8 @@ impl Workspace {
                 let view = view.clone();
                 self.reload_kanban(&view, path, text, cx);
             }
-            TabKind::Canvas(view) => match CanvasDoc::from_json(text) {
-                Ok(doc) => {
-                    let view = view.clone();
-                    view.update(cx, |view, cx| view.set_doc(doc, cx));
-                    self.show_file_texts(index, &[], cx);
-                    self.show_file_images(index, &[], cx);
-                }
+            TabKind::Canvas(_) => match CanvasDoc::from_json(text) {
+                Ok(doc) => self.set_board_doc(index, doc, cx),
                 Err(error) => return self.report(format!("{path}: {error}"), cx),
             },
             TabKind::Graph(_)
@@ -3746,6 +3758,9 @@ impl Workspace {
         };
         match event {
             WhiteboardEvent::Changed => {
+                if let Err(error) = self.save_drawings(index, cx) {
+                    self.report(error, cx);
+                }
                 self.show_file_texts(index, &[], cx);
                 self.show_file_images(index, &[], cx);
                 self.edited(index, cx);
@@ -4069,6 +4084,18 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &crate::commands::actions::JumpToGroup, window, cx| {
             this.jump_to_group(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasSelect, _, cx| {
+            this.board_tool(Tool::Select, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasPen, _, cx| {
+            this.board_tool(Tool::Pen, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasHighlighter, _, cx| {
+            this.board_tool(Tool::Highlighter, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasEraser, _, cx| {
+            this.board_tool(Tool::Eraser, cx);
         }))
         .when(!isolated, |root| root.child(header))
         .child(
