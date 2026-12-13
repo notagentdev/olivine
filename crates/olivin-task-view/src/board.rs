@@ -249,7 +249,7 @@ struct Drag {
     source: Target,
     label: String,
 }
-struct Ghost(String);
+pub(crate) struct Ghost(pub(crate) String);
 impl Render for Ghost {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().opacity(0.8).bg(theme(cx).surface).text_color(theme(cx).text).p(px(8.)).child(self.0.clone())

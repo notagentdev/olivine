@@ -5,6 +5,7 @@
 pub mod board;
 pub mod calendar;
 pub mod dialog;
+pub mod matrix;
 pub mod note_dialog;
 pub mod results;
 

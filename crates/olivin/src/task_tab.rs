@@ -8,6 +8,7 @@ use olivin_task_view::{
     ColorBy, TaskEvent,
     board::TaskBoard,
     calendar::{Mode, TaskCalendar},
+    matrix::Matrix,
     results::ResultsView,
 };
 #[path = "task_clock.rs"]
@@ -44,7 +45,16 @@ mod actions {
     pub struct TaskCommand(pub(super) super::Operation);
     gpui::actions!(
         olivin,
-        [OpenTasks, OpenTaskCalendar, OpenMiniCalendar, OpenTaskBoard, OpenAgenda, OpenPomodoro, OpenTaskStats]
+        [
+            OpenTasks,
+            OpenTaskCalendar,
+            OpenMiniCalendar,
+            OpenTaskBoard,
+            OpenTaskMatrix,
+            OpenAgenda,
+            OpenPomodoro,
+            OpenTaskStats
+        ]
     );
 }
 
@@ -84,6 +94,12 @@ pub(crate) static COMMANDS: &[Command] = &[
         title: "Tasks: Open task board",
         key: None,
         action: || Box::new(actions::OpenTaskBoard),
+    },
+    Command {
+        id: "tasks:open-matrix",
+        title: "Tasks: Open Eisenhower matrix",
+        key: None,
+        action: || Box::new(actions::OpenTaskMatrix),
     },
     Command {
         id: "tasks:open-agenda",
@@ -154,6 +170,7 @@ pub(crate) enum Kind {
     Calendar,
     MiniCalendar,
     Kanban,
+    Matrix,
     Agenda,
     Pomodoro,
     Stats,
@@ -166,6 +183,7 @@ pub(crate) struct TaskTab {
 
 enum View {
     Board(Entity<TaskBoard>),
+    Matrix(Entity<Matrix>),
     Calendar(Entity<TaskCalendar>),
     Results(Entity<ResultsView>, &'static str),
     Clock(Entity<clock::Clock>),
@@ -186,6 +204,9 @@ impl Workspace {
         }))
         .on_action(
             cx.listener(|this, _: &actions::OpenTaskBoard, window, cx| this.open_task_view(Kind::Kanban, window, cx)),
+        )
+        .on_action(
+            cx.listener(|this, _: &actions::OpenTaskMatrix, window, cx| this.open_task_view(Kind::Matrix, window, cx)),
         )
         .on_action(
             cx.listener(|this, _: &actions::OpenAgenda, window, cx| this.open_task_view(Kind::Agenda, window, cx)),
@@ -354,6 +375,11 @@ impl Workspace {
                 focus = board.focus_handle(cx);
                 View::Board(board)
             }
+            Kind::Matrix => {
+                let matrix = cx.new(|cx| Matrix::new(self.task_notes(), today, self.task_color_by(), cx));
+                focus = matrix.focus_handle(cx);
+                View::Matrix(matrix)
+            }
             Kind::Calendar | Kind::MiniCalendar => {
                 let calendar = cx.new(|cx| {
                     let mut calendar = TaskCalendar::new(Utc::now(), self.tasks.zone, cx);
@@ -423,6 +449,9 @@ impl Workspace {
                     b.options.color_by = self.task_color_by();
                     b.set_notes(self.task_notes(), today, cx);
                 }),
+                View::Matrix(matrix) => matrix.update(cx, |m, cx| {
+                    m.set_notes(self.task_notes(), today, self.task_color_by(), cx);
+                }),
                 View::Calendar(calendar) => calendar.update(cx, |c, cx| {
                     c.options.first_weekday = self.task_week_start();
                     c.options.color_by = self.task_color_by();
@@ -447,6 +476,11 @@ impl Workspace {
 
     pub(super) fn connect_task_tab(&self, tab: &TaskTab, window: &mut Window, cx: &mut Context<Self>) {
         match &tab.view {
+            View::Matrix(view) => cx
+                .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
+                    this.task_event(event.clone(), window, cx)
+                })
+                .detach(),
             View::Board(view) => cx
                 .subscribe_in(view, window, |this, _, event: &TaskEvent, window, cx| {
                     this.task_event(event.clone(), window, cx)
@@ -469,6 +503,7 @@ impl Workspace {
 pub(super) fn document(tab: &TaskTab, _cx: &App) -> AnyElement {
     match &tab.view {
         View::Board(view) => view.clone().into_any_element(),
+        View::Matrix(view) => view.clone().into_any_element(),
         View::Calendar(view) => view.clone().into_any_element(),
         View::Results(view, _) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
         View::Clock(view) => div().size_full().track_focus(&tab.focus).child(view.clone()).into_any_element(),
@@ -487,6 +522,7 @@ pub(super) fn title(kind: Kind) -> String {
         Kind::Calendar => "Calendar",
         Kind::MiniCalendar => "Mini calendar",
         Kind::Kanban => "Task board",
+        Kind::Matrix => "Eisenhower matrix",
         Kind::Agenda => "Agenda",
         Kind::Pomodoro => "Pomodoro",
         Kind::Stats => "Task statistics",
