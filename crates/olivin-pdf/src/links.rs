@@ -153,7 +153,7 @@ impl fmt::Display for Fragment {
             let equals = if bare && value.is_empty() { "" } else { "=" };
             write!(f, "{separator}{key}{equals}{value}")?;
             separator = "&";
-            Ok(())
+            Ok::<(), std::fmt::Error>(())
         };
         let mut other = self.other.iter();
         for field in &self.format.order {
