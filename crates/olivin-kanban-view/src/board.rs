@@ -113,6 +113,10 @@ fn project(card: &Card, s: &Settings) -> CardFacts {
 }
 
 impl KanbanView {
+    pub(crate) fn completion_date(&self) -> Option<NaiveDate> {
+        self.settings.completed_date.then(|| Local::now().date_naive())
+    }
+
     fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.board_state.menu = None;
         self.board_state.form = None;
@@ -540,7 +544,8 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
                     };
                     for (name, pos) in targets {
                         list = list.child(option(name, cx, move |v, _, cx| {
-                            let _ = v.edit(cx, |b| ops::move_card(b, at, (k, pos)));
+                            let today = v.completion_date();
+                            let _ = v.edit(cx, |b| ops::move_card_dated(b, at, (k, pos), today));
                         }));
                     }
                 }
@@ -805,14 +810,15 @@ fn card_drop(el: Stateful<Div>, to: Address, cx: &mut Context<KanbanView>) -> St
     el.drag_over::<Drag<Address>>(|d, _, _, cx| d.border_t_2().border_color(theme(cx).accent)).on_drop(cx.listener(
         move |v, drag: &Drag<Address>, _, cx| {
             let from = drag.from;
+            let today = v.completion_date();
             if drag.source == cx.weak_entity() {
                 let to = (to.0, to.1 - usize::from(from.0 == to.0 && from.1 < to.1));
                 if from != to {
-                    let _ = v.edit(cx, |b| ops::move_card(b, from, to));
+                    let _ = v.edit(cx, |b| ops::move_card_dated(b, from, to, today));
                 }
-            } else if let Ok(Ok(())) =
-                drag.source.update(cx, |source, cx| source.edit(cx, |b| ops::transfer_card(b, from, &mut v.board, to)))
-            {
+            } else if let Ok(Ok(())) = drag.source.update(cx, |source, cx| {
+                source.edit(cx, |b| ops::transfer_card_dated(b, from, &mut v.board, to, today))
+            }) {
                 cx.emit(KanbanEvent::Changed(v.board.clone()));
                 cx.notify();
             }
@@ -852,9 +858,12 @@ fn markdown(card: &Card, f: &CardFacts, s: &Settings) -> String {
     if s.inline_metadata_position != MetadataPosition::Body {
         remove.extend(f.inline.iter().map(|t| t.range.clone()));
     }
-    if s.move_task_metadata {
-        remove.extend(f.tasks.iter().map(|t| t.range.clone()));
-    }
+    remove.extend(
+        f.tasks
+            .iter()
+            .filter(|t| s.move_task_metadata || (s.completed_date && t.key == "done"))
+            .map(|t| t.range.clone()),
+    );
     remove.sort_by_key(|r| r.start);
     let mut end = text.len();
     for r in remove.into_iter().rev() {
@@ -973,7 +982,8 @@ fn card_element(
                     if archive || e.modifiers().secondary() {
                         v.archive(Some(at), None, cx);
                     } else {
-                        let _ = v.edit(cx, |b| ops::toggle_card(b, at));
+                        let today = v.completion_date();
+                        let _ = v.edit(cx, |b| ops::toggle_card_dated(b, at, today));
                     }
                     cx.stop_propagation();
                 }),
@@ -1068,11 +1078,14 @@ fn card_element(
             el = el.child(button("Edit time", cx).on_click(cx.listener(move |v, _, w, cx| v.pick(at, true, w, cx))));
         }
     }
+    for field in f.tasks.iter().filter(|t| s.completed_date && t.key == "done") {
+        el = el.child(row().text_color(t.text_muted).child("✅").child(field.value.clone()));
+    }
     for field in f
         .inline
         .iter()
         .filter(|_| s.inline_metadata_position != MetadataPosition::Body)
-        .chain(f.tasks.iter().filter(|_| s.move_task_metadata))
+        .chain(f.tasks.iter().filter(|t| s.move_task_metadata && !(s.completed_date && t.key == "done")))
     {
         el = el.child(row().text_color(t.text_muted).child(field.key.clone()).child(field.value.clone()));
     }

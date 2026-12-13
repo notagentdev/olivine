@@ -297,10 +297,12 @@ fn act(
             }
         }
         Action::Move(lane) if lane != at.0 => {
-            let _ = view.edit(cx, |b| ops::move_card(b, at, (lane, 0)));
+            let today = view.completion_date();
+            let _ = view.edit(cx, |b| ops::move_card_dated(b, at, (lane, 0), today));
         }
         Action::Toggle => {
-            let _ = view.edit(cx, |b| ops::toggle_card(b, at));
+            let today = view.completion_date();
+            let _ = view.edit(cx, |b| ops::toggle_card_dated(b, at, today));
         }
         Action::Duplicate => {
             let _ = view.edit(cx, |b| ops::duplicate_card(b, at).map(drop));

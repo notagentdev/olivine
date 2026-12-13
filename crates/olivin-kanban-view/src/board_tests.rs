@@ -247,6 +247,20 @@ fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
     assert_eq!(ui.board().archive.len(), 2);
 }
 #[gpui::test]
+fn completion_date_on_click_and_drag(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { completed_date: true, show_checkboxes: true, ..Settings::default() }, cx);
+    let stamp = format!(" ✅ {}", super::Local::now().date_naive());
+    ui.click("toggle-0-0");
+    assert!(ui.board().lanes[0].cards[0].text.ends_with(&stamp));
+    ui.click("toggle-0-0");
+    assert_eq!(ui.board(), sample());
+    ui.drag("card-0-0", "foot-1");
+    assert!(ui.board().lanes[1].cards[0].text.ends_with(&stamp));
+    ui.drag("card-1-0", "card-0-0");
+    assert_eq!(ui.board(), sample());
+}
+
+#[gpui::test]
 fn tag_filter_unions_counts_and_intersects_search(cx: &mut TestAppContext) {
     let mut board = sample();
     board.lanes[0].cards[1].text = "Ant #work #work".into();
