@@ -2476,7 +2476,7 @@ impl WhiteboardView {
 
 ### Whiteboard: pictures and PDFs on file cards (PDF++ #43)
 
-- A file card of a picture (`FileKind::Image`) shows the picture, fitted into the card with its aspect ratio kept.
+- A file card of a picture (`file_view::is_picture`) shows the picture, fitted into the card with its aspect ratio kept.
 - A file card of a PDF shows one page: the page of its subpath `#page=N` (page 1 without one), rendered for the card
   size by `olivin_pdf::engine` (the reader's renderer; no theme adaptation). On hover the card shows "Previous page" and
   "Next page" buttons that change the card's subpath (one undo step each). Double-click opens the PDF in a tab at that
@@ -5907,3 +5907,42 @@ clipboard, the link opener and the external-link rule; `![[file.pdf#page=3&heigh
 `PdfView` with `options.embedded` (L9–L13); page previews of PDF links (L14); highlights of notes that link to the
 PDF with `selection` or `annotation` (A2–A10, from the index's links); the settings of the decisions on the page
 "Files and links" (adapt to theme, highlight all, palette).
+
+
+## Stage 17: EPUB reader (olivin-epub, olivin-epub-view, then olivin)
+
+What users of the Obsidian EPUB readers ask for (elias-sundqvist/obsidian-annotator, caronchen/obsidian-epub-plugin,
+issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), their own look and dark mode (#185,
+#2, #21), arrow keys only in the focused reader (#6), highlights that come back (#139). The book file is never written.
+
+### olivin-epub (no gpui)
+
+- `Book::open(bytes: &[u8]) -> Result<Book, EpubError>`: the ZIP container, `META-INF/container.xml`, the OPF
+  package (title, author, language), the spine in reading order, the table of contents from `nav.xhtml` (EPUB 3) or
+  `toc.ncx` (EPUB 2). A damaged or DRM-protected book gives an `EpubError` with a readable message, never a panic.
+- `Book::chapters() -> &[Chapter]`, `Chapter { href, title, markdown }`: each spine item's XHTML as Markdown
+  (headings, paragraphs, emphasis, lists, tables, block quotes, links, pictures; `htmd` is in the lock); links inside
+  the book become `#chapter=<index>&anchor=<id>` (chosen); pictures keep their book path.
+- `Book::toc() -> &[TocItem]`, `TocItem { title, chapter, anchor: Option<String>, depth }`.
+- `Book::resource(href) -> Option<&[u8]>`: pictures and other files of the book.
+- `Book::find(query, case) -> Vec<Hit>`: hits in the chapters' text, `Hit { chapter, range }`.
+
+### olivin-epub-view
+
+- `EpubView::new(book, options, window, cx)`: the chapters in reading order, scrolled continuously, shown read-only
+  by `olivin-editor` in Reading mode, with the book's pictures. A sidebar shows the table of contents; a click goes
+  there; the current chapter is marked.
+- Look: font size (minus, plus, reset), line width (narrow, normal, wide), always in the app's theme (the book's own
+  colours and fonts are not used, chosen). Options are kept by the host.
+- Find bar (`secondary-f`): all chapters, next and previous, hit count, all hits highlighted.
+- Keys only while the reader has focus: arrows, Page Up, Page Down, Space, Home, End.
+- Selection: "Copy" and "Copy link" (`[[book.epub#chapter=N&text=<first words>]]`, chosen); a link with `text`
+  scrolls to and highlights the first match in that chapter.
+- `EpubEvent { OpenLink(String), OpenExternal(String), Copy(String), PositionChanged { chapter, offset } }`;
+  `set_position(chapter, offset)`; `set_highlights(Vec<(usize, String)>)` for passages quoted by notes.
+
+### olivin: the EPUB tab (after the view)
+
+An `.epub` opens in a file tab with `EpubView`; the position of each book is kept in `<vault>/.olivin/` and restored
+on open; links of notes to a book open it at the chapter and text; notes that link to a book with `text` give its
+highlights.

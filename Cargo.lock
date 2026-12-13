@@ -5180,6 +5180,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-epub"
+version = "0.1.0"
+dependencies = [
+ "olivin-core",
+]
+
+[[package]]
+name = "olivin-epub-view"
+version = "0.1.0"
+dependencies = [
+ "gpui",
+ "olivin-core",
+ "olivin-editor",
+ "olivin-epub",
+ "olivin-ui",
+]
+
+[[package]]
 name = "olivin-graph-view"
 version = "0.1.0"
 dependencies = [
