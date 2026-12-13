@@ -2474,6 +2474,19 @@ impl WhiteboardView {
 - Not built here: the help panel of the shortcuts; the menus (the host: a later task); a button for a group
   or a web card (the menu of the host).
 
+### Whiteboard: pictures and PDFs on file cards (PDF++ #43)
+
+- A file card of a picture (`FileKind::Image`) shows the picture, fitted into the card with its aspect ratio kept.
+- A file card of a PDF shows one page: the page of its subpath `#page=N` (page 1 without one), rendered for the card
+  size by `olivin_pdf::engine` (the reader's renderer; no theme adaptation). On hover the card shows "Previous page" and
+  "Next page" buttons that change the card's subpath (one undo step each). Double-click opens the PDF in a tab at that
+  page, as for other file cards.
+- `WhiteboardView::set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx)`: the host gives the
+  pictures by the same keys as `set_file_texts` (file, or file and subpath). The host decodes and renders off the main
+  thread, only for cards it has no picture for or whose file changed, and drops pictures of cards that are gone.
+- A card whose picture is not there yet shows its file name and a quiet "Loading…"; a file that cannot be read shows
+  its name and the error, never a panic.
+
 ### olivin-whiteboard: groups, web cards and what the host does with a card
 
 ```rust
