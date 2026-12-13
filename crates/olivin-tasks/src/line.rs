@@ -133,6 +133,10 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
         }
     } else {
         match key {
+            "⏱" | "estimate" if task.estimate.is_none() && parse_estimate(value).is_some() => {
+                task.estimate = parse_estimate(value);
+                return true;
+            }
             "🆔" | "id" if valid_id(value) && task.id.is_none() => {
                 task.id = Some(value.into());
                 return true;
@@ -174,6 +178,7 @@ fn field_prefix<'a>(task: &mut TaskLine, text: &'a str, dialect: Dialect) -> Opt
     }
     let (sign, value) = emoji(text)?;
     let name = match sign {
+        "⏱" => "estimate",
         "🆔" => "id",
         "⛔" => "dependsOn",
         "🔁" => "repeat",
@@ -258,6 +263,7 @@ fn parse_source(text: &str, global_filter: &str) -> Option<(TaskLine, Option<Dia
             c,
             '[' | '('
                 | '🆔'
+                | '⏱'
                 | '⛔'
                 | '🔺'
                 | '⏫'
@@ -299,6 +305,25 @@ fn parse_source(text: &str, global_filter: &str) -> Option<(TaskLine, Option<Dia
         .join(" ");
     task.unknown.reverse();
     Some((task, source))
+}
+
+pub fn parse_estimate(value: &str) -> Option<u32> {
+    let (hours, rest) = match value.split_once('h') {
+        Some((h, rest)) => (h.parse::<u32>().ok()?.checked_mul(60)?, rest),
+        None => (0, value),
+    };
+    if rest.is_empty() && !value.is_empty() {
+        return Some(hours);
+    }
+    hours.checked_add(rest.strip_suffix('m')?.parse().ok()?)
+}
+
+pub fn format_estimate(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m}m"),
+    }
 }
 
 fn parse_clock(text: &str) -> Option<NaiveTime> {
@@ -357,6 +382,9 @@ pub fn write_formatted(task: &TaskLine, dialect: Dialect, linked_dates: bool) ->
     }
     if let Some((_, sign, name)) = PRIORITIES.iter().find(|p| p.0 == task.priority && p.0 != Priority::Normal) {
         field(sign, "priority", name)
+    }
+    if let Some(minutes) = task.estimate {
+        field("⏱️", "estimate", &format_estimate(minutes));
     }
     if let Some(rule) = &task.recurrence {
         field("🔁", "repeat", rule)

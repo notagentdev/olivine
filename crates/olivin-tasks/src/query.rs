@@ -19,6 +19,7 @@ const ELEMENTS: &[&str] = &[
     "id",
     "depends on",
     "priority",
+    "estimate",
     "recurrence rule",
     "on completion",
     "tags",
@@ -451,6 +452,7 @@ fn key(text: &str, group: bool) -> Result<Key, String> {
             | "id"
             | "happens"
             | "priority"
+            | "estimate"
             | "urgency"
             | "recurring"
             | "path"
@@ -541,6 +543,7 @@ enum Filter {
     Flag(String),
     Status(StatusType),
     Priority(String, Priority),
+    Estimate(String, u32),
     Text(String, Matcher),
     Date(String, String, NaiveDateTime, NaiveDateTime),
     Function(String),
@@ -671,7 +674,8 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
         return Ok(negate(Filter::Flag(line.replace("not ", "")), line.contains("not ")));
     }
     if let Some(name) = line.strip_prefix("has ").or_else(|| line.strip_prefix("no "))
-        && (matches!(name, "id" | "depends on" | "tags") || name.strip_suffix(" date").is_some_and(date_field))
+        && (matches!(name, "id" | "depends on" | "tags" | "estimate")
+            || name.strip_suffix(" date").is_some_and(date_field))
     {
         return Ok(negate(Filter::Flag(name.into()), line.starts_with("no ")));
     }
@@ -683,6 +687,14 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
         let (status, _) =
             STATUSES.into_iter().find(|(_, s)| s.eq_ignore_ascii_case(target)).ok_or("Invalid status type")?;
         return Ok(negate(Filter::Status(status), kind != target));
+    }
+    if let Some(condition) = line.strip_prefix("estimate ") {
+        let condition = condition.strip_prefix("is ").unwrap_or(condition);
+        let (op, value) = condition.rsplit_once(' ').unwrap_or(("=", condition));
+        if !matches!(op, "=" | "not" | "above" | "below" | "less than" | "more than" | "<" | ">" | "<=" | ">=") {
+            return Err("Invalid estimate comparison".into());
+        }
+        return Ok(Filter::Estimate(op.into(), crate::line::parse_estimate(value).ok_or("Invalid estimate")?));
     }
     if let Some(condition) = line.strip_prefix("priority is ") {
         let (op, name) = condition.split_once(' ').unwrap_or(("is", condition));
@@ -776,6 +788,14 @@ impl Filter {
                 _ => test(left) && test(right),
             },
             Self::Status(kind) => ctx.status(item).0 == *kind,
+            Self::Estimate(op, n) => task.estimate.is_some_and(|m| match op.as_str() {
+                "above" | "more than" | ">" => m > *n,
+                "below" | "less than" | "<" => m < *n,
+                ">=" => m >= *n,
+                "<=" => m <= *n,
+                "not" => m != *n,
+                _ => m == *n,
+            }),
             Self::Priority(op, p) => match op.as_str() {
                 "above" => task.priority < *p,
                 "below" => task.priority > *p,
@@ -787,6 +807,7 @@ impl Filter {
                 "done" => ctx.done(item),
                 "exclude sub-items" => item.parent.is_none() && !task.prefix.starts_with(char::is_whitespace),
                 "id" => task.id.is_some(),
+                "estimate" => task.estimate.is_some(),
                 "depends on" => !task.depends_on.is_empty(),
                 "tags" => item.tags().next().is_some(),
                 "is recurring" => task.recurrence.is_some(),
@@ -931,6 +952,10 @@ impl Key {
                     .unwrap_or((1, &(StatusType::Todo, "TODO")));
                 label(Rank::Number(i as i64), (*name).into(), None)
             }
+            "estimate" => match task.estimate {
+                Some(m) => label(Rank::Number(m.into()), crate::line::format_estimate(m), None),
+                None => label(Rank::Missing, "No estimate".into(), None),
+            },
             "priority" => {
                 let name = PRIORITIES.iter().find(|p| p.0 == task.priority).map_or("none", |p| p.1);
                 label(Rank::Number(task.priority as i64), name.into(), Some(ColumnEdit::Priority(task.priority)))

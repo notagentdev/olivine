@@ -33,6 +33,21 @@ fn ids(text: &str, tasks: &[TaskItem]) -> Vec<usize> {
 }
 
 #[test]
+fn estimate_round_trip_filter_sort_and_group() {
+    use olivin_tasks::{Dialect, line};
+    let mut tasks = [item(1, "A"), item(2, "B"), item(3, "C")];
+    for (item, (dialect, text)) in
+        tasks.iter_mut().zip([(Dialect::Emoji, "- [ ] A ⏱️ 1h30m"), (Dialect::Dataview, "- [ ] B [estimate:: 45m]")])
+    {
+        item.task = line::parse(text, dialect, "").unwrap();
+        assert_eq!(line::write(&item.task, dialect), text);
+    }
+    assert_eq!(ids("estimate above 1h", &tasks), [1]);
+    assert_eq!(ids("sort by estimate", &tasks), [2, 1, 3]);
+    assert_eq!(ids("group by estimate", &tasks), [2, 1, 3]);
+}
+
+#[test]
 fn date_filters_and_sort_use_minutes() {
     let mut tasks = [item(1, "A"), item(2, "B")];
     for (item, hour) in tasks.iter_mut().zip([16, 11]) {

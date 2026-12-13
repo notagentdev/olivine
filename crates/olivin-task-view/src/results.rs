@@ -285,6 +285,7 @@ impl ResultsView {
         }
         for (key, symbol, value) in [
             ("id", "🆔", task.id.clone()),
+            ("estimate", "⏱️", task.estimate.map(olivin_tasks::line::format_estimate)),
             ("depends on", "⛔", (!task.depends_on.is_empty()).then(|| task.depends_on.join(", "))),
             ("recurrence rule", "🔁", task.recurrence.clone()),
             ("on completion", "🏁", task.on_completion.clone()),

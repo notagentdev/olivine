@@ -18,6 +18,7 @@ enum Field {
     Description,
     Priority,
     Recurrence,
+    Estimate,
     Status,
     Dates,
     Start,
@@ -42,6 +43,7 @@ impl Field {
             Description => "Description",
             Priority => "Priority",
             Recurrence => "Recurrence",
+            Estimate => "Estimate",
             Status => "Status",
             Dates => "Dates",
             Start => "Start",
@@ -60,6 +62,7 @@ impl Field {
             Description => "d",
             Priority => "p",
             Recurrence => "r",
+            Estimate => "e",
             Status => "s",
             Start => "t",
             Scheduled => "h",
@@ -91,6 +94,7 @@ impl Default for Layout {
                 Description,
                 Priority,
                 Recurrence,
+                Estimate,
                 Status,
                 Dates,
                 Start,
@@ -185,6 +189,9 @@ impl TaskDialog {
                     e.set_mode(Mode::Source, cx);
                     e
                 }),
+                Estimate => cx.new(|cx| {
+                    Editor::single_line(task.estimate.map(line::format_estimate).unwrap_or_default(), "1h30m", cx)
+                }),
                 Recurrence => {
                     cx.new(|cx| Editor::single_line(task.recurrence.clone().unwrap_or_default(), "every week", cx))
                 }
@@ -266,6 +273,12 @@ impl TaskDialog {
     fn event(&self, cx: &App) -> Result<TaskEvent, String> {
         let mut task = self.task.clone();
         task.description = flatten(self.text(Description, cx));
+        let estimate = self.text(Estimate, cx).trim();
+        task.estimate = if estimate.is_empty() {
+            None
+        } else {
+            Some(line::parse_estimate(estimate).ok_or("Invalid estimate (use 1h30m)")?)
+        };
         let rule = self.text(Recurrence, cx).trim();
         if !rule.is_empty() && Some(rule) != task.recurrence.as_deref() {
             Rule::parse(rule)?;
@@ -576,7 +589,7 @@ impl TaskDialog {
                             })),
                     );
             }
-            Recurrence | Before | After => (),
+            Recurrence | Estimate | Before | After => (),
             _ => {
                 for (id, label, step) in [("previous", "−", -1), ("today", "Today", 0), ("next", "+", 1)] {
                     control =

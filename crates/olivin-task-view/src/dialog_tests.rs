@@ -53,11 +53,15 @@ fn create_preserves_markup_and_flattens_paste(cx: &mut TestAppContext) {
     paint(&view, cx);
     cx.simulate_input("every week");
     paint(&view, cx);
+    click(&view, cx, "input-Estimate");
+    cx.simulate_input("1h30m");
+    paint(&view, cx);
     cx.simulate_keystrokes("enter");
     paint(&view, cx);
     let [TaskEvent::Create(task)] = &log.borrow()[..] else { panic!("no create") };
     assert_eq!(task.description, "#task [[Book]]");
     assert_eq!(task.priority, Level::Low);
+    assert_eq!(task.estimate, Some(90));
     assert_eq!(task.recurrence.as_deref(), Some("every week"));
 }
 

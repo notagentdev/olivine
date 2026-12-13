@@ -77,6 +77,8 @@ pub struct TaskLine {
     /// The text without the fields and the block id; tags inside it stay where they are.
     pub description: String,
     pub priority: Priority,
+    /// Estimated duration in minutes.
+    pub estimate: Option<u32>,
     pub created: Option<NaiveDate>,
     pub start: Option<NaiveDate>,
     pub scheduled: Option<NaiveDate>,
