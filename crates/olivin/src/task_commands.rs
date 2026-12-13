@@ -209,15 +209,18 @@ impl Workspace {
                 task.tags.push(tag.clone());
             }
         }
+        let first_weekday = self.task_week_start();
         let view = cx.new(|cx| {
-            TaskNoteDialog::new(
+            let mut dialog = TaskNoteDialog::new(
                 path,
                 task,
                 &self.tasks.index.fields,
                 &Default::default(),
                 Local::now().date_naive(),
                 cx,
-            )
+            );
+            dialog.first_weekday = first_weekday;
+            dialog
         });
         self.show_task_dialog(view, window, cx);
     }

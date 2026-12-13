@@ -311,6 +311,7 @@ impl Workspace {
                 state.defaults.global = lines.get("query").and_then(|v| v.as_str()).unwrap_or_default().into();
                 state.defaults.count_at_top = lines.get("count_at_top").and_then(|v| v.as_bool()).unwrap_or_default();
                 state.options.stamp_created = lines.get("stamp_created").and_then(|v| v.as_bool()).unwrap_or_default();
+                state.options.stamp_time = lines.get("stamp_time").and_then(|v| v.as_bool()).unwrap_or_default();
                 state.options.stamp_done = lines.get("stamp_done").and_then(|v| v.as_bool()).unwrap_or(true);
                 state.options.stamp_cancelled = lines.get("stamp_cancelled").and_then(|v| v.as_bool()).unwrap_or(true);
                 state.options.successor_below =
