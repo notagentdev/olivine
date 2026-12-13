@@ -59,6 +59,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-task-view` | The task views: query results, task dialogs, task note board, calendars. | yes |
 | `olivin-pdf` | A PDF read for the viewer: pages, text, outline, links, fragments, selection, search, layout. | no |
 | `olivin-pdf-view` | The PDF reader view. | yes |
+| `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
+| `olivin-epub-view` | The EPUB reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
