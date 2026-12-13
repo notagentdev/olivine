@@ -85,6 +85,18 @@ impl Index {
             let Some(task) = line::parse(raw, self.dialect, &self.filter) else { continue };
             let mut item = TaskItem::new(task, path.clone(), number);
             item.markdown = raw.to_owned();
+            item.continuation = syntax
+                .lines
+                .iter()
+                .skip(number + 1)
+                .map_while(|row| text.get(row.range.clone()))
+                .take_while(|next| {
+                    !next.trim().is_empty()
+                        && next.len() - next.trim_start().len() > indent
+                        && line::parse(next, self.dialect, "").is_none()
+                })
+                .map(str::to_owned)
+                .collect();
             item.heading.clone_from(&heading);
             item.parent = parents.last().map(|&(_, line)| line);
             item.properties = props.get_or_insert_with(|| properties(text)).clone();
@@ -92,4 +104,16 @@ impl Index {
             self.items.push(item);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn continuation_stops_at_tasks_and_outdents() {
+    let mut index = Index::default();
+    index.add(
+        &VaultPath::new("A.md").unwrap(),
+        "- [ ] work\n  details\n  - example\n  - [ ] child\n    child details\n  outdent",
+    );
+    assert_eq!(index.items[0].continuation, ["  details", "  - example"]);
+    assert_eq!(index.items[1].continuation, ["    child details"]);
 }

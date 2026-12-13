@@ -48,8 +48,11 @@ fn dialect_round_trips_and_field_order() {
     let dv = "  - [ ] Do exercises #todo #health [id:: abcdef] [dependsOn:: 123456,abc123] [priority:: medium] [repeat:: every day when done] [onCompletion:: delete] [created:: 2023-07-01] [start:: 2023-07-02] [scheduled:: 2023-07-03] [due:: 2023-07-04] [cancelled:: 2023-07-06] [completion:: 2023-07-05] ^dcf64c";
     assert_eq!(line::write(&t, Dataview), dv);
     assert_eq!(line::parse(dv, Dataview, "").unwrap(), t);
-    assert_eq!(line::parse(dv, Emoji, "").unwrap().due, None);
-    assert_eq!(line::parse(raw, Dataview, "").unwrap().due, None);
+    assert_eq!(line::parse(dv, Emoji, "").unwrap(), t);
+    assert_eq!(line::parse(raw, Dataview, "").unwrap(), t);
+    assert_eq!(line::dialect(dv, Emoji), Dataview);
+    assert_eq!(line::dialect(raw, Dataview), Emoji);
+    assert_eq!(line::dialect("- [ ] plain", Dataview), Dataview);
     let dv = "- [ ] Work [extra:: old data] (due:: 2026-02-14) #A (other:: x) #B";
     let t = line::parse(dv, Dataview, "").unwrap();
     assert_eq!(t.unknown, ["[extra:: old data]", "(other:: x)"]);
@@ -61,8 +64,35 @@ fn dialect_round_trips_and_field_order() {
     assert_eq!(line::tags(&task("- [ ] #12.34 #123 #🏷/thing")).collect::<Vec<_>>(), ["#12", "#123", "#🏷/thing"]);
     assert_eq!(t.priority, Priority::High);
     assert!(t.due.is_some());
-    assert!(task("- [ ] Work 📅 2026-02-14 inline").due.is_none());
-    assert!(task("- [ ] Work 📅 2026-02-14T12:00").due.is_none());
+    let raw = "- [ ] Work 📅 2026-02-14 inline [[Two words]] #tag ⏫ more ^block";
+    let mut parsed = task(raw);
+    assert_eq!(parsed.due, Some(day("2026-02-14")));
+    assert_eq!(line::write(&parsed, Emoji), raw);
+    parsed.due = Some(day("2026-02-15"));
+    assert_eq!(line::write(&parsed, Emoji), raw.replace("14", "15"));
+    let t = task("- [ ] Work 📅 2026-02-14 12:00");
+    let dv = "- [ ] Work [due:: 2026-02-14T12:00]";
+    assert_eq!(line::write(&t, Dataview), dv);
+    assert_eq!(task(dv), t);
+    let options = Settings { stamp_time: true, stamp_created: true, ..Default::default() };
+    let today = day("2026-02-14");
+    let t = line::create("Timed", "", today, &options);
+    assert!(t.times.contains_key(&Created));
+    for (status, field) in [('x', Done), ('-', Cancelled)] {
+        let closed = line::set_status(&t, status, &StatusSet::default(), today, &options);
+        assert!(closed[0].times.contains_key(&field));
+        assert_eq!(task(&line::write(&closed[0], Emoji)), closed[0]);
+    }
+}
+
+#[test]
+fn linked_dates_in_both_dialects() {
+    for (dialect, raw) in [(Emoji, "- [ ] Work 📅 [[2026-02-14]]"), (Dataview, "- [ ] Work [due:: [[2026-02-14]]]")] {
+        let t = task(raw);
+        assert_eq!(t.due, Some(day("2026-02-14")));
+        assert_eq!(line::write_formatted(&t, dialect, true), raw);
+        assert_eq!(line::write(&t, dialect), raw.replace("[[2026-02-14]]", "2026-02-14"));
+    }
 }
 
 #[test]

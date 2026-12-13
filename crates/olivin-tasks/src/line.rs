@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use std::fmt::Write;
 use std::path::Path;
 
-use chrono::{NaiveDate, NaiveDateTime, TimeDelta};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Timelike};
 use olivin_core::VaultPath;
 
 use crate::{Dialect, Priority, Status, StatusSet, StatusType, TaskLine, recur::Rule};
@@ -17,7 +17,7 @@ const PRIORITIES: [(Priority, &str, &str); 6] = [
     (Priority::Lowest, "⏬", "lowest"),
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DateField {
     Created,
     Start,
@@ -48,7 +48,10 @@ impl DateField {
             Done => t.done,
         }
     }
-    fn set(self, t: &mut TaskLine, date: Option<NaiveDate>) {
+    pub fn set(self, t: &mut TaskLine, date: Option<NaiveDate>) {
+        if date.is_none() {
+            t.times.remove(&self);
+        }
         match self {
             Created => t.created = date,
             Start => t.start = date,
@@ -74,7 +77,10 @@ pub fn tags(task: &TaskLine) -> impl Iterator<Item = &str> {
     task.description.split_whitespace().filter_map(tag)
 }
 
-fn date_field(key: &str) -> Option<DateField> {
+pub fn date_field(key: &str) -> Option<DateField> {
+    if key == "done" {
+        return Some(Done);
+    }
     DATES.iter().find(|(_, sign, name)| key == *sign || key == *name).map(|d| d.0)
 }
 
@@ -93,19 +99,17 @@ fn emoji(text: &str) -> Option<(&str, &str)> {
     Some((sign, value))
 }
 
-// Only peel well-delimited fields from the right. Inline examples and ordinary prose stay intact.
+// Only consume a delimited value, not any prose following it.
 fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
     let Some((key, value)) = (match dialect {
-        Dialect::Emoji if inline(raw).is_some() => {
-            task.unknown.push(raw.into());
-            return true;
-        }
         Dialect::Emoji => emoji(raw),
         Dialect::Dataview => inline(raw),
     }) else {
         return false;
     };
     if let Some(field) = date_field(key) {
+        let (value, time) = split_time(value);
+        let value = unlinked(value);
         if dialect == Dialect::Emoji && (value.len() != 10 || value.contains(char::is_whitespace)) {
             return false;
         }
@@ -114,6 +118,9 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
             && let Ok(day) = value.parse()
         {
             field.set(task, Some(day));
+            if let Some(time) = time {
+                task.times.insert(field, time);
+            }
             return true;
         }
     } else if let Some((priority, _, _)) = PRIORITIES
@@ -126,6 +133,10 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
         }
     } else {
         match key {
+            "⏱" | "estimate" if task.estimate.is_none() && parse_estimate(value).is_some() => {
+                task.estimate = parse_estimate(value);
+                return true;
+            }
             "🆔" | "id" if valid_id(value) && task.id.is_none() => {
                 task.id = Some(value.into());
                 return true;
@@ -150,7 +161,66 @@ fn read_field(task: &mut TaskLine, raw: &str, dialect: Dialect) -> bool {
     true
 }
 
-pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLine> {
+fn field_prefix<'a>(task: &mut TaskLine, text: &'a str, dialect: Dialect) -> Option<(&'a str, String)> {
+    if text.starts_with(['[', '(']) {
+        let end = if text.starts_with('[') { ']' } else { ')' };
+        let mut close = text.find(end)?;
+        if end == ']' && text.get(close..)?.starts_with("]]") && text.get(..close)?.contains("[[") {
+            close += 2;
+            close += text.get(close..)?.find(end)?;
+        }
+        let raw = text.get(..=close)?;
+        let (key, _) = inline(raw)?;
+        if key.contains(['[', '(', ']']) || !read_field(task, raw, dialect) {
+            return None;
+        }
+        return Some((raw, key.into()));
+    }
+    let (sign, value) = emoji(text)?;
+    let name = match sign {
+        "⏱" => "estimate",
+        "🆔" => "id",
+        "⛔" => "dependsOn",
+        "🔁" => "repeat",
+        "🏁" => "onCompletion",
+        "🔺" | "⏫" | "🔼" | "🔽" | "⏬" => "priority",
+        _ => DATES.iter().find(|d| d.1 == sign)?.2,
+    };
+    let mut raw = if name == "priority" {
+        text.split_whitespace().next()?
+    } else if matches!(name, "repeat" | "dependsOn") {
+        text
+    } else {
+        let mut words = value.split_whitespace();
+        let first = words.next()?;
+        let mut len = first.len();
+        if date_field(sign).is_some()
+            && let Some(clock) = words.next()
+            && parse_clock(clock).is_some()
+        {
+            len += value.get(len..)?.find(clock)? + clock.len();
+        }
+        text.get(..text.len() - value.len() + len)?
+    };
+    loop {
+        if read_field(task, raw, dialect) {
+            return Some((raw, name.into()));
+        }
+        raw = raw.rsplit_once(char::is_whitespace)?.0.trim_end();
+    }
+}
+
+pub fn parse(text: &str, _dialect: Dialect, global_filter: &str) -> Option<TaskLine> {
+    parse_source(text, global_filter).map(|(task, _)| task)
+}
+
+/// The configured dialect is only a fallback for lines without fields.
+pub fn dialect(text: &str, fallback: Dialect) -> Dialect {
+    parse_source(text, "").and_then(|(_, dialect)| dialect).unwrap_or(fallback)
+}
+
+fn parse_source(text: &str, global_filter: &str) -> Option<(TaskLine, Option<Dialect>)> {
+    let mut source = None;
     if !text.contains(global_filter) || text.contains('\n') {
         return None;
     }
@@ -180,7 +250,7 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         ..Default::default()
     };
     let mut rest = body.trim();
-    let mut trailing_tags = vec![];
+    let mut fragments = Vec::new();
     if let Some((before, id)) = rest.rsplit_once('^')
         && (before.is_empty() || before.ends_with(char::is_whitespace))
         && valid_id(id)
@@ -188,52 +258,121 @@ pub fn parse(text: &str, dialect: Dialect, global_filter: &str) -> Option<TaskLi
         task.block_id = Some(id.into());
         rest = before.trim_end();
     }
-    while !rest.is_empty() {
-        let word = rest.split_whitespace().next_back()?;
-        if tag(word) == Some(word) {
-            trailing_tags.push(word);
-            rest = rest.strip_suffix(word)?.trim_end();
+    for (i, c) in rest.char_indices().rev() {
+        if !matches!(
+            c,
+            '[' | '('
+                | '🆔'
+                | '⏱'
+                | '⛔'
+                | '🔺'
+                | '⏫'
+                | '🔼'
+                | '🔽'
+                | '⏬'
+                | '🔁'
+                | '🏁'
+                | '➕'
+                | '🛫'
+                | '⏳'
+                | '📅'
+                | '❌'
+                | '✅'
+        ) {
             continue;
         }
-        let start = match dialect {
-            Dialect::Emoji => rest.rfind([
-                '[', '(', '🆔', '⛔', '🔺', '⏫', '🔼', '🔽', '⏬', '🔁', '🏁', '➕', '🛫', '⏳', '📅', '❌', '✅',
-            ]),
-            Dialect::Dataview => rest.rfind(['[', '(']),
-        };
-        let Some((before, raw)) = start.and_then(|i| rest.split_at_checked(i)) else { break };
-        if (!before.is_empty() && !before.ends_with(char::is_whitespace)) || !read_field(&mut task, raw, dialect) {
-            break;
+        let Some((before, tail)) = rest.split_at_checked(i) else { continue };
+        if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            continue;
         }
-        rest = before.trim_end();
+        let dialect = if matches!(c, '[' | '(') { Dialect::Dataview } else { Dialect::Emoji };
+        if let Some((raw, name)) = field_prefix(&mut task, tail, dialect) {
+            source = Some(dialect);
+            let fragment = tail.strip_prefix(raw)?.trim_start();
+            fragments.push(fragment);
+            task.field_layout.push((name, fragment.into()));
+            rest = before.trim_end();
+        }
     }
+    if fragments.iter().all(|s| s.is_empty()) {
+        task.field_layout.clear();
+    }
+    task.field_layout.reverse();
     task.description = std::iter::once(rest)
-        .chain(trailing_tags.into_iter().rev())
+        .chain(fragments.into_iter().rev())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ");
     task.unknown.reverse();
-    Some(task)
+    Some((task, source))
+}
+
+pub fn parse_estimate(value: &str) -> Option<u32> {
+    let (hours, rest) = match value.split_once('h') {
+        Some((h, rest)) => (h.parse::<u32>().ok()?.checked_mul(60)?, rest),
+        None => (0, value),
+    };
+    if rest.is_empty() && !value.is_empty() {
+        return Some(hours);
+    }
+    hours.checked_add(rest.strip_suffix('m')?.parse().ok()?)
+}
+
+pub fn format_estimate(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m}m"),
+        (h, 0) => format!("{h}h"),
+        (h, m) => format!("{h}h{m}m"),
+    }
+}
+
+fn parse_clock(text: &str) -> Option<NaiveTime> {
+    if text.len() != 5 {
+        return None;
+    }
+    NaiveTime::parse_from_str(text, "%H:%M").ok()
+}
+
+pub fn split_time(value: &str) -> (&str, Option<NaiveTime>) {
+    if let Some((date, clock)) = value.rsplit_once([' ', 'T', 't'])
+        && let Some(time) = parse_clock(clock)
+    {
+        (date.trim_end(), Some(time))
+    } else {
+        (value, None)
+    }
+}
+
+pub fn format_time(date: impl std::fmt::Display, time: Option<NaiveTime>, dialect: Dialect) -> String {
+    let separator = if dialect == Dialect::Emoji { ' ' } else { 'T' };
+    time.map_or_else(|| date.to_string(), |time| format!("{date}{separator}{}", time.format("%H:%M")))
+}
+
+fn unlinked(value: &str) -> &str {
+    value.strip_prefix("[[").and_then(|v| v.strip_suffix("]]")).unwrap_or(value)
 }
 
 pub fn write(task: &TaskLine, dialect: Dialect) -> String {
+    write_formatted(task, dialect, false)
+}
+
+pub fn write_formatted(task: &TaskLine, dialect: Dialect, linked_dates: bool) -> String {
     let mut text = format!("{}{}[{}]", task.prefix, task.marker, task.status);
-    if !task.description.is_empty() {
-        let _ = write!(text, " {}", task.description);
-    }
-    for raw in &task.unknown {
-        let _ = write!(text, " {raw}");
-    }
-    let mut field = |sign: &str, name: &str, value: &str| match dialect {
-        Dialect::Emoji if name == "priority" => {
-            let _ = write!(text, " {sign}");
-        }
-        Dialect::Emoji => {
-            let _ = write!(text, " {sign} {value}");
-        }
-        Dialect::Dataview => {
-            let _ = write!(text, " [{name}:: {value}]");
-        }
+    let mut fields: Vec<_> = task
+        .unknown
+        .iter()
+        .map(|raw| {
+            let name = inline(raw).or_else(|| emoji(raw)).map_or("", |(key, _)| key);
+            (name, raw.clone())
+        })
+        .collect();
+    let mut field = |sign: &str, name: &'static str, value: &str| {
+        let raw = match dialect {
+            Dialect::Emoji if name == "priority" => sign.into(),
+            Dialect::Emoji => format!("{sign} {value}"),
+            Dialect::Dataview => format!("[{name}:: {value}]"),
+        };
+        fields.push((name, raw));
     };
     if let Some(id) = &task.id {
         field("🆔", "id", id)
@@ -244,6 +383,9 @@ pub fn write(task: &TaskLine, dialect: Dialect) -> String {
     if let Some((_, sign, name)) = PRIORITIES.iter().find(|p| p.0 == task.priority && p.0 != Priority::Normal) {
         field(sign, "priority", name)
     }
+    if let Some(minutes) = task.estimate {
+        field("⏱️", "estimate", &format_estimate(minutes));
+    }
     if let Some(rule) = &task.recurrence {
         field("🔁", "repeat", rule)
     }
@@ -252,8 +394,29 @@ pub fn write(task: &TaskLine, dialect: Dialect) -> String {
     }
     for (date, sign, name) in DATES {
         if let Some(day) = date.get(task) {
-            field(sign, name, &day.to_string())
+            let value = if linked_dates { format!("[[{day}]]") } else { day.to_string() };
+            field(sign, name, &format_time(value, task.times.get(&date).copied(), dialect))
         }
+    }
+    let suffix =
+        task.field_layout.iter().map(|(_, s)| s.as_str()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ");
+    let head = task.description.strip_suffix(&suffix);
+    let description = head.unwrap_or(&task.description).trim_end();
+    if !description.is_empty() {
+        let _ = write!(text, " {description}");
+    }
+    if head.is_some() {
+        for (name, fragment) in &task.field_layout {
+            if let Some(i) = fields.iter().position(|(key, _)| key == name) {
+                let _ = write!(text, " {}", fields.remove(i).1);
+            }
+            if !fragment.is_empty() {
+                let _ = write!(text, " {fragment}");
+            }
+        }
+    }
+    for (_, raw) in fields {
+        let _ = write!(text, " {raw}");
     }
     if let Some(id) = &task.block_id {
         let _ = write!(text, " ^{id}");
@@ -270,13 +433,10 @@ pub fn create(description: &str, filter: &str, today: NaiveDate, settings: &Sett
     if !description.contains(filter) {
         description = format!("{filter} {description}")
     }
-    TaskLine {
-        marker: "- ".into(),
-        status: ' ',
-        description: description.trim().into(),
-        created: settings.stamp_created.then_some(today),
-        ..Default::default()
-    }
+    let mut task =
+        TaskLine { marker: "- ".into(), status: ' ', description: description.trim().into(), ..Default::default() };
+    settings.stamp(&mut task, Created, today);
+    task
 }
 
 /// Returns the inferred day separately: displaying a note must not persist a date into it.
@@ -496,6 +656,7 @@ impl StatusSet {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
+    pub stamp_time: bool,
     pub stamp_created: bool,
     pub stamp_done: bool,
     pub stamp_cancelled: bool,
@@ -505,6 +666,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            stamp_time: false,
             stamp_created: false,
             stamp_done: true,
             stamp_cancelled: true,
@@ -514,8 +676,28 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    pub fn stamp(&self, task: &mut TaskLine, field: DateField, today: NaiveDate) {
+        let enabled = match field {
+            Created => self.stamp_created,
+            Done => self.stamp_done,
+            Cancelled => self.stamp_cancelled,
+            _ => false,
+        };
+        field.set(task, enabled.then_some(today));
+        task.times.remove(&field);
+        if enabled
+            && self.stamp_time
+            && let Some(time) = Local::now().time().with_second(0).and_then(|t| t.with_nanosecond(0))
+        {
+            task.times.insert(field, time);
+        }
+    }
+}
+
 fn invalid_date(raw: &str) -> Option<DateField> {
     let (key, value) = inline(raw).or_else(|| emoji(raw))?;
+    let value = unlinked(split_time(value).0);
     if value.len() == 10 && value.parse::<NaiveDate>().is_ok() {
         return None;
     }
@@ -537,11 +719,11 @@ fn successor(task: &TaskLine, statuses: &StatusSet, today: NaiveDate, settings: 
         }
     }
     if settings.remove_scheduled && field != Scheduled {
-        next.scheduled = None
+        Scheduled.set(&mut next, None)
     }
-    next.created = settings.stamp_created.then_some(today);
-    next.done = None;
-    next.cancelled = None;
+    settings.stamp(&mut next, Created, today);
+    Done.set(&mut next, None);
+    Cancelled.set(&mut next, None);
     next.id = None;
     next.block_id = None;
     next.depends_on.clear();
@@ -568,19 +750,19 @@ pub fn set_status(
         return vec![changed];
     }
     if old == StatusType::Done {
-        changed.done = None
+        Done.set(&mut changed, None)
     }
     if old == StatusType::Cancelled {
-        changed.cancelled = None
+        Cancelled.set(&mut changed, None)
     }
     if new == StatusType::Cancelled && settings.stamp_cancelled {
-        changed.cancelled = Some(today)
+        settings.stamp(&mut changed, Cancelled, today)
     }
     if new != StatusType::Done {
         return vec![changed];
     }
     if settings.stamp_done {
-        changed.done = Some(today)
+        settings.stamp(&mut changed, Done, today)
     }
     let mut lines: Vec<_> = successor(&changed, statuses, today, settings).into_iter().collect();
     if task.on_completion.as_deref() != Some("delete") {

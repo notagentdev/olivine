@@ -1,7 +1,8 @@
-use super::{TabKind, Workspace, index, search::Search};
+use super::{TabKind, Target, Workspace, index, search::Search};
 use chrono::{Local, TimeDelta, Utc};
 use gpui::{Context, DismissEvent, Entity, EventEmitter, Focusable, Render, Window, prelude::*};
 use olivin_core::VaultPath;
+use olivin_editor::{EditorEvent, SuggestKind};
 use olivin_task_view::{TaskEvent, TaskRef, dialog::TaskDialog, note_dialog::TaskNoteDialog};
 use olivin_tasks::{
     Priority, TaskLine, TaskNote,
@@ -157,8 +158,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let from = r.as_ref().map(|source| source.path.clone()).or_else(|| self.active_note());
         let view = cx.new(|cx| {
             let mut view = TaskDialog::new(r, task, &self.tasks.statuses, Local::now().date_naive(), cx);
+            view.options = self.tasks.options;
             view.set_candidates(
                 self.tasks
                     .index
@@ -170,6 +173,22 @@ impl Workspace {
             );
             view
         });
+        if let (Some(from), Some(editor)) = (from, view.read(cx).description_editor().cloned()) {
+            cx.subscribe(&editor, move |this, editor, event, cx| {
+                let EditorEvent::Suggest(Some(request)) = event else { return };
+                if !matches!(request.kind, SuggestKind::Link | SuggestKind::Tag) {
+                    return;
+                }
+                let recent: Vec<_> = this.history.recent().filter_map(Target::path).cloned().collect();
+                let mut suggestions = std::mem::take(&mut this.suggestions);
+                let rows = suggestions.answer(&this.session, &from, request, &recent, this.new_link(), |path| {
+                    this.note_text(path, cx).ok()
+                });
+                this.suggestions = suggestions;
+                editor.update(cx, |editor, cx| editor.set_suggestions(request, rows, cx));
+            })
+            .detach();
+        }
         self.show_task_dialog(view, window, cx);
     }
 

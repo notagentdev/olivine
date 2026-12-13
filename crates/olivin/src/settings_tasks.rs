@@ -95,6 +95,7 @@ impl SettingsView {
             ("count_at_top", "Show count at top", false),
             ("stamp_created", "Record creation date", false),
             ("stamp_done", "Record completion date", true),
+            ("stamp_time", "Include time in task date stamps", false),
             ("stamp_cancelled", "Record cancellation date", true),
             ("successor_below", "Insert next occurrence below", false),
             ("remove_scheduled", "Remove scheduled date on completion", false),

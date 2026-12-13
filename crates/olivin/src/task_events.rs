@@ -49,7 +49,9 @@ impl TaskState {
     }
 }
 
-fn replace_lines(text: &str, changes: &BTreeMap<usize, (String, String)>) -> Option<Edit> {
+pub(super) type Changes = BTreeMap<usize, (String, String)>;
+
+pub(super) fn replace_lines(text: &str, changes: &Changes) -> Option<Edit> {
     let mut offset = 0;
     let mut edits = Vec::new();
     for (number, raw) in text.split_inclusive('\n').enumerate() {
@@ -80,6 +82,10 @@ fn replace_lines(text: &str, changes: &BTreeMap<usize, (String, String)>) -> Opt
 }
 
 impl Workspace {
+    fn linked_dates(&self) -> bool {
+        self.settings.as_ref().and_then(|(_, s)| s.tasks.get("date_format")?.as_str()) == Some("[[YYYY-MM-DD]]")
+    }
+
     pub(in crate::workspace) fn task_event(&mut self, event: TaskEvent, window: &mut Window, cx: &mut Context<Self>) {
         let today = Local::now().date_naive();
         let statuses = &self.tasks.statuses;
@@ -146,7 +152,13 @@ impl Workspace {
                     && let TabKind::Note(editor) = &tab.kind
                 {
                     editor.update(cx, |e, cx| {
-                        e.edit(&Edit { range: e.selection(), text: line::write(&task, self.tasks.index.dialect) }, cx);
+                        e.edit(
+                            &Edit {
+                                range: e.selection(),
+                                text: line::write_formatted(&task, self.tasks.index.dialect, self.linked_dates()),
+                            },
+                            cx,
+                        );
                     });
                 }
             }
@@ -160,18 +172,15 @@ impl Workspace {
     ) {
         let mut grouped = BTreeMap::<_, BTreeMap<_, _>>::new();
         for (r, tasks) in edits {
-            let text = tasks.iter().map(|t| line::write(t, self.tasks.index.dialect)).collect::<Vec<_>>().join("\n");
+            let dialect = line::dialect(&r.text, self.tasks.index.dialect);
+            let text = tasks
+                .iter()
+                .map(|t| line::write_formatted(t, dialect, self.linked_dates()))
+                .collect::<Vec<_>>()
+                .join("\n");
             grouped.entry(r.path).or_default().insert(r.line, (r.text, text));
         }
-        let planned = grouped
-            .into_iter()
-            .map(|(path, changes)| {
-                let text = self.task_source(&path, cx)?;
-                let edit = replace_lines(&text, &changes)?;
-                Some((path, text, edit))
-            })
-            .collect();
-        self.apply_task_edits(planned, cx);
+        self.apply_line_changes(grouped, false, cx);
     }
 
     pub(super) fn edit_task_notes(&mut self, edits: Vec<(VaultPath, TaskNote)>, cx: &mut Context<Self>) {
@@ -196,7 +205,7 @@ impl Workspace {
         self.apply_task_edits(planned, cx);
     }
 
-    fn apply_task_edits(&mut self, planned: Option<Vec<(VaultPath, String, Edit)>>, cx: &mut Context<Self>) {
+    pub(super) fn apply_task_edits(&mut self, planned: Option<Vec<(VaultPath, String, Edit)>>, cx: &mut Context<Self>) {
         let Some(planned) = planned else { return self.report("Task changed; refresh and try again", cx) };
         for (path, mut text, edit) in planned {
             if let Some(tab) = self.tab_of(&Target::File(path.clone())).and_then(|i| self.tabs.get(i))

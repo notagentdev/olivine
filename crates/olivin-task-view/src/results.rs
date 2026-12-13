@@ -56,6 +56,7 @@ impl Render for Ghost {
 
 pub struct ResultsView {
     leaves: Vec<Leaf>,
+    expanded: HashSet<(olivin_core::VaultPath, usize)>,
     total: usize,
     explanation: Option<String>,
     error: Option<String>,
@@ -88,6 +89,7 @@ impl ResultsView {
         };
         let mut view = Self {
             leaves: Vec::new(),
+            expanded: HashSet::new(),
             total: 0,
             explanation: None,
             error: None,
@@ -269,6 +271,7 @@ impl ResultsView {
         let task = &item.task;
         let mut fields =
             div().flex().items_center().gap(px(4.)).text_size(FONT_UI_SMALLER).text_color(colors.text_muted);
+        let dataview = line::dialect(&item.markdown, Default::default()) == olivin_tasks::Dialect::Dataview;
         let priority = match task.priority {
             Priority::Highest => "🔺",
             Priority::High => "⏫",
@@ -278,11 +281,13 @@ impl ResultsView {
             Priority::Lowest => "⏬",
         };
         if self.layout.visible("priority") && !priority.is_empty() {
-            fields =
-                fields.child(div().id("priority").tooltip(tooltip(format!("{:?}", task.priority))).child(priority));
+            let label =
+                if dataview { format!("[priority:: {:?}]", task.priority).to_lowercase() } else { priority.into() };
+            fields = fields.child(div().id("priority").tooltip(tooltip(format!("{:?}", task.priority))).child(label));
         }
         for (key, symbol, value) in [
             ("id", "🆔", task.id.clone()),
+            ("estimate", "⏱️", task.estimate.map(olivin_tasks::line::format_estimate)),
             ("depends on", "⛔", (!task.depends_on.is_empty()).then(|| task.depends_on.join(", "))),
             ("recurrence rule", "🔁", task.recurrence.clone()),
             ("on completion", "🏁", task.on_completion.clone()),
@@ -291,6 +296,16 @@ impl ResultsView {
                 && let Some(value) = value
             {
                 let field = div().id(key).flex().items_center().tooltip(tooltip(format!("{key}: {value}")));
+                if dataview {
+                    let name = match key {
+                        "depends on" => "dependsOn",
+                        "recurrence rule" => "repeat",
+                        "on completion" => "onCompletion",
+                        _ => key,
+                    };
+                    fields = fields.child(field.child(format!("[{name}:: {value}]")));
+                    continue;
+                }
                 let field = if key == "recurrence rule" {
                     field.child(icon(IconName::Refresh).size(px(14.)).text_color(colors.text_muted))
                 } else {
@@ -318,6 +333,11 @@ impl ResultsView {
                 } else {
                     colors.text_muted
                 };
+                let display = line::format_time(
+                    day,
+                    task.times.get(&field).copied(),
+                    if dataview { olivin_tasks::Dialect::Dataview } else { olivin_tasks::Dialect::Emoji },
+                );
                 let first = if history(field) { day.pred_opt() } else { day.max(self.today).succ_opt() };
                 let pick = target.clone();
                 let shift = target.clone();
@@ -328,7 +348,7 @@ impl ResultsView {
                     .items_center()
                     .text_color(color)
                     .cursor_pointer()
-                    .tooltip(tooltip(format!("{key}: {day}")))
+                    .tooltip(tooltip(format!("{key}: {display}")))
                     .on_click(cx.listener(move |this, _, _, cx| this.show(&pick, Menu::Pick(field), cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -336,10 +356,13 @@ impl ResultsView {
                             this.show(&shift, Menu::Date(field, first.unwrap_or(day), false), cx)
                         }),
                     );
-                fields = fields.child(if self.layout.short {
+                fields = fields.child(if dataview {
+                    let name = if field == Done { "completion" } else { key.trim_end_matches(" date") };
+                    date.child(format!("[{name}:: {display}]"))
+                } else if self.layout.short {
                     date.child(symbol)
                 } else {
-                    date.child(icon(IconName::Calendar).size(px(14.)).text_color(color)).child(day.to_string())
+                    date.child(icon(IconName::Calendar).size(px(14.)).text_color(color)).child(display)
                 });
             }
         }
@@ -437,6 +460,23 @@ impl ResultsView {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.show(&status, Menu::Status, cx)));
         let description =
             if self.layout.visible("tags") { task.description.clone() } else { item.description_without_tags() };
+        let key = (item.path.clone(), item.line);
+        let expanded = self.expanded.contains(&key);
+        if !item.continuation.is_empty() {
+            line = line.child(
+                div()
+                    .id("fold")
+                    .debug_selector(|| "fold".into())
+                    .cursor_pointer()
+                    .child(icon(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).size(px(14.)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if !this.expanded.remove(&key) {
+                            this.expanded.insert(key.clone());
+                        }
+                        cx.notify();
+                    })),
+            );
+        }
         line = line
             .child(checkbox)
             .child(
@@ -444,9 +484,17 @@ impl ResultsView {
                     .id("description")
                     .min_w(px(28.))
                     .flex_1()
-                    .truncate()
                     .tooltip(tooltip(description.clone()))
-                    .child(description),
+                    .child(div().truncate().child(description))
+                    .when(expanded, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "continuation".into())
+                                .text_color(colors.text_muted)
+                                .text_size(FONT_UI_SMALLER)
+                                .child(item.continuation.join("\n")),
+                        )
+                    }),
             )
             .child(
                 self.fields(item, &target, cx).when(columns, |d| d.flex_wrap()).when(!columns, |d| d.overflow_hidden()),

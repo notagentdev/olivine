@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, HashMap, HashSet, hash_map::RandomState};
 use std::hash::BuildHasher;
 use std::sync::LazyLock;
 
-use chrono::{Local, NaiveDate};
+use crate::line::{date_field as named_date, split_time};
+use chrono::{Local, NaiveDate, NaiveDateTime, NaiveTime};
 use fancy_regex::{Regex, RegexBuilder};
 use olivin_core::VaultPath;
 use serde_json::{Map, Value};
@@ -18,6 +19,7 @@ const ELEMENTS: &[&str] = &[
     "id",
     "depends on",
     "priority",
+    "estimate",
     "recurrence rule",
     "on completion",
     "tags",
@@ -64,6 +66,8 @@ pub struct TaskItem {
     pub properties: Map<String, Value>,
     /// Original source for copying results and for expression properties.
     pub markdown: String,
+    /// Contiguous deeper, non-task lines, with source indentation.
+    pub continuation: Vec<String>,
     /// Non-checkbox list items participate only as descendants in a tree.
     pub list_item: bool,
     /// A TaskLine has only optional valid dates. Preserve malformed fields separately at index time.
@@ -82,6 +86,7 @@ impl TaskItem {
             parent: None,
             properties: Map::new(),
             markdown: String::new(),
+            continuation: Vec::new(),
             list_item: false,
             invalid_dates: Vec::new(),
         }
@@ -117,17 +122,12 @@ impl TaskItem {
         }
     }
 
-    fn date(&self, field: &str) -> Option<NaiveDate> {
-        match field {
-            "start" => self.task.start,
-            "scheduled" => self.task.scheduled,
-            "due" => self.task.due,
-            "created" => self.task.created,
-            "done" => self.task.done,
-            "cancelled" => self.task.cancelled,
-            "happens" => [self.task.start, self.task.scheduled, self.task.due].into_iter().flatten().min(),
-            _ => None,
+    fn date(&self, field: &str) -> Option<NaiveDateTime> {
+        if field == "happens" {
+            return ["start", "scheduled", "due"].into_iter().filter_map(|f| self.date(f)).min();
         }
+        let field = named_date(field)?;
+        Some(field.get(&self.task)?.and_time(self.task.times.get(&field).copied().unwrap_or_default()))
     }
 
     fn invalid(&self, field: &str) -> bool {
@@ -455,6 +455,7 @@ fn key(text: &str, group: bool) -> Result<Key, String> {
             | "id"
             | "happens"
             | "priority"
+            | "estimate"
             | "urgency"
             | "recurring"
             | "path"
@@ -545,8 +546,9 @@ enum Filter {
     Flag(String),
     Status(StatusType),
     Priority(String, Priority),
+    Estimate(String, u32),
     Text(String, Matcher),
-    Date(String, String, NaiveDate, NaiveDate),
+    Date(String, String, NaiveDateTime, NaiveDateTime),
     Function(String),
 }
 
@@ -675,7 +677,8 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
         return Ok(negate(Filter::Flag(line.replace("not ", "")), line.contains("not ")));
     }
     if let Some(name) = line.strip_prefix("has ").or_else(|| line.strip_prefix("no "))
-        && (matches!(name, "id" | "depends on" | "tags") || name.strip_suffix(" date").is_some_and(date_field))
+        && (matches!(name, "id" | "depends on" | "tags" | "estimate")
+            || name.strip_suffix(" date").is_some_and(date_field))
     {
         return Ok(negate(Filter::Flag(name.into()), line.starts_with("no ")));
     }
@@ -687,6 +690,14 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
         let (status, _) =
             STATUSES.into_iter().find(|(_, s)| s.eq_ignore_ascii_case(target)).ok_or("Invalid status type")?;
         return Ok(negate(Filter::Status(status), kind != target));
+    }
+    if let Some(condition) = line.strip_prefix("estimate ") {
+        let condition = condition.strip_prefix("is ").unwrap_or(condition);
+        let (op, value) = condition.rsplit_once(' ').unwrap_or(("=", condition));
+        if !matches!(op, "=" | "not" | "above" | "below" | "less than" | "more than" | "<" | ">" | "<=" | ">=") {
+            return Err("Invalid estimate comparison".into());
+        }
+        return Ok(Filter::Estimate(op.into(), crate::line::parse_estimate(value).ok_or("Invalid estimate")?));
     }
     if let Some(condition) = line.strip_prefix("priority is ") {
         let (op, name) = condition.split_once(' ').unwrap_or(("is", condition));
@@ -704,7 +715,10 @@ fn atom(text: &str, today: NaiveDate) -> Result<Filter, String> {
                 .into_iter()
                 .find_map(|op| rest.strip_prefix(op).map(|s| (op.trim(), s)))
                 .unwrap_or(("on", rest));
+        let (phrase, time) = split_time(phrase);
         let (start, end) = parse_range(phrase, today).ok_or_else(|| format!("Invalid date: {phrase}"))?;
+        let start = start.and_time(time.unwrap_or_default());
+        let end = end.and_time(time.or_else(|| NaiveTime::from_hms_opt(23, 59, 59)).unwrap_or_default());
         return Ok(Filter::Date(field.into(), op.into(), start, end));
     }
     if !matches!(
@@ -777,6 +791,14 @@ impl Filter {
                 _ => test(left) && test(right),
             },
             Self::Status(kind) => ctx.status(item).0 == *kind,
+            Self::Estimate(op, n) => task.estimate.is_some_and(|m| match op.as_str() {
+                "above" | "more than" | ">" => m > *n,
+                "below" | "less than" | "<" => m < *n,
+                ">=" => m >= *n,
+                "<=" => m <= *n,
+                "not" => m != *n,
+                _ => m == *n,
+            }),
             Self::Priority(op, p) => match op.as_str() {
                 "above" => task.priority < *p,
                 "below" => task.priority > *p,
@@ -788,6 +810,7 @@ impl Filter {
                 "done" => ctx.done(item),
                 "exclude sub-items" => item.parent.is_none() && !task.prefix.starts_with(char::is_whitespace),
                 "id" => task.id.is_some(),
+                "estimate" => task.estimate.is_some(),
                 "depends on" => !task.depends_on.is_empty(),
                 "tags" => item.tags().next().is_some(),
                 "is recurring" => task.recurrence.is_some(),
@@ -815,7 +838,7 @@ impl Filter {
                 matcher.matches(value)
             }
             Self::Date(field, op, start, end) => {
-                let check = |d: NaiveDate| match op.as_str() {
+                let check = |d: NaiveDateTime| match op.as_str() {
                     "before" => d < *start,
                     "after" => d > *end,
                     "on or before" | "in or before" => d <= *end,
@@ -823,7 +846,7 @@ impl Filter {
                     _ => d >= *start && d <= *end,
                 };
                 if field == "happens" {
-                    [task.start, task.scheduled, task.due].into_iter().flatten().any(check)
+                    ["start", "scheduled", "due"].into_iter().filter_map(|f| item.date(f)).any(check)
                 } else {
                     item.date(field).map_or_else(|| field == "start" && !item.invalid(field), check)
                 }
@@ -845,16 +868,8 @@ impl ColumnEdit {
         match self {
             Self::Priority(p) => task.priority = *p,
             Self::Date(field, value) => {
-                let slot = match field.as_str() {
-                    "created" => &mut task.created,
-                    "start" => &mut task.start,
-                    "scheduled" => &mut task.scheduled,
-                    "due" => &mut task.due,
-                    "done" => &mut task.done,
-                    "cancelled" => &mut task.cancelled,
-                    _ => return,
-                };
-                *slot = *value;
+                let Some(slot) = named_date(field) else { return };
+                slot.set(task, *value);
                 item.invalid_dates.retain(|d| d != field);
             }
         }
@@ -865,7 +880,7 @@ impl ColumnEdit {
 enum Rank {
     Invalid,
     Number(i64),
-    Date(NaiveDate),
+    Date(NaiveDateTime),
     Text(String),
     Random(u64),
     Missing,
@@ -940,6 +955,10 @@ impl Key {
                     .unwrap_or((1, &(StatusType::Todo, "TODO")));
                 label(Rank::Number(i as i64), (*name).into(), None)
             }
+            "estimate" => match task.estimate {
+                Some(m) => label(Rank::Number(m.into()), crate::line::format_estimate(m), None),
+                None => label(Rank::Missing, "No estimate".into(), None),
+            },
             "priority" => {
                 let name = PRIORITIES.iter().find(|p| p.0 == task.priority).map_or("none", |p| p.1);
                 label(Rank::Number(task.priority as i64), name.into(), Some(ColumnEdit::Priority(task.priority)))
@@ -965,10 +984,10 @@ impl Key {
                     label(Rank::Invalid, format!("Invalid {field} date"), None)
                 } else {
                     let date = item.date(field);
-                    let edit = (field != "happens").then(|| ColumnEdit::Date(field.into(), date));
+                    let edit = (field != "happens").then(|| ColumnEdit::Date(field.into(), date.map(|d| d.date())));
                     label(
                         date.map_or(Rank::Missing, Rank::Date),
-                        date.map_or_else(|| format!("No {field} date"), |d| d.to_string()),
+                        date.map_or_else(|| format!("No {field} date"), |d| d.date().to_string()),
                         edit,
                     )
                 }

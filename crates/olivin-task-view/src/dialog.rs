@@ -18,6 +18,7 @@ enum Field {
     Description,
     Priority,
     Recurrence,
+    Estimate,
     Status,
     Dates,
     Start,
@@ -42,6 +43,7 @@ impl Field {
             Description => "Description",
             Priority => "Priority",
             Recurrence => "Recurrence",
+            Estimate => "Estimate",
             Status => "Status",
             Dates => "Dates",
             Start => "Start",
@@ -60,6 +62,7 @@ impl Field {
             Description => "d",
             Priority => "p",
             Recurrence => "r",
+            Estimate => "e",
             Status => "s",
             Start => "t",
             Scheduled => "h",
@@ -72,16 +75,8 @@ impl Field {
             _ => "",
         }
     }
-    fn date(self, task: &mut TaskLine) -> Option<&mut Option<NaiveDate>> {
-        Some(match self {
-            Created => &mut task.created,
-            Start => &mut task.start,
-            Scheduled => &mut task.scheduled,
-            Due => &mut task.due,
-            Done => &mut task.done,
-            Cancelled => &mut task.cancelled,
-            _ => return None,
-        })
+    fn date(self) -> Option<line::DateField> {
+        line::date_field(&self.label().to_ascii_lowercase())
     }
 }
 
@@ -99,6 +94,7 @@ impl Default for Layout {
                 Description,
                 Priority,
                 Recurrence,
+                Estimate,
                 Status,
                 Dates,
                 Start,
@@ -142,6 +138,7 @@ pub struct TaskDialog {
     task: TaskLine,
     statuses: StatusSet,
     today: NaiveDate,
+    pub options: line::Settings,
     inputs: BTreeMap<Field, Entity<Editor>>,
     focus: FocusHandle,
     active: Field,
@@ -192,15 +189,20 @@ impl TaskDialog {
                     e.set_mode(Mode::Source, cx);
                     e
                 }),
+                Estimate => cx.new(|cx| {
+                    Editor::single_line(task.estimate.map(line::format_estimate).unwrap_or_default(), "1h30m", cx)
+                }),
                 Recurrence => {
                     cx.new(|cx| Editor::single_line(task.recurrence.clone().unwrap_or_default(), "every week", cx))
                 }
                 Before | After => cx.new(|cx| Editor::single_line(String::new(), "Find tasks…", cx)),
                 _ => {
-                    let Some(date) = field.date(&mut task) else { continue };
-                    cx.new(|cx| {
-                        Editor::single_line(date.map(|d| d.to_string()).unwrap_or_default(), "Date or phrase", cx)
-                    })
+                    let Some(date) = field.date() else { continue };
+                    let value = date
+                        .get(&task)
+                        .map(|d| line::format_time(d, task.times.get(&date).copied(), Default::default()))
+                        .unwrap_or_default();
+                    cx.new(|cx| Editor::single_line(value, "Date or phrase", cx))
                 }
             };
             cx.subscribe(&input, move |this, input, event, cx| {
@@ -208,7 +210,7 @@ impl TaskDialog {
                     let text = input.read(cx).text();
                     if field == Description && text.contains(['\r', '\n']) {
                         replace(&input, flatten(text), cx);
-                    } else if field.date(&mut this.task).is_some()
+                    } else if field.date().is_some()
                         && text.ends_with(' ')
                         && matches!(text.trim().to_ascii_lowercase().as_str(), "td" | "tm" | "yd" | "tw" | "nw" | "we")
                         && let Some(day) = parse_day(text, this.today)
@@ -233,6 +235,7 @@ impl TaskDialog {
             task,
             statuses: statuses.clone(),
             today,
+            options: line::Settings::default(),
             inputs,
             focus: cx.focus_handle(),
             active: Description,
@@ -257,6 +260,11 @@ impl TaskDialog {
         cx.notify();
     }
 
+    /// Host subscribes to this editor's suggestion requests with the source vault in scope.
+    pub fn description_editor(&self) -> Option<&Entity<Editor>> {
+        self.inputs.get(&Description)
+    }
+
     fn text<'a>(&'a self, field: Field, cx: &'a App) -> &'a str {
         self.inputs.get(&field).map_or("", |input| input.read(cx).text())
     }
@@ -270,19 +278,28 @@ impl TaskDialog {
     fn event(&self, cx: &App) -> Result<TaskEvent, String> {
         let mut task = self.task.clone();
         task.description = flatten(self.text(Description, cx));
+        let estimate = self.text(Estimate, cx).trim();
+        task.estimate = if estimate.is_empty() {
+            None
+        } else {
+            Some(line::parse_estimate(estimate).ok_or("Invalid estimate (use 1h30m)")?)
+        };
         let rule = self.text(Recurrence, cx).trim();
         if !rule.is_empty() && Some(rule) != task.recurrence.as_deref() {
             Rule::parse(rule)?;
         }
         task.recurrence = (!rule.is_empty()).then(|| rule.to_string());
         for &field in &self.layout.order {
-            if let Some(date) = field.date(&mut task) {
-                let text = self.text(field, cx).trim();
-                *date = if text.is_empty() {
-                    None
-                } else {
-                    Some(parse_day(text, self.today).ok_or_else(|| format!("Invalid {} date", field.label()))?)
-                };
+            if let Some(date) = field.date() {
+                let (text, time) = line::split_time(self.text(field, cx).trim());
+                date.set(&mut task, None);
+                if !text.is_empty() {
+                    let day = parse_day(text, self.today).ok_or_else(|| format!("Invalid {} date", field.label()))?;
+                    date.set(&mut task, Some(day));
+                    if let Some(time) = time {
+                        task.times.insert(date, time);
+                    }
+                }
             }
         }
         let mut edits = Vec::new();
@@ -351,7 +368,15 @@ impl TaskDialog {
                     && (old == kind || new == kind)
                     && let Some(input) = self.inputs.get(&field)
                 {
-                    let value = if new == kind { self.today.to_string() } else { String::new() };
+                    let Some(date) = field.date() else { continue };
+                    date.set(&mut self.task, None);
+                    if new == kind {
+                        self.options.stamp(&mut self.task, date, self.today);
+                    }
+                    let value = date
+                        .get(&self.task)
+                        .map(|d| line::format_time(d, self.task.times.get(&date).copied(), Default::default()))
+                        .unwrap_or_default();
                     replace(input, value, cx);
                 }
             }
@@ -387,6 +412,12 @@ impl TaskDialog {
     fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let key = k.key.as_str();
+        if self.description_editor().is_some_and(|input| {
+            let editor = input.read(cx);
+            editor.focus_handle(cx).is_focused(window) && editor.suggestions_shown()
+        }) {
+            return;
+        }
         let back = matches!(key, "left" | "up");
         match key {
             "escape" => cx.emit(DismissEvent),
@@ -569,13 +600,14 @@ impl TaskDialog {
                             })),
                     );
             }
-            Recurrence | Before | After => (),
+            Recurrence | Estimate | Before | After => (),
             _ => {
                 for (id, label, step) in [("previous", "−", -1), ("today", "Today", 0), ("next", "+", 1)] {
                     control =
                         control.child(button(id, label, cx).debug_selector(|| format!("{id}-{field:?}")).on_click(
                             cx.listener(move |this, _, window, cx| {
-                                let date = parse_day(this.text(field, cx), this.today).unwrap_or(this.today);
+                                let (text, time) = line::split_time(this.text(field, cx));
+                                let date = parse_day(text, this.today).unwrap_or(this.today);
                                 let day = match step {
                                     -1 => date.pred_opt(),
                                     1 => date.succ_opt(),
@@ -584,7 +616,7 @@ impl TaskDialog {
                                 if let Some(day) = day
                                     && let Some(input) = this.inputs.get(&field)
                                 {
-                                    replace(input, day.to_string(), cx);
+                                    replace(input, line::format_time(day, time, Default::default()), cx);
                                 }
                                 this.error = None;
                                 this.select(field, window, cx);

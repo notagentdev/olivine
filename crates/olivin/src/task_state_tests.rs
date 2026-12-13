@@ -26,6 +26,43 @@ fn note_status_completes_and_repeats_in_one_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn task_dialog_accepts_vault_notes_and_tags_before_saving(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("a.md", "- [ ] Replace"), ("Topic.md", "#project")]);
+    let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
+    let ws = workspace(cx, &root);
+    let cmd = super::super::task_tab::COMMANDS.iter().find(|c| c.id == "tasks:edit").unwrap();
+    cx.update(|window, app| window.dispatch_action((cmd.action)(), app));
+    repaint(cx);
+    cx.simulate_keystrokes("secondary-a backspace");
+    for (query, expected) in [("[[to", "[[Topic]]"), (" #pro", "[[Topic]] #project")] {
+        for c in query.chars() {
+            cx.simulate_input(&c.to_string());
+            repaint(cx);
+        }
+        cx.simulate_keystrokes("enter");
+        repaint(cx);
+        cx.read(|app| {
+            let dialog = ws
+                .read(app)
+                .tasks
+                .dialog
+                .clone()
+                .unwrap()
+                .downcast::<olivin_task_view::dialog::TaskDialog>()
+                .ok()
+                .unwrap();
+            assert_eq!(dialog.read(app).description_editor().unwrap().read(app).text().trim(), expected);
+        });
+    }
+    crate::ui_tests::click(cx, "apply");
+    cx.read(|app| {
+        let w = ws.read(app);
+        assert!(w.tasks.dialog.is_none());
+        assert_eq!(w.note_for_test().unwrap().read(app).text().trim(), "- [ ] [[Topic]] #project");
+    });
+}
+
+#[gpui::test]
 fn note_suggestions_follow_limits_dialect_and_existing_fields(cx: &mut TestAppContext) {
     let text = "- [ ] Read pri";
     let f = Fixture::new(&[("a.md", text)]);

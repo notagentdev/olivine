@@ -77,12 +77,15 @@ pub struct TaskLine {
     /// The text without the fields and the block id; tags inside it stay where they are.
     pub description: String,
     pub priority: Priority,
+    /// Estimated duration in minutes.
+    pub estimate: Option<u32>,
     pub created: Option<NaiveDate>,
     pub start: Option<NaiveDate>,
     pub scheduled: Option<NaiveDate>,
     pub due: Option<NaiveDate>,
     pub done: Option<NaiveDate>,
     pub cancelled: Option<NaiveDate>,
+    pub times: std::collections::BTreeMap<crate::line::DateField, chrono::NaiveTime>,
     /// The recurrence rule as written (`every week on Monday`), `when done` included.
     pub recurrence: Option<String>,
     /// `keep` or `delete` (T18).
@@ -93,6 +96,8 @@ pub struct TaskLine {
     pub block_id: Option<String>,
     /// Fields of the line the codec does not know, kept in their order with their text.
     pub unknown: Vec<String>,
+    /// Field names and following description fragments when prose interleaves fields.
+    pub field_layout: Vec<(String, String)>,
 }
 
 /// One time entry of a task note (H03).
