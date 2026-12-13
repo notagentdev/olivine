@@ -66,12 +66,16 @@ pub(crate) mod graph_menu;
 mod groups;
 #[path = "inline_title.rs"]
 pub(crate) mod inline_title;
+#[path = "kanban_hooks.rs"]
+mod kanban_hooks;
 #[path = "kanban_tab.rs"]
 pub(crate) mod kanban_tab;
 #[path = "layouts.rs"]
 mod layouts;
 #[path = "note_menu.rs"]
 pub(crate) mod note_menu;
+#[path = "pdf_hooks.rs"]
+mod pdf_hooks;
 #[path = "pdf_tab.rs"]
 pub(crate) mod pdf_tab;
 #[path = "pins.rs"]
@@ -276,6 +280,8 @@ struct Tab {
     note_bases: base_embed::NoteBases,
     inline_title: Option<inline_title::InlineTitle>,
     terminal_title: Option<String>,
+    /// The hidden editor that holds a board's text, for undo and the indent of the file (`kanban_hooks.rs`).
+    kanban_source: Option<Entity<Editor>>,
 }
 
 impl Borrow<Target> for Tab {
@@ -297,6 +303,7 @@ impl Tab {
             note_bases: base_embed::NoteBases::default(),
             inline_title: None,
             terminal_title: None,
+            kanban_source: None,
         }
     }
 
@@ -324,7 +331,10 @@ impl Tab {
             TabKind::Note(view) => Some(Ok(view.read(cx).text().to_string())),
             TabKind::Canvas(view) => Some(view.read(cx).doc().to_json().map_err(|error| error.to_string())),
             TabKind::Base(base) => base.yaml().map(Ok),
-            TabKind::Kanban(view) => Some(Ok(kanban_tab::text(view, cx))),
+            TabKind::Kanban(view) => Some(Ok(match &self.kanban_source {
+                Some(source) => source.read(cx).text().to_string(),
+                None => kanban_tab::text(view, cx),
+            })),
             TabKind::Graph(_)
             | TabKind::Tasks(_)
             | TabKind::Web(_)
@@ -521,6 +531,8 @@ pub struct Workspace {
     board_picker: Option<Entity<board_picker::BoardPicker>>,
     /// The task index, timers and reminders (`task_state.rs`, `task_tab.rs`).
     tasks: task_state::TaskState,
+    /// The PDF readers of file tabs and embeds (`pdf_hooks.rs`).
+    pdf: pdf_hooks::Readers,
     /// What the commands asked the system to show or open, which a test window cannot.
     #[cfg(test)]
     system_requests: Vec<file_actions::SystemRequest>,
@@ -759,6 +771,7 @@ impl Workspace {
             base_menu: None,
             board_picker: None,
             tasks: task_state::TaskState::default(),
+            pdf: pdf_hooks::Readers::default(),
             #[cfg(test)]
             system_requests: Vec::new(),
             #[cfg(test)]
@@ -1055,6 +1068,7 @@ impl Workspace {
         self.sync_inline_title(index, cx);
         self.connect_note_bases(index, window, cx);
         self.connect_note_tasks(index, cx);
+        self.prepare_kanban(index, cx);
         self.show_file_texts(index, &[], cx);
         if let Some(path) = path {
             self.take_passage_edits(&path, cx);
@@ -1250,6 +1264,7 @@ impl Workspace {
     fn changed(&mut self, change: Change, cx: &mut Context<Self>) {
         self.base_records_changed(&change.paths, cx);
         self.tasks_changed(&change.paths, false, cx);
+        self.refresh_pdf_highlights(cx);
         self.suggestions.clear();
         if change.entries || !change.paths.is_empty() {
             self.refresh_git(cx);
@@ -2419,6 +2434,7 @@ impl Workspace {
                     .flex_shrink_0()
                     .pr(px(FLOAT_GAP))
                     .children(note.then(|| self.note_menu_button(focused, cx)))
+                    .children(self.kanban_header_button(tab, cx))
                     .children(mode_button),
             )
             .into_any_element()
@@ -3529,6 +3545,7 @@ impl Workspace {
             SidebarEvent::ShowInSystem(path) => self.show_in_system(path, cx),
             SidebarEvent::NewCanvasIn(folder) => self.create_canvas(folder.as_ref(), "Untitled", window, cx),
             SidebarEvent::NewBaseIn(folder) => self.create_base(Some(folder), window, cx),
+            SidebarEvent::NewBoardIn(folder) => self.create_kanban(Some(folder.clone()), window, cx),
             SidebarEvent::ToggleBookmark { path, is_dir } => self.toggle_bookmark(path, *is_dir, cx),
             SidebarEvent::NewNoteIn(folder) => match self.session.create_note(folder.as_ref(), "Untitled") {
                 Ok(path) => {

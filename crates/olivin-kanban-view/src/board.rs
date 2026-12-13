@@ -372,6 +372,21 @@ fn header(view: &KanbanView, cx: &mut Context<KanbanView>) -> impl IntoElement {
 }
 
 impl KanbanView {
+    /// Opens the form of a new lane after the last one (the command `kanban:add-lane`).
+    pub fn add_lane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.start(Target::NewLane(self.board.lanes.len()), window, cx);
+    }
+
+    /// Archives every completed card (the command `kanban:archive-completed`).
+    pub fn archive_completed(&mut self, cx: &mut Context<Self>) {
+        self.archive(None, None, cx);
+    }
+
+    /// Shows the board as a board, a list or a table (the commands `kanban:view-*`).
+    pub fn set_format(&mut self, format: BoardFormat, window: &mut Window, cx: &mut Context<Self>) {
+        self.layout(format, window, cx);
+    }
+
     fn layout(&mut self, format: BoardFormat, window: &mut Window, cx: &mut Context<Self>) {
         self.board_state.form = None;
         window.focus(&self.focus);
