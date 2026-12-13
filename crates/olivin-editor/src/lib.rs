@@ -21,6 +21,7 @@ mod fold_tests;
 #[cfg(test)]
 mod format_tests;
 mod host;
+pub mod host_toolbar;
 #[cfg(test)]
 mod host_tests;
 mod hover;

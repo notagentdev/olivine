@@ -5487,3 +5487,52 @@ behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md
 The board and list layouts with cards, drag and search (`board.rs`), the table layout (`table.rs`), the board
 settings (`preferences.rs`), and in the app: opening, switching to Markdown and back, commands, new board, the
 global settings page. Written when the packages above are merged.
+
+## Stage 14: editing toolbar (olivin-editor, olivin)
+
+The functions of the Obsidian plugin "Editing Toolbar" (2.3 million downloads, MPL-2.0: behaviour only), built in,
+**turned on and off by the user**. The functions with ids (V1 … Q19): `docs/features/editing-toolbar.md`, section 1.
+
+**Scope.** Built: V1–V7, V9–V11, E1–E31, E33–E53, X1–X16, B1–B15, K1–K14, K16–K18. Not built: V8 (mobile), E32 (fetching
+a page title from the web), E54 (other plugins), K15 (Olivine keeps its own settings), K19 (PKMer sync), Q1–Q19 (AI).
+
+**Decisions** (section 4 of the inventory; all (c)):
+
+- On by default, in the top position, as the plugin is right after its installation. A master switch "Editing
+  toolbar" on the settings page and the command "Toggle editing toolbar" turn it off and on without losing the
+  layout (V1). Top, following and fixed are three more switches (V2); following and fixed are off by default.
+- Settings are app settings in `settings.json`, key `editing_toolbar`, one JSON object; missing or broken values load
+  as the defaults. Import and export (K16–K17) use the same JSON.
+- The toolbar runs commands of `commands::all()`; every button is a command id. The default layout is the plugin's
+  default order (D menuCommands of the inventory) with Olivine's command ids. No new default key bindings.
+- Formats the plugin writes as HTML (underline, superscript, subscript, alignment, font and background colour) are
+  written the same way; the editor shows them as it shows HTML today.
+- Selection-only semantics for the toolbar's own text tools; the existing cut, copy and paste commands stay as they
+  are. X3, X8 (without selection) and X15 change the whole note, as the inventory says; one undo step each.
+- Shown only on a note in editing modes (source, live preview), not in the reading view, not on other tabs (V6).
+
+### olivin-editor: the commands and the host API
+
+- `host_toolbar.rs` (declared, bodies empty): `CaretAfter`, `RegexEdit`, `TextTool`, `Editor::selection_bounds`,
+  `wrap_selection`, `regex_replace_selection`, `run_text_tool`, `set_text_color`. The editor worker fills the bodies
+  and may add methods for the format brush and eraser (E3, E4, B4, B5) there.
+- New commands in the command table of `format.rs`, ids `editor:` + name: `toggle-underline`, `toggle-superscript`,
+  `toggle-subscript`, `insert-code-block`, `insert-horizontal-rule`, `toggle-inline-math`, `insert-math-block`,
+  `renumber-list`, `indent-list`, `outdent-list`, `align-left`, `align-center`, `align-right`, `align-justify`,
+  `insert-table` (a header row and one row of two columns), `cycle-list-checklist` (plain → bullet → task → plain),
+  `insert-embed`, `insert-tag`, `insert-callout` (a `> [!note]` block around the selection), `clear-formatting` (E4),
+  `format-brush` (E3).
+- Tests per command and per host method, one undo step each, the reading view refusing edits, more than one caret.
+
+### olivin (the app): the toolbar, its settings and dialogs
+
+- A module `toolbar/` (surface, placement, menus, the colour palettes B1–B7, the "More" overflow V7), mounted above the
+  editor of a note tab (top), beside the selection (following, from `selection_bounds`) and at a fixed offset.
+- Dialogs: insert callout (E23–E24), insert or edit a link with image options (E31, E33), the prompts of X6, X8, X9,
+  X15. Focus modes V9, V10 as commands.
+- The settings page "Editing toolbar" after "Editor": the switches, the appearance (B8–B15), the layout editor
+  (K2–K7: add any command, rename, icon from `olivin_ui::IconName`, reorder by drag, submenus, dividers), the user's
+  own commands (K9–K14, run through `wrap_selection` and `regex_replace_selection`), import and export (K16–K18).
+- Headless UI tests for every interaction: a click on a button runs its command, the switches hide and show, the
+  following bar appears on a selection, a submenu opens, a colour applies, a custom command wraps the selection, the
+  layout editor reorders, import rejects broken JSON whole.
