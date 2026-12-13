@@ -1,5 +1,7 @@
 //! The editing toolbar and commands shared by its three placements.
 mod config;
+#[cfg(test)]
+mod config_tests;
 mod dialogs;
 mod surface;
 #[cfg(test)]

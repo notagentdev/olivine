@@ -1,6 +1,10 @@
 //! Headless tests of the agent API host: all 34 methods, access rules,
 //! current text, exact paths, lifecycle and the real TCP server.
 
+#[cfg(test)]
+#[path = "agent_api_methods_tests.rs"]
+mod agent_api_methods_tests;
+
 use std::fs;
 use std::path::PathBuf;
 use std::thread;

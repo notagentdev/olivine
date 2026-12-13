@@ -14,6 +14,28 @@ use crate::ui_tests::{
     Fixture, advance, apply, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
 };
 
+#[cfg(test)]
+#[path = "base_config_tests.rs"]
+mod base_config_tests;
+#[cfg(test)]
+#[path = "base_events_tests.rs"]
+mod base_events_tests;
+#[cfg(test)]
+#[path = "base_filters_tests.rs"]
+mod base_filters_tests;
+#[cfg(test)]
+#[path = "base_menus_tests.rs"]
+mod base_menus_tests;
+#[cfg(test)]
+#[path = "base_properties_tests.rs"]
+mod base_properties_tests;
+#[cfg(test)]
+#[path = "base_records_tests.rs"]
+mod base_records_tests;
+#[cfg(test)]
+#[path = "base_toolbar_tests.rs"]
+mod base_toolbar_tests;
+
 fn open<'a>(
     cx: &'a mut TestAppContext,
     fixture: &Fixture,

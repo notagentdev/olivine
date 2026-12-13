@@ -25,6 +25,40 @@ use crate::ui_tests::{
 };
 use crate::workspace::Workspace;
 
+#[cfg(test)]
+#[path = "toolbar/dialogs_tests.rs"]
+mod dialogs_tests;
+#[cfg(test)]
+#[path = "keys_tests.rs"]
+mod keys_tests;
+#[cfg(test)]
+#[path = "settings_appearance_tests.rs"]
+mod settings_appearance_tests;
+#[cfg(test)]
+#[path = "settings_features_tests.rs"]
+mod settings_features_tests;
+#[cfg(test)]
+#[path = "settings_files_tests.rs"]
+mod settings_files_tests;
+#[cfg(test)]
+#[path = "settings_hotkeys_tests.rs"]
+mod settings_hotkeys_tests;
+#[cfg(test)]
+#[path = "settings_search_tests.rs"]
+mod settings_search_tests;
+#[cfg(test)]
+#[path = "settings_tasks_tests.rs"]
+mod settings_tasks_tests;
+#[cfg(test)]
+#[path = "settings_toolbar_layout_tests.rs"]
+mod settings_toolbar_layout_tests;
+#[cfg(test)]
+#[path = "settings_toolbar_tests.rs"]
+mod settings_toolbar_tests;
+#[cfg(test)]
+#[path = "toolbar/surface_tests.rs"]
+mod surface_tests;
+
 struct Setup {
     fixture: Fixture,
     /// The settings file of the app, in the temporary folder.

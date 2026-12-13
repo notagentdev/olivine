@@ -1,0 +1,78 @@
+use super::*;
+
+fn fill(cx: &mut VisualTestContext, setup: &Setup, page: &str, values: &[(&str, &str)]) {
+    for &(key, value) in values {
+        let field = format!("tasks-{key}");
+        reveal(cx, &field);
+        click_on(cx, &field);
+        cx.simulate_input(&format!(" {value} "));
+        repaint(cx);
+        assert_eq!(saved(setup)[page][key], value, "{key}");
+    }
+}
+
+#[gpui::test]
+fn tasks_save_trimmed_defaults_and_each_switch(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[], &[]);
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "tasks");
+    fill(
+        cx,
+        &setup,
+        "tasks",
+        &[("filter", "#待办"), ("query", "not done"), ("archive_target", "## Done"), ("date_format", "[[YYYY-MM-DD]]")],
+    );
+    for key in [
+        "dataview",
+        "count_at_top",
+        "stamp_created",
+        "stamp_done",
+        "stamp_time",
+        "stamp_cancelled",
+        "successor_below",
+        "remove_scheduled",
+        "fuzzy",
+    ] {
+        let id = format!("tasks-{key}");
+        reveal(cx, &id);
+        let default = matches!(key, "stamp_done" | "stamp_cancelled" | "fuzzy");
+        for expected in [!default, default] {
+            click_on(cx, &id);
+            assert_eq!(saved(&setup)["tasks"][key], expected, "{key}");
+        }
+    }
+}
+
+#[gpui::test]
+fn task_note_fields_save_without_overwriting_task_search(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"tasks":{"filter":"#keep"}})));
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "task-notes");
+    fill(
+        cx,
+        &setup,
+        "task_notes",
+        &[
+            ("folder", "Work notes"),
+            ("tag", "todo"),
+            ("property", "kind"),
+            ("value", "task"),
+            ("timezone", "UTC"),
+            ("week_start", "sunday"),
+            ("color_by", "project"),
+            ("caldav_url", "invalid"),
+            ("caldav_user", "Renée"),
+            ("caldav_minutes", "0"),
+            ("subscriptions", "Missing.ics"),
+            ("meeting_folder", "Meetings"),
+            ("meeting_name", "{{icsEventTitle}}"),
+            ("meeting_template", "Template.md"),
+            ("export_path", "Work.ics"),
+            ("export_minutes", "0"),
+            ("export_exclude", "completed, archived"),
+        ],
+    );
+    assert_eq!(saved(&setup)["tasks"]["filter"], "#keep");
+}

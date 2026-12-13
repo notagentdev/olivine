@@ -10,6 +10,13 @@ use crate::ui_tests::{Fixture, click, disk, opening, path, repaint, right_click,
 
 const BOARD: &str = "---\nkanban-plugin: board\n---\n\n## Todo\n\n- [ ] First\n";
 
+#[cfg(test)]
+#[path = "kanban_cards_tests.rs"]
+mod kanban_cards_tests;
+#[cfg(test)]
+#[path = "kanban_hooks_tests.rs"]
+mod kanban_hooks_tests;
+
 fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let (root, cx) = start(cx, fixture, Launch { open: vec!["Work.md".into()], ..opening(fixture) });
     (workspace(cx, &root), cx)

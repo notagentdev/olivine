@@ -1,3 +1,16 @@
+#[cfg(test)]
+#[path = "task_clock_tests.rs"]
+mod task_clock_tests;
+#[cfg(test)]
+#[path = "task_commands_tests.rs"]
+mod task_commands_tests;
+#[cfg(test)]
+#[path = "task_ics_tests.rs"]
+mod task_ics_tests;
+#[cfg(test)]
+#[path = "task_search_tests.rs"]
+mod task_search_tests;
+
 use super::{COMMANDS, Kind, Target};
 use crate::{
     root::Launch,
