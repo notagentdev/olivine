@@ -263,6 +263,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_frame_keeps_offscreen_openers_and_the_active_closer() {
+        let source = "$$\na\n$$\n$$\nb\n$$";
+        let syntax = olivin_markdown::syntax(source);
+        let caret = Caret { cursor: source.find('b').unwrap(), selection: None, extra: &[] };
+        let mut frame = Frame::begin(&mut Cache::default(), 1, &syntax, Some(1), caret.cursor);
+        assert!(frame.needs_row(0, None, &caret));
+        assert!(frame.needs_row(3, None, &caret));
+        assert!(!frame.needs_row(4, None, &caret));
+        frame.active = Some((frame.at_top.clone().unwrap(), None));
+        assert!(!frame.needs_row(1, None, &caret));
+        assert!(frame.needs_row(2, None, &caret));
+        assert_eq!(Row::default().error(), None);
+    }
+
+    #[test]
     fn adjacent_blocks_are_not_one_block() {
         let syntax = olivin_markdown::syntax("$$\na\n$$\n$$\nb\n$$");
         let mut blocks = Blocks::default();

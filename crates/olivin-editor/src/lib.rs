@@ -2421,6 +2421,31 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn explicit_ime_ranges_use_utf16_after_an_emoji(cx: &mut TestAppContext) {
+        let (view, cx) = open("😀ab", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 4);
+        view.update_in(cx, |view, window, cx| {
+            view.replace_text_in_range(Some(2..2), "!", window, cx);
+            view.replace_and_mark_text_in_range(Some(3..5), "に", None, window, cx);
+            assert_eq!(view.marked_text_range(window, cx), Some(3..4));
+            view.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(text(&view, cx), "😀!日本");
+    }
+
+    #[gpui::test]
+    fn wrapping_a_backward_selection_preserves_the_active_end(cx: &mut TestAppContext) {
+        let (view, cx) = open("abc", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 3);
+        cx.simulate_keystrokes("shift-left shift-left");
+        cx.simulate_input("(");
+        assert_eq!(text(&view, cx), "a(bc)");
+        assert_eq!(caret(&view, cx), 2);
+    }
+
+    #[gpui::test]
     fn enter_and_tab_insert_whitespace(cx: &mut TestAppContext) {
         let (view, cx) = open("", cx);
         let log = events(&view, cx);

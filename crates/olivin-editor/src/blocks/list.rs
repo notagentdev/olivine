@@ -519,6 +519,22 @@ mod tests {
         syntax.lines.first().cloned().expect("a line")
     }
 
+    #[test]
+    fn outdent_moves_the_marker_and_caret_together_and_stops_at_the_margin() {
+        let source = "  - item";
+        let line = first(source);
+        assert_eq!(
+            shift(source, &[&line], 2, 2, Stage::After),
+            Some(Edit::Replace { range: 0..8, text: "- item".into(), select: 0..0 })
+        );
+        let plain = first("- item");
+        assert_eq!(shift("- item", &[&plain], 0, 2, Stage::After), None);
+        let syntax = olivin_markdown::syntax("- item");
+        assert!(!may_indent(&syntax, &line, 2));
+        assert!(!may_indent(&syntax, &plain, 2));
+        assert_eq!(definition(&syntax, "- item", "missing"), None);
+    }
+
     fn item_at(text: &str, cursor: usize, live: bool) -> Drawn {
         let line = first(text);
         let mut drawn = Drawn::default();
@@ -576,7 +592,11 @@ mod tests {
     fn a_continuation_line_draws_no_marker() {
         let mut drawn = Drawn::default();
         // The marker of a continuation line is empty: nothing is drawn for it.
-        let line = first("  continued");
+        let source = "  continued";
+        let line = first(source);
+        let syntax = olivin_markdown::syntax(source);
+        let actions = keys(&syntax, source, &line, &mut State::default(), 2, None);
+        assert!(actions.enter.is_none() && actions.tab.is_none());
         let prefix = Prefix::Item { marker: 6..6, number: None, task: None };
         item(&mut drawn, &line, &prefix, px(0.), &Caret { cursor: 7, selection: None, extra: &[] }, true);
         assert!(drawn.pieces.is_empty());

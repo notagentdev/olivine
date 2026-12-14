@@ -235,6 +235,29 @@ fn persistence_validates_offsets_and_commands_emit_once(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn ordinary_typing_below_a_fold_leaves_it_closed_and_reports_no_change(cx: &mut TestAppContext) {
+    let source = "# Hidden\nbody\n# Last\nplain";
+    let (view, cx) = open(source, cx);
+    move_to(&view, cx, source.len());
+    set(&view, cx, &[0]);
+    let log = events(&view, cx);
+    cx.simulate_input("ly");
+    paint(&view, cx);
+    assert!(view.read_with(cx, |v, _| v.text().ends_with("plainly")));
+    assert_eq!(folds(&view, cx), [0]);
+    assert!(!log.borrow().contains(&EditorEvent::FoldsChanged));
+}
+
+#[gpui::test]
+fn fold_more_on_an_ordinary_line_leaves_the_caret_alone(cx: &mut TestAppContext) {
+    let (view, cx) = open("plain\nbody", cx);
+    move_to(&view, cx, 3);
+    command(&view, cx, "editor:fold-more");
+    assert!(folds(&view, cx).is_empty());
+    assert_eq!(cursor(&view, cx), 3);
+}
+
+#[gpui::test]
 fn folds_follow_edits_above_and_on_the_heading(cx: &mut TestAppContext) {
     let note = format!("prefix\n{HEADINGS}");
     let (view, cx) = open(&note, cx);

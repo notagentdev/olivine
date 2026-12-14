@@ -82,6 +82,7 @@ fn a_lead_shifts_text_clicks_folds_and_line_numbers_and_scrolls_with_them(cx: &m
 
     note.update(cx, |note, cx| {
         note.set_lead(None, cx);
+        note.set_lead(None, cx); // A repeated removal leaves the text at the same origin.
         note.set_scroll_top(0., cx);
     });
     paint(&note, cx);

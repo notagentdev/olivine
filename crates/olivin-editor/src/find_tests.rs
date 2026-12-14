@@ -88,6 +88,16 @@ fn events(view: &Entity<Editor>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<E
 const FOUR: &str = "word one\nWord two\nsome word three\nWORD end";
 
 #[gpui::test]
+fn a_failed_search_has_no_vim_destination_and_closing_it_clears_the_counter(cx: &mut TestAppContext) {
+    let (view, cx) = searched("body", "missing", cx);
+    view.update(cx, |v, cx| assert_eq!(v.vim_find(0, true, 1, cx), None));
+    press(&view, cx, "tab");
+    assert_eq!(field_text(&view, cx), "missing");
+    press(&view, cx, "escape");
+    assert_eq!(count(&view, cx), "");
+}
+
+#[gpui::test]
 fn the_key_shows_the_bar_and_its_field_takes_the_typing(cx: &mut TestAppContext) {
     let (view, cx) = open("hello world", cx);
     focus(&view, cx);

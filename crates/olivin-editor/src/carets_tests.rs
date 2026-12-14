@@ -254,6 +254,19 @@ fn rectangle_uses_wrapped_rows(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn dragging_only_inside_a_grid_clears_the_rectangle_but_keeps_the_main_caret(cx: &mut TestAppContext) {
+    let source = "abcdef\n\n| abc | def |\n| --- | --- |\n| ghi | jkl |";
+    let (view, cx) = open(source, cx);
+    click(&view, cx, 3, alt());
+    let from = point_at(&view, cx, source.find("ghi").unwrap());
+    let to = point_at(&view, cx, source.find("jkl").unwrap());
+    for _ in 0..2 {
+        drag(&view, cx, from, to, MouseButton::Middle);
+        assert_eq!(selections(&view, cx), std::iter::once(3..3).collect::<Vec<_>>());
+    }
+}
+
+#[gpui::test]
 fn rectangle_skips_grid_and_alt_click_there_is_a_plain_click(cx: &mut TestAppContext) {
     let source = "abcdef\n\n| abc | def |\n| --- | --- |\n| ghi | jkl |\n\nabcdef";
     let (view, cx) = open(source, cx);

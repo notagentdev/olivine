@@ -180,6 +180,32 @@ fn a_click_does_not_reveal_a_line_and_a_selection_does_not_either(cx: &mut TestA
 }
 
 #[gpui::test]
+fn direct_edit_actions_are_inert_in_reading_mode(cx: &mut TestAppContext) {
+    let (view, cx) = reading("body", cx);
+    focus(&view, cx);
+    view.update(cx, |v, cx| v.insert("!", cx));
+    let actions: Vec<Box<dyn gpui::Action>> = vec![
+        Box::new(crate::Backspace),
+        Box::new(crate::Delete),
+        Box::new(crate::format::DeleteWordBack),
+        Box::new(crate::format::DeleteWordForward),
+        Box::new(crate::Enter),
+        Box::new(crate::ShiftEnter),
+        Box::new(crate::Tab),
+        Box::new(crate::ShiftTab),
+        Box::new(crate::Undo),
+        Box::new(crate::Redo),
+        Box::new(crate::Paste),
+        Box::new(crate::PastePlain),
+    ];
+    for action in actions {
+        cx.update(|window, app| window.dispatch_action(action, app));
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "!body");
+    }
+}
+
+#[gpui::test]
 fn nothing_can_be_typed(cx: &mut TestAppContext) {
     let (view, cx) = reading(NOTE, cx);
     let log = events(&view, cx);

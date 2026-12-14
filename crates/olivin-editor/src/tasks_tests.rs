@@ -2,13 +2,17 @@ use crate::ui_tests::{events, focus, open, paint};
 use crate::{Editor, EditorEvent, Mode, SuggestKind, SuggestRequest, Suggestion, blocks};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
-fn right_click(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+fn checkbox(view: &Entity<Editor>, cx: &mut VisualTestContext) -> gpui::Point<gpui::Pixels> {
     paint(view, cx);
-    let at = view.read_with(cx, |editor, _| {
+    view.read_with(cx, |editor, _| {
         let origin = editor.text_origin(editor.column.get());
         let heights = editor.layout.borrow().paragraph_heights();
         origin + point(blocks::list::BOX / 2., heights[0] + heights[1] / 2.)
-    });
+    })
+}
+
+fn right_click(view: &Entity<Editor>, cx: &mut VisualTestContext) {
+    let at = checkbox(view, cx);
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
     paint(view, cx);
@@ -17,6 +21,34 @@ fn right_click(view: &Entity<Editor>, cx: &mut VisualTestContext) {
 
 fn statuses() -> Vec<(char, String)> {
     vec![(' ', "Open".into()), ('/', "Doing".into()), ('x', "Done".into())]
+}
+
+#[gpui::test]
+fn checking_a_task_collapses_extra_carets_before_the_edit(cx: &mut TestAppContext) {
+    let (view, cx) = open("head\n- [ ] work", cx);
+    focus(&view, cx);
+    view.update(cx, |v, _| v.buffer.toggle_caret(2));
+    let at = checkbox(&view, cx);
+    cx.simulate_click(at, Modifiers::none());
+    paint(&view, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.text(), "head\n- [x] work");
+        assert!(v.buffer.extra_carets().is_empty());
+    });
+}
+
+#[gpui::test]
+fn right_clicking_the_task_text_does_not_open_the_checkbox_menu(cx: &mut TestAppContext) {
+    let (view, cx) = open("head\n- [ ] work", cx);
+    view.update(cx, |e, cx| e.set_task_statuses(statuses(), cx));
+    paint(&view, cx);
+    let at = view.read_with(cx, |editor, _| {
+        editor.text_origin(editor.column.get()) + editor.layout.borrow().caret(13) + point(px(0.), px(4.))
+    });
+    cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    paint(&view, cx);
+    assert!(view.read_with(cx, |e, _| e.tasks.menu.is_none()));
 }
 
 #[gpui::test]

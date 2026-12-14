@@ -904,6 +904,15 @@ mod tests {
     }
 
     #[test]
+    fn missing_lines_have_no_extent_or_caret_restrictions() {
+        let syntax = syntax("word");
+        assert_eq!(block(&syntax, 0), 0..4);
+        assert_eq!(block(&syntax, 1), 0..0);
+        assert!(!strip(&syntax, 1, &caret(0)));
+        assert_eq!(allowed(&syntax, &mut State::default(), 0, 9, Mode::LivePreview), 9);
+    }
+
+    #[test]
     fn a_plain_line_is_drawn_as_it_is() {
         let drawn = drawn("plain text", 0, &caret(0));
         assert!(drawn.pieces.is_empty());

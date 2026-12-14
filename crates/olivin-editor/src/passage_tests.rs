@@ -105,6 +105,46 @@ fn an_embedded_note_inherits_tab_width_and_reshapes_when_it_changes(cx: &mut Tes
 }
 
 #[gpui::test]
+fn removing_a_focused_passage_returns_typing_to_the_note(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    focus(&host, cx);
+    set_embed(&host, cx, "# Head\nbody");
+    let (bounds, child) = embed(&host, cx);
+    click(bounds, 110., cx);
+    paint(&host, cx);
+    cx.update(|window, app| {
+        window.dispatch_action(Box::new(crate::layout::fold::ToggleFold), app);
+        window.dispatch_action(Box::new(crate::layout::fold::FoldMore), app);
+    });
+    assert!(child.read_with(cx, |v, _| v.folds().is_empty()));
+    host.update(cx, |v, cx| v.set_embeds(Vec::new(), cx));
+    paint(&host, cx);
+    cx.simulate_input("X");
+    assert_eq!(source(&host, cx), format!("X{NOTE}"));
+    assert_eq!(source(&child, cx), "# Head\nbody");
+}
+
+#[gpui::test]
+fn editing_a_repeated_embed_updates_both_live_copies_once(cx: &mut TestAppContext) {
+    let note = format!("{NOTE}\n![[Note#Part]]");
+    let (host, cx) = open(&note, cx);
+    let link = set_embed(&host, cx, "body");
+    let (bounds, first) = embed(&host, cx);
+    let (_, second) = host.read_with(cx, |v, _| v.embed_passage(NOTE.len() + 1)).unwrap();
+    let log = events(&host, cx);
+    click(bounds, 110., cx);
+    paint(&host, cx);
+    cx.simulate_input("!");
+    paint(&host, cx);
+    assert_eq!(source(&first, cx), "body!");
+    assert_eq!(source(&second, cx), "body!");
+    assert_eq!(source(&host, cx), note);
+    let edits =
+        log.borrow().iter().filter(|e| matches!(e, EditorEvent::EmbedEdited { .. })).cloned().collect::<Vec<_>>();
+    assert_eq!(edits, [EditorEvent::EmbedEdited { link, text: "body!".into() }]);
+}
+
+#[gpui::test]
 fn embed_input_undo_escape_and_save_stay_with_the_focused_buffer(cx: &mut TestAppContext) {
     let (host, cx) = open(NOTE, cx);
     focus(&host, cx);
@@ -241,6 +281,28 @@ fn set_mentions(host: &Entity<Editor>, cx: &mut VisualTestContext, mentions: Vec
     host.update(cx, |editor, cx| editor.set_mentions(mentions, cx));
     paint(host, cx);
     paint(host, cx);
+}
+
+#[gpui::test]
+fn changing_note_settings_updates_live_embeds_and_mentions(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    set_embed(&host, cx, "text");
+    set_mentions(&host, cx, mentions(1, "text"));
+    let children = [embed(&host, cx).1, live(&host, cx, "0").unwrap()];
+    host.update(cx, |editor, cx| {
+        editor.set_tab_width(2, cx);
+        editor.set_code_font(Some("Test Mono".into()), cx);
+        editor.set_strict_line_breaks(true, cx);
+        editor.set_html_paste(Some(Rc::new(|| Some("<b>paste</b>".into()))), cx);
+    });
+    for child in children {
+        child.read_with(cx, |editor, _| {
+            assert_eq!(editor.code_font.as_deref(), Some("Test Mono"));
+            assert_eq!(editor.tab_width, 2);
+            assert!(editor.strict_line_breaks);
+            assert_eq!(editor.html_paste.as_ref().unwrap()().as_deref(), Some("<b>paste</b>"));
+        });
+    }
 }
 
 #[gpui::test]

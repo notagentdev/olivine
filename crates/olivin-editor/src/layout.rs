@@ -1498,6 +1498,12 @@ impl Layout {
                 );
                 list::paint_dots(&paragraph.dots, paragraph.line_height, painted);
             }
+            // A fence strip has no shaped text of its own.
+            if paragraph.strip
+                && let Some(label) = &paragraph.label
+            {
+                timed!("label", self.paint_label(label, point(origin.x, top), window, cx));
+            }
             let rows = visible_rows(paragraph, from - origin.y, to - origin.y);
             if let Some(shaped) = &paragraph.shaped {
                 timed!("patches", {
@@ -1545,11 +1551,6 @@ impl Layout {
                         }
                     }
                 });
-                if paragraph.strip
-                    && let Some(label) = &paragraph.label
-                {
-                    self.paint_label(label, point(origin.x, top), window, cx);
-                }
                 let text = Bounds::new(
                     point(origin.x + paragraph.inset, top),
                     size((self.width - paragraph.inset - paragraph.right).max(px(0.)), paragraph.height),
@@ -2209,6 +2210,117 @@ impl Column {
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[gpui::test]
+    fn the_language_is_painted_only_on_the_collapsed_fence(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{move_caret, open, paint};
+        let (view, cx) = open("before\n```rust\nlet a;\n```", cx);
+        crate::timing::take();
+        paint(&view, cx);
+        assert!(crate::timing::count("label") > 0);
+        move_caret(&view, cx, 16);
+        crate::timing::take();
+        paint(&view, cx);
+        assert_eq!(crate::timing::count("label"), 0);
+    }
+
+    #[gpui::test]
+    fn ordinary_blocks_leave_geometry_and_right_clicks_to_the_text(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::ui_tests::open("plain", cx);
+        view.update(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let space = blocks::Space {
+                style: layout.style.as_ref().unwrap(),
+                width: layout.width,
+                font_size: layout.font_size(),
+                line_height: layout.line_height(),
+                mode: Mode::LivePreview,
+                caret: blocks::Caret { cursor: 0, selection: None, extra: &[] },
+            };
+            let click = blocks::Click {
+                point: Point::default(),
+                bounds: Bounds::default(),
+                own: None,
+                button: MouseButton::Right,
+                modifiers: Modifiers::default(),
+                mode: space.mode,
+                offset: 0,
+            };
+            let mut state = blocks::State::default();
+            for source in ["plain", "- list", "> quote", "> [!success] title", "***", "```rs\ncode\n```", "![[note]]"] {
+                let syntax = olivin_markdown::syntax(source);
+                let line = &syntax.lines[0];
+                let owner = blocks::owner_of(&syntax, line);
+                assert!(blocks::typed(&syntax, source, &mut state, "x", 0..0, space.mode).is_none());
+                assert_eq!(blocks::caret_at(owner, line, &mut state, &space, 0), None, "{source}");
+                assert_eq!(blocks::offset_at(owner, line, &mut state, &space, click.point), None);
+                assert_eq!(blocks::rects(owner, line, &mut state, &space, &line.range), None);
+                assert_eq!(blocks::click(owner, line, &mut state, &click), blocks::Answer::Pass);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn mixed_size_wraps_keep_their_hit_limits_and_visible_patch_geometry(cx: &mut gpui::TestAppContext) {
+        let source = format!("intro\n\n`code` <small>{}</small> tail\n\n```\na\n```", "word ".repeat(90));
+        let (view, cx) = crate::ui_tests::open(&source, cx);
+        view.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let paragraph = &layout.paragraphs[2];
+            let line = &paragraph.shaped.as_ref().unwrap().line;
+            let height = paragraph.line_height;
+            assert!(matches!(line, crate::html::TextLine::Mixed(_)));
+            assert!(paragraph.height > height);
+            assert_eq!(line.position_for_index(usize::MAX, height), None);
+            assert_eq!(line.object_baseline(usize::MAX, height), None);
+            assert!(line.closest_index_for_position(point(px(900.), px(0.)), height).is_err());
+            let origin = Point::default();
+            assert!(layout.selection_rects(2..2, origin).is_empty());
+            for p in &layout.paragraphs {
+                let len = p.text_end - p.start;
+                for (start, end) in [(0, len), (1, len.saturating_sub(1)), (0, 0)] {
+                    assert_eq!(
+                        layout.paragraph_rects(p, start, end, origin, true, 0..usize::MAX),
+                        layout.paragraph_rects_reference(p, start, end, origin, true)
+                    );
+                }
+            }
+            let viewport = paragraph.top + height;
+            let patches = layout.patch_rects(origin, viewport);
+            assert!(!patches.is_empty());
+            assert_eq!(patches, layout.patch_rects_reference(origin, viewport));
+        });
+    }
+
+    #[gpui::test]
+    fn a_block_caret_crosses_wraps_but_not_hard_breaks(cx: &mut gpui::TestAppContext) {
+        let text = format!("{}\nnext", "body ".repeat(80));
+        let (view, cx) = crate::ui_tests::open(&text, cx);
+        view.update(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let newline = text.find('\n').unwrap();
+            let wrap = (0..newline).find(|&at| layout.caret(at).y < layout.caret(at + 1).y).unwrap();
+            let (origin, width) = layout.block_caret(wrap, wrap + 1);
+            assert_eq!(origin.y, layout.caret(wrap + 1).y);
+            assert!(width > px(0.));
+            assert_eq!(layout.block_caret(newline, newline + 1), (layout.caret(newline), px(8.)));
+            assert!(!layout.blocks_extra_caret(point(px(0.), layout.height() + px(1.))));
+            let from = layout.caret(0);
+            let to = layout.caret(text.len());
+            let mut backwards = layout.rectangle(to, from);
+            backwards.reverse();
+            assert_eq!(backwards.len(), layout.rectangle(from, to).len());
+            assert!(backwards.len() > 2);
+        });
+    }
+
+    #[test]
+    fn an_unpainted_layout_leaves_regular_typing_and_clicks_to_the_editor() {
+        let mut layout = Layout::default();
+        assert!(layout.typed("> [!success] Title", "a", 14..14).is_none());
+        assert_eq!(layout.click(Point::default(), MouseButton::Left, Modifiers::default()), blocks::Answer::Pass);
+        assert!(layout.selection_rects(0..1, Point::default()).is_empty());
+    }
 
     #[test]
     fn the_link_at_an_offset() {
