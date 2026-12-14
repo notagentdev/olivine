@@ -3994,6 +3994,21 @@ mod ui_tests {
         assert_eq!(text(&view, cx), "<t<typed A>able>x\n\nbody");
     }
 
+    #[gpui::test]
+    fn unicode_input_in_a_probe_replaces_the_selection_in_one_undo_step(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        focus(&view, cx);
+        select(&view, cx, 1..6);
+        paint(&view, cx);
+        cx.simulate_input("🦦");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "<<typed 🦦>>x\n\nbody");
+        assert_eq!(caret(&view, cx), "<<typed 🦦>".len());
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), PROBE_NOTE);
+        assert_eq!(selection(&view, cx), Some(1..6));
+    }
+
     /// Place 4: the block answers where a caret move may land.
     #[gpui::test]
     fn a_block_answers_where_a_caret_move_may_land(cx: &mut TestAppContext) {

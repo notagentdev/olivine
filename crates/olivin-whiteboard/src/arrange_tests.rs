@@ -121,6 +121,26 @@ fn a_box_selects_the_cards_it_touches(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reverse_shift_marquee_keeps_each_card_once_for_shift_click(cx: &mut TestAppContext) {
+    let (view, cx) = open(pair(), cx);
+    place(&view, cx, camera());
+    let a = at(camera(), Vec2::new(50., 50.));
+    click(&view, cx, a);
+    let from = at(camera(), Vec2::new(420., 140.));
+    let to = at(camera(), Vec2::new(-20., -20.));
+    cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::shift());
+    cx.simulate_mouse_move(to, Some(MouseButton::Left), Modifiers::shift());
+    paint(&view, cx);
+    cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::shift());
+    paint(&view, cx);
+    assert_eq!(selected(&view, cx), ["a", "b"]);
+    shift_click(&view, cx, a);
+    assert_eq!(selected(&view, cx), ["b"]);
+    drag(&view, cx, from, at(camera(), Vec2::new(401., -20.)));
+    assert!(selected(&view, cx).is_empty(), "the box misses b by one unit");
+}
+
+#[gpui::test]
 fn space_turns_a_card_drag_into_a_board_drag(cx: &mut TestAppContext) {
     let (doc, one, _) = board();
     let (view, cx) = open(doc, cx);
@@ -442,6 +462,19 @@ fn a_moved_card_snaps_to_the_edges_and_middles_of_other_cards(cx: &mut TestAppCo
     place(&view, cx, camera());
     drag(&view, cx, at(camera(), Vec2::new(330.0, 30.0)), at(camera(), Vec2::new(55.0, 30.0)));
     assert_eq!(rect_of(&view, cx, "b").min.x, 20.0, "the middles line up, five units short of it");
+}
+
+#[gpui::test]
+fn resizing_snaps_only_the_dragged_edge_inside_the_limit(cx: &mut TestAppContext) {
+    let (view, cx) = open(pair(), cx);
+    set(&view, cx, objects());
+    for (x, expected) in [(107., 100.), (57., 50.), (58., 58.), (108., 108.)] {
+        view.update(cx, |v, cx| v.set_doc(pair(), cx));
+        place(&view, cx, camera());
+        click(&view, cx, at(camera(), Vec2::new(350., 50.)));
+        drag(&view, cx, at(camera(), Vec2::new(300., 20.)), at(camera(), Vec2::new(x, 35.)));
+        assert_eq!(rect_of(&view, cx, "b"), r(expected, 0., 400. - expected, 100.), "at {x}");
+    }
 }
 
 #[gpui::test]

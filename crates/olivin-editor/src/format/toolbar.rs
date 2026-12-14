@@ -25,7 +25,11 @@ pub(super) fn block(text: &str, sel: &Range<usize>, kind: &str) -> Option<Change
     let after = if sel.end < span_at(text, sel.end).end { nl } else { "" };
     let (open, body, close) = match kind {
         "callout" => (format!("> [!note]{nl}> "), body.replace('\n', "\n> "), String::new()),
-        "table" => ("| ".into(), body.replace('\n', "<br>"), format!(" |  |{nl}| --- | --- |{nl}|  |  |")),
+        "table" => (
+            "| ".into(),
+            body.replace("\r\n", "<br>").replace('\n', "<br>"),
+            format!(" |  |{nl}| --- | --- |{nl}|  |  |"),
+        ),
         "---" => (format!("---{nl}"), body.to_owned(), String::new()),
         fence => (format!("{fence}{nl}"), body.to_owned(), format!("{nl}{fence}")),
     };
