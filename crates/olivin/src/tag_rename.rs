@@ -150,6 +150,16 @@ enum Outcome {
 
 type ResultOfNote = Result<Outcome, String>;
 
+#[test]
+fn tag_changes_reject_non_notes_without_editing_them() {
+    let fixture = crate::ui_tests::Fixture::new(&[("a.txt", "#before")]);
+    let vault = Vault::open(&fixture.root).unwrap();
+    let change = Change { from: "before".into(), to: Some("after".into()) };
+    let path = VaultPath::new("a.txt").unwrap();
+    assert_eq!(change.apply(&vault, &path, false, None).err().as_deref(), Some("not a regular vault file"));
+    assert_eq!(crate::ui_tests::disk(&fixture, "a.txt"), "#before");
+}
+
 impl Change {
     fn apply(&self, vault: &Vault, path: &VaultPath, open: bool, snapshot: Option<(&Snapshots, u64)>) -> ResultOfNote {
         let file = path.to_fs(vault.root());

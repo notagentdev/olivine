@@ -827,6 +827,9 @@ fn the_theme_is_chosen(cx: &mut TestAppContext) {
         assert!(row.top() >= bottom, "separate row for {name}");
         bottom = row.bottom();
     }
+    reveal(cx, "settings-theme-system");
+    click_on(cx, "settings-theme-system");
+    assert_eq!(theme_mode(cx), ThemeMode::System);
     reveal(cx, "settings-theme-light");
     click_on(cx, "settings-theme-light");
     assert_eq!(theme_mode(cx), ThemeMode::Light);
@@ -1654,14 +1657,21 @@ fn update_links_controls_renames_in_the_file_tree(cx: &mut TestAppContext) {
 #[gpui::test]
 fn new_notes_go_where_the_setting_says(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[], &[]);
-    let view = open_settings(cx, &setup);
+    open_settings(cx, &setup);
     section(cx, "files");
     click_on(cx, "settings-new-same");
     assert_eq!(config(cx, &setup).new_notes, NewNotePlace::SameFolder);
+    press(cx, "escape");
+    open_settings(cx, &setup);
+    section(cx, "files");
     click_on(cx, "settings-new-folder");
     type_in(cx, "new-folder", "Inbox");
     assert_eq!(config_file(&setup)["new_notes"], json!({"place": "folder", "folder": "Inbox"}));
     assert_eq!(config(cx, &setup).new_notes, NewNotePlace::Folder(crate::ui_tests::path("Inbox")));
+    press(cx, "escape");
+    let view = open_settings(cx, &setup);
+    section(cx, "files");
+    assert_eq!(view.read_with(cx, |v, cx| v.text(FieldId::NewFolder, cx)), "Inbox");
     assert!(!marked(cx, &view, FieldId::NewFolder));
 
     type_in(cx, "new-folder", "../outside");
@@ -1692,13 +1702,24 @@ fn attachments_write_each_variant(cx: &mut TestAppContext) {
     section(cx, "files");
     click_on(cx, "settings-attachments-same");
     assert_eq!(config(cx, &setup).attachments, AttachmentPlace::SameFolder);
+    press(cx, "escape");
+    open_settings(cx, &setup);
+    section(cx, "files");
     click_on(cx, "settings-attachments-sub");
     type_in(cx, "attachments-sub", "assets");
     assert_eq!(config(cx, &setup).attachments, AttachmentPlace::Subfolder("assets".into()));
+    press(cx, "escape");
+    let view = open_settings(cx, &setup);
+    section(cx, "files");
+    assert_eq!(view.read_with(cx, |v, cx| v.text(FieldId::AttachSub, cx)), "assets");
     click_on(cx, "settings-attachments-folder");
     type_in(cx, "attachments-folder", "Files/Images");
     assert_eq!(config(cx, &setup).attachments, AttachmentPlace::Folder(crate::ui_tests::path("Files/Images")));
     assert_eq!(config_file(&setup)["attachments"], json!({"place": "folder", "folder": "Files/Images"}));
+    press(cx, "escape");
+    let view = open_settings(cx, &setup);
+    section(cx, "files");
+    assert_eq!(view.read_with(cx, |v, cx| v.text(FieldId::AttachFolder, cx)), "Files/Images");
     click_on(cx, "settings-attachments-vault");
     assert_eq!(config(cx, &setup).attachments, AttachmentPlace::VaultRoot);
 }
@@ -2111,6 +2132,22 @@ fn agents_remove_needs_two_clicks_and_resets_when_pointer_leaves(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn renaming_a_replaced_agent_reloads_the_new_profile_instead(cx: &mut TestAppContext) {
+    let (agents, cx) = setup_agents(cx);
+    let mut initial = Agents::starter().unwrap();
+    initial.enabled = false;
+    initial.save_to(&agents.agents_file).unwrap();
+    let view = open_agents_section(cx, &agents);
+    let mut replacement = Agents::starter().unwrap();
+    replacement.enabled = false;
+    replacement.profiles[0].name = "replacement".into();
+    replacement.save_to(&agents.agents_file).unwrap();
+    type_in(cx, "agent-name-0", "stale");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].name, "replacement");
+    assert!(cx.read(|app| view.read(app).agent_drawn_texts_for_test(app)).iter().any(|s| s == "replacement"));
+}
+
+#[gpui::test]
 fn agents_remove_does_not_remove_a_replacement_profile(cx: &mut TestAppContext) {
     let (agents, cx) = setup_agents(cx);
     let mut initial = Agents::starter().expect("starter");
@@ -2176,6 +2213,11 @@ fn agents_rules_add_validate_deduplicate_and_remove(cx: &mut TestAppContext) {
     type_in(cx, "agent-rule-0-ask", bad);
     assert_eq!(cx.read(|app| view.read(app).agent_rule_error_for_test(0, RuleList::Ask)), Some(expected_reason));
     assert!(Agents::load_from(&agents.agents_file).profiles[0].ask.is_empty());
+
+    type_in(cx, "agent-rule-0-ask", "  ");
+    assert_eq!(cx.read(|app| view.read(app).agent_rule_error_for_test(0, RuleList::Ask)), None);
+    type_in(cx, "agent-rule-0-ask", "files.write(Notes/**)");
+    assert_eq!(Agents::load_from(&agents.agents_file).profiles[0].ask, ["files.write(Notes/**)"]);
 
     // Clicking the cross of a rule chip removes the rule.
     click_on(cx, "settings-agent-rule-remove-0-deny-0");

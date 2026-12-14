@@ -446,6 +446,26 @@ impl Workspace {
 }
 
 #[cfg(test)]
+#[gpui::test]
+fn dropping_past_the_last_visible_dock_icon_appends_the_panel(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{Fixture, bounds, opening, repaint, start};
+    use gpui::{Modifiers, MouseButton};
+    let fixture = Fixture::new(&[]);
+    let (_, cx) = start(cx, &fixture, opening(&fixture));
+    cx.simulate_resize(gpui::size(px(1500.), px(800.)));
+    repaint(cx);
+    let source = bounds(cx, "right-tab-outline").center();
+    let last = bounds(cx, "right-tab-footnotes");
+    let target = gpui::point(last.right() - px(2.), last.center().y);
+    cx.simulate_mouse_down(source, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(source + gpui::point(px(1.), px(0.)), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    assert!(bounds(cx, "right-tab-outline").center().x > bounds(cx, "right-tab-footnotes").center().x);
+}
+
+#[cfg(test)]
 impl Workspace {
     /// The frames that aimed a drag; a frame without one adds nothing.
     pub(crate) fn drag_work_for_test(&self) -> u64 {

@@ -48,6 +48,24 @@ fn docx_cache_reuses_text_until_size_or_modified_time_changes() {
 }
 
 #[test]
+fn cache_write_and_removal_errors_do_not_lose_extracted_text() {
+    let dir = tempdir().unwrap();
+    let cache = TextCache::new(dir.path());
+    let path = VaultPath::new("mini.docx").unwrap();
+    let file = path.to_fs(dir.path());
+    docx(&file, "résumé");
+    fs::create_dir_all(cache.cache_file(&path)).unwrap();
+    cache.forget(&path);
+    let image = VaultPath::new("broken.png").unwrap();
+    let broken = image.to_fs(dir.path());
+    fs::write(&broken, "not an image").unwrap();
+    let files = [(path.clone(), file), (image, broken)];
+    let kinds = ExtractKinds { images: true, ..OFFICE };
+    assert_eq!(cache.read_all(&files, kinds, None, &AtomicBool::new(false)), [(path, "résumé".into())]);
+    assert_eq!(cache.reads.load(Ordering::Relaxed), 2);
+}
+
+#[test]
 fn disabled_kinds_and_cancel_skip_extraction() {
     let dir = tempdir().unwrap();
     let cache = TextCache::new(dir.path());

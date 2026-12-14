@@ -242,6 +242,16 @@ mod tests {
     }
 
     #[test]
+    fn deleting_an_embedded_block_removes_its_hidden_marker() {
+        let text = "café ^b\r\n";
+        let block = part(text, Some("^b")).unwrap();
+        assert!(block.replace(text, "changed ^other").is_none());
+        let (replacement, next) = block.replace(text, "").unwrap();
+        assert!(replacement.is_empty());
+        assert_eq!(next.shown("").as_deref(), Some(""));
+    }
+
+    #[test]
     fn a_block_id_shows_its_paragraph() {
         let text = "one\n\ntwo\nmore ^b\n\nthree";
         let (_dir, session) = vault(&[("b.md", text)]);

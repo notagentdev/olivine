@@ -32,6 +32,26 @@ fn archive_command_moves_blocks_once_and_undo_restores_source(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn archive_rejects_non_notes_and_appends_to_existing_markdown(cx: &mut TestAppContext) {
+    let source = "- [x] Done\n- [ ] Keep";
+    let f = Fixture::new(&[("a.md", source), ("Log.md", "Previous")]);
+    let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
+    let ws = workspace(cx, &root);
+    let cmd = super::super::COMMANDS.iter().find(|c| c.id == "tasks:archive-done").unwrap();
+    for (target, expected, log) in [("Log.png", source, "Previous"), ("Log.md", "- [ ] Keep", "Previous\n- [x] Done")] {
+        let editor = ws.update(cx, |w, cx| {
+            w.set_settings_file(f.dir.path().join("settings.json"), cx);
+            w.settings.as_mut().unwrap().1.tasks.insert("archive_target".into(), target.into());
+            w.note_for_test().unwrap().clone()
+        });
+        cx.update(|window, app| window.dispatch_action((cmd.action)(), app));
+        repaint(cx);
+        cx.read(|app| assert_eq!(editor.read(app).text(), expected));
+        assert_eq!(std::fs::read_to_string(f.root.join("Log.md")).unwrap(), log);
+    }
+}
+
+#[gpui::test]
 fn completing_recurrence_archives_only_the_closed_copy(cx: &mut TestAppContext) {
     let source = "- [ ] A 🔁 every day 📅 2024-01-01\n  detail\n- [ ] B";
     let f = Fixture::new(&[("a.md", source)]);

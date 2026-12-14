@@ -454,6 +454,19 @@ fn context_tools(text: &str, selected: bool) -> Vec<Button> {
     }
     items
 }
+#[test]
+fn context_actions_follow_selection_and_list_syntax() {
+    let ids = |text, selected| context_tools(text, selected).into_iter().map(|b| b.id).collect::<Vec<_>>();
+    let list = ids("Heading\r\n  12) café", true);
+    assert!(list.iter().any(|id| id == "editor:renumber-list"));
+    assert!(list.iter().any(|id| id == "toolbar:to-table"));
+    assert!(!list.iter().any(|id| id == "toolbar:extract"));
+    let table = ids("| A | B |", false);
+    assert!(table.iter().any(|id| id == "toolbar:to-list"));
+    assert!(table.iter().any(|id| id == "toolbar:extract"));
+    assert!(!table.iter().any(|id| id == "toolbar:to-table" || id == "editor:renumber-list"));
+}
+
 fn palette_kind(id: &str) -> Option<bool> {
     match id {
         "toolbar:font" => Some(true),

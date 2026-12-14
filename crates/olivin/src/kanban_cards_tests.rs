@@ -11,6 +11,15 @@ fn a_card_link_opens_the_requested_note_in_a_new_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_card_link_can_replace_the_current_tab(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Résumé.md", "# 二")]);
+    let (ws, cx) = open(cx, &fixture);
+    emit(&active(&ws, cx), KanbanEvent::OpenLink { target: "Résumé#二".into(), new_tab: false }, cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Résumé.md"));
+    cx.read(|app| assert_eq!(ws.read(app).tabs.len(), 1));
+}
+
+#[gpui::test]
 fn copying_a_link_twice_reuses_the_existing_card_id(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD)]);
     let (ws, cx) = open(cx, &fixture);
@@ -27,6 +36,8 @@ fn a_stale_card_address_cannot_create_a_note(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD)]);
     let (ws, cx) = open(cx, &fixture);
     let view = active(&ws, cx);
+    emit(&view, KanbanEvent::CopyCardLink((0, 1)), cx);
+    assert!(status(cx, &ws).is_some());
     emit(&view, KanbanEvent::NewNoteFromCard((0, 1)), cx);
     assert!(!fixture.root.join("Untitled.md").exists());
     cx.read(|app| assert_eq!(view.read(app).board(), &codec::parse(BOARD).unwrap()));
@@ -71,6 +82,11 @@ fn the_board_picker_excludes_plain_notes_and_the_source(cx: &mut TestAppContext)
 fn a_destination_replaced_during_the_move_keeps_the_source_card(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD), ("Other.md", BOARD)]);
     let (ws, cx) = open(cx, &fixture);
+    emit(&active(&ws, cx), KanbanEvent::MoveToBoard((0, 0)), cx);
+    repaint(cx);
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Work.md"), BOARD);
     emit(&active(&ws, cx), KanbanEvent::MoveToBoard((0, 0)), cx);
     repaint(cx);
     fs::write(fixture.root.join("Other.md"), "plain").unwrap();

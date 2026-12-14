@@ -81,6 +81,13 @@ fn children(filter: &mut Filter) -> Option<&mut Vec<Filter>> {
     }
 }
 
+#[test]
+fn a_filter_path_cannot_descend_into_an_expression() {
+    let mut group = Filter::And(vec![Filter::Expr("true".into())]);
+    assert!(at(&mut group, &[0, 0]).is_none());
+    assert!(matches!(at(&mut group, &[0]), Some(Filter::Expr(text)) if text == "true"));
+}
+
 fn at<'a>(mut filter: &'a mut Filter, path: &[usize]) -> Option<&'a mut Filter> {
     for &index in path {
         filter = children(filter)?.get_mut(index)?;

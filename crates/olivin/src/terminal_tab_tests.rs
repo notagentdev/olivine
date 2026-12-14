@@ -30,6 +30,17 @@ fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>
     (ws, cx)
 }
 
+#[gpui::test]
+fn exhausted_terminal_ids_leave_the_current_tab_alone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx) = open(cx, &fixture);
+    ws.update(cx, |ws, _| ws.next_terminal = u32::MAX);
+    let before = titles(cx, &ws);
+    keys(cx, "secondary-shift-`");
+    assert_eq!(titles(cx, &ws), before);
+    ws.read_with(cx, |ws, _| assert_eq!(ws.status.as_deref(), Some("No more terminal IDs are available")));
+}
+
 fn keys(cx: &mut VisualTestContext, keys: &str) {
     cx.simulate_keystrokes(keys);
     repaint(cx);

@@ -1153,3 +1153,56 @@ impl Workspace {
         Ok(json!({}))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_tests::path;
+
+    #[test]
+    fn nested_base_values_keep_types_and_use_the_url_not_its_label() {
+        let url = olivin_bases::expr::UrlValue {
+            address: "https://example.org".into(),
+            display: Some(BaseValue::Text("label".into()).into()),
+        };
+        let values = BaseValue::list([
+            BaseValue::Bool(true),
+            BaseValue::File(path("京都.md")),
+            BaseValue::Url(url),
+            BaseValue::Number(-0.),
+            BaseValue::Number(1.25),
+            BaseValue::Number(f64::INFINITY),
+        ]);
+        let object = BaseValue::Object(vec![("values".into(), values)].into());
+        assert_eq!(
+            base_value_to_json(&object),
+            json!({"values": [true, "京都.md", "https://example.org", 0, 1.25, "inf"]})
+        );
+    }
+
+    #[test]
+    fn property_lists_round_trip_empty_and_repeated_unicode_strings() {
+        let values = json!(["", "東京", "東京"]);
+        assert_eq!(property_to_json(json_to_property(&values).unwrap()), values);
+    }
+
+    #[test]
+    fn graph_nodes_distinguish_tags_from_attachments() {
+        assert_eq!(node_kind_name(NodeKind::Tag), "tag");
+        assert_eq!(node_kind_name(NodeKind::Attachment), "attachment");
+    }
+
+    #[test]
+    fn prepend_keeps_front_matter_on_its_own_lines() {
+        for (tail, expected) in [("\r\nBody", "\r\nIntro\nBody"), ("", "\nIntro\n")] {
+            let front = "---\r\na: 1\r\n---";
+            assert_eq!(prepend_text(&format!("{front}{tail}"), "Intro\n", true), format!("{front}{expected}"));
+        }
+    }
+
+    #[test]
+    fn session_errors_distinguish_collisions_from_other_failures() {
+        assert_eq!(session_err(VaultError::AlreadyExists(path("a.md")).into()).code, ErrorCode::Exists);
+        assert_eq!(session_err(std::io::Error::other("no space").into()).code, ErrorCode::Failed);
+    }
+}

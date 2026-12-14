@@ -118,6 +118,47 @@ fn calendar_export_and_local_refresh_protect_other_feeds(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn caldav_commands_require_an_account_but_scheduled_sync_waits(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |w, cx| {
+        w.set_settings_file(f.dir.path().join("settings.json"), cx);
+        w.settings.as_mut().unwrap().1.task_notes.insert("caldav_minutes".into(), "30".into());
+        w.tasks.caldav_running = true;
+        w.sync_caldav(false, cx);
+        assert!(w.tasks.last_caldav.is_none());
+        w.tasks.caldav_running = false;
+        w.sync_caldav(false, cx);
+        assert!(w.tasks.last_caldav.is_some());
+        assert!(w.status.is_none());
+    });
+    for id in ["tasks:sync-caldav", "tasks:set-caldav-password"] {
+        command(cx, id);
+        ws.update(cx, |w, _| {
+            assert!(w.status.take().unwrap().contains("Set a CalDAV user"));
+            assert!(!w.tasks.caldav_running && w.tasks.dialog.is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn a_completed_focus_interval_is_recorded_only_once_on_resume(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    command(cx, "tasks:open-pomodoro");
+    ws.update(cx, |w, cx| {
+        assert!(w.tasks.pomodoro.start(chrono::DateTime::UNIX_EPOCH, None));
+        w.task_tick(cx);
+        assert_eq!(w.status.as_deref(), Some("Focus complete"));
+        w.task_tick(cx);
+        assert_eq!(w.tasks.history.recent().len(), 1);
+        assert_eq!(w.tasks.pomodoro.phase, olivin_tasks::time::Phase::Short);
+    });
+}
+
+#[gpui::test]
 fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("a.md", "- [ ] Read")]);
     let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });
@@ -135,6 +176,9 @@ fn task_tabs_open_once_and_clock_controls_work(cx: &mut TestAppContext) {
     ] {
         command(cx, id);
     }
+    ws.update(cx, |w, cx| w.refresh_task_tabs(cx));
+    command(cx, "tasks:refresh-ics");
+    repaint(cx);
     cx.read(|app| {
         let ws = ws.read(app);
         assert_eq!(ws.tabs.iter().filter(|tab| matches!(tab.target, Target::Tasks(_))).count(), 8);

@@ -1,6 +1,21 @@
 use super::*;
 
 #[gpui::test]
+fn a_file_cannot_be_used_as_the_parent_of_a_new_base_or_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table}]")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    let parent = path("Report.base");
+    let view = ws.update(cx, |ws, cx| {
+        assert!(ws.new_base_file(Some(&parent), cx).is_none());
+        assert!(ws.status.as_deref().unwrap().contains("cannot create Untitled.base"));
+        active_base(ws).view.clone()
+    });
+    emit(cx, &view, BaseViewEvent::NewNote { place: NotePlace::Folder(Some(parent)), properties: vec![] });
+    assert!(ws.read_with(cx, |ws, _| ws.status.as_deref().unwrap().contains("cannot create note")));
+    assert_eq!(disk(&fixture, "Report.base"), "views: [{type: table}]");
+}
+
+#[gpui::test]
 fn stale_layout_changes_cannot_overwrite_a_different_view(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: table, name: One}, {type: table, name: Two}]")]);
     let (ws, cx) = open(cx, &f, &["Report.base"]);

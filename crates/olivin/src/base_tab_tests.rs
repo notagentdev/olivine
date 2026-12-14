@@ -48,6 +48,21 @@ fn open<'a>(
     (workspace(cx, &root), cx)
 }
 
+#[gpui::test]
+fn a_second_base_copy_keeps_the_loaded_version_even_when_the_file_disappears(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table}]")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    fs::remove_file(fixture.root.join("Report.base")).unwrap();
+    ws.update(cx, |ws, cx| {
+        let (TabKind::Base(copy), save) = ws.build_base(&path("Report.base"), cx) else { panic!() };
+        assert!(copy.file.is_ok());
+        assert!(save.base.is_some());
+        let (TabKind::Base(missing), save) = ws.build_base(&path("gone.base"), cx) else { panic!() };
+        assert!(missing.file.is_err());
+        assert!(save.base.is_none());
+    });
+}
+
 fn active_base(ws: &Workspace) -> &BaseTab {
     let tab = ws.tabs.get(ws.active.expect("active tab")).expect("tab");
     let TabKind::Base(base) = &tab.kind else { panic!("expected a base") };

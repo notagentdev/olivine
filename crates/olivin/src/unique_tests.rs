@@ -93,6 +93,23 @@ fn the_unique_note_uses_the_format_folder_and_template(cx: &mut TestAppContext) 
     TEST_MOMENT.set(None);
 }
 
+#[gpui::test]
+fn missing_template_still_creates_an_empty_unique_note(cx: &mut TestAppContext) {
+    at(10, 30);
+    let fixture = Fixture::new(&[]);
+    configure(&fixture, |config| {
+        config.unique.format = "YYYYMMDDHHmm".into();
+        config.unique.template = VaultPath::new("Missing.md");
+    });
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    command(cx, "Create new unique note");
+    TEST_MOMENT.set(None);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("202401011030.md"));
+    assert_eq!(text(cx, &ws).as_deref(), Some(""));
+}
+
 #[test]
 fn a_minute_goes_on_across_the_end_of_a_day_month_and_year() {
     let moment = |year, month, day, hour, minute| Moment { date: Date { year, month, day }, hour, minute, second: 7 };
@@ -100,5 +117,6 @@ fn a_minute_goes_on_across_the_end_of_a_day_month_and_year() {
     assert_eq!(super::next_minute(moment(2024, 1, 1, 9, 59)), moment(2024, 1, 1, 10, 0));
     assert_eq!(super::next_minute(moment(2024, 2, 28, 23, 59)), moment(2024, 2, 29, 0, 0));
     assert_eq!(super::next_minute(moment(2023, 2, 28, 23, 59)), moment(2023, 3, 1, 0, 0));
+    assert_eq!(super::next_minute(moment(2024, 4, 30, 23, 59)), moment(2024, 5, 1, 0, 0));
     assert_eq!(super::next_minute(moment(2024, 12, 31, 23, 59)), moment(2025, 1, 1, 0, 0));
 }

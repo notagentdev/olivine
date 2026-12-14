@@ -237,6 +237,35 @@ impl Write {
     }
 }
 
+#[test]
+fn a_failed_layout_backup_keeps_the_original_and_can_be_retried() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut layout = LayoutFile::load(dir.path(), "workspace.json", |_| true);
+    let backup = layout.file.with_extension("broken.json");
+    std::fs::write(&layout.file, "broken").unwrap();
+    std::fs::create_dir(&backup).unwrap();
+    layout.backup_broken = true;
+    layout.touch();
+    let stale = layout.write().unwrap();
+    layout.write().unwrap().run().unwrap_err();
+    assert_eq!(std::fs::read_to_string(&layout.file).unwrap(), "broken");
+    assert!(!layout.file.with_extension("json.tmp").exists());
+    std::fs::remove_dir(&backup).unwrap();
+    layout.json = Value::Bool(true);
+    layout.touch();
+    assert!(layout.write().unwrap().run().unwrap());
+    assert!(!stale.run().unwrap());
+    assert_eq!(std::fs::read_to_string(&backup).unwrap(), "broken");
+    assert_eq!(std::fs::read_to_string(&layout.file).unwrap(), "true");
+}
+
+#[test]
+fn empty_layout_groups_have_no_active_tab_and_columns_cannot_skip_zero() {
+    let group = serde_json::json!({"share":1.0, "tabs":[], "active":null, "column":1});
+    assert_eq!(GroupLayout::decode(&group, 0).unwrap().active, None);
+    assert!(Layout::decode(&serde_json::json!({"groups":[group]})).is_none());
+}
+
 impl LayoutFile {
     fn load(folder: &Path, filename: &str, valid: impl FnOnce(&Value) -> bool) -> Self {
         let file = folder.join(filename);

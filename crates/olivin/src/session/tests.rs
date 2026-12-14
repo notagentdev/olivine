@@ -640,6 +640,46 @@ fn rename_refuses_what_the_vault_cannot_hold() {
 }
 
 #[test]
+fn rename_leaves_changed_or_unreadable_backlinks_alone() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "before.md", "target");
+    for name in ["changed.md", "unreadable.md"] {
+        write(dir.path(), name, "See [[before]]");
+    }
+    let mut session = loaded(dir.path());
+    write(dir.path(), "changed.md", "x");
+    fs::write(dir.path().join("unreadable.md"), [0xff]).unwrap();
+    let renamed = session.rename(&path("before.md"), &path("after.md")).unwrap();
+    assert_eq!(renamed.failed.len(), 2);
+    assert!(renamed.failed.iter().any(|(p, why)| p == &path("changed.md") && why.contains("link ranges")));
+    assert!(renamed.failed.iter().any(|(p, _)| p == &path("unreadable.md")));
+    assert_eq!(session.read_note(&path("changed.md")).unwrap(), "x");
+    assert_eq!(session.read_note(&path("after.md")).unwrap(), "target");
+}
+
+#[test]
+fn rename_reports_an_unreadable_moved_note_under_its_new_name() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "before.md", "valid");
+    let mut session = loaded(dir.path());
+    fs::write(dir.path().join("before.md"), [0xff]).unwrap();
+    let renamed = session.rename(&path("before.md"), &path("after.md")).unwrap();
+    assert!(renamed.change.graph);
+    assert_eq!(renamed.failed.len(), 1);
+    assert_eq!(renamed.failed[0].0, path("after.md"));
+    assert_eq!(fs::read(dir.path().join("after.md")).unwrap(), [0xff]);
+}
+
+#[test]
+fn numbered_creation_does_not_retry_an_invalid_parent_as_a_collision() {
+    let dir = tempdir().unwrap();
+    write(dir.path(), "file.md", "not a folder");
+    let mut session = loaded(dir.path());
+    assert!(session.create_numbered(Some(&path("file.md")), "new", "md", "").is_err());
+    assert_eq!(session.read_note(&path("file.md")).unwrap(), "not a folder");
+}
+
+#[test]
 fn rename_reindexes_a_note_changed_behind_the_sessions_back() {
     let dir = tempdir().unwrap();
     write(dir.path(), "target.md", "target\n");

@@ -38,6 +38,14 @@ async fn fetch(url: &str) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
+#[test]
+fn subscriptions_reject_malformed_urls_local_schemes_and_embedded_credentials() {
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    for url in ["not a url", "file:///calendar.ics", "https://user:pass@example.org/tasks.ics"] {
+        assert_eq!(runtime.block_on(fetch(url)), None);
+    }
+}
+
 fn expand(template: &str, event: &ics::Event, subscription: &str) -> String {
     event
         .variables(subscription)

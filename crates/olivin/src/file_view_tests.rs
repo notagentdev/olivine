@@ -166,6 +166,15 @@ fn text_with_the_ending_of_a_picture_is_shown_as_another_file(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn a_broken_epub_shows_the_fault_and_external_open_button(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("broken.epub", "not an archive")]);
+    let (ws, cx) = open(cx, &fixture, &["broken.epub"]);
+    assert_eq!(view(cx, &ws).read_with(cx, |view, _| view.name().to_owned()), "broken.epub");
+    bounds(cx, "file-fault");
+    bounds(cx, "file-open");
+}
+
+#[gpui::test]
 fn the_page_of_another_file_has_its_name_its_size_and_the_button(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     fs::create_dir_all(fixture.root.join("docs")).expect("a folder");
