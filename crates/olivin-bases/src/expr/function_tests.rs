@@ -1,5 +1,217 @@
 use super::Value;
-use super::expr_tests::{Fixture, eq, eval, examples, path};
+use super::expr_tests::{Fixture, eq, errors, eval, examples, path};
+
+#[test]
+fn number_conversion_and_precision_reject_non_finite_or_out_of_range_values() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    examples(
+        &scope,
+        &[
+            ("number(' 0B101 ')", "5"),
+            ("number('0o17')", "15"),
+            ("number('-1.25E+2')", "-125"),
+            ("145.round(-1)", "150"),
+            ("(-0).toFixed(2)", "'0.00'"),
+            ("(-1e22).toFixed(1)", "'-1e+22'"),
+        ],
+    );
+    errors(
+        &scope,
+        &[
+            "number(null)",
+            "number('NaN')",
+            "number('1e999')",
+            "number('0b2')",
+            "1.round(-101)",
+            "2.toFixed(-1)",
+            "1.toFixed(101)",
+        ],
+    );
+}
+
+#[test]
+fn invalid_calls_report_errors_even_for_empty_receivers() {
+    let vault = Fixture::new();
+    errors(
+        &vault.scope(),
+        &[
+            "if(true)",
+            "if(false,1,2,3)",
+            "min()",
+            "max(1,null)",
+            "today(0)",
+            "random(1)",
+            "link(42)",
+            "file(true)",
+            "escapeHTML(null)",
+            "html([])",
+            "image({})",
+            "icon(2)",
+            "now().format()",
+            "now().unknown()",
+            "null.isType(1)",
+            "null.isTruthy(1)",
+            "null.toString(1)",
+            "[].reduce(value)",
+            "[].map()",
+            "[].join(0)",
+            "[].unknown()",
+            "''.containsAll()",
+            "''.repeat(-1)",
+            "''.replace(1,2)",
+            "{}.keys(1)",
+            "{}.unknown()",
+            "file.hasTag()",
+            "file.hasProperty(false)",
+            "file.asLink(1)",
+            "project.linksTo()",
+            "project.asFile(1)",
+            "/a/.matches(1)",
+        ],
+    );
+}
+
+#[test]
+fn empty_containers_are_truthy_but_empty_text_zero_and_errors_are_not() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("[[],{},'',0,-0,null,'0'].map(value.isTruthy())", "[true,true,false,false,false,false,true]"),
+            ("[[],{},'',0,null].map(value.isEmpty())", "[true,true,true,false,true]"),
+        ],
+    );
+    let error = eval(&vault.scope(), "unknown()");
+    assert!(!error.truthy());
+    assert_eq!(error.type_name(), "error");
+    assert!(error.display().contains("unknown"));
+}
+
+#[test]
+fn cell_display_preserves_object_order_and_distinguishes_renderable_types() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    for (source, kind, expected) in [
+        ("-0", "number", "0"),
+        ("{z: 0, a: '東京', z: 2}", "object", "{z: 2, a: 東京}"),
+        ("duration('1y')", "duration", "12M"),
+        ("duration('1M') + duration('1m')", "duration", "1M 60s"),
+        ("file", "file", "notes/sub/Row.md"),
+        ("link('Missing#Part')", "link", "Missing#Part"),
+        ("link(external, 'Site')", "url", "Site"),
+        ("html('<b>ü</b>')", "html", "<b>ü</b>"),
+        ("image(project)", "image", "notes/Project.md"),
+        ("icon('star')", "icon", "star"),
+        ("/図/yu", "regexp", "/図/uy"),
+    ] {
+        eq(&scope, &format!("({source}).isType('{kind}')"), Value::Bool(true));
+        assert_eq!(eval(&scope, source).display(), expected, "{source}");
+    }
+}
+
+#[test]
+fn unicode_text_methods_use_characters_and_word_boundaries() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("'  grüße\\r\\n東京😀  '.trim().reverse()", "'😀京東\\n\\reßürg'"),
+            ("'ÜBER'.lower()", "'über'"),
+            ("'don’t stop-über'.title()", "'Don’t Stop-Über'"),
+            ("'😀東ü'.split('',2)", "['😀','東']"),
+            ("'😀東ü'.slice(-8,-1)", "'😀東'"),
+            ("'a'.slice(2,0)", "''"),
+            ("'😀'.replace('', '-')", "'-😀-'"),
+            ("'ü'.repeat(2.9)", "'üü'"),
+            ("''.repeat(1e20)", "''"),
+            ("'a'.containsAny('b','c') || 'a'.containsAll('a','A')", "false"),
+            ("escapeHTML('東京 & 😀')", "'東京 &amp; 😀'"),
+        ],
+    );
+}
+
+#[test]
+fn regex_replacements_expand_context_optional_groups_and_literal_dollars() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            (r#"'猫ab犬'.replace(/(a)(b)/, "$$:$`:$&:$':$02:$12:$3")"#, "'猫$:猫:ab:犬:b:a2:$3犬'"),
+            ("'b'.replace(/(a)?b/, '<$1>')", "'<>'"),
+            ("'aa-aa'.replace(/a/gy,'x')", "'xx-aa'"),
+            ("'x/y'.replace(/[/]/,'-')", "'x-y'"),
+        ],
+    );
+}
+
+#[test]
+fn regex_split_limits_include_missing_capture_slots() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("'a,b;c'.split(/(,)|(;)/, 5)", "['a',',',null,'b',null]"),
+            ("''.split(/(?:)/)", "[]"),
+            ("''.split(/x/)", "['']"),
+            ("'a,b'.split(/,/,0)", "[]"),
+            ("'😀東'.split(/(?=東)/)", "['😀','東']"),
+        ],
+    );
+}
+
+#[test]
+fn list_callbacks_skip_empty_inputs_and_restore_outer_bindings() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("[].map(unknown()).filter(unknown())", "[]"),
+            ("[3,4].reduce([1].map(acc + value)[0] + value + index, 10)", "20"),
+            ("[0,null,1,'',false,2].filter(value)", "[1,2]"),
+            ("[1,2].slice(1,-2)", "[]"),
+            ("[1,2].slice(-10,99)", "[1,2]"),
+            ("[null,true,project].join('|')", "'|true|My project'"),
+        ],
+    );
+}
+
+#[test]
+fn list_membership_and_sort_use_structural_equality_not_display_labels() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("[project,this,author].unique().join(',')", "'My project'"),
+            ("[this,1].containsAll(project,'1')", "false"),
+            ("[1,true].containsAny('1',0)", "false"),
+            ("[null,{a:2},[1,2],{a:1},[1],[0]].sort()", "[[0],[1],[1,2],{a:1},{a:2},null]"),
+            ("[duration('1M'),duration('30d')].sort()", "[duration('30d'),duration('1M')]"),
+            ("[{x:[1],y:2},{y:2,x:[1]}].unique().length", "1"),
+        ],
+    );
+}
+
+#[test]
+fn links_and_images_use_targets_not_aliases_for_resolution() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("file.hasLink(link('[[logo.png|Logo]]'))", "true"),
+            ("link('missing').linksTo(file)", "false"),
+            ("link(file, 'Row alias').asFile().name", "'Row.md'"),
+            ("link(project, 'New').toString()", "'New'"),
+            ("image(link('[[missing.png|alt]]')).toString()", "'missing.png'"),
+            ("image(file('logo.png')).toString()", "'logo.png'"),
+            ("image(link(external,'Site')).toString()", "'https://obsidian.md'"),
+            ("link(external, 'Site').startsWith('https:')", "true"),
+            ("file.hasTag('#TAG2/SUB')", "true"),
+            ("file.hasTag('tag2/s')", "false"),
+            ("file('logo.png').inFolder('notes')", "false"),
+        ],
+    );
+}
 
 #[test]
 fn global_and_any_functions() {
