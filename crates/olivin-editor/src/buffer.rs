@@ -674,6 +674,25 @@ mod tests {
     }
 
     #[test]
+    fn empty_selection_and_empty_words_are_not_edits() {
+        let mut buffer = Buffer::new(String::new());
+        assert!(!buffer.select_word_at(10));
+        assert!(!buffer.delete_selection());
+        assert!(!buffer.undo());
+    }
+
+    #[test]
+    fn batch_offsets_inside_a_replacement_follow_its_end() {
+        let mut buffer = Buffer::new("abcde".into());
+        assert_eq!(buffer.map_batch_offset(2), 2);
+        buffer.begin_batch(false);
+        buffer.replace_range(1..4, "é");
+        assert_eq!(buffer.map_batch_offset(2), 3);
+        assert_eq!(buffer.map_batch_offset(5), 4);
+        assert_eq!(buffer.map_batch_offset(0), 0);
+    }
+
+    #[test]
     fn new_starts_at_the_top_without_selection() {
         let buffer = buffer("hello");
         assert_eq!(buffer.cursor(), 0);

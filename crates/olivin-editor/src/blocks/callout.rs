@@ -481,6 +481,28 @@ mod tests {
     use super::*;
     use olivin_markdown::syntax::syntax;
 
+    #[test]
+    fn folds_track_edits_above_but_not_replaced_markers_or_skipped_versions() {
+        let mut buffer = Buffer::new("> [!success]- Done\n> body".into());
+        let mut state = State::default();
+        state.begin(&buffer);
+        let key = key(&syntax(buffer.text()).lines[0].prefix[0], 0).unwrap();
+        state.folded.insert(key, false);
+        buffer.insert("é\n");
+        state.begin(&buffer);
+        let shifted = Key { anchor: key.anchor + 3, ..key };
+        assert_eq!(state.folded.get(&shifted), Some(&false));
+        buffer.replace_range(shifted.anchor..shifted.anchor + 1, "x");
+        state.begin(&buffer);
+        assert!(state.folded.is_empty());
+        state.folded.insert(shifted, true);
+        buffer.insert("a");
+        buffer.insert("b");
+        state.begin(&buffer);
+        assert!(state.folded.is_empty());
+        assert_eq!(hue(CalloutKind::Success), Some(Hue::Green));
+    }
+
     fn marked(text: &str) -> bool {
         marked_at(text, 0)
     }

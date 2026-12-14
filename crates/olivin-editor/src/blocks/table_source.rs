@@ -419,6 +419,14 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_splitting_a_codepoint_leaves_the_cell_intact() {
+        let (text, source) = source();
+        let mut grid = cells(&text, &source).unwrap();
+        grid.rows[1][0] = "é".into();
+        assert_eq!(edit(&grid, 1, 0, 0..1, "x"), render(&grid));
+    }
+
+    #[test]
     fn editing_a_cell_writes_the_caret_after_the_text_it_inserted() {
         let (text, source) = source();
         let grid = cells(&text, &source).expect("cells");

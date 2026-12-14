@@ -34,6 +34,7 @@ fn toolbar_commands_dispatch_and_undo(cx: &mut TestAppContext) {
         ("renumber-list", "4. a\n8. b", "1. a\n2. b"),
         ("indent-list", "- a", "\t- a"),
         ("outdent-list", "  - a", "- a"),
+        ("outdent-list", "\t- a", "- a"),
         ("align-left", "a", "<p align=\"left\">a</p>"),
         ("align-right", "a", "<p align=\"right\">a</p>"),
         ("align-center", "a", "<center>a</center>"),
@@ -127,6 +128,9 @@ fn tools_transform_and_undo(cx: &mut TestAppContext) {
     let list = "- A\n  - B\n  - C";
     for (tool, before, after) in [
         (SmartSymbols, "中文abc,你好!", "中文 abc，你好！"),
+        (SmartSymbols, "\"中文\"'你好' `a,b` 3.14", "“中文”‘你好’ `a,b` 3.14"),
+        (SmartSymbols, "“one”、‘two’", "\"one\",'two'"),
+        (MergeLines { separator: " / ".into() }, "字\r\n文", "字 / 文"),
         (InsertBlankLines, "a\nb\n\nc", "a\n\nb\n\nc"),
         (RemoveBlankLines, " a\n\n b ", "a\n b"),
         (SplitLines, "a,\"b,c\"→d", "a\n\"b,c\"\nd"),
@@ -269,6 +273,9 @@ fn wrap_regex_colors_and_read_only(cx: &mut TestAppContext) {
         assert_eq!(v.regex_replace_selection(&edit, cx), Ok(2));
         check(v, "a A", "a! A!");
         assert!(v.regex_replace_selection(&RegexEdit { pattern: "(".into(), ..edit.clone() }, cx).is_err());
+        v.buffer.set_carets(vec![Caret::new(0, 0), Caret::new(2, 2)]);
+        assert!(v.wrap_selection("(", ")", CaretAfter::KeepSelection, cx));
+        check(v, "a A", "(a A)");
         v.buffer.set_carets(vec![Caret::new(2, 3), Caret::new(0, 1)]);
         assert!(v.wrap_selection("(", ")", CaretAfter::KeepSelection, cx));
         check(v, "a A", "(a) (A)");
@@ -290,6 +297,105 @@ fn wrap_regex_colors_and_read_only(cx: &mut TestAppContext) {
         v.command(Cmd::Cycle, cx);
         assert_eq!(v.text(), "a A");
     });
+}
+
+#[test]
+fn invalid_tool_inputs_explain_what_to_select() {
+    for input in [" \n", "- one\ntwo"] {
+        assert_eq!(tools::transform(&TextTool::ListToTable, input).unwrap_err(), "Select a list");
+    }
+    for (open, error) in [("", "Enter both delimiters"), ("[", "No matching text")] {
+        let tool = TextTool::ExtractBetween { open: open.into(), close: "]".into() };
+        assert_eq!(tools::transform(&tool, "[unfinished").unwrap_err(), error);
+    }
+}
+
+#[gpui::test]
+fn wrapping_moves_to_existing_or_inserted_lines(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    view.update(cx, |v, cx| {
+        for (suffix, caret, expected) in [
+            (")", CaretAfter::NextLineStart, 8),
+            (")\n", CaretAfter::NextLineStart, 8),
+            (")", CaretAfter::Offset { lines: -2, columns: 0 }, 1),
+            (")", CaretAfter::Offset { lines: 2, columns: 0 }, 9),
+        ] {
+            v.set_text("a\n字\nb".into(), cx);
+            v.buffer.select(2..2);
+            assert!(v.wrap_selection("(", suffix, caret, cx));
+            assert_eq!(v.text(), format!("a\n(字{suffix}\nb"));
+            assert_eq!(v.cursor(), expected);
+        }
+    });
+}
+
+#[gpui::test]
+fn brush_repeats_last_wrap_or_regex_only_on_selected_text(cx: &mut TestAppContext) {
+    let (view, cx) = open("ab ab", cx);
+    focus(&view, cx);
+    for regex in [false, true] {
+        view.update(cx, |v, cx| {
+            v.set_mode(Mode::Source, cx);
+            v.set_text("ab ab".into(), cx);
+            v.buffer.select(3..5);
+            if regex {
+                v.buffer.set_carets(vec![Caret::new(0, 0), Caret::new(3, 5)]);
+                let edit = RegexEdit {
+                    pattern: "b".into(),
+                    replacement: "!".into(),
+                    global: true,
+                    case_insensitive: false,
+                    multiline: false,
+                };
+                assert_eq!(v.regex_replace_selection(&edit, cx), Ok(1));
+            } else {
+                assert!(v.wrap_selection("(", ")", CaretAfter::KeepSelection, cx));
+            }
+            v.buffer.select(0..0);
+        });
+        dispatch("format-brush", cx);
+        drag(&view, cx, 0..2);
+        assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), if regex { "a! a!" } else { "(ab) (ab)" });
+        dispatch("format-brush", cx);
+        assert!(!view.read_with(cx, |v, _| v.brush_active()));
+    }
+}
+
+#[gpui::test]
+fn brush_preserves_callout_kind_and_does_not_duplicate_a_heading(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    focus(&view, cx);
+    for (before, range, after) in
+        [("word\n> [!tip]\n> x", 0..4, "> [!tip]\n> word\n> [!tip]\n> x"), ("## word\n## x", 3..7, "## word\n## x")]
+    {
+        view.update(cx, |v, cx| {
+            v.set_mode(Mode::Source, cx);
+            v.set_text(before.into(), cx);
+            v.buffer.select(before.len() - 1..before.len());
+        });
+        dispatch("format-brush", cx);
+        drag(&view, cx, range);
+        assert_eq!(view.read_with(cx, |v, _| v.text().to_owned()), after);
+        dispatch("format-brush", cx);
+    }
+}
+
+#[gpui::test]
+fn clear_removes_nested_marks_and_color_around_selection(cx: &mut TestAppContext) {
+    let source = "<font color=\"#123456\">**word**</font>";
+    let (view, cx) = open(source, cx);
+    focus(&view, cx);
+    view.update(cx, |v, cx| {
+        assert!(!v.set_text_color(true, Some("red"), cx));
+        v.buffer.select(0..source.len());
+    });
+    dispatch("format-brush", cx);
+    assert!(view.read_with(cx, |v, _| v.color_brush() == Some((true, "#123456"))));
+    dispatch("format-brush", cx);
+    let start = source.find("word").unwrap();
+    view.update(cx, |v, _| v.buffer.select(start..start + 4));
+    dispatch("clear-formatting", cx);
+    view.update(cx, |v, _| check(v, source, "word"));
 }
 
 fn drag(view: &Entity<Editor>, cx: &mut VisualTestContext, range: Range<usize>) {

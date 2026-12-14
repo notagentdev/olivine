@@ -18,6 +18,7 @@ pub const SLOTS: &[&str] = &[
     "paint_text",
     "bands",
     "bars",
+    "label",
     "patches",
     "rects",
     "text",

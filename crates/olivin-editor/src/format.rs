@@ -131,6 +131,16 @@ pub(crate) struct Change {
 #[derive(Default)]
 struct Splice(Vec<(Range<usize>, String)>);
 
+#[cfg(test)]
+#[test]
+fn selection_edges_inside_replaced_text_snap_outwards() {
+    let mut splice = Splice::default();
+    splice.push(0..0, "# ");
+    splice.push(1..5, "é");
+    assert_eq!(splice.map(3, false), 3);
+    assert_eq!(splice.map(3, true), 5);
+}
+
 impl Splice {
     fn push(&mut self, range: Range<usize>, text: impl Into<String>) {
         self.0.push((range, text.into()));

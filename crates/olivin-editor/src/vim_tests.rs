@@ -281,6 +281,66 @@ fn visual_extends_and_operates_in_both_modes(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn counted_visual_reuses_the_previous_shape_and_toggles_off(cx: &mut TestAppContext) {
+    let (view, cx) = note("abcdef\nghijkl\nmnopqr\nstuvwx", cx);
+    for (keys, range, toggle) in [("v l y 2 v", 0..4, "v"), ("V y 2 V", 0..14, "V"), ("v j l y 2 v", 0..23, "v")] {
+        move_to(&view, cx, 0);
+        press(&view, cx, keys);
+        assert_eq!(selection(&view, cx), Some(range), "{keys}");
+        press(&view, cx, toggle);
+        assert_eq!(mode(&view, cx), Some(VimMode::Normal));
+        assert_eq!(selection(&view, cx), None);
+    }
+    move_to(&view, cx, 4);
+    press(&view, cx, "v 2 h V");
+    assert_eq!(selection(&view, cx), Some(0..7));
+}
+
+#[gpui::test]
+fn word_and_paragraph_motions_stop_at_document_and_macro_boundaries(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\n\ntwo\n\u{c}more", cx);
+    for (from, keys, to) in
+        [(0, "b", 0), (0, "{", 0), (4, "w", 5), (5, "}", 9), (9, "}", 13), (13, "e", 13), (13, "w", 13), (13, "j", 13)]
+    {
+        move_to(&view, cx, from);
+        press(&view, cx, keys);
+        assert_eq!(caret(&view, cx), to, "{keys}");
+    }
+}
+
+#[gpui::test]
+fn exclusive_paragraph_yanks_only_promote_whole_lines(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\ntwo\n\nend", cx);
+    press(&view, cx, "y }");
+    assert_eq!(clipboard(cx), "one\ntwo\n");
+    move_to(&view, cx, 1);
+    press(&view, cx, "y }");
+    assert_eq!(clipboard(cx), "ne\ntwo");
+    press(&view, cx, "P");
+    assert_eq!(caret(&view, cx), 1);
+    assert_eq!(text(&view, cx), "one\ntwone\ntwo\n\nend");
+}
+
+#[gpui::test]
+fn linewise_put_keeps_crlf_and_undo_stops_at_empty_history(cx: &mut TestAppContext) {
+    let (view, cx) = note("one\r\ntwo", cx);
+    press(&view, cx, "G y y p");
+    assert_eq!(text(&view, cx), "one\r\ntwo\r\ntwo");
+    press(&view, cx, "3 u");
+    assert_eq!(text(&view, cx), "one\r\ntwo");
+}
+
+#[gpui::test]
+fn invalid_operator_pairs_and_empty_motions_do_not_delete(cx: &mut TestAppContext) {
+    let (view, cx) = note("word", cx);
+    press(&view, cx, "g l d y d k d h");
+    assert_eq!(text(&view, cx), "word");
+    assert_eq!(caret(&view, cx), 0);
+    press(&view, cx, "c h");
+    assert_eq!(mode(&view, cx), Some(VimMode::Insert));
+}
+
+#[gpui::test]
 fn escape_cancels_pending_commands_and_u_undoes_one_or_more(cx: &mut TestAppContext) {
     let (view, cx) = note("abcdef", cx);
     press(&view, cx, "d 2 escape l");

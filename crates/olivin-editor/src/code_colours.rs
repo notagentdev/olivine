@@ -223,6 +223,31 @@ struct Block {
     running: Option<bool>,
 }
 
+#[test]
+fn an_empty_fence_does_not_schedule_colouring_until_code_is_added() {
+    let mut block = Block { language: Some("rust".into()), ..Block::default() };
+    let empty = olivin_markdown::syntax::syntax("```rust\n```");
+    assert!(block.matches(&empty, 0, 0));
+    assert!(block.snapshot("```rust\n```").is_none());
+    let filled = olivin_markdown::syntax::syntax("```rust\nfn f() {}\n```");
+    assert!(!block.matches(&filled, 0, 0));
+}
+
+#[test]
+fn folded_code_retains_colours_unless_buffer_versions_were_skipped() {
+    let mut cache = Cache::default();
+    let mut buffer = Buffer::new("```rust\n```".into());
+    cache.advance(&buffer);
+    cache.blocks.insert(0, Block::default());
+    cache.begin();
+    cache.end(std::slice::from_ref(&(0..buffer.text().len())));
+    assert!(cache.blocks.contains_key(&0));
+    buffer.insert("a");
+    buffer.insert("b");
+    cache.advance(&buffer);
+    assert!(cache.blocks.is_empty());
+}
+
 impl Block {
     fn matches(&self, syntax: &Syntax, index: usize, start: usize) -> bool {
         if self.dirty {

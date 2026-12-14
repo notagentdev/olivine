@@ -245,6 +245,30 @@ impl Folds {
     }
 }
 
+#[test]
+fn fold_splices_map_inside_replacements_and_preserve_a_terminal_heading() {
+    assert!(Splice::between("é", "é").is_none());
+    let change = Splice::between("éabc", "éxc").unwrap();
+    assert_eq!(change.map(3), 2);
+    assert_eq!(change.map(5), 4);
+    let mut fold = Fold { start: 0, head_end: 3, hidden: 4..6, terminal_heading: true };
+    fold.remap(&Splice::new("# A\nx\n", 6..6, "abc"));
+    assert_eq!(fold.hidden, 4..10);
+}
+
+#[test]
+fn collapsed_crlf_rows_are_skipped_but_can_be_selected() {
+    let text = "# A\r\nx\r\n# B";
+    let syntax = olivin_markdown::syntax::syntax(text);
+    let mut folds = Folds::default();
+    folds.replace(vec![Fold { start: 0, head_end: 3, hidden: 5..8, terminal_heading: false }]);
+    assert_eq!(folds.vertical_end(6, false), 3);
+    assert_eq!(folds.vertical_end(6, true), 6);
+    let mut rows = Vec::new();
+    each_visible_line(&syntax, text, folds.hidden(), |line, range| rows.push((line, range)));
+    assert_eq!(rows, [(0, 0..4), (2, 8..11)]);
+}
+
 fn properties_end(syntax: &Syntax, len: usize) -> usize {
     syntax
         .lines

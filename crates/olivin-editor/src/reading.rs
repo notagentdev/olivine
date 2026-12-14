@@ -92,6 +92,13 @@ fn follows(syntax: &Syntax, offset: usize) -> bool {
         .any(|span| matches!(span.kind, SpanKind::Link { .. } | SpanKind::FootnoteRef) && span.range.contains(&offset))
 }
 
+#[test]
+fn a_stale_hover_past_the_new_end_no_longer_follows_a_link() {
+    let source = "[text](page)";
+    assert!(follows(&olivin_markdown::syntax(source), 2));
+    assert!(!follows(&olivin_markdown::syntax(""), 2));
+}
+
 impl Editor {
     /// The pointer over the text: a hand over a link, an arrow elsewhere.
     pub(crate) fn cursor_style(&self) -> CursorStyle {

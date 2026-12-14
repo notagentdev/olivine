@@ -1074,6 +1074,13 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_with_no_area_keeps_its_placeholder() {
+        let intrinsic = Some(size(px(400.), px(100.)));
+        assert_eq!(picture(Some(px(0.)), None, intrinsic, px(700.)), None);
+        assert_eq!(picture(None, Some(px(-1.)), intrinsic, px(700.)), None);
+    }
+
+    #[test]
     fn a_picture_is_drawn_at_the_size_its_note_asks_for() {
         let column = px(700.);
         assert_eq!(

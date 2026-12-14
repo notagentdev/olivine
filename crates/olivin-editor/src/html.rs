@@ -706,6 +706,24 @@ fn each_tag<T>(text: &str, mut visit: impl FnMut(usize, html_block::Tagged<'_>) 
     None
 }
 
+#[test]
+fn invalid_colours_and_empty_or_self_closing_inline_tags_have_no_style() {
+    assert_eq!(rgb("#xyz"), None);
+    assert_eq!(rgb("#1234"), None);
+    assert!(tag("<img src=' '>").is_none());
+    assert!(tag("<b/>").is_none());
+}
+
+#[test]
+fn link_hit_testing_skips_malformed_text_and_earlier_anchors() {
+    let source = "< <b>one</b> <a href='one'>x</a><a href='two'>y</a>";
+    let at = source.find('y').unwrap();
+    let link = link_at(source, at).unwrap();
+    assert_eq!(link.target, "two");
+    assert_eq!(link.range, at..at + 1);
+    assert!(link_at(source, 0).is_none());
+}
+
 /// GPUI shapes one font size per line. Only lines with small HTML text need
 /// separate shapes; they share the ordinary line height and baseline.
 #[derive(Clone)]
