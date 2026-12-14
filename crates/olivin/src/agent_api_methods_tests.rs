@@ -1,6 +1,62 @@
 use super::*;
 
 #[gpui::test]
+fn host_methods_reject_each_missing_required_argument(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let profile = full_profile();
+    for def in methods() {
+        if matches!(def.name, "app.methods" | "app.access" | "events.subscribe") {
+            continue;
+        }
+        for missing in def.params.iter().filter(|param| param.required) {
+            let args = def
+                .params
+                .iter()
+                .filter(|p| p.required && p.name != missing.name)
+                .map(|p| (p.name.to_owned(), json!("a.md")))
+                .collect();
+            let error = call_host(cx, &ws, &profile, def.name, args).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidParams, "{} without {}", def.name, missing.name);
+        }
+    }
+}
+
+#[gpui::test]
+fn patch_rejects_an_empty_search_without_mutating_the_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "😀")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args =
+        params(&[("path", json!("a.md")), ("old", json!("")), ("new", json!("replacement")), ("all", json!(true))]);
+    let error = call_host(cx, &ws, &full_profile(), "files.patch", args).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidParams);
+    assert_eq!(disk(&fixture, "a.md"), "😀");
+}
+
+#[gpui::test]
+fn moving_a_folder_into_itself_leaves_its_notes_in_place(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("A/one.md", "note")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("from", json!("A")), ("to", json!("A/nested"))]);
+    let error = call_host(cx, &ws, &full_profile(), "files.move", args).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Failed);
+    assert_eq!(disk(&fixture, "A/one.md"), "note");
+}
+
+#[gpui::test]
+fn appending_to_an_empty_file_does_not_insert_a_leading_newline(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("path", json!("a.md")), ("text", json!("一\r\n"))]);
+    call_host(cx, &ws, &full_profile(), "files.append", args).unwrap();
+    assert_eq!(disk(&fixture, "a.md"), "一\r\n");
+}
+
+#[gpui::test]
 fn every_host_method_rejects_unknown_arguments(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));

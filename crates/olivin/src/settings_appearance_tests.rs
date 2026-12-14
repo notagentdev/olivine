@@ -1,6 +1,22 @@
 use super::*;
 
 #[gpui::test]
+fn font_size_buttons_stop_at_both_limits(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"font_size":29})));
+    open_settings(cx, &setup);
+    section(cx, "appearance");
+    reveal(cx, "settings-font-size-more");
+    for _ in 0..2 {
+        click_on(cx, "settings-font-size-more");
+        assert_eq!(saved(&setup)["font_size"], 30);
+    }
+    for _ in 0..21 {
+        click_on(cx, "settings-font-size-less");
+    }
+    assert_eq!(saved(&setup)["font_size"], 10);
+}
+
+#[gpui::test]
 fn changing_theme_preserves_custom_accent_and_typefaces(cx: &mut TestAppContext) {
     let (setup, cx) = setup_from(
         cx,
