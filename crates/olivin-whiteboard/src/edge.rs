@@ -114,6 +114,7 @@ mod tests {
         assert_eq!(port(rect, Side::Bottom), Vec2::new(50.0, 60.0));
         assert_eq!(port(rect, Side::Left), Vec2::new(0.0, 30.0));
         assert_eq!(opposite(Side::Top), Side::Bottom);
+        assert_eq!(opposite(Side::Bottom), Side::Top);
         assert_eq!(opposite(Side::Left), Side::Right);
         assert_eq!(opposite(opposite(Side::Right)), Side::Right);
     }

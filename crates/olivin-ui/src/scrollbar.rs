@@ -299,6 +299,32 @@ mod tests {
     }
 
     #[gpui::test]
+    fn shrinking_content_cancels_the_grab_even_if_it_grows_again(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let extent = Rc::new(std::cell::Cell::new(px(800.)));
+        let read = extent.clone();
+        let offset = Rc::new(std::cell::Cell::new(px(0.)));
+        let write = offset.clone();
+        let source = ScrollSource::custom(
+            move |_| (Bounds::new(Point::default(), size(px(200.), px(200.))), read.get(), px(0.)),
+            move |distance, _| write.set(distance),
+        );
+        let (view, cx) =
+            cx.add_window_view(|_, _| View { source, axis: Axis::Vertical, uniform: None, extent: px(800.) });
+        cx.simulate_resize(size(px(200.), px(200.)));
+        let layout = paint(&view, cx).unwrap();
+        cx.simulate_mouse_down(layout.thumb.center(), MouseButton::Left, Modifiers::none());
+        extent.set(px(100.));
+        assert!(paint(&view, cx).is_none());
+        extent.set(px(800.));
+        let target = paint(&view, cx).unwrap().track.center();
+        cx.simulate_mouse_move(target, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(offset.get(), px(0.));
+    }
+
+    #[gpui::test]
     fn custom_offset_pages_and_drags(cx: &mut TestAppContext) {
         let offset = Rc::new(std::cell::Cell::new(px(0.)));
         let read = offset.clone();

@@ -26,6 +26,57 @@ fn r(x: f32, y: f32, width: f32, height: f32) -> Rect {
     Rect::from_origin_size(Vec2::new(x, y), Vec2::new(width, height))
 }
 
+#[test]
+fn proportional_top_resize_centres_width_and_keeps_bottom_fixed() {
+    let start = r(0., 0., 200., 100.);
+    assert_eq!(select::resize(start, Handle::Top, Vec2::new(0., -50.), true), r(-50., -50., 300., 150.));
+    assert_eq!(select::resize(start, Handle::TopLeft, Vec2::new(-100., 0.), true), r(-100., -50., 300., 150.));
+    let tiny = select::resize(start, Handle::TopLeft, Vec2::new(300., 300.), false);
+    assert_eq!(tiny.max, start.max);
+    assert_eq!(tiny.size(), Vec2::new(MIN_NODE_SIZE, MIN_NODE_SIZE));
+}
+
+#[test]
+fn only_visible_cards_attract_the_top_resize_handle() {
+    let snap = snap::Snap {
+        targets: &[r(500., 11., 50., 50.), r(100., 10., 50., 50.)],
+        view: r(0., 0., 300., 300.),
+        zoom: 1.,
+        grid: false,
+        objects: true,
+    };
+    let (rect, guides) = snap.sizing(r(0., 11., 70., 70.), Handle::Top);
+    assert_eq!(rect, r(0., 10., 70., 71.));
+    assert_eq!(guides.len(), 1);
+}
+
+#[test]
+fn shift_toggles_only_the_pressed_card() {
+    let mut ids = vec!["one".to_owned()];
+    assert!(select::card_press(&mut ids, "two", true));
+    assert_eq!(ids, ["one", "two"]);
+    assert!(select::card_press(&mut ids, "one", true));
+    assert_eq!(ids, ["two"]);
+}
+
+#[gpui::test]
+fn hovering_a_handle_shows_its_resize_axis(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(50., 50.)));
+    for (x, y, cursor) in [
+        (0., 0., CursorStyle::ResizeUpLeftDownRight),
+        (100., 0., CursorStyle::ResizeUpRightDownLeft),
+        (0., 25., CursorStyle::ResizeLeftRight),
+        (25., 0., CursorStyle::ResizeUpDown),
+        (25., 25., CursorStyle::Arrow),
+    ] {
+        cx.simulate_mouse_move(at(camera(), Vec2::new(x, y)), None, Modifiers::none());
+        assert_eq!(view.read_with(cx, |v, _| v.cursor), cursor);
+    }
+}
+
 /// Nothing snaps, and nothing is locked.
 fn plain() -> BoardSettings {
     BoardSettings { snap_to_grid: false, snap_to_objects: false, read_only: false }

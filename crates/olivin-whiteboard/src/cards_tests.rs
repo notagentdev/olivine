@@ -344,6 +344,22 @@ fn a_narrowed_file_card_shows_its_part_and_the_text_of_that_part(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn copying_one_card_omits_incoming_and_outgoing_links(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    doc.add_edge(&one, &two).unwrap();
+    doc.add_edge(&two, &one).unwrap();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    click(&view, cx, at(camera(), Vec2::new(50., 50.)));
+    cx.update(|window, cx| view.update(cx, |v, cx| v.rename_group(window, cx)));
+    assert_eq!(label_editing(&view, cx), None);
+    view.update(cx, |v, cx| v.duplicate_selection(cx));
+    let after = board_of(&view, cx);
+    assert_eq!(after.nodes.len(), 3);
+    assert_eq!(after.edges.len(), 2);
+}
+
+#[gpui::test]
 fn duplicate_selection_copies_the_cards_and_the_link_between_them(cx: &mut TestAppContext) {
     let (mut doc, one, two) = board();
     let link = doc.add_edge(&one, &two).unwrap_or_default();
@@ -453,6 +469,13 @@ fn a_read_only_board_changes_nothing_but_jumps_and_opens(cx: &mut TestAppContext
     keys(&view, cx, "secondary-a");
     cx.update(|window, cx| view.update(cx, |view, cx| view.create_group(Vec2::new(400.0, 400.0), window, cx)));
     cx.update(|window, cx| view.update(cx, |view, cx| view.rename_group(window, cx)));
+    cx.update(|window, cx| {
+        view.update(cx, |v, cx| {
+            v.edit_card(window, cx);
+            v.add_card_at(Vec2::ZERO, window, cx);
+            v.add_file_card("Notes/Ideas.md".to_owned(), cx);
+        })
+    });
     cx.update(|_, cx| view.update(cx, |view, cx| view.add_file_card_at("Notes/Ideas.md".to_owned(), Vec2::ZERO, cx)));
     cx.update(|_, cx| view.update(cx, |view, cx| view.add_web_card("example.org", Vec2::ZERO, cx)));
     cx.update(|_, cx| view.update(cx, |view, cx| view.set_card_file("text", "Notes/Ideas.md".to_owned(), cx)));

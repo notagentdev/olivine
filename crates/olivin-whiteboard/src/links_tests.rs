@@ -201,6 +201,25 @@ fn select_all_selects_the_cards_and_no_link(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hovering_reveals_handles_and_dragging_the_start_keeps_the_destination(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    let three = doc.add_text_node(rect_at(0., 200.), "three");
+    let id = across(&mut doc, &one, &two);
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    cx.simulate_mouse_move(at(camera(), Vec2::new(150., 50.)), None, Modifiers::none());
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.hover.clone()), Some(id));
+    assert!(links_of(&view, cx).is_empty());
+    drag(&view, cx, at(camera(), Vec2::new(100., 50.)), at(camera(), Vec2::new(50., 290.)));
+    let doc = board_of(&view, cx);
+    let edge = &doc.edges[0];
+    assert_eq!(edge.from_node, three);
+    assert_eq!(edge.from_side, Some(Side::Bottom));
+    assert_eq!(edge.to_node, two);
+}
+
+#[gpui::test]
 fn dragging_the_end_of_a_link_moves_that_end_to_the_card_under_it(cx: &mut TestAppContext) {
     let (mut doc, one, two) = board();
     let three = doc.add_text_node(rect_at(200.0, 200.0), "three");

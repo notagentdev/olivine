@@ -76,6 +76,27 @@ fn cards_have_width_title_properties_covers_and_open(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn grouped_cards_use_file_and_image_covers_but_not_invalid_hex(cx: &mut TestAppContext) {
+    let mut view = View { kind: Some("cards".into()), ..View::default() };
+    view.set_option_number("cardSize", 160.);
+    view.set_option_text("image", "cover");
+    let mut data = result(
+        &["cover"],
+        vec![
+            row("A.md", vec![Value::File(path("A.PNG"))]),
+            row("B.md", vec![Value::Image("https://example.org/b.png".into())]),
+            row("C.md", vec![Value::Text("#xyz".into())]),
+        ],
+    );
+    data.grouped = true;
+    let (_base, cx) = open(view, data, cx);
+    assert!(cx.debug_bounds("base-cover:A.md").unwrap().top() >= px(32.));
+    assert!(cx.debug_bounds("base-cover:B.md").is_some());
+    assert!(cx.debug_bounds("base-card:C.md").is_some());
+    assert!(cx.debug_bounds("base-cover:C.md").is_none());
+}
+
+#[gpui::test]
 fn frame_builds_only_visible_cards(cx: &mut TestAppContext) {
     let view = View { kind: Some("cards".into()), ..View::default() };
     let rows = (0..10_000).map(|i| row(&format!("{i}.md"), vec![Value::Text(format!("Card {i}"))])).collect();

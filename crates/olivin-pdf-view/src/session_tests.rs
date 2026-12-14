@@ -3,6 +3,10 @@ use gpui::{Entity, TestAppContext};
 use lopdf::{EncryptionState, EncryptionVersion, Object, Permissions, Stream, dictionary};
 
 fn fixture(count: usize, encrypted: bool) -> Vec<u8> {
+    fixture_height(count, encrypted, 200)
+}
+
+fn fixture_height(count: usize, encrypted: bool, height: i32) -> Vec<u8> {
     let mut pdf = lopdf::Document::with_version("1.6");
     let pages = pdf.new_object_id();
     let font = pdf.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
@@ -20,7 +24,7 @@ fn fixture(count: usize, encrypted: bool) -> Vec<u8> {
     pdf.objects.insert(
         pages,
         dictionary! {"Type"=>"Pages", "Kids"=>kids, "Count"=>count as i64,
-        "MediaBox"=>vec![0.into(),0.into(),100.into(),200.into()]}
+        "MediaBox"=>vec![0.into(),0.into(),100.into(),height.into()]}
         .into(),
     );
     let chapter =
@@ -50,6 +54,37 @@ fn reader(bytes: Vec<u8>, cx: &mut TestAppContext) -> Entity<PdfView> {
     reader.update(cx, |view, cx| refresh(view, Vec2::new(100., 200.), cx));
     cx.run_until_parked();
     reader
+}
+
+#[gpui::test]
+fn oversized_inputs_and_page_surfaces_have_distinct_errors(cx: &mut TestAppContext) {
+    let view = reader(vec![0; 200 * 1024 * 1024 + 1], cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(v.error.as_deref(), Some("PDF exceeds the 200 MiB limit"));
+        open(v, fixture_height(1, false, 70_000), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.error.as_deref(), Some("Invalid or oversized PDF page surface"));
+        assert!(v.session.image(0).is_none());
+    });
+}
+
+#[gpui::test]
+fn reopening_discards_pending_rasters_and_failed_opens(cx: &mut TestAppContext) {
+    let view = reader(fixture(1, false), cx);
+    view.update(cx, |v, cx| {
+        assert!(v.session.thumbnail(0, cx).is_none());
+        open(v, vec![], cx);
+        open(v, fixture(2, false), cx);
+    });
+    cx.run_until_parked();
+    view.read_with(cx, |v, _| {
+        assert!(v.error.is_none());
+        assert_eq!(v.session.pages().len(), 2);
+        assert!(v.session.thumbnails.is_empty());
+        assert!(v.session.image(0).is_some());
+    });
 }
 
 #[gpui::test]

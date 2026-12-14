@@ -117,6 +117,76 @@ fn resize_groups_summary_and_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn paste_validates_typed_columns_and_clears_empty_fields(cx: &mut TestAppContext) {
+    use olivin_bases::expr::DateValue;
+    use olivin_vault::{Date, Moment};
+    let date = Date { year: 2026, month: 8, day: 2 };
+    let mut view = View::default();
+    view.set_option_text("rowHeight", "extra-tall");
+    let rows = vec![
+        row(
+            "A.md",
+            vec![
+                text("old"),
+                Value::Bool(false),
+                Value::list([text("old")]),
+                Value::Date(DateValue::midnight(date)),
+                Value::Date(DateValue::from_moment(Moment { date, hour: 1, minute: 2, second: 0 })),
+            ],
+        ),
+        row("B.md", vec![Value::Null; 5]),
+    ];
+    let (base, cx) = open(view, result(&["title", "ready", "tags", "day", "start"], rows), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "\ttrue\tα, , β\t2026-08-03\t2026-08-03T11:30\r\nnext\tbad\tfoo\tbad\tbad".into(),
+        ))
+    });
+    key(&base, cx, "secondary-v");
+    let values = log
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            BaseViewEvent::SetProperty { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            None,
+            Some(PropertyValue::Checkbox(true)),
+            Some(PropertyValue::List(vec!["α".into(), "β".into()])),
+            Some(PropertyValue::Date("2026-08-03".into())),
+            Some(PropertyValue::DateTime("2026-08-03T11:30".into())),
+            Some(PropertyValue::Text("next".into())),
+            Some(PropertyValue::List(vec!["foo".into()]))
+        ]
+    );
+    key(&base, cx, "right right secondary-c");
+    assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().unwrap().text()).as_deref(), Some("old"));
+}
+
+#[gpui::test]
+fn context_menu_replaces_an_unrelated_selection(cx: &mut TestAppContext) {
+    let (base, cx) =
+        open(View::default(), result(&["title"], vec![row("A.md", vec![text("A")]), row("B.md", vec![text("B")])]), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    let position = center(cx, "base-cell-1-0");
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    paint(&base, cx);
+    key(&base, cx, "tab q secondary-q");
+    assert_eq!(selection(&base, cx).unwrap().head, at(1, 0));
+    assert!(
+        matches!(log.borrow().as_slice(),[BaseViewEvent::Menu{menu:BaseMenu::Files(files),..}] if files==&[path("B.md")])
+    );
+}
+
+#[gpui::test]
 fn selection_shortcuts(cx: &mut TestAppContext) {
     let mut results = result(&["note.name", "score", "ready"], plain_rows(42));
     results.grouped = true;

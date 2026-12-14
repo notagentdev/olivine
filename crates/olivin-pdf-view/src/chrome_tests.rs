@@ -84,6 +84,35 @@ impl<'a> Reader<'a> {
 }
 
 #[gpui::test]
+fn find_refreshes_when_the_document_pages_change(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.keys("secondary-f h i");
+    assert_eq!(r.read(|v| v.find.len()), 3);
+    r.view.update(r.cx, |v, cx| crate::session::open(v, vec![], cx));
+    r.paint();
+    assert!(r.read(|v| v.find.is_empty()));
+    r.view.update(r.cx, |v, cx| crate::session::open(v, document(), cx));
+    r.cx.run_until_parked();
+    r.paint();
+    assert_eq!(r.read(|v| v.find.len()), 3);
+}
+
+#[gpui::test]
+fn sidebar_remembers_outline_and_outside_click_dismisses_display(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.click("Sidebar");
+    r.click("Outline");
+    r.click("Sidebar");
+    r.click("Sidebar");
+    assert!(r.cx.debug_bounds("section-0").is_some());
+    r.click("Display");
+    r.click("Sidebar");
+    assert!(!r.read(|v| v.chrome.display));
+    r.cx.update(|w, cx| r.view.update(cx, |v, cx| fit_height(v, w, cx)));
+    assert_eq!(r.read(|v| v.zoom), Zoom::FitHeight);
+}
+
+#[gpui::test]
 fn toolbar_page_zoom_history_and_display(cx: &mut TestAppContext) {
     let mut r = Reader::new(cx);
     r.click("page-field");

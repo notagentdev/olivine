@@ -83,14 +83,67 @@ impl Ui<'_> {
     fn drag(&mut self, from: &'static str, to: &'static str) {
         let a = self.center(from);
         let b = self.center(to);
-        let m = Modifiers::none();
-        self.cx.simulate_mouse_move(a, None, m);
-        self.cx.simulate_mouse_down(a, MouseButton::Left, m);
-        self.cx.simulate_mouse_move(point(a.x + px(10.), a.y), MouseButton::Left, m);
-        self.cx.simulate_mouse_move(b, MouseButton::Left, m);
-        self.cx.simulate_mouse_up(b, MouseButton::Left, m);
+        drag_between(self.cx, a, b);
         self.paint();
     }
+}
+
+fn drag_between(cx: &mut VisualTestContext, a: Point<Pixels>, b: Point<Pixels>) {
+    let m = Modifiers::none();
+    cx.simulate_mouse_move(a, None, m);
+    cx.simulate_mouse_down(a, MouseButton::Left, m);
+    cx.simulate_mouse_move(point(a.x + px(10.), a.y), MouseButton::Left, m);
+    cx.simulate_mouse_move(b, MouseButton::Left, m);
+    cx.simulate_mouse_up(b, MouseButton::Left, m);
+}
+
+#[gpui::test]
+fn dragging_between_boards_transfers_cards_and_whole_lanes(cx: &mut TestAppContext) {
+    use gpui::{AppContext, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+    struct Pair(Entity<KanbanView>, Entity<KanbanView>);
+    impl Render for Pair {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .size_full()
+                .flex()
+                .child(div().w(px(800.)).h_full().child(self.0.clone()))
+                .child(div().w(px(800.)).h_full().child(self.1.clone()))
+        }
+    }
+    cx.update(|app| {
+        olivin_ui::init(app);
+        olivin_editor::init(app);
+    });
+    let (pair, cx) = cx.add_window_view(|_, cx| {
+        let mut left = sample();
+        left.lanes.pop();
+        let mut right = sample();
+        right.lanes[0].cards.clear();
+        Pair(
+            cx.new(|cx| KanbanView::new(left, Settings::default(), cx)),
+            cx.new(|cx| KanbanView::new(right, Settings::default(), cx)),
+        )
+    });
+    let viewport = size(px(1600.), px(840.));
+    cx.simulate_resize(viewport);
+    let paint =
+        |cx: &mut VisualTestContext| cx.draw(point(px(0.), px(0.)), viewport, |_, _| AnyView::from(pair.clone()));
+    paint(cx);
+    let card = cx.debug_bounds("card-0-0").unwrap().center();
+    let footer = cx.debug_bounds("foot-1").unwrap().center();
+    drag_between(cx, card, footer);
+    paint(cx);
+    pair.read_with(cx, |pair, cx| {
+        assert_eq!(pair.0.read(cx).board.lanes[0].cards.len(), 1);
+        assert_eq!(pair.1.read(cx).board.lanes[1].cards[0].status, 'x');
+    });
+    let header = point(card.x, cx.debug_bounds("head-1").unwrap().center().y);
+    let lane = cx.debug_bounds("lane-1").unwrap().center();
+    drag_between(cx, header, lane);
+    pair.read_with(cx, |pair, cx| {
+        assert!(pair.0.read(cx).board.lanes.is_empty());
+        assert!(pair.1.read(cx).board.lanes[1].cards[0].text.starts_with("Ant"));
+    });
 }
 
 #[gpui::test]
@@ -106,6 +159,16 @@ fn wheel_and_track_scroll_a_lane_and_the_board(cx: &mut TestAppContext) {
     let (lane, board) = ui.entity.read_with(ui.cx, |view, _| {
         (view.board_state.stacks.get(&(0, String::new())).unwrap().clone(), view.board_state.scroll.clone())
     });
+    let start = ui.center("card-0-0");
+    let bounds = board.bounds();
+    let m = Modifiers::none();
+    ui.cx.simulate_mouse_down(start, MouseButton::Left, m);
+    ui.cx.simulate_mouse_move(point(start.x + px(20.), start.y), MouseButton::Left, m);
+    ui.cx.simulate_mouse_move(point(bounds.right() - px(4.), start.y), MouseButton::Left, m);
+    assert!(board.offset().x < px(0.));
+    ui.cx.simulate_mouse_move(point(bounds.left() + px(4.), start.y), MouseButton::Left, m);
+    ui.cx.simulate_mouse_up(start, MouseButton::Left, m);
+    assert_eq!(board.offset().x, px(0.));
     for (scroll, horizontal) in [(lane, false), (board, true)] {
         let area = scroll.bounds();
         let delta = if horizontal { point(px(-10000.), px(0.)) } else { point(px(0.), px(-10000.)) };
@@ -324,6 +387,98 @@ fn tag_host_actions_and_archive(cx: &mut TestAppContext) {
     assert_eq!(ui.board().archive.len(), 2);
 }
 #[gpui::test]
+fn archive_separator_respects_board_override(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.settings.insert("append-archive-date".into(), true.into());
+    let mut ui = open(
+        board,
+        Settings {
+            archive_with_date: true,
+            append_archive_date: true,
+            archive_date_separator: "|".into(),
+            archive_date_format: "123".into(),
+            ..Default::default()
+        },
+        cx,
+    );
+    ui.card_menu("Archive card");
+    let board = ui.board();
+    assert_eq!(board.settings["append-archive-date"], true);
+    assert!(board.archive[0].text.ends_with("| 123"));
+}
+
+#[gpui::test]
+fn add_lane_leaves_table_and_find_shortcut_opens_search(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.click("table");
+    ui.click("add-list");
+    assert_eq!(ui.board().format, BoardFormat::Board);
+    ui.keys("escape secondary-f");
+    assert!(ui.cx.debug_bounds("cancel").is_some());
+    ui.keys("escape");
+    assert!(ui.cx.debug_bounds("search").is_some());
+}
+
+#[gpui::test]
+fn linked_card_moves_metadata_out_of_the_reader_and_previews_the_page(cx: &mut TestAppContext) {
+    use olivin_kanban::{
+        projection::LinkedPage,
+        settings::{DateColor, MetadataKey, MetadataPosition},
+    };
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "[[Linked#Part]] #gh #gh2 @{2000-03-16} [rank:: 1] 🔼".into();
+    board.lanes[0].cards[1].text = "Ant @@{14:30} 🔽".into();
+    let mut ui = open(
+        board,
+        Settings {
+            move_task_metadata: true,
+            card_colors: true,
+            move_tags: true,
+            move_dates: true,
+            show_relative_date: true,
+            inline_metadata_position: MetadataPosition::Footer,
+            date_colors: vec![DateColor {
+                is_before: true,
+                is_today: true,
+                is_after: true,
+                color: Some("#ff0000".into()),
+                ..Default::default()
+            }],
+            metadata_keys: vec![
+                MetadataKey {
+                    metadata_key: "owner".into(),
+                    label: "Person".into(),
+                    contains_markdown: true,
+                    ..Default::default()
+                },
+                MetadataKey { metadata_key: "area".into(), label: "Area".into(), ..Default::default() },
+            ],
+            ..Default::default()
+        },
+        cx,
+    );
+    let mut page = LinkedPage::default();
+    page.yaml.insert("owner".into(), "Alex".into());
+    page.yaml.insert("area".into(), "Garden".into());
+    ui.entity.update(ui.cx, |v, cx| v.set_linked_pages([("Linked".into(), page)].into(), cx));
+    ui.paint();
+    ui.entity.read_with(ui.cx, |v, cx| {
+        let text = v.board_state.readers[&((0, 0), String::new())].read(cx).text();
+        assert_eq!(text.split_whitespace().collect::<Vec<_>>(), ["[[Linked#Part]]", "**Person:**", "Alex"]);
+        for (c, color) in v.board.lanes[0].cards.iter().zip([super::theme(cx).warning, super::theme(cx).success]) {
+            let facts = super::project(c, &v.settings);
+            assert_eq!(super::card_color(&facts, &v.settings, cx), Some(color));
+        }
+    });
+    let p = ui.cx.debug_bounds("reader-0-0").unwrap().origin + point(px(10.), px(10.));
+    ui.cx.simulate_mouse_move(p, None, Modifiers::secondary_key());
+    ui.paint();
+    assert!(ui.entity.read_with(ui.cx, |v, _| v.board_state.hovered.as_ref().unwrap().1.secondary));
+    ui.cx.simulate_click(p, Modifiers::secondary_key());
+    assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked#Part".into(), new_tab: true }));
+}
+
+#[gpui::test]
 fn card_bar_prefers_first_rule_then_priority(cx: &mut TestAppContext) {
     use olivin_kanban::settings::TagColor;
     let mut board = sample();
@@ -362,7 +517,7 @@ fn swimlanes_fold_and_change_tags_and_priority_on_drop(cx: &mut TestAppContext) 
     let mut board = sample();
     board.lanes[0].cards[0].text = "First #a 🔼".into();
     board.lanes[0].cards[1].text = "Second #b 🔽".into();
-    let mut ui = open(board, Settings::default(), cx);
+    let mut ui = open(board, Settings { lane_wrap: true, ..Default::default() }, cx);
     ui.click("Swimlanes");
     ui.click("Tag");
     assert_eq!(ui.board().settings["olivin-swimlanes"], "tag");
@@ -501,6 +656,28 @@ fn nested_task_and_link(cx: &mut TestAppContext) {
     ui.paint();
     assert_eq!(ui.events.borrow().last(), Some(&KanbanEvent::OpenLink { target: "Linked".into(), new_tab: true }));
 }
+#[gpui::test]
+fn external_reader_link_opens_in_the_browser(cx: &mut TestAppContext) {
+    let mut board = sample();
+    board.lanes[0].cards[0].text = "[Docs](https://example.org/docs)".into();
+    let ui = open(board, Settings::default(), cx);
+    let p = ui.cx.debug_bounds("reader-0-0").unwrap().origin + point(px(10.), px(10.));
+    ui.cx.simulate_click(p, Modifiers::none());
+    assert_eq!(ui.cx.opened_url().as_deref(), Some("https://example.org/docs"));
+}
+
+#[gpui::test]
+fn daily_note_setting_inserts_a_link_in_the_card_editor(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings { link_date_to_daily_note: true, ..Default::default() }, cx);
+    ui.click("add-0");
+    ui.input("When @");
+    ui.click("15");
+    ui.keys("enter");
+    let board = ui.board();
+    let text = &board.lanes[0].cards[2].text;
+    assert!(text.starts_with("When @[[") && text.ends_with("-15]]"), "{text}");
+}
+
 #[gpui::test]
 fn calendar_and_time_menu_keyboard_and_triggers(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings::default(), cx);

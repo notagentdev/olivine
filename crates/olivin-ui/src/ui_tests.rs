@@ -16,6 +16,12 @@ use gpui::{
 
 use super::*;
 
+#[test]
+fn pixel_conversion_preserves_fractional_negative_positions() {
+    let position = Vec2::new(-1.25, 30.5);
+    assert_eq!(to_vec2(to_point(position)), position);
+}
+
 const VIEW_WIDTH: f32 = 200.0;
 const VIEW_HEIGHT: f32 = 200.0;
 
