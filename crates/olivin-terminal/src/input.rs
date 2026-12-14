@@ -179,6 +179,7 @@ pub fn key_to_bytes_with_options(event: &KeyEvent, app_cursor_mode: bool, option
         }
         "pageup" => return Some(b"\x1b[5~".to_vec()),
         "pagedown" => return Some(b"\x1b[6~".to_vec()),
+        "insert" => return Some(b"\x1b[2~".to_vec()),
         "delete" => return Some(b"\x1b[3~".to_vec()),
         "f1" => return Some(b"\x1bOP".to_vec()),
         "f2" => return Some(b"\x1bOQ".to_vec()),
@@ -388,6 +389,52 @@ mod tests {
             key: key.to_string(),
             key_char: None,
             modifiers: KeyModifiers { control: true, ..Default::default() },
+        }
+    }
+
+    #[test]
+    fn legacy_special_keys_send_terminal_sequences() {
+        for (key, expected) in [
+            ("enter", "\r"),
+            ("return", "\r"),
+            ("kp_enter", "\r"),
+            ("tab", "\t"),
+            ("escape", "\x1b"),
+            ("backspace", "\x7f"),
+            ("home", "\x1b[H"),
+            ("end", "\x1b[F"),
+            ("pageup", "\x1b[5~"),
+            ("pagedown", "\x1b[6~"),
+            ("delete", "\x1b[3~"),
+            ("insert", "\x1b[2~"),
+            ("f1", "\x1bOP"),
+            ("f2", "\x1bOQ"),
+            ("f3", "\x1bOR"),
+            ("f4", "\x1bOS"),
+            ("f5", "\x1b[15~"),
+            ("f6", "\x1b[17~"),
+            ("f7", "\x1b[18~"),
+            ("f8", "\x1b[19~"),
+            ("f9", "\x1b[20~"),
+            ("f10", "\x1b[21~"),
+            ("f11", "\x1b[23~"),
+            ("f12", "\x1b[24~"),
+        ] {
+            assert_eq!(key_to_bytes(&event(key, None, false), false).as_deref(), Some(expected.as_bytes()), "{key}");
+        }
+        assert_eq!(key_to_bytes(&with_mods("tab", None, true, false, false), false).unwrap(), b"\x1b[Z");
+    }
+
+    #[test]
+    fn application_mode_changes_only_unmodified_arrow_sequences() {
+        for (key, suffix) in [("up", 'A'), ("down", 'B'), ("right", 'C'), ("left", 'D')] {
+            for (app, prefix) in [(false, '['), (true, 'O')] {
+                assert_eq!(
+                    key_to_bytes(&event(key, None, false), app).unwrap(),
+                    format!("\x1b{prefix}{suffix}").as_bytes()
+                );
+                assert_eq!(key_to_bytes(&ctrl_event(key), app).unwrap(), format!("\x1b[1;5{suffix}").as_bytes());
+            }
         }
     }
 

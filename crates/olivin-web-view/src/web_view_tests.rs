@@ -323,13 +323,29 @@ fn native_messages_update_state_and_emit_events(cx: &mut TestAppContext) {
     assert!(cx.update(|_, cx| page.read(cx).loading()));
     message(&send, WebViewEvent::Address("file:///a".to_owned()));
     message(&send, WebViewEvent::Address("https://redirect.example".to_owned()));
-    message(&send, WebViewEvent::Title("Redirect".to_owned()));
-    message(&send, WebViewEvent::Loading(false));
+    for _ in 0..2 {
+        message(&send, WebViewEvent::Title("Redirect".to_owned()));
+        message(&send, WebViewEvent::Loading(false));
+    }
     cx.run_until_parked();
     assert_eq!(
         events.borrow().as_slice(),
         ["Loading(true)", r#"Address("https://redirect.example")"#, r#"Title("Redirect")"#, "Loading(false)",]
     );
+}
+
+#[gpui::test]
+fn closing_a_page_disconnects_native_callbacks_even_with_a_popup_queued(cx: &mut TestAppContext) {
+    let (send, receive) = async_channel::unbounded();
+    let calls = Calls::default();
+    let page = cx.new(|cx| fake(cx, calls.clone(), receive));
+    cx.run_until_parked();
+    send.try_send(NativeMessage::Open("https://late.example".to_owned())).unwrap();
+    drop(page);
+    cx.update(|_| {});
+    cx.run_until_parked();
+    assert!(send.is_closed());
+    assert_eq!(calls.borrow().as_slice(), [Call::Drop]);
 }
 
 #[gpui::test]

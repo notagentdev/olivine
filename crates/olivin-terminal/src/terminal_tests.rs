@@ -85,6 +85,33 @@ fn wait_exit(events: &Receiver<TerminalEvent>) -> TerminalEvent {
 }
 
 #[test]
+fn missing_program_fails_at_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let program = temp.path().join("missing shell.exe");
+    let result = Terminal::spawn(options(&temp, program.to_string_lossy().into_owned(), &[]));
+    assert!(matches!(result, Err(crate::TerminalError::Spawn(reason)) if !reason.is_empty()));
+}
+
+#[test]
+fn exit_drains_final_output_and_leaves_a_resizable_grid() {
+    let Some(shell) = shell() else { return };
+    let temp = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let args = &["-c", "read value; echo received-$value; exit 7"];
+    #[cfg(windows)]
+    let args = &["/D", "/Q", "/V:ON", "/C", "set /p value= & echo received-!value!& exit 7"];
+    let (terminal, events) = Terminal::spawn(options(&temp, shell, args)).unwrap();
+    terminal.send_input("done\r");
+    assert_eq!(wait_exit(&events), TerminalEvent::Exit(Some(7)));
+    assert!(contains_row(&terminal, |row| row == "received-done"));
+    terminal.send_input("ignored\r");
+    terminal.kill();
+    terminal.resize(TerminalSize { cols: 0, rows: 0, ..TerminalSize::default() });
+    assert_eq!(terminal.with_content(|term| (term.columns(), term.screen_lines())), (2, 1));
+    assert_eq!(terminal.exited(), Some(Some(7)));
+}
+
+#[test]
 fn echo_reaches_grid_and_resize_changes_grid() {
     let Some(shell) = shell() else { return };
     let temp = tempfile::tempdir().unwrap();

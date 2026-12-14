@@ -91,10 +91,6 @@ fn toolbar_page_zoom_history_and_display(cx: &mut TestAppContext) {
     assert_eq!(r.read(|v| v.chrome.page.value.clone()), "2");
     r.keys("enter");
     assert_eq!(r.read(surface::current_page), Some(1));
-    r.click("page-field");
-    r.keys("0 enter");
-    r.click("page-field");
-    r.keys("1 escape");
     r.click("Back");
     assert_eq!(r.read(surface::current_page), Some(0));
     r.click("Forward");
@@ -106,15 +102,35 @@ fn toolbar_page_zoom_history_and_display(cx: &mut TestAppContext) {
     r.click("Display");
     r.keys("escape");
     assert!(!r.read(|v| v.chrome.display));
-    for option in
-        ["Fit height", "Fit width", "Two pages, odd left", "Two pages, even left", "Single page", "Adapt to theme"]
-    {
+    for (option, zoom, spread) in [
+        ("Fit height", Zoom::FitHeight, Spread::Single),
+        ("Fit width", Zoom::FitWidth, Spread::Single),
+        ("Two pages, odd left", Zoom::FitWidth, Spread::OddLeft),
+        ("Two pages, even left", Zoom::FitWidth, Spread::EvenLeft),
+        ("Single page", Zoom::FitWidth, Spread::Single),
+        ("Adapt to theme", Zoom::FitWidth, Spread::Single),
+    ] {
         r.click("Display");
         assert!(r.read(|v| v.chrome.display));
         r.click(option);
         assert!(!r.read(|v| v.chrome.display), "{option}");
+        assert_eq!(r.read(|v| (v.zoom, v.spread)), (zoom, spread), "{option}");
     }
     assert!(r.read(|v| v.options.adapt_to_theme));
+}
+
+#[gpui::test]
+fn invalid_or_cancelled_page_numbers_do_not_navigate(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.click("page-field");
+    r.keys("2 enter");
+    for keys in ["0 enter", "9 9 9 enter", "1 escape"] {
+        r.click("page-field");
+        r.keys(keys);
+        assert_eq!(r.read(surface::current_page), Some(1), "{keys}");
+    }
+    r.click("Back");
+    assert_eq!(r.read(surface::current_page), Some(0));
 }
 
 #[gpui::test]
@@ -135,6 +151,11 @@ fn sidebar_switch_jump_and_copy_links(cx: &mut TestAppContext) {
     r.click("thumb-1");
     assert_eq!(r.read(surface::current_page), Some(1));
     r.right("thumb-1");
+    assert!(r.read(|v| v.chrome.copy.is_some()));
+    r.keys("escape");
+    assert!(r.read(|v| v.chrome.copy.is_none()));
+    assert!(copies.borrow().is_empty());
+    r.right("thumb-1");
     r.click("Copy page link");
     r.click("Outline");
     assert!(r.read(|v| v.chrome.tab == Tab::Outline));
@@ -152,6 +173,11 @@ fn sidebar_switch_jump_and_copy_links(cx: &mut TestAppContext) {
     r.right("annotation-5");
     r.click("Copy link");
     assert_eq!(copies.borrow().last().unwrap(), "[[Book.pdf#page=2&annotation=5R|Book, page 2]]");
+    r.view.update(r.cx, |view, cx| view.set_options(crate::Options::default(), cx));
+    r.paint();
+    r.right("annotation-5");
+    r.click("Copy link");
+    assert_eq!(copies.borrow().last().unwrap(), "[Book, page 2](Book.pdf#page=2&annotation=5R)");
     r.click("filter-Text");
     assert!(r.read(|v| v.chrome.kind.is_none()));
     r.click("Thumbnails");
