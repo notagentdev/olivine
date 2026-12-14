@@ -126,6 +126,20 @@ fn new_task_sanitizes_its_filename_and_adds_the_configured_identifier(cx: &mut T
 }
 
 #[gpui::test]
+fn task_note_tag_identifier_is_added_once(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    for (title, tags) in [("First", vec![]), ("Second", vec!["todo".to_owned()])] {
+        ws.update_in(cx, |w, window, cx| {
+            w.tasks.index.identifier = olivin_tasks::notes::Identifier::Tag("todo".into());
+            w.create_task_note(olivin_tasks::TaskNote { title: title.into(), tags, ..Default::default() }, window, cx);
+        });
+        assert_eq!(text(cx, &ws).unwrap().matches("todo").count(), 1);
+    }
+}
+
+#[gpui::test]
 fn dismissing_task_dialogs_does_not_create_or_edit_a_note(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("a.md", "---\ntags: [task]\n---\nbody")]);
     let (root, cx) = start(cx, &f, Launch { open: vec!["a.md".into()], ..opening(&f) });

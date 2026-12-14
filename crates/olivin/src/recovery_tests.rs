@@ -366,6 +366,36 @@ fn the_modal_closes_with_escape_the_scrim_and_the_close_button(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn an_invalid_whiteboard_snapshot_keeps_the_file_and_the_dialog(cx: &mut TestAppContext) {
+    let empty = r#"{"nodes":[],"edges":[]}"#;
+    let fixture = Fixture::new(&[("board.canvas", empty)]);
+    let store = copies(&fixture);
+    seed(&store, "board.canvas", NOW, "bad json");
+    let (ws, cx) = launch(cx, &fixture, &["board.canvas"]);
+    open_recovery(cx, &ws);
+    click_on(cx, "recovery-restore");
+    assert!(crate::ui_tests::status(cx, &ws).unwrap().starts_with("Cannot restore board.canvas:"));
+    assert_eq!(disk(&fixture, "board.canvas"), empty);
+    assert!(shown(cx, &ws).is_some());
+}
+
+#[gpui::test]
+fn restoring_an_open_base_replaces_its_source_and_clears_dirty_state(cx: &mut TestAppContext) {
+    let current = "views:\n  - type: table\n    name: Current\n";
+    let previous = current.replace("Current", "Previous");
+    let fixture = Fixture::new(&[("list.base", current)]);
+    let store = copies(&fixture);
+    seed(&store, "list.base", NOW, &previous);
+    let (ws, cx) = launch(cx, &fixture, &["list.base"]);
+    open_recovery(cx, &ws);
+    click_on(cx, "recovery-restore");
+    assert_eq!(disk(&fixture, "list.base"), previous);
+    assert_eq!(history(&store, "list.base")[0].1, current);
+    assert!(!crate::ui_tests::tabs(cx, &ws)[0].1);
+    assert!(shown(cx, &ws).is_none());
+}
+
+#[gpui::test]
 fn restoring_an_open_note_keeps_a_snapshot_and_is_one_undo(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "current")]);
     let store = copies(&fixture);

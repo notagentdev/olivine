@@ -622,6 +622,21 @@ mod tests {
         repaint(cx);
     }
 
+    #[gpui::test]
+    fn refreshing_groups_reuses_fields_and_closes_a_removed_color_picker(cx: &mut TestAppContext) {
+        let (bar, cx) = open(cx);
+        let group = |query: &str| GraphGroup { query: query.into(), hue: Hue::Blue };
+        bar.update(cx, |bar, cx| bar.set_groups(vec![group("tag:a")], cx));
+        let field = bar.read_with(cx, |bar, _| bar.rows[0].field.clone());
+        bar.update(cx, |bar, cx| bar.set_groups(vec![group("tag:b")], cx));
+        assert_eq!(field.read_with(cx, |field, _| field.text().to_owned()), "tag:b");
+        draw(&bar, cx);
+        click(cx, "graph-group-0-color");
+        assert_eq!(bar.read_with(cx, |bar, _| bar.hues), Some(0));
+        bar.update(cx, |bar, cx| bar.set_groups(vec![], cx));
+        assert_eq!(bar.read_with(cx, |bar, _| bar.hues), None);
+    }
+
     /// Collects the events the bar emits.
     fn events(bar: &Entity<GraphBar>, cx: &mut TestAppContext) -> Rc<RefCell<Vec<GraphBarEvent>>> {
         let log = Rc::new(RefCell::new(Vec::new()));

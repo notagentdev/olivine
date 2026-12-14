@@ -639,6 +639,37 @@ fn a_note_without_a_heading_above_the_caret_says_so(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn block_bookmarks_reuse_headings_and_existing_ids_at_eof(cx: &mut TestAppContext) {
+    let body = "# Café\n\nbody ^old";
+    let fixture = Fixture::new(&[("Note.md", body)]);
+    let (ws, cx) = open(cx, &fixture, &["Note.md"]);
+    run(cx, "Bookmark block under cursor");
+    assert_eq!(items(&fixture)[0]["subpath"], "#Café");
+    cx.simulate_keystrokes("secondary-end");
+    repaint(cx);
+    assert_eq!(cursor(cx, &ws), Some(body.len()));
+    run(cx, "Bookmark block under cursor");
+    assert_eq!(items(&fixture)[1]["subpath"], "#^old");
+    assert_eq!(text(cx, &ws).as_deref(), Some(body));
+}
+
+#[gpui::test]
+fn missing_bookmark_targets_do_not_write_a_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    for (command, message) in [
+        ("Bookmark the active tab", "Only a file can be bookmarked"),
+        ("Bookmark the current search", "There is no search to bookmark"),
+        ("Bookmark heading under cursor", "No heading here"),
+        ("Bookmark block under cursor", "There is no block at the caret"),
+    ] {
+        run(cx, command);
+        assert_eq!(status(cx, &ws).as_deref(), Some(message));
+    }
+    assert!(items_missing(&fixture));
+}
+
+#[gpui::test]
 fn the_block_under_the_caret_gets_an_id_and_is_bookmarked(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Note.md", "one\n\ntwo\n")]);
     let (ws, cx) = open(cx, &fixture, &["Note.md"]);

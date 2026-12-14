@@ -4806,6 +4806,9 @@ fn warnings_line(warnings: &[String]) -> Option<String> {
 }
 
 #[cfg(test)]
+mod workspace_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use olivin_core::LinkKind;

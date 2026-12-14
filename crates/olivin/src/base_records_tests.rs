@@ -26,6 +26,20 @@ fn filtered_rows_use_unsaved_properties_and_preserve_aliases_and_embeds(cx: &mut
 }
 
 #[gpui::test]
+fn rescanning_a_base_rebuilds_link_resolution_for_new_notes(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("Report.base", "views: [{type: table}]"), ("a.md", "[[新]]")]);
+    let (ws, cx) = open(cx, &f, &["Report.base"]);
+    let resolve = |cx: &TestAppContext| {
+        ws.read_with(cx, |w, _| w.base_records.snapshot.as_ref().unwrap().resolve("新", &path("a.md")))
+    };
+    assert_eq!(resolve(cx), None);
+    fs::write(f.root.join("新.md"), "new").unwrap();
+    crate::ui_tests::apply(cx, &ws, vec![olivin_vault::VaultEvent::Rescan]);
+    repaint(cx);
+    assert_eq!(resolve(cx), Some(path("新.md")));
+}
+
+#[gpui::test]
 fn unreadable_notes_are_excluded_from_rows_links_and_backlinks(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Public.md", "[[Secret]]"), ("Secret.md", "[[Public]]")]);
     let (ws, cx) = open(cx, &fixture, &["Public.md"]);

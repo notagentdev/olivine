@@ -104,6 +104,32 @@ fn a_row_per_property_with_the_control_of_its_type(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn edited_datetimes_keep_their_type(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", NOTE)], &["a.md"]);
+    type_in(cx, "prop-value-at", "2026-06-03T11:45");
+    assert_eq!(note(cx, &setup), NOTE.replace("2026-05-01T10:30", "2026-06-03T11:45"));
+    assert!(rows(cx, &setup).contains(&("at".into(), "datetime")));
+}
+
+#[gpui::test]
+fn blurring_unconfirmed_keys_and_escaping_a_list_item_discard_drafts(cx: &mut TestAppContext) {
+    let (setup, cx) = setup(cx, &[("a.md", NOTE)], &["a.md"]);
+    for key in ["prop-key-title", "properties-add", "prop-add-tags"] {
+        click(cx, key);
+        repaint(cx);
+        cx.simulate_input("draft");
+        repaint(cx);
+        if key == "prop-add-tags" {
+            press(cx, "escape");
+        }
+        focus_note(cx, &setup);
+        let panel = panel(cx, &setup);
+        assert_eq!(cx.read(|app| panel.read(app).editing_for_test()), (None, false));
+        assert_eq!(note(cx, &setup), NOTE);
+    }
+}
+
+#[gpui::test]
 fn enter_writes_a_text_as_one_step_of_undo(cx: &mut TestAppContext) {
     let (setup, cx) = setup(cx, &[("a.md", NOTE)], &["a.md"]);
     type_in(cx, "prop-value-title", "World");

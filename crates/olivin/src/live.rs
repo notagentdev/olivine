@@ -115,6 +115,11 @@ mod tests {
     }
 
     #[test]
+    fn a_rescan_has_no_specific_path() {
+        assert_eq!(path_of(&VaultEvent::Rescan), None);
+    }
+
+    #[test]
     fn coalesce_of_nothing_is_nothing() {
         assert_eq!(coalesce(Vec::new()), Vec::new());
     }

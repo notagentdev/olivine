@@ -84,6 +84,24 @@ fn manual_group_names_are_trimmed_unique_and_reset_on_ungroup(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn an_excluded_group_can_be_added_back_to_manual_order(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[
+        ("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, order: [file.name]}]"),
+        ("one.md", "one"),
+    ]);
+    let (_, cx) = open(cx, &f, &["Report.base"]);
+    for id in ["base-toolbar-group", "base-group-property", "base-pick-file.name", "base-group-manual"] {
+        click(cx, id);
+    }
+    let initial = saved_base(&f).views[0].group_order.clone().unwrap();
+    assert_eq!(initial.len(), 1);
+    click(cx, "base-group-toggle-0");
+    assert_eq!(saved_base(&f).views[0].group_order, Some(vec![]));
+    click(cx, "base-group-toggle-0");
+    assert_eq!(saved_base(&f).views[0].group_order, Some(initial));
+}
+
+#[gpui::test]
 fn duplicate_sort_and_out_of_bounds_moves_keep_a_single_key(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: table, order: [file.name]}]")]);
     let (_, cx) = open(cx, &f, &["Report.base"]);
@@ -92,6 +110,11 @@ fn duplicate_sort_and_out_of_bounds_moves_keep_a_single_key(cx: &mut TestAppCont
         click(cx, "base-sort-add");
         click(cx, "base-pick-file.name");
     }
+    let original = saved_base(&f).views[0].sort[0].direction;
+    click(cx, "base-sort-turn-0");
+    assert_ne!(saved_base(&f).views[0].sort[0].direction, original);
+    click(cx, "base-sort-turn-0");
+    assert_eq!(saved_base(&f).views[0].sort[0].direction, original);
     click(cx, "base-sort-up-0");
     click(cx, "base-sort-down-0");
     let file = saved_base(&f);
@@ -102,16 +125,19 @@ fn duplicate_sort_and_out_of_bounds_moves_keep_a_single_key(cx: &mut TestAppCont
 #[gpui::test]
 fn csv_doubles_quotes_but_clipboard_keeps_plain_values(cx: &mut TestAppContext) {
     let f = Fixture::new(&[
-        ("Report.base", "filters: 'file.ext == \"md\"'\nviews: [{type: table, name: Data, order: [note.title]}]"),
+        (
+            "Report.base",
+            "filters: 'file.ext == \"md\"'\nviews: [{type: table, name: Data, order: [file.name, note.title]}]",
+        ),
         ("a.md", "---\ntitle: 'Hi, \"京都\"'\n---\n"),
     ]);
     let (_, cx) = open(cx, &f, &["Report.base"]);
     click(cx, "base-toolbar-results");
     click(cx, "base-results-copy");
-    assert!(cx.read_from_clipboard().unwrap().text().unwrap().ends_with("\nHi, \"京都\"\n"));
+    assert!(cx.read_from_clipboard().unwrap().text().unwrap().ends_with("\tHi, \"京都\"\n"));
     click(cx, "base-toolbar-results");
     click(cx, "base-results-export");
-    assert!(disk(&f, "Report - Data.csv").ends_with("\n\"Hi, \"\"京都\"\"\"\n"));
+    assert!(disk(&f, "Report - Data.csv").ends_with(",\"Hi, \"\"京都\"\"\"\n"));
 }
 
 #[gpui::test]

@@ -505,6 +505,20 @@ mod tests {
         TabLabel { title: title.to_string(), dirty, file_name: None, icon: None, pinned: false }
     }
 
+    #[gpui::test]
+    fn a_small_pointer_movement_keeps_the_tab_press_a_click(cx: &mut gpui::TestAppContext) {
+        let bar = cx.new(TabBar::new);
+        bar.update(cx, |bar, cx| {
+            bar.set_tabs(vec![label("A", false), label("B", true)], Some(1), cx);
+            assert_eq!(bar.active, Some(1));
+            bar.pressed(1, &MouseDownEvent::default(), cx);
+            assert_eq!(bar.drag_start(gpui::point(px(1.), px(0.)), cx), None);
+            assert_eq!(bar.drag_start(gpui::point(px(40.), px(0.)), cx), Some(1));
+            bar.end_drag(cx);
+            assert!(!bar.pressing());
+        });
+    }
+
     #[test]
     fn tab_lists_are_equal_when_titles_and_dirty_flags_match() {
         let tabs = [label("a", false), label("b", true)];

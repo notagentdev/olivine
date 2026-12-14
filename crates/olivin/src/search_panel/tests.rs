@@ -369,6 +369,25 @@ fn the_more_menu_collapses_the_lines_and_explains_the_terms(cx: &mut TestAppCont
     );
 }
 
+#[test]
+fn truncating_context_never_keeps_half_a_character() {
+    let prefix = "a".repeat(CONTEXT_BYTES - 1);
+    assert_eq!(cut(&format!("{prefix}東京")), prefix);
+}
+
+#[gpui::test]
+fn choosing_the_current_sort_does_not_emit_a_preference_change(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let log = events(&panel, cx);
+    draw(&panel, cx);
+    click(cx, "search-sort");
+    draw(&panel, cx);
+    assert!(panel.read_with(cx, |p, _| p.menu_open()));
+    click(cx, "search-sort-relevance");
+    assert!(!panel.read_with(cx, |p, _| p.menu_open()));
+    assert!(log.borrow().is_empty());
+}
+
 #[gpui::test]
 fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
     let (panel, cx) = open_with(cx, SearchPreferences { more_context: true, ..Default::default() });

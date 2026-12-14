@@ -127,6 +127,34 @@ fn pending_passages_are_opened_and_save_all_flushes_them(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+fn a_delayed_passage_save_preserves_an_external_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    emit(cx, &ws, EditorEvent::EmbedEdited { link: parse(HOST).links.remove(0), text: "changed".into() });
+    fs::write(fixture.root.join("Note.md"), "external").unwrap();
+    advance(cx, 1000);
+    assert_eq!(status(cx, &ws).as_deref(), Some("Cannot save passage: Note.md changed on disk"));
+    ws.update_in(cx, |ws, _, cx| assert!(!ws.check_passage_source(&path("Note.md"), cx)));
+    assert_eq!(disk(&fixture, "Note.md"), "external");
+}
+
+#[gpui::test]
+fn reverting_a_mention_before_the_delay_clears_the_pending_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "[[Host]] one\n\n[[Host]] two\n")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    for value in ["[[Host]] longer", "[[Host]] one"] {
+        let id = mentions(cx, &ws)[0].id.clone();
+        emit(cx, &ws, EditorEvent::MentionEdited { id, text: value.into() });
+        assert!(cx.read(|app| ws.read(app).pending_passage_base(&path("Source.md")).is_some()));
+    }
+    advance(cx, 1000);
+    assert!(cx.read(|app| ws.read(app).pending_passage_base(&path("Source.md")).is_none()));
+    assert_eq!(disk(&fixture, "Source.md"), "[[Host]] one\n\n[[Host]] two\n");
+}
+
+#[gpui::test]
 fn editing_an_embed_keeps_the_replaced_block_line_end(cx: &mut TestAppContext) {
     let host = "![[Note#^b1]]";
     let fixture = Fixture::new(&[("Host.md", host), ("Note.md", "Before\n\nbeta ^b1\n\n- p ^p1\n")]);

@@ -40,6 +40,19 @@ fn hiding_a_renamed_column_preserves_its_display_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn replacing_a_base_menu_copies_the_path_of_the_first_selected_row(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[("Report.base", "views: [{type: table}]"), ("春.md", "hello"), ("b.md", "")]);
+    let (ws, cx) = open(cx, &f, &["Report.base"]);
+    let view = ws.read_with(cx, |w, _| active_base(w).view.clone());
+    for menu in [BaseMenu::Column("file.name".into()), BaseMenu::Files(vec![path("春.md"), path("b.md")])] {
+        emit(cx, &view, BaseViewEvent::Menu { menu, position: point(px(420.), px(130.)) });
+    }
+    click(cx, "base-file-item-0-6");
+    assert_eq!(cx.read_from_clipboard().unwrap().text().as_deref(), Some("春.md"));
+    assert!(cx.debug_bounds("base-menu").is_none());
+}
+
+#[gpui::test]
 fn open_from_file_menu_replaces_the_base_tab(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: table}]"), ("春.md", "hello")]);
     let (ws, cx) = open(cx, &f, &["Report.base"]);
