@@ -310,6 +310,24 @@ mod links_tests {
     }
 
     #[test]
+    fn wrapped_explicit_label_keeps_a_single_target() {
+        let found = links("\x1b]8;;https://target.test\x07abcdef\x1b]8;;\x07", 4);
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].len, found[1].len), (4, 2));
+        assert_eq!(found[0].wrap_group, found[1].wrap_group);
+        assert!(found.iter().all(|link| link.text == "https://target.test"));
+    }
+
+    #[test]
+    fn continuation_stops_at_punctuation_and_plain_paths_have_no_location() {
+        let found = links("  https://example.test/\r\n  part2.\r\n  part3\r\n./notes.md", 60);
+        assert_eq!(found.len(), 3);
+        assert_eq!(found[0].text, "https://example.test/part2");
+        let path = found.iter().find(|link| !link.is_url).unwrap();
+        assert_eq!((path.file_line, path.file_col), (None, None));
+    }
+
+    #[test]
     fn extends_tui_links_but_not_prose() {
         let found = links("  https://example.test/one/\r\n  two/123\r\n  Next is prose", 60);
         assert_eq!(found.len(), 2);

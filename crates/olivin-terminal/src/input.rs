@@ -392,6 +392,37 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn platform_navigation_uses_readline_controls() {
+        for (key, expected) in [
+            ("left", "\x01"),
+            ("right", "\x05"),
+            ("up", "\x1b[1;5A"),
+            ("down", "\x1b[1;5B"),
+            ("backspace", "\x15"),
+            ("x", "x"),
+        ] {
+            let mut input = event(key, None, false);
+            input.modifiers.platform = true;
+            assert_eq!(key_to_bytes(&input, false).unwrap(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn modified_home_and_end_encode_the_modifier() {
+        for (key, expected) in [("home", "\x1b[1;5H"), ("end", "\x1b[1;5F")] {
+            assert_eq!(key_to_bytes(&ctrl_event(key), true).unwrap(), expected.as_bytes());
+        }
+    }
+
+    #[test]
+    fn non_text_keys_fall_back_without_meta_prefixing_control_text() {
+        let kitty = KittyKeyboard { disambiguate: true, ..Default::default() };
+        assert_eq!(key_to_bytes_kitty(&event("x", None, false), false, kitty), Some(vec![b'x']));
+        assert_eq!(key_to_bytes_with_options(&event("enter", Some("\r"), true), false, true), Some(vec![b'\r']));
+    }
+
     #[test]
     fn legacy_special_keys_send_terminal_sequences() {
         for (key, expected) in [

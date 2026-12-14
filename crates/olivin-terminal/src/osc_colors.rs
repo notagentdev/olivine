@@ -60,6 +60,15 @@ mod osc_colors_tests {
     use super::*;
 
     #[test]
+    fn osc_indices_select_ansi_cube_and_host_defaults() {
+        let palette = OscPalette::fallback(true);
+        for (index, color) in [(1, 0xcd3131), (21, 0xff), (256, 0x333333), (257, 0xffffff), (258, 0), (999, 0x333333)] {
+            assert_eq!(palette.color(index), color);
+        }
+        assert_eq!(xterm_palette_color(256), 0);
+    }
+
+    #[test]
     fn xterm_cube_and_greys() {
         for (index, color) in
             [(16, 0), (21, 0xff), (196, 0xff0000), (109, 0x87afaf), (231, 0xffffff), (232, 0x080808), (255, 0xeeeeee)]

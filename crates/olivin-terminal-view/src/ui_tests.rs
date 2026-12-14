@@ -182,6 +182,64 @@ fn preedit_uses_utf16_and_only_committed_input_reaches_the_shell(cx: &mut TestAp
 }
 
 #[gpui::test]
+fn ime_anchors_at_the_cursor_and_unmark_discards_preedit(cx: &mut TestAppContext) {
+    let Some(session) = Session::new(cx) else { return };
+    session.cx.update(|window, cx| {
+        session.view.update(cx, |view, cx| {
+            let grid = view.grid.unwrap();
+            view.replace_and_mark_text_in_range(None, "漢", None, window, cx);
+            let rect = view.bounds_for_range(0..1, grid.bounds, window, cx).unwrap();
+            assert_eq!(rect.size, grid.cell);
+            assert!(grid.bounds.contains(&rect.origin));
+            assert_eq!(view.character_index_for_point(rect.origin, window, cx), None);
+            view.unmark_text(window, cx);
+            assert_eq!(view.marked_text_range(window, cx), None);
+            assert_eq!(view.selected_text_range(false, window, cx).unwrap().range, 0..0);
+        });
+    });
+}
+
+#[gpui::test]
+fn blur_cancels_preedit_and_held_keys(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.cx.update(|window, _| window.activate_window());
+    session.redraw();
+    let keystroke = Keystroke { key: "left".into(), ..Default::default() };
+    session.cx.simulate_event(KeyDownEvent { keystroke, is_held: false });
+    session.cx.update(|window, cx| {
+        session.view.update(cx, |view, cx| {
+            assert!(view.pressed_keys.contains("left"));
+            view.replace_and_mark_text_in_range(None, "漢", None, window, cx);
+        });
+        window.blur();
+    });
+    session.redraw();
+    session.cx.update(|_, cx| {
+        let view = session.view.read(cx);
+        assert!(view.pressed_keys.is_empty());
+        assert!(view.marked_text.is_empty());
+    });
+}
+
+#[gpui::test]
+fn drag_past_left_edge_selects_to_start_and_releases_outside(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.command("echo first second");
+    let row = session.row("first second");
+    let start = session.cell(4.8, row);
+    let outside = session.cell(-2., row);
+    let mods = Modifiers::secondary_key();
+    session.cx.simulate_mouse_down(start, MouseButton::Left, mods);
+    session.cx.simulate_mouse_move(outside, MouseButton::Left, mods);
+    session.cx.simulate_mouse_up(outside, MouseButton::Left, mods);
+    assert!(session.cx.opened_url().is_none());
+    session.cx.simulate_mouse_down(start, MouseButton::Right, mods);
+    session.cx.simulate_mouse_up(start, MouseButton::Right, mods);
+    assert_eq!(session.terminal.selected_text().as_deref(), Some("first"));
+    assert!(!session.cx.update(|_, cx| session.view.read(cx).selecting));
+}
+
+#[gpui::test]
 fn reverse_drag_selects_in_reading_order_until_a_key_is_sent(cx: &mut TestAppContext) {
     let Some(mut session) = Session::new(cx) else { return };
     let rows = session.terminal.screen_lines();
@@ -305,6 +363,74 @@ fn application_cursor_bracketed_paste_and_mouse_reach_the_program(cx: &mut TestA
     session.cx.simulate_mouse_move(end, MouseButton::Left, none);
     session.cx.simulate_mouse_up(end, MouseButton::Left, none);
     session.scroll(end, 1.);
+    session.row(&bytes);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn styled_unicode_and_blocks_copy_as_plain_text(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.command(
+        r"printf '\033]4;1;#123456\007\033[31;1;3;4;9mBold\033[2;7;38;2;1;2;3;48;5;202m漢e\314\201╭█\033[0m\n'",
+    );
+    let row = session.row("Bold漢 e╭█");
+    session.redraw();
+    let position = session.cell(1.5, row);
+    session.cx.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 3,
+        first_mouse: false,
+    });
+    session.cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
+    session.key("c", clipboard_modifiers());
+    let copied = session.cx.update(|_, cx| cx.read_from_clipboard().unwrap().text().unwrap());
+    assert_eq!(copied.trim_end(), "Bold漢e\u{301}╭█");
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn osc52_sets_the_clipboard_without_a_selection(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.command(r"printf '\033]52;c;aGk=\007stored\n'");
+    session.row("stored");
+    session.redraw();
+    session.key("c", clipboard_modifiers());
+    let copied = session.cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("hi"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn bound_space_and_multiline_commit_preserve_input(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let bytes = session.expect_bytes(r"\033[?2004h", b" \x1b[200~a\nb\x1b[201~");
+    session.cx.update(|_, cx| cx.bind_keys([KeyBinding::new("space", AppShortcut, None)]));
+    session.key("space", Modifiers::none());
+    session.cx.update(|window, cx| {
+        session.view.update(cx, |view, cx| {
+            view.replace_text_in_range(None, "", window, cx);
+            view.replace_text_in_range(None, "a\nb", window, cx);
+        });
+    });
+    session.row(&bytes);
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn sgr_mouse_reports_modified_buttons_but_ignores_navigation(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let bytes = session
+        .expect_bytes(r"\033[?1000h\033[?1006h", b"\x1b[<13;2;2M\x1b[<13;2;2m\x1b[<14;2;2M\x1b[<14;2;2m\x1b[<65;2;2M");
+    let position = session.cell(1.5, 1);
+    let mods = Modifiers { shift: true, alt: true, ..Modifiers::none() };
+    for button in [MouseButton::Navigate(gpui::NavigationDirection::Back), MouseButton::Middle, MouseButton::Right] {
+        session.cx.simulate_mouse_down(position, button, mods);
+        session.cx.simulate_mouse_up(position, button, mods);
+    }
+    session.scroll(position, -0.5);
+    session.scroll(position, -0.5);
     session.row(&bytes);
 }
 

@@ -85,6 +85,42 @@ fn wait_exit(events: &Receiver<TerminalEvent>) -> TerminalEvent {
 }
 
 #[test]
+fn invalid_working_directory_is_reported_before_spawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut opts = options(&temp, String::new(), &[]);
+    opts.cwd.push("missing folder");
+    let error = crate::shell_config::build_command(&opts).err().unwrap();
+    assert_eq!(error.to_string(), format!("Could not start terminal: Not a directory: {}", opts.cwd.display()));
+}
+
+#[test]
+fn shell_arguments_keep_the_default_shell_and_restore_the_user_environment() {
+    use std::{env, process::Command};
+    // Isolate environment changes from parallel PTY tests.
+    let temp = tempfile::tempdir().unwrap();
+    if env::var_os("OLIVIN_TEST_SHELL_CONFIG").is_none() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env("OLIVIN_TEST_SHELL_CONFIG", "child")
+            .env("ZDOTDIR", temp.path().join("notmux").join("shell"))
+            .env("NOTMUX_REAL_ZDOTDIR", temp.path())
+            .env_remove("LANG")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        return;
+    }
+    let mut opts = options(&temp, String::new(), &["-i"]);
+    opts.program = None;
+    let command = crate::shell_config::build_command(&opts).unwrap();
+    assert_eq!(command.get_argv(), &[std::ffi::OsString::from(command.get_shell()), "-i".into()]);
+    assert_eq!(command.get_env("ZDOTDIR"), env::var_os("NOTMUX_REAL_ZDOTDIR").as_deref());
+    assert!(command.get_env("NOTMUX_REAL_ZDOTDIR").is_none());
+    #[cfg(unix)]
+    assert_eq!(command.get_env("LANG"), Some(std::ffi::OsStr::new("en_US.UTF-8")));
+}
+
+#[test]
 fn missing_program_fails_at_spawn() {
     let temp = tempfile::tempdir().unwrap();
     let program = temp.path().join("missing shell.exe");

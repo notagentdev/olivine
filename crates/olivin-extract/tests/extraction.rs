@@ -67,6 +67,15 @@ fn pdf_joins_pages_with_a_newline() {
 }
 
 #[test]
+fn invalid_pdf_encryption_does_not_expose_page_text() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("locked.pdf");
+    let contents = pdf("/MediaBox [0 0 300 300]").unwrap().replace("/Root 1 0 R", "/Root 1 0 R /Encrypt 5 0 R");
+    fs::write(&path, contents).unwrap();
+    assert!(matches!(extract(&path, Kind::Pdf, None), Err(ExtractError::Unreadable(_))));
+}
+
+#[test]
 fn broken_pdf_returns_unreadable() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("broken.pdf");
@@ -190,6 +199,26 @@ fn strict_word_document_separates_breaks_and_ignores_foreign_text() {
     </w:document>"#;
     zip_file(&path, &[("word/document.xml", xml)]).unwrap();
     assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "甲 乙 😀");
+}
+
+#[test]
+fn word_ignores_text_cdata_and_entities_outside_paragraphs() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("notes.docx");
+    let xml = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main">
+        <w:t>outside<![CDATA[hidden]]>&amp;</w:t><w:p><w:t><![CDATA[猫 & 犬]]></w:t></w:p></w:document>"#;
+    zip_file(&path, &[("word/document.xml", xml)]).unwrap();
+    assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "猫 & 犬");
+}
+
+#[test]
+fn word_rejects_oversized_decompressed_xml() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("large.docx");
+    zip_file(&path, &[("word/document.xml", &" ".repeat(MAX_BYTES as usize + 1))]).unwrap();
+    assert!(
+        matches!(extract(&path, Kind::Docx, None), Err(ExtractError::Unreadable(reason)) if reason.contains("too large"))
+    );
 }
 
 #[test]
