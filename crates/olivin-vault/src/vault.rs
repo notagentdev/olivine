@@ -507,7 +507,12 @@ fn walk(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
 
 fn create_empty(target: &Path) -> io::Result<()> {
     if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
+        // A file in the place of the folder is not a taken name of the target:
+        // `create_note` would count its suffix up without end.
+        fs::create_dir_all(parent).map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => io::Error::new(io::ErrorKind::NotADirectory, error),
+            _ => error,
+        })?;
     }
     OpenOptions::new().write(true).create_new(true).open(target)?;
     Ok(())
@@ -552,7 +557,6 @@ fn create_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
     }
 }
 
-/// A temporary dot file name in the folder of `target`, with those folders made.
 #[test]
 fn a_name_collision_after_staging_restores_the_original() {
     let dir = tempfile::tempdir().unwrap();
@@ -571,6 +575,7 @@ fn atomic_write_needs_a_parent_folder() {
     assert_eq!(temporary_beside(Path::new("")).unwrap_err().to_string(), "target has no parent folder");
 }
 
+/// A temporary dot file name in the folder of `target`, with those folders made.
 fn temporary_beside(target: &Path) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = target.parent() else {
