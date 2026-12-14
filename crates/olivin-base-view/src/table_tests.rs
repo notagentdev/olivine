@@ -151,6 +151,46 @@ fn selection_shortcuts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_reverse_range_copies_the_refreshed_cells_in_reading_order(cx: &mut TestAppContext) {
+    let columns = ["title", "points"];
+    let (base, cx) = open(View::default(), result(&columns, plain_rows(3)), cx);
+    click(&base, cx, "base-cell-1-1", Modifiers::none());
+    click(&base, cx, "base-cell-0-0", Modifiers::shift());
+    let rows = vec![row("A.md", vec![text("雪"), Value::Number(7.)]), row("B.md", vec![text("ö"), Value::Number(8.)])];
+    base.update(cx, |v, cx| v.set(View::default(), result(&columns, rows), cx));
+    paint(&base, cx);
+    key(&base, cx, "secondary-c");
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).as_deref(),
+        Some("雪\t7\nö\t8")
+    );
+    key(&base, cx, "shift-right");
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(1, 1), head: at(0, 1) }));
+}
+
+#[gpui::test]
+fn removing_either_range_endpoint_cancels_destructive_keys(cx: &mut TestAppContext) {
+    let columns = ["title", "points"];
+    let (base, cx) = open(View::default(), result(&columns, plain_rows(2)), cx);
+    let log = events(&base, cx);
+    for (anchor, head, refreshed) in [
+        ("base-cell-1-1", "base-cell-0-0", result(&columns, plain_rows(1))),
+        ("base-cell-0-0", "base-cell-1-1", result(&["title"], plain_rows(2))),
+        ("base-cell-0-0", "base-cell-0-0", result(&columns, Vec::new())),
+    ] {
+        base.update(cx, |v, cx| v.set(View::default(), result(&columns, plain_rows(2)), cx));
+        click(&base, cx, anchor, Modifiers::none());
+        click(&base, cx, head, Modifiers::shift());
+        assert!(selection(&base, cx).is_some());
+        base.update(cx, |v, cx| v.set(View::default(), refreshed, cx));
+        paint(&base, cx);
+        assert_eq!(selection(&base, cx), None);
+        key(&base, cx, "backspace");
+        assert!(log.borrow().is_empty());
+    }
+}
+
+#[gpui::test]
 fn edits_only_note_properties_and_keeps_invalid_input(cx: &mut TestAppContext) {
     let (base, cx) = open(
         View::default(),

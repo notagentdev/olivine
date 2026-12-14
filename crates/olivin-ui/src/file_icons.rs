@@ -76,6 +76,25 @@ mod tests {
     }
 
     #[test]
+    fn every_seti_name_and_suffix_matches_regardless_of_ascii_case() {
+        for (key, icon) in RULES {
+            let name = key.to_ascii_uppercase();
+            assert_eq!(file_icon(&name), *icon, "{name}");
+            if key.starts_with('.') {
+                let file = format!("草稿.Über 2{name}");
+                assert_eq!(file_icon(&file), *icon, "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_suffixes_do_not_match_an_earlier_extension() {
+        for name in ["", ".", "Notes.md.", "é.pdf.未知", "README.MD.unknown"] {
+            assert_eq!(file_icon(name), file!("default", Muted), "{name}");
+        }
+    }
+
+    #[test]
     fn every_seti_rule_resolves_to_an_embedded_svg() {
         assert_eq!(Assets.list("file-icons/").unwrap().len(), 169);
         for (key, icon) in RULES {

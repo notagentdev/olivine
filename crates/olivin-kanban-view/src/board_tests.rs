@@ -171,6 +171,44 @@ fn empty_board_repeated_add_edit_cancel_layout_and_header(cx: &mut TestAppContex
     ui.click("settings");
 }
 #[gpui::test]
+fn an_external_reload_to_empty_accepts_the_first_new_lane_without_echoing_the_reload(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.entity.update(ui.cx, |v, cx| v.set_board(Board::default(), cx));
+    ui.paint();
+    assert!(ui.events.borrow().is_empty());
+    ui.click("add-list");
+    ui.input("Über 雪");
+    ui.keys("enter");
+    ui.keys("escape");
+    let board = ui.board();
+    assert_eq!(board.lanes.len(), 1);
+    assert_eq!(board.lanes[0].title, "Über 雪");
+    assert_eq!(*ui.events.borrow(), [KanbanEvent::Changed(board)]);
+}
+
+#[gpui::test]
+fn one_host_edit_emits_one_change_for_two_lanes_and_a_failed_edit_emits_none(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.entity
+        .update(ui.cx, |v, cx| {
+            v.edit(cx, |board| {
+                ops::add_lane(board, "Review".into(), false);
+                ops::add_lane(board, "Archived".into(), true);
+                Ok(())
+            })
+        })
+        .unwrap();
+    ui.paint();
+    let changed = ui.board();
+    assert_eq!(changed.lanes.len(), 4);
+    assert!(ui.center("head-2").x < ui.center("head-3").x);
+    assert!(ui.entity.update(ui.cx, |v, cx| v.edit(cx, |board| ops::delete_lane(board, 4).map(drop))).is_err());
+    ui.paint();
+    assert_eq!(ui.board(), changed);
+    assert_eq!(*ui.events.borrow(), [KanbanEvent::Changed(changed)]);
+}
+
+#[gpui::test]
 fn click_away_saves_before_another_edit(cx: &mut TestAppContext) {
     let mut ui = open(sample(), Settings::default(), cx);
     ui.click("add-0");

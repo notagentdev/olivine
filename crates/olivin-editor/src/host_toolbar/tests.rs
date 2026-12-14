@@ -62,6 +62,64 @@ fn toolbar_commands_dispatch_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn toolbar_commands_on_a_blank_line_and_at_the_last_word(cx: &mut TestAppContext) {
+    let (view, cx) = open("", cx);
+    focus(&view, cx);
+    for (id, blank, end) in [
+        ("toggle-underline", "<u></u>", "<u>字</u>"),
+        ("toggle-superscript", "<sup></sup>", "<sup>字</sup>"),
+        ("toggle-subscript", "<sub></sub>", "<sub>字</sub>"),
+        ("toggle-inline-math", "$$", "$字$"),
+        ("align-left", "<p align=\"left\"></p>", "<p align=\"left\">字</p>"),
+        ("align-right", "<p align=\"right\"></p>", "<p align=\"right\">字</p>"),
+        ("align-center", "<center></center>", "<center>字</center>"),
+        ("align-justify", "<p align=\"justify\"></p>", "<p align=\"justify\">字</p>"),
+        ("insert-code-block", "```\n\n```", "字\n```\n\n```"),
+        ("insert-horizontal-rule", "---\n", "字\n---\n"),
+        ("insert-math-block", "$$\n\n$$", "字\n$$\n\n$$"),
+        ("insert-callout", "> [!note]\n> ", "字\n> [!note]\n> "),
+        ("insert-table", "|  |  |\n| --- | --- |\n|  |  |", "字\n|  |  |\n| --- | --- |\n|  |  |"),
+        ("insert-wikilink", "[[]]", "字[[]]"),
+        ("insert-embed", "![[]]", "字![[]]"),
+        ("insert-tag", "#", "字#"),
+        ("cycle-list-checklist", "- ", "- 字"),
+        ("indent-list", "\t", "\t字"),
+        ("outdent-list", "", "字"),
+        ("renumber-list", "", "字"),
+        ("clear-formatting", "", "字"),
+    ] {
+        for (before, at, expected) in [("\n字", 0, format!("{blank}\n字")), ("字", "字".len(), end.to_owned())] {
+            view.update(cx, |v, cx| {
+                v.set_text(before.into(), cx);
+                v.buffer.select(at..at);
+            });
+            paint(&view, cx);
+            dispatch(id, cx);
+            paint(&view, cx);
+            view.read_with(cx, |v, _| {
+                assert_eq!(v.text(), expected, "{id} at {at}");
+                assert_eq!(v.buffer.undo_depth(), usize::from(before != expected), "{id}");
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn inserting_a_table_converts_whole_crlf_breaks_to_html(cx: &mut TestAppContext) {
+    let (view, cx) = open("文\r\n🦦", cx);
+    view.update(cx, |v, cx| v.set_mode(Mode::Source, cx));
+    focus(&view, cx);
+    cx.simulate_keystrokes("secondary-a");
+    paint(&view, cx);
+    dispatch("insert-table", cx);
+    paint(&view, cx);
+    view.read_with(cx, |v, _| {
+        assert_eq!(v.text(), "| 文<br>🦦 |  |\r\n| --- | --- |\r\n|  |  |");
+        assert_eq!(v.text().get(v.selection()), Some("文<br>🦦"));
+    });
+}
+
+#[gpui::test]
 fn tools_transform_and_undo(cx: &mut TestAppContext) {
     use TextTool::*;
     let (view, cx) = open("", cx);
@@ -103,6 +161,91 @@ fn tools_transform_and_undo(cx: &mut TestAppContext) {
         assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), "a b");
         assert_eq!(v.buffer.undo_depth(), 0);
     });
+}
+
+#[gpui::test]
+fn selection_only_tools_reject_a_blank_line_and_document_end_without_editing(cx: &mut TestAppContext) {
+    use TextTool::*;
+    let note = "字\n\n🦦";
+    let (view, cx) = open(note, cx);
+    focus(&view, cx);
+    for at in ["字\n".len(), note.len()] {
+        crate::ui_tests::move_caret(&view, cx, at);
+        paint(&view, cx);
+        for tool in [
+            CopyPlainText,
+            SmartSymbols,
+            RemoveBlankLines,
+            SplitLines,
+            MergeLines { separator: " / ".into() },
+            DedupeLines,
+            NumberLines { start: 1, step: 1, separator: ". ".into() },
+            TrimLines,
+            CompressSpaces,
+            RemoveWhitespace,
+            ListToTable,
+            TableToList,
+        ] {
+            view.update(cx, |v, cx| {
+                assert_eq!(v.run_text_tool(&tool, cx), Err("Select text first".into()), "{tool:?}");
+                assert_eq!(v.text(), note);
+                assert_eq!(v.buffer.undo_depth(), 0);
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn whole_note_tools_respect_their_scope_with_and_without_a_selection(cx: &mut TestAppContext) {
+    use TextTool::*;
+    let note = "[字]\n\n[é]\n終";
+    let (view, cx) = open(note, cx);
+    focus(&view, cx);
+    let blank = "[字]\n".len();
+    for range in [0.."[字]".len(), blank..blank, note.len()..note.len()] {
+        let wrapped = if range.is_empty() { "([字])\n()\n([é])\n(終)" } else { "([字])\n\n[é]\n終" };
+        for (tool, expected) in [
+            (InsertBlankLines, "[字]\n\n[é]\n\n終"),
+            (ExtractBetween { open: "[".into(), close: "]".into() }, "字\né"),
+            (AddWrap { prefix: "(".into(), suffix: ")".into() }, wrapped),
+        ] {
+            view.update(cx, |v, cx| {
+                v.set_text(note.into(), cx);
+                v.buffer.select(range.clone());
+                v.run_text_tool(&tool, cx).unwrap();
+                check(v, note, expected);
+            });
+            paint(&view, cx);
+        }
+    }
+}
+
+#[gpui::test]
+fn list_with_pipes_round_trips_through_the_table_at_document_end(cx: &mut TestAppContext) {
+    let note = "Intro\r\n\r\n- A|B\r\n  - 雪\r\n  - 🦦";
+    let (view, cx) = open(note, cx);
+    focus(&view, cx);
+    view.update(cx, |v, cx| {
+        v.set_mode(Mode::Source, cx);
+        v.buffer.select("Intro\r\n\r\n".len()..note.len());
+        v.run_text_tool(&TextTool::ListToTable, cx).unwrap();
+        assert_eq!(v.text(), "Intro\r\n\r\n|  |  |\r\n| --- | --- |\r\n| A\\|B | 雪 |\r\n|  | 🦦 |");
+    });
+    paint(&view, cx);
+    cx.simulate_keystrokes("secondary-a");
+    paint(&view, cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(v.run_text_tool(&TextTool::TableToList, cx), Err("Select just one table".into()));
+        assert_eq!(v.buffer.undo_depth(), 1);
+    });
+    cx.simulate_keystrokes("secondary-down");
+    paint(&view, cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(v.selection(), v.text().len()..v.text().len());
+        v.run_text_tool(&TextTool::TableToList, cx).unwrap();
+        assert_eq!(v.text(), note);
+    });
+    paint(&view, cx);
 }
 
 #[gpui::test]
