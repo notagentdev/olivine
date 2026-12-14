@@ -10,6 +10,7 @@ fn fixture() -> lopdf::Document {
     let rect = Object::Array(vec![30.into(), 50.into(), 70.into(), 80.into()]);
     let highlight = pdf.add_object(dictionary! {
         "Subtype"=>"Highlight", "Rect"=>rect.clone(), "Contents"=>lopdf::text_string("Check this"),
+        "T"=>lopdf::text_string("李 🌿 Müller"),
         "QuadPoints"=>vec![30.into(),80.into(),70.into(),80.into(),30.into(),50.into(),70.into(),50.into()],
         "C"=>vec![1.into(),0.into(),0.into()],
     });
@@ -133,7 +134,29 @@ fn named_destinations_outline_links_and_annotations() {
     assert_eq!(mark.rect, rect);
     assert_eq!(mark.quads, vec![rect]);
     assert_eq!(mark.contents.as_deref(), Some("Check this"));
+    assert_eq!(mark.author.as_deref(), Some("李 🌿 Müller"));
     assert_eq!(mark.color, Some([1., 0., 0.]));
+}
+
+#[test]
+fn empty_page_tree_is_reported_as_damage() {
+    let mut pdf = lopdf::Document::with_version("1.6");
+    let pages = pdf.add_object(dictionary! {"Type"=>"Pages", "Kids"=>Object::Array(Vec::new()), "Count"=>0});
+    let root = pdf.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>pages});
+    pdf.trailer.set("Root", root);
+    assert!(matches!(Document::open(bytes(pdf).unwrap(), None), Err(OpenError::Damaged(_))));
+}
+
+#[test]
+fn out_of_range_pages_have_no_content_or_thumbnail() {
+    let doc = Document::open(bytes(fixture()).unwrap(), None).unwrap();
+    for i in [doc.page_count(), usize::MAX] {
+        assert!(doc.page_space(i).is_none());
+        assert!(doc.thumbnail(i, 50).is_err());
+        assert!(doc.glyphs(i).is_empty());
+        assert!(doc.links(i).is_empty());
+        assert!(doc.annotations(i).is_empty());
+    }
 }
 
 #[test]

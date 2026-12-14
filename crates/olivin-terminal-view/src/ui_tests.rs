@@ -5,8 +5,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    ClipboardItem, Entity, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Point, ScrollDelta, TestAppContext,
-    TouchPhase, VisualTestContext, point, size,
+    ClipboardItem, Entity, EntityInputHandler, KeyBinding, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Point,
+    ScrollDelta, TestAppContext, TouchPhase, VisualTestContext, point, size,
 };
 use olivin_terminal::alacritty_terminal::grid::Dimensions;
 use olivin_terminal::{SpawnOptions, TerminalSize};
@@ -161,6 +161,44 @@ fn input_enter_resize_and_exit(cx: &mut TestAppContext) {
     }
     session.command("exit");
     session.wait("exit event", |_| received.borrow().contains(&TerminalViewEvent::Exit(Some(0))).then_some(()));
+}
+
+#[gpui::test]
+fn preedit_uses_utf16_and_only_committed_input_reaches_the_shell(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    session.cx.update(|window, cx| {
+        session.view.update(cx, |view, cx| {
+            view.replace_and_mark_text_in_range(None, "漢🌿", None, window, cx);
+            assert_eq!(view.marked_text_range(window, cx), Some(0..3));
+            assert_eq!(view.selected_text_range(false, window, cx).unwrap().range, 3..3);
+            assert_eq!(view.text_for_range(1..3, &mut None, window, cx).as_deref(), Some("🌿"));
+            assert_eq!(view.text_for_range(1..2, &mut None, window, cx), None);
+            view.replace_text_in_range(None, "echo committed", window, cx);
+            assert_eq!(view.marked_text_range(window, cx), None);
+        });
+    });
+    session.cx.simulate_keystrokes("enter");
+    session.row("committed");
+}
+
+#[gpui::test]
+fn reverse_drag_selects_in_reading_order_until_a_key_is_sent(cx: &mut TestAppContext) {
+    let Some(mut session) = Session::new(cx) else { return };
+    let rows = session.terminal.screen_lines();
+    session.view.update(session.cx, |view, cx| view.set_font(MONOSPACE.into(), 22., cx));
+    session.redraw();
+    assert!(session.terminal.screen_lines() < rows);
+    session.command("echo first second third");
+    let row = session.row("first second third");
+    let right = session.cell(11.8, row);
+    let left = session.cell(0.2, row);
+    let none = Modifiers::none();
+    session.cx.simulate_mouse_down(right, MouseButton::Left, none);
+    session.cx.simulate_mouse_move(left, MouseButton::Left, none);
+    session.cx.simulate_mouse_up(left, MouseButton::Left, none);
+    assert_eq!(session.terminal.selected_text().as_deref(), Some("first second"));
+    session.key("insert", none);
+    assert!(session.terminal.selected_text().is_none());
 }
 
 #[gpui::test]

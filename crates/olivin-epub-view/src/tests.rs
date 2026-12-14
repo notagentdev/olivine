@@ -128,6 +128,16 @@ fn contents_position_and_appearance(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reflow_keeps_the_reader_in_the_current_chapter(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.click("toc-1");
+    for control in ["Larger", "Narrow", "Smaller", "Wide", "Reset"] {
+        r.click(control);
+        assert_eq!(r.read(|v| v.position.0), 1, "{control}");
+    }
+}
+
+#[gpui::test]
 fn reading_keys_only_with_focus(cx: &mut TestAppContext) {
     let mut r = Reader::new(cx);
     for (forward, back) in
@@ -172,6 +182,32 @@ fn search_across_chapters_and_restore_quotes(cx: &mut TestAppContext) {
     r.click("Find");
     r.click("Close find");
     assert!(!r.read(|v| v.finding));
+}
+
+#[gpui::test]
+fn unsuccessful_find_keeps_the_chapter_and_returns_focus_on_close(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.click("toc-1");
+    r.click("Find");
+    r.cx.simulate_input("不存在🔎");
+    r.paint();
+    assert!(r.read(|v| v.hits.is_empty()));
+    r.click("Next");
+    r.click("Previous");
+    r.keys("enter shift-enter home");
+    assert_eq!(r.read(|v| v.position.0), 1);
+    r.click("Close find");
+    r.keys("home");
+    assert_eq!(r.scroll(), 0.);
+}
+
+#[gpui::test]
+fn copy_without_a_selection_leaves_the_clipboard_alone(cx: &mut TestAppContext) {
+    let mut r = Reader::new(cx);
+    r.keys("secondary-c");
+    r.click("Copy");
+    r.click("Copy link");
+    assert!(!r.log.borrow().iter().any(|e| matches!(e, EpubEvent::Copy(_))));
 }
 
 #[gpui::test]

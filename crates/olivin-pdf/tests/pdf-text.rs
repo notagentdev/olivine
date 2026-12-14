@@ -32,6 +32,16 @@ fn drag_copy_and_find_share_fragment_offsets() {
 }
 
 #[test]
+fn whole_words_use_unicode_boundaries_and_scalar_fragment_offsets() {
+    let page = row("水猫 猫2 猫_x 🌿猫!");
+    let hits = page.search("猫", SearchOptions { whole_words: true, ..SearchOptions::default() });
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].selection, [0, 11, 0, 12]);
+    assert_eq!(page.copy(hits[0].selection).as_deref(), Some("猫"));
+    assert_eq!(hits[0].rects, vec![glyph("猫", 55., 0.).rect]);
+}
+
+#[test]
 fn lines_and_word_gaps_join_with_spaces() {
     let page = PageText::new(vec![glyph("c", 0., 0.), glyph("b", 10., 20.), glyph("a", 0., 20.)]);
     assert_eq!(page.lines().collect::<Vec<_>>(), ["a b", "c"]);
