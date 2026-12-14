@@ -1,5 +1,16 @@
 use super::*;
 
+#[gpui::test]
+fn clearing_a_loaded_filter_preserves_unknown_task_settings(cx: &mut TestAppContext) {
+    let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"tasks":{"filter":"#old","extra":42}})));
+    open_settings(cx, &setup);
+    scroll_settings(cx, "settings-sections", -400.);
+    section(cx, "tasks");
+    click_on(cx, "tasks-filter");
+    press(cx, "secondary-a backspace");
+    assert_eq!(saved(&setup)["tasks"], json!({"filter":"","extra":42}));
+}
+
 fn fill(cx: &mut VisualTestContext, setup: &Setup, page: &str, values: &[(&str, &str)]) {
     for &(key, value) in values {
         let field = format!("tasks-{key}");

@@ -1,6 +1,26 @@
 use super::*;
 
 #[gpui::test]
+fn statistics_leave_a_paused_attempt_resumable(cx: &mut TestAppContext) {
+    let f = Fixture::new(&[]);
+    let (root, cx) = start(cx, &f, opening(&f));
+    let ws = workspace(cx, &root);
+    command(cx, "tasks:open-pomodoro");
+    for button in ["Start", "Pause"] {
+        click(cx, &format!("pomodoro-{button}"));
+        repaint(cx);
+    }
+    command(cx, "tasks:open-stats");
+    assert_eq!(ws.read_with(cx, |w, _| w.tasks.history.recent().len()), 0);
+    command(cx, "tasks:open-pomodoro");
+    click(cx, "pomodoro-Start");
+    repaint(cx);
+    click(cx, "pomodoro-Stop");
+    repaint(cx);
+    assert_eq!(ws.read_with(cx, |w, _| w.tasks.history.recent().len()), 1);
+}
+
+#[gpui::test]
 fn reset_discards_the_attempt_but_stop_records_it_once(cx: &mut TestAppContext) {
     let f = Fixture::new(&[]);
     let (root, cx) = start(cx, &f, opening(&f));
