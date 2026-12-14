@@ -16,6 +16,10 @@ use async_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use portable_pty::PtySize;
 
+#[cfg(test)]
+#[path = "protocol_tests.rs"]
+mod protocol_tests;
+
 use crate::backend::LocalBackend;
 use crate::osc_colors::OscPalette;
 use crate::{DetectedLink, links, pty_manager, shell_config};
@@ -193,8 +197,18 @@ impl Shared {
 
     fn process_output(&self, parser: &mut OutputParser, bytes: &[u8], input: &Sender<Vec<u8>>) {
         let mut state = self.grid.lock();
-        parser.advance(&mut state, &self.listener, bytes);
         let mut output = Vec::new();
+        parser.advance(&mut state, self, bytes, &mut output);
+        self.drain_replies(&state, &mut output);
+        if !output.is_empty() {
+            let _ = input.try_send(output);
+        }
+        self.changed();
+        drop(state);
+        let _ = self.listener.events.try_send(TerminalEvent::Wakeup);
+    }
+
+    fn drain_replies(&self, state: &GridState, output: &mut Vec<u8>) {
         let palette = state.palette.unwrap_or_else(|| OscPalette::fallback(state.light == Some(true)));
         for reply in self.listener.replies.lock().drain(..) {
             let reply = match reply {
@@ -214,12 +228,6 @@ impl Shared {
             };
             output.extend_from_slice(reply.as_bytes());
         }
-        if !output.is_empty() {
-            let _ = input.try_send(output);
-        }
-        self.changed();
-        drop(state);
-        let _ = self.listener.events.try_send(TerminalEvent::Wakeup);
     }
 }
 
@@ -232,7 +240,7 @@ struct OutputParser {
 impl OutputParser {
     /// Intercept the handful of NotTerm queries Alacritty does not answer.
     /// The only bytes held across reads are prefixes of those sequences.
-    fn advance(&mut self, state: &mut GridState, listener: &ZedEventListener, bytes: &[u8]) {
+    fn advance(&mut self, state: &mut GridState, shared: &Shared, bytes: &[u8], output: &mut Vec<u8>) {
         const EXTRA: [&[u8]; 5] = [b"\x1b[16t", b"\x1b[?996n", b"\x1b[?2031$p", b"\x1b[?2031h", b"\x1b[?2031l"];
         let mut buffered;
         let mut rest = if self.partial.is_empty() {
@@ -245,6 +253,10 @@ impl OutputParser {
         while let Some(escape) = rest.iter().position(|byte| *byte == 0x1b) {
             let Some((before, after)) = rest.split_at_checked(escape) else { break };
             self.processor.advance(&mut state.term, before);
+            // Resolve earlier color queries before OSC or a reset can change the palette.
+            if after.starts_with(b"\x1b]") || after.starts_with(b"\x1bc") {
+                shared.drain_replies(state, output);
+            }
             if let Some(seq) = EXTRA.into_iter().find(|seq| after.starts_with(seq)) {
                 rest = after.strip_prefix(seq).unwrap_or_default();
                 // DECRQM 2031 would elicit an extra "not recognized" reply;
@@ -271,7 +283,7 @@ impl OutputParser {
                     }
                     _ => continue,
                 };
-                listener.replies.lock().push(Reply::Bytes(reply));
+                shared.listener.replies.lock().push(Reply::Bytes(reply));
             } else if EXTRA.iter().any(|seq| seq.starts_with(after)) {
                 self.partial.extend_from_slice(after);
                 return;

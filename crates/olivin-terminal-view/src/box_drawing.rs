@@ -478,6 +478,28 @@ fn paint_rounded_corner(cell: &mut Cell, (to_left, to_top): (bool, bool), t: i32
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn paint_handles_lines_and_blocks_but_leaves_diagonals_to_the_font(cx: &mut gpui::TestAppContext) {
+        use gpui::Styled;
+        let cx = cx.add_empty_window();
+        cx.draw(Point::default(), size(px(400.), px(300.)), |_, _| {
+            gpui::canvas(
+                |_, _, _| (),
+                |bounds, (), window, _| {
+                    for (i, ch) in ('─'..='▟').chain(['A']).enumerate() {
+                        let origin = bounds.origin + point(px((i % 16) as f32 * 20.), px((i / 16) as f32 * 24.));
+                        for (w, h) in [(11., 19.), (1., 1.)] {
+                            let handled = paint_box_char(ch, origin, px(w), px(h), gpui::white(), window);
+                            assert_eq!(handled, !matches!(ch, '╱' | '╲' | '╳' | 'A'), "{ch}");
+                            assert_eq!(handled, is_box_char(ch));
+                        }
+                    }
+                },
+            )
+            .size_full()
+        });
+    }
+
     #[test]
     fn eighths_tile_the_cell() {
         for size in [7, 8, 15, 16, 17, 34, 35] {

@@ -96,6 +96,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn corrupt_model_pair_is_not_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in Ocr::MODEL_FILES {
+            fs::write(dir.path().join(name), b"not ONNX").unwrap();
+        }
+        assert!(matches!(Ocr::load(dir.path()), Err(ExtractError::Unreadable(_))));
+    }
+
+    #[test]
+    fn local_models_return_empty_text_for_a_blank_image() {
+        // Minimal ONNX graph: Relu(x) -> y, both float tensors [1, 1, 32, 32].
+        // A black input produces an empty detection mask, so recognition is never needed.
+        const MODEL: &[u8] = b"\x08\x08\x42\x02\x10\x0d\x3a\x4b\
+            \x0a\x0c\x0a\x01x\x12\x01y\x22\x04Relu\x12\x01g\
+            \x5a\x1b\x0a\x01x\x12\x16\x0a\x14\x08\x01\x12\x10\x0a\x02\x08\x01\x0a\x02\x08\x01\x0a\x02\x08\x20\x0a\x02\x08\x20\
+            \x62\x1b\x0a\x01y\x12\x16\x0a\x14\x08\x01\x12\x10\x0a\x02\x08\x01\x0a\x02\x08\x01\x0a\x02\x08\x20\x0a\x02\x08\x20";
+        let dir = tempfile::tempdir().unwrap();
+        for name in Ocr::MODEL_FILES {
+            fs::write(dir.path().join(name), MODEL).unwrap();
+        }
+        let ocr = Ocr::load(dir.path()).unwrap();
+        let path = dir.path().join("blank.png");
+        image::RgbImage::new(32, 32).save(&path).unwrap();
+        assert_eq!(crate::extract(&path, crate::Kind::Image, Some(&ocr)).unwrap(), "");
+    }
+
+    #[test]
+    fn download_error_identifies_the_failed_model() {
+        let error = download_error("recognition.onnx", "missing length");
+        assert!(matches!(error, ExtractError::Download(reason) if reason == "recognition.onnx: missing length"));
+    }
+
+    #[test]
     fn truncated_png_is_unreadable_before_recognition() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("图 1.png");

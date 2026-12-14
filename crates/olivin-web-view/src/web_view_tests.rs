@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use async_channel::Sender;
@@ -20,12 +20,12 @@ enum Call {
 
 type Calls = Rc<RefCell<Vec<Call>>>;
 
-struct Fake(Calls);
+struct Fake(Calls, Rc<Cell<bool>>);
 
 impl NativeView for Fake {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {
         self.0.borrow_mut().push(Call::Bounds(bounds));
-        true
+        !self.1.replace(false)
     }
 
     fn set_visible(&self, visible: bool) -> bool {
@@ -57,7 +57,7 @@ impl Drop for Fake {
 }
 
 fn fake(cx: &mut Context<WebView>, calls: Calls, receive: async_channel::Receiver<NativeMessage>) -> WebView {
-    WebView::with_native(BLANK.to_owned(), Ok((Box::new(Fake(calls)), listen(receive, cx))))
+    WebView::with_native(BLANK.to_owned(), Ok((Box::new(Fake(calls, Rc::default())), listen(receive, cx))))
 }
 
 fn message(send: &Sender<NativeMessage>, event: WebViewEvent) {
@@ -136,6 +136,31 @@ fn normalize_and_filter_addresses() {
     for address in ["file:///a", "javascript:void(0)", "data:text/html,test", "mailto:a@b", "about:srcdoc", "ftp://a"] {
         assert!(!allows_navigation(address), "{address}");
     }
+}
+
+#[gpui::test]
+fn failed_resize_hides_the_child_until_bounds_are_applied(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let fail_next = Rc::new(Cell::new(false));
+    let native = Fake(calls.clone(), fail_next.clone());
+    let (holder, cx) = cx.add_window_view(|_, cx| Holder {
+        page: Some(cx.new(|cx| {
+            let mut page = WebView::with_native(BLANK.into(), Ok((Box::new(native), gpui::Task::ready(()))));
+            page.set_shown(true, cx);
+            page
+        })),
+        include: true,
+        cached: false,
+        top: px(10.),
+    });
+    frame(cx);
+    calls.borrow_mut().clear();
+    fail_next.set(true);
+    update_holder(&holder, cx, |view| view.top = px(15.));
+    assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds()), Call::FocusParent, Call::Visible(false)]);
+    calls.borrow_mut().clear();
+    frame(cx);
+    assert_eq!(calls.borrow().as_slice(), [Call::Bounds(cut_page_bounds()), Call::Visible(true)]);
 }
 
 #[gpui::test]
@@ -332,6 +357,22 @@ fn native_messages_update_state_and_emit_events(cx: &mut TestAppContext) {
         events.borrow().as_slice(),
         ["Loading(true)", r#"Address("https://redirect.example")"#, r#"Title("Redirect")"#, "Loading(false)",]
     );
+}
+
+#[gpui::test]
+fn late_popup_disconnects_even_if_native_host_outlives_page(cx: &mut TestAppContext) {
+    let (send, receive) = async_channel::unbounded();
+    let calls = Calls::default();
+    let page = cx.new(|cx| fake(cx, calls.clone(), receive));
+    let host = cx.update(|cx| page.read(cx).host.clone().unwrap());
+    drop(page);
+    cx.update(|_| {});
+    send.try_send(NativeMessage::Open("https://late.example".to_owned())).unwrap();
+    cx.run_until_parked();
+    assert!(send.is_closed());
+    assert!(calls.borrow().is_empty());
+    drop(host);
+    assert_eq!(calls.borrow().as_slice(), [Call::Drop]);
 }
 
 #[gpui::test]

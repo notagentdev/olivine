@@ -318,3 +318,21 @@ impl Grid {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use olivin_terminal::alacritty_terminal::vte::ansi::Rgb;
+
+    #[test]
+    fn dim_colors_follow_ansi_overrides_but_not_truecolor() {
+        let palette = Palette::new(&Theme::dark());
+        let mut colors = Colors::default();
+        let dim = Color::Named(NamedColor::DimRed);
+        assert_eq!(palette.resolve(&colors, dim), palette.resolve(&colors, Color::Indexed(1)));
+        colors[NamedColor::Red] = Some(Rgb { r: 12, g: 34, b: 56 });
+        assert_eq!(palette.resolve(&colors, dim), Hsla::from(rgb(0x0c2238)));
+        assert_eq!(palette.resolve(&colors, Color::Indexed(1)), Hsla::from(rgb(0x0c2238)));
+        assert_eq!(palette.resolve(&colors, Color::Spec(Rgb { r: 255, g: 0, b: 0 })), Hsla::from(rgb(0xff0000)));
+    }
+}
