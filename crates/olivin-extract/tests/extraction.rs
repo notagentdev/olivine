@@ -161,6 +161,47 @@ fn xlsx_reads_every_sheet_in_order() {
 }
 
 #[test]
+fn missing_files_and_directories_report_io_even_without_models() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("图.png");
+    assert!(
+        matches!(extract(&path, Kind::Image, None), Err(ExtractError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound)
+    );
+    fs::create_dir(&path).unwrap();
+    assert!(matches!(extract(&path, Kind::Image, None), Err(ExtractError::Io(_))));
+}
+
+#[test]
+fn unrelated_zip_is_not_an_empty_office_document() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("empty.zip");
+    zip_file(&path, &[("notes.txt", "not the document")]).unwrap();
+    for kind in [Kind::Docx, Kind::Xlsx] {
+        assert!(matches!(extract(&path, kind, None), Err(ExtractError::Unreadable(_))), "{kind:?}");
+    }
+}
+
+#[test]
+fn strict_word_document_separates_breaks_and_ignores_foreign_text() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("章 1.docx");
+    let xml = r#"<w:document xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main" xmlns:x="urn:other">
+        <w:body><w:p><w:r><w:t>甲</w:t><w:br/><x:t>skip</x:t><w:t>乙</w:t><w:cr/><w:t>😀</w:t></w:r></w:p></w:body>
+    </w:document>"#;
+    zip_file(&path, &[("word/document.xml", xml)]).unwrap();
+    assert_eq!(extract(&path, Kind::Docx, None).unwrap(), "甲 乙 😀");
+}
+
+#[test]
+fn truncated_word_paragraph_does_not_return_partial_text() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("partial.docx");
+    let xml = r#"<w:p xmlns:w="http://purl.oclc.org/ooxml/wordprocessingml/main"><w:r><w:t>partial</w:t>"#;
+    zip_file(&path, &[("word/document.xml", xml)]).unwrap();
+    assert!(matches!(extract(&path, Kind::Docx, None), Err(ExtractError::Unreadable(_))));
+}
+
+#[test]
 fn rejects_sparse_file_over_the_limit() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("large.pdf");

@@ -174,3 +174,53 @@ fn parse_api_error(error: &Value) -> ClientError {
     let needs = data.and_then(|d| d.get("needs")).and_then(Value::as_str).map(str::to_string);
     ClientError::Api(ApiError { code, message, needs })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wire::encode_error;
+
+    #[test]
+    fn error_frames_round_trip_by_name_and_by_number() {
+        for (code, name, number) in [
+            (ErrorCode::ParseError, "parse_error", -32700),
+            (ErrorCode::InvalidRequest, "invalid_request", -32600),
+            (ErrorCode::MethodNotFound, "method_not_found", -32601),
+            (ErrorCode::InvalidParams, "invalid_params", -32602),
+            (ErrorCode::Internal, "internal", -32603),
+            (ErrorCode::Unauthorized, "unauthorized", -32001),
+            (ErrorCode::PermissionDenied, "permission_denied", -32002),
+            (ErrorCode::NotFound, "not_found", -32003),
+            (ErrorCode::Exists, "exists", -32004),
+            (ErrorCode::Conflict, "conflict", -32005),
+            (ErrorCode::Failed, "failed", -32006),
+        ] {
+            let expected = ApiError::new(code, "笔记.md\nchanged");
+            let bytes = encode_error(&json!("req"), &expected).unwrap();
+            let frame: Value = serde_json::from_slice(&bytes).unwrap();
+            let error = &frame["error"];
+            assert_eq!(error["code"], number);
+            assert_eq!(error["data"], json!({"code": name}));
+            for field in ["code", "data"] {
+                let mut partial = error.clone();
+                partial.as_object_mut().unwrap().remove(field);
+                assert!(matches!(parse_api_error(&partial), ClientError::Api(err) if err == expected));
+            }
+        }
+    }
+
+    #[test]
+    fn permission_errors_preserve_the_suggested_rule() {
+        let error = ApiError::permission_denied("denied", "read:书.md".into());
+        let bytes = encode_error(&json!(1), &error).unwrap();
+        let frame: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(matches!(parse_api_error(&frame["error"]), ClientError::Api(err) if err == error));
+    }
+
+    #[test]
+    fn malformed_or_unknown_errors_are_protocol_errors() {
+        for error in [Value::Null, json!({}), json!({"code": 42, "data": {"code": "unknown"}})] {
+            assert!(matches!(parse_api_error(&error), ClientError::Protocol(_)));
+        }
+    }
+}

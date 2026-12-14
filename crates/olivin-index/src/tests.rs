@@ -754,6 +754,27 @@ fn rename_edits_leave_a_link_through_an_alias_alone() {
 }
 
 #[test]
+fn renaming_a_file_to_an_alias_keeps_embeds_on_the_original_note() {
+    let source = "😀 ![[GUIDE#^part|例]]\r\n![例](guide#^part)\r\n[[missing]]";
+    let notes = [("start.md", source), ("Manual.md", "---\naliases: [Guide]\n---\n")];
+    let index = vault_index(&notes, &["Other.md"]);
+    let edits = index.rename_edits(&path_moves(&[("Other.md", "Guide.md")]));
+    assert_eq!(edits.len(), 1);
+    assert_eq!(edits[0].0, path("start.md"));
+    assert_eq!(apply_edits(source, &edits[0].1), "😀 ![[Manual#^part|例]]\r\n![例](Manual#^part)\r\n[[missing]]");
+}
+
+#[test]
+fn rename_escapes_literal_percent_and_hash_before_the_fragment() {
+    let notes = [("start.md", "![图](Old.png#part)")];
+    let files = ["Old.png"];
+    let moves = [("Old.png", "图 10%#(2).png")];
+    check_rename(&notes, &files, &moves);
+    let edits = vault_index(&notes, &files).rename_edits(&path_moves(&moves));
+    assert_eq!(edit_texts(&edits, "start.md"), ["![图](图%2010%25%23%282%29.png#part)"]);
+}
+
+#[test]
 fn rename_edits_of_a_note_that_links_to_itself() {
     let notes = [("a.md", "self [[a]] and [[a|me]]")];
     let moves = [("a.md", "b.md")];
@@ -920,6 +941,29 @@ fn local_graph_of_a_star_takes_edges_in_both_directions() {
     assert_eq!(ids(&leaf), ["hub.md", "one.md", "three.md", "two.md"]);
     assert_eq!(kind_of(&leaf, "hub.md").map(|node| node.degree), Some(3));
     assert_degrees(&leaf);
+}
+
+#[test]
+fn deleting_an_alias_owner_connects_notes_through_one_unresolved_target() {
+    let mut index = vault_index(&[("a.md", "[[ÜBER]]"), ("b.md", "[[über]]"), ("c.md", "---\nalias: Über\n---")], &[]);
+    let center = path("a.md");
+    let options = GraphOptions::default();
+    assert_eq!(ids(&index.local_graph(&center, 1, &options)), ["a.md", "c.md"]);
+    index.remove(&path("c.md"));
+    let graph = index.local_graph(&center, 2, &options);
+    assert_eq!(edge_pairs(&graph), [("?über", "a.md"), ("?über", "b.md")]);
+    assert_degrees(&graph);
+    assert_eq!(ids(&index.local_graph(&center, 2, &GraphOptions { unresolved: false, ..options })), ["a.md"]);
+    index.set_note(path("Über.md"), note(&[]));
+    assert_eq!(ids(&index.local_graph(&center, 2, &options)), ["a.md", "b.md", "Über.md"]);
+}
+
+#[test]
+fn local_graph_keeps_edges_between_neighbours_at_the_depth_limit() {
+    let index = vault_index(&[("a.md", "[[b]]"), ("b.md", "[[c]] [[d]]"), ("c.md", "[[a]]"), ("d.md", "")], &[]);
+    let graph = index.local_graph(&path("a.md"), 1, &GraphOptions::default());
+    assert_eq!(edge_pairs(&graph), [("a.md", "b.md"), ("a.md", "c.md"), ("b.md", "c.md")]);
+    assert_degrees(&graph);
 }
 
 #[test]

@@ -173,3 +173,41 @@ pub(crate) fn write_frame<W: Write>(writer: &mut W, frame: &[u8]) -> io::Result<
     writer.write_all(frame)?;
     writer.flush()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::BufReader;
+
+    #[test]
+    fn fragmented_frames_count_bytes_and_never_deliver_unterminated_json() {
+        let stopped = AtomicBool::new(false);
+        let mut reader = BufReader::with_capacity(2, "书\r\n{}".as_bytes());
+        assert!(
+            matches!(read_bounded_line(&mut reader, 4, &stopped).unwrap(), LineOutcome::Line(line) if line == "书".as_bytes())
+        );
+        assert!(matches!(read_bounded_line(&mut reader, 4, &stopped).unwrap(), LineOutcome::Eof));
+        let mut oversized = BufReader::with_capacity(2, "😀!\n".as_bytes());
+        assert!(matches!(read_bounded_line(&mut oversized, 4, &stopped).unwrap(), LineOutcome::TooLong));
+    }
+
+    #[test]
+    fn request_errors_echo_only_valid_ids() {
+        for (id, echo) in [(json!("😀"), json!("😀")), (json!(false), Value::Null), (json!([]), Value::Null)] {
+            let request = json!({"jsonrpc":"2.0", "id":id, "method":"note.read", "params":[]});
+            let ParsedRequest::Error { id, error } = parse_request(request.to_string().as_bytes()) else {
+                panic!("{request}")
+            };
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            assert_eq!(id, echo);
+        }
+    }
+
+    #[test]
+    fn explicit_null_id_receives_an_answer_unlike_a_notification() {
+        assert!(matches!(parse_request(br#"{"jsonrpc":"2.0","method":"auth"}"#), ParsedRequest::Notification));
+        assert!(
+            matches!(parse_request(br#"{"jsonrpc":"2.0","method":"auth","id":null}"#), ParsedRequest::Request { id: Value::Null, params, .. } if params.is_empty())
+        );
+    }
+}

@@ -73,6 +73,68 @@ fn scan_does_not_follow_symlinks() {
 }
 
 #[test]
+fn scan_skips_nested_metadata_but_keeps_dots_inside_unicode_names() {
+    let (_dir, vault) = new_vault();
+    let folder = path("工作 1.2");
+    let first = vault.create_note(Some(&folder), "  章.一 😀  ").unwrap();
+    vault.write(&first, "原文").unwrap();
+    let second = vault.create_note(Some(&folder), "章.一 😀").unwrap();
+    assert_eq!(second, path("工作 1.2/章.一 😀 1.md"));
+    for hidden in ["工作 1.2/.git/index", "工作 1.2/.obsidian/a.md", ".trash/工作 1.2/b.md"] {
+        vault.write(&path(hidden), "hidden").unwrap();
+    }
+    assert_eq!(names(&vault), ["工作 1.2", "工作 1.2/章.一 😀 1.md", "工作 1.2/章.一 😀.md"]);
+    assert_eq!(vault.read(&first).unwrap(), "原文");
+}
+
+#[test]
+fn a_dangling_symlink_is_skipped_but_its_name_is_taken() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+
+    let (_dir, vault) = new_vault();
+    let missing = vault.root().join("missing.md");
+    let link = vault.root().join("link.md");
+    if let Err(error) = symlink_file(&missing, &link) {
+        // Windows can require a privilege to create symlinks.
+        if cfg!(windows) && error.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("{error}");
+    }
+    assert!(names(&vault).is_empty());
+    assert_eq!(vault.create_note(None, "link").unwrap(), path("link 1.md"));
+    assert!(link.is_symlink());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn replace_read_cannot_use_another_vaults_version_of_the_same_note() {
+    let (_dir, vault) = new_vault();
+    let (_other_dir, other) = new_vault();
+    let note = path("书 1.md");
+    vault.write(&note, "same").unwrap();
+    other.write(&note, "same").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    assert!(matches!(other.replace_read(version, "changed"), Err(VaultError::Changed(p)) if p == note));
+    assert_eq!(vault.read(&note).unwrap(), "same");
+    assert_eq!(other.read(&note).unwrap(), "same");
+}
+
+#[test]
+fn replacing_invalid_utf8_does_not_destroy_the_original_bytes() {
+    let (_dir, vault) = new_vault();
+    let note = path("broken.md");
+    vault.write_bytes(&note, b"\xff").unwrap();
+    assert!(
+        matches!(vault.replace(&note, "�", "new"), Err(VaultError::Io(err)) if err.kind() == std::io::ErrorKind::InvalidData)
+    );
+    assert_eq!(vault.read_bytes(&note).unwrap(), b"\xff");
+}
+
+#[test]
 fn write_then_read_round_trip() {
     let (_dir, vault) = new_vault();
     let note = path("notes/deep/note.md");
