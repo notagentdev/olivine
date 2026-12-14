@@ -115,6 +115,54 @@ fn projection_links_filter_and_reversible_sort(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn prefix_search_intersects_tag_filter_and_keeps_relative_dates(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.view.update(cx, |v, _| {
+        v.board_state.filter_tags.insert("tag".into());
+        v.settings.show_relative_date = true;
+        let table = rows(v, &State::default(), "zul");
+        assert_eq!(table.rows.len(), 1);
+        assert!(table.rows[0].cells["date"].starts_with("2026-03-16 14:30 ("));
+        assert!(rows(v, &State::default(), "alp").rows.is_empty());
+    });
+}
+
+#[gpui::test]
+fn calendar_appends_a_daily_note_link_to_an_undated_card(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.view.update(cx, |v, _| v.settings.link_date_to_daily_note = true);
+    f.click(cx, "date-0-1");
+    f.click(cx, "choice-15");
+    let board = f.board(cx);
+    let text = &board.lanes[0].cards[1].text;
+    assert!(text.starts_with("Alpha @[[") && text.ends_with("-15]]"), "{text}");
+}
+
+#[gpui::test]
+fn active_edit_tracks_a_moved_card_but_not_its_replacement(cx: &mut TestAppContext) {
+    let (f, cx) = open(cx);
+    f.click(cx, "actions-0-1");
+    f.click(cx, "choice-Edit card");
+    cx.simulate_input("!");
+    let mut board = f.board(cx);
+    board.lanes[0].cards.reverse();
+    f.view.update(cx, |v, cx| v.set_board(board, cx));
+    f.paint(cx);
+    cx.simulate_keystrokes("enter");
+    f.paint(cx);
+    assert_eq!(f.board(cx).lanes[0].cards[0].text, "Alpha!");
+    f.click(cx, "actions-0-0");
+    f.click(cx, "choice-Edit card");
+    cx.simulate_input("?");
+    let mut board = f.board(cx);
+    board.lanes[0].cards.remove(0);
+    f.view.update(cx, |v, cx| v.set_board(board.clone(), cx));
+    f.paint(cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(f.board(cx), board);
+}
+
+#[gpui::test]
 fn divider_previews_and_saves_once_on_release(cx: &mut TestAppContext) {
     let (f, cx) = open(cx);
     let from = center(cx, "divider-card");

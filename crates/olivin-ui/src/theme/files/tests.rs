@@ -127,6 +127,10 @@ fn a_custom_folder_only_adds_valid_new_theme_names() {
     ] {
         fs::write(folder.join(name), data).expect("temporary theme file");
     }
+    assert_eq!(ThemeCatalog::load(&folder.join("missing")).names().collect::<Vec<_>>(), NAMES);
+    let file = folder.join("not-a-folder");
+    fs::write(&file, CUSTOM).unwrap();
+    assert_eq!(ThemeCatalog::load(&file).names().collect::<Vec<_>>(), NAMES);
     let catalog = ThemeCatalog::load(&folder);
     fs::remove_dir_all(&folder).expect("remove temporary themes");
     assert_eq!(catalog.names().collect::<Vec<_>>(), NAMES.into_iter().chain(["another", "mine"]).collect::<Vec<_>>());

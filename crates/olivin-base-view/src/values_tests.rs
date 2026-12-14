@@ -73,6 +73,11 @@ fn draws_each_value_and_activates_links(cx: &mut TestAppContext) {
     });
 }
 
+#[test]
+fn incomplete_tags_keep_the_literal_less_than_sign() {
+    assert_eq!(crate::values::visible_text(&Value::Html("<b>α</b> < β".into())), "α < β");
+}
+
 #[gpui::test]
 fn map_is_unsupported(cx: &mut TestAppContext) {
     let (base, cx) = open(View { kind: Some("map".into()), ..View::default() }, Default::default(), cx);

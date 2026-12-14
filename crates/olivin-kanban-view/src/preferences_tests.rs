@@ -74,6 +74,15 @@ fn board_inherits_and_emits_only_overrides(cx: &mut TestAppContext) {
     assert!(board.read_with(cx, |b, _| b.settings.lane_wrap));
     click(&form, cx, "olivin-swimlanes-tag");
     assert_eq!(board.read_with(cx, |b, _| b.settings.swimlanes), settings::Swimlanes::Tag);
+    board.update(cx, |v, cx| v.set_preference_templates(vec!["project.md".into()], cx));
+    let old = board.read_with(cx, |v, _| v.preferences.clone().unwrap());
+    assert_eq!(old.read_with(cx, |f, _| f.templates.clone()), ["project.md"]);
+    cx.simulate_keystrokes("escape");
+    assert!(board.read_with(cx, |b, _| b.preferences.is_none()));
+    cx.update(|window, app| board.update(app, |v, cx| open(v, window, cx)));
+    old.update(cx, |_, cx| cx.emit(PreferencesEvent::Close));
+    paint(&form, cx);
+    assert!(board.read_with(cx, |b, _| b.preferences.is_some()));
     click(&form, cx, "close");
     assert!(board.read_with(cx, |b, _| b.preferences.is_none()));
 }
@@ -150,6 +159,21 @@ fn linked_metadata_is_additive(cx: &mut TestAppContext) {
             );
         })
     });
+    paint(&form, cx);
+}
+
+#[gpui::test]
+fn fixed_date_rules_do_not_keep_range_options(cx: &mut TestAppContext) {
+    let (form, cx) = setup(cx);
+    for id in [DATES, "kind-isToday", "color-0", "save"] {
+        click(&form, cx, id);
+    }
+    let rules = form.read_with(cx, |f, _| f.rules(DATES));
+    assert_eq!(rules[0]["isToday"], true);
+    for key in ["unit", "direction", "distance"] {
+        assert!(rules[0].get(key).is_none());
+    }
+    assert_eq!(text(&Value::Null), "");
 }
 
 #[gpui::test]

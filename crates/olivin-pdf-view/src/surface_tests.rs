@@ -92,6 +92,48 @@ fn named(view: &Entity<PdfView>, cx: &mut VisualTestContext, name: &'static str)
 }
 
 #[gpui::test]
+fn restores_before_loading_and_honours_only_valid_destinations(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    cx.update(olivin_ui::init);
+    let (view, cx) = cx.add_window_view(|w, cx| {
+        let mut v = PdfView::new("Paper".into(), pdf(false), Options::default(), cx);
+        w.focus(&v.focus_handle(cx));
+        v.set_position(Position { page: 1, zoom: Zoom::Scale(1.), scroll: Vec2::ZERO }, cx);
+        v
+    });
+    cx.simulate_resize(size(px(600.), px(480.)));
+    paint(&view, cx);
+    cx.run_until_parked();
+    paint(&view, cx);
+    view.update(cx, |v, cx| {
+        assert_eq!(current_page(v), Some(1));
+        go_to_page(v, 99, cx);
+        assert_eq!(current_page(v), Some(1));
+        go_to(v, &Destination { page: 0, left: None, top: None, zoom: Some(2.) }, cx);
+        assert_eq!(v.zoom, Zoom::Scale(2.));
+        assert_eq!(current_page(v), Some(0));
+    });
+    let before = view.read_with(cx, |v, _| position(v));
+    cx.simulate_keystrokes("q secondary-q shift-down");
+    assert_eq!(view.read_with(cx, |v, _| position(v)), before);
+}
+
+#[gpui::test]
+fn embedded_crop_ignores_off_page_rectangles_and_other_visible_pages(cx: &mut TestAppContext) {
+    let (view, cx, _) = open(cx, pdf(false));
+    view.update(cx, |v, cx| {
+        v.options.embedded = true;
+        let fragment = Fragment::parse("page=1&rect=800,900,950,980");
+        assert!(fragment.rect.is_some());
+        assert!(passage(v, 0, &fragment).is_empty());
+        v.open_fragment(Fragment::parse("page=1&rect=10,10,110,110"), cx);
+        set_zoom(v, Zoom::Scale(0.25), cx);
+    });
+    paint(&view, cx);
+    assert_eq!(cx.debug_bounds("pdf-crop").unwrap().size, size(px(25.), px(25.)));
+}
+
+#[gpui::test]
 fn wheel_zoom_keys_and_settled_position(cx: &mut TestAppContext) {
     let (view, cx, events) = open(cx, pdf(false));
     let anchor = at(&view, cx, Vec2::new(200., 120.));

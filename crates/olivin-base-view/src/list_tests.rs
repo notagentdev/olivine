@@ -43,6 +43,14 @@ fn markers_separator_and_indented_properties(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn grouped_list_reserves_heading_space_above_first_row(cx: &mut TestAppContext) {
+    let mut data = result(&["title"], vec![row("A.md", vec![Value::Text("A".into())])]);
+    data.grouped = true;
+    let (_base, cx) = open(View { kind: Some("list".into()), ..View::default() }, data, cx);
+    assert!(cx.debug_bounds("base-list-row:0").unwrap().top() >= px(32.));
+}
+
+#[gpui::test]
 fn frame_builds_only_visible_rows(cx: &mut TestAppContext) {
     let view = View { kind: Some("list".into()), ..View::default() };
     let rows = (0..10_000).map(|i| row(&format!("{i}.md"), vec![Value::Text(format!("Line {i}"))])).collect();

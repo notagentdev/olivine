@@ -147,6 +147,75 @@ fn board_moves_files_between_folders_and_creates_notes_there(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn dropping_before_first_heading_preserves_list_link_targets(cx: &mut TestAppContext) {
+    use olivin_bases::expr::{LinkValue, UrlValue};
+    let links = Value::list([
+        Value::Link(LinkValue {
+            target: "Plan".into(),
+            heading: Some("Next".into()),
+            display: Some(Value::Text("Go".into()).into()),
+            path: None,
+        }),
+        Value::Url(UrlValue { address: "https://example.org".into(), display: None }),
+    ]);
+    let (view, result) = board("tags", vec![group(Value::Null, &["A.md"]), group(links, &[])]);
+    let (base, cx) = open(view, result, cx);
+    let log = events(&base, cx);
+    let add = center(cx, "base-kanban-add:1");
+    cx.simulate_click(add, Modifiers::none());
+    paint(&base, cx);
+    assert!(
+        matches!(log.borrow().first(),Some(BaseViewEvent::NewNote{properties,..}) if properties==&[("tags".into(),PropertyValue::List(vec!["[[Plan#Next|Go]]".into(),"https://example.org".into()]))])
+    );
+    let first = cx.debug_bounds("base-kanban-head:0:None").unwrap();
+    let from = point(center(cx, "base-kanban-column:1").x, first.center().y);
+    let to = point(first.left() + px(4.), first.center().y);
+    start_drag(cx, from, to);
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-kanban-drop-head").unwrap().left() < first.center().x);
+    finish_drag(cx, to);
+    assert!(
+        matches!(log.borrow().last(),Some(BaseViewEvent::ViewChanged(view)) if view.group_order.as_ref().unwrap().last()==Some(&None))
+    );
+}
+
+#[gpui::test]
+fn refreshing_the_board_during_a_drag_does_not_move_the_replacement(cx: &mut TestAppContext) {
+    let rows = |file: &str| board("note.score", vec![group(Value::Null, &[file]), group(Value::Number(1.), &[])]);
+    let (view, result) = rows("A.md");
+    let (base, cx) = open(view, result, cx);
+    let log = events(&base, cx);
+    let from = center(cx, "base-card:A.md");
+    let to = center(cx, "base-kanban-column:1");
+    start_drag(cx, from, to);
+    assert!(cx.update(|_, cx| cx.has_active_drag()));
+    let (view, result) = rows("B.md");
+    base.update(cx, |v, cx| v.set(view, result, cx));
+    paint(&base, cx);
+    finish_drag(cx, to);
+    assert!(cx.debug_bounds("base-card:B.md").is_some());
+    assert!(log.borrow().is_empty());
+}
+
+#[gpui::test]
+fn folder_creation_distinguishes_root_from_invalid_keys(cx: &mut TestAppContext) {
+    let (view, result) = board("file.folder", vec![group(Value::Null, &["A.md"]), group(Value::Bool(true), &[])]);
+    let (base, cx) = open(view, result, cx);
+    let log = events(&base, cx);
+    for id in ["base-kanban-add:0", "base-kanban-add:1"] {
+        let at = center(cx, id);
+        cx.simulate_click(at, Modifiers::none());
+        paint(&base, cx);
+    }
+    let from = center(cx, "base-card:A.md");
+    let outside = point(px(-5.), from.y);
+    start_drag(cx, from, outside);
+    paint(&base, cx);
+    finish_drag(cx, outside);
+    assert!(matches!(log.borrow().as_slice(), [BaseViewEvent::NewNote { place: NotePlace::Folder(None), .. }]));
+}
+
+#[gpui::test]
 fn formula_groups_are_read_only(cx: &mut TestAppContext) {
     let (view, result) =
         board("formula.owner", vec![group(Value::Text("Bench".into()), &["Clay.md"]), group(Value::Null, &[])]);

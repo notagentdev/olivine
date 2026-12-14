@@ -16,6 +16,18 @@ fn pos(x: f32, y: f32) -> Point<Pixels> {
 }
 
 #[gpui::test]
+fn drawing_tools_need_a_folder_and_ignore_unrelated_keys(cx: &mut TestAppContext) {
+    let (view, cx) = open(CanvasDoc::default(), cx);
+    view.update(cx, |v, cx| v.set_tool(Tool::Pen, cx));
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Select);
+    view.update(cx, |v, cx| v.set_drawing_folder("Ink".to_owned(), cx));
+    place(&view, cx, camera());
+    click(&view, cx, pos(0., 0.));
+    keys(&view, cx, "p x");
+    assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Pen);
+}
+
+#[gpui::test]
 fn a_live_pen_stroke_is_one_edit_and_a_second_stroke_grows_its_card(cx: &mut TestAppContext) {
     let (view, cx) = drawing_board(cx);
     let log = events(&view, cx);

@@ -636,6 +636,19 @@ mod tests {
     }
 
     #[test]
+    fn copying_requires_a_move_with_a_live_selection() {
+        let (mut doc, _, two) = board();
+        let mut selected = vec![two];
+        assert!(!pan(Vec2::ZERO).copy(&mut doc, &mut selected));
+        let mut drag = press(&mut doc, &mut selected, camera(), VIEWPORT, Vec2::new(250., 50.), false).unwrap();
+        selected.clear();
+        assert!(!drag.copy(&mut doc, &mut selected));
+        selected.push("gone".into());
+        assert!(!drag.copy(&mut doc, &mut selected));
+        assert_eq!(doc.nodes.len(), 2);
+    }
+
+    #[test]
     fn a_click_selects_and_the_background_clears() {
         let (mut doc, _, two) = board();
         let mut selected = Vec::new();

@@ -8,7 +8,7 @@ fn book() -> Book {
         let mut writer = ZipFileWriter::new(Vec::new());
         let filler = "<p>Some more writing.</p>".repeat(55);
         let first = format!(
-            r#"<html><body><p><a href="second.xhtml#part">Next chapter</a></p><p><a href="https://example.org">Outside</a></p><p>one needle</p>{filler}</body></html>"#
+            r#"<html><body><p><a href="second.xhtml#part">Next chapter</a></p><p><a href="https://example.org">Outside</a></p><p><a href="Other.md">Local</a></p><p>one needle</p>{filler}<img src="pic.png" alt="cover"/></body></html>"#
         );
         let second = format!(r#"<html><body><p>Two</p><p id="part">second needle</p>{filler}</body></html>"#);
         for (name, value) in [
@@ -23,6 +23,7 @@ fn book() -> Book {
             ),
             ("first.xhtml", &first),
             ("second.xhtml", &second),
+            ("pic.png", "image"),
         ] {
             writer
                 .write_entry_whole(ZipEntryBuilder::new(name.into(), Compression::Stored), value.as_bytes())
@@ -83,6 +84,30 @@ impl<'a> Reader<'a> {
     fn scroll(&self) -> f32 {
         self.view.read_with(self.cx, |v, cx| v.body.read(cx).scroll_top())
     }
+}
+
+#[gpui::test]
+fn local_links_leave_the_reader_and_book_images_stay_local(cx: &mut TestAppContext) {
+    let r = Reader::new(cx);
+    r.view.read_with(r.cx, |v, cx| assert!(v.body.read(cx).embeds().iter().any(|e| e.target == "pic.png")));
+    let origin = r.cx.debug_bounds("book").unwrap().origin;
+    r.cx.simulate_click(origin + point(px(42.), px(139.)), Modifiers::none());
+    assert!(r.log.borrow().contains(&EpubEvent::OpenLink("Other.md".into())));
+}
+
+#[gpui::test]
+fn fragment_validation_and_selection_across_chapter_breaks(cx: &mut TestAppContext) {
+    let r = Reader::new(cx);
+    r.view.update(r.cx, |v, cx| {
+        assert!(!v.open_fragment("#chapter=x", cx));
+        assert!(!v.open_fragment("#chapter=9", cx));
+        assert!(v.open_fragment("#chapter=1&future=true&text=Two", cx));
+        v.set_position(9, 0, cx);
+        assert_eq!(v.linked.as_ref().unwrap().chapter, 1);
+        let start = v.starts[1];
+        assert_eq!(v.selected(start..start + 3, true).as_deref(), Some("[[book.epub#chapter=1&text=Two]]"));
+        assert_eq!(v.selected(start + 3..start + 4, false), None);
+    });
 }
 
 #[gpui::test]
