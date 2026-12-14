@@ -16,6 +16,22 @@ fn round_trip(note: &str, indent: Indent) -> Board {
 }
 
 #[test]
+fn archive_named_lane_and_unicode_titles_stay_distinct_from_the_archive() {
+    let note = format!(
+        "{HEADER}## Archive\n\n- [ ] Active\n\n## #计划 🧭<br>Über v.2 (β) (4) ^lane\n\n- [/] Doing\n\n***\n\n## Archive\n\n- [x] Old ^old{FOOTER}"
+    );
+    let board = round_trip(&note.replace('\n', "\r\n"), Indent::Tab);
+    assert_eq!(board.lanes.len(), 2);
+    assert_eq!(board.lanes[0].title, "Archive");
+    assert_eq!(board.lanes[0].cards[0].text, "Active");
+    assert_eq!(board.lanes[1].title, "#计划 🧭\nÜber v.2 (β)");
+    assert_eq!(board.lanes[1].wip_limit, Some(4));
+    assert_eq!(board.archive.len(), 1);
+    assert_eq!(board.archive[0].block_id.as_deref(), Some("old"));
+    assert_eq!(board.settings["list-collapse"], json!([false, true]));
+}
+
+#[test]
 fn f01_f02_new_board_and_yaml_truthiness() {
     assert_eq!(new_board(), HEADER);
     assert!(!is_board("# Example\nkanban-plugin: board"));

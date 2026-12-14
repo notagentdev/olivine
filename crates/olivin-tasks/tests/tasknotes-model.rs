@@ -15,6 +15,84 @@ fn path(s: &str) -> VaultPath {
 }
 
 #[test]
+fn mapped_series_history_and_dependency_gaps_survive_a_title_edit() {
+    let map = FieldMap([("title".into(), "Überschrift".into())].into());
+    let mut task = TaskNote {
+        title: "计划 🗓".into(),
+        scheduled: Some("2024-02-29T23:59".into()),
+        recurrence: Some("FREQ=YEARLY".into()),
+        complete_instances: vec!["2024-02-29".into()],
+        skipped_instances: vec!["2028-02-29".into()],
+        blocked_by: vec![Dependency {
+            uid: "[[Plan v.2]]".into(),
+            reltype: "STARTTOSTART".into(),
+            gap: Some("PT1H".into()),
+        }],
+        ..Default::default()
+    };
+    let original = write(&task, &map, "");
+    assert!(original.contains("Überschrift:"));
+    assert_eq!(read(&original, &map), task);
+    task.title = "Plan v.2".into();
+    let saved = write_named(&task, &path("Plan v.2.md"), &map, &original);
+    assert!(!saved.contains("Überschrift:"));
+    task.title.clear();
+    assert_eq!(read(&saved, &map), task);
+}
+
+#[test]
+fn capture_assigns_meridiem_times_to_the_correct_dates_and_reports_byte_spans() {
+    let text = "📚 Üben 12 am scheduled tomorrow due übermorgen at 12 pm\r\n#literal tomorrow";
+    let captured = parse(text, &CaptureSettings::default(), day());
+    assert_eq!(captured.task.title, "📚 Üben");
+    assert_eq!(captured.task.scheduled.as_deref(), Some("2026-01-06T00:00"));
+    assert_eq!(captured.task.due.as_deref(), Some("2026-01-07T12:00"));
+    assert_eq!(captured.details, "#literal tomorrow");
+    let words: Vec<_> =
+        captured.spans.iter().map(|(range, _)| text.get(range.clone()).expect("valid capture span")).collect();
+    assert_eq!(words, ["12 am", "scheduled tomorrow", "due übermorgen", "at 12 pm"]);
+}
+
+#[test]
+fn invalid_clocks_and_overflowing_estimates_stay_in_the_title() {
+    let text = "Review 24:00 13pm 4294967295h";
+    let c = parse(text, &CaptureSettings::default(), day());
+    assert_eq!(c.task.title, text);
+    assert!(c.spans.is_empty());
+}
+
+#[test]
+fn recurrence_count_skips_nonexistent_month_ends_and_leap_days() {
+    for (start, freq, expected) in [
+        ("2024-01-31", "MONTHLY", ["2024-01-31", "2024-03-31", "2024-05-31"]),
+        ("2024-02-29", "YEARLY", ["2024-02-29", "2028-02-29", "2032-02-29"]),
+    ] {
+        let rule = Rule::parse(&format!("FREQ={freq};COUNT=3"), Some(start)).unwrap();
+        let actual = rule.occurrences(start.parse().unwrap(), "2040-12-31".parse().unwrap(), 10);
+        assert_eq!(actual.iter().map(|dt| dt.date().to_string()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn date_only_until_includes_the_last_timed_occurrence_after_exclusions() {
+    let rule = Rule::parse("FREQ=DAILY;UNTIL=20260106\r\nEXDATE:20260105", Some("2026-01-01T23:59")).unwrap();
+    let dates = rule.occurrences(day(), "2026-01-10".parse().unwrap(), 5);
+    assert_eq!(dates, [day().succ_opt().unwrap().and_hms_opt(23, 59, 0).unwrap()]);
+    assert!(rule.occurrences(day(), day(), 0).is_empty());
+}
+
+#[test]
+fn invalid_recurrence_dates_identify_the_broken_field() {
+    for (rule, error) in [
+        ("DTSTART:20260229\nRRULE:FREQ=DAILY", "Invalid DTSTART"),
+        ("FREQ=DAILY;UNTIL=20260229", "Invalid UNTIL"),
+        ("FREQ=DAILY\nEXDATE:20260431", "Invalid recurrence date"),
+    ] {
+        assert_eq!(Rule::parse(rule, Some("2026-01-01")).unwrap_err(), error);
+    }
+}
+
+#[test]
 fn n01_n02_identification_and_hidden_tags() {
     let yaml = "tags: [task, task/a, old]\nkind: null\nis-task: true";
     assert!(Identifier::default().matches(yaml).unwrap());
