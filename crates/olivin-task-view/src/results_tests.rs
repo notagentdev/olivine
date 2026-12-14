@@ -144,6 +144,38 @@ fn filter_and_copy_grouped_tree_or_diagnostics(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn hiding_toolbar_keeps_tasks_visible(cx: &mut TestAppContext) {
+    let ui = open(cx, "hide toolbar", &[item(1, "- [ ] Review")]);
+    assert!(ui.cx.debug_bounds("filter").is_none());
+    assert!(ui.cx.debug_bounds("copy").is_none());
+    assert!(ui.cx.debug_bounds("box").is_some());
+}
+
+#[gpui::test]
+fn explained_results_keep_mixed_dialects_and_hide_edit_controls(cx: &mut TestAppContext) {
+    let tasks = [
+        item(1, "- [ ] A 🔺 🆔 a"),
+        item(2, "- [ ] B ⏬ ⛔ a"),
+        item(
+            3,
+            "- [ ] C [priority:: medium] [id:: c] [dependsOn:: a] [repeat:: every day] [onCompletion:: keep] [due:: 2026-12-13]",
+        ),
+    ];
+    let mut ui = open(cx, "explain\nhide edit button", &tasks);
+    assert!(ui.cx.debug_bounds("edit").is_none());
+    let markdown = ui.copy();
+    for t in tasks {
+        assert!(markdown.contains(&t.markdown), "{markdown}");
+    }
+    ui.click("due date");
+    ui.click("date-input");
+    ui.cx.simulate_input("today");
+    ui.draw();
+    ui.click("choice:Set 2026-12-13");
+    assert!(ui.log.borrow().is_empty());
+}
+
+#[gpui::test]
 fn date_picker_history_and_removal_emit_changed_edits(cx: &mut TestAppContext) {
     let mut ui =
         open(cx, "short mode\nshow urgency", &[item(1, "- [ ] Work ⏫ 🔁 every week ➕ 2026-12-11 📅 2026-12-12")]);

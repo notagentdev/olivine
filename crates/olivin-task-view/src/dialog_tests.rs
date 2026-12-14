@@ -176,6 +176,12 @@ fn customize_drag_keyboard_groups_shortcuts_and_reset(cx: &mut TestAppContext) {
     paint(&view, cx);
     assert_eq!(view.read_with(cx, |v, _| v.active), Due);
     click(&view, cx, "gear");
+    shortcut(cx);
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.active), Due);
+    drag(cx, "move-Start", "move-Task");
+    paint(&view, cx);
+    assert_eq!(view.read_with(cx, |v, _| v.layout.order.clone()), Layout::default().order);
     click(&view, cx, "shortcuts");
     click(&view, cx, "move-Task");
     cx.simulate_keystrokes("down");
@@ -198,6 +204,26 @@ fn customize_drag_keyboard_groups_shortcuts_and_reset(cx: &mut TestAppContext) {
     click(&view, cx, "gear");
     click(&view, cx, "reset");
     assert_eq!(view.read_with(cx, |v, _| v.layout.order.clone()), Layout::default().order);
+}
+
+#[gpui::test]
+fn create_cannot_mutate_another_line(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, None);
+    let log = events(&view, cx);
+    view.update(cx, |v, cx| {
+        v.set_candidates(vec![(reference(1), line::create("Other", "", today(), &line::Settings::default()))], cx)
+    });
+    paint(&view, cx);
+    click(&view, cx, "input-Description");
+    cx.simulate_input("First");
+    paint(&view, cx);
+    click(&view, cx, "input-After");
+    cx.simulate_input("Other");
+    paint(&view, cx);
+    click(&view, cx, "After-0");
+    click(&view, cx, "apply");
+    assert!(log.borrow().is_empty());
+    assert!(view.read_with(cx, |v, _| v.error.as_ref().unwrap().contains("Create this task first")));
 }
 
 #[gpui::test]

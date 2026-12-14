@@ -183,6 +183,7 @@ mod recur_tests {
             ("every month", "2024-02-29"),
             ("every 2 months", "2024-03-31"),
             ("every month on the 1st", "2024-02-01"),
+            ("every month on the 23rd", "2024-02-23"),
             ("every month on the last", "2024-02-29"),
             ("every month on the 31st", "2024-03-31"),
             ("every month on the last Friday", "2024-02-23"),
@@ -203,6 +204,7 @@ mod recur_tests {
     fn invalid_and_impossible_rules() {
         for text in [
             "every 0 days",
+            "every 2 Mondays",
             "every day until 2026",
             "every month for 2 times",
             "every month on the 32nd",

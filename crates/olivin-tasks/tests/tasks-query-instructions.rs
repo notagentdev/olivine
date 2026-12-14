@@ -331,6 +331,7 @@ fn layout_switches_and_query_file_defaults() {
         assert!(!query(&format!("hide {field}")).layout.visible(&field));
         assert!(query(&format!("show {field}")).layout.visible(&field));
     }
+    d.properties.insert("TQ_unknown".into(), json!(true));
     d.properties.insert("TQ_explain".into(), json!(true));
     d.properties.insert("TQ_short_mode".into(), json!(true));
     d.properties.insert("TQ_show_toolbar".into(), json!(false));
@@ -361,6 +362,44 @@ fn global_presets_placeholders_and_diagnostics() {
     }
     d.presets.insert("loop".into(), "preset loop".into());
     assert!(parse("preset loop", &d).is_err());
+}
+
+#[test]
+fn oversized_presets_and_nested_boolean_errors_are_diagnostic() {
+    let mut d = defaults();
+    d.presets.insert("big".into(), "x".repeat(1_000_001));
+    for source in ["preset big", "{{preset.big}}"] {
+        assert!(diagnostics(&parse(source, &d).unwrap_err()).contains("Excessive preset expansion"));
+    }
+    let deep = format!("{}done{}", "(".repeat(98), ")".repeat(98));
+    for (source, message) in [(deep.as_str(), "Boolean expression too deep"), ("([done])", "Mixed delimiters")] {
+        assert!(diagnostics(&parse(source, &d).unwrap_err()).contains(message));
+    }
+}
+
+#[test]
+fn sticky_regex_and_unfinished_continuation_anchor_at_start() {
+    let tasks = [item(1, "abc"), item(2, "zabc")];
+    assert_eq!(ids("\n description regex matches /ab/y\\", &tasks), [1]);
+    assert!(ids(r"description includes abc\\", &tasks).is_empty());
+}
+
+#[test]
+fn tree_skips_unmatched_intermediate_ancestors() {
+    let mut tasks = [item(1, "keep"), item(2, "middle"), item(3, "keep")];
+    tasks[1].parent = Some(1);
+    tasks[2].parent = Some(2);
+    assert_eq!(ids("show tree\ndescription includes keep", &tasks), [1, 2, 3]);
+}
+
+#[test]
+fn empty_and_null_computed_groups_retain_their_rows() {
+    let tasks = [item(1, "first"), item(2, "second")];
+    let eval = |_: &str, t: &TaskItem| Some(if t.line == 1 { json!([]) } else { json!(null) });
+    let ctx = Context { evaluate: Some(&eval), ..Context::default() };
+    let result = query("group by function Value").run(&tasks, &ctx);
+    assert_eq!(result.groups.len(), 2);
+    assert!(result.groups.iter().all(|g| g.count == 1));
 }
 
 #[test]

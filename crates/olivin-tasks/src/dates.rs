@@ -195,7 +195,16 @@ mod tests {
         ] {
             assert_eq!(parse_range(phrase, today), Some((from.parse().unwrap(), to.parse().unwrap())), "{phrase}");
         }
-        for invalid in ["2024-13", "2024-Q0", "2024-W54", "2024-02-30", "next semester", "2147483647 years"] {
+        for invalid in [
+            "wrong Tuesday",
+            "2024-xyz",
+            "2024-13",
+            "2024-Q0",
+            "2024-W54",
+            "2024-02-30",
+            "next semester",
+            "2147483647 years",
+        ] {
             assert!(parse_range(invalid, today).is_none());
         }
     }
