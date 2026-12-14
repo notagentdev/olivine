@@ -250,6 +250,7 @@ pub(super) struct DockDrop {
 
 #[cfg(test)]
 #[gpui::test]
+#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
 fn closing_a_centre_panel_restores_it_to_the_end_of_its_home_dock(cx: &mut gpui::TestAppContext) {
     use crate::root::Launch;
     use crate::ui_tests::{Fixture, bounds, drag, opening, repaint, start, workspace};

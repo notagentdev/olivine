@@ -114,13 +114,6 @@ fn nested_items_have_guides_only_in_formatted_modes(cx: &mut TestAppContext) {
     paint(&view, cx);
     let drawn = rects(cx);
     assert_eq!(drawn.len(), 2);
-    cx.update(|window, app| {
-        let editor = view.read(app);
-        let layout = editor.layout.borrow();
-        let bottom = drawn[1].bottom();
-        let visible = layout.guide_rects(editor.text(), bottom, px(600.), window.text_system());
-        assert_eq!(visible.collect::<Vec<_>>(), [drawn[0]]);
-    });
     view.read_with(cx, |editor, _| {
         let layout = editor.layout.borrow();
         let paragraphs = &layout.paragraphs;

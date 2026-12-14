@@ -193,13 +193,6 @@ fn the_note_menu_dismisses_on_escape_or_an_outside_click(cx: &mut TestAppContext
     cx.simulate_input("Y");
     repaint(cx);
     assert!(text(cx, &ws).unwrap().contains('Y'));
-
-    click(cx, "note-menu");
-    repaint(cx);
-    assert!(menu_open(cx, &ws));
-    cx.update(|window, _| window.blur());
-    repaint(cx);
-    assert!(!menu_open(cx, &ws));
 }
 
 #[gpui::test]

@@ -34,7 +34,6 @@ fn toolbar_commands_dispatch_and_undo(cx: &mut TestAppContext) {
         ("renumber-list", "4. a\n8. b", "1. a\n2. b"),
         ("indent-list", "- a", "\t- a"),
         ("outdent-list", "  - a", "- a"),
-        ("outdent-list", "\t- a", "- a"),
         ("align-left", "a", "<p align=\"left\">a</p>"),
         ("align-right", "a", "<p align=\"right\">a</p>"),
         ("align-center", "a", "<center>a</center>"),

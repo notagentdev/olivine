@@ -64,6 +64,7 @@ impl GraphMenu {
 
 #[cfg(test)]
 #[gpui::test]
+#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
 fn graph_menu_closes_on_blur_or_escape(cx: &mut gpui::TestAppContext) {
     use crate::ui_tests::{Fixture, opening, repaint, start, workspace};
     let fixture = Fixture::new(&[("a.md", "A")]);

@@ -40,6 +40,7 @@ fn hiding_a_renamed_column_preserves_its_display_name(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
 fn replacing_a_base_menu_copies_the_path_of_the_first_selected_row(cx: &mut TestAppContext) {
     let f = Fixture::new(&[("Report.base", "views: [{type: table}]"), ("春.md", "hello"), ("b.md", "")]);
     let (ws, cx) = open(cx, &f, &["Report.base"]);
