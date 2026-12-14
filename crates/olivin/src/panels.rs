@@ -248,6 +248,28 @@ pub(super) struct DockDrop {
     pub place: DockPlace,
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn closing_a_centre_panel_restores_it_to_the_end_of_its_home_dock(cx: &mut gpui::TestAppContext) {
+    use crate::root::Launch;
+    use crate::ui_tests::{Fixture, bounds, drag, opening, repaint, start, workspace};
+    let fixture = Fixture::new(&[("a.md", "# A")]);
+    let (root, cx) = start(cx, &fixture, Launch { open: vec!["a.md".into()], ..opening(&fixture) });
+    cx.simulate_resize(gpui::size(px(1500.), px(800.)));
+    repaint(cx);
+    let ws = workspace(cx, &root);
+    let source = bounds(cx, "right-tab-outline").center();
+    let target = bounds(cx, "document").center();
+    drag(cx, source, target);
+    repaint(cx);
+    assert!(cx.debug_bounds("right-tab-outline").is_none());
+    cx.simulate_keystrokes("secondary-w");
+    repaint(cx);
+    assert!(cx.debug_bounds("right-tab-outline").is_some());
+    let layout = ws.read_with(cx, |ws, _| ws.layout_for_test());
+    assert_eq!(layout["docks"]["right"][0]["panels"].as_array().unwrap().last().unwrap(), "outline");
+}
+
 impl Workspace {
     pub(super) fn panel_available(&self, panel: PanelKind) -> bool {
         panel != PanelKind::Git || self.git_enabled()

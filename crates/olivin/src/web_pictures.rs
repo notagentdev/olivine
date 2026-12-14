@@ -293,6 +293,25 @@ fn validate_picture(bytes: &[u8]) -> LoadResult<()> {
     Ok(())
 }
 
+#[test]
+fn svg_limits_apply_to_both_rasterized_dimensions() {
+    for (width, height, expected) in
+        [(4096, 1, Ok(())), (4097, 1, Err(TOO_BIG_TO_DRAW)), (1, 4097, Err(TOO_BIG_TO_DRAW))]
+    {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}"/>"#);
+        assert_eq!(validate_picture(svg.as_bytes()), expected);
+    }
+}
+
+#[test]
+fn web_pictures_accept_static_webp_but_not_tiff_or_truncated_webp() {
+    let mut bytes = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(2, 1).write_to(&mut bytes, image::ImageFormat::WebP).unwrap();
+    assert_eq!(validate_picture(bytes.get_ref()), Ok(()));
+    assert_eq!(validate_picture(&bytes.get_ref()[..12]), Err(NOT_PICTURE));
+    assert_eq!(validate_picture(b"II*\0"), Err(NOT_PICTURE));
+}
+
 fn decoded_limits() -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(8192);

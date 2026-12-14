@@ -190,6 +190,49 @@ fn decode(
     Some(Picture { image, width: own.width.0 as f32, height: own.height.0 as f32 })
 }
 
+#[test]
+fn card_load_rejects_oversized_files_before_reading_them() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, reason) in [
+        ("book.pdf", "PDF exceeds the 200 MiB limit"),
+        ("book.epub", "EPUB exceeds the 200 MiB limit"),
+        ("picture.png", CANNOT_SHOW),
+        ("other.txt", CANNOT_READ),
+    ] {
+        let path = VaultPath::new(name).unwrap();
+        std::fs::File::create(path.to_fs(dir.path())).unwrap().set_len(200 * 1024 * 1024 + 1).unwrap();
+        let loaded = load_card(dir.path(), &path, |_| panic!("decoded {name}"), |_| panic!("rendered {name}"));
+        assert_eq!(loaded.err().as_deref(), Some(reason));
+    }
+}
+
+#[test]
+fn directories_with_media_extensions_are_not_readable_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["docs.pdf", "photos.jpg"] {
+        let path = VaultPath::new(name).unwrap();
+        std::fs::create_dir(path.to_fs(dir.path())).unwrap();
+        let loaded = load_card(dir.path(), &path, |_| panic!("decoded {name}"), |_| panic!("rendered {name}"));
+        assert_eq!(loaded.err().as_deref(), Some(CANNOT_READ));
+    }
+}
+
+#[test]
+fn invalid_or_oversized_images_never_reach_the_renderer() {
+    let path = VaultPath::new("image.svg").unwrap();
+    for bytes in [
+        b"\xff\xd8\xff".as_slice(),
+        b"GIF89a",
+        b"RIFF1234WEBP",
+        b"BM",
+        b"II*\0",
+        b"P6\n",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"/>"#,
+    ] {
+        assert!(decode(bytes.to_vec(), &path, |_| panic!("unexpected render")).is_none());
+    }
+}
+
 pub(crate) struct FileView {
     scroll: gpui::ScrollHandle,
     pub(super) path: VaultPath,

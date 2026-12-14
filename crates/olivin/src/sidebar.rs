@@ -1684,6 +1684,41 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn file_menu_commands_target_the_clicked_note(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let log = events(&view, cx);
+        for item in [0, 1, 2, 4, 5, 6, 7, 8] {
+            right_click(&view, cx, "row-1");
+            click(&view, cx, &format!("menu-item-{item}"));
+            assert!(!menu_open(&view, cx));
+        }
+        assert_eq!(
+            emitted(&log),
+            [
+                "open b.md in a new tab",
+                "open b.md to the right",
+                "copy b.md",
+                "bookmark b.md false",
+                "merge b.md",
+                "copy path of b.md",
+                "open b.md by default",
+                "show b.md in the system"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn folder_menu_creates_boards_and_bases_in_the_clicked_folder(cx: &mut TestAppContext) {
+        let (view, cx) = open(cx);
+        let log = events(&view, cx);
+        for item in [2, 9, 10] {
+            right_click(&view, cx, "row-0");
+            click(&view, cx, &format!("menu-item-{item}"));
+        }
+        assert_eq!(emitted(&log), ["new whiteboard in notes", "new base in notes", "new board in notes"]);
+    }
+
+    #[gpui::test]
     fn a_file_row_offers_what_a_file_allows(cx: &mut TestAppContext) {
         let (view, cx) = open(cx);
         let log = events(&view, cx);

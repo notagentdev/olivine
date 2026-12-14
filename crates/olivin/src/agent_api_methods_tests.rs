@@ -1,6 +1,63 @@
 use super::*;
 
 #[gpui::test]
+fn recursive_folder_listing_excludes_siblings_with_a_shared_prefix(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("A/sub/one.md", ""), ("AB/two.md", "")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("folder", json!("A")), ("recursive", json!(true)), ("ext", json!("md"))]);
+    assert_eq!(
+        call_host(cx, &ws, &full_profile(), "files.list", args).unwrap(),
+        json!([{"path":"A/sub/one.md", "kind":"note"}])
+    );
+}
+
+#[gpui::test]
+fn moving_a_folder_checks_each_destination_before_moving_any_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work/a.md", "one"), ("Work/b.md", "two")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    for (rule, message) in [
+        ("files.move(Archive/b.md)", "a deny rule of the profile refuses files.move"),
+        ("files.*(Archive/b.md)", "a file is not open to this profile"),
+    ] {
+        let profile = Profile { deny: vec![rule.into()], ..full_profile() };
+        let args = params(&[("from", json!("Work")), ("to", json!("Archive"))]);
+        let error = call_host(cx, &ws, &profile, "files.move", args).unwrap_err();
+        assert_eq!(error.code, ErrorCode::PermissionDenied);
+        assert_eq!(error.message, message);
+        assert!(!fixture.root.join("Archive").exists());
+        assert_eq!(disk(&fixture, "Work/a.md"), "one");
+    }
+}
+
+#[gpui::test]
+fn invalid_target_names_do_not_change_the_vault(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    for (method, args) in [
+        ("files.move", params(&[("from", json!("a.md")), ("to", json!("bad#name.md"))])),
+        ("folders.create", params(&[("path", json!(" spaced"))])),
+    ] {
+        let error = call_host(cx, &ws, &full_profile(), method, args).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Failed);
+        assert!(error.message.starts_with("invalid"));
+    }
+    assert_eq!(disk(&fixture, "a.md"), "one");
+    assert!(!fixture.root.join(" spaced").exists());
+}
+
+#[gpui::test]
+fn negative_search_limits_are_invalid(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "needle")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let args = params(&[("query", json!("needle")), ("limit", json!(-1))]);
+    assert_eq!(call_host(cx, &ws, &full_profile(), "search.query", args).unwrap_err().code, ErrorCode::InvalidParams);
+}
+
+#[gpui::test]
 fn host_methods_reject_each_missing_required_argument(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[]);
     let (root, cx) = start(cx, &fixture, opening(&fixture));

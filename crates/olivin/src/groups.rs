@@ -344,6 +344,13 @@ pub(super) fn weighted_heights(column: &[f32], height: f32) -> Vec<f32> {
     column.iter().map(|weight| (available * weight / total).max(MIN_HEIGHT)).collect()
 }
 
+#[test]
+fn stacked_groups_reserve_the_minimum_before_sharing_remaining_height() {
+    assert_eq!(weighted_heights(&[0., 0.], 600. + SPLITTER_WIDTH), [300., 300.]);
+    let height = 600. + MIN_HEIGHT + 2. * SPLITTER_WIDTH;
+    assert_eq!(weighted_heights(&[1., 0., 2.], height), [200., MIN_HEIGHT, 400.]);
+}
+
 fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
     let total: f32 = items.iter_mut().map(|item| *weight(item)).sum();
     if (total - 1.).abs() > f32::EPSILON {

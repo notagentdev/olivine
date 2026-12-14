@@ -72,6 +72,11 @@ pub(crate) fn palette(text: &str) -> Option<Vec<(String, String)>> {
     Some(entries)
 }
 
+#[test]
+fn palette_rejects_case_insensitive_duplicate_names() {
+    assert!(palette("Sky=#ffffff,sky=#dddddd").is_none());
+}
+
 impl Workspace {
     pub(super) fn active_pdf_file(&self) -> Option<&Entity<FileView>> {
         let tab = self.tabs.get(self.active?)?;

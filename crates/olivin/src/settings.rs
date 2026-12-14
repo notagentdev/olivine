@@ -1050,6 +1050,17 @@ mod tests {
     }
 
     #[test]
+    fn invalid_hotkey_types_do_not_replace_disabled_or_custom_keys() {
+        let (_dir, file) = temporary();
+        written(&file, r#"{"hotkeys":{"bad":42,"disabled":null,"custom":"secondary-k"}}"#);
+        let keys = load_from(&file).hotkeys;
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys["disabled"], None);
+        assert_eq!(keys["custom"].as_deref(), Some("secondary-k"));
+        assert_eq!(path().file_name().unwrap(), "settings.json");
+    }
+
+    #[test]
     fn the_feature_settings_round_trip_as_objects() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("settings.json");
@@ -1060,6 +1071,10 @@ mod tests {
         settings.pdf.insert("adapt-to-theme".into(), true.into());
         save_to(&file, &settings).unwrap();
         let loaded = load_from(&file);
+        let mut features = loaded.features();
+        assert_eq!(features.get(Feature::Kanban), &settings.kanban);
+        features.get_mut(Feature::Kanban).clear();
+        assert!(features.kanban.is_empty());
         assert_eq!(loaded.kanban, settings.kanban);
         assert_eq!(loaded.tasks, settings.tasks);
         assert_eq!(loaded.task_notes, settings.task_notes);

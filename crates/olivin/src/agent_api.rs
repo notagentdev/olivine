@@ -123,6 +123,30 @@ pub(super) fn tab_kind_name(tab: &Tab) -> &'static str {
     }
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn parked_tabs_report_their_target_kind_before_loading(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{Fixture, opening, path, start, workspace};
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let group = cx.read(|app| ws.read(app).groups.focused());
+    for (target, kind) in [
+        (Target::Graph, "graph"),
+        (Target::Web("about:blank".into()), "web"),
+        (Target::Terminal(1), "terminal"),
+        (Target::Tasks(super::task_tab::Kind::Agenda), "tasks"),
+        (Target::Empty, "empty"),
+        (Target::Panel(super::PanelKind::Outline), "panel"),
+        (Target::File(path("a.base")), "base"),
+        (Target::File(path("a.md")), "note"),
+        (Target::File(path("a.canvas")), "canvas"),
+        (Target::File(path("a.pdf")), "file"),
+    ] {
+        assert_eq!(tab_kind_name(&Tab::new(group, target)), kind);
+    }
+}
+
 impl Workspace {
     /// Tells the workspace where the agent profiles file lives and starts the server when enabled.
     pub fn set_agents_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {

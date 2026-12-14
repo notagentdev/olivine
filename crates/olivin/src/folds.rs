@@ -157,6 +157,28 @@ impl Folds {
     }
 }
 
+#[test]
+fn failed_fold_write_cleans_up_and_a_late_write_cannot_replace_newer_folds() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut folds = Folds::load(dir.path());
+    folds.json.insert("notes".into(), Value::Null);
+    let path = VaultPath::new("a.md").unwrap();
+    assert!(folds.set(&path, vec![(0, "A".into())]));
+    assert!(!folds.set(&path, vec![(0, "A".into())]));
+    folds.dirty = true;
+    folds.generation = 1;
+    let old = folds.write().unwrap();
+    assert!(folds.set(&path, vec![(0, "B".into())]));
+    folds.generation = 2;
+    std::fs::create_dir_all(&folds.file).unwrap();
+    folds.write().unwrap().run().unwrap_err();
+    assert!(!folds.file.with_extension("json.tmp").exists());
+    std::fs::remove_dir(&folds.file).unwrap();
+    folds.write().unwrap().run().unwrap();
+    old.run().unwrap();
+    assert_eq!(Folds::load(dir.path()).offsets(&path, "B"), [0]);
+}
+
 /// The text of the line that starts at `at`, if one does.
 pub(super) fn line_at(text: &str, at: usize) -> Option<&str> {
     if at != 0 && text.as_bytes().get(at.checked_sub(1)?) != Some(&b'\n') {

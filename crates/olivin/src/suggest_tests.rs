@@ -20,7 +20,7 @@ fn write(root: &Path, name: &str, text: &str) {
 fn answers_cover_link_alias_heading_block_tag_and_command() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "from.md", "");
-    write(dir.path(), "one/Same.md", "# Heading\n\n- A block ^abc\n\nNo id\n\n#topic/child\n");
+    write(dir.path(), "one/Same.md", "# Heading\n\n- A block ^abc\n\n12. [x] Ordered ^done\n\nNo id\n\n#topic/child\n");
     write(dir.path(), "two/Same.md", "---\ntitle: Special title\naliases: [Alpha alias, Beta alias]\n---\n");
     write(dir.path(), "picture.png", "data");
     write(dir.path(), "paper.pdf", "data");
@@ -52,6 +52,10 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
     let blocks = ask(SuggestKind::Block { target: "one/Same".into() }, "block");
     assert_eq!(blocks[0].insert, "abc");
     assert_eq!(blocks[0].label, "A block");
+    assert!(ask(SuggestKind::Block { target: "missing".into() }, "").is_empty());
+    let ordered = ask(SuggestKind::Block { target: "one/Same".into() }, "Ordered");
+    assert_eq!(ordered[0].label, "Ordered");
+    assert_eq!(ordered[0].insert, "done");
     assert_eq!(ask(SuggestKind::Tag, "child")[0].insert, "topic/child");
     assert!(ask(SuggestKind::Command, "toggle").iter().any(|row| row.insert == "editor:toggle-source"));
 }

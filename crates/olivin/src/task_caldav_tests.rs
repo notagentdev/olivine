@@ -172,16 +172,72 @@ fn fake_server_conditional_put_delete_and_failure_leave_local_intact() {
     assert!(requests.iter().any(|r| r.starts_with("DELETE /tasks/item.ics") && r.contains("if-match: \"b\"")));
 }
 
+fn offline(dir: &tempfile::TempDir) -> Sync {
+    Sync {
+        vault: Vault::open(dir.path()).unwrap(),
+        account: Account::new("https://example.org/tasks/", "tester").unwrap(),
+        notes: BTreeMap::new(),
+        identifier: notes::Identifier::Property { key: "kind".into(), value: "todo".into() },
+        fields: notes::FieldMap::default(),
+        folder: None,
+        zone: chrono_tz::UTC,
+    }
+}
+
+#[test]
+fn sync_rejects_stale_or_invalid_state_before_contacting_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let sync = offline(&dir);
+    let state = VaultPath::new(".olivin/caldav.json").unwrap();
+    let note = VaultPath::new("task.md").unwrap();
+    sync.vault.write(&note, "not a task").unwrap();
+    let mut file = File { collection: sync.account.url.to_string(), user: "other".into(), notes: State::new() };
+    let check = |file: &File, message: &str| {
+        sync.vault.write(&state, &serde_json::to_string(file).unwrap()).unwrap();
+        assert_eq!(run(&sync).unwrap_err(), message);
+    };
+    check(&file, "CalDAV state belongs to another account or collection");
+    file.user.clone_from(&sync.account.user);
+    let link = |href: &str| Link { href: href.into(), etag: "1".into(), hash: String::new() };
+    file.notes.insert(note.clone(), link("item.ics"));
+    check(&file, "Invalid CalDAV link");
+    file.notes.insert(note.clone(), link("/tasks/item.ics"));
+    check(&file, "Synced file is no longer a task; check Task notes settings");
+    std::fs::write(note.to_fs(dir.path()), [0xff]).unwrap();
+    check(&file, "Cannot read task.md");
+}
+
+#[test]
+fn staging_checks_identity_and_reserves_unique_names_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let sync = offline(&dir);
+    let mut task = TaskNote { title: "京都".into(), ..Default::default() };
+    let mut writes = vec![];
+    assert_eq!(sync.stage(&mut writes, None, &task, None).unwrap_err(), "Cannot encode task note");
+    sync.identify(&mut task);
+    let first = sync.stage(&mut writes, None, &task, None).unwrap();
+    assert_eq!(first.as_str(), "京都.md");
+    assert_eq!(sync.stage(&mut writes, None, &task, None).unwrap().as_str(), "京都 1.md");
+    sync.vault.write(&first, "---\nkind: todo\n---\nchanged").unwrap();
+    assert_eq!(sync.stage(&mut writes, Some(&first), &task, None).unwrap_err(), "Task note changed; retry sync");
+    assert_eq!(writes.len(), 2);
+    assert!(commit(&sync.vault, &writes).is_err());
+    assert!(sync.vault.read(&first).unwrap().ends_with("changed"));
+}
+
 #[test]
 fn failed_state_save_rolls_back_notes() {
     let dir = tempfile::tempdir().unwrap();
     let vault = Vault::open(dir.path()).unwrap();
     let path = VaultPath::new("note.md").unwrap();
     vault.write(&path, "original").unwrap();
+    let created = VaultPath::new("copy.md").unwrap();
     let writes = [
+        Write { path: created.clone(), before: None, after: "new".into() },
         Write { path: path.clone(), before: Some("original".into()), after: "edited".into() },
         Write { path: path.clone(), before: None, after: "collision".into() },
     ];
     assert!(commit(&vault, &writes).is_err());
     assert_eq!(vault.read(&path).unwrap(), "original");
+    assert_eq!(existing(&vault, &created).unwrap(), None);
 }

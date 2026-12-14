@@ -4,6 +4,11 @@ use gpui::{Modifiers, MouseButton, TestAppContext, point, px};
 use olivin_vault::{AttachmentPlace, Vault, VaultConfig, VaultEvent};
 
 use super::*;
+
+#[test]
+fn a_broken_pdf_card_reports_a_render_error() {
+    assert!(render_page(b"not a PDF".to_vec(), 0, 64).is_err());
+}
 use crate::root::Launch;
 use crate::ui_tests::{Fixture, advance, apply, bounds, disk, opening, path, repaint, start, workspace};
 

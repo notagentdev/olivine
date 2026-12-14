@@ -62,6 +62,31 @@ impl GraphMenu {
     }
 }
 
+#[cfg(test)]
+#[gpui::test]
+fn graph_menu_closes_on_blur_or_escape(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{Fixture, opening, repaint, start, workspace};
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    for escape in [false, true] {
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| {
+                ws.open_graph_menu("a.md", gpui::point(px(300.), px(300.)), window, cx);
+            })
+        });
+        repaint(cx);
+        assert!(cx.debug_bounds("graph-menu").is_some());
+        if escape {
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.update(|window, _| window.blur());
+        }
+        repaint(cx);
+        assert!(cx.debug_bounds("graph-menu").is_none());
+    }
+}
+
 impl Workspace {
     /// Opens the menu of the node `id` where the pointer was.
     pub(super) fn open_graph_menu(
