@@ -843,6 +843,16 @@ mod tests {
         let route = doc.edge_route(&doc.edges[0]).unwrap();
         assert_eq!(route.1, Side::Right);
         assert_eq!(route.3, Side::Left);
+        for (from, to) in [(Side::Bottom, Side::Top), (Side::Left, Side::Right)] {
+            doc.edges[0].from_side = Some(from);
+            assert_eq!(doc.edge_route(&doc.edges[0]).unwrap().3, to);
+        }
+    }
+
+    #[test]
+    fn non_numeric_coordinates_explain_the_expected_type() {
+        let error = CanvasDoc::from_json(r#"{"nodes":[{"id":"a","type":"text","x":false}]}"#).unwrap_err();
+        assert!(error.to_string().contains("a whole or fractional number"));
     }
 
     #[test]

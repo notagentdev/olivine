@@ -158,6 +158,20 @@ fn f13_f14_canonical_bytes_including_empty_lanes_and_archive() {
 }
 
 #[test]
+fn archive_prose_survives_without_an_archive_lane() {
+    let board = parse(&format!("{HEADER}##\n\n***\n\n## Archive\n\nContext\n\n- [x] old")).unwrap();
+    assert_eq!(board.archive.len(), 1);
+    assert_eq!(board.kept, [(Some(0), "Context".into())]);
+}
+
+#[test]
+fn writing_an_unmarked_header_adds_the_marker_and_keeps_other_keys() {
+    let board = Board { front_matter: "author: Sam".into(), ..Board::default() };
+    let saved = write(&board, Indent::Tab);
+    assert!(parse(&saved).unwrap().front_matter.contains("author: Sam"));
+}
+
+#[test]
 fn f15_f16_loose_footer_and_parse_errors_are_not_empty_boards() {
     let note = format!("{HEADER}%% anything\n```\n {{\"future\":3}} \n```\n%%%\n");
     assert_eq!(round_trip(&note, Indent::Tab).settings["future"], 3);

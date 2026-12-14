@@ -58,6 +58,32 @@ fn archive_lane_snapshot_restores_evicted_cards_collapse_flags_and_prose() {
 }
 
 #[test]
+fn prose_and_collapse_flags_follow_a_lane_in_both_directions() {
+    let mut b = board();
+    b.kept = vec![(Some(0), "Queue notes".into()), (Some(1), "Doing notes".into())];
+    set_collapsed(&mut b, 0, true).unwrap();
+    let before = b.clone();
+    move_lane(&mut b, 0, 2).unwrap();
+    assert_eq!(b.kept[0].0, Some(2));
+    assert_eq!(b.kept[1].0, Some(0));
+    assert!(collapsed(&b, 2).unwrap());
+    move_lane(&mut b, 2, 0).unwrap();
+    assert_eq!(b, before);
+}
+
+#[test]
+fn malformed_nested_checkboxes_report_the_line_without_editing() {
+    let mut b = board();
+    add_card(&mut b, 0, "outer\n- [ ]missing space".into(), false).unwrap();
+    let before = b.clone();
+    assert_eq!(toggle_nested(&mut b, (0, 0), 1).unwrap_err().to_string(), "No task on line 1");
+    assert_eq!(b, before);
+    assert_eq!(set_complete(&mut b, 3, true).unwrap_err().to_string(), "Invalid lane position 3");
+    assert_eq!(toggle_card(&mut b, (0, 1)).unwrap_err().to_string(), "Invalid card position 1 in lane 0");
+    assert_eq!(OpError::NoBlockIds.to_string(), "No six-character block IDs left");
+}
+
+#[test]
 fn lane_edits_and_soft_limit() {
     let mut b = board();
     rename_lane(&mut b, 0, "**Inbox**".into()).unwrap();

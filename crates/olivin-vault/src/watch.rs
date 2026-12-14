@@ -44,6 +44,13 @@ pub(crate) fn spawn(root: PathBuf, on_event: impl Fn(VaultEvent) + Send + 'stati
     Ok(Watcher { _watcher: watcher })
 }
 
+#[test]
+fn watch_failure_keeps_the_notify_error() {
+    let VaultError::Io(error) = failure(notify::Error::generic("bad watch")) else { panic!("expected I/O error") };
+    assert!(error.get_ref().unwrap().is::<notify::Error>());
+    assert!(error.to_string().contains("bad watch"));
+}
+
 fn failure(error: notify::Error) -> VaultError {
     VaultError::Io(io::Error::other(error))
 }

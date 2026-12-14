@@ -101,6 +101,31 @@ fn raw_exchange(port: u16, lines: &[&[u8]]) -> Vec<Value> {
 }
 
 #[test]
+fn auth_without_a_token_is_unauthorized() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Deny);
+    let replies = raw_exchange(h.server.port(), &[b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"auth\"}\n"]);
+    assert_eq!(replies[0]["error"]["message"], "missing token");
+    assert_eq!(replies[0]["error"]["code"], ErrorCode::Unauthorized.number());
+}
+
+#[test]
+fn invalid_parameter_types_fail_before_permissions() {
+    let h = Harness::new(&[], &[], &[], Otherwise::Deny);
+    let mut client = h.connect();
+    for (method, args, message) in [
+        ("files.read", json!({"path": false}), "path must be text"),
+        ("files.create", json!({"path":"a.md","open":1}), "open must be a boolean"),
+        ("events.subscribe", json!({"kinds":"a"}), "kinds must be a list of strings"),
+        ("events.subscribe", json!({"kinds":["a",1]}), "kinds must contain only strings"),
+    ] {
+        let error = client.call(method, args.as_object().unwrap().clone()).unwrap_err();
+        assert!(error.to_string().ends_with(message), "{error}");
+        assert!(std::error::Error::source(&error).is_some());
+        assert!(matches!(error, ClientError::Api(ApiError { code: ErrorCode::InvalidParams, .. })));
+    }
+}
+
+#[test]
 fn auth_success_wrong_token_and_method_before_auth() {
     let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
 
@@ -657,6 +682,61 @@ fn changed_agents_file_takes_effect_without_restart() {
 
     let list = client.call("app.methods", Map::new()).unwrap();
     assert_eq!(list.as_array().unwrap().len(), 37);
+
+    agents.profiles.clear();
+    agents.save_to(&h.agents_file).unwrap();
+    h.server.emit(&Event { kind: "file.changed", paths: vec!["a.md".into()], extra: Map::new() });
+    assert!(matches!(
+        client.call("app.methods", Map::new()),
+        Err(ClientError::Api(ApiError { code: ErrorCode::Unauthorized, .. }))
+    ));
+}
+
+#[test]
+fn malformed_server_messages_report_protocol_errors() {
+    for (reply, reason) in [
+        (json!([]), "not a JSON object"),
+        (json!({}), "missing numeric id"),
+        (json!({"id":2}), "unexpected response id"),
+        (json!({"id":1}), "neither result nor error"),
+        (json!({"id":1,"result":{}}), "missing profile"),
+        (json!({"id":1,"result":{"profile":"test"}}), "missing api version"),
+    ] {
+        let error = scripted_server(reply.to_string()).unwrap_err();
+        assert!(std::error::Error::source(&error).is_none());
+        assert!(matches!(&error, ClientError::Protocol(message) if message.contains(reason)), "{error}");
+    }
+}
+
+#[test]
+fn oversized_server_frame_fails_before_json_decoding() {
+    let error = scripted_server("x".repeat(crate::wire::MAX_LINE_BYTES + 1)).unwrap_err();
+    assert!(matches!(error, ClientError::Protocol(message) if message.contains("maximum size")));
+}
+
+fn scripted_server(mut reply: String) -> Result<Client, ClientError> {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        BufReader::new(&stream).read_line(&mut String::new()).unwrap();
+        reply.push('\n');
+        stream.write_all(reply.as_bytes()).unwrap();
+    });
+    let result = Client::connect(port, "token", "test");
+    server.join().unwrap();
+    result
+}
+
+#[test]
+fn event_reader_distinguishes_unexpected_replies_from_disconnects() {
+    let mut client =
+        scripted_server(format!("{}\n{}", json!({"id":1,"result":{"profile":"test","api":1}}), json!({"id":2})))
+            .unwrap();
+    assert!(matches!(client.next_event(), Err(ClientError::Protocol(_))));
+    let error = client.next_event().unwrap_err();
+    assert!(std::error::Error::source(&error).is_some());
+    assert!(error.to_string().starts_with("io error:"));
 }
 
 #[test]
@@ -690,11 +770,19 @@ fn stop_unblocks_recv_closes_idle_clients_and_removes_endpoint() {
     thread::sleep(Duration::from_millis(30));
     h.server.stop();
 
+    h.server.emit(&Event { kind: "file.changed".into(), paths: vec!["a.md".into()], extra: Map::new() });
     assert!(recv_thread.join().unwrap().is_none(), "recv must return None after stop");
     assert!(!endpoint_file.exists(), "endpoint file must be deleted by stop");
 
     let err = idle_client.call("app.access", Map::new()).unwrap_err();
     assert!(matches!(err, ClientError::Io(_)), "idle client must see closed connection, got {err:?}");
+}
+
+#[test]
+fn default_locations_share_the_application_config_directory() {
+    let run = crate::default_run_dir();
+    assert!(run.ends_with("run"));
+    assert_eq!(run.with_file_name("agents.json"), Agents::default_file());
 }
 
 #[test]
@@ -710,6 +798,9 @@ fn endpoints_lists_running_server_and_deletes_dead_file() {
     let dead = Endpoint { pid: 999_999, port: dead_port, vault: PathBuf::from("/dead"), api: API_VERSION };
     fs::write(&dead_file, serde_json::to_vec(&dead).unwrap()).unwrap();
 
+    fs::create_dir(h.run_dir.join("folder.json")).unwrap();
+    fs::write(h.run_dir.join("notes.md"), "not an endpoint").unwrap();
+    fs::write(h.run_dir.join("broken.json"), "{").unwrap();
     let found = endpoints(&h.run_dir);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].pid, std::process::id());

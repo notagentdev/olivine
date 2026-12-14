@@ -1331,6 +1331,38 @@ fn a_stand_in_leaves_the_lines_and_tables_away_from_the_edit_alone() {
 }
 
 #[test]
+fn a_multiline_replacement_moves_the_following_table_and_its_cells() {
+    let note = "one\n\n| a | b |\n| - | - |\n| x |\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("one", "é\n東京");
+    let guessed = cache.stand_in(&changed);
+    assert!(!guessed.tables.is_empty());
+    assert_eq!(guessed.tables, syntax(&changed).tables);
+    assert!(cache.is_stand_in());
+    check(&mut cache, &changed);
+    assert!(!cache.is_stand_in());
+}
+
+#[test]
+fn replacements_crossing_markup_and_shared_utf8_suffixes_keep_valid_ranges() {
+    for (before, after) in [
+        ("[^id]: café", "[^id]: cafĩ"),
+        ("a **bold** word", "a fresh word"),
+        ("a **bold** word", "a newld** word"),
+        ("| abc | def |\n| - | - |", "| xyf |\n| - | - |"),
+        ("é", "ĩ"),
+    ] {
+        let mut cache = SyntaxCache::new();
+        cache.update(before);
+        let guessed = cache.stand_in(after);
+        check_lines(after, guessed);
+        check_spans(after, guessed);
+        check(&mut cache, after);
+    }
+}
+
+#[test]
 fn a_stand_in_keeps_the_kind_and_the_prefix_of_the_line_it_types_in() {
     let cases = [
         ("## Heading\n\nbody\n", "## Headxng\n\nbody\n"),

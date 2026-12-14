@@ -180,6 +180,16 @@ mod tests {
     use std::io::BufReader;
 
     #[test]
+    fn stopped_reader_consumes_nothing_and_unterminated_input_is_bounded() {
+        let stopped = AtomicBool::new(true);
+        let mut bytes = &b"abcde"[..];
+        assert!(matches!(read_bounded_line(&mut bytes, 4, &stopped).unwrap(), LineOutcome::Stopped));
+        assert_eq!(bytes, b"abcde");
+        stopped.store(false, Ordering::Release);
+        assert!(matches!(read_bounded_line(&mut bytes, 4, &stopped).unwrap(), LineOutcome::TooLong));
+    }
+
+    #[test]
     fn fragmented_frames_count_bytes_and_never_deliver_unterminated_json() {
         let stopped = AtomicBool::new(false);
         let mut reader = BufReader::with_capacity(2, "书\r\n{}".as_bytes());

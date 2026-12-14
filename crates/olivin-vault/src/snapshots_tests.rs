@@ -81,6 +81,44 @@ fn paths_and_collision() {
 }
 
 #[test]
+fn incomplete_buckets_do_not_hide_valid_history() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::with_hash(dir.path(), |_| 1);
+    let bucket = dir.path().join("0000000000000001");
+    fs::create_dir_all(bucket.join("0")).unwrap();
+    fs::write(dir.path().join("stray"), "x").unwrap();
+    fs::write(bucket.join("stray"), "x").unwrap();
+    let note = path("a.md");
+    s.take(&note, "one", 1, 0).unwrap();
+    fs::create_dir(bucket.join("1").join("3.snapshot")).unwrap();
+    assert!(s.take(&note, "two", 2, 0).unwrap());
+    assert_eq!(s.notes().unwrap(), std::slice::from_ref(&note));
+    assert_eq!(s.of(&note).unwrap().len(), 2);
+    assert_eq!(s.prune(2, 1).unwrap(), 0);
+    assert!(!bucket.join("0").exists());
+    assert!(!bucket.join("stray").exists());
+    assert!(!dir.path().join("stray").exists());
+    fs::create_dir(bucket.join("0")).unwrap();
+    fs::write(bucket.join("0").join("path"), [0xff]).unwrap();
+    assert!(s.notes().is_err());
+    assert!(s.of(&path("other.md")).is_err());
+}
+
+#[test]
+fn moving_into_a_descendant_preserves_both_histories() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::open(dir.path());
+    for name in ["a/x.md", "a/b/x.md"] {
+        s.take(&path(name), name, 1, 0).unwrap();
+    }
+    s.moved(&path("a"), &path("a")).unwrap();
+    s.moved(&path("a"), &path("a/b")).unwrap();
+    for (name, old) in [("a/b/x.md", "a/x.md"), ("a/b/b/x.md", "a/b/x.md")] {
+        assert_eq!(s.text(&s.of(&path(name)).unwrap()[0]).unwrap(), old);
+    }
+}
+
+#[test]
 fn moves_and_pruning() {
     let dir = tempdir().unwrap();
     let s = Snapshots::open(dir.path());

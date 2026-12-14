@@ -165,6 +165,10 @@ mod tests {
         let moved = wait_until(&handle, |s| s.generation > settled.generation && s.settled);
         assert_eq!(moved.positions[2], target);
 
+        handle.reheat(0.5);
+        let resumed = wait_until(&handle, |s| s.generation > moved.generation && s.settled);
+        assert_eq!(resumed.positions[2], target);
+
         handle.replace(Simulation::new(5, &[], params));
         wait_until(&handle, |s| s.positions.len() == 5);
     }

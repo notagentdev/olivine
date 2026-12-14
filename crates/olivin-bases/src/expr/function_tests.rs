@@ -8,6 +8,7 @@ fn number_conversion_and_precision_reject_non_finite_or_out_of_range_values() {
     examples(
         &scope,
         &[
+            ("number(3.5)", "3.5"),
             ("number(' 0B101 ')", "5"),
             ("number('0o17')", "15"),
             ("number('-1.25E+2')", "-125"),
@@ -36,6 +37,12 @@ fn invalid_calls_report_errors_even_for_empty_receivers() {
     errors(
         &vault.scope(),
         &[
+            "file.unknown()",
+            "project.unknown()",
+            "'x'.unknown()",
+            "true.unknown()",
+            "1.unknown()",
+            "date('2024-01-01') + true",
             "if(true)",
             "if(false,1,2,3)",
             "min()",
@@ -139,10 +146,20 @@ fn regex_replacements_expand_context_optional_groups_and_literal_dollars() {
         &[
             (r#"'猫ab犬'.replace(/(a)(b)/, "$$:$`:$&:$':$02:$12:$3")"#, "'猫$:猫:ab:犬:b:a2:$3犬'"),
             ("'b'.replace(/(a)?b/, '<$1>')", "'<>'"),
+            ("'b'.replace(/b/, '$x')", "'$x'"),
             ("'aa-aa'.replace(/a/gy,'x')", "'xx-aa'"),
             ("'x/y'.replace(/[/]/,'-')", "'x-y'"),
         ],
     );
+}
+
+#[test]
+fn regex_limits_reject_oversized_patterns_and_expansions() {
+    use super::{regex::RegexValue, value::MAX_BYTES};
+    assert_eq!(RegexValue::compile(&"x".repeat(4097), "").unwrap_err(), "regular expression is too large");
+    let re = RegexValue::compile("x", "g").unwrap();
+    assert_eq!(re.replace("xx", &"a".repeat(MAX_BYTES / 2 + 1)).unwrap_err(), "text result is too large");
+    assert_eq!(re.replace("x", "$?").unwrap(), "$?");
 }
 
 #[test]
@@ -228,6 +245,9 @@ fn global_and_any_functions() {
             ("file('notes/Project.md') == this", "true"),
             ("file(this) == this", "true"),
             ("file('missing')", "null"),
+            ("file('https://obsidian.md')", "null"),
+            ("file.inFolder('../notes')", "false"),
+            ("'https://obsidian.md'.contains(external)", "true"),
             ("file(external)", "null"),
             ("if(isModified, 'Modified', 'Unmodified')", "'Modified'"),
             ("if(false, unknown())", "null"),

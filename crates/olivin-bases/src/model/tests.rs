@@ -377,6 +377,12 @@ fn a_group_order_holds_null_and_can_be_empty() {
 }
 
 #[test]
+fn null_properties_have_default_settings_and_grouping_ignores_extra_keys() {
+    let base = read("properties: {rank: null}\nviews: [{type: table, groupBy: {property: rank, extra: true}}]");
+    assert_eq!(base, read("properties: {rank: {}}\nviews: [{type: table, groupBy: {property: rank}}]"));
+}
+
+#[test]
 fn a_view_without_a_name() {
     let base = round_trip("views:\n  - type: table\n    limit: 3\n");
     let view = base.views.first().unwrap();
@@ -397,6 +403,11 @@ fn empty_and_comments_only_text_is_an_empty_base() {
 #[test]
 fn errors_name_the_place() {
     assert_eq!(error_place("views:\n  - [unclosed\n"), "the file");
+    assert_eq!(error_place("[1, 2]"), "the file");
+    assert_eq!(error_place("filters: {}"), "filters");
+    assert_eq!(error_place("filters: false"), "filters");
+    assert_eq!(error_place("filters: {xor: []}"), "filters.xor");
+    assert_eq!(error_place("views: [{type: table, limit: true}]"), "views[0].limit");
     assert_eq!(error_place("views: a table\n"), "views");
     assert_eq!(error_place("views:\n  - a\n"), "views[0]");
     assert_eq!(error_place("filters:\n  and: []\n  or: []\n"), "filters");

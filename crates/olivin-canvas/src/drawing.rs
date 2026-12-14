@@ -263,6 +263,7 @@ mod tests {
         assert_eq!(Drawing::from_svg(&spaced.replace("/>", ">\n </path>")), Some(drawing));
         for invalid in [
             svg.replace("data-olivin-drawing", "other"),
+            svg.replace("-3 1 53 39", "1e30 1 1 39"),
             svg.replace('L', "l"),
             svg.replace(" L", " Q"),
             svg.replace("4.5", "NaN"),

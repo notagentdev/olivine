@@ -321,6 +321,9 @@ mod links_tests {
         fragment.height = Some(100);
         assert_eq!(fragment.highlight_color(&[], "yellow"), "yellow");
         assert_eq!(fragment.to_string(), "#x=a=b&annotation=42&flag&page=5&x=&page=9&height=100");
+        fragment.other[0].1 = "edited".into();
+        fragment.other.push(("extra".into(), "new".into()));
+        assert_eq!(fragment.to_string(), "#x=edited&annotation=42&flag&page=5&x=&page=9&height=100&extra=new");
     }
 
     #[test]

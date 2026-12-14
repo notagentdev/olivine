@@ -167,6 +167,8 @@ fn a_parenthesis_that_does_not_pair_up_is_part_of_a_word() {
     assert!(!query_hits("(meeting", "a meeting here"));
     assert!(matches("path:(harbor", "harbor.md", Some("x"), &[]).eq(&false));
     assert!(query_hits("path:(harbor", "the path:(harbor"));
+    assert!(query_hits("tag:(harbor", "the tag:(harbor"));
+    assert!(!query_hits("tag:(harbor", "#harbor"));
     assert!(query_hits("line:(mix flour", "line:(mix and flour"));
     // Alone: the closing parenthesis is part of the word.
     assert!(query_hits("meeting)", "a meeting) here"));
@@ -298,6 +300,8 @@ fn task_scopes_look_at_blocks_that_begin_a_task() {
     assert!(query_hits("task:done", text));
     assert!(query_hits("task:plain", text).eq(&false));
     assert!(query_hits("task-todo:todo", text));
+    assert!(query_hits("task-todo:todo", "12) [ ] todo"));
+    assert!(query_hits("task-done:done", "3. [x] done"));
     assert!(!query_hits("task-todo:done", text));
     assert!(query_hits("task-done:done", text));
     assert!(!query_hits("task-done:todo", text));
@@ -387,6 +391,16 @@ fn property_terms_are_terms_of_one_value() {
 }
 
 #[test]
+fn query_equality_compares_regex_patterns_and_property_keys() {
+    for text in ["/boat/", "[port:boat]", "[/^port/:boat]"] {
+        assert_eq!(Query::parse(text), Query::parse(text));
+    }
+    assert_ne!(Query::parse("/boat/"), Query::parse("boat"));
+    assert_ne!(Query::parse("[port]"), Query::parse("[/port/]"));
+    assert_ne!(Query::parse("[/port/]"), Query::parse("[/dock/]"));
+}
+
+#[test]
 fn explain_names_every_term_at_its_depth() {
     let query = Query::parse(
         "meeting (work OR meetup) -tag:x \"quoted part\" /re/ match-case:Harbor section:(a b) [status:Draft OR \
@@ -414,6 +428,10 @@ fn explain_names_every_term_at_its_depth() {
     assert_eq!(Query::parse("line:(a -b)").explain(), ["line:", "  a", "  not b"]);
     assert_eq!(Query::parse("[key:null]").explain(), ["[key:null]"]);
     assert_eq!(Query::parse("[key:>5]").explain(), ["[key:>5]"]);
+    assert_eq!(Query::parse("[key:<5]").explain(), ["[key:<5]"]);
+    for name in ["file", "path", "content", "block", "task", "task-todo", "task-done"] {
+        assert_eq!(Query::parse(&format!("{name}:boat")).explain(), [format!("{name}:"), "  boat".to_owned()]);
+    }
     assert_eq!(Query::parse("[/^k/:draft]").explain(), ["[/^k/:draft]"]);
     assert_eq!(Query::parse("(a (b OR c))").explain(), ["group", "  a", "  group", "    b", "    or", "    c"]);
     assert!(Query::parse("").explain().is_empty());

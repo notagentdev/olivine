@@ -24,6 +24,32 @@ fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 #[test]
+fn repeated_name_collisions_use_the_next_free_number() {
+    let mut used = HashSet::new();
+    let base = unique_name(&mut Rng::new(1), &mut used);
+    for _ in 0..18 {
+        unique_name(&mut Rng::new(1), &mut used);
+    }
+    assert!(used.contains(&format!("{base} 3")));
+    assert_eq!(used.len(), 19);
+}
+
+#[test]
+fn repeated_self_picks_fall_back_to_an_existing_note() {
+    // With seed 474 all eight attempts draw the source note.
+    let by_folder = [vec![], vec![0, 1], vec![]];
+    assert_eq!(pick_target(&mut Rng::new(474), 1, Some(0), &by_folder, &[0, 1]), 0);
+}
+
+#[test]
+fn a_single_note_needs_no_link_targets() {
+    let dir = tempdir().unwrap();
+    let summary = generate_vault(dir.path(), 1, 1).unwrap();
+    assert_eq!(summary.links, 0);
+    assert_eq!(summary.notes, 1);
+}
+
+#[test]
 fn writes_the_requested_notes_and_folders() {
     let dir = tempdir().unwrap();
     let target = dir.path().join("vault");

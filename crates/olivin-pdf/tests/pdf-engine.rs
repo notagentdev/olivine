@@ -50,7 +50,12 @@ fn fixture() -> lopdf::Document {
     let root = pdf.add_object(dictionary! {
         "Type"=>"Catalog", "Pages"=>pages, "Outlines"=>dictionary! {"First"=>first},
         "Names"=>dictionary! {"Dests"=>dictionary! {"Kids"=>vec![destinations.into()]}},
-        "Dests"=>dictionary! {"end"=>vec![second.into(),"Fit".into()]},
+        "Dests"=>dictionary! {
+            "end"=>vec![second.into(),"Fit".into()],
+            "column"=>dictionary! {"D"=>vec![1.into(),"FitV".into(),12.into()]},
+            "area"=>vec![page.into(),"FitR".into(),30.into(),50.into(),70.into(),80.into()],
+            "invalid"=>vec![page.into(),"Unknown".into()]
+        },
         "PageLabels"=>dictionary! {"Nums"=>vec![0.into(),dictionary! {"S"=>"r", "St"=>4}.into(),
             1.into(),dictionary! {"S"=>"A", "P"=>Object::string_literal("App. "), "St"=>27}.into()]},
     });
@@ -94,6 +99,61 @@ fn rotated_crop_labels_pixels_and_glyphs_agree() {
     assert!(doc.render(0, 60.).is_err());
     assert!(doc.render(0, f32::NAN).is_err());
     assert!(doc.render(2, 1.).is_err());
+}
+
+#[test]
+fn oversized_documents_are_rejected_before_parsing() {
+    assert!(matches!(Document::open(vec![0; 200 * 1024 * 1024 + 1], None), Err(OpenError::TooLarge)));
+}
+
+#[test]
+fn clipped_fill_and_stroke_text_is_extracted_once() {
+    let mut pdf = fixture();
+    let page = pdf.get_pages()[&1];
+    let contents = pdf.get_page_contents(page)[0];
+    pdf.get_object_mut(contents)
+        .unwrap()
+        .as_stream_mut()
+        .unwrap()
+        .set_plain_content(b"q 0 0 100 200 re W n 0 0 10 5 re f BT /F1 14 Tf 2 Tr 40 60 Td (Hi) Tj ET Q".to_vec());
+    let doc = Document::open(bytes(pdf).unwrap(), None).unwrap();
+    assert_eq!(doc.glyphs(0).iter().map(|g| g.text.as_str()).collect::<String>(), "Hi");
+}
+
+#[test]
+fn named_fit_destinations_respect_page_rotation_and_numeric_indices() {
+    let doc = Document::open(bytes(fixture()).unwrap(), None).unwrap();
+    assert_eq!(doc.named("column"), Some(Destination { page: 1, left: Some(12.), top: None, zoom: None }));
+    assert_eq!(doc.named("area"), Some(Destination { page: 0, left: Some(30.), top: Some(80.), zoom: None }));
+    assert_eq!(doc.named("invalid"), None);
+}
+
+#[test]
+fn flipped_pages_keep_prefix_only_and_decimal_labels() {
+    let mut pdf = fixture();
+    for (id, rotation) in pdf.get_pages().into_values().zip([180, 270]) {
+        pdf.get_dictionary_mut(id).unwrap().set("Rotate", rotation);
+    }
+    pdf.catalog_mut().unwrap().set("PageLabels", dictionary! {"Nums"=>vec![0.into(),dictionary! {"P"=>Object::string_literal("cover")}.into(),1.into(),dictionary! {"S"=>"D", "St"=>9}.into()]});
+    let doc = Document::open(bytes(pdf).unwrap(), None).unwrap();
+    assert_eq!(
+        doc.page(0).unwrap(),
+        PageInfo { width: 100., height: 200., rotation: 180, label: Some("cover".into()) }
+    );
+    assert_eq!(doc.page(1).unwrap(), PageInfo { width: 300., height: 200., rotation: 270, label: Some("9".into()) });
+}
+
+#[test]
+fn annotation_colors_accept_gray_and_cmyk_but_not_pairs() {
+    for (components, expected) in [(vec![1], Some([1.; 3])), (vec![1, 0, 1, 0], Some([0., 1., 0.])), (vec![1, 0], None)]
+    {
+        let mut pdf = fixture();
+        pdf.get_dictionary_mut((4, 0))
+            .unwrap()
+            .set("C", Object::Array(components.into_iter().map(Object::from).collect()));
+        let doc = Document::open(bytes(pdf).unwrap(), None).unwrap();
+        assert_eq!(doc.annotations(0)[0].color, expected);
+    }
 }
 
 #[test]

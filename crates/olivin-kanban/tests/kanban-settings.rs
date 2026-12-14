@@ -32,6 +32,13 @@ fn saved_overrides_follow_later_global_changes_without_losing_unknown_footer_dat
 }
 
 #[test]
+fn list_layout_overrides_board_and_incomplete_windows_do_not_match() {
+    let settings = resolve(&Map::new(), &map(json!({"kanban-plugin":"list","date-colors":[{"distance":1}]})));
+    assert_eq!(overrides(&settings, &Map::new())["kanban-plugin"], "list");
+    assert!(settings.date_color(now(), now()).is_none());
+}
+
+#[test]
 fn defaults_need_no_footer() {
     let s = Settings::default();
     assert!(overrides(&s, &Map::new()).is_empty());
