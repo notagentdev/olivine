@@ -93,6 +93,10 @@ fn open_focuses_the_address_enter_loads_and_escape_restores_it(cx: &mut TestAppC
     assert_eq!(cx.read(|app| field.read(app).text().to_owned()), URL);
     assert_eq!(cx.read(|app| page.read(app).address().to_owned()), URL);
 
+    for suffix in ["Go back", "Go forward", "Reload", "Open in default browser"] {
+        command(cx, &format!("Web viewer: {suffix}"));
+        assert_eq!(cx.read(|app| page.read(app).address().to_owned()), URL);
+    }
     for button in ["web-back", "web-forward", "web-reload", "web-browser"] {
         click(cx, button);
     }
@@ -135,6 +139,7 @@ fn navigation_follows_the_page_without_interrupting_an_address_edit(cx: &mut Tes
     let redirect = "https://next.example";
     cx.update(|_, app| {
         page.update(app, |page, cx| {
+            cx.emit(WebViewEvent::Loading(true));
             page.load(redirect, cx);
             cx.emit(WebViewEvent::Address(redirect.into()));
         });

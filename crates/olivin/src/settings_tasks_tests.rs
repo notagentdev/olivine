@@ -7,6 +7,8 @@ fn clearing_a_loaded_filter_preserves_unknown_task_settings(cx: &mut TestAppCont
     scroll_settings(cx, "settings-sections", -400.);
     section(cx, "tasks");
     click_on(cx, "tasks-filter");
+    press(cx, "secondary-s");
+    assert_eq!(saved(&setup)["tasks"], json!({"filter":"#old","extra":42}));
     press(cx, "secondary-a backspace");
     assert_eq!(saved(&setup)["tasks"], json!({"filter":"","extra":42}));
 }

@@ -43,6 +43,11 @@ fn invalid_ink_prevents_a_partial_fill_change(cx: &mut TestAppContext) {
     assert_eq!(bar["fill"], "#11223388");
     assert_eq!(bar["ink"], "#445566");
     assert_eq!(bar["style"], "Custom");
+    toolbar_click(cx, "Vibrant");
+    let bar = &saved(&setup)["editing_toolbar"]["top"];
+    assert_eq!(bar["fill"], "#7E57C2");
+    assert_eq!(bar["ink"], "#FFFFFF");
+    assert_eq!(bar["size"], 20);
 }
 
 #[gpui::test]
@@ -132,7 +137,13 @@ fn resetting_font_colours_leaves_custom_backgrounds_intact(cx: &mut TestAppConte
         toolbar_click(cx, &format!("slot-{name}-0"));
         assert_eq!(saved(&setup)["editing_toolbar"][key][0], "#11335588");
     }
+    let before = saved(&setup);
+    toolbar_input(cx, "Colour", "invalid");
+    toolbar_click(cx, "slot-Font-0");
+    assert_eq!(saved(&setup), before);
     toolbar_click(cx, "reset-Font");
     assert_ne!(saved(&setup)["editing_toolbar"]["fonts"][0], "#11335588");
     assert_eq!(saved(&setup)["editing_toolbar"]["backgrounds"][0], "#11335588");
+    toolbar_click(cx, "reset-Background");
+    assert_ne!(saved(&setup)["editing_toolbar"]["backgrounds"][0], "#11335588");
 }

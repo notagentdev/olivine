@@ -259,6 +259,21 @@ fn the_git_tab_initializes_a_repository(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn git_settings_only_offer_initialization_for_a_missing_repository(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    save_config(&fixture, &enabled_config());
+    let (ws, cx) = launch(cx, &fixture, false);
+    git_settings(cx);
+    let settings = ws.read_with(cx, |w, _| w.settings_view_for_test().unwrap().clone());
+    for error in [GitError::Missing, GitError::Failed("broken repository".into()), GitError::NoRepository] {
+        let init = matches!(error, GitError::NoRepository);
+        settings.update(cx, |view, cx| view.update_git(Some(Err(error)), "", cx));
+        repaint(cx);
+        assert_eq!(cx.debug_bounds("settings-git-init").is_some(), init);
+    }
+}
+
+#[gpui::test]
 fn git_settings_initialize_and_write_origin_on_blur_and_the_vault_config(cx: &mut TestAppContext) {
     let fixture = fixture();
     save_config(&fixture, &enabled_config());
@@ -407,6 +422,27 @@ fn pull_on_open_runs_once(cx: &mut TestAppContext) {
     push_from_clone(&fixture, "update after open\n");
     advance(cx, 120_000);
     assert_eq!(disk(&fixture, "a.md"), "ready at open\n");
+}
+
+#[gpui::test]
+fn git_panel_lists_edits_deletions_and_the_destination_of_a_rename(cx: &mut TestAppContext) {
+    let fixture = repo(false, enabled_config());
+    let root = &fixture.root;
+    fs::write(root.join("old.md"), "renamed").unwrap();
+    fs::write(root.join("gone.md"), "removed").unwrap();
+    git(root, &["add", "old.md", "gone.md"]);
+    git(root, &["commit", "-qm", "Add two notes"]);
+    git(root, &["mv", "old.md", "new.md"]);
+    fs::remove_file(root.join("gone.md")).unwrap();
+    fs::write(root.join("a.md"), "edited").unwrap();
+    let (ws, cx) = launch(cx, &fixture, false);
+    click_on(cx, "right-tab-git");
+    for name in ["a.md", "gone.md", "new.md"] {
+        bounds(cx, &format!("git-change-{name}"));
+    }
+    assert!(cx.debug_bounds(selector("git-change-old.md")).is_none());
+    click_on(cx, "git-change-new.md");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("new.md"));
 }
 
 #[gpui::test]

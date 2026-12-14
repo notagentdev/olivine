@@ -308,6 +308,25 @@ fn a_confirming_delete_for_good_asks_and_deletes_as_before(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn delete_confirmation_wraps_and_accepts_only_the_marked_row(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "keep")]);
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, r#"{"deleted_files":"permanent"}"#).unwrap();
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| ws.set_settings_file(file, cx));
+    run(cx, "file:delete");
+    cx.simulate_keystrokes("down down enter");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Plan.md"), "keep");
+    assert!(cx.read(|app| ws.read(app).delete_file_question_for_test(app)).is_none());
+    run(cx, "file:delete");
+    cx.simulate_keystrokes("up enter");
+    repaint(cx);
+    assert!(!fixture.root.join("Plan.md").exists());
+}
+
+#[gpui::test]
 fn deleting_a_dirty_note_stops_when_its_save_fails(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Plan.md", "plan")]);
     let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));

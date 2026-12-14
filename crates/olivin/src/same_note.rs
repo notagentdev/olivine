@@ -258,6 +258,7 @@ mod tests {
     fn splice_endpoints_are_grapheme_boundaries() {
         for (old, new, range, replacement) in [
             ("abc", "abxc", 2..2, "x"),
+            ("xé!", "xĩ!", 1..3, "ĩ"),
             ("axc", "abc", 1..2, "b"),
             ("one é two", "one ê two", 4..6, "ê"),
             ("xy\u{301}z", "xa\u{301}z", 1..4, "a\u{301}"),

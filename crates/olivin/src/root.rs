@@ -454,6 +454,57 @@ mod tests {
     use super::*;
 
     #[gpui::test]
+    fn a_vault_removed_during_loading_returns_to_the_picker(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{Fixture, repaint, start};
+        let fixture = Fixture::new(&[]);
+        let (root, cx) = start(cx, &fixture, Launch::default());
+        let removed = fixture.dir.path().join("removed");
+        std::fs::create_dir(&removed).unwrap();
+        root.update_in(cx, |root, window, cx| {
+            root.open(removed.clone(), None, window, cx);
+            assert!(matches!(root.phase, Phase::Loading(_)));
+            std::fs::remove_dir(&removed).unwrap();
+        });
+        repaint(cx);
+        cx.read(|app| {
+            let picker = root.read(app).picker_for_test().unwrap().read(app);
+            assert!(picker.error_for_test().unwrap().contains(&removed.display().to_string()));
+        });
+    }
+
+    #[gpui::test]
+    fn registry_write_failure_does_not_prevent_reloading_vault_settings(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{Fixture, opening, repaint, start, status, workspace};
+        let fixture = Fixture::new(&[]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let dir = fixture.dir.path();
+        let registry = dir.join("vaults.json");
+        std::fs::remove_file(&registry).unwrap();
+        std::fs::create_dir(registry).unwrap();
+        let settings = dir.join("settings.json");
+        std::fs::write(&settings, r#"{"interface_font":"Example"}"#).unwrap();
+        root.update_in(cx, |root, window, cx| {
+            root.settings = Some(settings);
+            root.agents = Some(dir.join("agents.json"));
+            root.reload_vault(window, cx);
+        });
+        repaint(cx);
+        let workspace = workspace(cx, &root);
+        assert_eq!(workspace.read_with(cx, |ws, _| ws.interface_family()).as_deref(), Some("Example"));
+        assert!(status(cx, &workspace).unwrap().contains("cannot remember the vault"));
+    }
+
+    #[gpui::test]
+    fn a_bad_launch_path_does_not_prevent_later_notes_from_opening(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{Fixture, active_path, opening, start, workspace};
+        let fixture = Fixture::new(&[("one.md", "one")]);
+        let launch = Launch { open: vec!["../outside.md".into(), "one.md".into()], ..opening(&fixture) };
+        let (root, cx) = start(cx, &fixture, launch);
+        assert_eq!(active_path(cx, &workspace(cx, &root)).as_deref(), Some("one.md"));
+        assert!(cx.read(|app| root.read(app).picker_for_test().is_none()));
+    }
+
+    #[gpui::test]
     fn picker_and_loading_remain_opaque_with_translucency_in_the_file(cx: &mut gpui::TestAppContext) {
         let fixture = crate::ui_tests::Fixture::new(&[]);
         let file = fixture.dir.path().join("settings.json");

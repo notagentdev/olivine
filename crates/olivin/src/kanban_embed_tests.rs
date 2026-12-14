@@ -40,6 +40,56 @@ fn open<'a>(cx: &'a mut TestAppContext, fixture: &Fixture) -> (Entity<Workspace>
     (workspace(cx, &root), cx)
 }
 
+fn embedded(ws: &Entity<Workspace>, cx: &VisualTestContext) -> Entity<KanbanView> {
+    cx.read(|app| {
+        let Embed::View(host) = &ws.read(app).embeds_trace[0].1 else { panic!("expected a board") };
+        host.view.clone().downcast::<KanbanView>().ok().unwrap()
+    })
+}
+
+#[gpui::test]
+fn an_embedded_board_routes_links_and_source_commands_to_the_right_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Host.md", "Host\n\n![[Work]]\n"), ("Target.md", "body")]);
+    let (ws, cx) = open(cx, &fixture);
+    let view = embedded(&ws, cx);
+    view.update(cx, |_, cx| cx.emit(KanbanEvent::OpenLink { target: "Target".into(), new_tab: true }));
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Target.md"));
+    view.update(cx, |_, cx| cx.emit(KanbanEvent::ShowMarkdown));
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Work.md"));
+    assert!(cx.read(|app| ws.read(app).note_for_test().is_some()));
+}
+
+#[gpui::test]
+fn embedded_settings_update_the_open_board_and_not_the_host(cx: &mut TestAppContext) {
+    let host = "Host\n\n![[Work]]\n";
+    let fixture = Fixture::new(&[("Work.md", BOARD), ("Host.md", host)]);
+    let (root, cx) =
+        start(cx, &fixture, Launch { open: vec!["Work.md".into(), "Host.md".into()], ..opening(&fixture) });
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let settings = serde_json::Map::from_iter([("new-note-template".into(), "Template.md".into())]);
+    embedded(&ws, cx).update(cx, |_, cx| cx.emit(KanbanEvent::SettingsChanged(settings)));
+    repaint(cx);
+    ws.update(cx, |ws, cx| ws.save_all(cx));
+    let board = codec::parse(&disk(&fixture, "Work.md")).unwrap();
+    assert_eq!(board.settings["new-note-template"], "Template.md");
+    assert_eq!(disk(&fixture, "Host.md"), host);
+}
+
+#[gpui::test]
+fn invalid_board_query_displays_a_diagnostic_instead_of_cards(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host\n\n```kanban\nnot a valid filter\n```\n")]);
+    let (ws, cx) = open(cx, &fixture);
+    ws.update(cx, |ws, cx| {
+        let board = ws.tasks.query_board("not a valid filter", None, cx).downcast::<QueryBoard>().ok().unwrap();
+        let board = board.read(cx);
+        assert!(board.lanes.is_empty());
+        assert!(!board.error.as_deref().unwrap().is_empty());
+    });
+}
+
 #[gpui::test]
 fn stale_board_embed_cannot_overwrite_a_disk_edit(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD), ("Host.md", "Host\n\n![[Work]]\n")]);

@@ -209,6 +209,36 @@ fn recovery_forces_a_pre_edit_copy_only_when_enabled(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn rename_requires_the_recovery_queue_when_enabled(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", BEFORE)]);
+    let (ws, cx) = launch(cx, &fixture, &[], true);
+    rename(cx, "status", "state");
+    assert_eq!(status(cx, &ws).as_deref(), Some("Cannot rename property: file recovery is unavailable"));
+    assert!(!cx.read(|app| ws.read(app).property_rename_running_for_test()));
+    assert_eq!(disk(&fixture, "note.md"), BEFORE);
+}
+
+#[gpui::test]
+fn batched_rename_skips_an_open_note_changed_on_disk_and_a_replaced_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", BEFORE), ("b.md", BEFORE), ("c.md", BEFORE), ("d.md", BEFORE)]);
+    let (ws, cx) = launch(cx, &fixture, &["a.md", "b.md"], false);
+    let release = ws.update(cx, |ws, _| ws.property_rename_hold_for_test());
+    rename(cx, "status", "state");
+    let changed = BEFORE.replace("done", "changed");
+    std::fs::write(fixture.root.join("a.md"), &changed).unwrap();
+    let replaced = fixture.root.join("d.md");
+    std::fs::remove_file(&replaced).unwrap();
+    std::fs::create_dir(&replaced).unwrap();
+    release.try_send(()).unwrap();
+    let message = wait_done(cx, &ws);
+    assert!(message.contains("in 2 notes"), "{message}");
+    assert_eq!(disk(&fixture, "a.md"), changed);
+    assert_eq!(disk(&fixture, "b.md"), AFTER);
+    assert_eq!(disk(&fixture, "c.md"), AFTER);
+    assert!(replaced.is_dir());
+}
+
+#[gpui::test]
 fn refuses_a_second_rename_while_the_first_runs(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", BEFORE), ("b.md", "---\npriority: 2\n---\n")]);
     let (ws, cx) = launch(cx, &fixture, &[], false);

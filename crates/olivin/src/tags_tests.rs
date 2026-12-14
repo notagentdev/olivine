@@ -176,6 +176,9 @@ fn menu_cancel_delete_and_refuse_concurrent_changes(cx: &mut TestAppContext) {
     let ws = workspace(cx, &root);
     click(cx, "right-tab-tags");
     repaint(cx);
+    let before = rows(cx, &ws);
+    menu(cx, "right-tab-tags");
+    assert_eq!(rows(cx, &ws), before);
     menu(cx, "tags-rename");
     cx.simulate_keystrokes("escape");
     repaint(cx);

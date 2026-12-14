@@ -157,3 +157,16 @@ fn mention_range(source: &str, hit: &LineHit) -> Option<Range<usize>> {
     let range = offset + start + matched.start..offset + start + matched.end;
     (source.get(range.clone())? == mention).then_some(range)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mention_needs_a_current_line_start_and_an_unambiguous_snippet() {
+        let hit = LineHit { line: 1, offset: 2, text: "é".into(), matches: std::iter::once(0..2).collect() };
+        assert_eq!(mention_range("x\né", &hit), Some(2..4));
+        assert_eq!(mention_range("xxé", &hit), None);
+        assert_eq!(mention_range("x\néé", &hit), None);
+    }
+}

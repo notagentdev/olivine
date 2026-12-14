@@ -61,6 +61,27 @@ fn epub_note_links_and_backlinks_follow_the_index(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn epub_position_write_failure_does_not_block_following_a_web_link(cx: &mut TestAppContext) {
+    let fixture = fixture(cx);
+    std::fs::create_dir_all(fixture.root.join(".olivin").join("epub.json")).unwrap();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| {
+        ws.set_settings_file(fixture.dir.path().join("settings.json"), cx);
+        ws.settings.as_mut().unwrap().1.web_viewer_links = true;
+    });
+    click(cx, &row_of(cx, &ws, "Book.EPUB"));
+    repaint(cx);
+    click(cx, "Larger");
+    repaint(cx);
+    assert!(crate::ui_tests::status(cx, &ws).unwrap().starts_with("Cannot save EPUB positions:"));
+    let view = ws.read_with(cx, |ws, cx| ws.file_view_for_test().unwrap().read(cx).epub.view.clone().unwrap());
+    view.update(cx, |_, cx| cx.emit(EpubEvent::OpenExternal("https://example.com/".into())));
+    repaint(cx);
+    assert_eq!(ws.read_with(cx, |ws, _| ws.breadcrumb_for_test()), "example.com");
+}
+
+#[gpui::test]
 fn epub_routes_events_and_restores_position_and_appearance(cx: &mut TestAppContext) {
     let fixture = fixture(cx);
     let (root, cx) = start(cx, &fixture, opening(&fixture));

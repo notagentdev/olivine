@@ -59,6 +59,18 @@ fn emit(view: &Entity<KanbanView>, event: KanbanEvent, cx: &mut VisualTestContex
 }
 
 #[gpui::test]
+fn card_tags_open_and_reuse_search(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Work.md", BOARD)]);
+    let (ws, cx) = open(cx, &fixture);
+    let view = active(&ws, cx);
+    for tag in ["ideas", "ideas/today"] {
+        emit(&view, KanbanEvent::SearchTag(tag.into()), cx);
+        repaint(cx);
+        cx.read(|app| assert_eq!(ws.read(app).search_for_test().unwrap().read(app).query(), format!("tag:{tag}")));
+    }
+}
+
+#[gpui::test]
 fn card_link_is_one_undo_step_in_markdown(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Work.md", BOARD)]);
     let (ws, cx) = open(cx, &fixture);

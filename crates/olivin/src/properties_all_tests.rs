@@ -22,6 +22,24 @@ fn rows(cx: &TestAppContext, panel: &Entity<PropertiesPanel>) -> Vec<(String, u3
 }
 
 #[gpui::test]
+fn property_menu_dismisses_outside_an_empty_list(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("empty.md", "plain")]);
+    let launch = Launch { open: vec!["empty.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    let panel = cx.read(|app| ws.read(app).properties_for_test().clone());
+    open_all(cx);
+    bounds(cx, "properties-all-none");
+    click(cx, "properties-sort");
+    repaint(cx);
+    assert!(cx.read(|app| panel.read(app).all.menu_open()));
+    click(cx, "files-toggle");
+    repaint(cx);
+    assert!(!cx.read(|app| panel.read(app).all.menu_open()));
+    assert!(rows(cx, &panel).is_empty());
+}
+
+#[gpui::test]
 fn shows_counts_and_kinds_and_sorts_by_either_menu_choice(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[
         ("a.md", "---\nstatus: done\npriority: 2\ncheck: true\nweight: 1.5\n---\n"),

@@ -13,12 +13,19 @@ fn a_searched_command_can_be_added_once_per_list_and_renamed(cx: &mut TestAppCon
     for key in ["add-file:new-note", "add-file:new-note", "item-None-0"] {
         toolbar_click(cx, key);
     }
+    let before = saved(&setup);
+    toolbar_input(cx, "Icon", "missing");
+    toolbar_click(cx, "rename");
+    assert_eq!(saved(&setup), before);
+    toolbar_input(cx, "Icon", "search");
+    toolbar_click(cx, "icons/search.svg");
     toolbar_input(cx, "Name", "新規");
     toolbar_click(cx, "rename");
     let data = &saved(&setup)["editing_toolbar"]["layout"];
     assert_eq!(data.as_array().unwrap().len(), 1);
     assert_eq!(data[0]["id"], "file:new-note");
     assert_eq!(data[0]["name"], "新規");
+    assert_eq!(data[0]["icon"], "icons/search.svg");
 }
 
 #[gpui::test]
@@ -46,7 +53,7 @@ fn renaming_and_removing_a_recipe_updates_deployed_buttons(cx: &mut TestAppConte
     for (key, value) in [("ID", "wrap"), ("Name", "Braces"), ("Before", "{"), ("After", "}")] {
         toolbar_input(cx, key, value);
     }
-    for key in ["Clipboard", "Next line", "save", "deploy-custom:wrap", "edit-custom:wrap"] {
+    for key in ["After-Tab", "Clipboard", "Next line", "save", "deploy-custom:wrap", "edit-custom:wrap"] {
         toolbar_click(cx, key);
     }
     let initial = saved(&setup);
@@ -54,7 +61,10 @@ fn renaming_and_removing_a_recipe_updates_deployed_buttons(cx: &mut TestAppConte
     assert_eq!(recipe["clipboard"], true);
     assert_eq!(recipe["next"], true);
     assert_eq!(recipe["before"], "{");
-    assert_eq!(recipe["after"], "}");
+    assert_eq!(recipe["after"], "}\t");
+    toolbar_input(cx, "ID", "not valid!");
+    toolbar_click(cx, "save");
+    assert_eq!(saved(&setup), initial);
     toolbar_input(cx, "ID", "new");
     toolbar_click(cx, "save");
     let data = saved(&setup);
@@ -95,7 +105,7 @@ fn layout_clear_requires_confirmation_and_additions_follow_the_selected_menu(cx:
     bounds(cx, "settings-toolbar-item-None-0");
     toolbar_click(cx, "copy-Clear");
     assert_eq!(saved(&setup)["editing_toolbar"]["layout"], json!([]));
-    for key in ["submenu", "divider", "main", "divider"] {
+    for key in ["submenu", "main", "inside-None-0", "divider", "main", "divider"] {
         toolbar_click(cx, key);
     }
     let items = &saved(&setup)["editing_toolbar"]["layout"];

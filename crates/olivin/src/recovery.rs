@@ -843,3 +843,59 @@ impl RecoveryView {
         self.text_scroll.offset().y
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_tests::{Fixture, disk, opening, path, start, workspace};
+
+    #[test]
+    fn the_snapshot_location_keeps_the_same_vault_id_across_launches() {
+        let expected =
+            dirs::data_dir().map(|dir| dir.join("olivin").join("snapshots").join("e027b3896c83d94f70816f62377334a7"));
+        assert_eq!(snapshot_folder(Path::new("vault")), expected);
+    }
+
+    #[gpui::test]
+    fn restore_rechecks_the_destination_after_protecting_it(cx: &mut gpui::TestAppContext) {
+        let fixture = Fixture::new(&[("a.md", "updated"), ("other.xyz", "other")]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let ws = workspace(cx, &root);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.clear_snapshots(cx);
+            assert_eq!(ws.status.as_deref(), Some("Snapshots cleared"));
+            ws.open_recovery(window, cx);
+            let view = ws.recovery.view.clone().unwrap();
+            ws.open_recovery(window, cx);
+            assert_eq!(ws.recovery.view.as_ref(), Some(&view));
+            ws.refresh_recovery_font(Some("Test font".into()), cx);
+            assert_eq!(view.read(cx).code_font.as_deref(), Some("Test font"));
+            ws.restore_snapshot(&view, path("other.xyz"), "old".into(), window, cx);
+            assert_eq!(ws.status.as_deref(), Some("Cannot restore other.xyz: not a note, whiteboard or base"));
+            ws.apply_snapshot(&path("a.md"), "old", Some("previous".into()), window, cx);
+            assert_eq!(ws.status.as_deref(), Some("Cannot restore a.md: it changed during recovery"));
+            assert!(ws.recovery.view.is_some());
+        });
+        assert_eq!(disk(&fixture, "a.md"), "updated");
+        assert_eq!(disk(&fixture, "other.xyz"), "other");
+    }
+
+    #[gpui::test]
+    fn unreadable_recovery_source_prevents_restore(cx: &mut gpui::TestAppContext) {
+        let fixture = Fixture::new(&[("note.md", "original")]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let ws = workspace(cx, &root);
+        std::fs::write(fixture.root.join("note.md"), [0xff]).unwrap();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.set_snapshot_folder(fixture.dir.path().join("copies"), 42, cx);
+            ws.open_recovery(window, cx);
+            let view = ws.recovery.view.clone().unwrap();
+            ws.restore_snapshot(&view, path("note.md"), "old".into(), window, cx);
+            assert!(ws.status.take().unwrap().starts_with("Cannot restore note.md:"));
+            ws.apply_snapshot(&path("note.md"), "old", None, window, cx);
+            assert!(ws.status.as_deref().unwrap().starts_with("Cannot restore note.md:"));
+            assert!(!view.read(cx).restoring);
+        });
+        assert_eq!(std::fs::read(fixture.root.join("note.md")).unwrap(), [0xff]);
+    }
+}
