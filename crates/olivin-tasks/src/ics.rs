@@ -276,7 +276,7 @@ pub fn parse(text: &str, today: NaiveDate, zone: Tz) -> Vec<Event> {
             let Some(end) = end else { continue };
             let field = |k| unescape(exception.and_then(|e| e.get(k)).or_else(|| c.get(k)).unwrap_or_default());
             out.push(Event {
-                uid: uid.into(),
+                uid: unescape(uid),
                 instance: recurring.then_some(id),
                 start: at,
                 end,

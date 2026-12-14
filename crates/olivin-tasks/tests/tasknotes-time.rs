@@ -8,6 +8,75 @@ fn now() -> DateTime<Utc> {
     "2026-03-29T12:00:00Z".parse().unwrap()
 }
 #[test]
+fn absolute_reminders_skip_dst_gaps_and_choose_the_first_repeated_minute() {
+    let at = |value: &str| {
+        due(
+            &Reminder { kind: "absolute".into(), absolute_time: Some(value.into()), ..Default::default() },
+            &TaskNote::default(),
+            Berlin,
+        )
+    };
+    assert_eq!(at("2026-03-29T02:30"), None);
+    assert_eq!(at("2026-10-25T02:30"), at("2026-10-25T00:30:00Z"));
+    assert_eq!(at("2026-10-25T02:30:00+01:00"), Some("2026-10-25T01:30:00Z".parse().unwrap()));
+}
+
+#[test]
+fn relative_reminders_reject_incomplete_and_overflowing_offsets() {
+    let task = TaskNote { scheduled: Some("2026-03-29T14:00".into()), ..Default::default() };
+    let at = |offset: &str| {
+        due(
+            &Reminder {
+                kind: "relative".into(),
+                related_to: Some("scheduled".into()),
+                offset: Some(offset.into()),
+                ..Default::default()
+            },
+            &task,
+            Berlin,
+        )
+    };
+    assert_eq!(at("-P1DT2H30M"), Some(now() - TimeDelta::minutes(1590)));
+    for bad in ["", "PT", "P1H", "PT1H30", "P9223372036854775807W"] {
+        assert_eq!(at(bad), None, "{bad}");
+    }
+}
+
+#[test]
+fn timed_export_preserves_escaped_identity_and_uses_estimate_without_later_due() {
+    let uid = "Über,计划;1\\2";
+    let t = TaskNote {
+        scheduled: Some("2026-03-29T14:00".into()),
+        due: Some("2026-03-28".into()),
+        time_estimate: Some(85),
+        ..Default::default()
+    };
+    let text = export([(uid, &t)], &Export::default(), &statuses(), now());
+    let events = parse(&text, now().date_naive(), Berlin);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].uid, uid);
+    assert_eq!(events[0].start, now());
+    assert_eq!(events[0].end, now() + TimeDelta::minutes(85));
+}
+
+#[test]
+fn all_day_end_is_exclusive_local_midnight_across_dst() {
+    let feed = "BEGIN:VEVENT\r\nUID:holiday\r\nDTSTART;VALUE=DATE:20260329\r\nDTEND;VALUE=DATE:20260330\r\nEND:VEVENT";
+    let events = parse(feed, now().date_naive(), Berlin);
+    assert!(events[0].all_day);
+    assert_eq!(events[0].end - events[0].start, TimeDelta::hours(23));
+}
+
+#[test]
+fn utc_until_and_exclusion_follow_the_series_clock_across_fall_back() {
+    let feed = "BEGIN:VEVENT\nUID:a\nDTSTART;TZID=Europe/Berlin:20261024T090000\nRRULE:FREQ=DAILY;UNTIL=20261026T080000Z\nEXDATE:20261025T080000Z\nEND:VEVENT";
+    let events = parse(feed, now().date_naive(), UTC);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].start, "2026-10-24T07:00:00Z".parse::<DateTime<Utc>>().unwrap());
+    assert_eq!(events[1].start - events[0].start, TimeDelta::hours(49));
+}
+
+#[test]
 fn h01_h02_latest_grouped_catch_up_deduplicates() {
     let mut t = TaskNote { due: Some("2026-03-29T14:00".into()), ..Default::default() };
     let mut r = Reminder {

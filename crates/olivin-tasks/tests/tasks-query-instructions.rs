@@ -33,6 +33,79 @@ fn ids(text: &str, tasks: &[TaskItem]) -> Vec<usize> {
 }
 
 #[test]
+fn estimate_comparisons_distinguish_zero_from_missing() {
+    let mut tasks = [item(1, "A"), item(2, "B"), item(3, "C")];
+    tasks[0].task.estimate = Some(0);
+    tasks[1].task.estimate = Some(60);
+    for (condition, expected) in [
+        ("has estimate", &[1, 2][..]),
+        ("no estimate", &[3]),
+        ("estimate is 0m", &[1]),
+        ("estimate is not 0m", &[2]),
+        ("estimate below 1h", &[1]),
+        ("estimate less than 1h", &[1]),
+        ("estimate more than 0m", &[2]),
+        ("estimate < 1h", &[1]),
+        ("estimate > 0m", &[2]),
+        ("estimate <= 1h", &[1, 2]),
+        ("estimate >= 0m", &[1, 2]),
+    ] {
+        assert_eq!(ids(condition, &tasks), expected, "{condition}");
+    }
+}
+
+#[test]
+fn sort_and_group_order_follow_the_selected_key_not_source_order() {
+    let mut tasks = [item(1, "Zulu #z"), item(2, "Alpha #a")];
+    for (t, (key, path)) in tasks.iter_mut().zip([("Z", "Z/Z.md"), ("A", "A/A.md")]) {
+        t.task.id = Some(key.into());
+        t.heading = Some(key.into());
+        t.path = VaultPath::new(path).unwrap();
+    }
+    tasks[0].task.status = 'x';
+    tasks[1].task.priority = Priority::Highest;
+    tasks[1].task.recurrence = Some("every day".into());
+    for key in ["status", "status.type", "id", "priority", "urgency", "recurring", "path", "filename", "heading"] {
+        for action in ["sort by", "group by"] {
+            let q = format!("{action} {key}");
+            assert_eq!(ids(&q, &tasks), [2, 1], "{q}");
+            assert_eq!(ids(&format!("{q} reverse"), &tasks), [1, 2], "{q}");
+        }
+    }
+    for key in ["tags", "root", "folder", "backlink", "recurrence"] {
+        assert_eq!(ids(&format!("group by {key}"), &tasks), [2, 1], "{key}");
+    }
+}
+
+#[test]
+fn diagnostics_pair_each_bad_instruction_with_its_cause_in_source_order() {
+    let cases = [
+        ("show nonsense", "Unknown element nonsense"),
+        ("limit -1", "Invalid limit"),
+        ("sort by tag 0", "Tag numbers start at 1"),
+        ("group by planet", "Unknown key planet"),
+        ("sort by due sideways", "Unexpected key modifier sideways"),
+        ("status.type is bogus", "Invalid status type"),
+        ("estimate about 1h", "Invalid estimate comparison"),
+        ("estimate 1d", "Invalid estimate"),
+        ("priority is under low", "Invalid priority comparison"),
+        ("priority is urgent", "Invalid priority"),
+        ("due on 2025-02-29", "Invalid date: 2025-02-29"),
+        ("path regex matches abc", "Expected /pattern/flags"),
+        ("path regex matches /a/ii", "Invalid regular expression flags"),
+        ("(done", "Unclosed Boolean filter"),
+        ("(done) AND [done]", "All operands must use the same delimiters"),
+        ("heading equals A", "Unknown text operator"),
+        ("heading is A", "Expected includes or regex"),
+        ("planet includes A", "Unknown filter planet"),
+        ("bogus", "Unknown instruction"),
+    ];
+    let source = cases.map(|(line, _)| line).join("\r\n");
+    let errors = parse(&source, &defaults()).unwrap_err();
+    assert_eq!(diagnostics(&errors), cases.map(|(line, reason)| format!("{line}: {reason}")).join("\n"));
+}
+
+#[test]
 fn estimate_round_trip_filter_sort_and_group() {
     use olivin_tasks::{Dialect, line};
     let mut tasks = [item(1, "A"), item(2, "B"), item(3, "C")];

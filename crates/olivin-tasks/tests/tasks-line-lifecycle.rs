@@ -41,6 +41,28 @@ fn markers_quotes_and_callouts() {
 }
 
 #[test]
+fn all_timed_fields_keep_their_own_minutes_when_switching_dialects() {
+    let emoji = "- [ ] 计划 🧭 ⏱️ 2h5m ➕ 2024-02-29 00:00 🛫 2024-02-29 08:15 ⏳ 2024-02-29 09:30 📅 2024-02-29 12:00 ❌ 2024-02-29 20:40 ✅ 2024-02-29 23:59 ^ref";
+    let dv = "- [ ] 计划 🧭 [estimate:: 2h5m] [created:: 2024-02-29T00:00] [start:: 2024-02-29T08:15] [scheduled:: 2024-02-29T09:30] [due:: 2024-02-29T12:00] [cancelled:: 2024-02-29T20:40] [completion:: 2024-02-29T23:59] ^ref";
+    let t = task(emoji);
+    assert_eq!(t.times.len(), 6);
+    assert_eq!(t.estimate, Some(125));
+    assert_eq!(line::write(&t, Dataview), dv);
+    assert_eq!(line::parse(dv, Dataview, ""), Some(t.clone()));
+    assert_eq!(line::write(&t, Emoji), emoji);
+}
+
+#[test]
+fn estimate_minutes_round_trip_at_the_numeric_boundary() {
+    for minutes in [0, 59, 60, 61, u32::MAX] {
+        assert_eq!(line::parse_estimate(&line::format_estimate(minutes)), Some(minutes));
+    }
+    for bad in ["", "-1m", "1h2", "71582788h16m", "4294967295h"] {
+        assert_eq!(line::parse_estimate(bad), None, "{bad}");
+    }
+}
+
+#[test]
 fn dialect_round_trips_and_field_order() {
     let raw = "  - [ ] Do exercises #todo #health 🆔 abcdef ⛔ 123456,abc123 🔼 🔁 every day when done 🏁 delete ➕ 2023-07-01 🛫 2023-07-02 ⏳ 2023-07-03 📅 2023-07-04 ❌ 2023-07-06 ✅ 2023-07-05 ^dcf64c";
     let t = task(raw);

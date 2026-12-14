@@ -13,6 +13,25 @@ fn now() -> NaiveDateTime {
 }
 
 #[test]
+fn saved_overrides_follow_later_global_changes_without_losing_unknown_footer_data() {
+    use olivin_kanban::codec::{Indent, new_board, parse, write};
+    let mut board = parse(&new_board()).unwrap();
+    let global = map(json!({"lane-width":320, "archive-with-date":true, "time-format":"HH:mm"}));
+    let mut local = resolve(&global, &board.settings);
+    local.archive_with_date = false;
+    board.settings.extend(overrides(&local, &global));
+    board.settings.insert("future".into(), json!({"labels":["計画", "a:b"]}));
+    let saved = parse(&write(&board, Indent::Spaces)).unwrap();
+    assert_eq!(saved.settings["future"], board.settings["future"]);
+    assert!(!saved.settings.contains_key("lane-width"));
+    let later = map(json!({"lane-width":400, "archive-with-date":true, "time-format":"h:mm A"}));
+    let current = resolve(&later, &saved.settings);
+    assert_eq!(current.lane_width, 400.0);
+    assert_eq!(current.archive_date_format, "YYYY-MM-DD h:mm A");
+    assert_eq!(current.archive_stamp(now()), None);
+}
+
+#[test]
 fn defaults_need_no_footer() {
     let s = Settings::default();
     assert!(overrides(&s, &Map::new()).is_empty());

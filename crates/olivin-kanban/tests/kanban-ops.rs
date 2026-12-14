@@ -19,6 +19,45 @@ fn texts(cards: &[Card]) -> Vec<&str> {
 }
 
 #[test]
+fn moving_back_from_complete_restores_the_original_note_byte_for_byte() {
+    use olivin_kanban::codec::{Indent, new_board, parse, write};
+    let mut b = parse(&format!(
+        "{}## Queue\n\n- [ ] First\n- [ ] Über ^id\n\t- [x] nested\n\n## Done\n\n**Complete**\n- [x] Last",
+        new_board()
+    ))
+    .unwrap();
+    let before = write(&b, Indent::Tab);
+    move_card(&mut b, (0, 1), (1, 0)).unwrap();
+    let mut moved = parse(&write(&b, Indent::Tab)).unwrap();
+    assert_eq!(card(&moved, (1, 0)).status, 'x');
+    assert_eq!(card(&moved, (1, 0)).block_id.as_deref(), Some("id"));
+    move_card(&mut moved, (1, 0), (0, 1)).unwrap();
+    assert_eq!(write(&moved, Indent::Tab), before);
+}
+
+#[test]
+fn archive_lane_snapshot_restores_evicted_cards_collapse_flags_and_prose() {
+    use olivin_kanban::codec::{Indent, new_board, parse, write};
+    let mut b = parse(&format!(
+        "{}## Queue\n\n- [ ] New\n\nContext 🧭\n\n## Later\n\n***\n\n## Archive\n\n- [x] Old",
+        new_board()
+    ))
+    .unwrap();
+    set_collapsed(&mut b, 0, true).unwrap();
+    let before = write(&b, Indent::Spaces);
+    archive_lane(&mut b, 0, Some("Today —".into()), 1).unwrap();
+    let saved = parse(&write(&b, Indent::Spaces)).unwrap();
+    assert_eq!(texts(&saved.archive), ["Today — New"]);
+    assert_eq!(saved.lanes[0].title, "Later");
+    assert!(!collapsed(&saved, 0).unwrap());
+    let restored = parse(&before).unwrap();
+    assert_eq!(texts(&restored.archive), ["Old"]);
+    assert_eq!(texts(&restored.lanes[0].cards), ["New"]);
+    assert!(collapsed(&restored, 0).unwrap());
+    assert_eq!(restored.kept, [(Some(0), "Context 🧭".into())]);
+}
+
+#[test]
 fn lane_edits_and_soft_limit() {
     let mut b = board();
     rename_lane(&mut b, 0, "**Inbox**".into()).unwrap();
