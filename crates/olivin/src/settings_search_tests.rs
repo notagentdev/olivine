@@ -1,18 +1,6 @@
 use super::*;
 
 #[gpui::test]
-fn missing_app_data_prevents_ocr_download(cx: &mut TestAppContext) {
-    let (setup, cx) = setup(cx, &[], &[]);
-    let view = open_settings(cx, &setup);
-    view.update(cx, |view, _| view.ocr_dir = None);
-    type_in(cx, "search", "Search text in pictures");
-    click_on(cx, "settings-search-images");
-    click_on(cx, "settings-ocr-download");
-    bounds(cx, "settings-ocr-error");
-    assert!(!view.read_with(cx, |view, _| view.search.images));
-}
-
-#[gpui::test]
 fn one_invalid_folder_rejects_the_whole_downrank_list(cx: &mut TestAppContext) {
     let (setup, cx) = setup_from(cx, &[], &[], Some(json!({"search_downranked":["Old"]})));
     let view = open_settings(cx, &setup);

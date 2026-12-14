@@ -41,8 +41,8 @@ fn a_font_and_mark_inside_a_block_style_their_body() {
     let text = "<div><font color='#123456'><mark>word</mark></font></div>";
     let block = read(text);
     let plan = block.plan(0).unwrap();
-    assert!(plan.faces.iter().any(|(range, _)| &text[range.clone()] == "<mark>word</mark>"));
-    assert_eq!(&text[plan.patches[0].0.clone()], "word");
+    assert!(plan.faces.iter().any(|(range, _)| text.get(range.clone()) == Some("<mark>word</mark>")));
+    assert_eq!(text.get(plan.patches[0].0.clone()), Some("word"));
 }
 
 #[test]

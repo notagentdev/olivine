@@ -67,7 +67,7 @@ impl Slides {
 }
 
 impl Workspace {
-    pub(super) fn start_slides(&mut self, origin: Option<VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_slides(&mut self, origin: Option<VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((origin, source)) = origin.and_then(|path| self.open_editor(&path).cloned().map(|view| (path, view)))
         else {
             self.report("No note is open", cx);

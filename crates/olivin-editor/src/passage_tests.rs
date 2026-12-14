@@ -297,7 +297,7 @@ fn changing_note_settings_updates_live_embeds_and_mentions(cx: &mut TestAppConte
     });
     for child in children {
         child.read_with(cx, |editor, _| {
-            assert_eq!(editor.code_font.as_deref(), Some("Test Mono"));
+            assert_eq!(editor.code_font.as_ref().map(|font| font.as_ref()), Some("Test Mono"));
             assert_eq!(editor.tab_width, 2);
             assert!(editor.strict_line_breaks);
             assert_eq!(editor.html_paste.as_ref().unwrap()().as_deref(), Some("<b>paste</b>"));

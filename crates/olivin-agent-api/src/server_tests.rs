@@ -770,7 +770,7 @@ fn stop_unblocks_recv_closes_idle_clients_and_removes_endpoint() {
     thread::sleep(Duration::from_millis(30));
     h.server.stop();
 
-    h.server.emit(&Event { kind: "file.changed".into(), paths: vec!["a.md".into()], extra: Map::new() });
+    h.server.emit(&Event { kind: "file.changed", paths: vec!["a.md".into()], extra: Map::new() });
     assert!(recv_thread.join().unwrap().is_none(), "recv must return None after stop");
     assert!(!endpoint_file.exists(), "endpoint file must be deleted by stop");
 

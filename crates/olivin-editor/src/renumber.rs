@@ -245,23 +245,6 @@ fn moved(offset: usize, edits: &[(Range<usize>, String)]) -> usize {
     offset.saturating_add_signed(shift)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_stops_count_columns_but_digits_keep_byte_offsets() {
-        let marker = marker(" \t12. item").unwrap();
-        assert_eq!((marker.inset, marker.content), (4, 8));
-        assert_eq!(marker.number, Some((12, 2..4, b'.')));
-    }
-
-    #[test]
-    fn a_caret_in_renumbered_digits_clamps_to_the_new_width() {
-        assert_eq!(moved(6, &[(0..1, "10".into()), (4..7, "1".into())]), 6);
-    }
-}
-
 impl Editor {
     /// `after_edit` for a key of the user: the lists the key touched are numbered again first.
     pub(crate) fn after_key(&mut self, changed: bool, cx: &mut Context<Self>) {
@@ -300,5 +283,22 @@ impl Editor {
             self.buffer.move_to(anchor, false);
             self.buffer.move_to(head, true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_stops_count_columns_but_digits_keep_byte_offsets() {
+        let marker = marker(" \t12. item").unwrap();
+        assert_eq!((marker.inset, marker.content), (4, 8));
+        assert_eq!(marker.number, Some((12, 2..4, b'.')));
+    }
+
+    #[test]
+    fn a_caret_in_renumbered_digits_clamps_to_the_new_width() {
+        assert_eq!(moved(6, &[(0..1, "10".into()), (4..7, "1".into())]), 6);
     }
 }

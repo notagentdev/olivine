@@ -869,7 +869,7 @@ mod tests {
             ws.open_recovery(window, cx);
             assert_eq!(ws.recovery.view.as_ref(), Some(&view));
             ws.refresh_recovery_font(Some("Test font".into()), cx);
-            assert_eq!(view.read(cx).code_font.as_deref(), Some("Test font"));
+            assert_eq!(view.read(cx).code_font.as_ref().map(|font| font.as_ref()), Some("Test font"));
             ws.restore_snapshot(&view, path("other.xyz"), "old".into(), window, cx);
             assert_eq!(ws.status.as_deref(), Some("Cannot restore other.xyz: not a note, whiteboard or base"));
             ws.apply_snapshot(&path("a.md"), "old", Some("previous".into()), window, cx);

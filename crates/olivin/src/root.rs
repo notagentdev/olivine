@@ -490,7 +490,10 @@ mod tests {
         });
         repaint(cx);
         let workspace = workspace(cx, &root);
-        assert_eq!(workspace.read_with(cx, |ws, _| ws.interface_family()).as_deref(), Some("Example"));
+        assert_eq!(
+            workspace.read_with(cx, |ws, _| ws.interface_family()).as_ref().map(|font| font.as_ref()),
+            Some("Example")
+        );
         assert!(status(cx, &workspace).unwrap().contains("cannot remember the vault"));
     }
 
