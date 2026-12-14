@@ -163,6 +163,13 @@ fn list_parameter_of_the_excluded_subscription_uses_strings() {
 }
 
 #[test]
+fn omitting_optional_tool_arguments_sends_an_empty_object() {
+    let app = App::start(echo_reply());
+    let reply = with_app(&app, &[modern(json!(1), "tools/call", json!({"name":"files_list"}))]);
+    assert_eq!(modern_result(&reply[0], json!(1))["structuredContent"], json!({}));
+}
+
+#[test]
 fn modern_tool_calls_pass_typed_arguments_and_return_json_in_both_forms() {
     let app = App::start(echo_reply());
     let requests = [
@@ -306,6 +313,8 @@ fn modern_metadata_is_required_and_an_unknown_version_reports_all_supported_vers
     unknown["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("1995-10-12");
     let mut legacy = unknown.clone();
     legacy["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!("2025-11-25");
+    let mut malformed = modern(json!(7), "tools/list", json!({}));
+    malformed["params"]["_meta"][CLIENT_INFO_KEY] = json!({"name":"test"});
     let reply = without_app(&transcript(&[
         unknown,
         legacy,
@@ -313,8 +322,10 @@ fn modern_metadata_is_required_and_an_unknown_version_reports_all_supported_vers
         rpc(json!(4), "tools/list", json!({"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}})),
         rpc(json!(5), "tools/list", json!({})),
         rpc(json!(6), "initialize", json!({"protocolVersion": "2025-11-25"})),
+        malformed,
+        rpc(json!(8), "tools/list", json!({"_meta":false})),
     ]));
-    assert_eq!(reply.len(), 6);
+    assert_eq!(reply.len(), 8);
     assert_eq!(reply[0]["id"], 1);
     assert_eq!(reply[0]["error"]["code"], -32022);
     assert_eq!(reply[0]["error"]["data"], json!({"supported": expected_versions(), "requested": "1995-10-12"}));
@@ -415,6 +426,9 @@ fn invalid_utf8_is_a_parse_error_and_the_response_is_flushed_once() {
 
 #[test]
 fn only_the_march_2025_revision_accepts_batches_after_initialize() {
+    let modern_batch = json!([modern(json!(9), "tools/list", json!({}))]);
+    let rejected = without_app(&transcript(&[initialize("2025-03-26"), initialized(), modern_batch]));
+    assert_eq!(rejected[1][0]["error"]["code"], -32600);
     let batch = json!([rpc(json!(8), "ping", json!({})), initialized(), rpc(json!("last"), "tools/list", json!({}))]);
     let requests = [
         batch.clone(),

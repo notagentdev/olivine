@@ -18,6 +18,13 @@ fn code_id_preserves_crlf_and_the_following_paragraph() {
 }
 
 #[test]
+fn breadcrumbs_decode_entities_once() {
+    let text = "# A &amp; B\n\nbody";
+    let parsed = blocks(text);
+    assert_eq!(crumbs(text, &parsed, 1), ["A & B"]);
+}
+
+#[test]
 fn sections_items_and_ids() {
     let text = "# A\n\n## B\n\n- one\n  - two ^id\n    - three\n\nend\n";
     let parsed = blocks(text);

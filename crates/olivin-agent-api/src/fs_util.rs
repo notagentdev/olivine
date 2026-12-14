@@ -15,6 +15,13 @@ pub(crate) fn atomic_write(target: &Path, bytes: &[u8], private: bool) -> io::Re
     written
 }
 
+#[test]
+fn a_bare_filename_uses_a_hidden_temporary_in_the_current_directory() {
+    let tmp = temporary_beside(Path::new("settings.json")).unwrap();
+    assert_eq!(tmp.parent(), Some(Path::new(".")));
+    assert!(tmp.file_name().unwrap().to_string_lossy().starts_with(".settings.json."));
+}
+
 fn temporary_beside(target: &Path) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let parent = match target.parent() {

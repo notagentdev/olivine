@@ -421,6 +421,11 @@ mod tests {
     }
 
     #[test]
+    fn metadata_lists_skip_null_without_hiding_false_or_zero() {
+        assert_eq!(metadata_text(&serde_json::json!([null, false, 0])), "false, 0");
+    }
+
+    #[test]
     fn linked_fields_prefer_literal_yaml_then_nested_then_fallback() {
         let page = LinkedPage {
             yaml: Map::from_iter([
@@ -501,6 +506,25 @@ mod tests {
             f.tasks.iter().map(|v| (v.key.as_str(), v.value.as_str())).collect::<Vec<_>>(),
             [("repeat", "every week on Friday"), ("dependsOn", "abc, def"), ("id", "xyz")]
         );
+    }
+
+    #[test]
+    fn incomplete_tokens_and_disabled_triggers_are_not_fields() {
+        assert!(facts(&card("{today}"), "", "").date.is_none());
+        assert!(project("@{ } @{a{b}").date.is_none());
+        assert!(project("🆔 ").tasks.is_empty());
+        assert_eq!(project("🆔 abc more").tasks[0].value, "abc");
+    }
+
+    #[test]
+    fn table_reserves_builtin_columns_and_keeps_dates_without_times() {
+        let board = Board {
+            lanes: vec![Lane { title: "Now".into(), cards: vec![card("@{today} [lane:: other]")], ..Lane::default() }],
+            ..Board::default()
+        };
+        let t = table(&board, |_, _, card| facts(card, "@", "@@"));
+        assert_eq!(t.rows[0].cells["date"], "today");
+        assert_eq!(t.rows[0].cells["lane"], "Now");
     }
 
     #[test]

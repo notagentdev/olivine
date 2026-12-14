@@ -1488,6 +1488,34 @@ fn folded_ranges<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = Rang
 mod tests {
     use super::*;
 
+    #[test]
+    fn summaries_preserve_nested_scopes_and_operators() {
+        let query = Query::parse("(a) match-case:b tag:d [e]");
+        assert_eq!(query.summary(), "(a) match-case:(b) tag:d [e]");
+        for scope in ["file", "path", "content", "line", "block", "section", "task", "task-todo", "task-done"] {
+            assert_eq!(Query::parse(&format!("{scope}:x")).summary(), format!("{scope}:(x)"));
+        }
+    }
+
+    #[test]
+    fn exhausted_regex_budget_suppresses_counts_and_highlights() {
+        let term = TextTerm::Regex(Regex::new("x").unwrap());
+        let budget = Budget::new();
+        budget.cut_short.set(true);
+        assert_eq!(term.count("x", "x", &budget), 0);
+        let mut ranges = Vec::new();
+        term.push_ranges("x", "x", &mut ranges, &budget);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn empty_folded_terms_contribute_no_hits() {
+        let mut ranges = Vec::new();
+        push_folded_ranges("café", "", &mut ranges);
+        assert!(ranges.is_empty());
+        assert_eq!(count_folded("café", ""), 0);
+    }
+
     fn vault_path(text: &str) -> VaultPath {
         VaultPath::new(text).unwrap()
     }

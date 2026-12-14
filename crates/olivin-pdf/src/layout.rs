@@ -231,6 +231,7 @@ mod layout_tests {
         let pages = [page(100.0, 200.0), page(100.0, 100.0)];
         let layout = |zoom| Layout::new(&pages, Vec2::new(312.0, 220.0), Spread::OddLeft, zoom);
         assert_eq!(layout(Zoom::default()).scale, 1.5);
+        assert_eq!(layout(Zoom::Scale(f32::NAN)).scale, 1.0);
         let fit = layout(Zoom::FitHeight);
         assert_eq!(fit.scale, 1.1);
         assert_eq!(fit.zoom_in(), Zoom::Scale(1.25));

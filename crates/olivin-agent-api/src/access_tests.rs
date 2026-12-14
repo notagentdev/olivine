@@ -12,6 +12,12 @@ fn profile(allow: &[&str], ask: &[&str], deny: &[&str], otherwise: Otherwise) ->
 }
 
 #[test]
+fn malformed_allow_rules_never_grant_access() {
+    let profile = profile(&["files.read(**"], &[], &[], Otherwise::Deny);
+    assert_eq!(profile.decide("files.read", Some("a.md")), Decision::Deny);
+}
+
+#[test]
 fn every_method_matcher_form_works() {
     let p_all = profile(&["*"], &[], &[], Otherwise::Deny);
     assert_eq!(p_all.decide("files.read", Some("a.md")), Decision::Allow);

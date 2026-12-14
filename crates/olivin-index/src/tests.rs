@@ -461,7 +461,9 @@ fn graph_keeps_tags_when_asked() {
 
 #[test]
 fn graph_keeps_linked_attachments_when_asked() {
-    let index = index_of(&["img/photo.png", "unlinked.png"], &[("a.md", note(&["photo.png"])), ("b.md", note(&[]))]);
+    let index =
+        index_of(&["img/photo.png", "unlinked.png"], &[("a.md", note(&["", "photo.png"])), ("b.md", note(&[]))]);
+    assert!(index.local_graph(&path("img/photo.png"), 2, &GraphOptions::default()).nodes.is_empty());
 
     let with = index.graph(&GraphOptions { attachments: true, ..GraphOptions::default() });
     assert_eq!(ids(&with), ["a.md", "b.md", "img/photo.png"]);
@@ -672,6 +674,12 @@ fn check_rename(notes: &[(&str, &str)], files: &[&str], moves: &[(&str, &str)]) 
 
 const PARTS: &str = "[[Old]] [[Old|alias]] [[Old#Heading]] [[Old#Heading|alias]] ![[Old]] [[Old#Some heading|a]] \
      [[sub/Old]] [[Old.md]] [text](Old) [](<Old#Some heading>)";
+
+#[test]
+fn moving_a_note_leaves_a_missing_link_alone() {
+    let index = vault_index(&[("a.md", "[[missing]]")], &[]);
+    assert!(index.rename_edits(&path_moves(&[("a.md", "b.md")])).is_empty());
+}
 
 #[test]
 fn rename_edits_keep_what_a_link_keeps() {

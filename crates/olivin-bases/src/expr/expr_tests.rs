@@ -179,6 +179,7 @@ fn syntax_errors_highlight_bad_tokens_or_the_missing_delimiter_at_eof() {
         (r"'\xg'", 3..4),
         (r"'\uD800'", 3..7),
         ("  'ü", 2..5),
+        ("'abc\\", 0..5),
         ("/x/z", 0..4),
         ("/(/", 0..3),
         ("1 + /a\\", 4..7),
@@ -225,6 +226,28 @@ fn equality_never_coerces_unlike_values_with_matching_display_text() {
         }
     }
     errors(&scope, &["0 < false", "today() >= 0", "null <= 1", "1 > '0'", "true + 1", "-'1'", "3 % 0", "1e308 * 2"]);
+}
+
+#[test]
+fn oversized_properties_are_cell_errors_without_affecting_other_columns() {
+    let mut vault = Fixture::new();
+    vault.0[0].properties.push(("huge".into(), Text("a".repeat(super::value::MAX_BYTES + 1))));
+    let scope = vault.scope();
+    let invalid = BTreeMap::new();
+    let mut row = super::eval::Eval::for_row(&scope, &invalid);
+    assert_eq!(row.property(("note", "huge")), Value::Error("value is too large".into()));
+    assert_eq!(row.property(("note", "price")), Value::Number(12.5));
+}
+
+#[test]
+fn nested_formulas_share_the_evaluation_depth_limit() {
+    let vault = Fixture::new();
+    let mut scope = vault.scope();
+    let prefix = "1 + ".repeat(34);
+    let formulas = BTreeMap::from([("total".into(), parse(&format!("{prefix}1")).unwrap())]);
+    scope.formulas = Some(&formulas);
+    let source = format!("formula.total{}", " + 1".repeat(34));
+    assert_eq!(eval(&scope, &source), Value::Error("expression exceeds evaluation limits".into()));
 }
 
 #[test]
@@ -321,6 +344,12 @@ fn calendar_arithmetic_preserves_milliseconds_across_midnight_and_the_epoch() {
             ("(duration('1s') - duration('0.25s')).milliseconds", "750"),
         ],
     );
+}
+
+#[test]
+fn calendar_arithmetic_rejects_days_beyond_the_last_year() {
+    let last = DateValue::midnight(olivin_vault::Date { year: i32::MAX, month: 12, day: 31 });
+    assert!(last.add(super::Duration::parse("1d").unwrap()).is_none());
 }
 
 #[test]

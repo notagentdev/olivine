@@ -58,6 +58,7 @@ fn combining_marks_survive_copy_and_map_back_after_folding() {
     assert_eq!(matches[0].selection, [0, 0, 0, 2]);
     assert_eq!(page.copy(matches[0].selection).as_deref(), Some("E\u{301}"));
     assert_eq!(page.hit((1., 1.)), Some(matches[0].selection));
+    assert_eq!(page.hit((6., 1.)), Some(matches[0].selection));
     options.whole_words = true;
     assert_eq!(page.search("é", options).len(), 3);
     options.accent_sensitive = true;
@@ -74,6 +75,16 @@ fn rtl_uses_reading_order_even_in_reverse_drag() {
     let selection = page.drag((1., 2.), (7., 2.)).unwrap();
     assert_eq!(page.copy(selection).as_deref(), Some("אב"));
     assert_eq!(page.search("ב", SearchOptions::default())[0].selection, [0, 1, 0, 2]);
+}
+
+#[test]
+fn vertical_word_gap_has_its_own_selectable_rectangle() {
+    let page = PageText::new(vec![
+        Glyph { vertical: true, ..glyph("1", 0., 20.) },
+        Glyph { vertical: true, ..glyph("2", 0., 0.) },
+    ]);
+    assert_eq!(page.lines().collect::<Vec<_>>(), ["1 2"]);
+    assert_eq!(page.rects([0, 1, 0, 2]), [PdfRect { x0: 0., x1: 5., y0: 10., y1: 20. }]);
 }
 
 #[test]

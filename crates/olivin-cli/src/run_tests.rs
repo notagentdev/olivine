@@ -323,6 +323,15 @@ fn a_call_sends_its_params_and_prints_the_result() {
 }
 
 #[test]
+fn missing_input_file_is_an_io_error_before_calling_the_app() {
+    let app = App::start(echo_reply());
+    let missing = app.dir.path().join("missing.txt");
+    let outcome = call(&app, &["files.patch", "path=a.md", &format!("old=@{}", missing.display()), "new=after"]);
+    assert_eq!(code_of(&outcome), "io");
+    assert!(app.called().is_empty());
+}
+
+#[test]
 fn a_text_param_reads_a_file_and_standard_input() {
     let app = App::start(echo_reply());
     let file = app.dir.path().join("old.txt");
@@ -389,6 +398,8 @@ fn a_flag_is_bare_or_true_or_false() {
 #[test]
 fn a_list_param_splits_on_commas() {
     let app = App::start(echo_reply());
+    let empty = call(&app, &["events.subscribe", "kinds="]);
+    assert_eq!(printed(&empty), printed(&call(&app, &["events.subscribe"])));
     let outcome = call(&app, &["events.subscribe", "kinds=file.created,tab.active"]);
     assert_eq!(outcome.code, 0, "{}", outcome.stderr);
     assert_eq!(printed(&outcome).get("kinds"), Some(&json!(["file.created", "tab.active"])));
@@ -432,6 +443,9 @@ fn an_unknown_param_is_wrong_use() {
 #[test]
 fn a_missing_required_param_is_wrong_use() {
     let app = App::start(echo_reply());
+    let bare = call(&app, &["files.read", "path"]);
+    assert_eq!(bare.code, 2);
+    assert!(bare.stderr.contains("needs a value"));
     let outcome = call(&app, &["files.read"]);
     assert_eq!(outcome.code, 2);
     assert!(outcome.stderr.contains("files.read"), "{}", outcome.stderr);
@@ -451,6 +465,7 @@ fn an_unknown_option_is_wrong_use() {
 #[test]
 fn an_option_without_a_value_is_wrong_use() {
     let app = App::start(echo_reply());
+    assert_eq!(call(&app, &["--vault", "notes"]).code, 2);
     let outcome = call(&app, &["--vault"]);
     assert_eq!(outcome.code, 2);
     assert!(outcome.stderr.contains("--vault"), "{}", outcome.stderr);
@@ -514,6 +529,7 @@ fn no_app_when_no_endpoint_runs() {
 fn no_app_lists_the_vaults_that_run() {
     let app = App::start(echo_reply());
     let other = app.dir.path().join("other-vault");
+    assert_eq!(code_of(&call(&app, &["--vault", other.to_str().unwrap(), "files.list"])), "no_app");
     fs::create_dir_all(&other).unwrap();
     let surroundings = Surroundings { vault: Some(other.display().to_string()), ..app.surroundings() };
     let outcome = run_cli(&["files.list"], &surroundings, &app.agents_file, &app.run_dir, "");
@@ -670,6 +686,32 @@ impl Write for ClosedStdout {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+#[test]
+fn events_stops_on_a_closed_output_but_reports_a_bad_frame() {
+    use std::io::{BufRead, BufReader};
+
+    let fake = Fake::start(|mut stream| {
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        for reply in [json!({"id":1,"result":{"profile":"test","api":1}}), json!({"id":2,"result":{}})] {
+            if reader.read_line(&mut String::new()).unwrap() == 0 {
+                return; // Endpoint discovery probe.
+            }
+            writeln!(stream, "{reply}").unwrap();
+        }
+        stream.write_all(b"{\"method\":\"event\",\"params\":{}}\n[]\n").unwrap();
+    });
+    let dir = tempdir().unwrap();
+    let run_dir = dir.path().join("run");
+    let agents = dir.path().join("agents.json");
+    fake.write_endpoint(&run_dir, 4_000_004, dir.path());
+    let surroundings = Surroundings { token: Some("test".into()), ..Surroundings::default() };
+    let outcome = run_cli(&["events"], &surroundings, &agents, &run_dir, "");
+    assert_eq!(code_of(&outcome), "io");
+    let code =
+        run(&["events".into()], &surroundings, &agents, &run_dir, &mut io::empty(), &mut ClosedStdout, &mut Vec::new());
+    assert_eq!(code, 0);
 }
 
 #[test]

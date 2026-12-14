@@ -39,6 +39,14 @@ fn merge_prefers_the_existing_value_and_preserves_other_bytes() {
 }
 
 #[test]
+fn scalar_renames_leave_comments_alone_and_reject_empty_names() {
+    let text = "---\ntags: old # old\n# old\n---\n";
+    assert!(rename_tag(text, "old", "").is_empty());
+    assert!(remove_tag(text, "").is_empty());
+    assert_eq!(apply(text, rename_tag(text, "old", "new")), text.replacen("old", "new", 1));
+}
+
+#[test]
 fn block_list_and_scalar() {
     let text = "---\r\ntag: '#Ab/C'\r\ntags:\r\n  - Ab\r\n  - \"#ab/C\"\r\n# keep\r\n---\r\n";
     assert_eq!(apply(text, rename_tag(text, "ab", "z")), text.replace("Ab", "z").replace("ab", "z"));

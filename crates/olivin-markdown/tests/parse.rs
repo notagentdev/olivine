@@ -242,6 +242,12 @@ fn markdown_embeds_split_fragments_before_decoding_literal_hashes() {
 }
 
 #[test]
+fn escaped_closing_brackets_do_not_end_a_markdown_link() {
+    let source = r"[a\]b](doc\).md)";
+    assert_eq!(parse(source).links, [m(source, r"doc\).md", None, Some(r"a\]b"), false)]);
+}
+
+#[test]
 fn shorter_or_mismatched_fences_do_not_reveal_links() {
     let text = "````md\r\n```\r\n![[hidden]]\r\n~~~~\r\n[x](y)\r\n```` tail\r\n# hidden #tag\r\n`````\r\n[[shown]]";
     let visible = link(LinkKind::Wiki, text, "[[shown]]", "shown", None, None, false);

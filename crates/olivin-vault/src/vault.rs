@@ -553,6 +553,24 @@ fn create_file(target: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// A temporary dot file name in the folder of `target`, with those folders made.
+#[test]
+fn a_name_collision_after_staging_restores_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let from = dir.path().join("source.md");
+    let to = VaultPath::new("target.md").unwrap();
+    let target = to.to_fs(dir.path());
+    fs::write(&from, "source").unwrap();
+    fs::write(&target, "target").unwrap();
+    assert!(matches!(rename_case(&from, &target, &to), Err(VaultError::AlreadyExists(path)) if path == to));
+    assert_eq!(fs::read_to_string(from).unwrap(), "source");
+    assert_eq!(fs::read_to_string(target).unwrap(), "target");
+}
+
+#[test]
+fn atomic_write_needs_a_parent_folder() {
+    assert_eq!(temporary_beside(Path::new("")).unwrap_err().to_string(), "target has no parent folder");
+}
+
 fn temporary_beside(target: &Path) -> io::Result<PathBuf> {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let Some(parent) = target.parent() else {

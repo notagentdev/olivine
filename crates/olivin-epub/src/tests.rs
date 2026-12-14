@@ -42,6 +42,38 @@ fn epub3_spine_navigation_resources_and_search() {
 }
 
 #[test]
+fn code_search_excludes_delimiters_and_keeps_private_use_text() {
+    let opf =
+        r#"<package><manifest><item id="a" href="a.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    let chapter = "<html><body><code>café</code> \u{e000} <a href='other.xhtml'>other</a></body></html>";
+    let book = Book::open(&package(opf, &[("OEBPS/a.xhtml", chapter)])).unwrap();
+    let chapter = &book.chapters()[0];
+    assert!(chapter.markdown.contains('\u{e000}'));
+    assert!(chapter.markdown.contains("other.xhtml"));
+    let range = chapter.first_match("café").unwrap();
+    assert_eq!(chapter.markdown.get(range), Some("café"));
+    assert!(book.find("`", false).is_empty());
+}
+
+#[test]
+fn excessive_chapter_nesting_is_rejected_before_conversion() {
+    let opf =
+        r#"<package><manifest><item id="a" href="a.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    let deep = format!("{}text{}", "<div>".repeat(130), "</div>".repeat(130));
+    assert!(matches!(
+        Book::open(&package(opf, &[("OEBPS/a.xhtml", &deep)])),
+        Err(EpubError::Invalid("chapter nesting too deep"))
+    ));
+}
+
+#[test]
+fn zip64_is_rejected_before_unpacking() {
+    let mut data = archive("", &[]);
+    data.extend_from_slice(b"PK\x06\x07");
+    assert!(matches!(Book::open(&data), Err(EpubError::Invalid("ZIP64 archives are not supported"))));
+}
+
+#[test]
 fn epub2_nested_ncx() {
     let book = Book::open(&archive(r#"<item id="nav" href="toc.ncx" media-type="application/x-dtbncx+xml"/>"#,&[("OEBPS/toc.ncx",r#"<ncx><navMap><navPoint><navLabel><text>One</text></navLabel><content src="text/one.xhtml"/><navPoint><navLabel><text>Part</text></navLabel><content src="two.xhtml#part"/></navPoint></navPoint></navMap></ncx>"#)])).unwrap();
     assert_eq!(book.toc()[1], TocItem { title: "Part".into(), chapter: 1, depth: 1, anchor: Some("part".into()) });
@@ -89,6 +121,10 @@ fn obfuscated_fonts_do_not_block_reading() {
 
 #[test]
 fn damaged_and_encrypted_books_are_errors() {
+    let mut damaged = archive("", &[]);
+    let directory = damaged.windows(4).position(|bytes| bytes == b"PK\x01\x02").unwrap();
+    damaged[directory + 16] ^= 1; // CRC-32 of the first entry.
+    assert!(matches!(Book::open(&damaged), Err(EpubError::Invalid("damaged ZIP entry"))));
     let mut truncated = archive("", &[]);
     truncated.truncate(truncated.len() / 2);
     for bytes in [vec![], b"not a zip".to_vec(), truncated, archive(r#"<item id="nav" href="missing.ncx"/>"#, &[])] {

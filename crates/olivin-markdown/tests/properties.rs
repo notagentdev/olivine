@@ -23,6 +23,32 @@ fn setting_then_removing_a_property_preserves_an_unclosed_header() {
 }
 
 #[test]
+fn malformed_dates_and_unclosed_lists_stay_text() {
+    for value in ["202x-02-01", "2024-01-02Z", "2024-01-02T24:00", "2024-01-02T10:20:60", "['open]"] {
+        assert_eq!(get(&format!("---\nwhen: {value}\n---")), [V::Text(value.into())]);
+    }
+}
+
+#[test]
+fn quoted_scalars_decode_known_escapes_and_preserve_unknown_ones() {
+    let text = r#"---
+value: "\r\"\\\q\"
+aliases:
+---"#;
+    assert_eq!(get(text), [V::Text("\r\"\\\\q\\".into()), V::List(vec![])]);
+}
+
+#[test]
+fn special_keys_coerce_scalars_to_lists_and_other_yaml_keeps_its_layout() {
+    for (value, item) in [(V::Number(12.), "12"), (V::Checkbox(false), "false")] {
+        let edited = set_property("", "aliases", &value).apply("").unwrap();
+        assert_eq!(get(&edited), [V::List(vec![item.into()])]);
+    }
+    let edited = set_property("", "map", &V::Other(" {a: 1}".into())).apply("").unwrap();
+    assert!(edited.contains("map: {a: 1}\n---"));
+}
+
+#[test]
 fn values_are_typed() {
     assert_eq!(
         get(

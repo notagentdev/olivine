@@ -257,6 +257,7 @@ mod tests {
     fn rect_basics() {
         let a = Rect::from_origin_size(Vec2::ZERO, Vec2::new(10.0, 10.0));
         let b = Rect::from_center_size(Vec2::new(12.0, 5.0), Vec2::new(6.0, 2.0));
+        assert_eq!(b.size(), Vec2::new(6.0, 2.0));
         assert!(a.intersects(b));
         assert!(!a.intersects(Rect::from_origin_size(Vec2::new(11.0, 11.0), Vec2::new(1.0, 1.0))));
         assert_eq!(a.union(b).max, Vec2::new(15.0, 10.0));

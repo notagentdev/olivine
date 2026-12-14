@@ -16,6 +16,16 @@ fn path(text: &str) -> VaultPath {
 }
 
 #[test]
+fn creation_cannot_use_an_existing_file_as_a_folder() {
+    let (_dir, vault) = new_vault();
+    let note = path("a.md");
+    vault.write(&note, "one").unwrap();
+    assert!(matches!(vault.create_note(Some(&note), "child"), Err(VaultError::Io(_))));
+    assert!(matches!(vault.create_new(&path("a.md/child.md"), "child"), Err(VaultError::Io(_))));
+    assert_eq!(vault.read(&note).unwrap(), "one");
+}
+
+#[test]
 fn file_times_and_missing_file() {
     let (_dir, vault) = new_vault();
     vault.write(&path("a.md"), "x").unwrap();
@@ -80,6 +90,22 @@ fn replace_read_writes_without_a_second_text_read() {
 
     assert_eq!(vault.read(&note).unwrap(), "after");
     assert_eq!(fs::read_dir(vault.root().join("notes")).unwrap().count(), 1);
+}
+
+#[test]
+fn replace_read_refuses_an_in_place_timestamp_change() {
+    use std::error::Error;
+    let (_dir, vault) = new_vault();
+    let note = path("a.md");
+    assert!(vault.read(&note).unwrap_err().source().is_some());
+    vault.write(&note, "one").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(note.to_fs(vault.root())).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let error = vault.replace_read(version, "mine").unwrap_err();
+    assert!(error.source().is_none());
+    assert!(matches!(error, VaultError::Changed(path) if path == note));
+    assert_eq!(vault.read(&note).unwrap(), "one");
 }
 
 #[test]

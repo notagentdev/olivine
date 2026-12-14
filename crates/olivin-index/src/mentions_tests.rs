@@ -74,6 +74,15 @@ fn skips_mentions_inside_links_and_code() {
 }
 
 #[test]
+fn only_complete_delimiters_hide_mentions() {
+    let index = index(&[("a.md", "---\nHarbor\nUnclosed `Harbor\nInside ``a ` Harbor``")]);
+    let hits = mentions(&index, &["Harbor"], "target.md");
+    assert_eq!(hits[0].count, 2);
+    assert_eq!(hits[0].lines.iter().map(|line| line.text.as_str()).collect::<Vec<_>>(), ["Harbor", "Unclosed `Harbor"]);
+    assert!(mentions(&index, &["Harbor town"], "target.md").is_empty());
+}
+
+#[test]
 fn skips_front_matter_and_fenced_code() {
     let text = "---\ntitle: Harbor\n---\nbody Harbor\n```\nHarbor\n```\nend Harbor\n";
     let index = index(&[("a.md", text)]);

@@ -185,6 +185,26 @@ fn init_makes_a_repository_and_writes_the_ignore_file() {
 }
 
 #[test]
+fn pull_checks_origin_when_the_branch_has_no_upstream() {
+    let dir = tempdir().unwrap();
+    let local = tempdir().unwrap();
+    let git = Git::new(local.path());
+    assert!(matches!(git.remote(), Err(GitError::NoRepository)));
+    repository(local.path());
+    let remote = bare_remote(dir.path());
+    git.set_remote(remote.to_str().unwrap()).unwrap();
+    write(local.path(), "note.md", "one");
+    git_in(local.path(), &["add", "note.md"]);
+    assert_eq!(git.status().unwrap().changes, [change("note.md", ChangeKind::Added)]);
+    git.commit_all("first").unwrap();
+    assert!(git.pull().unwrap().is_empty());
+    git_in(local.path(), &["push", "origin", "main"]);
+    assert!(git.pull().unwrap().is_empty());
+    git.set_remote(dir.path().join("missing").to_str().unwrap()).unwrap();
+    assert!(git.pull().is_err());
+}
+
+#[test]
 fn remote_and_set_remote() {
     let dir = tempdir().unwrap();
     repository(dir.path());
