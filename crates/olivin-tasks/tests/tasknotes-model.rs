@@ -289,6 +289,169 @@ fn i02_i03_i04_conversion_preserves_existing_data() {
     assert_eq!(inline("here", "[[A]]"), "here\n[[A]]");
 }
 
+#[test]
+fn typed_custom_fields_share_one_group() {
+    let mut p = Preferences::default();
+    p.create.sync_custom(&["approved".into()]);
+    p.create.sync_custom(&["approved".into(), "day".into()]);
+    assert_eq!(p.create.groups, [("custom".into(), vec!["approved".into(), "day".into()])]);
+    assert_eq!(FieldKind::Boolean.parse("false"), Some(json!(false)));
+    assert_eq!(FieldKind::Date.parse("2026-02-29"), None);
+    assert_eq!(FieldKind::Date.parse("2028-02-29"), Some(json!("2028-02-29")));
+    assert_eq!(FieldKind::List.parse(" α, ,β,"), Some(json!(["α", "β"])));
+    assert_eq!(p.display("2026-01-05T13:15", true).unwrap(), "Jan 5 13:15");
+    assert_eq!(p.display("2026-01-05", false).unwrap(), "Jan 5, 2026");
+}
+
+#[test]
+fn invalid_or_unchanged_front_matter_is_never_reformatted() {
+    let map = FieldMap::default();
+    let edited = series();
+    for yaml in ["x: .inf", "x: 1\n---\ny: 2", "[a, b]"] {
+        assert_eq!(write(&edited, &map, yaml), yaml);
+        assert!(convert_existing(yaml, "", &map, &edited, None).is_none());
+    }
+    let yaml = "title: 'α' # keep\r\n";
+    assert_eq!(write(&read(yaml, &map), &map, yaml), yaml);
+    assert_eq!(read(&write(&edited, &map, "null"), &map), edited);
+}
+
+#[test]
+fn defaults_merge_projects_and_preserve_explicit_values() {
+    let mut t = series();
+    t.priority = "high".into();
+    t.projects.push("A".into());
+    let mut d = Defaults {
+        fields: TaskNote { projects: vec!["A".into(), "B".into()], ..Default::default() },
+        scheduled: DefaultDay::Today,
+        due: DefaultDay::None,
+        projects_only_if_empty: false,
+    };
+    d.fields.extra.insert("effort".into(), json!(2));
+    d.apply(&mut t, day());
+    assert_eq!(t.projects, ["A", "B"]);
+    assert_eq!(t.extra.get("effort"), Some(&json!(2)));
+    assert_eq!(t.scheduled, series().scheduled);
+    assert_eq!(t.due, series().due);
+    let mut blank = TaskNote::default();
+    d.apply(&mut blank, day());
+    assert_eq!(blank.scheduled.as_deref(), Some("2026-01-05"));
+    assert!(blank.due.is_none());
+}
+
+#[test]
+fn template_metadata_and_unicode_filename_limits() {
+    let mut task = series();
+    task.projects.push("[[Work/Goal.md|alias]]".into());
+    task.priority = "high".into();
+    let current = path("Inbox/Source.md");
+    let tpl = Template {
+        task: &task,
+        current: Some(&current),
+        now: now().fixed_offset(),
+        filename: "",
+        details: "",
+        uuid: uuid::Uuid::nil(),
+        variables: [("icsEventTitle".into(), "Team Call".into())].into(),
+    };
+    assert_eq!(
+        tpl.render("{{icsEventTitle}} {{icsEventTitleCamel}} {{zettel}} {{titleBad}}", false),
+        "Team Call teamCall 260105xc0 "
+    );
+    assert_eq!(tpl.render("{{currentNotePath}} {{projectFilePath}} {{project}} {{statusShort}}{{priorityShort}} {{scheduled}} {{dueDate}}",false),"Inbox Work/Goal Goal OH 2026-01-05 2026-01-07");
+    assert!(tpl.destination("", "?:", &Default::default()).is_none());
+    assert_eq!(tpl.destination("", &"猫".repeat(80), &Default::default()).unwrap().stem(), "猫".repeat(73));
+}
+
+#[test]
+fn series_cannot_be_completed_or_repeated_like_a_single_note() {
+    let mut t = series();
+    let mut choices = statuses();
+    choices.iter_mut().find(|c| c.value == "open").unwrap().next = Some("done".into());
+    assert_eq!(next_status(&choices, "open").unwrap().value, "done");
+    assert!(!complete(&mut t, day(), &choices));
+    assert!(repeat(&mut t, "", &choices, "open", true).is_none());
+    assert_eq!(t, series());
+}
+
+#[test]
+fn archive_in_place_toggles_tag_without_duplicating_attachments() {
+    let mut t = TaskNote::default();
+    assert!(attach(&mut t, &path("a.png"), &["png"]));
+    assert!(!attach(&mut t, &path("a.png"), &["png"]));
+    for archived in [true, true, false] {
+        let plan = archive(&path("A.md"), &t, "body", archived, None, Some("old")).unwrap();
+        assert_eq!(plan.before, plan.after);
+        t = plan.task;
+        assert_eq!(t.tags.len(), usize::from(archived));
+    }
+}
+
+#[test]
+fn link_only_conversion_uses_filename_and_merges_tags() {
+    let s = CaptureSettings::default();
+    assert!(convert("- [ ]   ", &s, day(), false).is_none());
+    let c = convert("- [ ] [[Work/Goal|note]]", &s, day(), false).unwrap();
+    assert_eq!(c.task.title, "Goal");
+    let defaults = TaskNote { tags: vec!["x".into(), "y".into()], ..Default::default() };
+    let map = FieldMap::default();
+    let (yaml, body) = convert_existing("tags: [x]", "", &map, &defaults, Some(&c)).unwrap();
+    assert_eq!(read(&yaml, &map).tags, ["x", "y"]);
+    assert!(!body.starts_with('\n'));
+}
+
+#[test]
+fn capture_defaults_to_next_weekday_and_replaces_clock() {
+    let s = CaptureSettings { default_scheduled: true, ..Default::default() };
+    let t = parse("Call next Monday at 1pm at 2pm high priority every 2 weeks +https://example.org/a", &s, day()).task;
+    assert_eq!(t.scheduled.as_deref(), Some("2026-01-12T14:00"));
+    assert_eq!(t.priority, "high");
+    assert_eq!(t.projects, ["https://example.org/a"]);
+    assert_eq!(t.recurrence.as_deref(), Some("FREQ=WEEKLY;INTERVAL=2"));
+    assert_eq!(parse("Call noon", &s, day()).task.scheduled.as_deref(), Some("2026-01-05T12:00"));
+    assert_eq!(parse("Call February 31", &s, day()).task.title, "Call February 31");
+}
+
+#[test]
+fn skip_materialization_strips_external_identity() {
+    let mut t = series();
+    t.extra.insert("occurrence_materialization".into(), json!("on_completion"));
+    assert!(!generate_next(&t, Action::Skip));
+    t.extra.insert("occurrence_next_trigger".into(), json!("completion_or_skip"));
+    assert!(generate_next(&t, Action::Skip));
+    let external = ["googleId", "microsoftId", "icsEventId", "id"];
+    for k in external {
+        t.extra.insert(k.into(), json!(1));
+    }
+    let child = materialize(&t, "A", day(), "2026-01-05");
+    assert!(external.iter().all(|k| !child.extra.contains_key(*k)));
+}
+
+#[test]
+fn completion_anchor_adds_missing_start_and_can_clear_history() {
+    let mut t = series();
+    t.recurrence = Some("FREQ=DAILY".into());
+    t.recurrence_anchor = Some("completion".into());
+    record(&mut t, day(), Action::Complete, &statuses(), false, false).unwrap();
+    assert!(t.recurrence.as_ref().unwrap().starts_with("DTSTART:20260105"));
+    record(&mut t, day(), Action::Clear, &statuses(), false, false).unwrap();
+    assert!(t.complete_instances.is_empty());
+}
+
+#[test]
+fn returning_to_original_day_clears_override_and_off_pattern_history() {
+    let mut t = series();
+    reschedule(&mut t, "2026-01-09", false).unwrap();
+    reschedule(&mut t, "2026-01-05", false).unwrap();
+    assert!(!t.extra.contains_key("recurrence_original_date"));
+    t.scheduled = Some("2026-01-10".into());
+    t.skipped_instances.push("2026-01-06".into());
+    reschedule(&mut t, "2026-01-06", false).unwrap();
+    assert!(t.skipped_instances.is_empty());
+    record(&mut t, "2026-01-12".parse().unwrap(), Action::Skip, &statuses(), false, false).unwrap();
+    assert_eq!(t.skipped_instances.len(), 1);
+}
+
 fn series() -> TaskNote {
     TaskNote {
         scheduled: Some("2026-01-05T09:00".into()),
@@ -300,7 +463,7 @@ fn series() -> TaskNote {
 }
 #[test]
 fn r01_rule_range_exclusions_and_last_weekday() {
-    let rule=Rule::parse("DTSTART:20260101\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331\nEXDATE:20260227\nRDATE:20260228",None).unwrap();
+    let rule=Rule::parse("DTSTART:20260101\nRRULE:FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1;UNTIL=20260331\nEXDATE:20260227,20260430\nRDATE:20260228",None).unwrap();
     let dates = rule.occurrences(day(), "2026-05-01".parse().unwrap(), 10);
     assert_eq!(
         dates.iter().map(|d| d.date().to_string()).collect::<Vec<_>>(),

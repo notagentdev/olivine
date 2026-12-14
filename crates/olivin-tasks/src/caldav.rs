@@ -277,9 +277,24 @@ mod mapping_tests {
         let item = items.get("/x.ics").unwrap();
         assert_eq!(item.etag, "\"x\"");
         assert_eq!(item.data, "a&b");
-        for bad in [xml.replace("200", "404"), xml.replace("getetag", "other"), "<html/>".to_owned()] {
+        let (_, body) = xml.split_once('>').unwrap();
+        let duplicate = xml.replace("</multistatus>", body);
+        for bad in [
+            duplicate,
+            xml.replace("response", "other"),
+            xml.replace("200", "404"),
+            xml.replace("getetag", "other"),
+            "<html/>".to_owned(),
+        ] {
             assert!(report(&bad).is_err());
         }
+    }
+
+    #[test]
+    fn malformed_identity_and_rule_are_rejected() {
+        let task = TaskNote { recurrence: Some("FREQ=DAILY:bad".into()), ..Default::default() };
+        assert_eq!(fields(&task), Err("Invalid task recurrence"));
+        assert_eq!(read("BEGIN:VTODO\nUID:\nEND:VTODO", task, chrono_tz::UTC), Err("Missing VTODO UID"));
     }
 
     #[test]

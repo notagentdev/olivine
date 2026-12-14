@@ -109,6 +109,54 @@ fn h01_h02_latest_grouped_catch_up_deduplicates() {
     assert!(catch_up(tasks, &statuses(), Berlin, since, now(), &mut seen).notices.is_empty());
 }
 #[test]
+fn catch_up_ignores_closed_skipped_and_out_of_window_reminders() {
+    let mut t =
+        TaskNote { due: Some("2026-03-29T12:00".into()), recurrence: Some("FREQ=DAILY".into()), ..Default::default() };
+    let mut r = Reminder::default();
+    assert_eq!(due(&r, &t, UTC), None);
+    r.kind = "relative".into();
+    r.related_to = Some("unknown".into());
+    r.offset = Some("-PT30S".into());
+    assert_eq!(due(&r, &t, UTC), None);
+    r.related_to = Some("due".into());
+    assert_eq!(due(&r, &t, UTC), Some(now() - TimeDelta::seconds(30)));
+    t.reminders.push(r);
+    let count = |task: &TaskNote, seconds| {
+        catch_up([("A", task)], &statuses(), UTC, now() - TimeDelta::seconds(seconds), now(), &mut Default::default())
+            .notices
+            .len()
+    };
+    assert_eq!(count(&t, 30), 0);
+    assert_eq!(count(&t, 31), 1);
+    t.skipped_instances.push("2026-03-29".into());
+    assert_eq!(count(&t, 31), 0);
+    t.skipped_instances.clear();
+    t.archived = true;
+    assert_eq!(count(&t, 31), 0);
+}
+
+#[test]
+fn automatic_breaks_follow_cadence_and_count_only_in_range() {
+    let mut p = Pomodoro::default();
+    p.intervals.auto_start = true;
+    p.intervals.cadence = 2;
+    let mut h = History::default();
+    assert!(p.start(now(), None));
+    assert!(!p.start(now(), None));
+    assert!(p.tick(now(), None).is_none());
+    for (minute, phase) in [(25, Phase::Short), (30, Phase::Focus), (55, Phase::Long), (70, Phase::Focus)] {
+        let at = now() + TimeDelta::minutes(minute);
+        assert_eq!(p.finish, Some(at));
+        h.save(p.tick(at, None).unwrap(), true);
+        assert_eq!(p.phase, phase);
+    }
+    let day = now().date_naive();
+    assert_eq!(h.stats(day, day, UTC).breaks, TimeDelta::minutes(20));
+    let tomorrow = day.succ_opt().unwrap();
+    assert_eq!(h.stats(tomorrow, tomorrow, UTC).breaks, TimeDelta::zero());
+}
+
+#[test]
 fn n26_archive_rechecks_series_status_and_delay() {
     let mut status = statuses().remove(1);
     status.archive_minutes = Some(5);
@@ -126,6 +174,7 @@ fn h03_h04_concurrent_timers_and_manual_log() {
     assert!(!start(&mut a, now()));
     assert!(start(&mut b, now()));
     assert!(stop(&mut a, later));
+    assert!(!stop(&mut a, later));
     assert_eq!(total(&a), TimeDelta::hours(1));
     assert_eq!(total(&b), TimeDelta::zero());
     assert!(log(later, now(), None).is_none());
@@ -206,6 +255,20 @@ fn h12_h13_h14_feed_exceptions_dst_and_meeting_links() {
     assert_eq!(t.tags, ["ics_event"]);
     assert_eq!(a.variables("Work").get("icsEventSubscription").unwrap(), "Work");
 }
+#[test]
+fn feed_preserves_a_trailing_escape_and_promotes_legacy_ids() {
+    assert!(Source::url("https://example.org", Some("owner".into())).is_some());
+    let feed = "BEGIN:VCALENDAR\nEND:VEVENT\nBEGIN:VEVENT\nUID:new\nDTSTART:20260329T120000Z\nRRULE:FREQ=DAILY;COUNT=2\nEXDATE:invalidTtime\nSUMMARY:Hello\\\nEND:VEVENT\nEND:VCALENDAR";
+    let events = parse(feed, now().date_naive(), UTC);
+    let event = events.first().unwrap();
+    assert_eq!(event.title, "Hello\\");
+    let mut t = TaskNote::default();
+    t.extra.insert("icsEventId".into(), serde_json::json!("old"));
+    event.link(&mut t, false);
+    event.link(&mut t, false);
+    assert_eq!(t.extra.get("icsEventId"), Some(&serde_json::json!(["old", event.id(false)])));
+}
+
 #[test]
 fn h15_export_folds_roundtrips_and_filters() {
     let t = TaskNote { title: "É;中文,\\".repeat(15), due: Some("2026-03-29".into()), ..Default::default() };

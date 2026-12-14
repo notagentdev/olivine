@@ -202,9 +202,20 @@ fn range_log_block_and_delete(cx: &mut TestAppContext) {
     });
     paint(&v, cx);
     click(&v, cx, "cal-Entry(0)-0-2026-03-06");
+    key(&v, cx, "alt-right");
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.time_entries[0].start.starts_with("2026-03-07T12:00") && time::total(n)==Delta::hours(1))
+    );
+    let target = center(cx, "day-2026-03-07");
+    let from = center(cx, "cal-Entry(0)-0-2026-03-06");
+    let before = log.borrow().len();
+    drag(&v, cx, from, target);
+    assert_eq!(log.borrow().len(), before);
     click(&v, cx, "cal-Delete entry");
     assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.time_entries.is_empty()));
     let from = center(cx, "cal-Block-0-2026-03-06");
+    drag(&v, cx, from, target);
+    assert_eq!(requests.borrow().len(), 1);
     let to = slot(cx, SAT, 11);
     drag(&v, cx, from, to);
     assert!(
@@ -255,10 +266,118 @@ fn recurrence_layers_and_feed_actions(cx: &mut TestAppContext) {
     assert!(matches!(log.borrow().last(),Some(TaskEvent::CreateNote(n)) if n.time_estimate==Some(60)));
     click(&v, cx, "cal-Link A.md");
     assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.tags.contains(&"ics_event".to_string())));
+    let Some(TaskEvent::EditNote(_, linked)) = log.borrow().last().cloned() else { panic!("missing linked note") };
+    v.update(cx, |v, cx| {
+        v.notes[0].1 = linked;
+        cx.notify()
+    });
+    paint(&v, cx);
+    click(&v, cx, "cal-Open A.md");
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::Open{path,new_tab:false,..}) if path.stem()=="A"));
     click(&v, cx, "cal-Layers");
     click(&v, cx, "cal-Feeds");
     click(&v, cx, "cal-Skipped");
     assert!(v.read_with(cx, |s, _| !s.visible(Layer::Feeds) && s.project().contains_key(&days(day(), 2))));
+}
+
+#[gpui::test]
+fn calendar_extra_agenda_uses_creation_date_and_earliest_overdue(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    v.update(cx, |s, cx| {
+        s.options.hide_subtasks = true;
+        s.notes[0].1.scheduled = None;
+        s.notes[0].1.date_created = Some(day().to_string());
+        s.notes[1].1.extra.insert("parent".into(), "A".into());
+        s.notes[1].1.due = Some("2026-03-04".into());
+        s.tick(midnight(day()).and_utc() + Delta::hours(11), cx);
+    });
+    paint(&v, cx);
+    assert_eq!(v.read_with(cx, |s, _| s.now), midnight(day()) + Delta::hours(11));
+    click(&v, cx, "cal-Agenda");
+    v.read_with(cx, |s, _| {
+        assert!(matches!(s.project()[&day()].as_slice(), [Item { kind: Kind::Density, index: 0, .. }]))
+    });
+    click(&v, cx, "cal-Overdue");
+    assert_eq!(v.read_with(cx, |s, _| s.day), days(day(), -2));
+    click(&v, cx, "cal-1 month");
+    click(&v, cx, "cal-next");
+    assert_eq!(v.read_with(cx, |s, _| s.day.to_string()), "2026-04-01");
+}
+
+#[gpui::test]
+fn calendar_extra_month_expands_spans_and_named_properties(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    v.update(cx, |s, cx| {
+        s.options.week_numbers = true;
+        s.options.all_day_limit = 1;
+        s.options.hidden.remove(&Layer::Spans);
+        s.options.properties.push(PropertyEvent {
+            start: "begin".into(),
+            end: Some("finish".into()),
+            title: Some("label".into()),
+            accent: None,
+        });
+        let n = &mut s.notes[0].1;
+        n.due = Some("2026-03-07".into());
+        for (k, val) in [("begin", "2026-03-06"), ("finish", "2026-03-07"), ("label", "Release")] {
+            n.extra.insert(k.into(), val.into());
+        }
+        cx.notify();
+    });
+    click(&v, cx, "cal-Month");
+    v.read_with(cx, |s, _| {
+        let schedule = s.project();
+        let items = &schedule[&day()];
+        assert!(items.iter().any(|i| i.kind == Kind::Span && i.end == midnight(days(day(), 2))));
+        let item = items.iter().find(|i| i.kind == Kind::Property(0)).unwrap();
+        assert_eq!(s.title(*item), "Release");
+        assert_eq!(s.property_date(&s.notes[0].1, "begin"), Some(midnight(day())));
+    });
+    click(&v, cx, "more-2026-03-06");
+    assert!(cx.debug_bounds("cal-Property(0)-0-2026-03-06").is_some());
+    assert!(cx.debug_bounds("cal-Span-0-2026-03-06").is_some());
+}
+
+#[gpui::test]
+fn calendar_extra_search_prefers_due_or_mini_property(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    v.update(cx, |s, cx| {
+        s.notes[1].1.due = Some("2026-03-07".into());
+        s.notes[1].1.date_modified = Some("2026-03-08".into());
+        cx.notify()
+    });
+    for offset in [1, 2] {
+        if offset == 2 {
+            click(&v, cx, "cal-Mini");
+            click(&v, cx, "cal-By Modified");
+            key(&v, cx, "q");
+        }
+        click(&v, cx, "cal-Search");
+        for k in ["secondary-a", "a", "backspace", "left", "b", "enter"] {
+            key(&v, cx, k);
+        }
+        assert_eq!(v.read_with(cx, |s, _| s.day), days(day(), offset));
+    }
+}
+
+#[gpui::test]
+fn calendar_extra_due_move_and_invalid_resize(cx: &mut TestAppContext) {
+    let (v, cx) = open(cx);
+    let log = events::<TaskEvent>(&v, cx);
+    v.update(cx, |s, cx| {
+        s.notes[1].1.due = Some(day().to_string());
+        cx.notify()
+    });
+    paint(&v, cx);
+    key(&v, cx, "q");
+    let from = center(cx, "resize-Scheduled-0");
+    let to = slot(cx, FRI, 8);
+    drag(&v, cx, from, to);
+    assert!(log.borrow().is_empty());
+    click(&v, cx, "cal-Due-1-2026-03-06");
+    key(&v, cx, "alt-q");
+    key(&v, cx, "alt-right");
+    assert!(matches!(log.borrow().as_slice(),[TaskEvent::EditNote(_,n)] if n.due.as_deref()==Some("2026-03-07")));
 }
 
 #[gpui::test]

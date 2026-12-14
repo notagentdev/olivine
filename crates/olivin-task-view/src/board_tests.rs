@@ -347,8 +347,123 @@ fn presets_and_safe_assignments(cx: &mut TestAppContext) {
     assert!(!Status.assign(&mut n, "open", "done", today()));
     assert!(!Progress.assign(&mut n, "", "1", today()));
 }
+
+#[gpui::test]
+fn board_extra_refresh_during_drop_does_not_move_replacement(cx: &mut TestAppContext) {
+    let (b, log, cx) = open(cx, Options::default(), sample());
+    let from = center(cx, "title-0");
+    let to = center(cx, "title-2");
+    let m = Modifiers::none();
+    cx.simulate_mouse_move(from, None, m);
+    cx.simulate_mouse_down(from, MouseButton::Left, m);
+    cx.simulate_mouse_move(point(from.x + px(10.), from.y), MouseButton::Left, m);
+    let mut notes = sample();
+    notes[0] = note("Replacement", "open");
+    b.update(cx, |b, cx| b.set_notes(notes, today(), cx));
+    paint(&b, cx);
+    cx.simulate_mouse_move(to, MouseButton::Left, m);
+    cx.simulate_mouse_up(to, MouseButton::Left, m);
+    paint(&b, cx);
+    assert!(log.borrow().is_empty());
+    assert!(b.read_with(cx, |b, _| b.pending.is_empty()));
+}
+
+#[gpui::test]
+fn board_extra_lane_creation_inherits_today_and_filters(cx: &mut TestAppContext) {
+    let options = Options {
+        preset: Preset::Today,
+        filters: vec![(Projects, "Work".into())],
+        lane: Some(Contexts),
+        lanes: vec!["home".into()],
+        columns: vec!["open".into()],
+        inline: Some(false),
+        ..Default::default()
+    };
+    let (b, log, cx) = open(cx, options, vec![]);
+    click(&b, cx, "add-true-home", Modifiers::none());
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::CreateNote(n)) if n.scheduled==Some(today().to_string()) && n.projects==["Work"] && n.contexts==["home"])
+    );
+    click(&b, cx, "layout", Modifiers::none());
+    click(&b, cx, "head-true-home", Modifiers::none());
+    assert!(cx.debug_bounds("column-open-home").is_none());
+}
+
+#[gpui::test]
+fn board_extra_recurring_card_cannot_toggle_or_move_to_done(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[0].1.recurrence = Some("FREQ=DAILY".into());
+    notes[0].1.priority = "urgent".into();
+    notes[0].1.status = "active".into();
+    notes[0].1.due = Some(today().to_string());
+    let options =
+        Options { progress: HashMap::from([(notes[0].0.clone(), (1, 2))]), inline: Some(false), ..Default::default() };
+    let (b, log, cx) = open(cx, options, notes);
+    keys(&b, cx, "j x m d o n e enter e enter q shift-/ a escape");
+    assert!(log.borrow().is_empty());
+    click(&b, cx, "later-0", Modifiers::none());
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.due.as_deref()==Some("2026-03-03")));
+    click(&b, cx, "check-2", Modifiers::none());
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.status=="open"));
+    keys(&b, cx, "e a space b enter");
+    assert!(matches!(log.borrow().last(),Some(TaskEvent::EditNote(_,n)) if n.title=="a b"));
+}
+
+#[gpui::test]
+fn board_extra_ambiguous_blockers_stay_blocked_and_relation_survives_refresh(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes.push(note("other/C", "done"));
+    for (i, uid) in [(0, "[[C]]"), (1, "[[other/C]]")] {
+        notes[i].1.blocked_by.push(olivin_tasks::model::Dependency { uid: uid.into(), ..Default::default() });
+    }
+    let root = notes[1].0.clone();
+    let (b, _, cx) = open(cx, Options { preset: Preset::NotBlocked, ..Default::default() }, notes);
+    assert_eq!(b.read_with(cx, |b, _| b.visible.iter().map(|r| r.index).collect::<Vec<_>>()), [1]);
+    b.update(cx, |b, cx| b.relationships(Some(root.clone()), cx));
+    paint(&b, cx);
+    click(&b, cx, "related-BlockedBy", Modifiers::none());
+    click(&b, cx, "relationships", Modifiers::none());
+    b.update(cx, |b, cx| b.relationships(Some(root), cx));
+    assert!(
+        b.read_with(cx, |b, _| matches!(b.related, Some((_, Relation::BlockedBy, true))) && b.layout() == Layout::List)
+    );
+}
+
+#[gpui::test]
+fn board_extra_manual_drop_respects_invalid_ranks_and_previous_neighbor(cx: &mut TestAppContext) {
+    let mut notes = sample();
+    notes[2].1.status = "open".into();
+    notes[0].1.extra.insert(ORDER.into(), 42.into());
+    let (b, log, cx) = open(cx, Options { sort: vec![Manual], ..Default::default() }, notes.clone());
+    drag(&b, cx, "title-0", "title-1", false);
+    drag(&b, cx, "title-1", "title-0", false);
+    assert!(log.borrow().is_empty());
+    assert_eq!(b.read_with(cx, |b, _| b.prompt), None);
+    notes[0].1.extra.clear();
+    b.update(cx, |b, cx| b.set_notes(notes, today(), cx));
+    paint(&b, cx);
+    drag(&b, cx, "title-2", "title-1", false);
+    keys(&b, cx, "enter");
+    assert!(
+        matches!(log.borrow().last(),Some(TaskEvent::EditNotes(edits)) if edits.len()==3 && rank(&edits[0].1)<rank(&edits[2].1) && rank(&edits[2].1)<rank(&edits[1].1))
+    );
+}
+
+#[gpui::test]
+fn board_extra_project_move_rejects_cycles_and_no_op(cx: &mut TestAppContext) {
+    let options = Options { group: Some(Projects), columns: vec!["[[A]]".into()], ..Default::default() };
+    let (b, log, cx) = open(cx, options, sample());
+    drag(&b, cx, "title-0", "head-false-[[A]]", false);
+    drag(&b, cx, "title-1", "head-false-", false);
+    drag(&b, cx, "head-false-[[A]]", "title-0", false);
+    assert!(log.borrow().is_empty());
+    let mut n = TaskNote { contexts: vec!["a".into(), "b".into()], ..Default::default() };
+    assert!(!Contexts.assign(&mut n, "a", "", today()));
+}
+
 #[test]
 fn fractional_rank_extends_precision() {
+    assert_eq!(between("0|00000h:z", "0|00001i:z").as_deref(), Some("0|000010:h"));
     let a = "0|123456:";
     let b = "0|123457:";
     let mid = between(a, b).unwrap();

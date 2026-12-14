@@ -310,6 +310,50 @@ fn postpone_precedence_and_visibility() {
 }
 
 #[test]
+fn duplicate_fields_survive_round_trip_but_are_not_suggested_again() {
+    let t = task("- [ ] Work ⏫ 🔽 📅 2026-01-02 📅 2026-01-03 🔁 every day ⛔ a 🏁 keep");
+    assert_eq!(t.unknown, ["⏫", "📅 2026-01-02"]);
+    assert!(line::write(&t, Emoji).contains("📅 2026-01-02"));
+    assert!(line::postpone(&t, &StatusSet::default(), day("2026-01-01"), Postpone::DueFirst).is_some());
+    for key in ["repeat", "dependsOn", "onCompletion"] {
+        assert!(line::suggestions(&t, Dataview, key, 1, 10).is_empty());
+    }
+    assert_eq!(task("- [ ] text [a(b:: v]").description, "text [a(b:: v]");
+}
+
+#[test]
+fn custom_status_requires_name_and_appears_in_report() {
+    let mut set = StatusSet::default();
+    let mut status = Status { symbol: '~', next: 'x', kind: StatusType::OnHold, name: " ".into() };
+    assert!(set.configure(status.clone()).is_err());
+    status.name = "Waiting".into();
+    set.configure(status).unwrap();
+    assert!(set.report(day("2026-01-01").and_hms_opt(0, 0, 0).unwrap(), "").contains("ON_HOLD"));
+    assert!(StatusSet::collection("no such collection").is_none());
+}
+
+#[test]
+fn strftime_file_dates_and_unsupported_stamp_and_postpone_targets() {
+    let mut t = task("- [ ] work");
+    let today = day("2026-01-05");
+    assert_eq!(line::inferred_schedule(&t, &VaultPath::new("05_01_2026.md").unwrap(), "", "%d_%m_%Y"), Some(today));
+    assert!(line::inferred_schedule(&t, &VaultPath::new("bad 21xx.md").unwrap(), "", "Do MMM YYYY").is_none());
+    Settings::default().stamp(&mut t, Due, today);
+    assert!(t.due.is_none());
+    assert!(line::postpone(&t, &StatusSet::default(), today, Postpone::Only(Created)).is_none());
+}
+
+#[test]
+fn dependency_rejects_duplicate_identity_and_transitive_cycles() {
+    let tasks = [task("- [ ] A 🆔 a"), task("- [ ] B 🆔 b ⛔ a"), task("- [ ] C 🆔 c ⛔ b")];
+    assert!(line::dependency(&tasks, 0, 0, true).is_err());
+    assert!(line::dependency(&tasks, 2, 0, true).is_err());
+    assert_eq!(line::dependency(&tasks, 0, 1, true).unwrap().1, tasks[1]);
+    let duplicate = [tasks[0].clone(), tasks[0].clone(), task("- [ ] D")];
+    assert!(line::dependency(&duplicate, 0, 2, true).is_err());
+}
+
+#[test]
 fn dependencies_and_suggestions() {
     let tasks = [task("- [ ] Write the Report"), task("- [ ] Read 🆔 t00001")];
     let (a, b) = line::dependency(&tasks, 0, 1, true).unwrap();
@@ -323,6 +367,9 @@ fn dependencies_and_suggestions() {
     assert_eq!(suggest("dependsOn", "t00001, WRI"), ["t00001,t00002"]);
     assert_eq!(suggest("📅", "tom"), ["2026-03-03"]);
     assert_eq!(suggest("repeat", "month"), ["every month"]);
+    assert_eq!(suggest("repeat", "every 2 weeks"), ["every 2 weeks"]);
+    assert_eq!(suggest("due", "tomorrow"), ["2026-03-03"]);
+    assert!(suggest("unknown", "query").is_empty());
     assert_eq!(suggest("🆔", ""), ["t00003"]);
     assert!(line::suggestions(&tasks[0], Emoji, "du", 3, 2).is_empty());
     assert_eq!(line::suggestions(&tasks[0], Emoji, "du", 2, 1), ["⏳"]);

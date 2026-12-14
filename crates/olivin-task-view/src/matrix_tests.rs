@@ -51,21 +51,33 @@ fn matrix_filters_closed_notes_and_drag_sets_priority_and_due(cx: &mut TestAppCo
     assert!(cx.debug_bounds("matrix-4").is_none());
     assert!(cx.debug_bounds("matrix-5").is_none());
     let m = Modifiers::none();
-    for (from, to) in [
+    for (step, (from, to)) in [
+        ("matrix-0", "Important · Urgent"), // refreshed mid-drag
+        ("matrix-0", "Not important · Not urgent"),
         ("matrix-0", "Important · Urgent"),
         ("matrix-1", "Not important · Not urgent"),
         ("matrix-2", "Important · Urgent"),
         ("matrix-3", "Important · Urgent"),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let from = cx.debug_bounds(from).unwrap().center();
         let to = cx.debug_bounds(to).unwrap().center();
         cx.simulate_mouse_move(from, None, m);
         cx.simulate_mouse_down(from, MouseButton::Left, m);
         cx.simulate_mouse_move(point(from.x + px(10.), from.y), MouseButton::Left, m);
+        if step == 0 {
+            view.update(cx, |v, cx| v.set_notes(v.notes.clone(), today, ColorBy::None, cx));
+            paint(cx);
+        }
         cx.simulate_mouse_move(to, MouseButton::Left, m);
         paint(cx);
         cx.simulate_mouse_up(to, MouseButton::Left, m);
         paint(cx);
+        if step < 2 {
+            assert!(events.borrow().is_empty());
+        }
     }
     assert_eq!(
         *events.borrow(),

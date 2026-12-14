@@ -168,6 +168,112 @@ fn edit_mapped_fields_and_required_custom(cx: &mut TestAppContext) {
     assert_eq!(*d.events.borrow(), [TaskEvent::EditNote(path(), d.task())]);
 }
 #[gpui::test]
+fn editing_a_title_is_literal_and_history_survives_save(cx: &mut TestAppContext) {
+    let mut task = TaskNote { title: "Before".into(), ..Default::default() };
+    olivin_tasks::time::start(&mut task, "2026-03-07T10:00:00Z".parse().unwrap());
+    let mut d = Dialog::new(cx, Some(task.clone()));
+    let line = notes::convert("- [ ] Ignore", &CaptureSettings::default(), today(), false).unwrap();
+    d.view.update(d.cx, |v, cx| v.prefill(&line, cx));
+    assert_eq!(d.task(), task);
+    d.fill("input-title", "Today #literal");
+    d.click("page-History");
+    d.click("save");
+    task.title = "Today #literal".into();
+    assert_eq!(*d.events.borrow(), [TaskEvent::EditNote(path(), task)]);
+}
+
+#[gpui::test]
+fn captured_custom_number_can_be_removed_and_overridden(cx: &mut TestAppContext) {
+    let mut d = Dialog::new(cx, None);
+    d.view.update(d.cx, |v, cx| {
+        v.settings.triggers.insert("effort".into(), "%".into());
+        v.settings.triggers.insert("unused".into(), String::new());
+        v.settings.field_types.insert("effort".into(), FieldKind::Number);
+        v.set_preferences(&Preferences::default(), cx);
+    });
+    d.draw();
+    d.fill("input-title", "Call %3");
+    assert_eq!(value(&d.task(), "effort"), "3");
+    d.fill("input-title", "Call");
+    assert!(!d.task().extra.contains_key("effort"));
+    d.click("page-custom");
+    d.fill("input-effort", "bad");
+    d.click("save");
+    assert_eq!(d.error(), "Invalid effort");
+    d.fill("input-effort", "7");
+    d.keys("secondary-a backspace");
+    assert!(!d.task().extra.contains_key("effort"));
+    d.fill("input-effort", "4");
+    d.click("page-Task");
+    d.fill("input-title", "Call %5");
+    assert_eq!(value(&d.task(), "effort"), "4");
+}
+
+#[gpui::test]
+fn escape_closes_suggestions_before_dialog_and_quotes_multiword_choice(cx: &mut TestAppContext) {
+    let mut d = Dialog::new(cx, None);
+    d.view.update(d.cx, |v, _| {
+        v.set_suggestions(
+            "context",
+            vec![Suggestion { label: "New York".into(), value: "New York".into(), tokens: vec![] }],
+        )
+    });
+    d.fill("input-title", "Call @New");
+    d.keys("escape");
+    assert!(!d.dismissed.get());
+    d.keys("backspace");
+    d.keys("enter");
+    assert_eq!(d.task().contexts, ["New York"]);
+}
+
+#[gpui::test]
+fn invalid_estimate_dates_and_recurrence_block_saving(cx: &mut TestAppContext) {
+    let mut d = Dialog::new(cx, Some(TaskNote { title: "Call".into(), ..Default::default() }));
+    d.fill("input-timeEstimate", "oops");
+    d.click("save");
+    assert_eq!(d.error(), "Invalid timeEstimate");
+    d.fill("input-timeEstimate", "20");
+    d.click("page-Dates");
+    d.fill("input-scheduled", "2026-02-31");
+    d.click("save");
+    assert!(d.error().contains("YYYY-MM-DD"));
+    d.fill("input-scheduled", "2026-03-07");
+    d.fill("input-recurrence", "bad");
+    d.click("complete-Today");
+    assert!(!d.error().is_empty());
+    d.click("save");
+    assert!(!d.error().is_empty());
+    assert!(d.events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn reminder_draft_blocks_save_and_invalid_absolute_time(cx: &mut TestAppContext) {
+    let mut d = Dialog::new(cx, Some(TaskNote { title: "Call".into(), ..Default::default() }));
+    d.click("page-Alerts");
+    d.click("add-reminder");
+    d.click("save");
+    assert!(d.error().contains("cancel the reminder"));
+    d.fill("input-absoluteTime", "bad");
+    d.click("update-reminder");
+    assert_eq!(d.error(), "Invalid reminder time or offset");
+    assert!(d.task().reminders.is_empty());
+    d.click("cancel-reminder");
+    d.click("page-Dates");
+    d.click("scheduled-Today");
+    d.click("page-Alerts");
+    for _ in 0..2 {
+        d.click("add-reminder");
+        d.click("update-reminder");
+    }
+    d.click("remove-0");
+    d.click("add-reminder");
+    d.click("update-reminder");
+    let last = d.task().reminders.pop().unwrap();
+    assert_eq!(last.related_to.as_deref(), Some("scheduled"));
+    assert_eq!(last.id, "alarm-2");
+}
+
+#[gpui::test]
 fn dates_recurrence_skip_complete_and_undo(cx: &mut TestAppContext) {
     let mut d = Dialog::new(
         cx,
@@ -220,7 +326,12 @@ fn complete_repeat_and_confirm(cx: &mut TestAppContext) {
     d.click("repeat");
     d.click("repeat-cancel");
     assert!(d.events.borrow().is_empty());
+    d.fill("input-due", "bad");
     d.click("repeat");
+    d.click("repeat-confirm");
+    assert!(d.error().contains("YYYY-MM-DD"));
+    assert!(d.events.borrow().is_empty());
+    d.fill("input-due", "2026-03-07");
     d.click("repeat-confirm");
     assert_eq!(d.task().status, "open");
     assert!(!d.task().archived);
@@ -285,6 +396,9 @@ fn dependency_and_attachment_controls(cx: &mut TestAppContext) {
     d.click("block");
     assert!(d.task().blocked_by.is_empty());
     d.fill("input-uid", "[[Other]]");
+    d.fill("input-gap", "bad");
+    d.click("block");
+    assert_eq!(d.error(), "Invalid ISO gap");
     d.fill("input-gap", "P1D");
     d.click("block");
     assert_eq!(d.task().blocked_by.len(), 1);
