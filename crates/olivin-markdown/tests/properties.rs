@@ -5,6 +5,24 @@ fn get(text: &str) -> Vec<V> {
 }
 
 #[test]
+fn renaming_a_quoted_key_preserves_the_list_and_crlf() {
+    let text = "---\r\n'項:目':\r\n  - café\r\n  - 東京\r\nx: 1\r\n---\r\nbody";
+    let edited = rename_property(text, "項:目", "new:key").unwrap().apply(text).unwrap();
+    assert_eq!(get(&edited), get(text));
+    assert!(edited.ends_with(":\r\n  - café\r\n  - 東京\r\nx: 1\r\n---\r\nbody"));
+    let removed = remove_property(&edited, "new:key").unwrap().apply(&edited).unwrap();
+    assert_eq!(removed, "---\r\nx: 1\r\n---\r\nbody");
+}
+
+#[test]
+fn setting_then_removing_a_property_preserves_an_unclosed_header() {
+    let text = "---\r\nx: old\r\n# body";
+    let edited = set_property(text, "x", &V::Checkbox(true)).apply(text).unwrap();
+    assert_eq!(get(&edited), [V::Checkbox(true)]);
+    assert_eq!(remove_property(&edited, "x").unwrap().apply(&edited).unwrap(), text);
+}
+
+#[test]
 fn values_are_typed() {
     assert_eq!(
         get(

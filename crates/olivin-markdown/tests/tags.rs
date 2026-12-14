@@ -20,6 +20,12 @@ fn body_only_edits_real_tags_and_preserves_nested_spelling() {
 }
 
 #[test]
+fn expanding_lowercase_keeps_the_original_tag_suffix() {
+    let text = "#İ/東京/Ä #İ/東京駅";
+    assert_eq!(apply(text, rename_tag(text, "i\u{307}/東京", "City")), "#City/Ä #İ/東京駅");
+}
+
+#[test]
 fn removal_keeps_markers_and_line_breaks() {
     let text = "#x here #x/a #X #x\r\n- #x\n#X\nbefore #x after\n";
     assert_eq!(apply(text, remove_tag(text, "x")), "here\r\n-\n\nbefore after\n");

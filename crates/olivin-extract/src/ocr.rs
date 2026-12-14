@@ -90,3 +90,17 @@ impl Ocr {
 fn download_error(name: &str, error: impl std::fmt::Display) -> ExtractError {
     ExtractError::Download(format!("{name}: {error}"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncated_png_is_unreadable_before_recognition() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("图 1.png");
+        fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+        let ocr = Ocr { engine: OcrEngine::new(OcrEngineParams::default()).unwrap() };
+        assert!(matches!(crate::extract(&path, crate::Kind::Image, Some(&ocr)), Err(ExtractError::Unreadable(_))));
+    }
+}

@@ -147,6 +147,43 @@ mod watch_tests {
 
     use super::*;
 
+    fn burst(root: &Path, events: impl IntoIterator<Item = notify::Result<Event>>) -> Vec<VaultEvent> {
+        let mut events = events.into_iter();
+        let reported = std::cell::RefCell::new(Vec::new());
+        let fixed = Instant::now();
+        debounce(root, |_| events.next(), || fixed, |event| reported.borrow_mut().push(event));
+        reported.into_inner()
+    }
+
+    #[test]
+    fn rename_burst_reports_each_visible_path_once_in_its_final_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let old = VaultPath::new("old.md").unwrap();
+        let new = VaultPath::new("工作 1.md").unwrap();
+        std::fs::write(new.to_fs(root), "note").unwrap();
+        let rename = Event::new(EventKind::Modify(notify::event::ModifyKind::Name(notify::event::RenameMode::Both)))
+            .add_path(old.to_fs(root))
+            .add_path(new.to_fs(root));
+        let hidden = Event::new(EventKind::Any).add_path(root.join(".trash").join("old.md"));
+        assert_eq!(
+            burst(root, [Ok(rename.clone()), Ok(hidden), Ok(rename)]),
+            [VaultEvent::Removed(old), VaultEvent::Changed(new)]
+        );
+    }
+
+    #[test]
+    fn a_folder_change_or_lost_events_replace_partial_updates_with_one_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("moved");
+        std::fs::create_dir(&folder).unwrap();
+        for event in [Ok(Event::new(EventKind::Any).add_path(folder)), Err(notify::Error::generic("lost events"))] {
+            let removed = Event::new(EventKind::Any).add_path(root.join("old.md"));
+            assert_eq!(burst(root, [Ok(removed), event]), [VaultEvent::Rescan]);
+        }
+    }
+
     #[test]
     fn collect_uses_seen_index_and_keeps_first_observed_order() {
         let dir = tempfile::tempdir().unwrap();
