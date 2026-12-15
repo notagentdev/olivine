@@ -1,9 +1,86 @@
+<div align="center">
+
+<img src="assets/app-icon/png/olivin-256.png" width="128" height="128" alt="The Olivine icon: a green olivine crystal">
+
 # Olivine
 
-A local-first knowledge base in the spirit of Obsidian: a folder of Markdown notes is a *vault*, the links
+**A local-first knowledge base. Your notes stay plain Markdown.**
+
+Notes, a knowledge graph, whiteboards, boards and tasks in one desktop app,<br>
+written in Rust with [gpui](https://crates.io/crates/gpui): one code base for macOS, Windows and Linux.
+
+![Rust 1.95.0](https://img.shields.io/badge/Rust-1.95.0-a5c848?style=flat-square&logo=rust&logoColor=white&labelColor=1e1e1e)
+![gpui 0.2.2](https://img.shields.io/badge/gpui-0.2.2-a5c848?style=flat-square&labelColor=1e1e1e)
+![Notes are plain Markdown](https://img.shields.io/badge/notes-plain%20Markdown-a5c848?style=flat-square&labelColor=1e1e1e)
+![Whiteboards are JSON Canvas 1.0](https://img.shields.io/badge/whiteboards-JSON%20Canvas%201.0-a5c848?style=flat-square&labelColor=1e1e1e)
+![Local-first](https://img.shields.io/badge/local--first-no%20account-a5c848?style=flat-square&labelColor=1e1e1e)
+
+[Screenshots](#screenshots) · [What works today](#what-works-today) · [Build and run](#build-and-run) · [Crates](#crates)
+
+<br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/screenshots/hero-dark.png">
+  <img src="assets/screenshots/hero-light.png" width="920" alt="The Olivine window: the file tree, a note with an embedded map in Live Preview, the knowledge graph of the vault and the links of the note">
+</picture>
+
+</div>
+
+<br>
+
+Olivine is a knowledge base in the spirit of Obsidian: a folder of Markdown notes is a *vault*, the links
 between the notes form a knowledge graph, and free-form canvases are *whiteboards* stored in the open
-[JSON Canvas](https://jsoncanvas.org) format. Olivine is a desktop app written in Rust with
-[gpui](https://crates.io/crates/gpui), one code base for macOS, Windows and Linux.
+[JSON Canvas](https://jsoncanvas.org) format. Everything is a file in a folder of yours.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/editor.png"><img src="assets/screenshots/editor.png" alt="A note in Live Preview"></a>
+      <br><b>Live Preview.</b> A callout, a code block with colours, a typeset formula, a table and tasks in one
+      note. The file is plain Markdown.
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/graph.png"><img src="assets/screenshots/graph.png" alt="The knowledge graph"></a>
+      <br><b>Knowledge graph.</b> The notes of a vault and the links between them as a force-directed graph, here
+      78 nodes and 212 links.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/whiteboard.png"><img src="assets/screenshots/whiteboard.png" alt="A whiteboard"></a>
+      <br><b>Whiteboards.</b> Cards, groups, a picture and edges with labels, stored as JSON Canvas.
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/pdf.png"><img src="assets/screenshots/pdf.png" alt="A PDF beside a note"></a>
+      <br><b>PDF reader.</b> A PDF with highlighted passages in a group beside a note.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/kanban.png"><img src="assets/screenshots/kanban.png" alt="A Kanban board"></a>
+      <br><b>Kanban.</b> A board that is one Markdown note: lanes, cards, tags and dates.
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/tasks.png"><img src="assets/screenshots/tasks.png" alt="Tasks in a note"></a>
+      <br><b>Tasks.</b> A query lists the tasks of the vault with their priority, dates and recurrence; below it
+      a board with four quadrants.
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/bases.png"><img src="assets/screenshots/bases.png" alt="A base as a table"></a>
+      <br><b>Bases.</b> A table over notes and their properties.
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/screenshots/terminal.png"><img src="assets/screenshots/terminal.png" alt="A terminal beside a note"></a>
+      <br><b>Terminal.</b> A shell in a tab, here beside a note.
+    </td>
+  </tr>
+</table>
+
+<sub>Window captures on macOS of the example vault "Soundings"; `assets/screenshots/README.md` says how they were made.</sub>
 
 ## What works today
 
@@ -106,6 +183,23 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Whiteboards.** `.canvas` files in the open JSON Canvas format: cards, groups and edges; select, move, resize,
   connect, delete, undo; double-click to write on a card or to create one. A note can be put on a board as a
   card that shows its text. Buttons on the board zoom, fit, undo, redo and add a card.
+- **Bases.** A `.base` file is a view over the notes of the vault and their properties, with filters and
+  formulas: a table, cards, a list or a Kanban board. A base can be put into a note. The file format is
+  that of Obsidian's Bases.
+- **Kanban.** A board is one Markdown note: a lane is a heading and a card is a list item.
+- **Tasks.** Task lines in the format of the Tasks plugin and task notes in the format of TaskNotes, with
+  recurrence, queries, capture and time; the views are query results, task dialogs, a board of task notes
+  and calendars.
+- **PDF and EPUB.** A PDF opens in a reader with its pages, outline, links, selection and search; an EPUB book
+  with its table of contents and a search. The search of the vault also reads the text of PDF, Word and Excel
+  files and of pictures.
+- **Editing toolbar.** A toolbar for formatting at the top of a note, one that follows the selection and one
+  that stays fixed; each can be switched on and off.
+- **Web viewer.** A web page opens in a tab, with back, forward, reload and the address.
+- **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
+- **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
+- **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
+  is also an MCP server. The user decides for each agent what it may do.
 
 Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
 Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, P command
@@ -115,10 +209,7 @@ theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, 
 changed in the settings. On a whiteboard, Shift-1 fits the board and
 Shift-2 the selection.
 
-Not there yet: colours for a code block inside a quote, a callout or a list item; pictures from the web (a box
-with the address); tables and embeds inside quotes, callouts and list items (shown as source and as links);
-`<br>`, `<a>` and blocks of HTML such as `<div>` or `<details>` (shown as source); a tab dragged into another
-group, and one note in two groups; sync; plugins. Links inside `.canvas` files are not rewritten on a rename.
+Not there yet: sync between devices, publishing notes as a website, recording audio, and plugins.
 
 Measured on an Apple M-series laptop (120 Hz display, window 1200 × 800) with the development profile, on a
 generated vault of 10,000 notes and 44,000 links: the vault opens in 0.3 to 0.4 s once the files are in the
@@ -179,6 +270,22 @@ It has not run yet: so far the code has been built and run on macOS only.
 | `olivin-graph-view` | The graph view. | yes |
 | `olivin-whiteboard` | The whiteboard view. | yes |
 | `olivin-editor` | The note editor. | yes |
+| `olivin-agent-api` | The agent API without the app: wire, method list, access rules, profiles, server, client. | no |
+| `olivin-cli` | The command line program of the agent API. | no |
+| `olivin-terminal` | A shell in a pseudo-terminal. | no |
+| `olivin-extract` | The text of PDF, Word, Excel files and pictures, for the search. | no |
+| `olivin-kanban` | A Kanban board as one Markdown note: model, file format, operations. | no |
+| `olivin-kanban-view` | The Kanban board view. | yes |
+| `olivin-tasks` | Task lines (Tasks format) and task notes (TaskNotes format): model, codecs, recurrence, queries, capture, time. | no |
+| `olivin-task-view` | The task views: query results, task dialogs, task note board, calendars. | yes |
+| `olivin-pdf` | A PDF read for the viewer: pages, text, outline, links, fragments, selection, search, layout. | no |
+| `olivin-pdf-view` | The PDF reader view. | yes |
+| `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
+| `olivin-epub-view` | The EPUB reader view. | yes |
+| `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
+| `olivin-bases` | A `.base` file: the expression language, the file as data, the rows of a view. | no |
+| `olivin-base-view` | The base view: table, cards, list and Kanban. | yes |
+| `olivin-web-view` | A web page as a gpui element. | yes |
 | `olivin` | The app: window, sidebar, tabs. | yes |
 
 `docs/contracts.md` has the public API of each crate, `docs/design.md` the look of every view, and `AGENTS.md`
