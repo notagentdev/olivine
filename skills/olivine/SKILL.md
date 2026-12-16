@@ -8,8 +8,6 @@ description: Read, search, create and change notes of an Olivine vault through i
 Olivine is a local-first knowledge base: a vault is a folder of Markdown notes, with a
 knowledge graph and whiteboards. `olivin-cli` calls the agent API of the **running** Olivine
 app from a shell, and serves the same API as MCP tools to an agent that speaks MCP.
-`docs`: the wire, the methods and the access rules are in `docs/contracts.md`, "Stage 7: the
-agent API".
 
 The app must be open on the vault in question, and the user must have given this agent a
 token or a profile on the settings page "Agents" (Settings → Agents). Nothing works without

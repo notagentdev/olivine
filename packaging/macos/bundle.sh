@@ -18,6 +18,7 @@ cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp assets/app-icon/Olivin.icns "$app/Contents/Resources/Olivin.icns"
 cp assets/app-icon/Assets.car "$app/Contents/Resources/Assets.car"
 cp packaging/THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+mkdir -p "$app/Contents/Resources/skills"
 cp -R skills/olivine "$app/Contents/Resources/skills/olivine"
 
 echo "made $app"
