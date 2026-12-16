@@ -111,10 +111,10 @@ fn palette_rows_respond_to_arrows_and_clicks(cx: &mut TestAppContext) {
     query(cx, "new");
     let listed = rows(cx, &workspace).unwrap();
     assert_eq!(
-        listed.iter().take(3).map(|row| row.0).collect::<Vec<_>>(),
-        ["workspace:new-tab", "file:new-note", "file:new-whiteboard"]
+        listed.iter().take(4).map(|row| row.0).collect::<Vec<_>>(),
+        ["workspace:new-tab", "file:new-note", "app:new-window", "file:new-whiteboard"]
     );
-    press(cx, "down down enter");
+    press(cx, "down down down enter");
     assert!(rows(cx, &workspace).is_none());
     assert_eq!(titles(cx, &workspace), ["Untitled.canvas"]);
 
@@ -195,6 +195,9 @@ fn known_command_ids_and_default_keys_are_unique() {
         "app:go-forward",
         "app:quit",
         "app:close-vault",
+        "app:new-window",
+        "window:minimize",
+        "window:zoom",
         "switcher:open",
         "global-search:open",
         "graph:open",

@@ -53,6 +53,9 @@ commands! {
     AddBaseView, "bases:add-view", "Bases: Add view", None;
     CloseTab, "workspace:close", "Close tab", Some("secondary-w");
     CloseVault, "app:close-vault", "Close vault", None;
+    NewWindow, "app:new-window", "New window", None;
+    Minimize, "window:minimize", "Minimize", None;
+    Zoom, "window:zoom", "Zoom", None;
     OpenGraph, "graph:open", "Open graph", Some("secondary-g");
     OpenTerminal, "terminal:open", "Terminal: Open", Some("secondary-shift-`");
     OpenWebViewer, "web-viewer:open", "Web viewer: Open", None;

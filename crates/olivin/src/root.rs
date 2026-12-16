@@ -1,6 +1,6 @@
 //! The window's root view: picker, then loading, then workspace. Contract: `docs/contracts.md`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -40,13 +40,41 @@ use olivin_core::VaultPath;
 use olivin_ui::{ThemeCatalog, theme, theme_catalog};
 use olivin_vault::VaultRegistry;
 
-use crate::Session;
 use crate::picker::{PickerEvent, VaultPicker, folder_name};
 use crate::settings::{self, WindowFrame};
 use crate::title_bar::{Platform, TitleBar};
 use crate::workspace::{Workspace, WorkspaceEvent};
+use crate::{Session, keys};
 
-/// The title bar options `main.rs` opens the window with, from the value in the settings file.
+/// Matches the desktop entry in `packaging/linux/olivin.desktop`.
+pub const APP_ID: &str = "olivin";
+
+/// Returns false only if window creation failed.
+pub fn open_window(launch: Launch, cx: &mut App) -> bool {
+    use gpui::{Bounds, WindowBounds, WindowDecorations, WindowOptions, size};
+    if launch.vault.as_ref().is_some_and(|path| keys::activate_vault(path, None, cx)) {
+        return true;
+    }
+    let (width, height) = launch.window.unwrap_or((1200, 800));
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(width as f32), px(height as f32)),
+            cx,
+        ))),
+        titlebar: Some(titlebar_options()),
+        window_decorations: Some(WindowDecorations::Server),
+        app_id: Some(APP_ID.to_owned()),
+        ..Default::default()
+    };
+    if let Err(error) = cx.open_window(options, move |window, cx| cx.new(|cx| Root::new(launch, window, cx))) {
+        eprintln!("olivin: cannot open the window: {error}");
+        return false;
+    }
+    true
+}
+
+/// The title bar options for a new window, from the value in the settings file.
 /// The custom frame is transparent and places the traffic lights itself; the native one leaves
 /// the title bar to the system.
 pub fn titlebar_options() -> gpui::TitlebarOptions {
@@ -120,18 +148,22 @@ impl Launch {
 enum Phase {
     /// No vault: the list of known ones.
     Picker(Entity<VaultPicker>),
-    /// A vault is loading; its folder name.
-    Loading(String),
+    /// Reserve the vault while its session loads.
+    Loading(PathBuf),
     /// A vault is open.
     Workspace(Entity<Workspace>),
 }
+
+/// Windows must not overwrite one another's recent vaults with stale snapshots.
+struct Registry(Entity<VaultRegistry>);
+impl gpui::Global for Registry {}
 
 /// The window's root view.
 pub struct Root {
     phase: Phase,
     launch_commands: Vec<String>,
-    title_bar: TitleBar,
-    registry: VaultRegistry,
+    pub(crate) title_bar: TitleBar,
+    registry: Entity<VaultRegistry>,
     interface_font: Option<SharedString>,
     /// The file the theme mode lives in, when this window may write it.
     settings: Option<PathBuf>,
@@ -142,6 +174,17 @@ pub struct Root {
 
 impl Root {
     pub fn new(launch: Launch, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Additional headless windows inherit the fixture, never the user's settings or agent server.
+        #[cfg(test)]
+        if let Some(registry) = cx.try_global::<Registry>() {
+            return Self::build(
+                launch,
+                registry.0.clone(),
+                TitleBar::new(Platform::current(), WindowFrame::default()),
+                window,
+                cx,
+            );
+        }
         let file = settings::path();
         cx.set_global(ThemeCatalog::load(&file.with_file_name("themes")));
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
@@ -149,13 +192,12 @@ impl Root {
         olivin_ui::set_accent(settings.accent, cx);
         crate::keys::apply_hotkeys(&settings.hotkeys, cx);
         let agents = olivin_agent_api::Agents::default_file();
-        let mut root = Self::with_title_bar(
-            launch,
-            VaultRegistry::load(),
-            TitleBar::new(Platform::current(), settings.window_frame),
-            window,
-            cx,
-        );
+        let registry = cx
+            .try_global::<Registry>()
+            .map(|registry| registry.0.clone())
+            .unwrap_or_else(|| cx.new(|_| VaultRegistry::load()));
+        let mut root =
+            Self::build(launch, registry, TitleBar::new(Platform::current(), settings.window_frame), window, cx);
         if let Phase::Workspace(workspace) = &root.phase {
             let workspace = workspace.clone();
             workspace.update(cx, |workspace, cx| {
@@ -182,12 +224,25 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let registry = cx.new(|_| registry);
+        Self::build(launch, registry, title_bar, window, cx)
+    }
+
+    fn build(
+        launch: Launch,
+        registry: Entity<VaultRegistry>,
+        title_bar: TitleBar,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.set_dock_menu(keys::dock_menu(registry.read(cx).vaults()));
+        cx.set_global(Registry(registry.clone()));
         // The phase below is replaced at once, by `open` or by `show_picker`.
         let appearance = cx.observe_window_appearance(window, |_: &mut Self, window, cx| {
             olivin_ui::system_appearance_changed(window.appearance(), cx)
         });
         let mut root = Self {
-            phase: Phase::Loading(String::new()),
+            phase: Phase::Loading(PathBuf::new()),
             launch_commands: Vec::new(),
             title_bar,
             registry,
@@ -197,7 +252,7 @@ impl Root {
             _appearance: appearance,
         };
         let this = cx.weak_entity();
-        crate::keys::remember_root(this.clone());
+        keys::remember_root(window.window_handle(), this.clone());
         window.on_window_should_close(cx, move |_, cx| {
             this.update(cx, |root, cx| {
                 root.save_all(cx);
@@ -213,11 +268,19 @@ impl Root {
         root
     }
 
+    pub(crate) fn vault_path<'a>(&'a self, cx: &'a App) -> Option<&'a Path> {
+        match &self.phase {
+            Phase::Picker(_) => None,
+            Phase::Loading(path) => Some(path),
+            Phase::Workspace(workspace) => Some(workspace.read(cx).vault_root()),
+        }
+    }
+
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
         cx.set_global(crate::Translucent(false));
-        let vaults = self.registry.vaults().to_vec();
+        let vaults = self.registry.read(cx).vaults().to_vec();
         let picker = cx.new(|cx| {
             let mut picker = VaultPicker::new(vaults, cx);
             picker.set_error(error, cx);
@@ -235,16 +298,24 @@ impl Root {
     /// Loads the vault at `path` off the UI thread. `launch` is the command line,
     /// applied once the vault it named is on screen.
     fn open(&mut self, path: PathBuf, launch: Option<Launch>, window: &mut Window, cx: &mut Context<Self>) {
+        // A launch was checked before creating the window in `open_window`.
+        if launch.is_none() && keys::activate_vault(&path, Some(window.window_handle()), cx) {
+            return;
+        }
         if !path.is_dir() {
             self.show_picker(Some(format!("{} is not a folder", path.display())), window, cx);
             return;
         }
         window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
-        self.phase = Phase::Loading(folder_name(&path));
+        self.phase = Phase::Loading(path.canonicalize().unwrap_or_else(|_| path.clone()));
         cx.notify();
 
-        let start =
-            if launch.is_some() { PROCESS_START.get().copied().unwrap_or_else(Instant::now) } else { Instant::now() };
+        // A Dock launch after startup must not count the time the app has been running.
+        let start = if launch.is_some() && cx.windows().is_empty() {
+            PROCESS_START.get().copied().unwrap_or_else(Instant::now)
+        } else {
+            Instant::now()
+        };
         let load_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -293,9 +364,11 @@ impl Root {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Err(error) = self.registry.touch(&path) {
+        if let Err(error) = self.registry.update(cx, |registry, _| registry.touch(&path)) {
             warnings.push(format!("olivin: cannot remember the vault: {error}"));
         }
+        cx.set_dock_menu(keys::dock_menu(self.registry.read(cx).vaults()));
+        cx.add_recent_document(session.vault().root());
         let workspace = cx.new(|cx| Workspace::new(session, warnings, self.title_bar.clone(), window, cx));
         cx.subscribe_in(&workspace, window, |this, _, event: &WorkspaceEvent, window, cx| match event {
             WorkspaceEvent::CloseVault => this.close_vault(window, cx),
@@ -385,7 +458,7 @@ impl Root {
     }
 
     pub(crate) fn loading_for_test(&mut self, cx: &mut Context<Self>) {
-        self.phase = Phase::Loading("vault".to_string());
+        self.phase = Phase::Loading("vault".into());
         cx.notify();
     }
 
@@ -409,12 +482,12 @@ impl Render for Root {
         let theme = theme(cx);
         let content = match &self.phase {
             Phase::Picker(picker) => picker.clone().into_any_element(),
-            Phase::Loading(name) => div()
+            Phase::Loading(path) => div()
                 .size_full()
                 .bg(theme.background)
                 .text_color(theme.text)
                 .text_sm()
-                .child(format!("Opening {name}…"))
+                .child(format!("Opening {}…", folder_name(path)))
                 .into_any_element(),
             Phase::Workspace(workspace) => {
                 // Action dispatch needs the workspace's first frame to register its handlers.

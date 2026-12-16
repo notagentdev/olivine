@@ -6,12 +6,8 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{App, Application, Bounds, WindowBounds, WindowDecorations, WindowOptions, prelude::*, px, size};
-use olivin::root::{Launch, Root};
-
-/// The application id of the window: the name of the desktop entry in
-/// `packaging/linux/olivin.desktop`, so that Linux shows its icon for it.
-const APP_ID: &str = "olivin";
+use gpui::{App, Application};
+use olivin::root::Launch;
 
 /// The HTML the system clipboard holds now, or `None` when it holds none or
 /// the clipboard cannot be opened. A Wayland session without XWayland gives
@@ -43,20 +39,7 @@ fn main() {
         }
 
         let launch = Launch::from_args(std::env::args().skip(1));
-        let (width, height) = launch.window.unwrap_or((1200, 800));
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                None,
-                size(px(width as f32), px(height as f32)),
-                cx,
-            ))),
-            titlebar: Some(olivin::root::titlebar_options()),
-            window_decorations: Some(WindowDecorations::Server),
-            app_id: Some(APP_ID.to_owned()),
-            ..Default::default()
-        };
-        if let Err(error) = cx.open_window(options, move |window, cx| cx.new(|cx| Root::new(launch, window, cx))) {
-            eprintln!("olivin: cannot open the window: {error}");
+        if !olivin::root::open_window(launch, cx) {
             cx.quit();
             return;
         }
@@ -74,7 +57,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::APP_ID;
+    use olivin::root::APP_ID;
 
     /// The window and the desktop entry are one name: Linux finds the entry's
     /// icon for the window by it.

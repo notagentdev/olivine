@@ -161,10 +161,11 @@ fn the_application_menu_offers_about_then_settings_then_quit() {
 }
 
 #[test]
-fn the_file_view_and_git_menus_have_their_entries() {
+fn the_file_view_git_and_window_menus_have_their_entries() {
     let menus = crate::keys::menus();
     let names: Vec<&str> = menus.iter().map(|menu| menu.name.as_ref()).collect();
-    assert_eq!(names, ["Olivine", "File", "View", "Git"]);
+    assert_eq!(names, ["Olivine", "File", "View", "Git", "Window"]);
+    assert_eq!(entries_of(&menus, "Window"), [Some("New window"), None, Some("Minimize"), Some("Zoom")]);
     assert_eq!(
         entries_of(&menus, "File"),
         [

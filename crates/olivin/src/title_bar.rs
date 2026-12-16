@@ -106,7 +106,7 @@ impl TitleBar {
         layout(self.platform, self.frame, self.client_decorations(window), window.is_fullscreen())
     }
 
-    fn request(&self, request: Request, window: &Window) {
+    pub(crate) fn request(&self, request: Request, window: &Window) {
         #[cfg(not(test))]
         match request {
             Request::Move => window.start_window_move(),
