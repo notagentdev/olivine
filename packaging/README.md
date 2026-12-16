@@ -18,8 +18,14 @@ open target/debug/Olivine.app
 
 `bundle.sh` builds the app in the dev profile and writes `target/debug/Olivine.app`: the programs in
 `Contents/MacOS/olivin` and `Contents/MacOS/olivin-cli`, `Info.plist` (`org.olivin.Olivin`, the icon file
-`Olivin`), and `assets/app-icon/Olivin.icns` and `packaging/THIRD-PARTY-NOTICES.md` in `Contents/Resources/`.
-The bundle carries the icon of the app in the Dock and in the Finder.
+`Olivin` and the icon name `Olivin`), and `assets/app-icon/Assets.car`, `assets/app-icon/Olivin.icns` and
+`packaging/THIRD-PARTY-NOTICES.md` in `Contents/Resources/`. The bundle carries the icon of the app in the Dock
+and in the Finder.
+
+macOS 26 takes the icon from `Assets.car` (the key `CFBundleIconName`): it is compiled from the Icon Composer
+file `assets/app-icon/Olivin.icon` and fills the icon shape of macOS 26. Older systems take `Olivin.icns` (the key
+`CFBundleIconFile`). A `.icns` alone is drawn by macOS 26 on a grey or white plate, because its picture does not
+fill that shape.
 
 A link in a folder of the PATH calls the program of the bundle from any shell, and it follows a rebuild:
 

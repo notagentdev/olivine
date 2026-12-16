@@ -266,6 +266,10 @@ mod packaging {
         // The version of the workspace, which the crate is built with.
         assert_eq!(plist_value(&plist, "CFBundleShortVersionString").as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert!(repo("assets/app-icon/Olivin.icns").exists());
+        // macOS 26 takes the icon from Assets.car by this name; the .icns is for older systems.
+        assert_eq!(plist_value(&plist, "CFBundleIconName").as_deref(), Some("Olivin"));
+        assert!(repo("assets/app-icon/Assets.car").exists());
+        assert!(read("packaging/macos/bundle.sh").contains("assets/app-icon/Assets.car"));
     }
 
     #[test]
