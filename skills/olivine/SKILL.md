@@ -13,6 +13,15 @@ The app must be open on the vault in question, and the user must have given this
 token or a profile on the settings page "Agents" (Settings → Agents). Nothing works without
 the two.
 
+The agent API is off until the user switches it on. Its state is the profiles file
+`<config dir>/olivin/agents.json` (macOS: `~/Library/Application Support/olivin/agents.json`).
+No file, or `"enabled": false`, means off: the app opens no port, and `olivin-cli vaults`
+prints `[]` although the app runs. The user switches it on in Olivine: Settings → Agents →
+"Agent API". The first switch-on writes the profile `default`: it may make every `read` call,
+every other call is asked in the app (`otherwise: ask`), and it gets a new token. More profiles
+come from "Add profile" on the same page. Do not create or edit `agents.json` yourself: it holds
+the tokens and the user's rules.
+
 ## Before using
 
 1. `command -v olivin-cli` — if it is missing, tell the user. On macOS it ships inside the
@@ -20,7 +29,8 @@ the two.
    links it into `~/.local/bin`; on Linux and Windows the program is put on the PATH by hand.
    Do not install anything from a package registry.
 2. `olivin-cli vaults` — the running endpoints, `[{"vault","pid","port"}]`, or `[]` when no
-   app runs. Ask the user to open Olivine if the vault is not there.
+   app runs or the agent API is off. Ask the user to open Olivine and to switch on
+   Settings → Agents → "Agent API" if the vault is not there.
 3. `olivin-cli app.access` — the profile this call runs as, with the rules `allow`, `ask`,
    `deny` and `otherwise`. This is the cheapest way to learn what is permitted.
 
@@ -29,8 +39,8 @@ exit 0. Every failure is `{"error": {"code", "message", "needs"}}` on standard e
 
 | Code | What to do |
 |---|---|
-| `no_app` | No running app fits the vault. The message lists the vaults that run. Ask the user to open Olivine, or pass `--vault`. |
-| `no_token` | No profiles file, or no profile of that name. The user grants a token on Settings → Agents; do not guess one. |
+| `no_app` | No running app with the agent API on fits the vault. The message lists the vaults that run. Ask the user to open Olivine and to switch on "Agent API" on Settings → Agents, or pass `--vault`. |
+| `no_token` | No profiles file, or no profile of that name. The user switches on "Agent API" or adds a profile on Settings → Agents; do not guess a token and do not write the file. |
 | `permission_denied` | The profile does not allow this call. `needs` is the rule that would, e.g. `files.write(Projects/x.md)`. Tell the user that rule and that it is allowed on Settings → Agents. Do not retry, and do not try to reach the same thing by another method. `needs` is absent when a `deny` rule of the profile refuses the call: a new rule would change nothing. |
 | `unauthorized` | The token is wrong or was renewed. Ask the user for the current one; never print a token. |
 | `conflict` | An open tab of that note has unsaved changes. Tell the user; pass `force` only when the user says so, since it throws their changes away. |
