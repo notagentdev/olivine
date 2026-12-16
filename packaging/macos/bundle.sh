@@ -1,7 +1,8 @@
 #!/bin/sh
 # Makes target/debug/Olivine.app out of the development build: the two programs
 # (the app and its command line program), the plist, the icons of the bundle
-# (Assets.car for macOS 26 and later, Olivin.icns before) and the third-party notices. Run it from anywhere; it needs no arguments.
+# (Assets.car for macOS 26 and later, Olivin.icns before), the third-party notices
+# and the skill of the agents. Run it from anywhere; it needs no arguments.
 set -eu
 
 cd "$(dirname "$0")/../.."
@@ -17,5 +18,6 @@ cp packaging/macos/Info.plist "$app/Contents/Info.plist"
 cp assets/app-icon/Olivin.icns "$app/Contents/Resources/Olivin.icns"
 cp assets/app-icon/Assets.car "$app/Contents/Resources/Assets.car"
 cp packaging/THIRD-PARTY-NOTICES.md "$app/Contents/Resources/THIRD-PARTY-NOTICES.md"
+cp -R skills/olivine "$app/Contents/Resources/skills/olivine"
 
 echo "made $app"

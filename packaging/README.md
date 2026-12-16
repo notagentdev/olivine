@@ -65,6 +65,42 @@ watches. An Explorer icon cache can keep an old icon for a while after a rebuild
 The command line program is a program file of its own, `target\debug\olivin-cli.exe`, with no console of the
 app in front of it: put it in a folder of the PATH beside `olivin.exe`, as on Linux.
 
+## Agents
+
+The skill `skills/olivine/SKILL.md` teaches an agent to use a running Olivine through `olivin-cli` or MCP:
+the vault and the profile, the method list, the params, the MCP client lines and four worked examples. The
+installation copies it into the folders the agents look in: `~/.claude/skills/olivine`, `~/.codex/skills/olivine`
+and `~/.agents/skills/olivine`. Only the folders that exist are used: the script never makes a root folder that
+is not there.
+
+```sh
+packaging/macos/install.sh     # macOS: bundle, /Applications, PATH link, skill
+packaging/linux/install.sh     # Linux: icons, desktop entry, skill
+```
+
+`packaging/macos/install.sh` also puts the app in `/Applications`, tells Launch Services (`lsregister -f`) and
+links `olivin-cli` into `~/.local/bin`; it warns when that folder is not on the PATH. The bundle carries the skill
+as `Contents/Resources/skills/olivine/`. On Linux the programs go on the PATH by hand, as above.
+
+The agent still needs an app that runs and a token: the user turns the server on and grants a token or a profile
+on the settings page "Agents". `olivin-cli app.access` shows what a profile may do.
+
+A client that speaks MCP gets one tool per method of the API (`files_read`, `search_query`, …):
+
+```sh
+claude mcp add olivine -- olivin-cli mcp          # Claude Code
+```
+
+```toml
+# ~/.codex/config.toml
+[mcp_servers.olivine]
+command = "olivin-cli"
+args = ["mcp"]
+```
+
+On Windows nothing is copied: put `olivin-cli.exe` on the PATH and copy `skills/olivine/` into
+`%USERPROFILE%\.claude\skills\olivine` (or the folder of the agent in use) by hand.
+
 ## Notices
 
 `packaging/THIRD-PARTY-NOTICES.md` has the notices of what other projects give to the program: the font of the
@@ -80,4 +116,6 @@ the Rust crates in `Cargo.lock` are not collected: a package that goes to other 
 - Linux: no desktop entry was installed on a real desktop, and no icon was seen in a dock or a file manager.
   `olivin-cli` was not built or put on a PATH there.
 - Windows: the resource was not built at all: no Windows machine, and no `rc.exe` or `windres.exe` here.
-  `olivin-cli.exe` was not built there either.
+  `olivin-cli.exe` was not built there either, and the skill was not copied there.
+- `packaging/macos/install.sh` was not run: it writes into `/Applications` and the home folder. The CLI lines of
+  Claude Code and Codex were checked against their documentation, not by a call.

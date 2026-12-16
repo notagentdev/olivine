@@ -252,7 +252,8 @@ fn every_legacy_revision_negotiates_and_only_returns_supported_fields() {
         assert_eq!(
             reply[0],
             json!({"jsonrpc": "2.0", "id": 1, "result": {
-                "protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": expected_server()
+                "protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": expected_server(),
+                "instructions": INSTRUCTIONS
             }})
         );
         assert_eq!(reply[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
@@ -511,4 +512,41 @@ fn mcp_does_not_accept_positional_arguments() {
     assert_eq!(outcome.code, 2);
     assert!(outcome.stdout.is_empty());
     assert!(outcome.stderr.contains("mcp takes no arguments"));
+}
+
+#[test]
+fn every_legacy_revision_puts_the_instructions_in_the_initialize_result() {
+    // Read from `schema/<revision>/schema.json`: all five revisions have `instructions`; the four legacy ones put it
+    // in the result of `initialize`, `2026-07-28` in the result of `server/discover`.
+    for version in ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] {
+        let reply = without_app(&transcript(&[initialize(version)]));
+        assert_eq!(reply.len(), 1);
+        assert_eq!(reply[0]["result"]["protocolVersion"], version);
+        assert_eq!(reply[0]["result"]["instructions"], INSTRUCTIONS, "{version}");
+    }
+    assert!(INSTRUCTIONS.contains("needs"));
+    assert!(!INSTRUCTIONS.contains("token:"));
+}
+
+#[test]
+fn only_initialization_results_carry_the_instructions() {
+    let app = App::start(echo_reply());
+    let call = json!({"name": "files_list", "arguments": {}});
+    let reply = with_app(
+        &app,
+        &[
+            modern(json!(1), "server/discover", json!({})),
+            modern(json!(2), "tools/list", json!({})),
+            modern(json!(3), "tools/call", call.clone()),
+            initialize("2025-11-25"),
+            rpc(json!(5), "tools/list", json!({})),
+            rpc(json!(6), "tools/call", call),
+        ],
+    );
+    assert_eq!(reply.len(), 6);
+    assert_eq!(reply[0]["result"]["instructions"], INSTRUCTIONS);
+    assert_eq!(reply[3]["result"]["instructions"], INSTRUCTIONS);
+    for index in [1, 2, 4, 5] {
+        assert!(reply[index]["result"].get("instructions").is_none(), "{}", reply[index]);
+    }
 }

@@ -15,6 +15,13 @@ const CAPABILITIES_KEY: &str = "io.modelcontextprotocol/clientCapabilities";
 const CLIENT_INFO_KEY: &str = "io.modelcontextprotocol/clientInfo";
 const SERVER_INFO_KEY: &str = "io.modelcontextprotocol/serverInfo";
 
+/// Where the schemas of `schema/<revision>/` put the server instructions: `instructions` in the result of
+/// `initialize` (2024-11-05 to 2025-11-25) and in the result of `server/discover` (2026-07-28).
+const INSTRUCTIONS: &str = "Olivine is a local knowledge base of Markdown notes; these tools read and change the \
+open vault and the window of its desktop app. An error with the code permission_denied means the profile of this \
+agent may not make that call: the needs field names the rule, and the user has to allow it on the settings page \"Agents\". Tell the user that rule instead of retrying, and never print a token. The skill olivine explains the \
+params, the vault and the profile.";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Revision {
     Modern,
@@ -157,12 +164,21 @@ impl<'a> Session<'a> {
         };
         let (revision, version) = Revision::legacy(requested);
         self.legacy = Some(revision);
-        Ok(json!({"protocolVersion": version, "capabilities": {"tools": {}}, "serverInfo": server_info()}))
+        Ok(json!({
+            "protocolVersion": version,
+            "capabilities": {"tools": {}},
+            "serverInfo": server_info(),
+            "instructions": INSTRUCTIONS
+        }))
     }
 
     fn operation(&mut self, revision: Revision, method: &str, params: &Value) -> Result<Value, Value> {
         let mut result = match method {
-            "server/discover" => json!({"supportedVersions": VERSIONS, "capabilities": {"tools": {}}}),
+            "server/discover" => json!({
+                "supportedVersions": VERSIONS,
+                "capabilities": {"tools": {}},
+                "instructions": INSTRUCTIONS
+            }),
             "tools/list" => {
                 if params.get("cursor").is_some() {
                     return Err(invalid_params("No tool-list cursor was issued"));
