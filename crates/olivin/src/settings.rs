@@ -735,13 +735,65 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
     json
 }
 
-/// Writes `settings` to `file`, creating the folder around it when it is not there.
+/// Writes `settings` whole to `file`, creating the folder around it when it is not there.
+#[cfg(test)]
 pub(crate) fn save_to(file: &Path, settings: &Settings) -> io::Result<()> {
+    write_json(file, &to_json(settings))
+}
+
+/// Writes the values of `settings` that differ from `base` (the file as this window last read or
+/// wrote it), and those the file lacks, into the file as it is now, keeping every other value, also
+/// one Olivine does not know. Returns where a file that was not a JSON object was kept.
+pub(crate) fn save_changes(file: &Path, base: &serde_json::Value, settings: &Settings) -> io::Result<Option<PathBuf>> {
+    let mine = to_json(settings);
+    let (mut fields, kept) = match std::fs::read_to_string(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => (serde_json::Map::new(), None),
+        Err(error) => return Err(error),
+        Ok(text) if text.trim().is_empty() => (serde_json::Map::new(), None),
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(serde_json::Value::Object(fields)) => (fields, None),
+            _ => (serde_json::Map::new(), Some(keep_broken(file)?)),
+        },
+    };
+    let keys: BTreeSet<&String> =
+        mine.as_object().into_iter().chain(base.as_object()).flat_map(serde_json::Map::keys).collect();
+    for key in keys {
+        let value = mine.get(key);
+        if value == base.get(key) && fields.contains_key(key) {
+            continue;
+        }
+        match value {
+            Some(value) => fields.insert(key.clone(), value.clone()),
+            None => fields.remove(key),
+        };
+    }
+    write_json(file, &serde_json::Value::Object(fields))?;
+    Ok(kept)
+}
+
+/// Moves a settings file that is no JSON object aside under a free name, so no save writes over it.
+fn keep_broken(file: &Path) -> io::Result<PathBuf> {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let kept = (1..1000)
+        .map(|number| file.with_file_name(format!("{name}.broken-{number}")))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| file.with_file_name(format!("{name}.broken")));
+    std::fs::rename(file, &kept)?;
+    Ok(kept)
+}
+
+/// Writes `json` through a temporary file in the same folder and a rename, so that no reader
+/// (another window) ever sees half a file.
+fn write_json(file: &Path, json: &serde_json::Value) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    let json = to_json(settings);
-    std::fs::write(file, format!("{json:#}\n"))
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    std::fs::write(&temporary, format!("{json:#}\n"))?;
+    std::fs::rename(&temporary, file).inspect_err(|_| {
+        std::fs::remove_file(&temporary).ok();
+    })
 }
 
 #[cfg(test)]

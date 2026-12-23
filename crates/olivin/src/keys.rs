@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{AnyWindowHandle, App, Global, KeyBinding, Menu, MenuItem, WeakEntity};
+use gpui::{AnyWindowHandle, App, EntityId, Global, KeyBinding, Menu, MenuItem, WeakEntity};
 use olivin_vault::KnownVault;
 
 use crate::{
@@ -44,10 +44,8 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &Minimize, cx| window_request(Request::Minimize, cx));
     cx.on_action(|_: &Zoom, cx| window_request(Request::Zoom, cx));
-    cx.on_action(|_: &Quit, cx: &mut App| {
-        save_everything(cx);
-        cx.quit();
-    });
+    // The window the action came from is borrowed while it is dispatched.
+    cx.on_action(|_: &Quit, cx: &mut App| cx.defer(quit));
     cx.on_app_quit(|cx| {
         save_everything(cx);
         async {}
@@ -202,6 +200,44 @@ pub(crate) fn activate_vault(path: &Path, except: Option<AnyWindowHandle>, cx: &
         owner.update(cx, |_, window, _| window.activate_window()).ok();
     });
     true
+}
+
+/// Every window's root that is still there.
+fn roots() -> Vec<(AnyWindowHandle, WeakEntity<Root>)> {
+    ROOTS.with_borrow(Clone::clone)
+}
+
+/// Quits, unless a window has text that cannot be saved: that window asks first, and the user
+/// who closes it without saving quits again from there.
+pub(crate) fn quit(cx: &mut App) {
+    for (window, root) in roots() {
+        let close = window.update(cx, |_, window, cx| root.update(cx, |root, cx| root.may_close(true, window, cx)));
+        if matches!(close, Ok(Ok(false))) {
+            return;
+        }
+    }
+    #[cfg(test)]
+    QUITS.with(|quits| quits.set(quits.get() + 1));
+    save_everything(cx);
+    cx.quit();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the app quit: the test platform does nothing on `quit`.
+    pub(crate) static QUITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A window wrote the settings file: every other window that keeps its settings there reads it again.
+pub(crate) fn settings_saved(file: &Path, saver: EntityId, cx: &mut App) {
+    let workspaces: Vec<_> = roots()
+        .into_iter()
+        .filter_map(|(_, root)| root.upgrade()?.read(cx).workspace().cloned())
+        .filter(|workspace| workspace.entity_id() != saver)
+        .collect();
+    for workspace in workspaces {
+        workspace.update(cx, |workspace, cx| workspace.settings_file_changed(file, cx));
+    }
 }
 
 /// Writes every unsaved tab of every window, before the app goes away. The

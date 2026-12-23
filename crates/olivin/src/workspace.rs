@@ -168,6 +168,8 @@ use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
+#[path = "close_question.rs"]
+mod close_question;
 #[path = "file_actions.rs"]
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
@@ -179,6 +181,9 @@ mod passages;
 mod passages_tests;
 #[path = "recovery.rs"]
 pub(crate) mod recovery;
+#[cfg(test)]
+#[path = "several_windows_tests.rs"]
+mod several_windows_tests;
 #[path = "tab_drag.rs"]
 mod tab_drag;
 use panels::{Docks, PanelKind, Side};
@@ -217,6 +222,8 @@ pub enum WorkspaceEvent {
     CloseVault,
     /// The user wants the vault read again from its files.
     ReloadVault,
+    /// The user chose to close the window (or, with `quit`, to quit) though text is not saved.
+    CloseWithoutSaving { quit: bool },
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -517,6 +524,8 @@ pub struct Workspace {
     closed: pins::ClosedTabs,
     /// The settings file and the values the workspace loaded from it, when it may save.
     settings: Option<(PathBuf, settings::Settings)>,
+    /// The settings file as this window last read or wrote it: a save writes only what differs.
+    settings_base: serde_json::Value,
     web_pictures: web_pictures::Shown,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
@@ -531,6 +540,8 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// The question a close asks when text could not be saved, while it is on screen.
+    close_question: Option<Entity<close_question::CloseQuestion>>,
     /// The about dialog, while it is on screen.
     about: Option<Entity<about::AboutDialog>>,
     agent_asks: agent_ask::AgentAsks,
@@ -772,6 +783,7 @@ impl Workspace {
             history_hold: false,
             closed: pins::ClosedTabs::default(),
             settings: None,
+            settings_base: serde_json::Value::Null,
             web_pictures: web_pictures::Shown::default(),
             status,
             startup_pending: None,
@@ -782,6 +794,7 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            close_question: None,
             about: None,
             agent_asks: agent_ask::AgentAsks::default(),
             board_menu: None,
@@ -1150,23 +1163,28 @@ impl Workspace {
 
     /// Writes one tab, and says so in the status bar when it cannot.
     fn save(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Retry any failed attachment write before committing references to it.
-        if let Err(error) = self.save_drawings(index, cx) {
-            return self.report(error, cx);
+        if let Err(error) = self.try_save(index, cx) {
+            self.report(error, cx);
         }
-        let Some(tab) = self.tabs.get(index) else { return };
-        let Some(path) = tab.path().cloned() else { return };
+    }
+
+    /// Writes one tab, or says why it cannot.
+    fn try_save(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        // Retry any failed attachment write before committing references to it.
+        self.save_drawings(index, cx)?;
+        let Some(tab) = self.tabs.get(index) else { return Ok(()) };
+        let Some(path) = tab.path().cloned() else { return Ok(()) };
         let text = match tab.document(cx) {
             Some(Ok(text)) => text,
-            Some(Err(error)) => return self.report(format!("{path}: {error}"), cx),
-            None => return,
+            Some(Err(error)) => return Err(format!("{path}: {error}")),
+            None => return Ok(()),
         };
         let target = Target::File(path.clone());
         let result = match self.write_tab(&path, tab.save.base.as_deref(), &text, cx) {
             Ok(result) => result,
             Err(error) => {
                 self.update_save_state(&target, |save| save.saved(false));
-                return self.report(format!("cannot save {path}: {error}"), cx);
+                return Err(format!("cannot save {path}: {error}"));
             }
         };
         #[cfg(test)]
@@ -1176,6 +1194,7 @@ impl Workspace {
         self.set_save_base(&target, text.as_str());
         self.update_save_state(&target, |save| save.saved(true));
         self.saved_document(path, text, result, cx);
+        Ok(())
     }
 
     fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
@@ -1771,12 +1790,30 @@ impl Workspace {
     /// mode and the panel widths kept there.
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
-        cx.set_global(crate::Translucent(settings.translucent_window));
-        cx.set_global(crate::FileIcons(settings.file_icons));
-        self.toolbar.config = settings.editing_toolbar.clone();
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.set_legacy_right_tab(settings.right_tab);
+        self.apply_settings(file, settings, cx);
+    }
+
+    /// Another window wrote the settings file: takes over what applies to the whole app, and keeps
+    /// what belongs to this window (the sizes of the docks, the tab shown on the right).
+    pub(crate) fn settings_file_changed(&mut self, file: &std::path::Path, cx: &mut Context<Self>) {
+        if self.settings.as_ref().is_none_or(|(own, _)| own != file) {
+            return;
+        }
+        // Hotkeys, theme and accent are globals of the app: the saving window has set them already.
+        let settings = settings::load_with_themes(file, theme_catalog(cx));
+        self.apply_settings(file.to_owned(), settings, cx);
+    }
+
+    /// Applies the settings read from `file`, apart from this window's own values.
+    fn apply_settings(&mut self, file: PathBuf, mut settings: settings::Settings, cx: &mut Context<Self>) {
+        settings.sidebar_width = self.sidebar_width;
+        settings.links_width = self.links_width;
+        settings.right_tab = self.right_tab;
+        cx.set_global(crate::FileIcons(settings.file_icons));
+        self.toolbar.config = settings.editing_toolbar.clone();
         self.ribbon_order.clone_from(&settings.ribbon_order);
         self.set_outline(cx);
         self.set_footnotes(cx);
@@ -1806,6 +1843,7 @@ impl Workspace {
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.apply_search_settings(&settings.search, cx);
+        self.settings_base = settings::to_json(&settings);
         self.settings = Some((file, settings));
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
@@ -1870,9 +1908,24 @@ impl Workspace {
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
         settings.ribbon_order.clone_from(&self.ribbon_order);
-        if let Err(error) = settings::save_to(file, settings) {
-            self.report(format!("cannot save the settings: {error}"), cx);
+        match settings::save_changes(file, &self.settings_base, settings) {
+            Ok(kept) => {
+                self.settings_base = settings::to_json(settings);
+                let file = file.clone();
+                if let Some(kept) = kept {
+                    self.report(format!("The settings file was no valid JSON; it is kept as {}", kept.display()), cx);
+                }
+                let saver = cx.entity_id();
+                // The other windows are read after this update, when no view of theirs is borrowed.
+                cx.defer(move |cx| keys::settings_saved(&file, saver, cx));
+            }
+            Err(error) => self.report(format!("cannot save the settings: {error}"), cx),
         }
+    }
+
+    /// Whether this window draws its chrome translucent.
+    pub(crate) fn translucent(&self) -> bool {
+        self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window)
     }
 
     /// Steps the theme on: system, dark, light, system again.
@@ -2604,6 +2657,7 @@ impl Workspace {
         let tag_rename = self.tag_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
+        let close_question = self.close_question.take();
         let about = self.about.take();
         let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
@@ -2614,6 +2668,7 @@ impl Workspace {
             && tag_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
+            && close_question.is_none()
             && about.is_none()
             && board_picker.is_none()
         {
@@ -2844,7 +2899,6 @@ impl Workspace {
                 }
             }
             SettingsEvent::TranslucentWindow(on) => {
-                cx.set_global(crate::Translucent(*on));
                 if let Some((_, settings)) = &mut self.settings {
                     settings.translucent_window = *on;
                 }
@@ -3915,6 +3969,7 @@ impl Workspace {
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
             .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
@@ -3959,6 +4014,7 @@ impl Workspace {
                 && self.tag_rename.dialog.is_none()
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
+                && self.close_question.is_none()
                 && self.about.is_none()
                 && self.toolbar.dialog.is_none()
                 && self.board_picker.is_none(),

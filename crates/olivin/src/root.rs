@@ -253,13 +253,9 @@ impl Root {
         };
         let this = cx.weak_entity();
         keys::remember_root(window.window_handle(), this.clone());
-        window.on_window_should_close(cx, move |_, cx| {
-            this.update(cx, |root, cx| {
-                root.save_all(cx);
-                root.stop_agent_server(cx);
-            })
-            .ok();
-            true
+        window.on_window_should_close(cx, move |window, cx| {
+            // A window whose view is gone has nothing left to save.
+            this.update(cx, |root, cx| root.close_requested(window, cx)).unwrap_or(true)
         });
         match launch.vault.clone() {
             Some(path) => root.open(path, Some(launch), window, cx),
@@ -279,7 +275,6 @@ impl Root {
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
-        cx.set_global(crate::Translucent(false));
         let vaults = self.registry.read(cx).vaults().to_vec();
         let picker = cx.new(|cx| {
             let mut picker = VaultPicker::new(vaults, cx);
@@ -373,6 +368,13 @@ impl Root {
         cx.subscribe_in(&workspace, window, |this, _, event: &WorkspaceEvent, window, cx| match event {
             WorkspaceEvent::CloseVault => this.close_vault(window, cx),
             WorkspaceEvent::ReloadVault => this.reload_vault(window, cx),
+            WorkspaceEvent::CloseWithoutSaving { quit } => {
+                this.stop_agent_server(cx);
+                window.remove_window();
+                if *quit {
+                    cx.defer(keys::quit);
+                }
+            }
         })
         .detach();
         if let Some(file) = self.settings.clone() {
@@ -424,14 +426,36 @@ impl Root {
         self.show_picker(None, window, cx);
     }
 
+    /// The close button of the own title bar: closes the window, unless it asks first.
     pub(crate) fn close_window(window: &mut Window, cx: &mut App) {
-        if let Some(root) = window.root::<Self>().flatten() {
-            root.update(cx, |root, cx| {
-                root.save_all(cx);
-                root.stop_agent_server(cx);
-            });
+        let root = window.root::<Self>().flatten();
+        if root.is_none_or(|root| root.update(cx, |root, cx| root.close_requested(window, cx))) {
+            window.remove_window();
         }
-        window.remove_window();
+    }
+
+    /// The window is asked to close: whether it may, with its agent API server stopped if so.
+    fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let close = self.may_close(false, window, cx);
+        if close {
+            self.stop_agent_server(cx);
+        }
+        close
+    }
+
+    /// Writes every unsaved tab; whether the window may close (or the app quit) now. When text
+    /// could not be saved the window asks the user instead and says no.
+    pub(crate) fn may_close(&mut self, quit: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Phase::Workspace(workspace) = &self.phase else { return true };
+        workspace.clone().update(cx, |workspace, cx| workspace.may_close(quit, window, cx))
+    }
+
+    /// The workspace, when a vault is open.
+    pub(crate) fn workspace(&self) -> Option<&Entity<Workspace>> {
+        match &self.phase {
+            Phase::Workspace(workspace) => Some(workspace),
+            _ => None,
+        }
     }
 
     /// Stops the agent API server of the open workspace, if one is running.
@@ -463,10 +487,7 @@ impl Root {
     }
 
     pub(crate) fn workspace_for_test(&self) -> Option<&Entity<Workspace>> {
-        match &self.phase {
-            Phase::Workspace(workspace) => Some(workspace),
-            _ => None,
-        }
+        self.workspace()
     }
 
     pub(crate) fn picker_for_test(&self) -> Option<&Entity<VaultPicker>> {
@@ -479,6 +500,9 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // One global serves every window: each sets it to its own state before its views draw.
+        let translucent = self.workspace().is_some_and(|workspace| workspace.read(cx).translucent());
+        cx.set_global(crate::Translucent(translucent));
         let theme = theme(cx);
         let content = match &self.phase {
             Phase::Picker(picker) => picker.clone().into_any_element(),
