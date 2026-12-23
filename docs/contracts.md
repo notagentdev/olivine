@@ -1984,7 +1984,7 @@ pub struct SearchOutcome {
 - **Groups.** Terms in parentheses are one term: `meeting (work OR meetup) personal`. `-(work meetup)` matches
   a file that does not match the group. Inside a group the rules of the top level hold. `OR` binds weaker than
   terms side by side, as before. A parenthesis that is not closed, or a closing one alone, is part of a word:
-  `parse_with` never fails.
+  `parse_with` never fails. Groups, operators and properties nest up to 32 levels; what is deeper is plain words.
 - **Quotes.** In a quoted part `\"` is a quote and `\\` is a backslash.
 - **Case.** `match-case:x` matches its value with its case, `ignore-case:x` without, also against the argument
   `match_case`. The value is a word, a quoted part or a group, and the rule holds for every term in it.
@@ -3225,7 +3225,7 @@ pub enum BaseMenu {
   writes (`SetProperty`, the text read as the kind the property has in that note: number, checkbox, date, list,
   text), Escape leaves. Backspace clears the selected cells of note properties. secondary-C copies the selection
   as lines of tab-separated text; secondary-V pastes such text from the selected cell on, one `SetProperty` per
-  cell. A cell of a file property or of a formula is not edited. A right press on a selection emits `Menu(Files)`.
+  cell; a line break at the end of the text starts no row. A cell of a file property or of a formula is not edited. A right press on a selection emits `Menu(Files)`.
 - **Cards.** A grid of cards of the width `cardSize` (200 without it). The cover is the property named by `image`:
   a link to a picture of the vault, a URL of a picture, or a hex colour that fills it; its height is the width
   times `imageAspectRatio` (1 without it); `imageFit` `contain` fits the picture in, anything else covers. Below:
@@ -5523,7 +5523,9 @@ behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md
 
 `lib.rs` (the orchestrator declares it before the lanes start): `pub struct KanbanView` (a gpui entity);
 `KanbanView::new(board: Board, settings: Settings, cx)`, `set_board(&mut self, Board, cx)` (a change from outside:
-the view keeps scroll, collapse and the edit in progress when the card still exists), `set_settings`, `board()`;
+the view keeps scroll and collapse; the form and the menus follow the one equal card, or the one list of the same
+title; a question about a list stays while that list is unchanged; else they close, write nothing, and a popup shows
+the typed text with "Copy text"), `set_settings`, `board()`;
 `pub enum KanbanEvent { Changed(Board), OpenLink { target: String, new_tab: bool }, ShowMarkdown,
 NewNoteFromCard(Address), CopyCardLink(Address), MoveToBoard(Address), SearchTag(String), SettingsChanged(Map) }`.
 Every edit runs an `ops` function on the board and emits `Changed` once (one undo step in the host). Look:
@@ -5816,7 +5818,12 @@ Task notes:
     locally is deleted on the server. Changed on both sides since the last sync: the server version goes into the
     note, the local version is kept as a copy note "<title> (conflict)" (chosen). Sync state (href, ETag, last synced
     hash per note) is kept in `<vault>/.olivin/caldav.json`.
-  - Errors are shown as a report line with the HTTP status, never a panic; a failed sync changes nothing locally.
+  - A synced note that was renamed or moved keeps its link when exactly one unlinked note is clearly the same one (its
+    synced fields are equal, apart from a title that comes from the file name); else it is a delete and a new item.
+  - Errors are shown as a report line with the HTTP status, never a panic; a failed or refused sync changes no note.
+    `.olivin/caldav.json` keeps what the server accepted in every case; the link of a pull only with its note. An item
+    that cannot be read, or that the server refuses (4xx without 401, 403, 407, 408, 429), is left as it is and named
+    in the report line, and the others are synced. An error of the network, the login or the server ends the run.
 
 ### olivin-markdown: task boxes with any status (T01, T19)
 
