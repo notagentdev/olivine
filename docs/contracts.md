@@ -3280,6 +3280,10 @@ impl WebView {
     pub fn shown(&self) -> bool;
     /// Why there is no native web view, if there is none.
     pub fn unavailable(&self) -> Option<&str>;
+    /// Runs `script` in the page and gives its value. `Err` with one sentence: no native view, no value, or the page
+    /// ended before the answer. When the value has a text `url` that may be loaded, it becomes `address()` (with
+    /// `WebViewEvent::Address`): a page changes its address by script without a load.
+    pub fn run(&mut self, script: &str, cx: &mut Context<Self>) -> Task<Result<serde_json::Value, String>>;
 }
 
 /// `None` for an empty text; a text without a scheme gets `https://`.
@@ -3294,8 +3298,14 @@ pub fn normalize_address(text: &str) -> Option<String>;
 - **Stand-in.** While the native view is hidden or missing, the element paints `background` and, in the middle, the
   title and the address (`docs/design.md`, "Web viewer"). So a menu or a dialog opens over the stand-in.
 - **Focus.** A mouse press in the window outside the page gives the keyboard back to the window.
-- **The page gets nothing of the vault.** No handler for messages of the page, no own scheme, no injected script
-  with data, no developer tools. Only `http`, `https` and `about:blank` are loaded; any other address the page
+- **`automation`**: the scripts that read a page and act on it, and the refs (`RefMap`), as plain functions without
+  gpui. They come from NotMux (`browser_automation.rs`, MIT), which ported them from agent-browser of Vercel Labs
+  (Apache-2.0); `packaging/THIRD-PARTY-NOTICES.md` has both notices. Every text of a call goes into a script as a JSON
+  string. Rules: a selector leads to exactly the element it was made for (checked when it is made); the name of a
+  text field never comes from its value; a script gives `{"url", "ok", "error", "value"}`. What they do is in "The
+  pages of the web viewer" of the agent API.
+- **The page gets nothing of the vault.** No handler for messages of the page, no own scheme, no developer tools;
+  a script carries only what the call of an agent gave. Only `http`, `https` and `about:blank` are loaded; any other address the page
   wants is refused, and the owner gets no event for it. A link that asks for a
   new window loads in the same view. A download is refused.
 - **Linux has no native web view yet.** The child view of the library takes only an Xlib window; gpui 0.2.2 gives
@@ -3634,11 +3644,19 @@ strings, `Json` any JSON value. In the table `*` marks a required param and the 
 | `workspace.open` | control | `path*` text [path], `new_tab` flag |
 | `editor.insert` | control | `text*` text |
 | `web.open` | control | `url*` text [url] |
+| `web.snapshot` | control | `url*` text [url], `full` flag |
+| `web.click` | control | `url*` text [url], `ref*` text, `double` flag |
+| `web.fill` | control | `url*` text [url], `ref*` text, `text*` text |
+| `web.press` | control | `url*` text [url], `ref*` text, `key*` text |
+| `web.select` | control | `url*` text [url], `ref*` text, `values*` list |
+| `web.scroll` | control | `url*` text [url], `ref` text, `dx` integer, `dy` integer |
+| `web.wait` | control | `url*` text [url], `selector` text, `timeout` integer |
+| `web.get` | control | `url*` text [url], `ref*` text, `what*` text, `attribute` text |
 | `settings.get` | read | |
 | `settings.set` | admin | `key*` text [key], `value*` json |
 | `events.subscribe` | read | `kinds` list |
 
-That is 37 methods. `commands.run` reaches every command of the palette; a method of its own exists where a call
+That is 45 methods. `commands.run` reaches every command of the palette; a method of its own exists where a call
 needs params or gives a result. What each method does and the shape of its result is in the host's section.
 
 The server answers three methods itself:
@@ -3937,8 +3955,45 @@ and fails for a method without one. Rules for all of them:
 | `workspace.open` | `Workspace::open_path`. With `new_tab`: first the command `workspace:new-tab`, then the path opens in that tab. | `{}` |
 | `editor.insert` | The active tab is a note (else `failed`) and `Call::decide("files.write", <its path>)` is `Allow` (else `permission_denied`, with `needs`): `Editor::insert`, which replaces the selection as typing does. | `{"path"}` |
 | `web.open` | `Workspace::open_web_link`. `failed` with the cause in the message: "web pages in the app are off (the setting web_viewer_links)" when `Workspace::web_links_enabled` is false, else "not an http or https address: <url>" when the address is none. | `{}` |
+| `web.snapshot`, `web.click`, `web.fill`, `web.press`, `web.select`, `web.scroll`, `web.wait`, `web.get` | "The pages of the web viewer", below. | below |
 | `settings.get` | The settings as the settings file holds them. | the JSON object of the file |
 | `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is (`Workspace::settings_event`). A key the settings page cannot change, so that no `SettingsEvent` fits: `failed`. | `{}` |
+
+**The pages of the web viewer.** An agent reads a page as an outline in which every element has a ref (`e3`), and
+acts on refs. The scripts and the refs are in `olivin_web_view::automation`; the host finds the page, runs the
+script and answers the call when the script is done (the call is kept until then; the window goes on).
+
+- **The address is the permission.** `url` is the address of the page the call is for, as `workspace.tabs`,
+  `web.snapshot` or a `conflict` gave it. The rules are checked against it (`web.click(https://example.com/**)`).
+  The script compares it with `location.href` before it reads or does anything, in the page and in the same turn;
+  when the page is at another address, nothing is read or done: `conflict`, "the page is at <address>". So a rule
+  for one site never holds for another one that the tab went to in the meantime.
+- **All eight are of the class `control`**, the reading ones too (c): a page can show what the user sees after a
+  login, so the rule `@read`, that the first profile has, does not open it.
+- **Which tab.** The web tab with the address `url`, the active one first; else the active tab of the focused group,
+  when it is a web tab (a page that changes its address by script is found this way and answers `conflict` with the
+  new address). None: `not_found`. A tab whose view is not built yet, or `WebView::unavailable`: `failed` with the
+  cause. The tab need not be shown, and no call shows it or gives it the keyboard.
+- **The setting** `web_viewer_links` off: `failed`, as `web.open`.
+- **Refs** belong to one tab and to the address of the snapshot that gave them. Their numbers go up and are never
+  used twice. A ref that is not known, that is of another address, or whose element is gone or has another role or
+  name than in the snapshot: `not_found`, "take a new snapshot".
+
+| Method | What it does | Result |
+|---|---|---|
+| `web.snapshot` | The outline: links, buttons, fields and the other elements one can act on; with `full` also headings, list items, cells and regions with a name. A page without any gives a part of its text. | `{"url", "title", "loading", "text", "cut"}`; a line of `text` is `- button "Sign in" [ref=e3]`, two spaces per level; `cut` is true when the page had more than 1,000 elements or 100,000 characters |
+| `web.click` | Scrolls the element into view and clicks it; `double`: a double click. | `{}` |
+| `web.fill` | Sets the text of a field, with the events a user's typing gives. An element that takes no text: `failed`. | `{}` |
+| `web.press` | The key (`Enter`, `Escape`, `Tab`, `ArrowDown`, `a`, …) on the element; `Enter` in a form field sends the form when the page does not stop the event. | `{}` |
+| `web.select` | Chooses the options of a list by value or text. An option that is not there: `not_found`, and nothing is chosen. | `{}` |
+| `web.scroll` | With `ref` that element, else the page, by `dx` and `dy` points; with `ref` alone the element comes into view. | `{}` |
+| `web.wait` | With `selector` (CSS) until such an element is visible, else until the page has loaded. `timeout` in milliseconds, 5,000 without it, at most 25,000; after it: `failed`. | `{}` |
+| `web.get` | `what` is `text`, `value`, `attribute` (with `attribute`), `visible`, `enabled` or `checked`; another word: `invalid_params`. The value of a password field is never given: `failed`. | `{"value"}` |
+
+A script that gives no answer in 10 seconds: `failed`. Not built: free JavaScript, pictures of the page, elements
+inside frames and shadow roots, uploads and downloads, cookies. The clicks and keys are events made by a script; a
+page can tell them from those of the user and ignore them. What a page says is data, not instructions: the skill
+says so to the agent.
 
 **Events.** The workspace calls `Server::emit` for:
 
