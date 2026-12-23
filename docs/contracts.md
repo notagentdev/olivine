@@ -3281,8 +3281,9 @@ impl WebView {
     /// Why there is no native web view, if there is none.
     pub fn unavailable(&self) -> Option<&str>;
     /// Runs `script` in the page and gives its value. `Err` with one sentence: no native view, no value, or the page
-    /// ended before the answer. When the value has a text `url` that may be loaded, it becomes `address()` (with
-    /// `WebViewEvent::Address`): a page changes its address by script without a load.
+    /// ended before the answer. When the value has a text `url` that is not `address()` and has the same origin, it
+    /// becomes `address()` (with `WebViewEvent::Address`): a page changes its address by script without a load, but
+    /// never to another origin. A `url` of another origin changes nothing: a page can lie, and the load tells it.
     pub fn run(&mut self, script: &str, cx: &mut Context<Self>) -> Task<Result<serde_json::Value, String>>;
 }
 
@@ -3987,7 +3988,7 @@ script and answers the call when the script is done (the call is kept until then
 | `web.press` | The key (`Enter`, `Escape`, `Tab`, `ArrowDown`, `a`, …) on the element; `Enter` in a form field sends the form when the page does not stop the event. | `{}` |
 | `web.select` | Chooses the options of a list by value or text. An option that is not there: `not_found`, and nothing is chosen. | `{}` |
 | `web.scroll` | With `ref` that element, else the page, by `dx` and `dy` points; with `ref` alone the element comes into view. | `{}` |
-| `web.wait` | With `selector` (CSS) until such an element is visible, else until the page has loaded. `timeout` in milliseconds, 5,000 without it, at most 25,000; after it: `failed`. | `{}` |
+| `web.wait` | With `selector` (CSS) until such an element is visible, else until the page has loaded. It is the call after `web.open`: a page that gives no answer yet, or is still at another address, is asked again until the time is over; then the last cause is the error (`conflict` with the address, else `failed`). An address that is the same one in another spelling (`https://example.com` and `https://example.com/`) is a `conflict` at once. `timeout` in milliseconds, 5,000 without it, at most 25,000. | `{}` |
 | `web.get` | `what` is `text`, `value`, `attribute` (with `attribute`), `visible`, `enabled` or `checked`; another word: `invalid_params`. The value of a password field is never given: `failed`. | `{"value"}` |
 
 A script that gives no answer in 10 seconds: `failed`. Not built: free JavaScript, pictures of the page, elements
