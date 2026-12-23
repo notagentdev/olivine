@@ -788,6 +788,8 @@ fn write_json(file: &Path, json: &serde_json::Value) -> io::Result<()> {
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
+    // A settings file that is a link (dotfiles) stays one: the file it points to is replaced.
+    let file = &file.canonicalize().unwrap_or_else(|_| file.to_owned());
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     let temporary = file.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
     std::fs::write(&temporary, format!("{json:#}\n"))?;
@@ -1199,6 +1201,22 @@ mod tests {
         let settings = load_from(&file);
         assert!(settings.ribbon_hidden.is_empty());
         assert!(to_json(&settings).get("ribbon_hidden").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let (dir, file) = temporary();
+        let real = dir.path().join("dotfiles").join("olivin.json");
+        written(&real, r#"{"mine": 1}"#);
+        std::fs::create_dir_all(file.parent().expect("the file's folder")).expect("the settings folder");
+        std::os::unix::fs::symlink(&real, &file).expect("a link");
+        save_changes(&file, &serde_json::Value::Null, &Settings::default()).expect("the settings are saved");
+        assert!(file.is_symlink());
+        let json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&real).expect("the real file")).expect("JSON");
+        assert_eq!(json["mine"], 1);
+        assert_eq!(json["theme"], "system");
     }
 
     #[test]
