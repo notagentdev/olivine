@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use olivin_core::Edit;
 
-use crate::{NoteLine, NoteLineKind, front_matter_end, split_lines};
+use crate::{NoteLine, NoteLineKind, bom_len, front_matter_end, split_lines};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropertyValue {
@@ -27,7 +27,7 @@ pub struct Property {
 // Stop at the closing fence rather than walking the body of the note.
 fn fences(text: &str) -> Option<(usize, usize, usize)> {
     let mut lines = Vec::new();
-    for (offset, line) in split_lines(text) {
+    for (offset, line) in split_lines(text, bom_len(text)) {
         lines.push(NoteLine { offset, text: line, kind: NoteLineKind::Body });
         if lines.len() == 1 && line.trim() != "---" {
             return None;
@@ -255,7 +255,7 @@ pub fn properties(text: &str) -> Vec<Property> {
     let Some((start, end, _)) = fences(text) else { return Vec::new() };
     let Some(front) = text.get(start..end) else { return Vec::new() };
     let mut entries: Vec<(usize, String, usize)> = Vec::new();
-    for (offset, line) in split_lines(front) {
+    for (offset, line) in split_lines(front, 0) {
         if let Some((key, colon)) = key_line(line) {
             entries.push((start + offset, scalar(key).0, colon));
         }
@@ -338,13 +338,14 @@ fn render(key: &str, v: &PropertyValue, newline: &str) -> String {
 /// Special keys are always written as lists; non-finite numbers and invalid dates are written as quoted text.
 pub fn set_property(text: &str, key: &str, v: &PropertyValue) -> Edit {
     let Some((start, end, _)) = fences(text) else {
-        return Edit { range: 0..0, text: format!("---\n{}---\n", render(key, v, "\n")) };
+        let bom = bom_len(text);
+        return Edit { range: bom..bom, text: format!("---\n{}---\n", render(key, v, "\n")) };
     };
     let newline = if text.get(..start).is_some_and(|s| s.ends_with("\r\n")) { "\r\n" } else { "\n" };
     if let Some(p) = properties(text).into_iter().find(|p| p.key == key) {
         let source = text.get(p.range.clone()).unwrap_or_default();
         let mut keep = source.len();
-        for (offset, line) in split_lines(source).skip(1).collect::<Vec<_>>().into_iter().rev() {
+        for (offset, line) in split_lines(source, 0).skip(1).collect::<Vec<_>>().into_iter().rev() {
             if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 keep = offset;
             } else {
@@ -359,7 +360,7 @@ pub fn set_property(text: &str, key: &str, v: &PropertyValue) -> Edit {
 pub fn remove_property(text: &str, key: &str) -> Option<Edit> {
     let entries = properties(text);
     let entry = entries.iter().find(|p| p.key == key)?;
-    let range = if entries.len() == 1 { 0..fences(text)?.2 } else { entry.range.clone() };
+    let range = if entries.len() == 1 { bom_len(text)..fences(text)?.2 } else { entry.range.clone() };
     Some(Edit { range, text: String::new() })
 }
 

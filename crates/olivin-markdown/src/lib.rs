@@ -192,8 +192,9 @@ enum NoteLineKind {
 
 /// Every line of a note, with what it is: front matter, a fence, code, or body text.
 fn walk(text: &str) -> Vec<NoteLine<'_>> {
-    let mut lines: Vec<NoteLine<'_>> =
-        split_lines(text).map(|(offset, text)| NoteLine { offset, text, kind: NoteLineKind::Body }).collect();
+    let mut lines: Vec<NoteLine<'_>> = split_lines(text, bom_len(text))
+        .map(|(offset, text)| NoteLine { offset, text, kind: NoteLineKind::Body })
+        .collect();
 
     let mut body = 0;
     if let Some(end) = front_matter_end(&lines) {
@@ -223,9 +224,15 @@ fn walk(text: &str) -> Vec<NoteLine<'_>> {
     lines
 }
 
-/// Every line of `text` as its byte offset and its text without the line ending.
-fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut pos = 0;
+/// The length of the UTF-8 byte order mark a note may start with: 3, or 0. Every reader of a whole
+/// note starts its first line after it, and every offset stays an offset of the full text.
+pub(crate) fn bom_len(text: &str) -> usize {
+    if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 }
+}
+
+/// Every line of `text` from byte `from` on, as its byte offset and its text without the line ending.
+pub(crate) fn split_lines(text: &str, from: usize) -> impl Iterator<Item = (usize, &str)> {
+    let mut pos = from;
     let mut done = text.is_empty();
     std::iter::from_fn(move || {
         if done {

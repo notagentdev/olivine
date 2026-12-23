@@ -11,7 +11,7 @@ use pulldown_cmark::{
     Alignment as CmAlignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
 
-use crate::{fence_closes, fence_open, has_scheme, tag_at};
+use crate::{bom_len, fence_closes, fence_open, has_scheme, tag_at};
 
 // ---------------------------------------------------------------- the public types
 
@@ -163,7 +163,7 @@ pub fn syntax(text: &str) -> Syntax {
 
 /// The source byte ranges of CommonMark soft breaks, in document order.
 pub fn soft_breaks(text: &str) -> Vec<Range<usize>> {
-    let base = front_matter_end(text).map_or(0, |(_, end)| end);
+    let base = front_matter_end(text).map_or(bom_len(text), |(_, end)| end);
     let body = text.get(base..).unwrap_or_default();
     parser(body)
         .into_offset_iter()
@@ -185,7 +185,7 @@ fn parser(text: &str) -> Parser<'_> {
 fn front_matter_end(text: &str) -> Option<(usize, usize)> {
     let mut lines = text.split_inclusive('\n');
     let first = lines.next()?;
-    if first.trim() != "---" {
+    if first.get(bom_len(text)..)?.trim() != "---" {
         return None;
     }
     let mut end = first.len();
@@ -884,6 +884,9 @@ fn split(text: &str) -> Vec<Range<usize>> {
         lines.push(start..end);
         start += line.len() + 1;
     }
+    if let Some(first) = lines.first_mut() {
+        first.start = bom_len(text).min(first.end);
+    }
     lines
 }
 
@@ -1229,7 +1232,7 @@ impl<'a> Builder<'a> {
     fn walk(&mut self) {
         let front = front_matter_end(self.text);
         // Front matter is not markdown: blank it out for the parser, the offsets stay the same.
-        let blanked = front.and_then(|(_, end)| {
+        let blanked = Some(front.map_or(bom_len(self.text), |(_, end)| end)).filter(|end| *end > 0).and_then(|end| {
             let mut bytes = self.text.as_bytes().to_vec();
             for byte in bytes.get_mut(..end)? {
                 if *byte != b'\n' {
