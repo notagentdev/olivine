@@ -172,7 +172,7 @@ fn a_save_waits_for_a_snapshot_before_overwriting_an_outside_edit(cx: &mut TestA
 }
 
 #[gpui::test]
-fn a_save_stops_if_no_outside_snapshot_was_taken(cx: &mut TestAppContext) {
+fn a_save_goes_on_if_the_outside_version_is_already_kept(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let store = copies(&fixture);
     seed(&store, "a.md", NOW - 1, "outside");
@@ -180,10 +180,10 @@ fn a_save_stops_if_no_outside_snapshot_was_taken(cx: &mut TestAppContext) {
     input(cx, "z");
     fs::write(fixture.root.join("a.md"), "outside").unwrap();
     press(cx, "secondary-s");
-    assert_eq!(disk(&fixture, "a.md"), "outside");
-    assert_eq!(text(cx, &workspace).as_deref(), Some("zone"));
-    assert_eq!(tabs(cx, &workspace), [("a".into(), true)]);
-    assert!(status(cx, &workspace).unwrap().contains("no recovery snapshot was taken"));
+    assert_eq!(disk(&fixture, "a.md"), "zone");
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+    assert!(status(cx, &workspace).unwrap().contains("changed on disk; that version is in the file recovery"));
+    assert_eq!(history(&store, "a.md"), [(NOW - 1, "outside".to_owned())]);
 }
 
 #[gpui::test]

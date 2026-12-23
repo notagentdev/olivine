@@ -154,3 +154,49 @@ fn pictures_follow_card_and_file_changes(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| ws.show_file_images(0, &[], cx));
     assert!(cx.read(|app| ws.read(app).tabs.first().unwrap().file_images.0.is_empty()));
 }
+
+const DRAWING: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1" viewBox="0 0 80 80" width="100" height="100" preserveAspectRatio="none">
+  <path d="M1.0 1.0 L5.0 5.0" fill="none" stroke="#ff0000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
+"##;
+const NOW: u64 = 2_000_000_000;
+
+/// A board with the drawing `d.svg`, a recovery store, and the card made wider.
+fn resize_card(cx: &mut TestAppContext, outside: &str) -> (Fixture, Result<(), String>) {
+    let board =
+        r#"{"nodes":[{"id":"d","type":"file","file":"d.svg","x":0,"y":0,"width":100,"height":100}],"edges":[]}"#;
+    let fixture = Fixture::new(&[("b.canvas", board), ("d.svg", DRAWING)]);
+    let launch = Launch { open: vec!["b.canvas".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    ws.update(cx, |w, cx| w.set_snapshot_folder(fixture.dir.path().join("copies"), NOW, cx));
+    fs::write(fixture.root.join("d.svg"), outside).unwrap();
+    let result = ws.update(cx, |w, cx| {
+        let index = w.active.unwrap();
+        let board = w.whiteboard_for_test().unwrap().clone();
+        let mut doc = board.read(cx).doc().clone();
+        doc.nodes[0].width = 200;
+        board.update(cx, |b, cx| b.set_doc(doc, cx));
+        w.save_drawings(index, cx)
+    });
+    (fixture, result)
+}
+
+#[gpui::test]
+fn a_drawing_changed_outside_is_kept_in_recovery_and_the_board_saves(cx: &mut TestAppContext) {
+    let outside = DRAWING.replace("ff0000", "00ff00");
+    let (fixture, result) = resize_card(cx, &outside);
+    assert!(result.is_ok(), "{result:?}");
+    assert!(disk(&fixture, "d.svg").contains("viewBox=\"0 0 200 100\""), "the board was saved");
+    let store = olivin_vault::Snapshots::open(fixture.dir.path().join("copies"));
+    let kept = store.of(&path("d.svg")).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(store.text(&kept[0]).unwrap(), outside);
+}
+
+#[gpui::test]
+fn a_picture_svg_in_place_of_a_drawing_is_not_kept_and_not_replaced(cx: &mut TestAppContext) {
+    let (fixture, result) = resize_card(cx, "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    assert!(result.unwrap_err().contains("no recovery snapshot was taken"));
+    assert_eq!(disk(&fixture, "d.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+}

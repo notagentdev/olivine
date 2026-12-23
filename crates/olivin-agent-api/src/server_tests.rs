@@ -759,7 +759,7 @@ fn seventeenth_connection_is_closed_at_once() {
 #[test]
 fn stop_unblocks_recv_closes_idle_clients_and_removes_endpoint() {
     let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
-    let endpoint_file = h.run_dir.join(format!("{}.json", std::process::id()));
+    let endpoint_file = h.run_dir.join(format!("{}-{}.json", std::process::id(), h.server.port()));
     assert!(endpoint_file.exists());
 
     let mut idle_client = h.connect();
@@ -808,6 +808,26 @@ fn endpoints_lists_running_server_and_deletes_dead_file() {
     assert_eq!(found[0].vault, h.vault_dir);
     assert_eq!(found[0].api, API_VERSION);
     assert!(!dead_file.exists(), "dead endpoint file must be deleted");
+}
+
+#[test]
+fn two_servers_of_one_process_have_their_own_endpoint_files() {
+    let h = Harness::new(&["@read"], &[], &[], Otherwise::Deny);
+    let other_vault = h.run_dir.join("other");
+    let second = Server::start(h.agents_file.clone(), &h.run_dir, &other_vault).unwrap();
+    let mut found: Vec<_> = endpoints(&h.run_dir).into_iter().map(|endpoint| endpoint.port).collect();
+    found.sort_unstable();
+    let mut ports = vec![h.server.port(), second.port()];
+    ports.sort_unstable();
+    assert_eq!(found, ports);
+    // An endpoint file of an older version, named by the pid only, is still read.
+    let old = Endpoint { pid: std::process::id(), port: h.server.port(), vault: h.vault_dir.clone(), api: API_VERSION };
+    fs::write(h.run_dir.join(format!("{}.json", std::process::id())), serde_json::to_vec(&old).unwrap()).unwrap();
+    assert_eq!(endpoints(&h.run_dir).len(), 3);
+    second.stop();
+    let left: Vec<_> = endpoints(&h.run_dir).into_iter().filter(|endpoint| endpoint.vault == h.vault_dir).collect();
+    assert!(left.iter().all(|endpoint| endpoint.port == h.server.port()) && !left.is_empty());
+    assert_eq!(endpoints(&h.run_dir).iter().filter(|endpoint| endpoint.vault == other_vault).count(), 0);
 }
 
 #[test]

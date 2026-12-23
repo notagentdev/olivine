@@ -7,8 +7,8 @@ use gpui::{TestAppContext, VisualTestContext};
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, active_path, backlinks, click, disk, opening, repaint, right_click, row_of, rows, start, status, tabs,
-    text, titles, workspace,
+    Fixture, active_path, backlinks, click, disk, opening, path, repaint, right_click, row_of, rows, start, status,
+    tabs, text, titles, workspace,
 };
 use crate::workspace::file_actions::SystemRequest;
 
@@ -355,4 +355,19 @@ fn the_delete_command_clears_the_tab_and_trashes_the_file(cx: &mut TestAppContex
     assert!(tabs(cx, &workspace).is_empty());
     assert_eq!(status(cx, &workspace).as_deref(), Some("Moved Plan.md to the trash"));
     assert_eq!(disk(&fixture, ".trash/Plan.md"), "plan");
+}
+
+#[gpui::test]
+fn a_file_that_is_no_text_is_copied_byte_for_byte(cx: &mut TestAppContext) {
+    let bytes: Vec<u8> =
+        [0x89, b'P', b'N', b'G', 0xff, 0xfe].into_iter().chain((0..3_000_000_u32).map(|i| (i % 251) as u8)).collect();
+    let fixture = Fixture::new(&[]);
+    fs::write(fixture.root.join("p.png"), &bytes).unwrap();
+    fs::write(fixture.root.join("p 1.png"), b"taken").unwrap();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |w, window, cx| w.duplicate_file(&path("p.png"), window, cx));
+    assert_eq!(fs::read(fixture.root.join("p 2.png")).unwrap(), bytes);
+    assert_eq!(fs::read(fixture.root.join("p 1.png")).unwrap(), b"taken");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("p 2.png"));
 }

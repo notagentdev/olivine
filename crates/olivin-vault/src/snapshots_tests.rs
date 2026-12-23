@@ -55,6 +55,21 @@ fn base_files_can_be_recovered_as_text() {
 }
 
 #[test]
+fn only_olivine_drawings_of_svg_files_are_kept() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let svg = path("art/Drawing 1.SVG");
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1"></svg>"#;
+    assert!(Snapshots::supports(&svg));
+    assert!(Snapshots::keeps(&svg, drawing));
+    assert!(!Snapshots::keeps(&svg, "<svg/>"));
+    assert!(!store.take_forced(&svg, "<svg/>", 100).unwrap());
+    assert!(store.take_forced(&svg, drawing, 101).unwrap());
+    assert!(!store.take_forced(&svg, drawing, 102).unwrap());
+    assert_eq!(store.notes().unwrap(), vec![svg]);
+}
+
+#[test]
 fn paths_and_collision() {
     let dir = tempdir().unwrap();
     let snapshots = Snapshots::open(dir.path());
