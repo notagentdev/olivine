@@ -18,6 +18,7 @@ fn file_icons(cx: &App) -> bool {
     cx.try_global::<FileIcons>().is_none_or(|setting| setting.0)
 }
 
+/// Whether the window being drawn is translucent: `Root::render` sets it for its own window.
 struct Translucent(bool);
 impl gpui::Global for Translucent {}
 

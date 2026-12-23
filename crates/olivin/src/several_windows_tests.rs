@@ -207,3 +207,22 @@ fn a_broken_settings_file_is_kept(cx: &mut TestAppContext) {
     let status = status(cx, &ws).unwrap();
     assert!(status.contains("settings.json.broken-1"), "{status}");
 }
+
+#[gpui::test]
+fn a_second_window_keeps_the_first_translucent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let file = fixture.dir.path().join("settings.json");
+    std::fs::write(&file, r#"{"translucent_window": true}"#).unwrap();
+    ws.update(cx, |w, cx| w.set_settings_file(file, cx));
+    let (second, _) = open_second(cx, Launch::default());
+    let drawn = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.read(|app| app.global::<crate::Translucent>().0)
+    };
+    assert!(drawn(cx), "the picker of the new window switched the first one off");
+    assert_eq!(cx.read(|app| ws.read(app).chrome_colors_for_test(app))[0].a, crate::TRANSLUCENT_ALPHA);
+    assert!(!drawn(&mut VisualTestContext::from_window(second, cx)), "the picker draws opaque");
+}

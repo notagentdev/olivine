@@ -1812,7 +1812,6 @@ impl Workspace {
         settings.sidebar_width = self.sidebar_width;
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
-        cx.set_global(crate::Translucent(settings.translucent_window));
         cx.set_global(crate::FileIcons(settings.file_icons));
         self.toolbar.config = settings.editing_toolbar.clone();
         self.ribbon_order.clone_from(&settings.ribbon_order);
@@ -1922,6 +1921,11 @@ impl Workspace {
             }
             Err(error) => self.report(format!("cannot save the settings: {error}"), cx),
         }
+    }
+
+    /// Whether this window draws its chrome translucent.
+    pub(crate) fn translucent(&self) -> bool {
+        self.settings.as_ref().is_some_and(|(_, settings)| settings.translucent_window)
     }
 
     /// Steps the theme on: system, dark, light, system again.
@@ -2895,7 +2899,6 @@ impl Workspace {
                 }
             }
             SettingsEvent::TranslucentWindow(on) => {
-                cx.set_global(crate::Translucent(*on));
                 if let Some((_, settings)) = &mut self.settings {
                     settings.translucent_window = *on;
                 }

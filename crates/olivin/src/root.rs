@@ -275,7 +275,6 @@ impl Root {
     /// Shows the picker over a freshly read vault list.
     fn show_picker(&mut self, error: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         window.set_background_appearance(gpui::WindowBackgroundAppearance::Opaque);
-        cx.set_global(crate::Translucent(false));
         let vaults = self.registry.read(cx).vaults().to_vec();
         let picker = cx.new(|cx| {
             let mut picker = VaultPicker::new(vaults, cx);
@@ -501,6 +500,9 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // One global serves every window: each sets it to its own state before its views draw.
+        let translucent = self.workspace().is_some_and(|workspace| workspace.read(cx).translucent());
+        cx.set_global(crate::Translucent(translucent));
         let theme = theme(cx);
         let content = match &self.phase {
             Phase::Picker(picker) => picker.clone().into_any_element(),
