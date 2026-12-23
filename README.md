@@ -15,7 +15,7 @@ written in Rust with [gpui](https://crates.io/crates/gpui): one code base for ma
 ![Whiteboards are JSON Canvas 1.0](https://img.shields.io/badge/whiteboards-JSON%20Canvas%201.0-a5c848?style=flat-square&labelColor=1e1e1e)
 ![Local-first](https://img.shields.io/badge/local--first-no%20account-a5c848?style=flat-square&labelColor=1e1e1e)
 
-[Screenshots](#screenshots) · [What works today](#what-works-today) · [Build and run](#build-and-run) · [Crates](#crates)
+[Screenshots](#screenshots) · [What works today](#what-works-today) · [Install](#install) · [Build and run](#build-and-run) · [Crates](#crates)
 
 <br>
 
@@ -90,14 +90,18 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   `<config dir>/olivin/settings.json`. `docs/design.md` has every size and colour with its source.
 - **Window.** The sidebar and the links panel have a splitter: drag it to make the panel between 180 and 600
   wide, double-click it for the default width; the widths are kept. Tabs are moved by drag and drop. "Split right"
-  (the menu of a tab, the command palette) puts a tab into a second group at its right: the groups stand side by
-  side, each with its own tabs, and the border between them is dragged. "Split down" puts the tab into a group
+  (the menu of a tab, the command palette) opens the note a second time in a group at its right: the groups stand
+  side by side, each with its own tabs, and the border between them is dragged. "Split down" does the same in a group
   below its group, in the same column, with half of its height; that border is dragged too, and no group gets
   lower than 120. Commands move the focus and a tab to the group at the right, at the left, below and above. A
-  file is open in one tab of the window only. "Open to the right" is in the menu of a file in the tree, on
+  file can be open in more than one group; its tabs show one text, each with its own caret and scroll place. "Open to the right" is in the menu of a file in the tree, on
   Cmd/Ctrl-Alt-Enter in the quick switcher and on a link clicked with Cmd/Ctrl and Alt. The layout of the window
   (columns, groups, tabs, panels) comes back when the vault opens again. "Manage layouts" saves a layout under a
   name, loads it and deletes it.
+- **Several windows.** "New window" opens another vault beside the first one; on macOS the menu of the icon in the
+  Dock lists the open windows and the ten vaults used last. A setting changed in one window holds in the others. A
+  window with text that cannot be saved, because the disk is full or gone, does not close: it names the file and
+  the reason and asks first.
 - **Vaults.** Pick a folder as a vault, or one of the vaults opened before. The vault loads in the background;
   the file tree stays quick with 10,000 files. Changes made by other programs show up while the app is open.
 - **Notes.** Each note opens in its own tab, in a readable column, with selection, undo and IME. The line above
@@ -189,7 +193,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Kanban.** A board is one Markdown note: a lane is a heading and a card is a list item.
 - **Tasks.** Task lines in the format of the Tasks plugin and task notes in the format of TaskNotes, with
   recurrence, queries, capture and time; the views are query results, task dialogs, a board of task notes
-  and calendars.
+  and calendars. Task notes are kept in step with a CalDAV calendar in both directions; the password stays in the
+  credential store of the system.
 - **PDF and EPUB.** A PDF opens in a reader with its pages, outline, links, selection and search; an EPUB book
   with its table of contents and a search. The search of the vault also reads the text of PDF, Word and Excel
   files and of pictures.
@@ -199,7 +204,8 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
 - **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
-  is also an MCP server. The user decides for each agent what it may do.
+  is also an MCP server. The user decides for each agent what it may do. The connection is off until it is
+  switched on in Settings → Agents. The skill in `skills/olivine/` teaches an agent how to use it.
 
 Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
 Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, P command
@@ -219,6 +225,24 @@ renaming a note that 20 others link to 0.15 s. One character typed into a note o
 elements, the worst case, it takes 13 ms. Make such a vault with
 `cargo run -p olivin-vault --example gen_vault -- <new folder> 10000`.
 
+## Install
+
+There is no download yet: Olivine is built from source. The [prerequisites](#prerequisites) are few, and the first
+build takes a while.
+
+```sh
+git clone https://github.com/notagentdev/olivine.git
+cd olivine
+packaging/macos/install.sh    # macOS
+```
+
+On macOS the script builds `Olivine.app`, puts it into `/Applications`, links `olivin-cli` into `~/.local/bin` and
+copies the skill for agents into `~/.claude`, `~/.codex` and `~/.agents`, where these folders exist. The app is a
+development build and is not notarized. On Linux, build with `cargo build -p olivin -p olivin-cli`, copy the two
+programs from `target/debug/` into a folder of the PATH and run `packaging/linux/install.sh` for the icons, the
+desktop entry and the skill. On Windows, `cargo build -p olivin` makes `target\debug\olivin.exe`.
+`packaging/README.md` has the details.
+
 ## Build and run
 
 ```sh
@@ -229,7 +253,7 @@ cargo run -p olivin -- <vault folder> <note> --graph # … with a note and the g
 
 The app icon is in `assets/app-icon/`. A program started with `cargo run` has no icon of its own on macOS and
 Linux: `packaging/macos/bundle.sh` makes `target/debug/Olivine.app`, and `packaging/linux/install.sh` installs a
-desktop entry; on Windows the build puts the icon into the program file. `packaging/README.md` has the details.
+desktop entry; on Windows the build puts the icon into the program file.
 
 `OLIVIN_PERF=1` prints load, graph and frame timings to stderr. `OLIVIN_QUIT_AFTER=<seconds>` makes the app
 quit by itself, for scripted checks.
