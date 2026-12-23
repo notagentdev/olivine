@@ -1,0 +1,219 @@
+//! The agent API on the pages of the web viewer: a call is kept until its script is done.
+//! Contract: `docs/contracts.md`, "The pages of the web viewer".
+
+use std::future::poll_fn;
+use std::pin::Pin;
+use std::task::Poll;
+use std::time::Duration;
+
+use gpui::{App, AsyncApp, Context, Task, WeakEntity};
+use olivin_agent_api::{ApiError, Call, ErrorCode};
+use olivin_web_view::WebView;
+use olivin_web_view::automation::{self, RefEntry, Refusal};
+use serde_json::{Value, json};
+
+use super::super::web_tab::WebTab;
+use super::super::{Tab, TabKind, Target, Workspace};
+
+const SCRIPT_LIMIT: Duration = Duration::from_secs(10);
+const WAIT_DEFAULT: u64 = 5_000;
+const WAIT_MAX: u64 = 25_000;
+const WAIT_POLL: Duration = Duration::from_millis(100);
+const CLOSED: &str = "the tab of the page was closed";
+const NO_ANSWER: &str = "the page gave no answer in 10 seconds";
+
+/// The methods answered here, later than the call: every `web.*` but `web.open`.
+pub(in super::super) fn answers_later(method: &str) -> bool {
+    method.starts_with("web.") && method != "web.open"
+}
+
+enum Job {
+    Snapshot(String),
+    Act(String),
+    Get(String),
+    Wait { script: String, timeout: u64 },
+}
+
+fn failed(message: impl Into<String>) -> ApiError {
+    ApiError::new(ErrorCode::Failed, message)
+}
+
+fn text<'a>(call: &'a Call, name: &str) -> Result<&'a str, ApiError> {
+    call.text(name).ok_or_else(|| ApiError::new(ErrorCode::InvalidParams, format!("missing param: {name}")))
+}
+
+fn refused(refusal: Refusal) -> ApiError {
+    match refusal {
+        Refusal::Conflict(url) => ApiError::new(ErrorCode::Conflict, format!("the page is at {url}")),
+        Refusal::NotFound(message) => ApiError::new(ErrorCode::NotFound, message),
+        Refusal::Failed(message) => failed(message),
+    }
+}
+
+fn web_address<'a>(tab: &'a Tab, cx: &'a App) -> Option<&'a str> {
+    match (&tab.kind, &tab.target) {
+        (TabKind::Web(web), _) => Some(web.page.read(cx).address()),
+        (TabKind::Parked, Target::Web(address)) => Some(address),
+        _ => None,
+    }
+}
+
+impl Workspace {
+    /// Starts the script of a web call and answers the call when it is done, after 10 seconds at most.
+    pub(in super::super) fn handle_web_call(&mut self, call: Call, cx: &mut Context<Self>) {
+        let (page, job) = match self.start_web_call(&call, cx) {
+            Ok(started) => started,
+            Err(error) => return call.reply(Err(error)),
+        };
+        cx.spawn(async move |this, cx| {
+            let result = match job {
+                Job::Snapshot(script) => match raw(&page, &script, cx).await {
+                    Ok(raw) => this
+                        .update(cx, |workspace, _| workspace.store_snapshot(&page, &raw))
+                        .unwrap_or_else(|_| Err(failed(CLOSED))),
+                    Err(error) => Err(error),
+                },
+                Job::Act(script) => run(&page, &script, cx).await.map(|_| json!({})),
+                Job::Get(script) => run(&page, &script, cx).await.map(|value| json!({ "value": value })),
+                Job::Wait { script, timeout } => wait(&page, &script, timeout, cx).await,
+            };
+            call.reply(result);
+        })
+        .detach();
+    }
+
+    fn start_web_call(&self, call: &Call, cx: &App) -> Result<(WeakEntity<WebView>, Job), ApiError> {
+        if !self.web_links_enabled() {
+            return Err(failed("web pages in the app are off (the setting web_viewer_links)"));
+        }
+        let url = text(call, "url")?;
+        let tab = self.web_page(url, cx)?;
+        let target = |name: &str| -> Result<RefEntry, ApiError> {
+            let id = text(call, name)?;
+            tab.refs.resolve(id, url).cloned().ok_or_else(|| {
+                ApiError::new(ErrorCode::NotFound, format!("no element {id} on {url}: take a new snapshot"))
+            })
+        };
+        let job = match call.method().name {
+            "web.snapshot" => Job::Snapshot(automation::snapshot_script(url, call.flag("full"))),
+            "web.click" => Job::Act(automation::click_script(&target("ref")?, call.flag("double"))),
+            "web.fill" => Job::Act(automation::fill_script(&target("ref")?, text(call, "text")?)),
+            "web.press" => Job::Act(automation::press_script(&target("ref")?, text(call, "key")?)),
+            "web.select" => Job::Act(automation::select_script(&target("ref")?, &call.list("values"))),
+            "web.scroll" => {
+                let element = if call.text("ref").is_some() { Some(target("ref")?) } else { None };
+                let (dx, dy) = (call.integer("dx").unwrap_or(0), call.integer("dy").unwrap_or(0));
+                Job::Act(automation::scroll_script(url, element.as_ref(), dx, dy))
+            }
+            "web.wait" => Job::Wait {
+                script: automation::wait_script(url, call.text("selector")),
+                timeout: call
+                    .integer("timeout")
+                    .map_or(WAIT_DEFAULT, |ms| u64::try_from(ms).unwrap_or(0).min(WAIT_MAX)),
+            },
+            "web.get" => {
+                let element = target("ref")?;
+                let what = text(call, "what")?;
+                let script = automation::get_script(&element, what, call.text("attribute")).ok_or_else(|| {
+                    ApiError::new(
+                        ErrorCode::InvalidParams,
+                        "what is text, value, attribute (with attribute), visible, enabled or checked",
+                    )
+                })?;
+                Job::Get(script)
+            }
+            other => return Err(ApiError::new(ErrorCode::MethodNotFound, format!("unknown method: {other}"))),
+        };
+        Ok((tab.page.downgrade(), job))
+    }
+
+    /// The web tab at `url`, the active one first; else the active tab when it is a web tab.
+    fn web_page(&self, url: &str, cx: &App) -> Result<&WebTab, ApiError> {
+        let at_url = |index: &usize| self.tabs.get(*index).and_then(|tab| web_address(tab, cx)) == Some(url);
+        let index = self
+            .active
+            .filter(at_url)
+            .or_else(|| (0..self.tabs.len()).find(at_url))
+            .or_else(|| {
+                self.active.filter(|index| self.tabs.get(*index).and_then(|tab| web_address(tab, cx)).is_some())
+            })
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, format!("no web tab is at {url}")))?;
+        match self.tabs.get(index).map(|tab| &tab.kind) {
+            Some(TabKind::Web(web)) => match web.page.read(cx).unavailable() {
+                Some(reason) => Err(failed(reason)),
+                None => Ok(web),
+            },
+            _ => Err(failed(format!("the tab of {url} is not loaded yet: show it once"))),
+        }
+    }
+
+    fn store_snapshot(&mut self, page: &WeakEntity<WebView>, raw: &Value) -> Result<Value, ApiError> {
+        let page = page.upgrade().ok_or_else(|| failed(CLOSED))?;
+        let web = self
+            .tabs
+            .iter_mut()
+            .find_map(|tab| match &mut tab.kind {
+                TabKind::Web(web) if web.page == page => Some(web),
+                _ => None,
+            })
+            .ok_or_else(|| failed(CLOSED))?;
+        automation::snapshot_result(raw, &mut web.refs).map_err(refused)
+    }
+}
+
+/// The raw answer of one script, `None` when there was none within `limit`.
+async fn run_within(
+    page: &WeakEntity<WebView>,
+    script: &str,
+    limit: Duration,
+    cx: &mut AsyncApp,
+) -> Result<Option<Value>, ApiError> {
+    let mut task = page.update(cx, |page, cx| page.run(script, cx)).map_err(|_| failed(CLOSED))?;
+    let mut timer = cx.background_executor().timer(limit);
+    match first(&mut task, &mut timer).await {
+        Some(result) => result.map(Some).map_err(failed),
+        None => Ok(None),
+    }
+}
+
+/// The `value` of one script, or why there is none.
+async fn run(page: &WeakEntity<WebView>, script: &str, cx: &mut AsyncApp) -> Result<Value, ApiError> {
+    automation::answer(&raw(page, script, cx).await?).map_err(refused)
+}
+
+/// The whole answer of one script within 10 seconds.
+async fn raw(page: &WeakEntity<WebView>, script: &str, cx: &mut AsyncApp) -> Result<Value, ApiError> {
+    run_within(page, script, SCRIPT_LIMIT, cx).await?.ok_or_else(|| failed(NO_ANSWER))
+}
+
+async fn wait(page: &WeakEntity<WebView>, script: &str, timeout: u64, cx: &mut AsyncApp) -> Result<Value, ApiError> {
+    let executor = cx.background_executor().clone();
+    let deadline = executor.now() + Duration::from_millis(timeout);
+    loop {
+        let limit = SCRIPT_LIMIT.min(deadline.saturating_duration_since(executor.now()).max(WAIT_POLL));
+        match run_within(page, script, limit, cx).await? {
+            Some(raw) if automation::answer(&raw).map_err(refused)? == Value::Bool(true) => return Ok(json!({})),
+            None if limit == SCRIPT_LIMIT => return Err(failed(NO_ANSWER)),
+            _ => {}
+        }
+        if executor.now() >= deadline {
+            return Err(failed(format!("not there after {timeout} ms")));
+        }
+        executor.timer(WAIT_POLL).await;
+    }
+}
+
+/// The value of `task`, or `None` when `limit` comes first.
+async fn first<T: Unpin>(task: &mut Task<T>, limit: &mut Task<()>) -> Option<T> {
+    poll_fn(|cx| {
+        if let Poll::Ready(value) = Pin::new(&mut *task).poll(cx) {
+            return Poll::Ready(Some(value));
+        }
+        if Pin::new(&mut *limit).poll(cx).is_ready() { Poll::Ready(None) } else { Poll::Pending }
+    })
+    .await
+}
+
+#[cfg(test)]
+#[path = "web_control_tests.rs"]
+mod tests;

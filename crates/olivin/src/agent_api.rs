@@ -13,6 +13,9 @@ use serde_json::{Map, Value};
 
 use super::{Tab, TabKind, Target, Workspace, base_tab};
 
+#[path = "web_control.rs"]
+mod web_control;
+
 /// Signal that the agent API switch changed in the profiles file:
 /// every open workspace observes it and starts or stops its own server.
 pub(super) struct AgentsSwitch;
@@ -223,8 +226,11 @@ impl Workspace {
         }
     }
 
-    /// Dispatches one validated and authorized API call synchronously on the main thread.
+    /// Dispatches one validated and authorized API call on the main thread: at once, a call on a web page when its script is done.
     pub(crate) fn handle_agent_call(&mut self, call: Call, window: &mut Window, cx: &mut Context<Self>) {
+        if web_control::answers_later(call.method().name) {
+            return self.handle_web_call(call, cx);
+        }
         let result = self.dispatch_agent_call(&call, window, cx);
         call.reply(result);
     }

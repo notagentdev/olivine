@@ -1,6 +1,7 @@
 //! The browser tab, and the workspace's ownership of native page visibility.
 
 use gpui::ClipboardItem;
+use olivin_web_view::automation::RefMap;
 use olivin_web_view::{WebView, WebViewEvent, normalize_address};
 use reqwest::Url;
 
@@ -13,6 +14,8 @@ pub(super) struct WebTab {
     pub(super) page: Entity<WebView>,
     pub(super) input: Entity<Editor>,
     title: Option<String>,
+    /// The refs of the agent API's snapshots of this page.
+    pub(super) refs: RefMap,
 }
 
 impl WebTab {
@@ -20,7 +23,7 @@ impl WebTab {
         let page = cx.new(|cx| WebView::new(address, window, cx));
         let address = page.read(cx).address().to_owned();
         let input = cx.new(|cx| Editor::single_line(address, "Enter an address", cx));
-        Self { page, input, title: None }
+        Self { page, input, title: None, refs: RefMap::default() }
     }
 
     pub(super) fn connect(&self, cx: &mut Context<Workspace>) {

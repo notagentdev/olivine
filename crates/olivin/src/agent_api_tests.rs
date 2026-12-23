@@ -1,4 +1,4 @@
-//! Headless tests of the agent API host: all 34 methods, access rules,
+//! Headless tests of the agent API host: all 42 methods, access rules,
 //! current text, exact paths, lifecycle and the real TCP server.
 
 #[cfg(test)]
@@ -103,7 +103,9 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
                 ("properties.set", "value") => json!("v"),
                 ("settings.set", "key") => json!("line_numbers"),
                 ("settings.set", "value") => json!(true),
-                ("web.open", "url") => json!("https://example.com"),
+                (_, "url") => json!("https://example.com"),
+                ("web.select", "values") => json!(["x"]),
+                ("web.get", "what") => json!("text"),
                 (_, "path") => json!("a.md"),
                 (_, "query") => json!("hello"),
                 (_, "tag") => json!("tag"),
@@ -120,7 +122,7 @@ fn every_host_method_in_methods_list_has_an_answer(cx: &mut TestAppContext) {
             res
         );
     }
-    assert_eq!(host_methods, 34);
+    assert_eq!(host_methods, 42);
 }
 
 #[gpui::test]
