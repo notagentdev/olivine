@@ -243,6 +243,8 @@ impl BaseView {
 
     fn paste(&self, start: Cell, cx: &mut Context<Self>) {
         let Some(tsv) = cx.read_from_clipboard().and_then(|item| item.text()) else { return };
+        // The text after the last line break is no row.
+        let tsv = tsv.strip_suffix('\n').unwrap_or(&tsv);
         for (row, line) in (start.row..self.table.rows.len()).zip(tsv.split('\n')) {
             for (col, text) in
                 (start.col..self.table.cols.len()).zip(line.strip_suffix('\r').unwrap_or(line).split('\t'))
