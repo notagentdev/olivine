@@ -93,7 +93,7 @@ impl Workspace {
     }
 
     /// Copies `path` beside itself under the first free number, in a new tab.
-    pub(super) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.index_of(&Target::File(path.clone()))
             && self.tabs.get(index).is_some_and(|tab| tab.save.dirty)
         {
