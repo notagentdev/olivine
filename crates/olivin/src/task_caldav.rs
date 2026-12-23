@@ -1,4 +1,5 @@
-//! Fetch and reconcile off the UI thread. Commit only after all HTTP operations succeed.
+//! Fetch and reconcile off the UI thread. Local writes are committed together after the requests; what the server
+//! accepted is remembered also when they are not.
 use super::super::TabWrite;
 use super::{Workspace, index};
 use chrono::Utc;
@@ -71,10 +72,37 @@ struct Dav<'a> {
     client: Client,
 }
 
-async fn send(request: RequestBuilder) -> Result<Response, String> {
+/// Why one step of a sync failed. `item`: only that item is concerned, the sync goes on with the others.
+struct Failure {
+    item: bool,
+    message: String,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self { item: false, message }
+    }
+}
+
+impl From<&str> for Failure {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+
+impl From<Failure> for String {
+    fn from(failure: Failure) -> Self {
+        failure.message
+    }
+}
+
+async fn send(request: RequestBuilder) -> Result<Response, Failure> {
     let response = request.send().await.map_err(|_| "CalDAV network error")?;
-    if !response.status().is_success() {
-        return Err(format!("CalDAV HTTP {}", response.status()));
+    let status = response.status();
+    if !status.is_success() {
+        // The server refused this request for its item, not for the login, the connection or its load.
+        let item = status.is_client_error() && !matches!(status.as_u16(), 401 | 403 | 407 | 408 | 429);
+        return Err(Failure { item, message: format!("CalDAV HTTP {status}") });
     }
     Ok(response)
 }
@@ -118,7 +146,7 @@ impl Dav<'_> {
         previous: Option<&Link>,
         old: Option<&Item>,
         fields: &str,
-    ) -> Result<(String, String), String> {
+    ) -> Result<(String, String), Failure> {
         let uid = format!("{:032x}@olivin", fastrand::u128(..));
         let url = self.account.member(&previous.map_or_else(|| format!("{uid}.ics"), |l| l.href.clone()))?;
         let body = caldav::calendar(&uid, old.map(|item| item.data.as_str()), fields, Utc::now());
@@ -150,6 +178,36 @@ struct Write {
     path: VaultPath,
     before: Option<String>,
     after: String,
+}
+
+/// The result of the requests of one sync.
+struct Synced {
+    /// The note writes and the whole new state, committed together.
+    writes: Vec<Write>,
+    /// The state with only what the server accepted (pushes, deletes), for when `writes` are not committed.
+    accepted: Option<Write>,
+    /// One line per item that was left as it is.
+    skipped: Vec<String>,
+    /// What ended the requests early.
+    error: Option<String>,
+}
+
+impl Synced {
+    /// Commits `writes`; when that fails, or the sync failed or was `refused`, only `accepted`.
+    fn finish(&self, vault: &Vault, refused: Option<String>) -> Result<(), String> {
+        let Some(error) = self.error.clone().or(refused).or_else(|| commit(vault, &self.writes).err()) else {
+            return Ok(());
+        };
+        if let Some(state) = &self.accepted {
+            commit(vault, std::slice::from_ref(state)).map_err(|e| format!("{error}; {e}"))?;
+        }
+        Err(error)
+    }
+
+    /// The report line of the skipped items, after `line`.
+    fn report(&self, line: String) -> String {
+        if self.skipped.is_empty() { line } else { format!("{line}; skipped {}", self.skipped.join("; ")) }
+    }
 }
 
 fn existing(vault: &Vault, path: &VaultPath) -> Result<Option<String>, String> {
@@ -277,7 +335,74 @@ impl Sync {
         Ok(target)
     }
 
-    async fn run(&self, password: &str) -> Result<Vec<Write>, String> {
+    /// Whether `task` at `to` is the synced note of `link`, that was at `from`: its fields are the synced ones, or
+    /// they are apart from a title that came from the file name.
+    fn same(from: &VaultPath, link: &Link, to: &VaultPath, task: &TaskNote) -> bool {
+        let synced = |t: &TaskNote| hash(t).is_ok_and(|h| h == link.hash);
+        synced(task) || task.title == to.stem() && synced(&TaskNote { title: from.stem().into(), ..task.clone() })
+    }
+
+    async fn act(
+        &self,
+        action: Action,
+        dav: &Dav<'_>,
+        remote: &BTreeMap<String, Item>,
+        state: &mut State,
+        accepted: &mut State,
+        writes: &mut Vec<Write>,
+    ) -> Result<(), Failure> {
+        let note = |p: &VaultPath| self.notes.get(p).cloned().ok_or("Missing task note");
+        // An item the server holds that cannot be read concerns that item only.
+        let read = |data: &str, task| {
+            caldav::read(data, task, self.zone).map_err(|message| Failure { item: true, message: message.into() })
+        };
+        match action {
+            Action::Pull { href, path, conflict } => {
+                let item = remote.get(&href).ok_or("Missing CalDAV item")?;
+                let mut task = path.as_ref().map(note).transpose()?.unwrap_or_default();
+                if conflict {
+                    task.title.push_str(" (conflict)");
+                    self.stage(writes, None, &task, path.as_ref())?;
+                }
+                task = read(&item.data, task)?;
+                self.identify(&mut task);
+                let p = self.stage(writes, path.as_ref(), &task, None)?;
+                state.insert(p, Link { href, etag: item.etag.clone(), hash: hash(&task)? });
+            }
+            Action::Archive(p) => {
+                let mut task = note(&p)?;
+                task.archived = true;
+                self.stage(writes, Some(&p), &task, None)?;
+                state.remove(&p);
+            }
+            Action::Push(p) => {
+                let link = state.get(&p).cloned();
+                let old = link.as_ref().and_then(|l| remote.get(&l.href));
+                if let Some(item) = old {
+                    read(&item.data, TaskNote::default())?;
+                }
+                let task = note(&p)?;
+                let (href, etag) = dav.push(link.as_ref(), old, &caldav::fields(&task)?).await?;
+                let link = Link { href, etag, hash: hash(&task)? };
+                accepted.insert(p.clone(), link.clone());
+                state.insert(p, link);
+            }
+            Action::Delete(p) => {
+                let link = state.get(&p).ok_or("Missing CalDAV link")?;
+                let url = self.account.member(&link.href)?;
+                send(dav.request(Method::DELETE, url).header(header::IF_MATCH, &link.etag)).await?;
+                state.remove(&p);
+                accepted.remove(&p);
+            }
+            Action::Forget(p) => {
+                state.remove(&p);
+                accepted.remove(&p);
+            }
+        }
+        Ok(())
+    }
+
+    async fn run(&self, password: &str) -> Result<Synced, String> {
         let path = VaultPath::new(".olivin/caldav.json").ok_or("Invalid state path")?;
         let before = existing(&self.vault, &path)?;
         let mut file =
@@ -302,6 +427,24 @@ impl Sync {
                 return Err("Synced file is no longer a task; check Task notes settings".into());
             }
         }
+        // A synced note that was renamed or moved keeps its link, when exactly one unlinked note is clearly it.
+        let mut moves = vec![];
+        for (from, link) in state.iter().filter(|(p, _)| !self.notes.contains_key(p)) {
+            let mut found = self
+                .notes
+                .iter()
+                .filter(|(to, t)| !t.archived && !state.contains_key(to) && Self::same(from, link, to, t));
+            if let (Some((to, _)), None) = (found.next(), found.next()) {
+                moves.push((from.clone(), to.clone()));
+            }
+        }
+        for (from, to) in &moves {
+            if moves.iter().filter(|(_, other)| other == to).count() == 1
+                && let Some(link) = state.remove(from)
+            {
+                state.insert(to.clone(), link);
+            }
+        }
         let local = self
             .notes
             .iter()
@@ -316,52 +459,37 @@ impl Sync {
         let dav = Dav { account: &self.account, password, client };
         let remote = dav.listing().await?;
         let mut writes = vec![];
-        let note = |p: &VaultPath| self.notes.get(p).cloned().ok_or("Missing task note");
+        let mut accepted = state.clone();
+        let mut skipped = vec![];
+        let mut error = None;
         for action in caldav::plan(&local, &remote, state) {
-            match action {
-                Action::Pull { href, path, conflict } => {
-                    let item = remote.get(&href).ok_or("Missing CalDAV item")?;
-                    let mut task = path.as_ref().map(note).transpose()?.unwrap_or_default();
-                    if conflict {
-                        task.title.push_str(" (conflict)");
-                        self.stage(&mut writes, None, &task, path.as_ref())?;
-                    }
-                    task = caldav::read(&item.data, task, self.zone)?;
-                    self.identify(&mut task);
-                    let p = self.stage(&mut writes, path.as_ref(), &task, None)?;
-                    state.insert(p, Link { href, etag: item.etag.clone(), hash: hash(&task)? });
+            let name = match &action {
+                Action::Pull { href, .. } => href.clone(),
+                Action::Push(p) | Action::Archive(p) | Action::Delete(p) | Action::Forget(p) => p.to_string(),
+            };
+            let staged = writes.len();
+            match self.act(action, &dav, &remote, state, &mut accepted, &mut writes).await {
+                Ok(()) => {}
+                Err(Failure { item: true, message }) => {
+                    writes.truncate(staged);
+                    skipped.push(format!("{name}: {message}"));
                 }
-                Action::Archive(p) => {
-                    let mut task = note(&p)?;
-                    task.archived = true;
-                    self.stage(&mut writes, Some(&p), &task, None)?;
-                    state.remove(&p);
-                }
-                Action::Push(p) => {
-                    let link = state.get(&p);
-                    let old = link.and_then(|l| remote.get(&l.href));
-                    if let Some(item) = old {
-                        caldav::read(&item.data, TaskNote::default(), self.zone)?;
-                    }
-                    let task = note(&p)?;
-                    let (href, etag) = dav.push(link, old, &caldav::fields(&task)?).await?;
-                    state.insert(p, Link { href, etag, hash: hash(&task)? });
-                }
-                Action::Delete(p) => {
-                    let link = state.remove(&p).ok_or("Missing CalDAV link")?;
-                    let url = self.account.member(&link.href)?;
-                    send(dav.request(Method::DELETE, url).header(header::IF_MATCH, link.etag)).await?;
-                }
-                Action::Forget(p) => {
-                    state.remove(&p);
+                Err(failure) => {
+                    error = Some(failure.message);
+                    break;
                 }
             }
         }
-        let after = serde_json::to_string_pretty(&file).map_err(|_| "Cannot encode CalDAV state")?;
-        if before.as_ref() != Some(&after) {
-            writes.push(Write { path, before, after });
-        }
-        Ok(writes)
+        let all = std::mem::take(state);
+        let mut encode = |notes: State| {
+            file.notes = notes;
+            let after = serde_json::to_string_pretty(&file).map_err(|_| "Cannot encode CalDAV state")?;
+            let write = Write { path: path.clone(), before: before.clone(), after };
+            Ok::<_, String>((before.as_ref() != Some(&write.after)).then_some(write))
+        };
+        writes.extend(encode(all)?);
+        let accepted = encode(accepted)?;
+        Ok(Synced { writes, accepted, skipped, error })
     }
 }
 
@@ -450,34 +578,33 @@ impl Workspace {
                 .enable_all()
                 .build()
                 .map_err(|_| "Cannot start CalDAV")?;
-            let writes = runtime.block_on(sync.run(&password))?;
-            Ok::<_, String>((sync, writes))
+            let synced = runtime.block_on(sync.run(&password))?;
+            Ok::<_, String>((sync, synced))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.tasks.caldav_running = false;
-                let (sync, writes) = match result {
+                let (sync, synced) = match result {
                     Ok(pair) => pair,
                     Err(e) => return this.report(e, cx),
                 };
-                if this.dav_account().as_ref() != Ok(&sync.account)
+                let refused = (this.dav_account().as_ref() != Ok(&sync.account)
                     || sync.notes != this.tasks.index.notes
-                    || writes
+                    || synced
+                        .writes
                         .iter()
-                        .any(|w| w.path.extension() == Some("md") && this.task_source(&w.path, cx) != w.before)
-                {
-                    return this.report("Tasks changed; retry CalDAV sync", cx);
+                        .any(|w| w.path.extension() == Some("md") && this.task_source(&w.path, cx) != w.before))
+                .then(|| "Tasks changed; retry CalDAV sync".to_owned());
+                if let Err(e) = synced.finish(&sync.vault, refused) {
+                    return this.report(synced.report(e), cx);
                 }
-                if let Err(e) = commit(&sync.vault, &writes) {
-                    return this.report(e, cx);
+                if manual || !synced.skipped.is_empty() {
+                    this.report(synced.report("CalDAV sync complete".into()), cx);
                 }
-                for write in writes.into_iter().filter(|w| w.path.extension() == Some("md")) {
+                for write in synced.writes.into_iter().filter(|w| w.path.extension() == Some("md")) {
                     this.disk_event(&write.path, cx);
                     this.saved_document(write.path, write.after, TabWrite::Written, cx);
-                }
-                if manual {
-                    this.report("CalDAV sync complete", cx);
                 }
             });
         })
