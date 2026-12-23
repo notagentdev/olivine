@@ -6,7 +6,7 @@ use gpui::{
 };
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_S, Theme, theme};
-use olivin_vault::Trash;
+use olivin_vault::{Trash, VaultEvent};
 
 use super::{Target, Workspace};
 use crate::modal::{self, Modal};
@@ -102,12 +102,13 @@ impl Workspace {
                 return;
             }
         }
-        let text = match self.session.vault().read(path) {
-            Ok(text) => text,
+        let bytes = match self.session.vault().read_bytes(path) {
+            Ok(bytes) => bytes,
             Err(error) => return self.report(format!("cannot copy {path}: {error}"), cx),
         };
         let Some(copy) = self.free_copy(path) else { return self.report(format!("cannot copy {path}"), cx) };
-        match self.session.create_new(&copy, &text) {
+        let created = self.session.vault().create_new_bytes(&copy, &bytes).map_err(|error| error.to_string());
+        match created.and_then(|()| self.session.apply(&VaultEvent::Changed(copy.clone())).map_err(|e| e.to_string())) {
             Ok(_) => self.opened(copy, cx, window),
             Err(error) => self.report(format!("cannot copy {path}: {error}"), cx),
         }
