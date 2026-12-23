@@ -273,6 +273,18 @@ fn missing_link_with_path_keeps_its_folder(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn template_folder_without_notes_reports_an_empty_list(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "keep"), ("Templates/image.png", "")]);
+    configure(&fixture, |config| config.templates.folder = VaultPath::new("Templates"));
+    let launch = Launch { open: vec!["note.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let ws = workspace(cx, &root);
+    command(cx, "Insert template");
+    assert_eq!(status(cx, &ws).as_deref(), Some("No templates found in the templates folder"));
+    assert_eq!(text(cx, &ws).as_deref(), Some("keep"));
+}
+
+#[gpui::test]
 fn template_list_does_not_create_notes(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("note.md", ""), ("Templates/example.md", "example")]);
     configure(&fixture, |config| config.templates.folder = VaultPath::new("Templates"));
@@ -285,6 +297,13 @@ fn template_list_does_not_create_notes(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-enter");
     repaint(cx);
     assert!(!fixture.root.join("missing.md").exists());
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    command(cx, "Insert template");
+    std::fs::remove_file(fixture.root.join("Templates").join("example.md")).unwrap();
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    assert!(status(cx, &workspace).unwrap().contains("example.md"));
     assert_eq!(text(cx, &workspace).as_deref(), Some(""));
 }
 

@@ -118,6 +118,37 @@ fn drop_external_files_and_internal_note(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_dropped_note_with_invalid_utf8_reports_the_error_without_a_broken_link(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "original")]);
+    let launch = Launch { open: vec!["note.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    let bad = fixture.root.join("bad.md");
+    std::fs::write(&bad, [0xff]).unwrap();
+    let editor = cx.read(|app| workspace.read(app).note_for_test().unwrap().clone());
+    editor.update(cx, |_, cx| cx.emit(olivin_editor::EditorEvent::Dropped(vec![bad])));
+    repaint(cx);
+    assert!(status(cx, &workspace).unwrap().starts_with("bad.md:"));
+    assert_eq!(text(cx, &workspace).as_deref(), Some("original"));
+}
+
+#[gpui::test]
+fn a_blocked_attachment_folder_does_not_insert_a_link(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("note.md", "original"), ("assets", "file")]);
+    save_place(&fixture, AttachmentPlace::Folder(VaultPath::new("assets").unwrap()));
+    let launch = Launch { open: vec!["note.md".into()], ..opening(&fixture) };
+    let (root, cx) = start(cx, &fixture, launch);
+    let workspace = workspace(cx, &root);
+    workspace.update(cx, |ws, cx| {
+        let attachment = olivin_editor::Attachment { name: "picture.png".into(), bytes: vec![0] };
+        let editor = ws.note_for_test().unwrap().clone();
+        ws.pasted_attachment(&editor, &ws.active_note().unwrap(), &attachment, cx);
+    });
+    assert!(status(cx, &workspace).unwrap().starts_with("picture.png:"));
+    assert_eq!(text(cx, &workspace).as_deref(), Some("original"));
+}
+
+#[gpui::test]
 fn drop_folder_and_missing_file_report_errors(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("note.md", "")]);
     let launch = Launch { open: vec!["note.md".into()], ..opening(&fixture) };

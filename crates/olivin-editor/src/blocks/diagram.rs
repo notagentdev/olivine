@@ -89,6 +89,30 @@ pub(crate) struct State {
     renders: usize,
 }
 
+#[test]
+fn collapsed_diagrams_survive_until_their_source_changes() {
+    let source = "```mermaid\ngraph TD\n```\n\n```mermaid\ngraph LR\n```";
+    let mut buffer = Buffer::new(source.into());
+    let syntax = olivin_markdown::syntax::syntax(source);
+    let mut state = State::default();
+    state.advance(&buffer);
+    state.begin();
+    for (index, line) in syntax.lines.iter().enumerate().filter(|(_, l)| l.kind == LineKind::Fence) {
+        state.fence(&syntax, source, index, line);
+    }
+    state.begin();
+    state.end(std::slice::from_ref(&(0..source.len())));
+    assert_eq!(state.blocks.len(), 2);
+    let second = source.rfind("```mermaid").unwrap();
+    buffer.replace_range(second - 1..second + 3, "");
+    state.advance(&buffer);
+    assert_eq!(state.blocks.keys().copied().collect::<Vec<_>>(), [0]);
+    buffer.insert("a");
+    buffer.insert("b");
+    state.advance(&buffer);
+    assert!(state.blocks.is_empty(), "missed edits invalidate the whole cache");
+}
+
 impl State {
     pub(crate) fn configure(&mut self, width: Pixels, editor_scale: f32, device_scale: f32, cx: &App) {
         let colors = olivin_ui::theme(cx);

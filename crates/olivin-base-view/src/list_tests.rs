@@ -1,4 +1,4 @@
-use gpui::{TestAppContext, px};
+use gpui::{ScrollDelta, ScrollWheelEvent, TestAppContext, point, px};
 use olivin_bases::expr::Value;
 use olivin_bases::model::View;
 
@@ -40,4 +40,34 @@ fn markers_separator_and_indented_properties(cx: &mut TestAppContext) {
     assert_eq!(indent.size.height, px(24.));
     assert_eq!(indent.top() - entry.top(), px(28.));
     assert!(material.left() > title.left() + px(24.));
+}
+
+#[gpui::test]
+fn grouped_list_reserves_heading_space_above_first_row(cx: &mut TestAppContext) {
+    let mut data = result(&["title"], vec![row("A.md", vec![Value::Text("A".into())])]);
+    data.grouped = true;
+    let (_base, cx) = open(View { kind: Some("list".into()), ..View::default() }, data, cx);
+    assert!(cx.debug_bounds("base-list-row:0").unwrap().top() >= px(32.));
+}
+
+#[gpui::test]
+fn frame_builds_only_visible_rows(cx: &mut TestAppContext) {
+    let view = View { kind: Some("list".into()), ..View::default() };
+    let rows = (0..10_000).map(|i| row(&format!("{i}.md"), vec![Value::Text(format!("Line {i}"))])).collect();
+    let (base, cx) = open(view, result(&["title"], rows), cx);
+    assert!(cx.debug_bounds("base-list-row:0").is_some());
+    assert!(cx.debug_bounds("base-list-row:9999").is_none());
+    assert!(cx.update(|_, cx| base.read(cx).list.drawn.get()) < 60);
+    let position = point(px(450.), px(250.));
+    for _ in 0..12 {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+            ..Default::default()
+        });
+        paint(&base, cx);
+    }
+    assert!(cx.debug_bounds("base-list-row:100").is_some());
+    assert!(cx.debug_bounds("base-list-row:9999").is_none());
+    assert!(cx.update(|_, cx| base.read(cx).list.drawn.get()) < 60);
 }

@@ -96,6 +96,12 @@ impl Workspace {
         let target = tab.target.clone();
         let view = match &tab.kind {
             TabKind::Note(view) => Some((TabKind::Note(self.copy_note(view, cx)), tab.save.clone())),
+            TabKind::Kanban(_) => {
+                let Some(path) = target.path() else { return };
+                let Some(text) = self.note_memory(path, cx).map(str::to_owned) else { return };
+                let save = tab.save.clone();
+                self.kanban_view_for(path, &text, window, cx).map(|view| (TabKind::Kanban(view), save))
+            }
             TabKind::Parked if target.path().is_some_and(|path| path.kind() == FileKind::Note) => {
                 self.build_view(&target, true, window, cx)
             }
@@ -112,8 +118,15 @@ impl Workspace {
             (editor.text().to_owned(), editor.mode(), editor.scroll_top(), editor.folds());
         cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
+            editor.set_code_font(self.code_family(), cx);
             editor.set_mode(mode, cx);
             editor.set_options(self.editor_options, cx);
+            editor.set_scale(self.note_scale(), cx);
+            editor.set_properties_hidden(self.properties_hidden, cx);
+            editor.set_tab_width(self.indent_visual_width, cx);
+            editor.set_strict_line_breaks(self.strict_line_breaks, cx);
+            editor.set_html_paste(self.html_source(cx), cx);
+            editor.set_vim_keys(self.vim_keys, cx);
             editor.set_folds(&folds, cx);
             editor.set_scroll_top(scroll, cx);
             editor
@@ -245,6 +258,7 @@ mod tests {
     fn splice_endpoints_are_grapheme_boundaries() {
         for (old, new, range, replacement) in [
             ("abc", "abxc", 2..2, "x"),
+            ("xé!", "xĩ!", 1..3, "ĩ"),
             ("axc", "abc", 1..2, "b"),
             ("one é two", "one ê two", 4..6, "ê"),
             ("xy\u{301}z", "xa\u{301}z", 1..4, "a\u{301}"),

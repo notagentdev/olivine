@@ -52,6 +52,8 @@ const NOTE_CHROME: Pixels = px(44.);
 pub enum Embed {
     /// A picture on disk.
     Image(PathBuf),
+    /// A picture from an in-memory document.
+    ImageBytes(Arc<[u8]>),
     /// A note: its name, and the text to draw, cut to the section the link asks
     /// for.
     Note { name: String, text: String },
@@ -75,6 +77,7 @@ pub enum WebPicture {
 pub struct State {
     html_images: crate::html::Images,
     markdown_images: crate::html::Offsets,
+    markdown_links: MarkdownLinks,
     web_sources: Vec<String>,
     web_version: u64,
     web_answers: HashMap<String, WebPicture>,
@@ -87,6 +90,7 @@ pub struct State {
     placed: HashMap<usize, Placed>,
     /// The size every picture has on disk: `None` for one that does not load.
     pictures: HashMap<PathBuf, Option<Size<Pixels>>>,
+    memory: HashMap<usize, MemoryPicture>,
     picture_files: HashMap<PathBuf, Option<(u64, SystemTime)>>,
     /// An estimate per resolved answer, and a measurement per displayed site.
     estimates: HashMap<usize, Pixels>,
@@ -98,6 +102,56 @@ pub struct State {
     revision: u64,
     /// The embeds the text had last: what an edit compares against.
     links: Option<Vec<Link>>,
+}
+
+/// The indexing parser and the display syntax do not expose the same links.
+/// Keep the indexing parser's links until an edit may have changed them.
+#[derive(Default)]
+struct MarkdownLinks {
+    version: u64,
+    links: Vec<Link>,
+    #[cfg(test)]
+    parses: usize,
+}
+
+impl MarkdownLinks {
+    fn update(&mut self, buffer: &crate::Buffer, has_images: bool) -> &[Link] {
+        let version = buffer.version();
+        if self.version != version {
+            let edit = buffer.last_edit.as_ref().filter(|_| self.version + 1 == version && self.version != 0);
+            if !has_images {
+                self.links.clear();
+            } else if let Some((new, old)) = edit.filter(|(new, old)| !may_change_links(buffer.text(), new, old)) {
+                let old_end = new.start + old.len();
+                for link in self.links.iter_mut().filter(|link| link.range.start >= old_end) {
+                    link.range = (link.range.start - old_end + new.end)..(link.range.end - old_end + new.end);
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    self.parses += 1;
+                }
+                self.links = links_of(buffer.text());
+            }
+            self.version = version;
+        }
+        &self.links
+    }
+}
+
+fn may_change_links(text: &str, new: &Range<usize>, removed: &str) -> bool {
+    let (Some(before), Some(after)) = (text.get(..new.start), text.get(new.end..)) else { return true };
+    let prefix = before.rsplit_once('\n').map_or(before, |(_, prefix)| prefix);
+    let suffix = after.split_once('\n').map_or(after, |(suffix, _)| suffix);
+    let touches_marker = |lines: &str| {
+        lines.lines().any(|line| {
+            let line = line.trim_start();
+            // Delimiters can hide or reveal embeds on lines the edit did not touch.
+            line.contains("![") || line.starts_with("```") || line.starts_with("~~~") || line.trim_end() == "---"
+        })
+    };
+    let lines = new.start - prefix.len()..new.end + suffix.len();
+    text.get(lines).is_none_or(touches_marker) || touches_marker(&[prefix, removed, suffix].concat())
 }
 
 /// What a line of this kind draws in place of its text or below it.
@@ -115,6 +169,11 @@ struct Placed {
     inset: Pixels,
 }
 
+struct MemoryPicture {
+    image: Arc<gpui::Image>,
+    size: Option<Size<Pixels>>,
+}
+
 /// What a line of this kind draws.
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
@@ -122,6 +181,7 @@ enum Kind {
     Missing,
     /// A picture on disk.
     Picture(PathBuf),
+    Memory(usize),
     /// A picture from the web, with a file if the host found one.
     Web(Option<PathBuf>),
     /// An embedded note.
@@ -170,6 +230,30 @@ impl State {
     pub(crate) fn set_mode(&self, mode: Mode, cx: &mut App) {
         for (_, live) in self.live.values() {
             live.set_mode(mode, cx);
+        }
+    }
+
+    pub(crate) fn set_code_font(&self, family: &Option<gpui::SharedString>, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_code_font(family.clone(), cx));
+        }
+    }
+
+    pub(crate) fn set_tab_width(&self, width: u8, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_tab_width(width, cx));
+        }
+    }
+
+    pub(crate) fn set_html_paste(&self, source: &Option<crate::HtmlSource>, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_html_paste(source.clone(), cx));
+        }
+    }
+
+    pub(crate) fn set_strict_line_breaks(&self, strict: bool, cx: &mut App) {
+        for (_, live) in self.live.values() {
+            live.view.update(cx, |child, cx| child.set_strict_line_breaks(strict, cx));
         }
     }
 
@@ -302,6 +386,7 @@ pub(crate) fn own_span(
         Some((_, embed)) => {
             let kind = match embed {
                 Embed::Image(path) => Kind::Picture(path.clone()),
+                Embed::ImageBytes(_) => Kind::Memory(answer_index(state, target)?),
                 Embed::Note { .. } => Kind::Note,
                 Embed::File { .. } => Kind::File,
                 Embed::View(view) => Kind::View(view.clone()),
@@ -321,8 +406,12 @@ pub(crate) fn own_span(
     let size = match &kind {
         Kind::View(view) => size(available, view.height),
         Kind::Note => size(available, state.note_height(answer_index(state, target)?, target, line.range.start)?),
-        Kind::Picture(path) | Kind::Web(Some(path)) => {
-            let intrinsic = state.pictures.get(path).copied().flatten();
+        Kind::Picture(_) | Kind::Web(Some(_)) | Kind::Memory(_) => {
+            let intrinsic = match &kind {
+                Kind::Picture(path) | Kind::Web(Some(path)) => state.pictures.get(path).copied().flatten(),
+                Kind::Memory(index) => state.memory.get(index).and_then(|picture| picture.size),
+                _ => None,
+            };
             picture(width.map(|width| px(width as f32)), height.map(|height| px(height as f32)), intrinsic, available)
                 .unwrap_or_else(|| size(available, BOX))
         }
@@ -357,6 +446,19 @@ pub fn paint(line: &Line, state: &mut State, stage: Stage, painted: &mut Painted
     let bounds = placed.bounds(own);
     match &placed.kind {
         Kind::Picture(path) | Kind::Web(Some(path)) => paint_picture(state, painted, &placed, path, bounds),
+        Kind::Memory(index) => {
+            if let Some(picture) = state.memory.get_mut(index)
+                && let Some(data) = picture.image.clone().use_render_image(painted.window, painted.cx)
+            {
+                if picture.size.is_none() {
+                    picture.size = Some(intrinsic_size(&data));
+                    painted.cx.notify(painted.window.current_view());
+                }
+                let _ = painted.window.paint_image(bounds, Corners::all(RADIUS_S), data, 0, false);
+            } else {
+                paint_box(painted, &placed, bounds);
+            }
+        }
         Kind::Note => paint_note(painted, &placed, bounds, state.focused == Some(line.range.start)),
         Kind::View(_) => {}
         _ => paint_box(painted, &placed, bounds),
@@ -510,13 +612,20 @@ impl Editor {
     /// Every embed of the text, in the order it appears and each one once: the
     /// target of `![[Note]]` and of `![alt](pic.png)`, never a link to the web.
     pub fn embeds(&self) -> Vec<Link> {
-        let mut links = links_of(self.text());
+        let mut state = self.state.borrow_mut();
+        let state = &mut state.embed;
+        let has_images = !state.markdown_images.starts(&self.buffer, b"![").is_empty();
+        let mut links = state.markdown_links.update(&self.buffer, has_images).to_vec();
         if self.input.is_none() && !self.passages.is_child() {
-            let mut state = self.state.borrow_mut();
-            let starts = state.embed.html_images.starts(&self.buffer);
+            let starts = state.html_images.starts(&self.buffer);
             self.layout.borrow_mut().html_links(self.text(), starts, &mut links);
         }
         links
+    }
+
+    #[cfg(test)]
+    pub(crate) fn markdown_embed_parses(&self) -> usize {
+        self.state.borrow().embed.markdown_links.parses
     }
 
     /// The addresses of Markdown, wiki and HTML pictures, in text order, each once.
@@ -618,6 +727,17 @@ impl Editor {
             .collect();
         state.names = names;
         state.has_views = embeds.iter().any(|(_, embed)| matches!(embed, Embed::View(_)));
+        state.memory.clear();
+        for (index, (_, embed)) in embeds.iter().enumerate() {
+            if let Embed::ImageBytes(bytes) = embed {
+                let format = image::guess_format(bytes)
+                    .ok()
+                    .and_then(|f| gpui::ImageFormat::from_mime_type(f.to_mime_type()))
+                    .unwrap_or(gpui::ImageFormat::Svg);
+                let image = Arc::new(gpui::Image::from_bytes(format, bytes.to_vec()));
+                state.memory.insert(index, MemoryPicture { image, size: None });
+            }
+        }
         state.embeds = embeds;
         state.revision = state.revision.wrapping_add(1);
         for (target, live) in state.live.values() {
@@ -635,19 +755,53 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
+        let (previous_version, previous_web) = {
+            let state = self.state.borrow();
+            (state.embed.markdown_links.version, state.embed.web_sources.clone())
+        };
         let links = self.embeds();
-        let previous_web = self.state.borrow().embed.web_sources.clone();
         let web = self.web_pictures();
         let mut state = self.state.borrow_mut();
-        if previous_web == web && state.embed.links.as_deref().unwrap_or_default() == links.as_slice() {
+        let embed = &mut state.embed;
+        let previous = embed.links.as_deref().unwrap_or_default();
+        let changed = previous_web != web
+            || previous.len() != links.len()
+            || previous
+                .iter()
+                .zip(&links)
+                .any(|(one, other)| !same(one, other) || one.alias != other.alias || one.embed != other.embed);
+        embed.links = Some(links);
+        if !changed {
+            if previous_version + 1 == self.buffer.version()
+                && let Some(splice) = &self.buffer.last_splice
+            {
+                let (old, inserted) = splice.change();
+                remap_sites(&mut embed.placed, self.text(), old, inserted);
+                remap_sites(&mut embed.heights, self.text(), old, inserted);
+            }
             return;
         }
-        state.embed.links = Some(links);
-        state.embed.placed.clear();
-        state.embed.heights.clear();
+        embed.placed.clear();
+        embed.heights.clear();
         drop(state);
         cx.emit(EditorEvent::EmbedsChanged);
     }
+}
+
+fn remap_sites<T>(sites: &mut HashMap<usize, T>, text: &str, old: &Range<usize>, inserted: usize) {
+    if sites.is_empty() || (old.is_empty() && inserted == 0) {
+        return;
+    }
+    *sites = std::mem::take(sites)
+        .into_iter()
+        .filter_map(|(start, site)| {
+            if start < old.start {
+                return Some((start, site));
+            }
+            let moved = start.checked_sub(old.end)? + old.start + inserted;
+            (moved == 0 || text.as_bytes().get(moved - 1) == Some(&b'\n')).then_some((moved, site))
+        })
+        .collect();
 }
 
 pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html: &[usize]) -> Vec<String> {
@@ -671,12 +825,6 @@ pub(crate) fn web_sources(syntax: &Syntax, text: &str, markdown: &[usize], html:
 
 /// The embeds of `text`, in the order it appears, each one once.
 fn links_of(text: &str) -> Vec<Link> {
-    // shortcut: a note that embeds something is read whole again after every
-    // edit, because the syntax cache of the layout keeps no links; read only the
-    // lines an edit touched if typing in such a note ever gets slow.
-    if !text.contains("![") {
-        return Vec::new();
-    }
     let mut links: Vec<Link> = Vec::new();
     for link in olivin_markdown::parse(text).links {
         if !link.embed || is_web(&link.target) || links.iter().any(|seen| same(seen, &link)) {
@@ -701,13 +849,14 @@ fn image<'a>(syntax: &'a Syntax, line: &Line) -> Option<&'a Span> {
 /// written, or its note without the heading its section is in.
 impl State {
     pub(crate) fn supports_html(&self, target: &str) -> bool {
-        !self.nested && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_)))))
+        !self.nested
+            && (is_web(target) || matches!(answer_of(self, target), Some((_, Embed::Image(_) | Embed::ImageBytes(_)))))
     }
 
     #[cfg(test)]
     pub(crate) fn html_picture_size(&self, start: usize) -> Option<Size<Pixels>> {
         let placed = self.placed.get(&start)?;
-        matches!(placed.kind, Kind::Picture(_)).then_some(placed.size)
+        matches!(placed.kind, Kind::Picture(_) | Kind::Memory(_)).then_some(placed.size)
     }
 }
 
@@ -742,7 +891,7 @@ fn box_text(embed: &Embed) -> &str {
     match embed {
         Embed::Image(path) => path.file_name().and_then(|name| name.to_str()).unwrap_or_default(),
         Embed::Note { name, .. } | Embed::File { name } => name,
-        Embed::View(_) => "",
+        Embed::View(_) | Embed::ImageBytes(_) => "",
     }
 }
 
@@ -789,6 +938,11 @@ fn box_line(
     lines.pop().unwrap_or_default()
 }
 
+fn intrinsic_size(data: &gpui::RenderImage) -> Size<Pixels> {
+    let Size { width, height } = data.size(0);
+    size(px(width.0 as f32), px(height.0 as f32))
+}
+
 /// Paints the picture of an embed, or the box with its name while it loads or
 /// when it does not load at all.
 fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, path: &Path, bounds: Bounds<Pixels>) {
@@ -810,8 +964,7 @@ fn paint_picture(state: &mut State, painted: &mut Painted<'_>, placed: &Placed, 
     // The size of the picture on disk is the height of its line, until the note
     // asks for one: the frame that learns it asks for another.
     if !state.pictures.contains_key(path) {
-        let Size { width, height } = data.size(0);
-        state.pictures.insert(path.to_path_buf(), Some(size(px(width.0 as f32), px(height.0 as f32))));
+        state.pictures.insert(path.to_path_buf(), Some(intrinsic_size(&data)));
         painted.cx.notify(painted.window.current_view());
     }
     let _ = painted.window.paint_image(bounds, Corners::all(RADIUS_S), data, 0, false);
@@ -921,6 +1074,13 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_with_no_area_keeps_its_placeholder() {
+        let intrinsic = Some(size(px(400.), px(100.)));
+        assert_eq!(picture(Some(px(0.)), None, intrinsic, px(700.)), None);
+        assert_eq!(picture(None, Some(px(-1.)), intrinsic, px(700.)), None);
+    }
+
+    #[test]
     fn a_picture_is_drawn_at_the_size_its_note_asks_for() {
         let column = px(700.);
         assert_eq!(
@@ -961,6 +1121,20 @@ mod tests {
         let targets: Vec<&str> = links.iter().map(|link| link.target.as_str()).collect();
         assert_eq!(targets, ["a.png", "b.png", "Note"]);
         assert_eq!(links.get(2).and_then(|link| link.heading.clone()), Some("Part".to_owned()));
+    }
+
+    #[test]
+    fn edits_to_fence_delimiters_can_change_embeds_on_untouched_lines() {
+        for (fence, body) in [("```", "![[hidden]]\n```"), ("---", "![[hidden]]\n---")] {
+            let mut buffer = crate::Buffer::new(format!("{fence}\n{body}\n![[visible]]"));
+            let mut links = MarkdownLinks::default();
+            assert_eq!(links.update(&buffer, true).first().unwrap().target, "visible");
+            assert!(buffer.replace_range(0..3, "plain"));
+            let edited = links.update(&buffer, true);
+            assert_eq!(edited.first().unwrap().target, "hidden");
+            assert!(buffer.replace_range(0..5, fence));
+            assert_eq!(links.update(&buffer, true).first().unwrap().target, "visible");
+        }
     }
 
     #[test]

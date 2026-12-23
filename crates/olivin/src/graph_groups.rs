@@ -277,10 +277,15 @@ pub(crate) fn keep_matching(graph: GraphData, notes: &BTreeSet<String>) -> Graph
             }
         }
     }
+    keep_nodes(graph, kept)
+}
+
+/// Removes unwanted nodes and remaps edges to the remaining indices.
+pub(crate) fn keep_nodes(graph: GraphData, kept: Vec<bool>) -> GraphData {
     let mut index: Vec<Option<u32>> = Vec::with_capacity(kept.len());
     let mut nodes = Vec::new();
-    for (node, keep) in graph.nodes.into_iter().zip(&kept) {
-        index.push(if *keep {
+    for (node, keep) in graph.nodes.into_iter().zip(kept) {
+        index.push(if keep {
             nodes.push(node);
             Some(nodes.len() as u32 - 1)
         } else {
@@ -340,6 +345,36 @@ mod tests {
         let mut graph = loaded(root);
         assert!(graph.set(settings), "the settings are new");
         graph.write().expect("a write is waiting").run().expect("the settings are written");
+    }
+
+    #[test]
+    fn a_late_write_cannot_overwrite_a_newer_generation() {
+        let (dir, _) = temporary();
+        let mut file = loaded(dir.path());
+        let mut value = settings();
+        file.set(&value);
+        file.touch();
+        let old = file.write().unwrap();
+        value.term = "β".into();
+        file.set(&value);
+        file.touch();
+        file.write().unwrap().run().unwrap();
+        old.run().unwrap();
+        assert_eq!(loaded(dir.path()).settings(), value);
+    }
+
+    #[test]
+    fn failed_replacement_removes_the_temporary_graph_file_and_can_retry() {
+        let (dir, path) = temporary();
+        let mut file = loaded(dir.path());
+        file.set(&settings());
+        file.touch();
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(file.write().unwrap().run().is_err());
+        assert!(!path.with_extension("json.tmp").exists());
+        std::fs::remove_dir(path).unwrap();
+        file.write().unwrap().run().unwrap();
+        assert_eq!(loaded(dir.path()).settings(), settings());
     }
 
     #[test]

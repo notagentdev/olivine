@@ -19,7 +19,7 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_S, Theme, icon, icon_button, the
 use olivin_vault::{Entry, Vault};
 use serde_json::{Map, Value};
 
-use super::{Tab, Target, Workspace, composer};
+use super::{PanelKind, Tab, Target, Workspace, composer};
 use crate::graph_bar::GraphMode;
 use crate::named;
 use crate::sidebar::menu_at;
@@ -243,7 +243,11 @@ impl List {
     fn items_of(&self, path: &[usize]) -> Option<&[Bookmark]> {
         let mut items: &[Bookmark] = &self.items;
         for index in path {
-            items = &items.get(*index)?.items;
+            let item = items.get(*index)?;
+            if !item.kind.group() {
+                return None;
+            }
+            items = &item.items;
         }
         Some(items)
     }
@@ -252,7 +256,13 @@ impl List {
         fn step<'a>(items: &'a mut Vec<Bookmark>, path: &[usize]) -> Option<&'a mut Vec<Bookmark>> {
             match path.split_first() {
                 None => Some(items),
-                Some((index, rest)) => step(&mut items.get_mut(*index)?.items, rest),
+                Some((index, rest)) => {
+                    let item = items.get_mut(*index)?;
+                    if !item.kind.group() {
+                        return None;
+                    }
+                    step(&mut item.items, rest)
+                }
             }
         }
         step(&mut self.items, path)
@@ -413,7 +423,7 @@ pub(super) struct BookmarksPanel {
     missing: HashSet<VaultPath>,
     rows: Rc<Vec<Row>>,
     scroll: UniformListScrollHandle,
-    focus: FocusHandle,
+    pub(super) focus: FocusHandle,
     /// Where the panel was last drawn, in window coordinates.
     area: Rc<RefCell<Bounds<Pixels>>>,
     /// The bookmark whose menu is open, and where the menu sits.
@@ -709,11 +719,18 @@ impl BookmarksPanel {
 
     /// Moves the bookmark at `from` to `place`; false when it cannot.
     fn moved(&mut self, from: &[usize], place: &Place) -> bool {
+        let Some((last, source_parent)) = from.split_last() else { return false };
         let (parent, index) = place.position();
-        let mut parent = parent.to_vec();
-        adjust(&mut parent, from);
-        if self.list.items_of(&parent).is_none() {
+        if parent.starts_with(from) || self.list.items_of(parent).is_none() {
             return false;
+        }
+        let index = index.map(|index| index - usize::from(parent == source_parent && *last < index));
+        let mut parent = parent.to_vec();
+        if parent.starts_with(source_parent)
+            && let Some(sibling) = parent.get_mut(source_parent.len())
+            && *sibling > *last
+        {
+            *sibling -= 1;
         }
         let Some(item) = self.list.take(from) else { return false };
         let Some(items) = self.list.items_of_mut(&parent) else { return false };
@@ -762,16 +779,6 @@ fn collect(items: &[Bookmark], missing: &HashSet<VaultPath>, path: &mut Vec<usiz
     }
 }
 
-/// The step the removal at `from` takes away from `path`: its first one that differs.
-fn adjust(path: &mut [usize], from: &[usize]) {
-    let step = from.iter().zip(path.iter()).take_while(|(a, b)| a == b).count();
-    if let (Some(after), Some(at)) = (from.get(step), path.get_mut(step))
-        && *after < *at
-    {
-        *at -= 1;
-    }
-}
-
 /// Where `path` is once `from` is at `to`; `None` when `path` is not at or below `from`.
 fn relocated(path: &VaultPath, from: &VaultPath, to: &VaultPath) -> Option<VaultPath> {
     if path == from {
@@ -800,6 +807,7 @@ impl Render for BookmarksPanel {
                 .into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .px(px(PADDING))
@@ -810,6 +818,7 @@ impl Render for BookmarksPanel {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("bookmarks-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()
@@ -996,9 +1005,7 @@ impl Workspace {
                 self.sidebar.update(cx, |sidebar, cx| sidebar.reveal(path, cx));
             }
             BookmarksEvent::Open(Kind::Search(query)) => {
-                if self.search.is_none() {
-                    self.toggle_search(window, cx);
-                }
+                self.show_panel(PanelKind::Search, window, cx);
                 if let Some(search) = self.search.clone() {
                     search.update(cx, |search, cx| search.set_query(query.clone(), cx));
                 }
@@ -1024,10 +1031,7 @@ impl Workspace {
 
     /// Takes the place of the file tree (and of the search panel) and gets the keys.
     pub(super) fn show_bookmarks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dismiss_search(window, cx);
-        self.bookmarks_shown = true;
-        window.focus(&self.bookmarks.read(cx).focus);
-        cx.notify();
+        self.show_panel(PanelKind::Bookmarks, window, cx);
     }
 
     /// Tells the tree which files are bookmarked and the panel which of them are gone.
@@ -1053,7 +1057,9 @@ impl Workspace {
                 GraphMode::Vault => self.bookmark(Kind::Graph, cx),
                 GraphMode::Note => self.report("The graph of a note cannot be bookmarked", cx),
             },
-            Some(Target::Empty | Target::Web(_)) | None => self.report("Only a file can be bookmarked", cx),
+            Some(Target::Empty | Target::Web(_) | Target::Panel(_) | Target::Terminal(_) | Target::Tasks(_)) | None => {
+                self.report("Only a file can be bookmarked", cx)
+            }
         }
     }
 
@@ -1153,6 +1159,6 @@ impl Workspace {
     }
 
     pub(crate) fn bookmarks_shown_for_test(&self) -> bool {
-        self.bookmarks_shown
+        self.panel_shown(PanelKind::Bookmarks)
     }
 }

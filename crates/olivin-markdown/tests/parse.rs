@@ -220,6 +220,49 @@ fn table_of_small_inputs() {
 }
 
 #[test]
+fn wiki_embeds_keep_aliases_and_local_fragments() {
+    for (source, target, heading, alias) in [
+        ("![[图.png|300x200]]", "图.png", None, Some("300x200")),
+        ("![[书#章节]]", "书", Some("章节"), None),
+        ("![[ 书 # ^a-2 | 📚 ]]", "书", Some("^a-2"), Some("📚")),
+        ("![[#本页]]", "", Some("本页"), None),
+        ("![[#^local|这里]]", "", Some("^local"), Some("这里")),
+    ] {
+        assert_eq!(parse(source).links, [w(source, target, heading, alias, true)]);
+    }
+}
+
+#[test]
+fn markdown_embeds_split_fragments_before_decoding_literal_hashes() {
+    let source = r#"![图 [1]](<%E4%B9%A6%23 1.png#Part A> "title")"#;
+    assert_eq!(parse(source).links, [m(source, "书# 1.png", Some("Part A"), Some("图 [1]"), true)]);
+    let local = "![](#^here)";
+    assert_eq!(parse(local).links, [m(local, "", Some("^here"), None, true)]);
+    assert!(parse("![remote](<git+ssh://server/a b>)").links.is_empty());
+}
+
+#[test]
+fn escaped_closing_brackets_do_not_end_a_markdown_link() {
+    let source = r"[a\]b](doc\).md)";
+    assert_eq!(parse(source).links, [m(source, r"doc\).md", None, Some(r"a\]b"), false)]);
+}
+
+#[test]
+fn shorter_or_mismatched_fences_do_not_reveal_links() {
+    let text = "````md\r\n```\r\n![[hidden]]\r\n~~~~\r\n[x](y)\r\n```` tail\r\n# hidden #tag\r\n`````\r\n[[shown]]";
+    let visible = link(LinkKind::Wiki, text, "[[shown]]", "shown", None, None, false);
+    assert_eq!(parse(text), parsed(None, &[], &[], vec![visible], vec![]));
+}
+
+#[test]
+fn unterminated_front_matter_cannot_override_the_body_title() {
+    let text = "---\r\ntitle: wrong\r\naliases: [bad\r\n# C# 与 😀 ###  \r\n[[书]] #记";
+    let visible = link(LinkKind::Wiki, text, "[[书]]", "书", None, None, false);
+    let heading = h(1, "C# 与 😀", at(text, "# C#"));
+    assert_eq!(parse(text), parsed(Some("C# 与 😀"), &[], &["记"], vec![visible], vec![heading]));
+}
+
+#[test]
 fn offsets_are_byte_offsets_of_the_original_text() {
     let text = "äöü [[Note]]";
     let note = parse(text);

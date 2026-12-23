@@ -1,0 +1,18 @@
+[package]
+name = "olivin-kanban"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+olivin-core.workspace = true
+olivin-markdown.workspace = true
+pulldown-cmark = { version = "0.13.6", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng = "0.10"

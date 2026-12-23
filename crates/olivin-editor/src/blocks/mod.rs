@@ -532,6 +532,15 @@ pub struct Click {
     pub offset: usize,
 }
 
+pub(crate) fn list_item_at(syntax: &Syntax, offset: usize) -> bool {
+    line_at(syntax, offset).is_some_and(|line| {
+        let owner = owner_of(syntax, line);
+        let owner = if owner == Owner::Embed && !line.prefix.is_empty() { container_owner(line) } else { owner };
+        owner == Owner::List
+            && line.prefix.iter().any(|prefix| matches!(prefix, Prefix::Item { marker, .. } if !marker.is_empty()))
+    })
+}
+
 /// What the keys do while the caret is in `offset` (place 3). `text` is the
 /// note, for the block that writes a whole line back after a key.
 pub fn keys(
@@ -892,6 +901,15 @@ mod tests {
 
     fn line_text(text: &str, index: usize) -> &str {
         text.split('\n').nth(index).unwrap_or_default()
+    }
+
+    #[test]
+    fn missing_lines_have_no_extent_or_caret_restrictions() {
+        let syntax = syntax("word");
+        assert_eq!(block(&syntax, 0), 0..4);
+        assert_eq!(block(&syntax, 1), 0..0);
+        assert!(!strip(&syntax, 1, &caret(0)));
+        assert_eq!(allowed(&syntax, &mut State::default(), 0, 9, Mode::LivePreview), 9);
     }
 
     #[test]

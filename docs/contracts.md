@@ -558,7 +558,7 @@ impl Workspace {
     pub fn open_graph(&mut self, window: &mut Window, cx: &mut Context<Self>);
     pub fn save_all(&mut self, cx: &mut Context<Self>);
 }
-pub enum WorkspaceEvent { CloseVault }
+pub enum WorkspaceEvent { CloseVault, ReloadVault, CloseWithoutSaving { quit: bool } }
 
 // sidebar.rs: toolbar of icon buttons, file tree, foot with the vault name.
 impl Sidebar {
@@ -616,7 +616,7 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 
 - Command line: `olivin [vault folder] [vault path of a file to open | --graph]…`. `Launch::from_args` gets the arguments without the program name.
 - `Root`: `Launch::vault` opens that vault at once; otherwise the picker is shown. `Session::load` runs off the UI thread. After loading, `Launch::open` goes to `Workspace::open_path` and `Launch::graph` to `Workspace::open_graph`.
-- `Workspace::save_all` writes every unsaved tab now. `Root` calls it before the vault or the window closes.
+- `Workspace::save_all` writes every unsaved tab now. `Root` calls it before the vault or the window closes. While text is still unsaved after it, the window does not close: it comes to the front and asks (`close_question.rs`), with the first file and the reason, how many more there are, and the answers "Cancel" (marked at first, also `escape`) and "Close without saving".
 - `Sidebar` owns which folders are expanded. `set_entries` keeps that state and the scroll position. `set_active` marks one row, expands its parent folders and scrolls it into view.
 - Sidebar menu: a click with the right mouse button on a row opens a small menu at the pointer. On a file: Rename, Delete, and "Add to whiteboard" while `set_board_open(true)`. On a folder: New note here, New folder here, Rename, Delete. On the empty space below the rows: New note, New folder. A choice emits the event (`NewNoteIn(None)` / `NewFolderIn(None)` for the vault root) and closes the menu; so does a click elsewhere or `escape`, without an event.
 - Sidebar rename: Rename, or `begin_rename`, turns the row into an input field holding the name without its extension, all of it selected. `enter` emits `Rename { from, name }` with the trimmed text, if it is not empty and not the old name; `escape` or a click elsewhere ends it without an event. The sidebar does not check the name and does not touch the vault: the workspace does, and reports a refusal in the status bar.
@@ -624,7 +624,7 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - `SearchPanel`: an input field, a line with the number of notes found, and the results as rows of one height: for each note a row with its name, folder and the count of matches, then one row for each of its line hits with the matches marked. Every change of the field emits `Query(text)`; the workspace answers with `set_results`. A click on a note row emits `Open { path, offset: 0 }` and folds or unfolds the line rows of that note (all are unfolded after a new query), on a line row `Open { path, offset: the line's offset }`. `down` / `up` move the marked row, `enter` opens it, `escape` emits `Dismiss`.
 - `TabBar` events carry the index into the list last given to `set_tabs`. `NewNote` comes from the button after the last tab. `Move`: the user dragged the tab `from` to another place; `to` is the index it has afterwards.
 - The look of every view is `docs/design.md`, "Window". The names tests click by (`debug_selector`) are part of the contract: `header-left`, `files-toggle`, `search-toggle`, `links-toggle`, `splitter-left`, `splitter-right`, `tab-N-label`, `tab-N-close`, `ribbon-switcher`, `ribbon-graph`, `ribbon-whiteboard`, `ribbon-theme`, `nav-back`, `nav-forward`, `breadcrumb`, `editor-mode`, `document`, `status`; in the sidebar `New note`, `New folder`, `New whiteboard`, `Graph`, `Collapse all`, `Close vault`, `row-N`; in the picker `app-icon`, `app-title`, `open folder`, `vault <path>`; in the links panel `backlinks-heading`, `links-heading`, `backlinks-count`, `links-count`, `no-note`; in the graph controls `graph-controls`, `graph-controls-close`, `graph-tags`, `graph-unresolved`, `graph-orphans`, `graph-attachments`, `graph-vault`, `graph-note`, `graph-depth-N`, `graph-centre`, `graph-controls-box` for the open box, and for the groups `graph-new-group`, `graph-group-N-color`, `graph-group-N-term`, `graph-group-N-remove`, `graph-group-N-hue-<name>` (N from 0, the names of `Hue::as_str`).
-- Settings: `<config dir>/olivin/settings.json` holds `{"theme": "system" | "dark" | "light", "sidebar_width": 260, "links_width": 240, "editor_mode": "live" | "source"}`; a missing or broken file means `system` and the default widths, and a width outside 180 to 600 is clamped. The widths are written when a splitter is released or double-clicked.
+- Settings: `<config dir>/olivin/settings.json` holds `{"theme": "system" | "dark" | "light", "sidebar_width": 260, "links_width": 240, "editor_mode": "live" | "source"}`; a missing or broken file means `system` and the default widths, and a width outside 180 to 600 is clamped. The widths are written when a splitter is released or double-clicked. A save reads the file again and writes only the values this window changed since it last read or wrote it, and those the file lacks; every other value stays, also one Olivine does not know. The file is written through a temporary file and a rename. A file that is no JSON object is kept as `settings.json.broken-N`, and the status bar says so. The other open windows take over a saved change, except the widths and the tab on the right, which belong to each window.
 - Theme mode: `Root::new` reads it and calls `olivin_ui::set_theme_mode`; `Root::with` neither reads nor writes it. The window passes a change of the system's appearance to `olivin_ui::system_appearance_changed`. The action `ToggleTheme` goes System → Dark → Light → System, applies the mode and saves it.
 - The app icon: `crates/olivin/assets/app-icon-256.png` is built into the program and shown in the picker. The program file gets its icon on Windows from `build.rs` (resource 1, `assets/app-icon/olivin.ico`); macOS and Linux get theirs from `packaging/` (an app bundle, a desktop entry). The window's application id is `olivin`.
 - Graph groups: a group is a search term (`olivin_index::Query`) and a `Hue`. The groups of a vault are in `<vault>/.olivin/graph.json` as `{"groups": [{"query": "path:Projects", "color": "blue"}]}`; a missing or broken file means no groups, an unknown colour name the first hue. `Session::matching(&Query)` gives the files that match: notes by name, path, text and tags, other files by their path. After every change of the groups, of the vault's files or of the theme, the workspace gives the graph view the node ids of each group with the colour `theme.hue(…)`; tag nodes and nodes of missing notes are in no group.
@@ -632,7 +632,7 @@ pub enum DiskChange { Ignore, Reload, Conflict }
 - Status box: for a note the number of backlinks, words (runs of non-whitespace) and characters; for a whiteboard its cards; for the graph its nodes and links. A message (a warning, a file moved to the trash) stands before them.
 - Graph controls (`graph_bar.rs`): closed at first, one button; open, a box with a switch for tags, unresolved links, orphans and attachments, the choice between the whole vault and the open note, and the depth 1 to 3 for the note. The workspace draws them over the top right corner of the graph.
 - `LinksPanel` shows two sections for `note`, "Linked mentions" (the notes that link to it) and "Outgoing links" (the files it links to), each with its count as a badge; a click on a row emits `Open`, a click on a heading folds or unfolds its rows. With no note it says so.
-- Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `secondary-shift-t` the theme mode, `secondary-e` Live Preview or Source mode for all notes (kept in the settings), `secondary-[` / `secondary-]` back / forward in the history, `f2` rename the open file. `secondary-q` quits the app after saving everything.
+- Keys of the workspace, wherever the focus is inside it: `secondary-n` new note, `secondary-shift-n` new whiteboard, `secondary-w` close the active tab, `secondary-g` the graph, `secondary-1` … `secondary-8` the tab of that number and `secondary-9` the last one, `secondary-alt-right` / `secondary-alt-left` the next / previous tab (wrapping), `secondary-shift-l` show or hide the links panel, `secondary-shift-g` the whole vault or the open note's surroundings in the graph, `secondary-o` the quick switcher, `secondary-shift-f` the search, `secondary-shift-t` the theme mode, `secondary-e` Live Preview or Source mode for all notes (kept in the settings), `secondary-[` / `secondary-]` back / forward in the history, `f2` rename the open file. `secondary-q` saves everything and quits the app; it stops at the first window with text that cannot be saved, which asks as for a close, and goes on after "Close without saving".
 - `watch`: dropping the `LiveVault` stops watching. Events that arrive close together are delivered as one batch, already passed through `coalesce`.
 - `coalesce`: for each path only its last event survives, in the order of those last events; a batch that contains `Rescan` becomes `[Rescan]`.
 - `disk_change`: equal texts: `Ignore` (the app's own save came back). Different and not dirty: `Reload`. Different and dirty: `Conflict` (keep the user's text and tell them).
@@ -679,7 +679,7 @@ pub fn rename_property(text: &str, from: &str, to: &str) -> Option<Edit>;
   ends. A note without front matter has no properties.
 - Types, as Obsidian's "Properties" page lists them. A scalar `true` or `false` is a `Checkbox`; a number is a
   `Number`; a date is a `Date`, with a time a `DateTime`; any other scalar is `Text`, without its quotes and with
-  its escapes resolved. A flow list (`[a, b]`) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
+  its escapes resolved. A flow list (`[a, b]`, also over several lines) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
   `aliases` and `cssclasses` are always a `List`: a scalar there is a list of one, and `tags: a, b` is the two tags
   `a` and `b`. Everything else is `Other`. A flow list that holds a list or a mapping (`[{a: 1}]`, `[[a, b], c]`, the
   unquoted `[[Link]]`) is `Other`: the reader does not flatten what it cannot give back.
@@ -1225,7 +1225,9 @@ impl Snapshots {
   by a time.
 - Snapshots follow Obsidian's "File recovery": whole copies, at least `every` seconds apart per note, kept for
   `keep` seconds. `take` writes a copy when the newest one of that path is older than `every` seconds (or there is
-  none) and has another text, and says whether it wrote one. Only notes and whiteboards (`.md`, `.canvas`).
+  none) and has another text, and says whether it wrote one. Only notes, whiteboards, bases (`.md`, `.canvas`,
+  `.base`) and the drawings of whiteboards: an `.svg` whose text has `data-olivin-drawing`; another `.svg` is a
+  picture and gets none. `Snapshots::supports(path)` tells it by the name, `Snapshots::keeps(path, text)` for a text.
 - They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
   vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
   vault.
@@ -1760,7 +1762,8 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 ```rust
 impl Snapshots {
     /// Keeps `text` as a snapshot of `path` taken at `now`, whatever the interval of the settings is.
-    /// `Ok(false)` and nothing written when the newest snapshot of the note holds the same text.
+    /// `Ok(false)` and nothing written when the newest snapshot of the note holds the same text, or when
+    /// `Snapshots::keeps` is false for it. The first is no failure: that text is kept already.
     /// It never replaces a snapshot: when one of the second `now` is there, it takes the next free second.
     pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError>;
 }
@@ -1981,7 +1984,7 @@ pub struct SearchOutcome {
 - **Groups.** Terms in parentheses are one term: `meeting (work OR meetup) personal`. `-(work meetup)` matches
   a file that does not match the group. Inside a group the rules of the top level hold. `OR` binds weaker than
   terms side by side, as before. A parenthesis that is not closed, or a closing one alone, is part of a word:
-  `parse_with` never fails.
+  `parse_with` never fails. Groups, operators and properties nest up to 32 levels; what is deeper is plain words.
 - **Quotes.** In a quoted part `\"` is a quote and `\\` is a backslash.
 - **Case.** `match-case:x` matches its value with its case, `ignore-case:x` without, also against the argument
   `match_case`. The value is a word, a quoted part or a group, and the rule holds for every term in it.
@@ -2474,6 +2477,19 @@ impl WhiteboardView {
 - Not built here: the help panel of the shortcuts; the menus (the host: a later task); a button for a group
   or a web card (the menu of the host).
 
+### Whiteboard: pictures and PDFs on file cards (PDF++ #43)
+
+- A file card of a picture (`file_view::is_picture`) shows the picture, fitted into the card with its aspect ratio kept.
+- A file card of a PDF shows one page: the page of its subpath `#page=N` (page 1 without one), rendered for the card
+  size by `olivin_pdf::engine` (the reader's renderer; no theme adaptation). On hover the card shows "Previous page" and
+  "Next page" buttons that change the card's subpath (one undo step each). Double-click opens the PDF in a tab at that
+  page, as for other file cards.
+- `WhiteboardView::set_file_images(&mut self, images: HashMap<String, Arc<RenderImage>>, cx)`: the host gives the
+  pictures by the same keys as `set_file_texts` (file, or file and subpath). The host decodes and renders off the main
+  thread, only for cards it has no picture for or whose file changed, and drops pictures of cards that are gone.
+- A card whose picture is not there yet shows its file name and a quiet "Loading…"; a file that cannot be read shows
+  its name and the error, never a panic.
+
 ### olivin-whiteboard: groups, web cards and what the host does with a card
 
 ```rust
@@ -2599,7 +2615,7 @@ impl Vault {
   | `file:show-in-system` | "Show in system explorer" | `App::reveal_path` (o; one title on every system (c)). |
   | `file:open-default-app` | "Open in default app" | `App::open_with_system` (o). |
   | `file:delete` | "Delete current file" | What "Delete" of the tree does (o: "Manage notes"). |
-  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
+  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, of any kind and byte for byte, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
   | `file:move` | "Move current file to another folder" | Opens a list of the folders of the vault, the vault folder first as "/", filtered by typing; `enter` moves the file there with the same hooks as a drag in the tree (links, tabs, bookmarks, folds, snapshots) (o: "File explorer", "Move a file or folder"). |
 
 - **The menu of a note,** in this order, with a line between the parts (o: "More options menu"): "Split
@@ -2923,12 +2939,15 @@ New:
   3. the file holds another text (it changed behind the tab, with or without a `Conflict` before): that text is
      kept first as a snapshot (`Snapshots::take_forced`), also when file recovery is off (c: the outside version is
      the user's data); then the text of the tab is written, and the status bar says "<file name> changed on disk;
-     that version is in the file recovery". When the snapshot cannot be taken, nothing is written, the tab stays
-     dirty and the status bar says why;
+     that version is in the file recovery". A text that is the newest snapshot already needs no second one. When
+     the text cannot be kept, nothing is written, the tab stays dirty and the status bar says why. The drawings of
+     a whiteboard (`.svg`) are saved by the same rule;
   4. the file is not there: as before.
   After a write or a reload the base is the text that is now on disk.
 - The link rewrite of a rename or a move writes each note with `replace` against the text it read; a note that
   changed in between is in `failed`, as a note that cannot be written is.
+- A note may start with a byte order mark (U+FEFF): it stays in the file, and the front matter, headings, tags and
+  links are read as if it were not there.
 - Not built: a merge of the two versions; a dialog that asks which version to keep.
 
 ### olivin-ui: the neutral colours of the graph and of the whiteboard follow the theme file
@@ -3206,7 +3225,7 @@ pub enum BaseMenu {
   writes (`SetProperty`, the text read as the kind the property has in that note: number, checkbox, date, list,
   text), Escape leaves. Backspace clears the selected cells of note properties. secondary-C copies the selection
   as lines of tab-separated text; secondary-V pastes such text from the selected cell on, one `SetProperty` per
-  cell. A cell of a file property or of a formula is not edited. A right press on a selection emits `Menu(Files)`.
+  cell; a line break at the end of the text starts no row. A cell of a file property or of a formula is not edited. A right press on a selection emits `Menu(Files)`.
 - **Cards.** A grid of cards of the width `cardSize` (200 without it). The cover is the property named by `image`:
   a link to a picture of the vault, a URL of a picture, or a hex colour that fills it; its height is the width
   times `imageAspectRatio` (1 without it); `imageFit` `contain` fits the picture in, anything else covers. Below:
@@ -3491,3 +3510,2652 @@ impl LinkIndex {
 - The path of a written whiteboard is in `Renamed::change`, and an open tab of it is treated as an open tab of a
   rewritten note is: it shows the new text, and what the user changed and did not save is not lost.
 
+
+## Stage 7: the agent API
+
+An agent (a coding agent in a terminal, a script) steers the running app through a local connection: it reads and
+changes the vault, runs every command of the palette and reads the state of the window. The user decides per agent
+what it may do, and can widen or narrow that at any time. The work of this stage is on the branch `agent-api`.
+
+| Part | Crate | What |
+|---|---|---|
+| Core | `olivin-agent-api` (new, no gpui) | The wire, the method list, the access rules, the profiles file, the endpoint files, the server, the client. |
+| Host | `olivin` (the app) | Starts the server, answers every method, asks the user, the settings page. |
+| Tool | `olivin-cli` (new, a program) | The command line program for agents and people; it is also the MCP server. |
+
+Facts this design rests on: Obsidian's command line tool (help page "Obsidian CLI") steers the running app and has one
+switch, on or off, and no rule per agent. The release build of `olivin` has no console on Windows
+(`windows_subsystem = "windows"` in `crates/olivin/src/main.rs`), so the command line program is a program of its own.
+
+### olivin-agent-api: the wire
+
+- A TCP connection to `127.0.0.1:<port>`. The server binds port 0, so the system picks the port.
+- JSON-RPC 2.0. One message is one JSON object in one line, UTF-8, ended by `\n`. A line longer than 8 MiB ends the
+  connection.
+- The first request of a client is `auth` with the params `{"token": "<token>", "client": "<free text>"}`. The
+  result is `{"profile": "<name>", "api": 1}`. A wrong token, or another method before `auth`: the error
+  `unauthorized`, then the server closes the connection.
+- A message without `id` from a client is not run and gets no answer.
+- An event is a notification from the server: `{"jsonrpc":"2.0","method":"event","params":{"kind":"file.changed","paths":["a.md"]}}`.
+- One request at a time per connection: the server reads the next line after it has answered. At most 16 connections;
+  one more is closed at once.
+- An error has a number in `error.code` and its name in `error.data.code`:
+
+| Name | Number | When |
+|---|---|---|
+| `parse_error` | -32700 | The line is not JSON. |
+| `invalid_request` | -32600 | The line is JSON and is not a JSON-RPC 2.0 request. |
+| `method_not_found` | -32601 | The method is not in the method list. |
+| `invalid_params` | -32602 | A required param is missing, a param has the wrong kind, a name is not a param of the method, a path is one `VaultPath::new` refuses, an event kind is unknown. |
+| `internal` | -32603 | The host dropped the call without an answer. |
+| `unauthorized` | -32001 | See `auth`. |
+| `permission_denied` | -32002 | The profile may not make this call. `error.data.needs` is the rule that allows it. It is missing when a new rule would not help or must not be named: a `deny` rule of the profile refuses the call, or the rule would name a file the profile may not read. |
+| `not_found` | -32003 | The file, folder, view or command of the call does not exist. |
+| `exists` | -32004 | The file or folder to make exists. |
+| `conflict` | -32005 | The call would throw away work: an open tab has changes that are not saved. |
+| `failed` | -32006 | The app could not do it; the message says why. Also: no answer of the app within 30 seconds. |
+
+```rust
+pub const API_VERSION: u32 = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ErrorCode { ParseError, InvalidRequest, MethodNotFound, InvalidParams, Internal, Unauthorized, PermissionDenied, NotFound, Exists, Conflict, Failed }
+impl ErrorCode {
+    pub fn name(self) -> &'static str;   // "permission_denied"
+    pub fn number(self) -> i64;          // -32002
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiError { pub code: ErrorCode, pub message: String, pub needs: Option<String> }
+impl ApiError {
+    pub fn new(code: ErrorCode, message: impl Into<String>) -> Self;
+}
+```
+
+### olivin-agent-api: the method list
+
+One list is the source for the server's checks, for the help of the command line program and for the tools of the
+MCP server. The host answers every method of it that the server does not answer itself.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access { Read, Write, Control, Admin }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParamKind { Text, Integer, Flag, List, Json }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resource { Path, Command, Url, Key }
+
+#[derive(Debug)]
+pub struct Param { pub name: &'static str, pub kind: ParamKind, pub required: bool, pub resource: Option<Resource>, pub summary: &'static str }
+#[derive(Debug)]
+pub struct Method { pub name: &'static str, pub access: Access, pub summary: &'static str, pub params: &'static [Param] }
+
+pub fn methods() -> &'static [Method];
+pub fn method(name: &str) -> Option<&'static Method>;
+pub const EVENT_KINDS: &[&str] = &["file.created", "file.changed", "file.deleted", "file.renamed", "tab.active"];
+```
+
+`Text` is a JSON string, `Integer` a JSON whole number, `Flag` a JSON boolean (missing is false), `List` an array of
+strings, `Json` any JSON value. In the table `*` marks a required param and the square brackets name its resource.
+
+| Method | Class | Params |
+|---|---|---|
+| `app.info` | read | |
+| `app.methods` | read | |
+| `app.access` | read | |
+| `commands.list` | read | |
+| `commands.run` | control | `id*` text [command] |
+| `files.list` | read | `folder` text [path], `ext` text, `recursive` flag |
+| `files.read` | read | `path*` text [path] |
+| `files.create` | write | `path*` text [path], `text` text, `open` flag |
+| `files.write` | write | `path*` text [path], `text*` text, `force` flag |
+| `files.append` | write | `path*` text [path], `text*` text |
+| `files.prepend` | write | `path*` text [path], `text*` text |
+| `files.patch` | write | `path*` text [path], `old*` text, `new*` text, `all` flag |
+| `files.move` | write | `from*` text [path], `to*` text [path] |
+| `files.delete` | write | `path*` text [path] |
+| `folders.create` | write | `path*` text [path] |
+| `search.query` | read | `query*` text, `limit` integer |
+| `search.files` | read | `query*` text, `limit` integer |
+| `links.outgoing` | read | `path*` text [path] |
+| `links.backlinks` | read | `path*` text [path] |
+| `links.unresolved` | read | |
+| `tags.list` | read | |
+| `tags.files` | read | `tag*` text |
+| `properties.read` | read | `path*` text [path] |
+| `properties.set` | write | `path*` text [path], `name*` text, `value*` json |
+| `properties.remove` | write | `path*` text [path], `name*` text |
+| `outline.read` | read | `path*` text [path] |
+| `graph.read` | read | |
+| `bases.views` | read | `path*` text [path] |
+| `bases.query` | read | `path*` text [path], `view` text |
+| `workspace.tabs` | read | |
+| `workspace.active` | read | |
+| `workspace.open` | control | `path*` text [path], `new_tab` flag |
+| `editor.insert` | control | `text*` text |
+| `web.open` | control | `url*` text [url] |
+| `settings.get` | read | |
+| `settings.set` | admin | `key*` text [key], `value*` json |
+| `events.subscribe` | read | `kinds` list |
+
+That is 37 methods. `commands.run` reaches every command of the palette; a method of its own exists where a call
+needs params or gives a result. What each method does and the shape of its result is in the host's section.
+
+The server answers three methods itself:
+
+- `app.methods`: the list as JSON, per method `{"name", "access": "read", "summary", "params": [{"name", "kind": "text", "required", "resource": "path" or null, "summary"}]}` (kinds `text`, `integer`, `flag`, `list`, `json`; classes `read`, `write`, `control`, `admin`; resources `path`, `command`, `url`, `key`).
+- `app.access`: the profile of the connection without its token: `{"profile", "allow", "ask", "deny", "otherwise"}`. It is never refused.
+- `events.subscribe`: `kinds` missing or empty means every kind; the result is `{"kinds": [...]}`; a later call replaces the earlier one.
+
+### olivin-agent-api: the access rules
+
+A profile is one agent's permission: a name, a token and three lists of rules.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision { Allow, Ask, Deny }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Otherwise { #[default] Deny, Ask }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub token: String,
+    #[serde(default)] pub allow: Vec<String>,
+    #[serde(default)] pub ask: Vec<String>,
+    #[serde(default)] pub deny: Vec<String>,
+    #[serde(default)] pub otherwise: Otherwise,
+}
+impl Profile {
+    pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision;
+    /// Why the server does not take this profile: an empty name, a token shorter than 32 characters, a rule that `check_rule` refuses. `None` for a good profile.
+    pub fn problem(&self) -> Option<String>;
+}
+
+/// The rule that allows exactly this call: `files.write(Projects/x.md)`; without a resource `workspace.tabs`.
+/// `*`, `?` and `\` of the resource are written with a `\` in front, so the rule matches this one resource and no
+/// other: for the resource `**` it is `files.delete(\*\*)`. An agent cannot get a wide rule out of an `Ask`.
+pub fn rule_for(method: &str, resource: Option<&str>) -> String;
+/// `Err` with one sentence for the user when `rule` is not a rule.
+pub fn check_rule(rule: &str) -> Result<(), String>;
+
+impl Profile {
+    /// True when a rule of `deny` matches the call: no rule in `allow` can open it.
+    pub fn denied_by_rule(&self, method: &str, resource: Option<&str>) -> bool;
+}
+/// The `permission_denied` error of a call that `decide` does not allow. `denied_by_rule` is true: the message is
+/// "a deny rule of the profile refuses <method>" and `needs` is `None`, because a new rule would change nothing.
+/// Else: "permission denied for <method>" with `needs` = `rule_for(method, resource)`.
+pub fn refusal(profile: &Profile, method: &str, resource: Option<&str>) -> ApiError;
+```
+
+A rule is `<methods>` or `<methods>(<glob>)`.
+
+- `<methods>` is `*` (every method), `@read`, `@write`, `@control` or `@admin` (every method of that class),
+  `<group>.*` (every method whose name starts with `<group>.`), or the full name of a method. A group or a name
+  that the method list does not have is not a rule, so a typing error does not pass.
+- `<glob>` is not empty. `**` is any text, `*` is any text without `/`, `?` is one character that is not `/`, every
+  other character is itself. `\` before a character makes that character itself (`\*`, `\?`, `\\`). Both sides are
+  brought to the Unicode normal form NFC and then to lower case (`str::to_lowercase`) before they are compared, on
+  every system: a file system that ignores case, or that stores `Ä` as `A` and a combining mark, must not open a way
+  around a `deny`. A glob that ends in `/**` also matches the text before it, so `deny: ["files.*(Private/**)"]`
+  holds for the folder `Private` itself too.
+- A rule without a glob matches a call whatever its resource is, also a call without one. A rule with a glob matches
+  only a call with a resource that the glob matches.
+- The resource of a call is the value of a param that the method list marks: a path in the form `VaultPath` writes
+  it, the id of a command, a URL, the key of a setting.
+
+`decide`, in this order: a rule of `deny` matches: `Deny`. A rule of `ask` matches: `Ask`. A rule of `allow`
+matches: `Allow`. No rule matches: `otherwise`.
+
+### olivin-agent-api: the profiles file
+
+`<config dir>/olivin/agents.json`, beside `vaults.json` and `settings.json`. It holds tokens, so it is never in a
+vault.
+
+```rust
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Agents {
+    #[serde(default)] pub enabled: bool,
+    #[serde(default)] pub profiles: Vec<Profile>,
+}
+impl Agents {
+    /// `<config dir>/olivin/agents.json`, found as `VaultRegistry::load` finds `vaults.json`.
+    pub fn default_file() -> PathBuf;
+    /// A missing file, or one that is not this JSON: not enabled, no profile. Every profile is kept as written.
+    pub fn load_from(file: &Path) -> Agents;
+    /// Writes a temporary file in the same folder and renames it. Makes the folder. On Unix the file has mode 0600.
+    pub fn save_to(&self, file: &Path) -> io::Result<()>;
+    /// The first profile with this token that has no `problem`. The comparison runs over the full length of every token, so its time does not tell how many characters fit.
+    pub fn profile_of(&self, token: &str) -> Option<&Profile>;
+    /// What the first switch-on writes: enabled, one profile `default` with `allow: ["@read"]`, `otherwise: ask` and a new token.
+    pub fn starter() -> io::Result<Agents>;
+}
+/// 32 bytes from the random source of the system, as 64 hex digits.
+pub fn new_token() -> io::Result<String>;
+```
+
+The API is off until the user switches it on: with no file, or `enabled: false`, the app opens no port.
+
+### olivin-agent-api: the endpoint files
+
+Every server writes its own file `<config dir>/olivin/run/<pid>-<port>.json`: an app with two windows has two. It
+holds no token. The name is not read: a file `<pid>.json` of an older version is found and cleaned up as well.
+
+```rust
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint { pub pid: u32, pub port: u16, pub vault: PathBuf, pub api: u32 }
+/// `<config dir>/olivin/run`.
+pub fn default_run_dir() -> PathBuf;
+/// Every endpoint file of `run_dir` whose port takes a connection. A file whose port refuses is deleted: its app is gone.
+pub fn endpoints(run_dir: &Path) -> Vec<Endpoint>;
+```
+
+### olivin-agent-api: the server
+
+No gpui and no async runtime: threads and blocking calls. The host takes its work from `recv` on a background thread.
+
+```rust
+pub struct Server { /* private */ }
+impl Server {
+    /// Binds `127.0.0.1:0`, writes the endpoint file, starts to accept. Reads `agents_file` now, and again when its modification time or its length changed; it looks at each `auth` and at each request.
+    pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server>;
+    pub fn port(&self) -> u16;
+    /// Blocks until the host has something to do. `None` after `stop`.
+    pub fn recv(&self) -> Option<Incoming>;
+    /// Sends the event to every connection that subscribed to its kind and whose profile may read every path of it.
+    pub fn emit(&self, event: &Event);
+    /// Closes the listener and every connection, deletes the endpoint file, ends `recv`. `Drop` does the same.
+    pub fn stop(&self);
+}
+
+pub enum Incoming { Call(Call), Ask(Ask) }
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Event { pub kind: &'static str, pub paths: Vec<String>, pub extra: serde_json::Map<String, serde_json::Value> }
+
+pub struct Call { /* private */ }
+impl Call {
+    pub fn profile(&self) -> &str;
+    pub fn client(&self) -> &str;
+    pub fn method(&self) -> &'static Method;
+    pub fn text(&self, name: &str) -> Option<&str>;
+    pub fn integer(&self, name: &str) -> Option<i64>;
+    pub fn flag(&self, name: &str) -> bool;
+    pub fn list(&self, name: &str) -> Vec<String>;
+    pub fn json(&self, name: &str) -> Option<&serde_json::Value>;
+    /// The decision for a resource the host meets while it works: the active file, a file inside a moved folder.
+    pub fn decide(&self, method: &str, resource: Option<&str>) -> Decision;
+    /// `decide("files.read", Some(path)) == Decision::Allow`: for every path in a result.
+    pub fn may_read(&self, path: &str) -> bool;
+    /// `refusal` of the access rules with the profile of this call: the error for a resource `decide` did not allow.
+    pub fn refusal(&self, method: &str, resource: Option<&str>) -> ApiError;
+    /// Sends the answer. A `Call` that is dropped without one answers `internal`.
+    pub fn reply(self, result: Result<serde_json::Value, ApiError>);
+}
+
+pub struct Ask { /* private */ }
+impl Ask {
+    pub fn profile(&self) -> &str;
+    pub fn client(&self) -> &str;
+    pub fn method(&self) -> &'static Method;
+    pub fn resource(&self) -> Option<&str>;
+    /// The rule that `Answer::Always` adds: `rule_for` of this call.
+    pub fn rule(&self) -> &str;
+    /// An `Ask` that is dropped without an answer is `Answer::Deny`.
+    pub fn answer(self, answer: Answer);
+    /// False as soon as the server waits no more for the answer: the 120 seconds are over, the connection closed or
+    /// the server stopped. An answer after that does nothing. A dialog asks this to take a dead question away.
+    pub fn waiting(&self) -> bool;
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Answer { Once, Always, Deny }
+```
+
+What the server does with a request after `auth`, in this order. The host never sees a call that fails a step.
+
+1. The line: `parse_error`, `invalid_request`.
+2. The method: `method_not_found`.
+3. The params against the method list: `invalid_params`. A param with the resource `Path` goes through
+   `VaultPath::new`; the form it writes replaces the value.
+4. The decision. The resources of the call are its marked params that are present, in the order of the method
+   list; a call without one has the one resource `None`. `decide` runs for each. One `Deny`: the `refusal` of the
+   first denied resource. Else, for each `Ask` in order: an `Incoming::Ask`, and
+   the server waits for its answer for at most 120 seconds. `Deny` or no answer: `permission_denied` with `needs`.
+   `Always`: the rule goes to the end of the profile's `allow` and the file is saved. `Once`: nothing is kept.
+5. `app.methods`, `app.access` and `events.subscribe` are answered here. `app.access` skips step 4. Every other
+   method becomes an `Incoming::Call`, and the server waits for `reply` for at most 30 seconds.
+
+Three rules guard the window and the user against a client that runs wild. The numbers are chosen, not measured.
+
+- **Pace.** Every call runs on the main thread of the window, so the server takes at most 20 requests a second from
+  one connection, after a first 40 that pass at once (a bucket of 40 that fills with 20 a second). A request over
+  that waits for its turn and then runs: it gets no error, so a client needs no retry. `auth` counts too.
+- **A denied question is not asked again.** After an `Answer::Deny` the server remembers the rule of that `Ask` for
+  the connection: a later call that would ask for the same rule gets `permission_denied` with `needs` at once, with
+  no `Incoming::Ask`. No answer in 120 seconds is not remembered. A new connection may ask again.
+- **The name of a client is text of a stranger.** `auth` keeps at most 64 characters of `client`, and a control
+  character in it becomes a space. `Call::client` and `Ask::client` give that form.
+
+A call that does not come over the wire, for the tests of a host and for a caller inside the app:
+
+```rust
+/// Steps 2 to 4 for `profile`, with an `Ask` counted as `Deny`. `Ok`: the `Call` a host answers, and the place where
+/// its answer arrives. The three methods the server answers itself are `method_not_found` here.
+pub fn local_call(profile: &Profile, method: &str, params: serde_json::Map<String, serde_json::Value>) -> Result<(Call, Answered), ApiError>;
+
+pub struct Answered { /* private */ }
+impl Answered {
+    /// The answer, once `reply` was called or the `Call` was dropped; `None` before that.
+    pub fn take(&self) -> Option<Result<serde_json::Value, ApiError>>;
+}
+```
+
+### olivin-agent-api: the client
+
+```rust
+pub struct Client { /* private */ }
+impl Client {
+    /// Connects to `127.0.0.1:<port>` and sends `auth`.
+    pub fn connect(port: u16, token: &str, client: &str) -> Result<Client, ClientError>;
+    pub fn profile(&self) -> &str;
+    pub fn call(&mut self, method: &str, params: serde_json::Map<String, serde_json::Value>) -> Result<serde_json::Value, ClientError>;
+    /// Blocks until the next event and gives its `params`. An event that arrives while `call` waits is kept, in order.
+    pub fn next_event(&mut self) -> Result<serde_json::Value, ClientError>;
+}
+#[derive(Debug)]
+pub enum ClientError { Io(io::Error), Api(ApiError), Protocol(String) }
+```
+
+### olivin (the app): the host of the agent API
+
+**Life.** The workspace of an open vault owns the server. `Workspace::set_agents_file(file, cx)` tells it where the
+profiles file is, as `set_settings_file` does for the settings; the app calls it at the start with
+`Agents::default_file()`. A workspace that was never told a file starts no server, so a test opens no port unless it
+gives a file. When the file says `enabled`, the workspace starts `Server::start(file, <folder of the file>/run, <root
+of the vault>)`. A start that fails is told in the status line, as "cannot watch the vault" is. The server stops when
+the vault or the window closes.
+
+**From the server to the window.** `Server::recv` blocks, so it runs on a thread of its own. What it gives reaches
+the workspace on the main thread the way `live::watch` brings the events of the file watcher there.
+
+**Asks.** Until the dialog exists (the next task of the host), every `Incoming::Ask` is answered `Answer::Deny`.
+
+**Calls.** Every method of the list that the server does not answer itself has an answer here; a test walks the list
+and fails for a method without one. Rules for all of them:
+
+- A path in a result is given only when `Call::may_read` says yes. A count covers only such paths. An error is a
+  result too: its message and its `needs` name a path only when it is a param of the call or `may_read` says yes
+  (the active file, a file inside a folder); else the error says that a file is not open to the profile, with no
+  `needs`. Every `permission_denied` of the host that may name its path is `Call::refusal`. One thing can show: that a link of a readable note leads to a file the profile may not read, because the
+  link is in no list of unresolved links. The name is in the readable note anyway.
+- Every `line` in a result counts from 1.
+- "The current text" of a file is the text of its open tab, also with changes that are not saved; with no open tab it
+  is the file. A method that edits a text (`files.append`, `files.prepend`, `files.patch`, `properties.set`,
+  `properties.remove`) edits the current text and saves it: an open tab takes the new text and is saved, so an edit
+  of the agent lies on top of what the user typed and never throws it away.
+- A file or folder that is not there: `not_found`. A result with nothing to tell is `{}`.
+- A path of a call names an entry of `Session::entries()` exactly, character for character. A path that only the
+  file system takes for the same file (other case, another Unicode form, a short name of Windows) is `not_found`.
+  A new path (`files.create`, `folders.create`, the target of `files.move`) needs its parent folder to be the root
+  or such an entry, else `not_found`: no method makes missing folders on the way. So a rule is always checked
+  against the name the vault has, and no second name of a folder leads around a `deny`.
+
+| Method | What it does | Result |
+|---|---|---|
+| `app.info` | | `{"name": "Olivine", "version", "api": 1, "vault": {"name", "root"}}` |
+| `commands.list` | Every command of `commands::all()`, with the key the user's hotkeys give it. | `[{"id", "title", "key"}]` (`key` is `null` without one) |
+| `commands.run` | Runs the command as the palette does (`Workspace::run_command`). An id that `commands::find` does not know: `not_found`. A command does what it does, also to the file that is active: a rule with a path does not bind it. So a profile gets single commands (`commands.run(graph:open)`), and all of them only when it may do everything. | `{}` |
+| `files.list` | The entries of `Session::entries()` below `folder` (missing: the root), only its direct children unless `recursive`; `ext` (without the dot) keeps files of that extension. Sorted by path. | `[{"path", "kind"}]`, kind `note`, `canvas`, `base`, `file` or `folder` |
+| `files.read` | The current text. A file that is not text: `failed`. | `{"path", "text", "unsaved"}` |
+| `files.create` | `Session::create_new` with `text` (missing: empty). `exists`. `open` then opens it; with `open`, `Call::decide("workspace.open", <path>)` must be `Allow` before anything is made, else `permission_denied` with `needs`. | `{"path"}` |
+| `files.write` | Replaces the whole text of a file that exists. An open tab without changes takes the new text. An open tab with changes that are not saved: `conflict`; with `force` the tab takes the new text and is saved. | `{"path"}` |
+| `files.append` | Adds `text` at the end of the current text, after a line break when the text does not end with one. | `{"path"}` |
+| `files.prepend` | Adds `text` at the start of the current text; in a note with front matter, after the front matter. | `{"path"}` |
+| `files.patch` | Replaces `old` by `new` in the current text. `old` is not there: `not_found`. It is there more than once and `all` is not set: `failed`, and the message has the count. | `{"path", "replaced"}` |
+| `files.move` | Renames or moves, with the links, as `Workspace::relocate` does. The target is there: `exists`. For a folder, every file in it needs `files.move`: `Call::decide` for each, and one that is not `Allow` is `permission_denied` with `needs`. | `{"path"}` (the new one) |
+| `files.delete` | Deletes as the command `file:delete` does after its question, to the place the setting `deleted_files` names. A folder: as `files.move`, with `files.delete`. | `{}` |
+| `folders.create` | `Session::create_folder`. `exists`. | `{"path"}` |
+| `search.query` | `SearchIndex::search(query, limit)`: the search of the search panel, with its words. `limit` missing: 50; at most 500. | `[{"path", "count", "name_match", "lines": [{"line", "text"}]}]` |
+| `search.files` | `Session::find_files(query, limit)`: the match of the quick switcher. `limit` missing: 20. | `[{"path"}]`, best first |
+| `links.outgoing` | `LinkIndex::links(path)`, each with what `LinkIndex::resolve` finds. | `[{"target", "heading", "path"}]` (`path` is `null` when nothing is found or it may not be read) |
+| `links.backlinks` | `LinkIndex::backlinks(path)`. | `[{"path"}]` |
+| `links.unresolved` | Every link of a readable note that `resolve` does not find. | `[{"target", "from": [path]}]` |
+| `tags.list` | `tags()` of the index. | `[{"tag", "notes"}]`; a tag with no readable note is left out |
+| `tags.files` | `tagged(tag)` of the index. | `[{"path"}]` |
+| `properties.read` | `olivin_markdown::properties` of the current text. | `[{"key", "value"}]`, the value as JSON: text, number, boolean or a list of texts |
+| `properties.set` | `olivin_markdown::set_property`. A `value` that is no text, number, boolean or list of texts: `invalid_params`. | `{}` |
+| `properties.remove` | `olivin_markdown::remove_property`. No such key: `not_found`. | `{}` |
+| `outline.read` | `LinkIndex::headings(path)`. | `[{"level", "text", "line"}]`, lines count from 1 |
+| `graph.read` | `Session::graph` with the default options. | `{"nodes": [{"id", "kind", "degree"}], "edges": [[id, id]]}`; a note node that may not be read is left out with its edges |
+| `bases.views` | The views of the base file. A file that does not parse: `failed` with the message of the parser. | `[{"name", "layout"}]` |
+| `bases.query` | The rows of `view` (missing: the first), by the query the base tab runs. No view of that name: `not_found`. | `{"view", "columns": [text], "rows": [{"path", "values": [json]}]}` |
+| `workspace.tabs` | Every tab, group by group. A file tab that may not be read is left out. | `[{"group", "index", "kind", "path", "url", "title", "active", "pinned", "unsaved"}]`, kind `note`, `canvas`, `base`, `graph`, `web`, `file` or `empty`; `path` and `url` are `null` where a tab has none |
+| `workspace.active` | The active tab as in `workspace.tabs`; for a note also the caret and the selection of its editor (`Editor::cursor`, `Editor::selection`). A file that may not be read: only `kind`. No tab: `null`. | the tab, plus `"cursor"` and `"selection": {"start", "end", "text"}` |
+| `workspace.open` | `Workspace::open_path`. With `new_tab`: first the command `workspace:new-tab`, then the path opens in that tab. | `{}` |
+| `editor.insert` | The active tab is a note (else `failed`) and `Call::decide("files.write", <its path>)` is `Allow` (else `permission_denied`, with `needs`): `Editor::insert`, which replaces the selection as typing does. | `{"path"}` |
+| `web.open` | `Workspace::open_web_link`. `failed` with the cause in the message: "web pages in the app are off (the setting web_viewer_links)" when `Workspace::web_links_enabled` is false, else "not an http or https address: <url>" when the address is none. | `{}` |
+| `settings.get` | The settings as the settings file holds them. | the JSON object of the file |
+| `settings.set` | The object of `settings.get` with `key` set, read back by the loader of the settings file. A key the object does not have: `not_found`. A value the loader does not keep: `invalid_params`. Then applied and saved as a change in the settings page is (`Workspace::settings_event`). A key the settings page cannot change, so that no `SettingsEvent` fits: `failed`. | `{}` |
+
+**Events.** The workspace calls `Server::emit` for:
+
+| Kind | When | `paths` | `extra` |
+|---|---|---|---|
+| `file.created`, `file.changed`, `file.deleted` | A change of the vault reaches the workspace: one of its own saves, or the file watcher. | `[path]` | |
+| `file.renamed` | A rename or move. | `[from, to]` | `{"from", "to"}` |
+| `tab.active` | Another tab became the active one. | `[path]` for a file tab, else `[]` | `{"tab"}`: the kind of the tab, as in `workspace.tabs`. (`kind` is the name of the event.) |
+
+### olivin-cli: the command line program
+
+`olivin-cli [--vault <path>] [--profile <name> | --token <token>] <method> [<param>=<value> ...]`
+
+- **Which app.** `--vault`, else the variable `OLIVIN_AGENT_VAULT`: the endpoint of that vault. Else the endpoint whose
+  vault holds the current folder. Else the only endpoint. Else exit 1, and the message lists the vaults that run.
+- **Which token.** `--token`, else `OLIVIN_AGENT_TOKEN`. Else the token of a profile in `Agents::default_file()`:
+  `--profile`, else `OLIVIN_AGENT_PROFILE`, else the profile `default`.
+- **Params**, by the method list. Text: as written; `<param>=@<file>` takes the text of a file, `<param>=-` takes
+  standard input. Integer: a whole number. Flag: the bare name, or `<param>=true`, `<param>=false`. List: values with
+  commas. Json: JSON. A name the method does not have, or a value of the wrong kind: wrong use.
+- **Output.** The result as JSON on standard output, exit 0. An error of the API as
+  `{"error": {"code": "<name>", "message", "needs"}}` on standard error, exit 1; `needs` is there only when the API
+  gives it. Wrong use (an unknown method or param, a value of the wrong kind, an unknown option): one sentence on
+  standard error, exit 2, before any connection.
+- **Failures before the call** have the same error form and exit 1, with these codes: `no_app` (no endpoint fits; the
+  message lists the vaults that run), `no_token` (no profiles file, or no profile of that name), `io` (no connection,
+  or an answer that is not the wire).
+- `olivin-cli methods` prints the method list (name, class, params, summary) from the list it is built with, so it
+  needs no running app. `olivin-cli vaults` prints the endpoints that run. `olivin-cli events [<kind> ...]`
+  subscribes and prints one line of JSON per event until the connection ends.
+- `olivin-cli mcp` is the MCP server on standard input and output: one tool per method. Its section follows.
+
+### olivin-cli mcp: the MCP server
+
+`olivin-cli [--vault <path>] [--profile <name> | --token <token>] mcp` speaks the Model Context Protocol over the
+stdio transport, so an agent program that knows MCP gets the agent API as tools without a shell. It is built from the
+text of the specification, not from memory: revision `2026-07-28` dropped the `initialize` handshake, and programs
+of both kinds are in use.
+
+- **Revisions.** A dual-era server, as the page "Versioning and Compatibility" of revision `2026-07-28` defines it:
+  the modern revision `2026-07-28`, and the legacy revisions `2025-11-25`, `2025-06-18`, `2025-03-26` and
+  `2024-11-05` with their handshake. `initialize` with a version the server does not have is answered with
+  `2025-11-25`. A modern request with such a version gets the error `-32022` with all five in `supported`. A JSON-RPC
+  batch is taken only after `2025-03-26` was negotiated, the one revision that has it.
+- **Features.** Tools only: `server/discover` (modern), `initialize`, `notifications/initialized` and `ping`
+  (legacy), `tools/list`, `tools/call`. Every other method gets the error the specification names for a method a
+  server does not have. Nothing but protocol messages goes to standard output; a note for a person goes to standard
+  error.
+- **Tools.** One per method of the method list, in its order, without `events.subscribe` (a stream is no tool call)
+  and without `app.methods` (the tool list says the same). The name is the method name with `_` for the `.`
+  (`files_read`): every revision and the tool name limits of the model APIs take it; a dot is named only from
+  `2025-11-25` on. The description is the summary of the method and its class. The input schema is an object with one
+  property per param: text is `string`, integer is `integer`, flag is `boolean`, list is an array of `string`, json
+  is any value; the required params are `required`. A tool of the class `read` says so with `readOnlyHint` in the
+  revisions that have tool annotations.
+- **A call.** `tools/call` connects to the app on the first call (the choice of app and token is that of the other
+  words of the program) and keeps the connection; a connection that broke is made again on the next call. One call
+  runs at a time. The result of the method is the JSON as text content. `structuredContent` holds the same value in
+  `2026-07-28`; in `2025-11-25` and `2025-06-18`, where it must be an object, only when the result is one; in the
+  two older revisions never. An error of
+  the API, and `no_app`, `no_token` and `io`, are a tool result with `isError` and the error JSON as text, so the
+  model reads `needs` and can tell the user which rule is missing. Arguments that do not fit the method list (an
+  unknown name, a missing required param, a wrong kind) are such a tool result too, with the sentence that names the
+  param: the specification counts them as input the model can correct. The protocol error `-32602` is for a tool
+  name the list does not have and for a request that is no tool call of the schema (arguments that are no object).
+  A modern request that names a legacy revision gets `-32602` with the hint to start with `initialize`.
+- `tools/list` needs no running app.
+
+### olivin (the app): the question to the user
+
+What the host does with an `Incoming::Ask` in place of `Answer::Deny`. Its look: `docs/design.md`, "The question of
+an agent".
+
+- **One at a time.** The questions wait in the order they came. The dialog shows the first; after its answer the
+  next. A question for which `Ask::waiting` is false is taken away without an answer: the dialog looks once a second
+  and before it gives an answer.
+- **Above everything.** The dialog is drawn above every other modal and closes none of them. While it shows it has
+  the keys. When the last question is gone, the keys go back to what had them before the first one came.
+- **The answer.** A click on a row, or Enter on the marked row: "Deny" is `Answer::Deny`, "Allow once" is
+  `Answer::Once`, "Always allow" is `Answer::Always`. Escape is `Answer::Deny`. A click beside the dialog does
+  nothing: a click that was meant for the window below must not answer. "Deny" is the marked row of every new
+  question, also when the one before ended on another row.
+- **No answer by accident.** For the first 500 ms after a question shows (a chosen number), the dialog takes no
+  answer: no key and no click. A person who was pressing Down and Enter in a list, or who clicks twice, must not
+  allow a call that way. In that time the three rows are drawn in `text_faint`; the keys Up and Down do nothing
+  either.
+- **What it shows is text of a stranger.** The name of the client and the resource come from the program that asks.
+  They are drawn as plain text, never as Markdown or as a link, on the lines and with the cuts the design gives.
+- The window does not come to the front for a question.
+
+### olivin (the app): the settings page "Agents"
+
+A section "Agents" at the end of the sections of the settings (`SECTIONS` of `settings_view.rs`). Its look:
+`docs/design.md`, "Settings", the item "Agents". A workspace that was never told a profiles file
+(`Workspace::set_agents_file`) has no such section.
+
+- **The file is the state.** The page holds no copy that it writes back later. Every change is: `Agents::load_from`,
+  the one change, `Agents::save_to`, then the page shows what it wrote. So a rule the server added for an "Always
+  allow" in the meantime is kept. A save that fails: its sentence in `error` at the top of the section, and the page
+  shows the file as it is.
+- **The switch.** On: `enabled` is written; a file with no profile gets the profile of `Agents::starter` first. Off:
+  `enabled: false`; the profiles stay. Every open window of the app follows at once: its workspace starts or stops
+  its server (the way every workspace follows a new `Theme`).
+- **A profile.** The name: written at Enter and when the field loses the keys; an empty name and a name another
+  profile has are drawn in `error` and not written. "Copy token" puts the token on the clipboard. "New token" writes
+  `new_token()`: the old token is refused from the next request on, as the server reads the file again. "Remove"
+  takes the profile out of the file at its second click. "Add profile" adds one as `Agents::starter` makes it, named
+  `agent`, `agent-2`, … (the first name no profile has).
+- **Rules.** Enter in the field of a list adds its text to that list when `check_rule` takes it; else nothing is
+  written and the sentence of `check_rule` shows. A rule the list has is not added twice. The cross of a chip takes
+  the rule out. The choice "Otherwise" writes `otherwise`.
+- **A token is a secret.** It is never drawn, never in a log, never in the name or the message of a test.
+
+### Known limits of this stage
+
+- A client that sent further bytes and then closed is seen as closed only when those bytes are read (`Ask::waiting`
+  stays true until then, at most 120 seconds).
+- A check the host makes while it works (`Call::decide`) cannot ask the user: it refuses and names the missing rule
+  in `needs`.
+- A rule with a path does not bind `commands.run`: see its row in the table of the host.
+- The window does not come to the front for a question, and the system shows no notification.
+- An empty line on the input of `olivin-cli mcp` gets a parse error and is not skipped.
+
+## Stage 8: the settings dialog
+
+Goal: the settings have the structure of the settings window of Obsidian 1.15 and hold, page by page, the options of
+Obsidian's settings that have a meaning in Olivine. The references (three screenshots and the help page "Settings")
+are third-party material and are not in this repository. The stage starts with the structure; the options follow
+page by page, each as a task that edits one page file.
+
+### olivin (the app): the structure of the settings
+
+- **Sections and groups.** `Section` gains `General`, the first one, with the key `general`; the settings open on
+  it. `SECTIONS` holds for each section its key, name, icon and group, in the order of `docs/design.md`,
+  "Settings". The other keys stay, and `settings-section-<key>` stays the selector of a row of the list.
+- **One file per page.** `settings_view.rs` keeps the modal, the list of sections, the search and the controls. The
+  rows of each page move, unchanged in what they do, to a file of their own: `settings_general.rs`,
+  `settings_editor.rs`, `settings_files.rs`, `settings_appearance.rs`, `settings_hotkeys.rs`,
+  `settings_features.rs` (Daily notes, Templates, Unique notes, File recovery); `settings_agents.rs` stays. A later
+  task adds options to one page and edits one of these files and no other.
+- **A row is data.**
+
+```rust
+// settings_view.rs
+pub(crate) enum Item {
+    /// Starts a new card; the text stands above it.
+    Heading(&'static str),
+    /// One setting. `key` names it: `settings-row-<key>` is its selector.
+    Row { key: &'static str, title: &'static str, help: &'static str, control: AnyElement },
+    /// What is no row: the list of hotkeys with its filter, the blocks of the page "Agents".
+    Custom(AnyElement),
+}
+```
+
+  Each page gives a `Vec<Item>`. The view draws the rows up to the next heading as one card.
+- **Search.** A field at the top of the list of sections; `secondary-f` puts the focus in it while the settings are
+  open. With text in it (trimmed, case ignored) the right part shows every `Item::Row` of every section whose
+  `title` or `help` holds the text, grouped by section; a control in a result works as on its page. `Custom` items
+  are not searched: a section that has only `Custom` items and whose name holds the text shows as one row with its
+  name and the plain button "Open", which opens the section and clears the search. `escape` clears a search that
+  has text; with no text it closes the settings as before. A click on a section clears the search and opens the
+  section.
+- **General.** The row "Version" shows `env!("CARGO_PKG_VERSION")` of the app crate; its button "About" runs what
+  the command `app:about` runs.
+- **Nothing else changes.** Every setting writes where it wrote before and a change holds at once; the keys of the
+  Hotkeys page and of the text fields work as before; the tests of `settings_view_tests.rs` hold, changed only
+  where the first section or the place of a row in the tree of elements is what they assert.
+
+### olivin (the app) and olivin-editor: seven switches for behaviour that is fixed today
+
+A survey of the code (2026-12-10) found these behaviours built in with no switch. Each becomes a setting. The
+default is what the app does today, so nothing changes for a user who touches no switch.
+
+| Key in `settings.json` | Default | Page | Row title | Description below the title |
+|---|---|---|---|---|
+| `fold_headings` | true | Editor | Fold heading | Fold the text under a heading. |
+| `fold_indent` | true | Editor | Fold indent | Fold the items under a list item. |
+| `smart_lists` | true | Editor | Smart lists | Continue a list at Enter and keep the numbers of an ordered list right. |
+| `indent_with_tabs` | true | Editor | Indent using tabs | Tab puts a tab character. Off: four spaces. |
+| `confirm_delete` | false | Files and links | Confirm file deletion | Ask before a file or a folder is deleted. |
+| `tab_header` | true | Interface | Show tab title bar | Show the header at the top of every tab. |
+| `ribbon` | true | Interface | Show ribbon | Show the strip of buttons at the left edge of the window. |
+
+- The first four are fields of `olivin_editor::EditorOptions` with the same names, and of `Settings`, mapped by
+  `Settings::editor_options` and `Settings::set_editor_options` as the five that exist. A change travels as
+  `SettingsEvent::EditorOptions`.
+- The last three are fields of `Settings`. A change travels as `SettingsEvent::ConfirmDelete(bool)`,
+  `SettingsEvent::TabHeader(bool)`, `SettingsEvent::Ribbon(bool)`; `Workspace::settings_event` stores the value,
+  saves the file and draws again.
+- `settings.set` of the agent API takes the seven keys, with the same effect as the switch.
+- The page **Interface** is new: `Section::Interface`, key `interface`, in the group "Options" between Appearance
+  and Hotkeys. The row keys (`settings-row-<key>`) are the keys of the table with `-` for `_`; the selector of a
+  switch is `settings-<key with ->`, as `settings-pair-brackets` is.
+
+**What each switch does.**
+
+- `fold_headings` off: a heading is no fold candidate: no fold marker is drawn for it and the fold commands leave
+  it alone. Headings that are folded when the switch goes off open. `fold_indent` off: the same for a list item
+  with items under it.
+- `smart_lists` off: Enter in a list item puts a plain line break, with no marker; the editor does not renumber an
+  ordered list. On: as today.
+- `indent_with_tabs` off: the Tab key puts four spaces where it puts a tab character today, which is on a line
+  whose block does not claim the key (`Editor::tab` with `Keys::tab` `None`). On: as today. The inset of a list
+  item is spaces today and stays spaces with either value. Four is a chosen value.
+- `confirm_delete` on: every delete the user starts in the app (`delete_path`) asks first, also when the file goes
+  to a trash. The question is the list a permanent delete opens today (`DeleteFileDialog`). For a trash it reads
+  "Move <name> to the trash?" with the rows "Cancel" (marked first) and "Move to trash"; for a permanent delete it
+  keeps "Delete <name> for good?", "Cancel", "Delete". The confirmed delete goes where the setting "Deleted files"
+  says. Off: as today, only a permanent delete asks. `files.delete` of the agent API never asks: the access rules
+  are its guard.
+- `tab_header` off: the header of a tab (`view_header`: back, forward, the path, the note menu, the mode button)
+  is not drawn, in every group; the content of the tab takes its place. The header of a web tab stays: it holds
+  the address field. The commands and keys go on working, and the keys of the workspace still work when no note
+  has the focus (the header carries the focus of the chrome today).
+- `ribbon` off: the ribbon is not drawn and the sidebar starts at the edge of the window: every width that counts
+  `RIBBON_WIDTH` today (the centre of the groups, the left part of the window header, the limit of the sidebar
+  splitter) counts 0. The commands and keys of its buttons go on working.
+
+**Order of work.** First one task gives every setting its whole way except its effect: the fields, the defaults,
+reading and writing `settings.json`, the events, the keys of `settings.set`, the rows on their pages and the page
+Interface. Then three tasks run side by side, each in files of its own: the editor crate (the four editor
+switches), `file_actions.rs` (`confirm_delete`), `workspace.rs` and `groups.rs` (`tab_header`, `ribbon`).
+
+### Stage 8, second set: the form of new links, links at a rename, the size of the text
+
+Three more settings. The default of each is what the app does today.
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `link_format` | `"shortest"` | Files and links | New link format | three buttons: "Shortest", "Relative", "Absolute" | How the app writes a link it makes: the shortest name that works, the path from the note, or the path from the vault folder. |
+| `update_links` | true | Files and links | Automatically update internal links | switch | Rewrite the links to a file when it is renamed or moved. |
+| `font_size` | 16 | Appearance | Font size | a stepper: "−", the value, "+" | The size of the text of a note, in pixels. |
+
+**olivin-index: the form of a link.**
+
+```rust
+/// How `link_text_as` writes the target of a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkFormat {
+    /// The file name when that is enough, else the path from the vault root. What `link_text` gives.
+    #[default]
+    Shortest,
+    /// The path from the folder of the linking note.
+    Relative,
+    /// The path from the vault root, always.
+    Absolute,
+}
+
+impl LinkIndex {
+    pub fn link_text_as(&self, to: &VaultPath, from: &VaultPath, format: LinkFormat) -> String;
+}
+```
+
+- `link_text(to, from)` stays and equals `link_text_as(to, from, LinkFormat::Shortest)`.
+- A note is written without `.md`, every other file with its extension, in every format (as `link_text` does).
+- `Absolute`: the path from the vault root: `folder/Note`.
+- `Relative`: the path from the folder of `from`: `Note` in the same folder, `sub/Note` below it, `../other/Note`
+  beside it, one `../` per folder up. When the text without a leading `./` does not resolve to `to` from `from`
+  (another file answers to that name first), it is written with a leading `./`.
+- For every format and every pair of files of the index: `resolve(link_text_as(to, from, format), from) == Some(to)`.
+  Limit, as `link_text` has it today: two files that get the same spelling (a file without an extension beside a
+  note of the same name; paths that differ only in case) cannot both be reached, and `resolve` keeps its choice.
+- For that, `resolve` learns relative targets: a target whose first segment is `.` or `..` is read as a path from
+  the folder of `from` (`..` goes one folder up; above the vault root there is nothing). The file at that path
+  wins. When there is none, the target resolves as it does today. No other target changes its result.
+- `rename_edits` does not change: a link that is rewritten at a rename is written as a bare name or as a path from
+  the vault root, as today.
+
+**olivin (the app), `Session`: a rename that leaves the links alone.**
+
+```rust
+impl Session {
+    /// Whether `rename` rewrites the links to what it moves. `true` at the start.
+    pub fn set_update_links(&mut self, on: bool);
+}
+```
+
+- On: `rename` as today.
+- Off: `rename` moves the files and rewrites nothing: no note and no whiteboard gets a new text, and
+  `Renamed::failed` is empty. The index and the entries follow the move as today, so a link that named the old
+  path is unresolved afterwards, or means another file that answers to the name.
+
+**The wiring (a later task, after the two above).** `link_format`, `update_links` and `font_size` get their fields,
+their rows and their events as the seven switches did: `SettingsEvent::LinkFormat(olivin_index::LinkFormat)`,
+`SettingsEvent::UpdateLinks(bool)`, `SettingsEvent::FontSize(u32)`. In `settings.json` and in `settings.set`,
+`link_format` is `"shortest"`, `"relative"` or `"absolute"` (anything else reads as the default), and `font_size`
+is a whole number that is held inside 10 to 30.
+
+- Every place of the app that calls `link_text` calls `link_text_as` with the format of the settings.
+  A link that goes to the clipboard (a copied link to a block or a heading) has no note it stands in: with
+  `Relative` it is written as `Absolute`.
+- `update_links` reaches `Session::set_update_links` when the settings are read and at every change.
+- `font_size` reaches every note editor as `Editor::set_scale(font_size / 16)`, at once for open notes and for
+  every note opened later (where `Editor::set_options` is called today). A presentation keeps its own scale.
+- The stepper: the buttons `settings-font-size-less` and `settings-font-size-more` change the value by 1 and stop
+  at 10 and 30; the value stands between them (`settings-font-size-value`). The buttons of "New link format" are
+  `settings-link-format-shortest`, `-relative`, `-absolute`, the one in use marked as the buttons of "Default
+  editing mode" are. The switch is `settings-update-links`. Row keys: `link-format`, `update-links`, `font-size`.
+- Three commands change the same setting and save it: "Increase font size" (`app:font-size-increase`,
+  `secondary-=`), "Decrease font size" (`app:font-size-decrease`, `secondary--`), "Reset font size"
+  (`app:font-size-reset`, `secondary-0`). An open settings dialog shows the new value.
+
+### Stage 8, second set: the accent colour
+
+| Key in `settings.json` | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|
+| `accent` | `"default"` | Appearance | Accent colour | nine round swatches | The colour of buttons, switches and links. "Default" is the colour of the theme. |
+
+**olivin-ui: an accent the user picks.**
+
+```rust
+/// The accent the user picked; `None` is the accent of the theme.
+pub fn accent(cx: &App) -> Option<Hue>;
+/// Picks the accent and redraws every window. `None` gives the accent of the theme back.
+pub fn set_accent(accent: Option<Hue>, cx: &mut App);
+
+impl Theme {
+    /// This theme with the accent `hue`: the four accent fields are replaced, nothing else.
+    pub fn with_accent(&self, hue: Hue) -> Theme;
+}
+```
+
+- `with_accent` sets four fields, from the theme's own palette, so every theme of the catalog gets a fitting tone:
+  - `accent`: `self.hue(hue)`.
+  - `on_accent`: black or white, the one with the higher `contrast` to `accent` (one of them reaches 4.5 for
+    every colour).
+  - `accent_hover`: `accent` with its lightness moved by 0.05 away from `on_accent` (lighter with black on it,
+    darker with white on it), held inside 0 to 1.
+  - `accent_text`: `accent`, with its lightness moved towards the lightness of `self.text` in steps of 0.02 until
+    `contrast(accent_text, self.background) >= 4.5`; it stops at the lightness of `self.text`.
+- While an accent is picked, `theme(cx)` is the theme of the mode with that accent. The pick outlasts
+  `set_theme_mode` and `system_appearance_changed`: the next theme gets the accent from its own palette.
+- `set_accent` with the value it has does nothing; a new value redraws every window.
+- For every theme of the built-in catalog and every hue, the rules of the theme tests hold: `on_accent` on
+  `accent` and on `accent_hover` at least 4.5, `accent_text` on `background` at least 4.5.
+
+**The wiring (in the task that wires the second set).** `Settings::accent: Option<Hue>`, in `settings.json`
+`"default"` or the name of a hue (`Hue::as_str`; anything else reads as the default);
+`SettingsEvent::Accent(Option<Hue>)`; `settings.set` takes the key. The row stands on the page Appearance after
+the theme, before "Font size": the swatch `settings-accent-default`, then one per hue in the order of `Hue::ALL`
+(`settings-accent-<name>`). A click picks, saves and recolours at once. The pick is applied when the settings are
+read at the start.
+
+### Stage 8, third set: Markdown links, excluded files
+
+Two more settings need a part below the app first. Their rows and effects in the app are a later task.
+
+**olivin-index: the whole text of a new link.**
+
+```rust
+/// The syntax of a link the app writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkStyle {
+    /// `[[target]]`
+    #[default]
+    Wiki,
+    /// `[text](target.md)`
+    Markdown,
+}
+
+/// What a new link is made of, besides the two files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NewLink<'a> {
+    pub format: LinkFormat,
+    pub style: LinkStyle,
+    /// The part after `#`: a heading, or `^id` for a block.
+    pub heading: Option<&'a str>,
+    /// The display text.
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
+impl LinkIndex {
+    /// The whole text of a new link to `to`, written in the note `from`.
+    pub fn link_markup(&self, to: &VaultPath, from: &VaultPath, link: &NewLink) -> String;
+}
+```
+
+- `Wiki`: `[[target]]`, with `#heading` and `|alias` where given, and `!` in front for an embed. The target is
+  `link_text_as(to, from, link.format)`.
+- `Markdown`: `[text](destination)`, with `!` in front for an embed. The text is the alias; without an alias it is
+  the file name of `to`, without `.md` for a note. The destination is `link_text_as(to, from, link.format)`, with
+  `.md` added for a note, then `#heading` where given, escaped the way `rename_edits` writes the destination of a
+  Markdown link (the angle bracket form where it holds white space).
+- For every style, format, heading, alias and embed: `olivin_markdown::parse` of a note that is only this text
+  finds one link over the whole text, of the same kind, with the same heading and embed, with the alias as given
+  (for `Markdown` without an alias: the text), and its target resolves to `to` from `from`. The limit of
+  `link_text_as` holds here too.
+
+**olivin-vault: excluded files.**
+
+```rust
+pub struct VaultConfig {
+    // …
+    /// Folders and files the user keeps out of search, suggestions and the graph: paths from the vault root.
+    pub excluded: Vec<String>,
+}
+
+impl VaultConfig {
+    /// Whether `path` is one of the entries of `excluded` or lies below one.
+    pub fn is_excluded(&self, path: &VaultPath) -> bool;
+}
+```
+
+- An entry is the path of a folder or of a file from the vault root: `Archive`, `Projects/Old`, `Notes/draft.md`.
+- In the config file: the key `excluded`, an array of strings. `load` takes `\` as `/`, trims every entry and
+  the `/` at its ends, and drops empty entries and repeats; the order stays. A value that is no array reads as
+  empty; an entry that is no string is left out. `save` writes the array; an empty list writes no key. Unknown
+  keys survive as today. `PartialEq` of `VaultConfig` compares `excluded` too.
+- `is_excluded` ignores case: `Archive` excludes `Archive`, `archive/a.md` and `Archive/Sub/b.md`, and not
+  `Archives/a.md`.
+
+### Stage 8, third set: the settings "Use Wikilinks" and "Excluded files" in the app
+
+| Key | Stored in | Default | Page | Row title | Control | Description below the title |
+|---|---|---|---|---|---|---|
+| `use_wikilinks` | `settings.json` | true | Files and links | Use Wikilinks | switch | Write the links the app makes as `[[wikilinks]]`. Off: as Markdown links. |
+| `excluded` | the vault configuration (`VaultConfig::excluded`) | empty | Files and links | Excluded files | text field | Folders and files to keep out of search, the graph and unlinked mentions: paths from the vault folder, separated by commas. |
+
+Both rows stand after "Automatically update internal links". Row keys `use-wikilinks`, `excluded-files`; the
+switch is `settings-use-wikilinks`; the field is a `FieldId` as "Template folder location" is, written into the
+vault configuration when it is left or Enter is pressed (`Archive, Projects/Old` gives two entries; the field
+shows the cleaned list again). `SettingsEvent::UseWikilinks(bool)`; `settings.set` takes `use_wikilinks`.
+
+**olivin-editor: a suggestion that brings its whole text.**
+
+```rust
+pub struct Suggestion {
+    pub label: String,
+    pub detail: Option<String>,
+    pub insert: String,
+    /// The whole text of the link, when the host writes it. It replaces everything from the `[[` (and the `!` of
+    /// an embed before it) to the end of the query, and a `]]` that follows. `None`: the editor writes the
+    /// wikilink from `insert`, as today.
+    pub whole: Option<String>,
+}
+```
+
+- With `whole`, taking the suggestion is one edit and one step of undo; the caret stands after the text. It
+  counts for the kinds `Link`, `Embed`, `Heading` and `Block`; a tag and a command ignore it.
+
+**What "Use Wikilinks" off changes.** Every link the app makes is `LinkIndex::link_markup` with
+`LinkStyle::Markdown` and the format of the settings: the link suggestions of the editor (`whole`), "Link the
+mention" of the unlinked mentions, the link a merged or extracted note leaves behind, a dropped or pasted
+attachment, a copied link to a block or a passage, the embed of a new base. On, all of them write what they write
+today. Links that exist are not rewritten, and a rename writes each link back in the syntax it has.
+
+**What an excluded file is.** A file for which `VaultConfig::is_excluded` is true:
+
+- The search panel lists no match in it.
+- The graph of the vault and of a note has no node for it and no edge to it.
+- The unlinked mentions list no mention in it.
+- The quick switcher and the link suggestions list it after every file that is not excluded.
+- Everything else treats it as any file: the file tree, backlinks and outgoing links, opening, links to it.
+- A change of the list takes effect at once: an open search, graph or list of mentions is made again.
+
+### Stage 8, fourth set: the mode in the status bar, new tabs in the background, the buttons of the ribbon
+
+Three more settings of the app (`settings.json`, crate `olivin`). What each option does is Obsidian's help, page
+"Settings" (o); a value marked (c) is chosen here.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `mode_in_status` | bool, `false` (c) | Editor, `mode-in-status` | "Show editing mode in status bar" | switch `settings-mode-in-status` |
+| `focus_new_tabs` | bool, `true` | Editor, `focus-new-tabs` | "Always focus new tabs" | switch `settings-focus-new-tabs` |
+| `ribbon_hidden` | list of names, empty | Interface, `ribbon-<name>` | the name of the button | switch `settings-ribbon-<name>` |
+
+- The two rows of the page Editor stand first on the page, "Always focus new tabs" above "Show editing mode in
+  status bar" (o: the order of the help page). The rows of the ribbon stand after "Show ribbon", under a heading
+  "Ribbon buttons", and only while "Show ribbon" is on (o).
+- The names of the ribbon buttons are `switcher`, `graph`, `whiteboard`, `theme`; the titles of their rows are the
+  tooltips of the buttons without a value ("Quick switcher", "Graph", "New whiteboard", "Theme"). A switch is on
+  while its name is not in `ribbon_hidden`. A name the app does not know is dropped when the file is read; the list
+  is written in the order above and the key is left out while the list is empty.
+- Events: `SettingsEvent::ModeInStatus(bool)`, `SettingsEvent::FocusNewTabs(bool)`,
+  `SettingsEvent::RibbonButton { name: &'static str, shown: bool }`. `settings.get` and `settings.set` of the agent
+  API know the three keys by the rules of the other keys.
+
+**What they do.**
+
+- *Mode in the status bar.* While the switch is on and the active tab of the focused group is a note, the status
+  bar holds one more entry at its right end (`status-mode`) with the name of the mode as the mode button of the view
+  header says it ("Live Preview", "Source mode", "Reading view"). A click on it does what a click on `editor-mode`
+  does. The status bar is drawn for this entry alone. Another kind of tab has no such entry.
+- *New tabs in the background.* While `focus_new_tabs` is off, every menu entry "Open in new tab" adds the tab and
+  leaves the active tab and the keyboard focus where they are (c: only these entries; a click in the file tree, the
+  quick switcher and a followed link switch to the tab as today). A file that already has a tab is switched to as
+  today (c).
+- *Ribbon buttons.* A button whose name is in `ribbon_hidden` is not drawn; the others close up. The commands and
+  keys behind the buttons are not touched.
+
+### Stage 8, fourth set: properties in the document (olivin-editor)
+
+Obsidian's option "Properties in document" (o) has the values visible, hidden and source. Olivine draws the front
+matter as source today and has no form for it in the document, so it gets two values: source and hidden.
+
+```rust
+impl Editor {
+    /// Hides the front matter block at the top of the note in Live Preview and in Reading view.
+    /// Source mode always draws it. `false` at the start.
+    pub fn set_properties_hidden(&mut self, hidden: bool, cx: &mut Context<Self>);
+    pub fn properties_hidden(&self) -> bool;
+}
+```
+
+- Hidden: the lines of the front matter block (its two edges and what is between them) take no height and draw
+  nothing, as the lines of a fold do, with no arrow and no chip. The first line after the block is the first line
+  of the note. The text is not changed: what is saved, copied and searched holds the block.
+- The caret does not go into the hidden block by the arrow keys, by a click or by "select all then move"; it obeys
+  the rules a fold has for its hidden lines. When the caret gets into the block by another way (a hit of the search
+  in the note, undo, an edit of the host), the block is drawn while a caret is in it, and hidden again when no caret
+  is in it.
+- A note with no front matter, a passage and a field of one line are not changed by the setter.
+- The folds of the note (`Editor::folds`, `set_folds`) do not list the block, and "fold all" and "unfold all" do not
+  touch it.
+
+### Stage 8, fourth set: the setting "Properties in document" in the app
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `properties_in_document` | `"source"` (default) or `"hidden"` | Editor, `properties-in-document` | "Properties in document" | two buttons `settings-properties-source`, `settings-properties-hidden`, as the buttons of the link format are |
+
+- The row stands before "Fold heading" (o: the order of the help page). The buttons say "Source" and "Hidden". A
+  value the app does not know is read as `"source"`.
+- Event: `SettingsEvent::PropertiesHidden(bool)`. `settings.get` and `settings.set` of the agent API know the key
+  by the rules of `link_format`.
+- The app calls `Editor::set_properties_hidden` for the editor of every note tab: for the open ones at once when
+  the setting changes, and for each new one, where the font size of the settings reaches them. The properties panel
+  is not changed: it shows the properties in both cases.
+
+### Stage 8, fifth set: the three fonts, all file types
+
+What each option does is Obsidian's help, page "Settings" (o); a value marked (c) is chosen here.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `interface_font` | text, `""` | Appearance, `interface-font` | "Interface font" | text field `settings-interface-font` |
+| `text_font` | text, `""` | Appearance, `text-font` | "Text font" | text field `settings-text-font` |
+| `monospace_font` | text, `""` | Appearance, `monospace-font` | "Monospace font" | text field `settings-monospace-font` |
+| `all_file_types` | bool, `true` (c: what the app does today) | Files and links, `all-file-types` | "Show all file types" | switch `settings-all-file-types` |
+
+- The three font rows stand under a heading "Font", before "Font size" (o: the order of the help page). A field
+  holds the name of a font family; the empty field means the font of today and shows the placeholder "Default" (c).
+  A field is stored when it loses the focus or `enter` is pressed, as the text fields of the dialog are; leading
+  and trailing spaces are dropped.
+- "Show all file types" stands after "Excluded files".
+- Events: `SettingsEvent::InterfaceFont(String)`, `SettingsEvent::TextFont(String)`,
+  `SettingsEvent::MonospaceFont(String)`, `SettingsEvent::AllFileTypes(bool)`. `settings.get` and `settings.set` of
+  the agent API know the four keys; a font is any text.
+
+**What the fonts do** (o).
+
+- *Interface font*: the base font of the whole window: every text of the app that names no family of its own.
+- *Text font*: the font of the text of a note in every mode of the editor of a note tab, a passage and an embed
+  included. Empty: the interface font.
+- *Monospace font*: the font of code in the editor (inline code, code blocks, front matter, the line numbers) and
+  of every other place the app draws in a monospace family. Empty: the family of the platform, as today.
+- A name the system does not know draws in gpui's fallback font; the app does not check the name.
+- A change takes effect at once in every open window part; no restart.
+
+```rust
+// olivin-editor
+impl Editor {
+    /// The family code is drawn in. `None`: the monospace family of the platform.
+    pub fn set_code_font(&mut self, family: Option<SharedString>, cx: &mut Context<Self>);
+    /// The family that was set, before the family of the platform stands in for `None`.
+    pub fn code_font(&self) -> Option<&SharedString>;
+    /// The family the text of the note was shaped in at the last layout: what the place of the editor in the
+    /// window gave it. `None` before the first layout.
+    pub fn shaped_text_family(&self) -> Option<SharedString>;
+}
+```
+
+- The setter passes the family on to the editors inside the editor (an embed, a passage); a new one takes the
+  family of its host when it is made.
+- A list of link suggestions that is open while "Show all file types" changes follows at its next request, as it
+  does for "Excluded files".
+
+**What "Show all file types" off does** (o). A file the app cannot open itself is a file that is no note, no
+whiteboard, no base and no picture (`file_view::is_picture`). While the switch is off, such a file is not listed in
+the file tree, in the quick switcher and in the link suggestions. Nothing else changes: the file stays in the
+vault, a link to it resolves, the search and the agent API see it, and a folder that holds only such files is still
+listed. A change takes effect at once.
+
+### Stage 8, sixth set: the inline title
+
+Obsidian's option "Inline title" (o): "Displays the filename as an editable title inline with the file contents.
+The inline title acts as a heading [...] but does not add a heading to your note." A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `inline_title` | bool, `false` (c: the look of today; Obsidian's default is on) | Editor, `inline-title` | "Inline title" | switch `settings-inline-title` |
+
+- The row stands after "Show editing mode in status bar" (o: the order of the help page). Event:
+  `SettingsEvent::InlineTitle(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+
+**What the title is.**
+
+- While the switch is on, the editor of every note tab shows the name of the file without its ending above the
+  first line of the note: inside what scrolls, as wide as the text column, in the size and the weight of a heading
+  of level 1 (`HEADING_SCALE`), in the colour `text` (selector `inline-title`).
+- It is not part of the text (o): nothing of it is written to the file, and the search in the note, the outline,
+  the word count and the folds do not hold it. It stands above the front matter, shown or hidden.
+- It is shown in Live Preview, in Source mode and in Reading view. In Reading view it cannot be edited (c: nothing
+  can be typed in that view). A passage, an embed, a field of one line and the page preview have no title (c).
+- *Editing* (o). A click puts the caret into the title. `enter`, and the loss of the focus, rename the file to the
+  typed name, in its folder and with its ending, by the rules and with the messages of a rename in the file tree
+  (`Workspace::rename_path`). An empty or unchanged name changes nothing. When the rename is refused, the title
+  shows the name of the file again. `escape` gives the name of the file back and puts the focus into the text (c).
+- *Keys* (c). `enter` and `down` in the title put the caret at the start of the text. `up` on the first drawn line
+  of the text puts the caret at the end of the title.
+- A rename from another place (the file tree, the agent API, another tab of the note) shows in the title at once.
+- A change of the switch reaches every open note tab at once; a new tab has the title from its first frame.
+
+```rust
+// olivin-editor
+impl Editor {
+    /// A view of the host that the editor draws above its first line, inside what scrolls, as wide as the text
+    /// column and as high as `lead.height`. `None` removes it.
+    pub fn set_lead(&mut self, lead: Option<HostView>, cx: &mut Context<Self>);
+    /// Puts the one caret at the start of the text and takes the focus.
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>);
+}
+pub enum EditorEvent {
+    // …
+    /// `up` was pressed with the caret on the first drawn line while a lead is set.
+    LeadRequested,
+}
+```
+
+- The lead takes room above the first line only: the place of a caret, a click, a fold arrow and the line numbers
+  move down by its height, and nothing else changes. With no lead the editor draws what it draws today.
+- The field of the title is a field of one line of the editor crate, drawn in the face of a heading of level 1:
+
+```rust
+impl Editor {
+    /// A field of one line drawn as a heading of level 1. Unlike `single_line` it follows `set_scale`, and
+    /// `set_mode(Mode::Reading)` makes it read-only.
+    pub fn single_line_heading(text: String, cx: &mut Context<Self>) -> Self;
+}
+```
+
+- A name that holds `/` or `\` is refused by every rename of a file (`rename_target`), in the title and in the
+  file tree: a rename never moves a file into another folder.
+
+### Stage 8, seventh set: the translucent window, the notice of a slow start
+
+Obsidian's options "Translucent window" and "Notify if startup takes longer than expected" (o). A value marked (c)
+is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `translucent_window` | bool, `false` (o: an effect that is turned on) | Appearance, `translucent-window` | "Translucent window" | switch `settings-translucent-window` |
+| `startup_notice` | bool, `false` (c: no notice, as today) | General, `startup-notice` | "Notify if startup takes longer than expected" | switch `settings-startup-notice` |
+
+- `translucent-window` is the last row of the page Appearance, after "Font size". `startup-notice` is the last row
+  of the page General, after the row `version`.
+- Events: `SettingsEvent::TranslucentWindow(bool)`, `SettingsEvent::StartupNotice(bool)`. `settings.get` and
+  `settings.set` of the agent API know both keys.
+
+**Translucent window** (o: "Turn on translucency effect to enhance a sense of depth."; the help names macOS as the
+system the effect is made for).
+
+- On: the window asks the system for `WindowBackgroundAppearance::Blurred` (`Window::set_background_appearance`),
+  and the app draws the ribbon, the sidebar, the header, the right panel and the status bar with their theme
+  colour at the alpha `TRANSLUCENT_ALPHA = 0.75` (c). What shows behind them is the part of the system.
+- The content of the tabs (the centre under the header) stays opaque (c): the text of a note keeps its contrast.
+- Between the desktop and a translucent part there is one layer with the alpha, not two above each other: the root
+  of the window paints no opaque colour under a translucent part.
+- Off: `WindowBackgroundAppearance::Opaque`, and every colour as the theme gives it: the look of today.
+- A change takes effect at once, with no restart. A start with the setting on has it from the first frame of the
+  workspace. The vault picker and the loading screen stay opaque (c). Dialogs, menus and floating lists stay opaque.
+
+**The notice of a slow start** (o: "displays a notification if startup is unusually slow. The notification
+includes diagnostic information about what's causing the delay"; a control beside the setting shows the time).
+
+- The app measures every start of a vault: from the start of the process (for a vault chosen in the picker: from
+  that choice) to the first frame that shows the workspace. It keeps the whole time and its parts: the time before
+  the load of the vault, the load of the vault (`Session::load`), and the time from the loaded vault to that frame.
+- The row `startup-notice` shows the last measured start as a line of its own (selector `startup-time`), with the
+  switch on or off: the whole time and the parts in seconds with one decimal place, for example
+  "Last start: 1.4 s (before the vault 0.2 s, vault 0.9 s, first frame 0.3 s)".
+- With the switch on, a start that took longer than `SLOW_START = 5 s` (c) is reported once in the status bar
+  (`Workspace::report`), with the same times. With the switch off nothing is reported.
+- Nothing of the measure is written to a file.
+
+### Stage 8, seventh set: the width of a tab, strict line breaks (olivin-editor)
+
+Obsidian's options "Indent visual width" and "Strict line breaks" (o), as two behaviours of the editor. The app
+switches them in a later set. A value marked (c) is chosen.
+
+```rust
+impl Editor {
+    /// How many spaces wide a tab character is drawn, kept within `1..=16` (c). A new editor has 4 (c: the
+    /// editor counts a tab as four columns today, `renumber.rs`).
+    pub fn set_tab_width(&mut self, columns: u8, cx: &mut Context<Self>);
+    pub fn tab_width(&self) -> u8;
+    /// Whether the Reading view draws a single line break inside a paragraph as a space. A new editor has
+    /// `false`.
+    pub fn set_strict_line_breaks(&mut self, strict: bool, cx: &mut Context<Self>);
+    pub fn strict_line_breaks(&self) -> bool;
+}
+```
+
+**The width of a tab** (o: "Number of spaces a tab character will render as.").
+
+- A tab character is drawn as empty room up to the next tab stop. Tab stops stand every `columns` widths of a
+  space, in the face of that place, counted from the start of the text of the line. So a tab at the start of a
+  line is as wide as `columns` spaces.
+- It holds wherever a tab is drawn as text, in all three modes: in Source mode, in a code block, inside a line of
+  running text.
+- The caret, a click, a selection, the marks of the search and the input method treat the tab as one character: a
+  click on its left half puts the caret before it, a click on its right half behind it.
+- The inset of a list level in Live Preview and in Reading view stays `blocks::list::INDENT` (c), and the nesting
+  level of a line stays what Markdown gives (a tab counts as four columns there).
+- A changed width makes the layout again once. The text, the caret, the selection, the scroll position and the
+  undo history stay.
+
+**Strict line breaks** (o: "Markdown specs ignore single line breaks in reading view. Turn this off to make single
+line breaks visible.").
+
+- Off: every line of the source is a line of its own in every mode: the look of today.
+- On, in Reading view only: a line break that Markdown reads as a soft break (the next line goes on with the same
+  paragraph: in running text, in a list item, in a quote) is drawn as one space. The paragraph runs on and wraps at
+  the column.
+- A hard break still starts a new row (o): two or more spaces at the end of the line, a backslash at the end of
+  the line, `<br>`.
+- What is no soft break stays as it is: a blank line, a heading, the start of a list item, a table row, a code
+  line, the front matter, math.
+- In the joined text everything works as in Reading view today: a click follows a link, a task box is ticked, a
+  selection is copied as the source with its line breaks, the search marks every match, and the place in the note
+  stays when the mode changes.
+- Live Preview and Source mode never join lines.
+- `olivin-markdown` tells where the soft breaks of a text are:
+  `olivin_markdown::syntax::soft_breaks(text: &str) -> Vec<Range<usize>>` (the byte ranges of the soft breaks, in
+  the order of the text; the front matter has none). The editor asks only while it joins lines.
+- Known limit: a tab inside a table cell in Live Preview and in Reading view keeps the width the font gives it
+  (a table shapes the text of its cells itself). The source of a table uses the tab stops.
+- Both values reach what a note draws inside itself, a passage and an embed, as the code font does
+  (`set_code_font`).
+
+### Stage 8, eighth set: strict line breaks and the indent visual width in the app
+
+The two behaviours of the editor from the seventh set become options of the dialog (o). A value marked (c) is
+chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `strict_line_breaks` | bool, `false` (c: the look of today) | Editor, `strict-line-breaks` | "Strict line breaks" | switch `settings-strict-line-breaks` |
+| `indent_visual_width` | number `1..=16`, `4` (c: the default of `Editor::tab_width`) | Editor, `indent-visual-width` | "Indent visual width" | `settings-indent-width-less`, the number, `settings-indent-width-more` |
+
+- `strict-line-breaks` stands after `readable-line-length`, `indent-visual-width` after `indent-with-tabs` (o: the
+  order of the help page).
+- Events: `SettingsEvent::StrictLineBreaks(bool)`, `SettingsEvent::IndentVisualWidth(u8)`. `settings.get` and
+  `settings.set` of the agent API know both keys; a number outside `1..=16` is kept within the range, as
+  `font_size` is.
+- The two buttons change the number by one and stop at the ends of the range, as the buttons of "Font size" do.
+- A change reaches every open note tab at once (`Editor::set_strict_line_breaks`, `Editor::set_tab_width`); a new
+  tab and a second tab of a note have the values from their first frame.
+
+### Stage 8, ninth set: Vim key bindings (olivin-editor)
+
+Obsidian's option "Vim key bindings" (o: "Use Vim key bindings when editing."), as a behaviour of the editor. The
+app switches it in a later set. What a command does is what Vim's own help says for it (`motion.txt`,
+`change.txt`, `insert.txt`, `visual.txt`, `undo.txt`). Which commands exist here is chosen (c).
+
+```rust
+/// The mode of an editor with Vim keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VimMode { Normal, Insert, Visual, VisualLine }
+
+impl Editor {
+    /// Turns the Vim keys on or off. On: the editor is in `VimMode::Normal`. Off: every key works as today.
+    pub fn set_vim_keys(&mut self, on: bool, cx: &mut Context<Self>);
+    pub fn vim_keys(&self) -> bool;
+    /// The mode; `None` while the Vim keys are off.
+    pub fn vim_mode(&self) -> Option<VimMode>;
+}
+pub enum EditorEvent {
+    // …
+    /// The Vim mode changed, also when the Vim keys were turned on or off.
+    VimModeChanged,
+}
+```
+
+- *Where.* A note in Live Preview and in Source mode. A field of one line, a passage, the Reading view and the
+  search bar never have Vim keys (c).
+- *Normal mode.* A typed character is a command and is never put into the text, text of the input method
+  included. The caret is a block as wide as the character it stands on.
+- *Insert mode.* The editor of today: every key and every typed character works as without Vim keys. `escape`
+  goes to Normal mode.
+- *Visual mode and Visual line mode.* The motions extend a selection of characters or of whole lines.
+- *The commands* (c), each as Vim's help describes it, with a count where Vim takes one (`3j`, `2dd`, `d2w`):
+
+| Group | Keys |
+|---|---|
+| Motions | `h` `j` `k` `l`, `w` `b` `e`, `0` `^` `$`, `gg` `G`, `{` `}` |
+| To Insert mode | `i` `a` `I` `A` `o` `O` |
+| Operators | `d` `c` `y` with a motion, `dd` `cc` `yy`, `D` `C`, `x`, `p` `P` |
+| Visual | `v` `V`; a motion extends; `d` `c` `y` `x` act on the selection; `escape` goes to Normal mode |
+| Undo | `u` |
+| Search | `/` opens the search of the editor; `n` and `N` go to the next and the previous match |
+
+- `escape` in Normal mode drops a count and an operator that wait for a motion.
+- *Redo.* `ctrl-r` is not bound: no key of this project names `ctrl` directly (`AGENTS.md`, rule 6). Redo keeps
+  the keys of the editor.
+- *The register* (c). There is one. `y`, `d`, `c` and `x` fill it and write the same text to the clipboard of the
+  system; `p` and `P` put it back, as whole lines when a command of whole lines filled it.
+- Every key with a modifier that the editor binds today (copy, paste, undo, save, the arrows with `shift`) works in
+  every mode as today. The arrow keys move in Normal mode as `h` `j` `k` `l` do.
+- *Several carets.* Normal mode has one caret: the Vim keys, when turned on, and `escape` keep the main caret only.
+- *The mouse.* A click puts the caret and keeps the mode. A drag that selects text goes to Visual mode.
+- A motion moves over what is drawn: a folded part and hidden front matter are passed as the arrow keys pass them.
+- Typing in Insert mode, and typing with the Vim keys off, is as fast as today.
+- Not in this set (c): text objects (`iw`, `a"`), `f` `t` `;` `,`, `r` `J` `~` `.`, marks, named registers, macros,
+  commands with `:`.
+
+### Stage 8, tenth set: the style of the window frame
+
+Obsidian's option "Window frame style" (o: "Determines the styling of the title bar of [the] windows. Requires a
+full restart to take effect."; its values are a frame of the app, the frame of the operating system, and a hidden
+frame). A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `window_frame` | `"custom"` or `"native"`, `"custom"` (c: the look of today) | Interface, `window-frame` | "Window frame style" | one button per value: `settings-frame-custom` "Olivine frame", `settings-frame-native` "Native frame" |
+
+- Two values (c): the header of today is already a frame with no title bar, so "hidden" would be "custom" again.
+- `window-frame` is the last row of the page Interface. Event: `SettingsEvent::WindowFrame(WindowFrame)` with
+  `settings::WindowFrame { Custom, Native }`. `settings.get` and `settings.set` of the agent API know the key, by the
+  rules of `link_format` (a text; the fallback of the loader decides about an unknown one).
+- *Olivine frame*: the look of today (`docs/design.md`, "Title bar").
+- *Native frame* (o: "Uses your operating system's default window frame."): the window has the title bar of the
+  system above the header. The header has no inset for the buttons of the system (macOS) and draws no caption
+  buttons (Windows, Linux). Exception (c): on Linux, where the system draws no decorations, the header keeps its
+  caption buttons, so that the window can always be closed.
+- The tab part of the header is the same in both frames (`docs/design.md`, "Header, the tab part").
+- The value takes effect at the next start of the app (o), and the description of the row says so. The running
+  window keeps the frame it was opened with: the header follows the frame of the window, not the value in the file.
+
+```rust
+// crate olivin
+pub(crate) fn layout(platform: Platform, frame: WindowFrame, client_decorations: bool, fullscreen: bool) -> Layout; // title_bar.rs
+impl TitleBar { pub(crate) fn new(platform: Platform, frame: WindowFrame) -> Self; }
+/// The title bar options `main.rs` opens the window with, from the value in the settings file.
+/// Custom: `appears_transparent: true` and the place of the traffic lights, as today.
+/// Native: `appears_transparent: false`, no `traffic_light_position`.
+pub fn titlebar_options() -> gpui::TitlebarOptions; // olivin::root
+```
+
+- `window_decorations` of the window stays `WindowDecorations::Server` in both frames.
+
+### Stage 8, eleventh set: Vim key bindings in the app
+
+The Vim keys of the editor (ninth set) become an option of the dialog (o: "Use Vim key bindings when editing.").
+A value marked (c) is chosen.
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `vim_keys` | bool, `false` (o: an option that is turned on) | Editor, `vim-keys` | "Vim key bindings" | switch `settings-vim-keys` |
+
+- `vim-keys` is the last row of the page Editor (o: the option stands last, under "Advanced"). Event:
+  `SettingsEvent::VimKeys(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+- A change reaches every open note tab at once (`Editor::set_vim_keys`); a new tab and a second tab of a note have
+  the value from their first frame.
+- While the option is on, the status bar shows the Vim mode of the active note (selector `status-vim-mode`) beside
+  the editing mode: "NORMAL", "INSERT", "VISUAL", "V-LINE" (c). It follows `EditorEvent::VimModeChanged`. With no
+  active note, and where the editor has no Vim mode (`Editor::vim_mode` is `None`), nothing is shown.
+
+### Stage 8, twelfth set: the rebuild of the vault index
+
+Obsidian's row "Rebuild vault cache" (o: "Rebuilds the vault's metadata cache. [...] Select Rebuild to start the
+process."). Olivine keeps no cache on disk: the index is built from the files each time a vault is opened. The
+counterpart is to build it again now. A value marked (c) is chosen.
+
+| Page, row key | Title | Control |
+|---|---|---|
+| Files and links, `rebuild-index` | "Rebuild vault index" | button `settings-rebuild-index` "Rebuild" |
+
+- `rebuild-index` is the last row of the page "Files and links". It is an action: no key in the settings file, no
+  method of the agent API (c).
+- The button writes every unsaved tab, closes the dialog, and loads the vault again from its files, as a start of
+  the app with this vault does: the loading screen, then the workspace with the tabs and the layout it had.
+- No text is lost: when a tab cannot be written, the vault is not loaded again and the status bar says why.
+- Events: `SettingsEvent::RebuildIndex`, then `WorkspaceEvent::ReloadVault`; the root of the window opens the path
+  of the vault again (`Root::open`).
+- The agent API server of the vault stops before the load and starts again with the new workspace, as at a close
+  and a new open of the vault.
+
+### Stage 8, thirteenth set: pasted HTML as Markdown (olivin-editor)
+
+Obsidian's option "Convert pasted HTML to Markdown" (o: "Automatically convert HTML to Markdown when pasting and
+drag-and-drop from web pages." and "Use `Ctrl/Cmd+Shift+V` to paste HTML without converting."). gpui's clipboard
+item holds text and pictures only, so the HTML comes from a reader the host gives to the editor. A value marked (c)
+is chosen.
+
+```rust
+/// Reads the HTML the system clipboard holds now, or `None` when it holds none.
+pub type HtmlSource = std::rc::Rc<dyn Fn() -> Option<String>>;
+
+impl Editor {
+    /// With a source, Paste asks it first and puts HTML in as Markdown. `None` turns the conversion off.
+    pub fn set_html_paste(&mut self, source: Option<HtmlSource>, cx: &mut Context<Self>);
+    pub fn html_paste(&self) -> bool;
+}
+```
+
+- Default: no source, so Paste works as before. The source reaches passages and embeds, as the width of a tab does.
+  A one-line field (`is_input`) never converts.
+- Paste (`secondary-v`) with a source that returns HTML: the HTML is converted and the Markdown goes in at the caret
+  as one edit (one undo step), without a line break at its end. Otherwise Paste does what it did: the plain text, or
+  the picture.
+- The plain text goes in, also with a source (c): with more than one caret; with the caret or the selection in code
+  (a fenced code block, inline code) or in the front matter; when the conversion gives an error or no text.
+- New action `PastePlain`, key `secondary-shift-v`: the plain text of the clipboard, never converted. Reading view
+  pastes nothing, as before.
+- The conversion (c): headings as `#`, list items with `-`, fenced code blocks with three backticks, links and
+  pictures inline (`[text](address)`, `![alt](address)`), tables as pipe tables, `<br>` as a line break; the content
+  of `script`, `style` and `head` is left out. The crate `htmd` (Apache-2.0) does it; it is a dependency of
+  `olivin-editor`.
+- Not in the set: HTML that is dragged into the note. gpui's drop holds file paths only (`ExternalPaths`).
+
+### Stage 8, thirteenth set: pasted HTML as Markdown in the app
+
+| Key | Value, default | Page, row key | Title | Control |
+|---|---|---|---|---|
+| `convert_pasted_html` | bool, `true` (c) | Editor, `convert-pasted-html` | "Convert pasted HTML to Markdown" (o) | switch `settings-convert-pasted-html` |
+
+- The row stands after `indent-visual-width` (o: the option follows "Indent using tabs"). Event:
+  `SettingsEvent::ConvertPastedHtml(bool)`. `settings.get` and `settings.set` of the agent API know the key.
+- A change reaches every open note tab at once (`Editor::set_html_paste`); a new tab and a second tab of a note have
+  the value from their first frame.
+- The reader of the system clipboard is the crate `arboard` (MIT OR Apache-2.0, `default-features = false`), a
+  dependency of `olivin`: `Clipboard::new()`, then `get().html()`; every error is `None`. It reads HTML on macOS,
+  Windows and X11. Known limit: a Wayland session without XWayland gives no HTML, so the plain text is pasted.
+- `main.rs` installs the reader for the process. A test never reads the system clipboard: tests install their own
+  reader, and without an installed reader nothing converts.
+
+### Stage 8: the help text of a row
+
+The title of a row may be the name of the option as Obsidian shows it. The help text under the title is written
+for Olivine in own words: no sentence of Obsidian's help pages is copied. Three rows are corrected for this:
+
+| Row | Help text |
+|---|---|
+| `translucent-window` | "The ribbon, the sidebars, the header and the status bar let the desktop show through." |
+| `vim-keys` | "Move and edit in notes with the modal keys of Vim." |
+| `convert-pasted-html` | "A paste of HTML from a web page goes into the note as Markdown. Hold Shift with the paste key to paste the plain text." |
+
+## Stage 9: Git
+
+A vault folder that is a Git repository is committed, pulled and pushed from Olivine. Olivine runs the `git` program
+of the system, as the plugin "Obsidian Git" does on desktop (its `simple-git` manager): the user's own
+configuration, credential helper and SSH agent work as in a terminal, and merging is Git's own (c). The `git2` crate
+in `Cargo.lock` is no option: gpui takes it for tests only, without the features `https` and `ssh`
+(`gpui_util-0.2.2/Cargo.toml`). A value marked (c) is chosen.
+
+### Stage 9, first set: the runner (olivin-vault, module `git`)
+
+```rust
+/// The `git` program, run in the folder of a vault.
+pub struct Git { /* the vault folder */ }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitError {
+    /// No `git` program could be started.
+    Missing,
+    /// The vault folder is in no repository.
+    NoRepository,
+    /// `git` ended with an error: its message, trimmed.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GitStatus {
+    /// The branch; `None` on a detached head.
+    pub branch: Option<String>,
+    /// Whether the branch has an upstream branch.
+    pub upstream: bool,
+    pub ahead: u32,
+    pub behind: u32,
+    /// Changed files, paths relative to the vault folder, in the order Git prints them.
+    pub changes: Vec<GitChange>,
+    /// A merge waits for its commit.
+    pub merging: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitChange { pub path: String, pub kind: ChangeKind }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChangeKind { Added, Modified, Deleted, Renamed, Conflict }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Synced {
+    pub committed: bool,
+    pub pulled: bool,
+    pub pushed: bool,
+    /// Files left with conflict markers by the pull, relative to the vault folder.
+    pub conflicts: Vec<String>,
+}
+
+impl Git {
+    pub fn new(vault_root: &Path) -> Self;
+    pub fn status(&self) -> Result<GitStatus, GitError>;
+    pub fn init(&self) -> Result<(), GitError>;
+    /// The address of the remote `origin`, or `None`.
+    pub fn remote(&self) -> Result<Option<String>, GitError>;
+    /// Adds `origin` or changes its address; an empty address removes it.
+    pub fn set_remote(&self, url: &str) -> Result<(), GitError>;
+    /// Stages every change of the vault folder and commits it; `false` when there was nothing to commit.
+    pub fn commit_all(&self, message: &str) -> Result<bool, GitError>;
+    /// Pulls with a merge; the files with conflicts.
+    pub fn pull(&self) -> Result<Vec<String>, GitError>;
+    pub fn push(&self) -> Result<(), GitError>;
+    /// Commit all, then pull, then push.
+    pub fn sync(&self, message: &str) -> Result<Synced, GitError>;
+}
+```
+
+- Every run: `git -C <vault folder>`, standard input closed, the variable `GIT_TERMINAL_PROMPT=0` (git manual: git
+  "will not prompt on the terminal"), so a run without stored credentials ends with an error and never waits. The
+  user's configuration is not changed.
+- `status`: `git status --porcelain=v2 --branch -z`. Porcelain paths are relative to the repository root (git manual);
+  the vault folder may lie inside a larger repository, so the prefix of the vault folder (`git rev-parse
+  --show-prefix`) is taken off, and changes outside the vault folder are left out. Untracked files count as `Added`, each file on its own row
+  (`--untracked-files=all`), never a folder row.
+- `init`: `git init`; when the vault has no `.gitignore`, it writes one with the line `.olivin/workspace.json`
+  (the last layout of this device) (c). Nothing else.
+- `commit_all`: `git add -A -- .` in the vault folder, then `git commit -m <message>`. Also finishes a merge whose
+  conflicts the user has resolved. While a merge waits, a file of the merge that still holds a line starting with
+  `<<<<<<< ` or `>>>>>>> ` stops the commit: `GitError::Failed("Conflict markers left in <path>")`, nothing staged.
+- `pull`: no remote `origin`: nothing, `Ok(vec![])`. Otherwise `git pull --no-rebase --no-edit`; when the branch has
+  no upstream, from `origin` and the branch of the same name. When the branch has no upstream and `origin` has no branch of that name
+  (`git ls-remote --exit-code --heads origin <branch>` ends with 2, git manual), there is nothing to pull: `Ok(vec![])`. A merge that stops with conflicts is no error: the
+  result lists the files (`ChangeKind::Conflict`).
+- `push`: no remote `origin`: nothing. Otherwise `git push`; when the branch has no upstream, `git push -u origin
+  HEAD`.
+- `sync`: `commit_all`, then `pull`, then `push`. No push while conflicts are open. `pulled` and `pushed` are true when
+  the step ran.
+- `GitError::Missing` when the program cannot be started; `NoRepository` when `git rev-parse` says the folder is in
+  no work tree.
+
+### Stage 9, second set: Git in the app (olivin)
+
+Per vault, in `.olivin/config.json` (`VaultConfig`), section `git`:
+
+| Key | Value, default | Row on the settings page "Git" | Control |
+|---|---|---|---|
+| `on` | bool, `false` (c) | "Use Git" — "Commit, pull and push this vault with Git." | switch `settings-git-on` |
+| `auto_minutes` | number, `0` = off (c) | "Auto commit and sync" — "Minutes between two automatic commits and syncs. 0 turns it off." | number field |
+| `pull_on_open` | bool, `false` (c) | "Pull when the vault opens" | switch |
+| `message` | text, `"Notes {{date}} {{time}}"` (c) | "Commit message" — "{{date}} and {{time}} take the formats of the page Templates." | text field |
+
+The page "Git" stands after "File recovery" (c). Its first row is "Use Git"; while it is off, the page shows no other
+row. With Git on, the row "Repository" shows the state (the branch, or "No
+repository") and, with no repository, a button "Initialize" (`settings-git-init`). The row "Remote" has a text field
+for the address of `origin` (`settings-git-remote`), written with `Git::set_remote` when the field is left.
+
+- **The Git tab of the right panel** (`RightTab::Git`, icon `GitMerge`, selector `right-tab-git`, tooltip "Git"),
+  last in `RIGHT_TABS`: the branch with ahead and behind; the button "Commit and sync" (`git-sync`), "Pull"
+  (`git-pull`), "Push" (`git-push`); the list of changes, one row per file with its kind (A, M, D, R, and C for a
+  conflict in `accent`), a click on a row opens the file. No repository: the text "This vault is no Git repository."
+  and the button "Initialize" (`git-init`). `git` missing: the text "Git was not found." No changes: "No changes."
+- **The status bar** shows the branch and the number of changes ("main · 3 changes", "main" when there are none)
+  as the entry `status-git`; a click runs "Commit and sync". While a run is going: "Syncing…". After an error: the
+  message of the error in the status bar, as other errors are.
+- **Commands:** "Git: Commit and sync" (`git:sync`), "Git: Commit all" (`git:commit`), "Git: Pull" (`git:pull`), "Git:
+  Push" (`git:push`), "Git: Initialize repository" (`git:init`), "Git: Show changes" (`git:show-changes`, opens the
+  Git tab). No default keys.
+- **Every run** first writes every unsaved tab (`Workspace::save_all`), then runs on the background executor; one
+  run at a time, a second request while one runs is dropped. The message is the template with `{{date}}` and
+  `{{time}}` filled by `olivin_vault::fill`. After the run the status is read again. Files a pull changes reach open
+  tabs through the watcher of the vault, as other changes on disk do.
+- **Automatic:** with `auto_minutes` over 0, "Commit and sync" runs that many minutes after the last run, while the
+  vault is open. With `pull_on_open`, a pull runs once after the vault is opened.
+- **Conflicts:** the pull leaves Git's conflict markers in the note; the Git tab marks the file with C. The user edits
+  the note; the next "Commit and sync" commits the merge.
+- **On and off** (the key `on`, default off): with Git off, the vault has no Git tab in the right panel (a saved right
+  tab `git` falls back to the first tab), no entry `status-git`, no automatic run and no pull on open, and the commands
+  of the menu "Git" except "Toggle Git" and "Git settings" do nothing but put "Git is off." in the status bar. No `git`
+  program runs while Git is off. Turning Git on or off takes effect at once, without a restart.
+- **Manual control:** the Git tab has four buttons: "Commit" (`git-commit`, commit all, nothing else), "Pull"
+  (`git-pull`), "Push" (`git-push`) and "Commit and sync" (`git-sync`).
+- **The menu bar** gets the menu "Git" after "View": "Toggle Git" (`git:toggle`, writes `on`, then "Git is on." or
+  "Git is off." in the status bar), a separator, "Git: Commit all", "Git: Pull", "Git: Push", "Git: Commit and sync",
+  a separator, "Git: Show changes", "Git: Initialize repository", a separator, "Git settings" (`git:open-settings`,
+  opens the settings dialog at the page "Git"). The two new commands are in the command palette too; no default keys.
+- Not in the set: a history view, a diff view, staging single files, line authorship, branches, clone, submodules,
+  a password dialog (credentials come from Git's credential helper or the SSH agent).
+- The section `git` is `olivin_vault::GitSync { on: bool, auto_minutes: u32, pull_on_open: bool, message: String }`, the field
+  `git` of `VaultConfig`, read and written as the section `recovery` is; `auto_minutes` 0 is a valid value (off), an
+  empty `message` is read as the default.
+
+## Stage 10: the terminal, panels by drag and drop, the web viewer in the ribbon
+
+Five sets, in this order of merging: the ribbon button (1) and the terminal core (2) run side by side; the panels (3)
+after (1); the terminal view (4) after (2); the terminal in the app (5) after (3) and (4). Sources of each set: the
+Olivine code named in it; for (2) and (4) the terminal NotTerm (`../notterm`, MIT, the same owner as Olivine, at
+`23884cf`); for (3) the drop zones of notmux (`../notmux-main`,
+`crates/notmux-views-terminal/src/layout/layout_container.rs`, `render_drop_zones`, MIT, the same owner) and the
+Obsidian help pages "Sidebar", "Tabs" and "Drag and drop" (o, read 2026-12-11).
+
+### Stage 10, first set: the web viewer in the ribbon (olivin)
+
+- A ribbon button `ribbon-web-viewer`, icon `Globe`, tooltip "Web viewer", between "New whiteboard" and the free
+  room; a click runs the command `web-viewer:open` (a new web viewer tab with its address field focused).
+- `RIBBON_BUTTONS` gets `("web-viewer", "ribbon-web-viewer", "Web viewer")` after the whiteboard, so the page
+  "Interface" lists it among the ribbon buttons and `ribbon_hidden` can hide it as the others.
+
+### Stage 10, second set: the terminal core (olivin-terminal, no gpui)
+
+The new crate `olivin-terminal` is a port of NotTerm's `notterm-core` and `notterm-terminal`: a shell in a
+pseudo-terminal, read by `alacritty_terminal` 0.25 through `portable-pty` 0.9, on macOS, Windows and Linux.
+
+- **Taken over** (the code of NotTerm, changed only where the rules of `AGENTS.md` demand it): `terminal.rs` (the
+  `Terminal`, its grid, input, paste, scroll, selection, resize, title, bell, the clipboard request of OSC 52, detected
+  links), `input.rs`, `osc_colors.rs`, `shell_config.rs` (the shell and its environment), the local PTY part of
+  `pty_manager.rs` and `backend.rs`, the parts of `notterm-core` these need. The file `LICENSE-notterm` in the crate
+  holds NotTerm's MIT notice; each file taken over keeps a first line `// Ported from NotTerm (MIT), <path>.`.
+- **Left out:** the session backend and reconnection (`session_backend.rs`), scrollback snapshots and restore,
+  agent detection and agent events, the remote transport and the resize authority of remote clients, the global
+  registry. No `unsafe` (`waitpid` and `getuid` go: the exit status comes from `portable-pty`'s child).
+- **The API:**
+
+```rust
+pub struct TerminalSize { pub cols: u16, pub rows: u16, pub cell_width: f32, pub cell_height: f32 }
+pub struct SpawnOptions {
+    pub cwd: PathBuf,                 // the vault folder
+    pub program: Option<String>,      // None: the user's shell (shell_config)
+    pub args: Vec<String>,
+    pub env: Vec<(String, String)>,   // added to the environment of the shell
+    pub size: TerminalSize,
+}
+pub enum TerminalEvent { Wakeup, Title(String), Bell, Clipboard(String), Exit(Option<i32>) }
+pub enum TerminalError { Spawn(String) }
+
+impl Terminal {
+    pub fn spawn(options: SpawnOptions) -> Result<(Arc<Terminal>, async_channel::Receiver<TerminalEvent>), TerminalError>;
+    // as in NotTerm: send_input, send_paste, send_bytes, resize, scroll, scroll_to_bottom, start_selection,
+    // start_word_selection, start_line_selection, update_selection, end_selection, clear_selection, select_all,
+    // selected_text, with_content, take_dirty, content_generation, set_focused, set_light_appearance, title, clear
+    pub fn kill(&self);              // ends the shell and its children; also on drop
+    pub fn exited(&self) -> Option<Option<i32>>;
+}
+```
+
+  The output of the shell is read on its own thread and fed to the grid there; each batch sends one `Wakeup`.
+  `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Olivine` are set.
+- Tests (no gpui): `echo` through a real shell reaches the grid; `resize` changes the grid; a paste with bracketed
+  paste on is wrapped; `exit 3` gives `Exit(Some(3))`; `kill` ends a `sleep`; a title set by OSC 2 arrives as
+  `Title`. Tests run a shell only where one exists (`sh` on Unix, `cmd` on Windows).
+
+### Stage 10, third set: panels by drag and drop (olivin)
+
+The panels of the two sidebars become movable, as in Obsidian.
+
+- **Panels:** Files, Search, Bookmarks, Links, Outline, Tags, Properties, Footnotes, Git (`PanelKind`). Each panel is
+  in one place at a time: a group of the left dock, a group of the right dock, or a tab of the centre.
+- **Docks:** the left sidebar and the right panel are docks. A dock holds one group or more, one above the other;
+  a group has a strip of the icons of its panels and shows one of them. The strip of the top group of a dock stands
+  in the header where the buttons Files and Search and the right tabs stand today; a group below another has its
+  strip at its own top, as a group of the centre below another (`docs/design.md`, "A split downward"). Between two
+  groups of a dock lies a splitter turned by 90 degrees; a group is at least 120 high.
+- **Default:** left: one group Files, Search, Bookmarks. Right: one group Links, Outline, Tags, Properties,
+  Footnotes, Git. The header buttons of today become this default. The icon of a panel in a strip has the selector
+  `files-toggle`, `search-toggle`, `bookmarks-toggle` (new; icon `Bookmark`, tooltip "Bookmarks"), or `right-tab-*`
+  as today, wherever the panel is, so existing tests keep working. A click on the icon of the shown panel of the top
+  group of the left dock hides or shows that dock, as `files-toggle` does today.
+- **Drag** (the pointer moves 4 or more with the button down on an icon of a strip):
+  - over a strip: the line of the place shows (2, `accent`) between icons; a drop puts the panel there (the same
+    group: a new order; another group or the other dock: a move);
+  - over the body of a group of a dock: the top and bottom quarters are zones for a new group above or below; the
+    middle is a zone that adds the panel to that group (notmux `render_drop_zones`, without left and right in a dock);
+  - over the centre: the zones of a tab dragged to another group (`docs/design.md`, "A tab dragged to another
+    group"): the panel leaves its dock and opens as a tab of the centre (`Target::Panel(PanelKind)`), in that group or
+    in a new group at that edge;
+  - a panel tab of the centre dragged onto a strip or a group of a dock goes back into that dock;
+  - the dragged icon follows the pointer as the chip of the file tree's drag, with its icon and name;
+  - Escape or a drop on no zone ends the drag with no change.
+- A group whose last panel leaves is removed; a dock whose last group is removed is hidden (its toggle shows it
+  again with the default groups of that side). A dock keeps its width.
+- **Git off:** the Git panel is not drawn wherever it is; its place is kept.
+- **Saved** with the layout of the window (`workspace.json`, and the named layouts): for each dock its groups, their
+  panels in order, the shown panel and the height of each group; the panels in the centre as tabs. A file of an older
+  version (with `right_tab`) is read into the default with that right tab shown.
+- **Command:** "Reset panel layout" (`app:reset-panels`): the default, with the widths kept.
+- **Ribbon:** a ribbon button dragged along the ribbon changes the order of the buttons (the line of the place, 2 in
+  `accent`, across the ribbon); the order is kept in the settings as `ribbon_order` (a list of the names of
+  `RIBBON_BUTTONS`; names missing from it follow in the default order).
+- Not in the set: notes in a dock, pop-out windows, dragging out of the window.
+
+### Stage 10, fourth set: the terminal view (olivin-terminal-view, gpui)
+
+The new crate `olivin-terminal-view` is a port of NotTerm's `notterm-view` (the grid element, box drawing, key
+encoding) and of the view part of `notterm/src/terminal_view.rs`, from gpui of Zed's repository to gpui 0.2.2.
+
+```rust
+pub struct TerminalView { /* Arc<Terminal>, focus, scroll, selection */ }
+pub enum TerminalViewEvent { Title(String), Exit(Option<i32>), Bell }
+impl TerminalView {
+    pub fn new(terminal: Arc<Terminal>, events: async_channel::Receiver<TerminalEvent>, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn terminal(&self) -> &Arc<Terminal>;
+    pub fn set_font(&mut self, family: SharedString, size: f32, cx: &mut Context<Self>);
+}
+impl EventEmitter<TerminalViewEvent> for TerminalView {}
+impl Focusable for TerminalView {}
+```
+
+- Draws the grid with the cell size of the monospace font; resizes the terminal when its bounds change; the cursor
+  as a block (`accent`), a bar while it does not have the focus; the selection in `selection`.
+- Colours: background `background`, text `text`, the cursor `accent`; the 16 ANSI colours from the `Hue` colours of
+  the theme (black `surface`, red `Hue::Red`, green `Hue::Green`, yellow `Hue::Yellow`, blue `Hue::Blue`,
+  magenta `Hue::Pink`, cyan `Hue::Cyan`, white `text`; the bright ones the same), the 256 and true colours as sent.
+  Read each frame, so a theme switch takes effect at once; `set_light_appearance` follows the theme.
+- Keys: every key goes to the shell, encoded as NotTerm encodes it (application cursor mode, the kitty keyboard
+  protocol when the program asks for it). On macOS the keys with Cmd stay with the app. On Windows and Linux the
+  keys with Ctrl go to the shell, except Ctrl+Shift+C (copy the selection) and Ctrl+Shift+V (paste); app bindings with
+  Ctrl+Shift stay with the app. Paste: macOS Cmd+V. Mouse: a drag selects, a double click a word, a triple click a
+  line; the wheel scrolls the history, or goes to the program when it asks for the mouse; Cmd/Ctrl+click opens a
+  detected link with the system.
+- Tests: headless, with a real shell where one exists: typed text reaches the grid and shows; Enter runs `echo`;
+  a drag selects and copy puts the text on the clipboard; a resize of the view changes the rows of the terminal;
+  `Exit` arrives after `exit`.
+
+### Stage 10, fifth set: the terminal in the app (olivin)
+
+- **A terminal tab:** `Target::Terminal(u32)` (a number per window) and `TabKind::Terminal(Entity<TerminalView>)`. Its
+  title is the title the shell sets, else "Terminal"; its icon `Terminal`. The shell starts in the vault folder.
+  Several terminals can be open; each tab is a tab as the others (split, move, drag to a group).
+- **Open:** the command "Terminal: Open" (`terminal:open`, default key `secondary-shift-``), the ribbon button
+  `ribbon-terminal` (icon `Terminal`, tooltip "Terminal", after `ribbon-web-viewer`, in `RIBBON_BUTTONS`), and the
+  menu "View" ("Terminal: Open" after "Toggle Live Preview and Source mode").
+- **Close:** closing the tab ends the shell and its children. When the shell exits, the tab stays with the line
+  "Process exited with code N" in `text_muted` under the last output, until it is closed.
+- **Settings:** the page "Terminal" under "Core features": "Shell" (text; empty: the user's shell), "Font size"
+  (number, 13). The font is the monospace font of the page "Appearance".
+- **Agents:** the terminal is a full terminal: a program such as an agent's command line runs in it as in a system
+  terminal (colours, the alternate screen, the mouse, bracketed paste).
+- Terminal tabs are not restored after a restart (the layout leaves them out).
+- Tests: the command opens a tab in the vault folder (`pwd` prints it); the ribbon button opens one; closing the tab
+  ends the shell; the settings reach a new terminal; the menu entry exists.
+
+## Stage 11: ranked search
+
+### Stage 11, first set: an inverted index and BM25F (olivin-index, module `search`)
+
+The public API of `SearchIndex`, `SearchResult`, `SearchOutcome`, `SearchOptions` and `Query` does not change: no new
+public item, no new field. What changes: the order `SearchSort::Relevance`, and how the notes to test are found.
+
+- **The same matches.** For every query, `search_with`, `search` and `matching` match exactly the notes they match
+  today, with the same `lines`, `matches`, `count`, `name_match` and `cut_short`. Only the order of `Relevance`
+  changes. The other orders do not change.
+- **The inverted index.** `set` and `remove` keep, per note, its words: the maximal runs of characters for which
+  `char::is_alphanumeric` is true, folded as the search folds text today (`fold`). For each word the index keeps
+  the notes that have it and how often, per field. The vocabulary is sorted, so the words that contain a part
+  can be found without reading the texts.
+  - The fields of a note: **name**, the file name without its extension; **headings**, the text of its heading
+    lines (the heading line of the section rule in "Scopes", without the `#` marks); **body**, the rest of its
+    text.
+  - The index sits behind one `Arc` and changes with `Arc::make_mut`: a clone of `SearchIndex` stays a view as
+    the contract of Stage 5 says, and costs no more than 2 ms for 10,000 notes of 2,000 bytes (c).
+- **Candidates.** A term that every match needs gives the notes that can match: a word or a quoted part that is
+  not negated, not inside `OR`, and not a regular expression. Each run of alphanumeric characters of the term
+  must occur inside a word of the note (found in the sorted vocabulary), or the term must occur in the path. The
+  candidates of the query are the notes that every such term allows. A query without such a term tests every
+  note, as today. Each candidate is then tested with the matcher of today; the index never decides a match by
+  itself, it only leaves out notes that cannot match.
+- **BM25F.** The score of a note for the query is the sum over its text terms (the terms that give `count` today)
+  of `idf(t) * tf'(t) / (k1 + tf'(t))`, with
+  - `tf'(t) = Σ_field weight(field) * tf(t, field) / (1 - b + b * length(field) / average length(field))`,
+    `tf(t, field)` the occurrences of the term in the field as `count` counts them, `length` in words;
+  - `idf(t) = ln(1 + (N - n(t) + 0.5) / (n(t) + 0.5))`, `N` the notes in the index, `n(t)` the notes in which the
+    term occurs in any field. For a plain word (only alphanumeric characters, case ignored) `n(t)` and `tf` come
+    from the index, without reading a text. For any other term (a regular expression, a quoted part with other
+    characters, a term with its case) `n(t)` is the number of notes the query matched, and `tf` is counted only
+    in those notes: no second pass over the vault (c);
+  - `k1 = 1.2`, `b = 0.75`, weights name 5, headings 2, body 1 (c).
+  A term that does not occur in the note's fields (it matched in a folder of the path) adds nothing.
+- **Order `Relevance`.** First the notes whose name, case ignored, equals the query's words and quoted parts
+  joined by one space; then the higher score; then the path.
+- **Speed.** Over 10,000 notes of 2,000 bytes: a query of a word that is in at most 1 % of the notes is answered
+  in at most a fifth of the time of today; a query of a word that is in most notes, and a query without
+  candidates (only a regular expression, or only `OR` terms), stay within 10 % of today (their candidates are
+  nearly every note, and `count` and `lines` still read the text). `set` of one note of 2,000 bytes takes no more than
+  1 ms. Measured with ignored benchmarks of the crate, run once before the first change and once after the last.
+- **Memory.** The fields are byte ranges into the text the index already keeps, not copies of it. The report
+  gives the bytes of the index for 10,000 notes of 2,000 bytes.
+- **Vocabulary.** Each term of a query looks for its words in the vocabulary once; the candidates and the score
+  use that one result.
+- **`cut_short`.** With candidates, fewer notes run a regular expression, so near the 300 ms limit a query can
+  end in time where the full scan of before was cut short. That is allowed (c); the other way round is not.
+
+### Stage 11, second set: typos (olivin-index, module `search`)
+
+Omnisearch, the search plugin of Obsidian with the most downloads, tolerates typos; Obsidian's own search does not.
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SearchOptions { pub match_case: bool, pub sort: SearchSort, pub typos: bool }   // typos: new, off by default
+```
+
+- With `typos` false, nothing changes.
+- With `typos` true, a **tolerant word** also matches the words of the vocabulary that are within its edit distance
+  (Levenshtein, on folded characters): distance 1 for a word of 6 to 14 characters, 2 for 15 or more, none below 6
+  (c). A tolerant word is a word term with only alphanumeric characters, not quoted, not negated, not the value of
+  an operator, not inside `match-case:`. The query is read as if the word were the group `(word OR variant OR …)`
+  of the word and its variants; everything else (operators, `OR`, `-`, scopes) works as before.
+- The variants give `lines`, `matches` and `count` as the word does. In the BM25F score an occurrence of a variant
+  at distance `d` counts `1 / (1 + d)` of an occurrence of the word (c).
+- At most 32 variants per word, the nearest first, then by the number of notes that have them (c).
+- Speed: finding the variants of one word in the vocabulary of 10,000 notes of 2,000 bytes takes at most 5 ms.
+
+### Stage 11, third set: text of other files (new crate olivin-extract, no gpui)
+
+Omnisearch, with its companion Text Extractor, searches PDFs, Word and Excel files and the text in pictures. This
+crate gives that text. No gpui, no knowledge of a vault.
+
+```rust
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind { Pdf, Docx, Xlsx, Image }
+pub fn kind_of(path: &std::path::Path) -> Option<Kind>;   // by extension, case ignored: pdf; docx; xlsx;
+                                                          // png, jpg, jpeg, webp, gif, bmp
+#[derive(Debug, thiserror::Error)]                        // or a hand-written Display + Error
+pub enum ExtractError { Io(std::io::Error), TooLarge(u64), Unreadable(String), NoModels, Download(String) }
+pub const MAX_BYTES: u64 = 50 * 1024 * 1024;              // larger files are not read (c)
+pub fn extract(path: &std::path::Path, kind: Kind, ocr: Option<&Ocr>) -> Result<String, ExtractError>;
+
+pub struct Ocr { /* private */ }                          // Send + Sync
+impl Ocr {
+    pub const MODEL_FILES: [&'static str; 2] = ["text-detection.onnx", "text-recognition.onnx"];
+    pub fn present(dir: &std::path::Path) -> bool;        // both model files are in `dir`
+    pub fn load(dir: &std::path::Path) -> Result<Ocr, ExtractError>;
+    pub fn download(dir: &std::path::Path, progress: &dyn Fn(u64, u64)) -> Result<(), ExtractError>;
+}
+```
+
+- **PDF:** the text of every page, pages joined by a line break, with the crate `pdf-extract` 0.12.1 (MIT). A PDF
+  that cannot be read gives `Unreadable`, never a panic: the call runs under `std::panic::catch_unwind` because the
+  crate may panic on broken files (c).
+- **Docx:** the text of `word/document.xml`, a paragraph (`w:p`) per line, with `zip` 9.9.0 (MIT) and `quick-xml`
+  0.41.0 (in `Cargo.lock` already, MIT).
+- **Xlsx:** every sheet, a row per line, cells joined by a tab, with `calamine` 0.40.0 (MIT).
+- **Image:** text recognition with `ocrs` 0.14.0 and `rten` 0.28.0 (MIT or Apache-2.0); the picture is read with
+  `image` 0.25.10 (in `Cargo.lock` already). Without `ocr`, `extract` of an image gives `NoModels`. Latin script
+  only (a limit of `ocrs`).
+- **Models:** `download` fetches `text-detection.onnx` and `text-recognition.onnx` from
+  `https://ocrs-models.s3-accelerate.amazonaws.com/` (the addresses `ocrs-cli` uses on its main branch; 2.5 MB and
+  9.7 MB; the `.rten` names answer 403 there, checked 2026-12-12) with
+  `ureq` 3.6.0 (MIT or Apache-2.0), into a temporary file in `dir`, renamed when complete. `progress` gets the bytes
+  so far and the total. The download runs only when the app asks for it.
+- Tests: a small PDF, docx and xlsx made in the test (or tiny files under `tests/data/`, written by the worker),
+  a broken PDF gives `Unreadable`, a file over `MAX_BYTES` gives `TooLarge`, `kind_of` for every extension, an image
+  without models gives `NoModels`. A test with the real models is ignored (it needs the download).
+
+### Stage 11, fourth set: typos and other files in the app (olivin)
+
+- **Settings, page "Search"** (a new page after "Editor"): "Tolerate typos" (on by default), "Search in PDF files",
+  "Search in Word and Excel files", "Search text in pictures" (off by default). Turning the last one on when the
+  models are not there asks first: "Download the text recognition models (12 MB)?" with Download and Cancel; the
+  download shows its progress on the page and can fail with a message. The models go to the app's data folder,
+  `<data dir>/olivin/ocr/`, once for all vaults. The settings are app settings (`settings.json`), and the menu
+  "Settings" lists the page.
+- **Indexing:** with a kind turned on, every file of that kind in the vault (not excluded) is read in the background,
+  never on the main thread, a few at a time. Its text goes into the search index under the file's path. A cache in
+  `<vault>/.olivin/cache/text/` keeps the text per file with its size and modified time, so a later start reads it
+  again only when the file changed. A file that cannot be read is left out, with one line in the log. Changes from
+  the watcher update the text. Turning a kind off removes its files from the index.
+- **Results:** such a file appears in the search results like a note, with its icon and its lines; a click opens it
+  as the app opens that file today. The search panel's sort and the agent API's `search.query` include it.
+- **Typos:** the search panel passes `typos` from the setting.
+- Tests: the settings page has the four switches and saves them; with PDF on, a PDF in a test vault (a small PDF
+  written by the test) is found by a word of its text; turning it off removes it; the cache is used on a second
+  load (a counter); typos on finds a note by a word with one wrong letter, off does not.
+
+### Stage 11, fifth set: fields, accents, age and folders (olivin-index, module `search`)
+
+Declared on `feat/search-bm25f` (commit after `321d372`): `FieldWeights`, `SearchOptions::weights`, `Boosts`,
+`Recency`, `SearchIndex::set_boosts`, the module `search/words.rs` (`words`, `contains_folded`, `eq_folded`) and
+`search/boost.rs` (`factor`, called on every relevance score). Today they change nothing.
+
+```rust
+pub struct FieldWeights { pub name: u16, pub aliases: u16, pub directory: u16, pub heading1: u16, pub heading2: u16,
+                          pub heading3: u16, pub tags: u16, pub body: u16 }   // default 10, 10, 7, 6, 5, 4, 2, 1 (c)
+pub enum Recency { Off, Day, Week, Month }                                     // default Off
+pub struct Boosts { pub recency: Recency, pub downranked: Vec<String> }
+impl SearchIndex { pub fn set_boosts(&mut self, boosts: Boosts); }
+```
+
+**Fields.** The BM25F score has eight fields, each with its own length normalisation (k1 1.2, b 0.75 as before):
+
+| Field | Its text |
+|---|---|
+| name | the file name without extension |
+| aliases | the values of the front matter property `aliases` (from `set_properties`) |
+| directory | the folders of the path, without the file name |
+| heading1, heading2 | the text of the headings of level 1 and 2 |
+| heading3 | the text of the headings of level 3 to 6 |
+| tags | the tags (from `set_tags`), split into words at `/` and other non-alphanumeric characters |
+| body | the text outside the heading lines |
+
+- The weights come from `SearchOptions::weights` at search time; a weight of 0 leaves the field out of the score,
+  never out of matching. `set_tags` and `set_properties` update the fields of their note.
+- An alias equal to the query (folded, as the name is compared) counts as an exact name: it comes first.
+- The defaults follow Omnisearch's defaults (basename 10, directory 7, H1 6, H2 5, H3 4, tags 2); aliases weigh as
+  the name, the body 1 (c).
+- Memory: the index of 10,000 notes of 2,000 bytes uses at most 1.5 times the bytes of today. Speed: no ignored
+  benchmark of `ranked_tests.rs` more than 30 % slower than today.
+
+**Accents.** Every comparison of a term that ignores case also ignores accents: a character compares as its
+canonical decomposition (NFD) without its combining marks (Unicode category Mn), with `icu_normalizer` 2.4.0 (in
+`Cargo.lock` already, licence Unicode-3.0). `cafe` finds `café`, `café` finds `cafe`, `Ångström` finds `angstrom`.
+
+- Letters with no decomposition stay as they are: `ø`, `æ`, `ß`, `đ`, `ł` (c).
+- Lines and matches stay byte ranges of the original text; a highlight covers `é` whole.
+- Not folded: terms matched with their case (`SearchOptions::match_case`, `match-case:`), regular expressions, `tag:`.
+- The vocabulary keeps folded words. The equivalence of candidates and the full scan holds. A note whose text is
+  ASCII costs what it costs today.
+
+**Age and folder.** `factor` multiplies a note's BM25F score, for the order `Relevance` only; the exact name stays
+first.
+
+- Recency `Day`, `Week`, `Month`: `1 + exp(-age / t)` with t = 1, 7, 30 days; age is now minus the modified time,
+  else the created time; a note with neither gets 1; a time in the future counts as age 0 (c).
+- Downranked: a note in a listed folder or below it (whole segments, case ignored) gets 0.5 (c).
+- The factor is recency times folder.
+
+### Stage 11, fourth set, split into parts (olivin)
+
+The fourth set above is built in three parts. Parts A and B run side by side and share no file; part C joins them.
+
+**Part A: the settings page "Search"** (files: `settings.rs`, `settings_view.rs`, `settings_view_tests.rs`, a new
+`settings_search.rs`, `search_panel.rs`, `workspace.rs` for the settings events only, `session.rs` for one
+method that sets the boosts).
+
+- App settings in `settings.json`: `search_typos` (true), `search_weights` (`FieldWeights::default()`),
+  `search_recency` (`Off`), `search_downranked` (empty list of folders), `search_pdf`, `search_office`,
+  `search_images` (false). Missing or broken values load as the defaults.
+- The page "Search" after "Editor": the switch "Tolerate typos"; eight number fields for the weights (0 to 20, with
+  "Reset to defaults"); "Rank recent notes higher" with Off, Day, Week, Month; "Downranked folders", one folder per
+  line; the three switches of the fourth set, with the download question and progress for pictures (models in
+  `dirs::data_dir()/olivin/ocr/`, as `recovery.rs` builds its folder). The settings search finds the rows.
+- The search panel passes `typos` and `weights` in its `SearchOptions`; the workspace calls
+  `SearchIndex::set_boosts` (through a `Session` method) with recency and folders at load and on every change.
+- The three switches only save their value in part A; part C makes them read files.
+
+**Part B: the indexer of other files** (files: `extract_index.rs`, which is empty, and a new
+`extract_index_tests.rs`; no other file).
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ExtractKinds { pub pdf: bool, pub office: bool, pub images: bool }
+pub(crate) struct TextCache { /* private */ }
+impl TextCache {
+    pub(crate) fn new(vault_root: &Path) -> Self;               // <vault>/.olivin/cache/text/
+    /// Blocking; run it on a background thread. The text of every file in `files` whose kind is on, from the
+    /// cache when the file's size and modified time are unchanged, else read with `olivin_extract::extract` and
+    /// cached. A file that cannot be read is left out with one `log::warn!` line. Stops early when `cancel` is set.
+    pub(crate) fn read_all(&self, files: &[(VaultPath, PathBuf)], kinds: ExtractKinds,
+                           ocr: Option<&olivin_extract::Ocr>, cancel: &AtomicBool) -> Vec<(VaultPath, String)>;
+    pub(crate) fn forget(&self, path: &VaultPath);              // removes its cache file
+}
+```
+
+- One cache file per vault file, named by a hash of the vault path that is the same on every run and platform
+  (not `std`'s `DefaultHasher`), holding the path, size, modified time and text as JSON (c).
+- At most 4 files are read at the same time (c).
+- Tests: the cache is written and used (a second `read_all` reads no file: count calls through a test hook), a
+  changed file is read again, kinds filter the files, `cancel` stops, a broken file is left out, `forget` removes.
+
+**Part C: joining** (after A and B are merged): the workspace starts `read_all` on a background task at load,
+for changed files from the watcher, and when a switch turns on; the texts go into the session's `SearchIndex`
+(`set` under the file's path); a switch turned off removes its files; results of such files show their icon and
+open as the app opens that file today. The tests of the fourth set.
+
+## Stage 12: file icons (olivin-ui, olivin)
+
+Iconize, an Obsidian plugin with 2.3 million downloads, puts icons on files and folders. Olivine shows the file
+icons of VS Code: the Seti icon set (`github.com/jesseweed/seti-ui`, MIT licence, commit `2d6c5e6`), from which VS
+Code's default file icon theme "Seti" is built.
+
+### olivin-ui: scrollbars
+
+`olivin-ui/src/scrollbar.rs`, re-exported as `olivin_ui::scrollbar`: the scrollbar of `docs/design.md`, "Rules for
+every view", for every scrolled area of every crate.
+
+- It reads and moves the scroll position of `gpui::ScrollHandle` (a `div` with `overflow_y_scroll` and
+  `track_scroll`), `gpui::UniformListScrollHandle` and `gpui::ListState`; one entry point for each or one source
+  type with `From` for each (the worker chooses and documents it).
+- It is placed as a child of a `relative` container around the scrolled area and draws over it; vertical and
+  horizontal.
+- It keeps its own small state (hover, drag, the time of the last scroll) so a view adds it with one line and a
+  field at most.
+- Headless tests: the thumb's size and place follow the content; dragging the thumb and clicking the track scroll;
+  nothing is drawn when the content fits.
+
+First use: the vault list of `crates/olivin/src/picker.rs`, which does not scroll today.
+
+### olivin-ui: the icons and the table
+
+```rust
+pub struct FileIcon { pub path: &'static str, pub color: FileIconColor }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileIconColor { Seti(u32), Muted }       // Seti: 0xRRGGBB of the set's colour variable; Muted: `text_muted`
+pub fn file_icon(file_name: &str) -> FileIcon;     // never fails: unknown names get the set's "default" icon
+pub fn file_icon_element(file_name: &str, cx: &App) -> Svg;   // ICON_SIZE, coloured, for a row or a tab
+```
+
+- The 169 SVGs of `seti-ui/icons/` go to `crates/olivin-ui/assets/file-icons/`, with the set's `LICENSE.md` beside
+  them. `Assets` serves them under `file-icons/<name>.svg`; they are `include_bytes!`d as the other icons are.
+- The table comes from `seti-ui/styles/components/icons/mapping.less` (390 `.icon-set` lines), written as Rust
+  in a generated file whose head names the source file and commit, exactly as the set has it: no entries added or
+  changed. A whole file name wins over an extension; the longest matching extension wins; case is ignored.
+- Colours: each Seti colour variable as its hex value from `seti-ui/styles/ui-variables.less`; `@white` and the
+  greys become `Muted`, so the icon reads on both themes (c). gpui draws an SVG as a mask in its text colour, so
+  the colour comes from the table, not from the SVG.
+- Tests: `notes.md` gives `markdown` in Seti blue `#519ABA`, `NOTES.MD` the same; an unknown name gives `default`,
+  `Muted`; a whole name and the longest extension win; every path in the table is served by `Assets`.
+
+### olivin (the app): the setting and the places
+
+- App setting `file_icons` in `settings.json`, true by default and when missing. Settings page "Appearance": a
+  switch "File icons" with the description "Show the icons of VS Code before file names".
+- On: the file tree shows the icon before a file's name (folders keep their chevron) and each tab shows it before
+  its title. A note, a whiteboard, a base: by their file name. A tab without a file (graph, web page, terminal,
+  empty tab) keeps what it shows today. Off: everything as before.
+- The extension badge of the tree stays.
+- Headless UI tests: the tree draws an icon for a file and none for a folder; a tab draws one; the switch turns
+  both off and on and saves the setting.
+
+## Stage 13: Kanban (olivin-kanban, olivin-kanban-view, olivin)
+
+Olivine opens a note whose front matter has a truthy `kanban-plugin` as a board, in the file format of the Obsidian
+plugin "Kanban" (2.9 million downloads, GPL-3.0: only the file format and the behaviour are taken, never code). The
+behaviour, function by function with ids (F01 … K07): `docs/features/kanban.md`, section 1. The model is
+`olivin-kanban/src/model.rs` (declared). Mobile-only items (K06, K07) and installation (V01) are not built.
+
+**Decisions** (the open points of `docs/features/kanban.md`, section 4; all (c)):
+
+- A save writes the canonical form of F13–F14 for lanes, cards, archive and settings, and writes `Board::kept` back
+  where it was read: Olivine loses nothing the plugin would drop. A file the plugin wrote reads and writes back to the
+  same bytes.
+- Markers are the English ones (`Complete`, `Archive`, `Untitled Kanban`); an unknown truthy `kanban-plugin` value
+  opens as a board.
+- `max-archive-size`: -1 and 0 keep all; N > 0 keeps the newest N (the archive is newest first).
+- Every move (menu, drag, table) applies the completion rule E07 the same way.
+- Tasks syntax (M06) is read and shown; Templater scripts are not run; templates are Olivine's own.
+- Global defaults are app settings (`settings.json`, key `kanban`, the same JSON keys as the footer); a board's
+  footer overrides them (S01).
+- Layout (`kanban-plugin`) is stored in the front matter as the plugin does; list collapse in the footer.
+- Moves between boards: through the card menu "Move to board…", saved as two notes, each with the existing
+  no-write-over-unseen-version rule; dragging between two open boards is the same operation.
+- New board width default 272 (S05).
+
+### olivin-kanban (no gpui): four packages, one file each, built side by side
+
+- **`codec.rs`** (F01–F16): `pub fn is_board(text: &str) -> bool`; `pub fn parse(text: &str) -> Result<Board,
+  ParseError>`; `pub fn write(board: &Board, indent: Indent) -> String`; `pub fn new_board() -> String` (F02);
+  `pub enum Indent { Tab, Spaces }`; `pub struct ParseError { pub line: usize, pub message: String }`. Tests:
+  fixtures written by the worker for every F line, CRLF, tabs, nested lists, custom status marks, empty lanes,
+  archive, unknown footer keys, text the plugin would drop; `write(parse(x)) == x` for canonical files;
+  `parse(write(b)) == b`.
+- **`settings.rs`** (S01–S21, D-formats): `pub struct Settings` with one typed field per key of S02–S21 and its
+  default; `pub fn resolve(global: &Map, board: &Map) -> Settings`; `pub fn overrides(settings: &Settings, global:
+  &Map) -> Map` (only what differs, unknown keys kept by the caller); Moment-style date and time formatting and
+  parsing for the tokens `YYYY YY MMMM MMM MM M DD D dddd ddd Do HH H hh h mm ss A a` with `chrono` 0.4 (in
+  `Cargo.lock`, used by `olivin-vault`); relative date text (S16); date colour rules (S18, first match wins); tag
+  colours and tag sort (S11, S12). Tests per key, per token, per rule kind.
+- **`ops.rs`** (L01–L07, E01–E13): pure changes of a `Board`, cards addressed as `(lane, index)`: add, rename, insert
+  before/after, move, collapse, set WIP, set complete, archive, archive cards, delete lanes; add (append, prepend),
+  edit, insert, duplicate, delete, split, move, toggle, archive cards; `archive_completed(board, stamp:
+  Option<String>, max: i64)`; `ensure_block_id(card) -> String` (six characters, `[a-z0-9]`, unique in the board);
+  `note_title(card) -> String` (E13); `sort_lane(board, lane, by, reverse)`. No disk, no clock: the caller passes
+  stamps. Tests per operation, the completion rule on every move, archive order and limit.
+- **`projection.rs`** (M01–M06, D01–D04 parsing, Q01–Q02, V07 columns): `pub struct CardFacts` (tags, links, date
+  and time token texts with their byte ranges, inline fields, Tasks fields, the plain title for search);
+  `pub fn facts(card: &Card, date_trigger: &str, time_trigger: &str) -> CardFacts`; `pub fn matches(card: &Card,
+  facts: &CardFacts, query: &str) -> bool` (Q02, lowercase substring); `pub fn table(board: &Board, …) -> Table`
+  with the columns of V07. Dates stay token text here; the view formats them with `settings`. Tests per item.
+
+### olivin-kanban-view: the view (three packages, one file each, side by side)
+
+`lib.rs` (the orchestrator declares it before the lanes start): `pub struct KanbanView` (a gpui entity);
+`KanbanView::new(board: Board, settings: Settings, cx)`, `set_board(&mut self, Board, cx)` (a change from outside:
+the view keeps scroll and collapse; the form and the menus follow the one equal card, or the one list of the same
+title; a question about a list stays while that list is unchanged; else they close, write nothing, and a popup shows
+the typed text with "Copy text"), `set_settings`, `board()`;
+`pub enum KanbanEvent { Changed(Board), OpenLink { target: String, new_tab: bool }, ShowMarkdown,
+NewNoteFromCard(Address), CopyCardLink(Address), MoveToBoard(Address), SearchTag(String), SettingsChanged(Map) }`.
+Every edit runs an `ops` function on the board and emits `Changed` once (one undo step in the host). Look:
+`docs/design.md`, "Kanban".
+
+- **`board.rs`** (V05, V06, V11, L01–L07, E01–E10, E12–E16, K02, K05, Q01–Q02, M01–M06 shown, D01–D04): the
+  header with the actions of S21, the board layout (lanes side by side) and the list layout (lanes one below the
+  other); lane head with title, count, WIP, menu (L02–L06); cards drawn by `olivin_editor::Editor` in
+  `Mode::Reading` (one per visible card), edited in place in `Mode::LivePreview` (E02); the card menu (E02–E13);
+  checkbox (S02, E08–E09); drag of cards and lanes with the drop line (E06–E07, L07); search (Q01–Q02 through
+  `projection::matches`); dates and times formatted by `settings` with colours (S18) and relative text (S16); the
+  date picker and the time list (D01–D03, K03).
+- **`table.rs`** (V07–V09, S06): `projection::table` as rows, header click sorts, divider drag sizes and is stored
+  in `table-sizing`, a double-click edits the card, a cell toggles, dates and lanes change through pickers.
+- **`preferences.rs`** (S01–S21, K04): the board settings dialog: each key with "inherit" (reset to the global
+  value), the editors of tag sort, tag colours, date colours and metadata keys; emits `SettingsChanged` with
+  `settings::overrides`.
+
+Tests: headless UI tests for every click, key and drag of the list above (`docs/gpui.md`, "Headless UI tests").
+
+### Kanban: what users of the plugin ask for (K1–K6, olivin-kanban, olivin-kanban-view)
+
+The most-liked open issues of the Obsidian Kanban plugin (community-archive/obsidian-kanban, read 2026-12-13). New board
+settings are Olivine keys in the board's settings block; unknown keys are kept by the codec, so the plugin keeps them.
+Card text changes only by a user action.
+
+- **K1, keep text (#1032).** An open card or lane form keeps what was typed: a click outside it, on another card or
+  lane, or on another edit saves the text first (the same path as Enter). Escape still cancels. An empty form for a
+  new card or lane is dropped without a card.
+- **K2, filter by tag (#503).** The header gets "Filter by tag": a menu of the board's tags with counts; chosen tags
+  hide the cards that have none of them. View state, not written to the file; it works together with search; the
+  header shows that a filter is on and how to clear it.
+- **K3, completion date (#309).** `olivin-completed-date` (bool, default false): checking a card done, or moving it into
+  a lane marked complete, appends ` ✅ YYYY-MM-DD` (today, the Tasks format, so `olivin-tasks` reads it); unchecking or
+  moving it out removes that stamp. Shown with the other dates.
+- **K4, card colour (#108).** `olivin-card-colors` (bool, default false): a card gets a 3 px left bar. Colour: the first
+  `tag-colors` rule that matches a tag of the card; else its Tasks priority: 🔺 and ⏫ `theme.error`, 🔼
+  `theme.warning`, 🔽 and ⏬ `theme.success` (chosen); else no bar. The preferences form gets the switch.
+- **K5, swimlanes (#237).** `olivin-swimlanes`: `"none"` (default), `"tag"` or `"priority"`. Rows, one per value that
+  a card of the board has, then a row "No tag" / "No priority"; each row shows every lane with the cards of that value;
+  a row header folds the row. Dragging a card in a row moves it between lanes; dragging it into another row also
+  changes the value: the row's tag replaces the old row tag, or the priority sign is replaced. The header menu
+  "Swimlanes" switches it.
+- **K6, lanes in rows (#193).** `olivin-lane-wrap` (bool, default false): lanes wrap onto further rows when the view is
+  too narrow, instead of one row with horizontal scrolling.
+
+In the app (after the board in a note tab):
+
+- **K7, board embeds (#4, #21).** `![[Board]]` of a note that is a board shows the live board in the note (360 px
+  high, chosen; it scrolls inside), not its Markdown. Changes in the embed are written to the board note through the
+  same guarded path as the board tab; a change of the board note elsewhere updates the embed. A heading or block
+  link into a board embeds as Markdown, as today.
+- **K8, query boards (#345, #85).** A fenced block with the language `kanban` (chosen) holds Tasks query lines, the
+  same language as `tasks` blocks. It shows a board: one lane per status type (to do, in progress, done, cancelled;
+  from the configured statuses), the matching task lines as cards. Dragging a card into another lane sets the status
+  of its source line (the shared task edit path, one undo step); a click opens the source line. The block text is
+  the only thing stored.
+
+### olivin: the board in a note tab
+
+Files of this lane: `kanban_tab.rs` (declared: `COMMANDS`, `kanban_actions`, `kanban_view_for`, `connect_kanban`,
+`reload_kanban`, `text`, `document`), `settings_kanban.rs` (`kanban_items`), new files `kanban_*.rs` declared from
+`kanban_tab.rs`, and in `sidebar.rs` only the item "New board" of the folder menu. The tab kind
+`TabKind::Kanban`, its arms, the stored object `Settings::kanban` and the page "Kanban" are declared by the
+orchestrator.
+
+- A note whose text `codec::is_board` opens as a `KanbanView` in its tab, unless the user switched this tab to
+  Markdown (F01, kept per tab). The header has a button "Open as Markdown" / "Open as board" (V04); commands
+  `kanban:toggle-view`, `kanban:new-board` (V02: `codec::new_board()` in the folder of the active file, name
+  "Untitled Kanban" made unique), `kanban:convert-to-board` (V03, empty notes only), `kanban:add-lane`,
+  `kanban:archive-completed`, `kanban:open-settings`, `kanban:view-board`, `kanban:view-list`, `kanban:view-table`
+  (V11–V12); "New board" in the folder menu of the file tree.
+- `Changed(board)` writes `codec::write(board, indent)` (tabs when the vault indents with tabs) through the same save
+  path as the editor: one undo step, the no-write-over-unseen-version rule; a change on disk parses and calls
+  `set_board`; a parse error shows the error and keeps the last good board, without saving (F16).
+- Links, new note from card (E13 with the note folder and template of S09), copy link (E12, `ensure_block_id`), move
+  to board (a picker of boards, `ops::transfer_card`, two saves), tag search (S10).
+- Global Kanban settings: a page "Kanban" under core features, the same editors as `preferences.rs` with global
+  values, stored in `settings.json` under `kanban`.
+
+## Stage 14: editing toolbar (olivin-editor, olivin)
+
+The functions of the Obsidian plugin "Editing Toolbar" (2.3 million downloads, MPL-2.0: behaviour only), built in,
+**turned on and off by the user**. The functions with ids (V1 … Q19): `docs/features/editing-toolbar.md`, section 1.
+
+**Scope.** Built: V1–V7, V9–V11, E1–E31, E33–E53, X1–X16, B1–B15, K1–K14, K16–K18. Not built: V8 (mobile), E32 (fetching
+a page title from the web), E54 (other plugins), K15 (Olivine keeps its own settings), K19 (PKMer sync), Q1–Q19 (AI).
+
+**Decisions** (section 4 of the inventory; all (c)):
+
+- On by default, in the top position, as the plugin is right after its installation. A master switch "Editing
+  toolbar" on the settings page and the command "Toggle editing toolbar" turn it off and on without losing the
+  layout (V1). Top, following and fixed are three more switches (V2); following and fixed are off by default.
+- Settings are app settings in `settings.json`, key `editing_toolbar`, one JSON object; missing or broken values load
+  as the defaults. Import and export (K16–K17) use the same JSON.
+- The toolbar runs commands of `commands::all()`; every button is a command id. The default layout is the plugin's
+  default order (D menuCommands of the inventory) with Olivine's command ids. No new default key bindings.
+- Formats the plugin writes as HTML (underline, superscript, subscript, alignment, font and background colour) are
+  written the same way; the editor shows them as it shows HTML today.
+- Selection-only semantics for the toolbar's own text tools; the existing cut, copy and paste commands stay as they
+  are. X3, X8 (without selection) and X15 change the whole note, as the inventory says; one undo step each.
+- Shown only on a note in editing modes (source, live preview), not in the reading view, not on other tabs (V6).
+
+### olivin-editor: the commands and the host API
+
+- `host_toolbar.rs` (declared, bodies empty): `CaretAfter`, `RegexEdit`, `TextTool`, `Editor::selection_bounds`,
+  `wrap_selection`, `regex_replace_selection`, `run_text_tool`, `set_text_color`. The editor worker fills the bodies
+  and may add methods for the format brush and eraser (E3, E4, B4, B5) there.
+- New commands in the command table of `format.rs`, ids `editor:` + name: `toggle-underline`, `toggle-superscript`,
+  `toggle-subscript`, `insert-code-block`, `insert-horizontal-rule`, `toggle-inline-math`, `insert-math-block`,
+  `renumber-list`, `indent-list`, `outdent-list`, `align-left`, `align-center`, `align-right`, `align-justify`,
+  `insert-table` (a header row and one row of two columns), `cycle-list-checklist` (plain → bullet → task → plain),
+  `insert-embed`, `insert-tag`, `insert-callout` (a `> [!note]` block around the selection), `clear-formatting` (E4),
+  `format-brush` (E3).
+- Tests per command and per host method, one undo step each, the reading view refusing edits, more than one caret.
+
+### olivin (the app): the toolbar, its settings and dialogs
+
+- A module `toolbar/` (surface, placement, menus, the colour palettes B1–B7, the "More" overflow V7), mounted above the
+  editor of a note tab (top), beside the selection (following, from `selection_bounds`) and at a fixed offset.
+- Dialogs: insert callout (E23–E24), insert or edit a link with image options (E31, E33), the prompts of X6, X8, X9,
+  X15. Focus modes V9, V10 as commands.
+- The settings page "Editing toolbar" after "Editor": the switches, the appearance (B8–B15), the layout editor
+  (K2–K7: add any command, rename, icon from `olivin_ui::IconName`, reorder by drag, submenus, dividers), the user's
+  own commands (K9–K14, run through `wrap_selection` and `regex_replace_selection`), import and export (K16–K18).
+- Headless UI tests for every interaction: a click on a button runs its command, the switches hide and show, the
+  following bar appears on a selection, a submenu opens, a colour applies, a custom command wraps the selection, the
+  layout editor reorders, import rejects broken JSON whole.
+
+## Stage 15: tasks (olivin-tasks, then views and the app)
+
+The functions of the Obsidian plugins "Tasks" (MIT) and "TaskNotes" (MIT), built in. Behaviour with ids (T01 … X07):
+`docs/features/tasks.md`, section 1. The shared model is `olivin-tasks/src/model.rs` (declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Two record forms side by side: a task line stays a line in its note, a task note stays a file. A common read-only
+  projection joins both for views; converting a line into a note (I02–I04) is an explicit action, never automatic.
+- Both dialects of task lines (emoji and Dataview), one chosen per vault (T03); reading accepts the chosen one.
+- Queries: the Tasks query language Q01–Q20 completely. "by function" instructions (Q21) and the scripting API (Q22)
+  use the expression language of `olivin-bases` (Stage 6) with the task properties of `docs/features/tasks.md`
+  S/Task Properties; no JavaScript is run.
+- Dates: task lines are days (T05). Task notes keep `YYYY-MM-DD` or `YYYY-MM-DDTHH:MM`. Time zone: the vault setting,
+  else the device (N03).
+- Writes: one action is all or nothing; an action over more than one file shows what it changes and asks first; each
+  file keeps the no-write-over-unseen-version rule.
+- Reminders and timers run while Olivine runs, as an in-app notice (H02); no OS scheduler.
+- Calendars: ICS subscriptions and ICS export are built (H12–H15). Google and Microsoft with the user's own OAuth
+  client (H08–H11) follow in a later stage; the hosted Google sign-in of TaskNotes is not built (it needs their
+  service). The HTTP API, webhooks and CLI (X04–X07) are offered through Olivine's agent API (Stage 7) in a later
+  stage. Mobile items (X03, phone-only parts of T20, I01, V10, V16) are not built. mdbase files (X01–X02) are read
+  and written as plain YAML.
+
+### olivin-tasks (no gpui): three packages, built side by side
+
+- **Task lines: `line.rs`, `recur.rs`** (T01–T28 without the query parts). `line::parse(text_of_line, dialect,
+  global_filter) -> Option<TaskLine>`; `line::write(&TaskLine, dialect) -> String`; `parse(write(t)) == t`; fields
+  after the description in the plugin's order; unknown fields kept. `line::toggle(&TaskLine, &StatusSet, today,
+  settings) -> Vec<TaskLine>` (the changed line plus a successor for a recurring task, above or below by setting,
+  T16–T18; empty for delete on completion); `line::set_status`, priority up, down and set, the date commands of T26
+  and postpone of T28 as pure functions. `recur::Rule::parse(text) -> Result<Rule, String>`,
+  `Rule::next(&self, anchor: NaiveDate) -> Option<NaiveDate>`, `Rule::text()` (T15, all forms of the inventory).
+  Status sets: import of the named collections of T13 as data, the check report of T14 as Markdown text.
+- **Queries: `query.rs`, `dates.rs`** (Q01–Q21, T29). `query::parse(source, &Defaults) -> Result<Query, Vec<Error>>`
+  with every instruction of the inventory; `Query::run(&self, tasks: &[TaskItem], ctx: &Context) -> Results`
+  (filter, sort, group, limit, the default sort Q09, urgency Q10, tree Q15); `Query::explain() -> String` (Q20);
+  presets and placeholders (Q19–Q20); query file defaults (Q18); global query (Q17). `TaskItem` (declared in
+  `query.rs` by its worker): a `TaskLine` with its file path, heading, line number, parent line and the note's
+  properties. `dates.rs`: `parse_day` (declared with a basic body) extended to every absolute and relative phrase of
+  Q05 and T22, plus `parse_range`. Tests per instruction.
+- **Task notes: `notes.rs`, `capture.rs`, `rrule.rs`, `time.rs`, `ics.rs`** (N01–N28, I02–I04, R01–R08, H01–H07,
+  H12–H15). `notes::FieldMap` (the property names of N04, defaults of TaskNotes); `notes::read(front_matter_yaml,
+  &FieldMap) -> TaskNote`; `notes::write(&TaskNote, &FieldMap, original_yaml) -> String` (unknown properties and
+  their order kept); identification N01; filename and folder templates N05, N13; body template N14; conversion plans
+  I02–I04; archive plans N26; repeat N25. `capture::parse(text, &CaptureSettings, today) -> Captured` (N16–N19, the
+  date and time words of English and German; other languages of N17 as later tables). `rrule.rs`: RFC 5545 rules
+  with DTSTART, COUNT, UNTIL, BYDAY, BYMONTHDAY, BYMONTH, BYSETPOS, INTERVAL, EXDATE, RDATE; occurrences in a range;
+  complete and skip of instances R02, materialized occurrences R03–R05, reanchor R06. `time.rs`: time entries,
+  timers H03, the Pomodoro state machine H05, reminder due times with catch-up and deduplication H01–H02, auto-archive
+  due times N26; the caller passes the clock. `ics.rs`: parse an ICS feed (VEVENT, recurring events through
+  `rrule.rs`, cancelled and declined hidden, at most 3000 occurrences, H12) and write an export (H15).
+
+### olivin-task-view (new crate, gpui): five packages, one file each, built side by side
+
+Declared by the orchestrator before the lanes start: `lib.rs` with `pub enum TaskEvent { Toggle(TaskRef),
+SetStatus(TaskRef, char), Edit(TaskRef, TaskLine), EditNote(VaultPath, TaskNote), Open { path: VaultPath, line:
+Option<usize>, new_tab: bool }, Create(TaskLine), CreateNote(TaskNote), Postpone(TaskRef, NaiveDate), Timer(VaultPath,
+bool) }` with `TaskRef { path: VaultPath, line: usize, text: String }` (the line's text guards against a stale edit).
+Every view emits events; the app writes. Look: `docs/design.md`, "Tasks" (written with the declaration).
+
+- **`results.rs`** (Q01, Q11–Q16, T19, T27–T28): the result of a `tasks` fence: list, tree and columns, groups with
+  counts, task count, backlinks, edit button, postpone button and menu, urgency, toolbar filter and copy; errors of
+  the query shown in place. Input: `query::Results`.
+- **`dialog.rs`** (T20–T23): the create and edit dialog of a task line: description, priority, recurrence, status,
+  the six dates with typed phrases (`dates::parse_day`), dependencies picker; customisable field order (T21).
+- **`note_dialog.rs`** (N12, N15–N25, I02, R02, H01): the create and edit dialog of a task note with natural language
+  capture (`capture::parse`), suggestions, the fields of `FieldMap`, reminders, the recurrence editor, complete and
+  skip of instances.
+- **`board.rs`** (V03, V05–V11, I05–I06): task note list and Kanban: groups, collapse, drag between groups and
+  manual order, swimlanes, selection and the keys of V11.
+- **`calendar.rs`** (V12–V18, R07, H04, H07, H12–H14): month, week, day, year, list, custom days, mini calendar,
+  agenda; drag and resize to reschedule; ICS events; time entries and time blocks.
+
+### olivin: the task index and the wiring (after the views)
+
+Files of this lane: `task_tab.rs` (declared: `COMMANDS` with the seven V01 open commands, `task_actions`,
+`open_task_view`, `start_tasks`, `tasks_changed`, `build_task_tab`, `connect_task_tab`, `document`, `focus`,
+`title`, `Kind`, `TaskTab`), `settings_tasks.rs` (`tasks_items`, `task_notes_items`), `base_embed.rs` (the host
+languages: `base` and `tasks` blocks side by side), new files `task_*.rs` declared from `task_tab.rs`. The target
+`Target::Tasks`, the tab kind `TabKind::Tasks`, their arms, the stored objects `Settings::tasks` and
+`Settings::task_notes` and the two settings pages are declared by the orchestrator.
+
+The app scans task lines of all notes (`line::parse`, skipping code blocks and comments with `olivin-markdown`) and
+task notes (`notes::read`), keeps both current on change, runs `tasks` fences through `Editor::set_host_languages`
+(Stage 6, `HostBlock`), applies `TaskEvent`s through the editor or the guarded file write, ticks timers and
+reminders (`time.rs`) as in-app notices, offers the commands of T25–T26 and N15, the status context menu and
+suggestions in the editor, the quick search T29, the Pomodoro view and status bar (H03, H05), the views of V01 as
+tabs, the settings pages "Tasks" and "Task notes", and ICS subscriptions and export (H12–H15).
+
+### olivin-editor: task statuses and suggestions (T19, T24)
+
+`tasks.rs` (declared): `Editor::set_task_statuses(statuses: Vec<(char, String)>, cx)`: a right click on a task
+checkbox in Live Preview and Reading opens a menu of the statuses (symbol and name, the current one checked, the look
+of the editor's other menus); a choice emits `EditorEvent::TaskStatus { line, symbol }` (0-based line) and does not
+change the text. Empty list: no menu. `Editor::set_task_suggestions(on, cx)`: when on, typing in a task line after
+its checkbox sends `EditorEvent::Suggest(Some(SuggestRequest { kind: SuggestKind::Task { line }, query }))` with the
+token before the caret as `query` and the whole line as `line`; the host answers with `set_suggestions`; taking one
+replaces the token (`suggest.rs`, declared). Enter with no suggestion selected is an ordinary newline (T24).
+
+### Tasks and TaskNotes: what users ask for (TG1–TG8, NG1–NG5)
+
+The most-liked issues of obsidian-tasks-group/obsidian-tasks and callumalpass/tasknotes (read 2026-12-13). A note
+changes only by a user action; what Olivine adds is plain text that the plugins keep.
+
+Tasks lines:
+
+- **TG1, archive done tasks (#2855, #2856).** Setting `archive_target` (Tasks page): a note path, or `## Heading` for
+  a heading in the same note (made at the end when missing). "Tasks: Move done tasks to the archive" moves every done
+  or cancelled task of the active note there, with its indented lines, in one undo step. When the setting is not
+  empty, completing a task in Olivine also moves it there. Empty (default): nothing moves.
+- **TG2, times on dates (#3307, #3306).** A date field may carry a time: `📅 2026-12-13 14:30`, `[due:: 2026-12-13T14:30]`
+  in Dataview. Read always; sorted and filtered by date and time; written when the user gives a time in the dialog.
+  Setting `stamp_time` (Tasks page, default off): done, created and cancelled stamps get the time.
+- **TG3, date format (#3372).** After any date signifier `[[2026-12-13]]` reads like `2026-12-13`. Setting
+  `date_format`: `YYYY-MM-DD` (default) or `[[YYYY-MM-DD]]` for dates Olivine writes.
+- **TG4, estimate (#1649).** `⏱️ 1h30m`, Dataview `[estimate:: 1h30m]` (chosen): read and written, a dialog field,
+  query `estimate` filter, sort and group, shown in results.
+- **TG5, multi-line tasks (#2061).** Lines directly below a task that are indented deeper (text and items that are
+  not tasks) belong to it: query results show them under the task, folded with a toggle; moves take them along.
+- **TG6, text after fields (#1505).** Fields are found when text follows them (tags, links, `^block-id`); writing keeps
+  that text where it was.
+- **TG7, both dialects (#1889, #1890, #1891).** Every line is read in both dialects, whatever the setting; results and
+  edits keep the dialect a line is written in.
+- **TG8, suggestions in the task dialog (#1763).** The description field suggests notes after `[[` and tags after `#`
+  from the vault (the host passes the lists).
+
+Task notes:
+
+- **NG1, colour by project or context (#462).** Setting `color_by` (TaskNotes page): `none` (default), `project` or
+  `context`. A 3 px bar on board cards, calendar events and agenda rows; hue from a stable hash of the value,
+  saturation and lightness of `theme.accent` (chosen).
+- **NG2, Eisenhower matrix (#614).** View "Tasks: Open Eisenhower matrix" (`Kind::Matrix`): four quadrants, important
+  = priority high or higher, urgent = due within 2 days (chosen) or overdue; open task notes only. Dragging a card
+  sets the priority (important: high, else normal) and the due date (urgent: today when later or none; not urgent:
+  removed).
+- **NG3, week start (#2106).** Setting `week_start` (default `monday`) is used by every calendar, the mini calendar
+  and date pickers.
+- **NG4, subtasks inherit projects (#214, #1466).** A subtask made from a task note gets that note's projects.
+- **NG5, no subtask twice (#1751).** In lists and on the board a subtask whose parent is shown is listed under the
+  parent and not again on its own.
+
+- **NG6, task note views in notes (#357).** A fenced block with the language `tasknotes` (chosen) shows a live task
+  note view in the note. Lines: `view: board` (default), `calendar`, `agenda` or `matrix`; then filter lines
+  `<field>: <value>` with the fields and meaning of the board's filters (status, priority, project, context, tag,
+  due); unknown lines are shown as an error row under the view, never dropped. 360 px high (chosen), scrolls inside;
+  edits in the view (drag, status) go through the same paths as the view in a tab; a click on a card opens the note.
+  The block text is the only thing stored.
+
+- **NG7, CalDAV two-way sync (#811).** Task notes and the `VTODO`s of one CalDAV calendar are kept in step.
+  - Settings (TaskNotes page): `caldav_url` (the calendar collection), `caldav_user`, `caldav_minutes` (empty: only
+    by command). The password is kept in the system's credential store through the `keyring` crate (service
+    `olivin-caldav`, account `<user>@<host>`; chosen), set by "Tasks: Set CalDAV password" in a masked field; it is
+    never written to a file, a log or a message. HTTPS only, except `localhost`.
+  - Mapping: title `SUMMARY`; status type `STATUS` (`NEEDS-ACTION`, `IN-PROCESS`, `COMPLETED`, `CANCELLED`); due
+    `DUE`; scheduled `DTSTART`; priority `PRIORITY` (highest and high 1, normal 5, low and lowest 9; chosen); tags
+    `CATEGORIES`; completed date `COMPLETED`; recurrence `RRULE`. The note body is not sent (chosen).
+  - "Tasks: Sync with CalDAV" (and every `caldav_minutes`): `REPORT` calendar-query for `VTODO` with ETags; changed
+    local notes are sent with `PUT` and `If-Match`; new server items become task notes in the task folder; an item
+    gone from the server sets `archived: true` on its note (nothing is deleted locally); a synced note deleted
+    locally is deleted on the server. Changed on both sides since the last sync: the server version goes into the
+    note, the local version is kept as a copy note "<title> (conflict)" (chosen). Sync state (href, ETag, last synced
+    hash per note) is kept in `<vault>/.olivin/caldav.json`.
+  - A synced note that was renamed or moved keeps its link when exactly one unlinked note is clearly the same one (its
+    synced fields are equal, apart from a title that comes from the file name); else it is a delete and a new item.
+  - Errors are shown as a report line with the HTTP status, never a panic; a failed or refused sync changes no note.
+    `.olivin/caldav.json` keeps what the server accepted in every case; the link of a pull only with its note. An item
+    that cannot be read, or that the server refuses (4xx without 401, 403, 407, 408, 429), is left as it is and named
+    in the report line, and the others are synced. An error of the network, the login or the server ends the run.
+
+### olivin-markdown: task boxes with any status (T01, T19)
+
+`Task` gets `pub symbol: char`: the character between the brackets (`' '` for `[ ]`). A list item whose text starts
+with `[c]` and one character `c` that is not a line break and not `]`, followed by a space or the end of the line, is
+a task item, as in Obsidian: `[/]`, `[-]`, `[>]`, `[!]` too, not only `[ ]` and `[x]`. `done` stays true for `x` and
+`X` only; what another symbol means is the host's (`olivin-tasks` statuses).
+
+### olivin: task statuses and suggestions in notes (after the editor part)
+
+`task_state.rs` (declared): `connect_note_tasks` gives every note editor the statuses of `Settings::tasks` and the
+suggestion switch; `task_status_chosen` applies the status to the line as the status commands do (done date,
+recurrence through `olivin-tasks`, one edit of the editor); `answer_task_suggestions` answers with
+`olivin_tasks::line::suggestions` (minimum length and maximum count from the settings).
+
+## Stage 16: PDF viewer (olivin-pdf, olivin-pdf-view, olivin)
+
+Olivine reads PDFs natively in a tab and in an embed. The functions with ids (F1 … B10): `docs/features/pdf.md`,
+section 1 (Obsidian's PDF viewer and the plugin PDF++, MIT). The shared model is `olivin-pdf/src/model.rs`
+(declared).
+
+**Decisions** (section 4 of the inventory):
+
+- Engine: `hayro` 0.10 (pure Rust, MIT OR Apache-2.0) renders pages and gives the glyphs; `lopdf` 0.42 (MIT; the
+  version `pdf-extract` uses on the search branch) reads outline, links, named destinations, page labels and
+  annotations. No PDFium, no MuPDF (AGPL), no web view (no Linux view, no vault access).
+- A native gpui view, the same in a tab, an embed and a page preview.
+- The viewer is read only. Highlights are made the PDF++ way: a link from a note to a passage
+  (`#page=…&selection=…&color=…`) is drawn over the page (A2–A10); the PDF file is never written. W1–W6 (writing
+  PDFs), E1–E9 (export of notes to PDF), F5, L4, F13, E11–E14 and A1 are not part of the viewer.
+- Selection offsets of `#selection=a,b,c,d`: start text item, start character, end text item, end character, on the
+  page of `page=`, with text items as the engine's lines of glyphs (`text.rs` defines them and tests them against
+  fixtures the worker writes). Unknown fragment fields are kept; when a selection does not resolve, the page opens
+  without a highlight.
+- Search: one normalized text map per page (case, accents, whole words as in Q3–Q6), matches map back to glyph
+  rectangles. Pages without text say "No selectable text on this page".
+- Links: internal links jump; `http`, `https` and `mailto` open after the existing external-link rule; any other
+  action is shown in the tooltip and not run. No document scripts.
+- Limits: 200 MiB per file; rendering on a background thread, a page at most 64 megapixels; a file that fails shows
+  its error and "Open in default app".
+- Defaults: continuous scroll, single page, fit width; the position (page, zoom, scroll) is kept per tab and restored.
+  Keys use `secondary`.
+
+### olivin-pdf (no gpui): four packages, one file each, built side by side
+
+- **`engine.rs`** (F1, V2–V3, V13–V14, L8): `pub struct Document`; `Document::open(bytes: Vec<u8>, password:
+  Option<&str>) -> Result<Document, OpenError>` (`OpenError::{Encrypted, Damaged(String), TooLarge}`);
+  `page_count`, `page(i) -> Option<PageInfo>`, `render(i, scale: f32) -> Result<Rgba, String>` (`Rgba { width,
+  height, pixels: Vec<u8> }`, premultiplied no), `thumbnail(i, max_side: u32)`, `glyphs(i) -> Vec<Glyph>`,
+  `links(i) -> Vec<PageLink>`, `outline() -> Vec<OutlineItem>`, `annotations(i) -> Vec<Annotation>`,
+  `named(name) -> Option<Destination>`. `Document: Send`. Tests with PDFs the worker writes in the test (lopdf can
+  write them): rotation, crop box, labels, outline, links, annotations, an encrypted and a broken file.
+- **`links.rs`** (L2–L3, L5–L7, L9–L11, A4, B1, C1–C12, N3–N4): `pub struct Fragment { page, selection:
+  Option<[usize; 4]>, annotation: Option<u32>, height: Option<u32>, color: Option<String>, rect: Option<[f32; 4]>,
+  offset: Option<..>, other: Vec<(String, String)> }`; `Fragment::parse(&str)`, `to_string()` (order and unknown
+  fields kept); copy formats: page link, selection link with alias `File, page N`, quote (blockquote, blank line,
+  link), section link, in Wiki and Markdown form after the vault's link setting; copy templates with named
+  variables (`{{file}}`, `{{page}}`, `{{pageLabel}}`, `{{text}}`, `{{link}}`, `{{color}}`, `{{alias}}`), no
+  JavaScript (C5).
+- **`text.rs`** (L1, Q1–Q7, V4): text items (lines) from glyphs in reading order; hit test of a point and of a drag
+  between two points → a selection `[a, b, c, d]`; its text for copy (line joins, hyphens, ligatures); its
+  rectangles; `Fragment` selection → rectangles; search over a page map with case, accents, whole words → matches
+  with rectangles and the selection. Tests: ligatures, combining marks, right-to-left, rotated and vertical text,
+  pages without text.
+- **`layout.rs`** (V5–V12, V15, N2, N8): pages placed for single, two-page odd-left, two-page even-left; continuous
+  scroll; fit width, fit height, zoom steps 25 %–500 % (c); page at a scroll position and scroll position of a page
+  and of a destination; visible pages and the tiles to render; a history of positions for back and forward.
+
+### olivin-pdf-view: the reader (three packages, one file each, side by side)
+
+`lib.rs` (declared): `PdfView` with its shared state (layout, spread, zoom, scroll, history, find, highlights,
+pending fragment, error, options), `PdfEvent`, `Highlight`, `Options`, and the entry points of the three files. Look:
+`docs/design.md`, "PDF".
+
+- **`session.rs`** (F1, V2, V11 colours, limits of the decisions): `open` reads the bytes into
+  `olivin_pdf::engine::Document` on a background thread (`cx.background_spawn`), then sets `view.layout`
+  (`Layout::new` with the page sizes and the viewport) or `view.error` (with the password question for an
+  encrypted file); renders the visible pages at the layout scale, or at the
+  largest scale the engine allows for the page (then the image is stretched to its place), and keeps them in a bounded cache (newest 24 page
+  images, (c)), thumbnails (max side 160), `PageText` per page from the glyphs, links, outline and annotations;
+  a page that cannot be rendered stays empty and the others go on; stale results of an old zoom are dropped; dark-theme adaptation inverts lightness of the rendered pixels when
+  `options.adapt_to_theme` and the theme is dark.
+- **`surface.rs`** (V5, V12–V14, L1–L3, L7, Q2, Q4, A2–A10, B3, N2, N8): the pages at their layout rectangles in a
+  scrolling area; wheel scroll, `secondary` + wheel and pinch zoom, keys (arrows, Page Up/Down, Home/End,
+  `secondary-=`/`-`/`0`); selection by drag with its rectangles in `selection`; the context menu: Copy, Copy as quote,
+  Copy link to selection (formats of `links.rs`), emitting `Copy`; link hover with the target in a tooltip, click
+  jumps (internal, recorded in `history`) or emits `OpenExternal`; find matches, the current match and the
+  highlights of notes drawn over the pages; hover on a highlight shows its source; double click on it emits
+  `OpenLink`; `show_pending` and `set_position`; `PositionChanged` after scrolling stops.
+- **`chrome.rs`** (V1–V11, V15, L5–L6, Q1–Q7, C13–C15): the toolbar (sidebar toggle, page field with label and
+  count, zoom out/in, the display menu: fit width, fit height, single page, two pages odd/even left, adapt to theme;
+  back and forward), the sidebar (thumbnails or outline with the current item, a click jumps, the context menu
+  copies a page or section link), the find bar (`secondary-f`: field, previous, next, match count, Aa, the options
+  highlight all, accents, whole words, close with Escape).
+
+Tests: headless UI tests for every click, key and drag (`docs/gpui.md`, "Headless UI tests"), with PDFs made in the
+test by `lopdf`.
+
+### PDF: what users ask for (PG1–PG4)
+
+The most-liked issues of RyotaUshio/obsidian-pdf-plus (read 2026-12-13).
+
+- **PG1, selection across pages (#116).** A text selection may run over several pages: drawn, copied and highlighted
+  across them. "Copy link" writes one `#page=N&selection=…` link per page, joined by a space (chosen).
+- **PG2, annotations panel (#502).** A sidebar tab "Annotations" beside outline and thumbnails: the PDF's own
+  annotations (kind, page, contents, author when written), filter by kind, click goes to it, "Copy link" writes
+  `#page=N&annotation=<object number>R`, as PDF++ writes it (`src/lib/copy-link.ts` of RyotaUshio/obsidian-pdf-plus,
+  line 164 and 324: `#page=1&annotation=123R`).
+- **PG3, many highlights (#234).** Highlights from notes are indexed per page and computed only for pages on screen;
+  a PDF with 1000 highlights opens and scrolls without computing all of them (a test counts the computed pages).
+- **PG4, area selection (#82).** Dragging with Alt selects a rectangle; handles resize it; "Copy link" and "Copy embed"
+  write `#page=N&rect=x1,y1,x2,y2`: four numbers rounded to integers, in the page's PDF space like an annotation's
+  `/Rect` (PDF++ `src/lib/copy-link.ts` lines 327 and 428 write an annotation rect and a selection rect into the same
+  field); an embed with `rect` shows that crop.
+
+Later: PDFs on the whiteboard (#43), EPUB (#63).
+
+### olivin: the PDF tab and embeds (after the reader)
+
+Files of this lane: `pdf_tab.rs` (declared: `COMMANDS`, `pdf_actions`, `connect_file`), `file_view.rs` (a `.pdf`
+shows a `PdfView` inside the file view), `embeds.rs` (PDF embeds), `preview.rs` (page previews of PDF links),
+`settings_files.rs` (the PDF settings on "Files and links"), new files `pdf_*.rs` declared from `pdf_tab.rs`. The
+stored object `Settings::pdf` is declared by the orchestrator.
+
+The file view opens a `.pdf` as a `PdfView` (F1) with the position of the tab restored; `PdfEvent`s go to the
+clipboard, the link opener and the external-link rule; `![[file.pdf#page=3&height=400]]` in a note draws a
+`PdfView` with `options.embedded` (L9–L13); page previews of PDF links (L14); highlights of notes that link to the
+PDF with `selection` or `annotation` (A2–A10, from the index's links); the settings of the decisions on the page
+"Files and links" (adapt to theme, highlight all, palette).
+
+
+## Stage 17: EPUB reader (olivin-epub, olivin-epub-view, then olivin)
+
+What users of the Obsidian EPUB readers ask for (elias-sundqvist/obsidian-annotator, caronchen/obsidian-epub-plugin,
+issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), their own look and dark mode (#185,
+#2, #21), arrow keys only in the focused reader (#6), highlights that come back (#139). The book file is never written.
+
+### olivin-epub (no gpui)
+
+- `Book::open(bytes: &[u8]) -> Result<Book, EpubError>`: the ZIP container, `META-INF/container.xml`, the OPF
+  package (title, author, language), the spine in reading order, the table of contents from `nav.xhtml` (EPUB 3) or
+  `toc.ncx` (EPUB 2). A `DOCTYPE` and the named entities of HTML (`&nbsp;`) are read; an unknown entity is plain text.
+  A damaged or DRM-protected book gives an `EpubError` with a readable message, never a panic.
+- `Book::chapters() -> &[Chapter]`, `Chapter { href, title, markdown }`: each spine item's XHTML as Markdown
+  (headings, paragraphs, emphasis, lists, tables, block quotes, links, pictures; `htmd` is in the lock); links inside
+  the book become `#chapter=<index>&anchor=<id>` (chosen); pictures keep their book path.
+- `Book::toc() -> &[TocItem]`, `TocItem { title, chapter, anchor: Option<String>, depth }`.
+- `Book::resource(href) -> Option<&[u8]>`: pictures and other files of the book.
+- `Book::find(query, case) -> Vec<Hit>`: hits in the chapters' text, `Hit { chapter, range }`.
+
+### olivin-epub-view
+
+- `EpubView::new(book, options, window, cx)`: the chapters in reading order, scrolled continuously, shown read-only
+  by `olivin-editor` in Reading mode, with the book's pictures. A sidebar shows the table of contents; a click goes
+  there; the current chapter is marked.
+- Look: font size (minus, plus, reset), line width (narrow, normal, wide), always in the app's theme (the book's own
+  colours and fonts are not used, chosen). Options are kept by the host.
+- Find bar (`secondary-f`): all chapters, next and previous, hit count, all hits highlighted.
+- Keys only while the reader has focus: arrows, Page Up, Page Down, Space, Home, End.
+- Selection: "Copy" and "Copy link" (`[[book.epub#chapter=N&text=<first words>]]`, chosen); a link with `text`
+  scrolls to and highlights the first match in that chapter.
+- `EpubEvent { OpenLink(String), OpenExternal(String), Copy(String), PositionChanged { chapter, offset } }`;
+  `set_position(chapter, offset)`; `set_highlights(Vec<(usize, String)>)` for passages quoted by notes.
+
+### olivin-editor: what the reader needs (built with the reader)
+
+- `Embed::ImageBytes(Arc<[u8]>)`: a picture given as bytes (from a book), drawn like `Embed::Image`.
+- `Editor::set_highlights(&mut self, ranges: Vec<Range<usize>>, cx)`: passages marked with `theme.highlight`, in byte
+  ranges of the text, in every mode; an empty list removes them.
+- `Editor::top_offset(&self) -> usize`: the byte offset of the first visible line.
+- `Editor::scroll_to_offset(&mut self, offset: usize, cx)`: scrolls so that the line of `offset` is the first visible
+  line, in every mode, without moving the caret or the selection.
+
+### olivin: the EPUB tab (after the view)
+
+An `.epub` opens in a file tab with `EpubView`; the position of each book is kept in `<vault>/.olivin/` and restored
+on open; links of notes to a book open it at the chapter and text; notes that link to a book with `text` give its
+highlights.
+
+## Stage 18: freehand drawing on whiteboards (olivin-canvas, olivin-whiteboard, olivin)
+
+Sources: JSON Canvas 1.0 (`https://jsoncanvas.org/spec/1.0/`) knows the node types `text`, `file`, `link` and `group`
+only and names no extension (read 2026-12-13); Obsidian accepts `.svg` as a picture (`obsidian-help`, "Accepted file
+formats"). So a drawing is a file of its own, and the board stays plain JSON Canvas (chosen):
+
+- **A drawing is an SVG file in the vault, shown on the board as a file card.** Other apps (Obsidian too) show it as a
+  picture. Olivine recognises its own drawings by `data-olivin-drawing="1"` on the root `<svg>` and edits them; any
+  other SVG stays a picture card.
+- The file: `<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1" viewBox="x y w h" width="W" height="H"
+  preserveAspectRatio="none">`, `viewBox` is the box the strokes were drawn in, `width`/`height` the card size. One
+  `<path>` per stroke, in drawing order: `d` with one `M` and then `L` commands, absolute, numbers with at most one
+  decimal; `fill="none"`, `stroke="#rrggbb"`, `stroke-width`, `stroke-opacity` (only when below 1),
+  `stroke-linecap="round"`, `stroke-linejoin="round"`. Nothing else is written. Reading takes exactly that form back
+  (any order of attributes, whitespace and commas as SVG allows); a file without the marker, or with a path it cannot
+  read, is not a drawing (`None`), never a panic.
+- The name of a new drawing: `Drawing <node id>.svg` in the folder the host gives (the vault's place for new
+  attachments, as for a pasted picture). The node id makes it unique.
+
+### olivin-canvas
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stroke {
+    /// Board points relative to the drawing's `view` origin.
+    pub points: Vec<Vec2>,
+    /// `#rrggbb`.
+    pub color: String,
+    /// In units of `view`.
+    pub width: f32,
+    /// 0..=1; a highlighter stroke is below 1.
+    pub opacity: f32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Drawing {
+    /// The box of the strokes in their own units: the `viewBox`.
+    pub view: Rect,
+    pub strokes: Vec<Stroke>,
+}
+
+impl Drawing {
+    pub fn to_svg(&self, card_size: Vec2) -> String;
+    pub fn from_svg(text: &str) -> Option<Drawing>;
+}
+
+pub struct CanvasDoc {
+    // … the fields stay.
+    /// The drawings of file cards, by node id. Not part of the JSON: the host loads them from the SVG files
+    /// and writes them back. `History` keeps them with the rest of the document.
+    #[serde(skip)]
+    pub drawings: HashMap<String, Drawing>,
+}
+
+impl CanvasDoc {
+    /// Adds `stroke` (board points) to the drawing card `target`, or, with `None`, makes a new file card for
+    /// `folder/Drawing <id>.svg` around it; returns the node id. The card grows to contain the stroke
+    /// with a margin of 8 and its `view` grows with it, so nothing drawn before moves on the board.
+    pub fn add_stroke(&mut self, target: Option<&str>, stroke: Stroke, folder: &str) -> String;
+    /// Removes the strokes of drawing cards that pass within `radius` of `at` (a board point); returns whether
+    /// one was removed. A drawing card without strokes left is removed from the board (its file stays).
+    pub fn erase_at(&mut self, at: Vec2, radius: f32) -> bool;
+}
+```
+
+- A stroke is simplified when it is added (Ramer–Douglas–Peucker, tolerance 0.5 board units); a stroke of one point
+  is a dot (two equal points).
+- Moving a drawing card moves its drawing (points are relative). Resizing it scales the drawing with it (the `view`
+  stays, the card size changes: `preserveAspectRatio="none"`).
+- A document that is loaded and saved without edits stays JSON-equal (the drawings are not in the JSON).
+
+### olivin-whiteboard
+
+```rust
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool { #[default] Select, Pen, Highlighter, Eraser }
+
+impl WhiteboardView {
+    pub fn tool(&self) -> Tool;
+    pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>);
+    /// Where new drawings go (a vault folder, "" for the root). Without it the drawing tools are not shown.
+    pub fn set_drawing_folder(&mut self, folder: String, cx: &mut Context<Self>);
+}
+```
+
+- **Tools** (chosen). A group of four icon buttons stands at the left edge of the view, in the middle of its height:
+  Select, Pen, Highlighter, Eraser; the active one is marked. Keys while the board has the focus and no text is in
+  edit: `v` Select, `p` Pen, `h` Highlighter, `e` Eraser, `escape` back to Select. On a read-only board the group is
+  not drawn and the tool is Select.
+- **Pen and highlighter.** While one is active, a second panel beside the group shows the colours (the theme's `text`
+  colour first, then the six presets of `Theme::canvas_color`, as `#rrggbb` of the current theme) and three widths
+  (pen 2, 4, 8; highlighter 12, 20, 32 board units at zoom 1); the choice stays per tool while the app runs. A press
+  and drag with the left button draws a stroke that follows the pointer, drawn live; the release adds it
+  (`add_stroke`) as one undo step and emits `Changed`. A stroke that starts on a drawing card goes into that card;
+  otherwise it makes a new one. The highlighter draws with opacity 0.35. Wheel and pinch still pan and zoom; no card
+  is selected or moved while drawing.
+- **Eraser.** A press and drag removes the strokes the pointer passes over (radius 8 view pixels, `erase_at`); one
+  drag is one undo step; `Changed` once at the release when something was removed. The pointer shows a circle of
+  that radius.
+- **Drawing cards** are drawn from their strokes as vector paths at every zoom, without the fill and border of a card;
+  selected, they show the selection box and handles like any card. With Select they move, size, delete, copy and
+  colour-less like a file card. A double-click on one switches to the Pen with that card as target.
+- The view draws nothing of a drawing card it has no `Drawing` for: the host decides what a file card is.
+
+### olivin (the app)
+
+- Opening a board: for every file card whose file ends with `.svg`, read the file; when `Drawing::from_svg` gives a
+  drawing, put it into `doc.drawings` under the node id (the card is then a drawing, not a picture). Do this before
+  the view gets the document, and again on `set_doc` after a change on disk.
+- `set_drawing_folder`: the folder of the vault's place for new attachments, as a pasted picture would get it, for a
+  file in the folder of the board.
+- On `Changed`: write every drawing whose `Drawing` or card size differs from what was last written (`to_svg`) as an
+  SVG file (the guarded write of the app, so the watcher does not read it back as a change from outside), then the
+  board as today. A drawing card that is removed leaves its file.
+- Commands: `canvas:tool-select`, `canvas:tool-pen`, `canvas:tool-highlighter`, `canvas:tool-eraser` ("Canvas:
+  Select tool", "Canvas: Pen", "Canvas: Highlighter", "Canvas: Eraser").
+
+## Stage 19: rename and delete a tag in every note (olivin-markdown, olivin)
+
+Source: the Obsidian forum request "Tag Mass Action: Add, Rename, and Delete a tag in multiple files" (813 likes,
+2026-12-13). Obsidian has no core command for it (c: a community plugin fills it).
+
+### olivin-markdown
+
+```rust
+/// The edits that rename the tag `from` to `to` in a note, and every tag under it (`from/x` becomes `to/x`).
+/// `from` and `to` are given without `#`. Matching is case-insensitive per segment, as tags are.
+pub fn rename_tag(text: &str, from: &str, to: &str) -> Vec<Edit>;
+/// The edits that remove the tag `tag` and every tag under it from a note.
+pub fn remove_tag(text: &str, tag: &str) -> Vec<Edit>;
+```
+
+- Where tags are: in the body, a `#tag` that `parse` counts as a tag (not in code, math, links, URLs, comments or
+  HTML); in the front matter, the property `tags` (also `tag`) as a list or as one string, with or without `#`. Both
+  functions touch exactly those and nothing else; the edits do not overlap and are in text order.
+- Renaming keeps the form it finds: a body tag keeps its `#`, a front matter value keeps its quoting and the presence
+  or absence of `#`. A rename to a tag the note already has in the same front matter list leaves one entry (merge).
+- Removing: a front matter entry goes (an empty list stays as an empty list); a body `#tag` goes with one space next to
+  it, so no double space is left; a line that held only the tag keeps its list marker or becomes empty, never joins the
+  next line.
+- No match: no edits. A note without front matter is valid input.
+
+### olivin (the app)
+
+- **The tags pane.** A right click on a tag row opens a menu (as the properties pane does): "Rename tag…" and
+  "Delete tag…". Commands `tags:rename` ("Tags: Rename tag") and `tags:delete` ("Tags: Delete tag") ask for the tag
+  with the quick switcher's list of all tags first.
+- **Rename dialog** (the property rename dialog is the template): the old name, a field for the new one (a leading
+  `#` is dropped; empty, a space or a name that is not a valid tag disables "Rename"), the count "N notes", and the
+  line "Notes that have both tags keep one." when the new tag exists. Enter runs, Escape closes.
+- **Delete dialog**: "Delete #tag from N notes? Nested tags go too." with "Delete" (danger colour) and "Cancel".
+- Running: in the background like the property rename, one note at a time; an open note is changed through its
+  editor (one undo step there), a closed one with the guarded write; a snapshot of each changed file is taken first
+  (file recovery), so every change can be brought back. A notice at the end: "Renamed #a to #b in N notes" or
+  "Deleted #a from N notes", and the number of notes that failed with the first error. A second run while one runs is
+  refused with a notice.

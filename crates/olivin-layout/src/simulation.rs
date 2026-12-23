@@ -546,6 +546,19 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_positions_do_not_poison_other_nodes() {
+        let mut simulation = Simulation::with_positions(
+            vec![Some(Vec2::new(f32::NAN, 1.)), Some(Vec2::ZERO)],
+            &[],
+            LayoutParams::default(),
+        );
+        simulation.set_params(LayoutParams { center_strength: 0.1, ..simulation.params() });
+        assert_eq!(simulation.params().center_strength, 0.1);
+        simulation.step();
+        assert!(simulation.positions().iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+    }
+
+    #[test]
     fn keeps_given_positions() {
         let at = Vec2::new(7.0, 8.0);
         let simulation = Simulation::with_positions(vec![Some(at), None], &[], LayoutParams::default());

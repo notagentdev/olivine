@@ -1822,6 +1822,20 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn thick_short_arrows_keep_the_head_when_it_fills_the_whole_link(cx: &mut TestAppContext) {
+        let (view, cx) = open(triangle(), cx);
+        settle(&view, cx);
+        let positions = &snapshot(&view, cx).positions;
+        let (a, b) = (positions[0], positions[1]);
+        view.update(cx, |v, cx| {
+            v.set_display(GraphDisplay { arrows: true, node_size: 0.1, link_thickness: 3., ..v.display() }, cx);
+            v.set_camera(Camera { center: (a + b) * 0.5, zoom: 18. / (b - a).length() }, cx);
+        });
+        paint(&view, cx);
+        view.read_with(cx, |v, _| assert_eq!(v.meter.borrow().arrow_slots, [0]));
+    }
+
+    #[gpui::test]
     fn right_click_requests_a_node_menu_but_not_for_the_background(cx: &mut TestAppContext) {
         let (view, cx) = open(triangle(), cx);
         let menu = Rc::new(RefCell::new(Vec::new()));
@@ -2161,6 +2175,59 @@ mod ui_tests {
             close(after.view_to_world(to_vec2(end), viewport()), held),
             "the world point under the cursor stays put"
         );
+    }
+
+    #[test]
+    fn stale_endpoints_and_rank_slots_are_ignored() {
+        let mut graph = triangle();
+        graph.edges.extend([edge(0, 9), edge(99, 1)]);
+        let scene = Scene::build(&graph);
+        assert_eq!(scene.neighbours_of(0), &[1]);
+        assert!(scene.neighbours_of(99).is_empty());
+        assert_eq!(scene.edges.len(), 1);
+        let world = Rect::from_origin_size(Vec2::ZERO, viewport());
+        assert_eq!(
+            plain::select_edges(&[8, 0], &scene.edges, &[Vec2::ZERO, viewport()], world, 0, |_| false),
+            Some(vec![])
+        );
+    }
+
+    #[test]
+    fn performance_report_resets_totals_but_keeps_the_last_frame_boundary() {
+        let mut meter = Meter::new();
+        meter.enabled = true;
+        meter.since -= Duration::from_secs(2);
+        meter.report();
+        let boundary = Some(Instant::now());
+        meter.previous = boundary;
+        meter.frames = 2;
+        meter.edge_total = 5.;
+        meter.node_total = 7.;
+        meter.report();
+        assert_eq!(meter.totals(), (0., 0., 0));
+        assert_eq!(meter.previous, boundary);
+    }
+
+    #[gpui::test]
+    fn horizontal_wheel_and_unbound_keys_leave_an_unloaded_graph_still(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| GraphView::new(cx));
+        cx.simulate_resize(size(px(VIEW_WIDTH), px(VIEW_HEIGHT)));
+        paint(&view, cx);
+        let before = camera(&view, cx);
+        let position = point(px(100.), px(90.));
+        cx.simulate_click(position, Modifiers::none());
+        paint(&view, cx);
+        cx.simulate_keystrokes("secondary-left q");
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(90.), px(0.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        view.update(cx, |v, _| v.fit_all());
+        paint(&view, cx);
+        assert_eq!(camera(&view, cx), before);
+        assert_eq!(view.read_with(cx, |v, _| v.meter.borrow().frames), 0);
     }
 
     #[gpui::test]

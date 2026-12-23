@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use gpui::{Context, Entity};
 use olivin_core::VaultPath;
 use olivin_editor::{Attachment, Editor};
+use olivin_index::NewLink;
 use olivin_vault::{Vault, VaultEvent};
 
 use super::Workspace;
@@ -22,9 +23,9 @@ impl Workspace {
         prefix: &str,
         cx: &mut Context<Self>,
     ) {
-        let target = self.session.index().link_text(&path, note);
-        let marker = if crate::embeds::picture(&path) { "!" } else { "" };
-        let text = format!("{prefix}{marker}[[{target}]]");
+        let link = NewLink { embed: crate::embeds::picture(&path), ..self.new_link() };
+        let markup = self.session.index().link_markup(&path, note, &link);
+        let text = format!("{prefix}{markup}");
         editor.update(cx, |editor, cx| editor.insert(&text, cx));
     }
 

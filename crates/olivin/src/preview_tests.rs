@@ -215,6 +215,20 @@ fn a_click_on_a_link_in_the_popover_and_on_the_title_open_notes(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn following_a_missing_link_in_a_preview_creates_the_note(cx: &mut TestAppContext) {
+    let files = [("a.md", "[[b]]"), ("b.md", "[[Café]]")];
+    let (fixture, ws, cx) = setup(cx, &files, &["a.md"], READING);
+    hover(cx, &ws, "b", None, false);
+    advance(cx, 300);
+    let editor = cx.read(|app| ws.read(app).preview_editor_for_test()).unwrap();
+    cx.update(|_, app| editor.update(app, |_, cx| cx.emit(EditorEvent::OpenLink(link("Café", None)))));
+    repaint(cx);
+    assert_eq!(shown(cx, &ws), None);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Café.md"));
+    assert!(fixture.root.join("Café.md").is_file());
+}
+
+#[gpui::test]
 fn an_open_note_with_unsaved_typing_shows_what_was_typed(cx: &mut TestAppContext) {
     let (_fixture, ws, cx) = setup(cx, &[("a.md", "see [[b]]"), ("b.md", "on disk")], &["a.md", "b.md"], LIVE);
     cx.simulate_input("typed ");
@@ -237,6 +251,8 @@ fn the_setting_turns_the_popover_off_and_the_switch_writes_it(cx: &mut TestAppCo
 
     cx.simulate_keystrokes("secondary-,");
     repaint(cx);
+    click(cx, "settings-section-editor");
+    repaint(cx);
     click(cx, "settings-page-preview");
     repaint(cx);
     assert_eq!(saved(&_fixture)["page_preview"], true);
@@ -247,6 +263,8 @@ fn the_setting_turns_the_popover_off_and_the_switch_writes_it(cx: &mut TestAppCo
     assert!(shown(cx, &ws).is_some());
 
     cx.simulate_keystrokes("secondary-,");
+    repaint(cx);
+    click(cx, "settings-section-editor");
     repaint(cx);
     click(cx, "settings-page-preview");
     repaint(cx);

@@ -1,6 +1,30 @@
 use olivin_markdown::{BlockKind, block_at, block_by_id, blocks, crumbs, id_edit, section};
 
 #[test]
+fn heading_path_disambiguates_repeated_unicode_headings() {
+    let text = "# A\r\n## Café: 東京\r\nfirst\r\n# B\r\n## Café: 東京\r\nsecond\r\n";
+    let parsed = blocks(text);
+    let second = section(text, &parsed, "b#CAFÉ 東京").unwrap();
+    assert_eq!(text.get(parsed[second].whole.clone()), Some("## Café: 東京\r\nsecond\r\n"));
+}
+
+#[test]
+fn code_id_preserves_crlf_and_the_following_paragraph() {
+    let text = "```\r\n🌱\r\n```\r\n\r\nnext";
+    let edited = id_edit(text, &blocks(text)[0], "code-1").apply(text).unwrap();
+    assert_eq!(edited, "```\r\n🌱\r\n```\r\n\r\n^code-1\r\n\r\nnext");
+    let parsed = blocks(&edited);
+    assert_eq!(parsed[block_by_id(&parsed, "code-1").unwrap()].kind, BlockKind::Code);
+}
+
+#[test]
+fn breadcrumbs_decode_entities_once() {
+    let text = "# A &amp; B\n\nbody";
+    let parsed = blocks(text);
+    assert_eq!(crumbs(text, &parsed, 1), ["A & B"]);
+}
+
+#[test]
 fn sections_items_and_ids() {
     let text = "# A\n\n## B\n\n- one\n  - two ^id\n    - three\n\nend\n";
     let parsed = blocks(text);

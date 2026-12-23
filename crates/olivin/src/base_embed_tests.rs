@@ -48,6 +48,18 @@ fn activate(cx: &mut VisualTestContext, ws: &Entity<Workspace>, name: &str) {
     repaint(cx);
 }
 
+#[gpui::test]
+fn removing_the_last_embed_releases_base_records(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("X.base", SINGLE_VIEW), ("Host.md", "Host\n\n![[X.base]]\n"), ("Task.md", "Task")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    assert_eq!(rows(cx, &ws, "Host.md"), ["Task.md"]);
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("Host without an embed");
+    repaint(cx);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("Host.md"));
+    cx.read(|app| assert!(ws.read(app).base_records.snapshot.is_none()));
+}
+
 const TWO_VIEWS: &str = "views:\n  - {type: table, name: Letters, filters: 'file.name == \"Alpha.md\"', order: [file.name]}\n  - {type: table, name: Numbers, filters: 'file.name == \"Beta.md\"', order: [file.name]}\n";
 
 #[gpui::test]
@@ -71,6 +83,10 @@ fn wikilinks_show_the_first_or_named_view_and_a_missing_name_has_a_diagnostic(cx
     cx.read(|app| {
         assert_eq!(hosted(ws.read(app), "Missing.md").error().unwrap(), "This base has no view named \"Unknown\"")
     });
+    fs::write(fixture.root.join("X.base"), TWO_VIEWS.replace("Numbers", "Unknown")).unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("X.base"))]);
+    assert_eq!(rows(cx, &ws, "Missing.md"), ["Beta.md"]);
+    assert_eq!(bounds(cx, "base-embed").size.height, px(400.));
 }
 
 #[gpui::test]
@@ -257,6 +273,36 @@ fn disk_changes_to_the_base_and_vault_records_refresh_the_embed(cx: &mut TestApp
         assert!(ws.base_index(id).is_none());
         assert!(ws.base(id).is_none());
     });
+}
+
+#[gpui::test]
+fn delayed_base_edits_do_not_overwrite_a_replaced_or_deleted_block(cx: &mut TestAppContext) {
+    let note = format!("Host\n\n```base\n{SINGLE_VIEW}\n```\n");
+    let fixture = Fixture::new(&[("Host.md", &note)]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    let host = editor(&ws, cx, "Host.md");
+    ws.update(cx, |ws, cx| {
+        let id = hosted(ws, "Host.md").id();
+        for text in ["Host\n\n```base\nviews: []\n```\n", "Host"] {
+            host.update(cx, |editor, cx| {
+                assert!(editor.edit(&Edit { range: 0..editor.text().len(), text: text.into() }, cx));
+            });
+            ws.save_host_base(ws.active.unwrap(), id, BaseFile::parse(SINGLE_VIEW).unwrap(), 0, cx);
+            assert_eq!(host.read(cx).text(), text);
+        }
+    });
+}
+
+#[gpui::test]
+fn inserting_a_base_respects_markdown_link_preferences(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "")]);
+    let (ws, cx) = open(cx, &fixture, &["Host.md"]);
+    ws.update(cx, |ws, cx| {
+        ws.use_wikilinks = false;
+        ws.insert_base(cx);
+    });
+    assert_eq!(crate::ui_tests::text(cx, &ws).as_deref(), Some("![Untitled.base](Untitled.base)"));
+    assert!(BaseFile::parse(&disk(&fixture, "Untitled.base")).is_ok());
 }
 
 #[gpui::test]

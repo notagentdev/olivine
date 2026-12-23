@@ -16,6 +16,7 @@ pub(super) struct NoteBases {
     window: Option<AnyWindowHandle>,
     files: Vec<HostedBase>,
     blocks: Vec<HostedBase>,
+    pub(super) has_tasks: bool,
 }
 
 impl NoteBases {
@@ -153,7 +154,12 @@ impl Workspace {
         let Some(tab) = self.tabs.get_mut(index) else { return };
         let TabKind::Note(editor) = &tab.kind else { return };
         tab.note_bases.window = Some(window.window_handle());
-        editor.update(cx, |editor, cx| editor.set_host_languages(vec!["base".to_owned()], cx));
+        editor.update(cx, |editor, cx| {
+            editor.set_host_languages(
+                vec!["base".to_owned(), "tasks".to_owned(), "kanban".to_owned(), "tasknotes".to_owned()],
+                cx,
+            )
+        });
     }
 
     pub(super) fn refresh_base_embeds(&mut self, index: usize, embeds: &mut [(Link, Embed)], cx: &mut Context<Self>) {
@@ -201,7 +207,25 @@ impl Workspace {
         let mut views = Vec::new();
         let mut changed = Vec::new();
         let root = self.session.vault().root();
+        tab.note_bases.has_tasks = false;
         for block in editor.read(cx).host_blocks() {
+            if block.language == "tasknotes" {
+                tab.note_bases.has_tasks = true;
+                views.push(Some(Self::task_embed(&block.text, cx)));
+                continue;
+            }
+            if matches!(block.language.as_str(), "tasks" | "kanban") {
+                tab.note_bases.has_tasks = true;
+                let text = editor.read(cx).text().to_owned();
+                let file = tab.target.path().map(|path| (path, text.as_str()));
+                let view = if block.language == "kanban" {
+                    self.tasks.query_board(&block.text, file, cx)
+                } else {
+                    self.tasks.results(&block.text, file, window, cx).into()
+                };
+                views.push(Some(HostView { view, height: px(HEIGHT) }));
+                continue;
+            }
             let source = Source::Block(block.text);
             let host = if let Some(mut host) = previous.next() {
                 if host.replace(source) {
@@ -222,6 +246,7 @@ impl Workspace {
     }
 
     fn query_host_bases(&mut self, changed: Vec<EntityId>, cx: &mut Context<Self>) {
+        self.pause_base_records_if_unused();
         if !changed.is_empty() {
             self.start_base_records(cx);
             for id in changed {
@@ -268,7 +293,11 @@ impl Workspace {
         let Some((ordinal, host)) = tab.note_bases.blocks.iter().enumerate().find(|(_, host)| host.id() == id) else {
             return;
         };
-        let Some(block) = editor.read(cx).host_blocks().into_iter().nth(ordinal) else { return };
+        let Some(block) =
+            editor.read(cx).host_blocks().into_iter().filter(|block| block.language == "base").nth(ordinal)
+        else {
+            return;
+        };
         if host.source != Source::Block(block.text) {
             return;
         }
@@ -287,12 +316,19 @@ impl Workspace {
         else {
             return;
         };
-        let folder = path.parent();
+        let from = path.clone();
+        let folder = from.parent();
         let editor = editor.clone();
         if let Some(path) = self.new_base_file(folder.as_ref(), cx) {
+            let text = if self.use_wikilinks {
+                format!("![[{}]]", path.file_name())
+            } else {
+                let link = olivin_index::NewLink { embed: true, ..self.new_link() };
+                self.session.index().link_markup(&path, &from, &link)
+            };
             editor.update(cx, |editor, cx| {
                 let at = editor.cursor();
-                editor.edit(&Edit { range: at..at, text: format!("![[{}]]", path.file_name()) }, cx);
+                editor.edit(&Edit { range: at..at, text }, cx);
             });
         }
     }

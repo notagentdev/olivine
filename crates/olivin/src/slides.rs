@@ -67,7 +67,7 @@ impl Slides {
 }
 
 impl Workspace {
-    pub(super) fn start_slides(&mut self, origin: Option<VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_slides(&mut self, origin: Option<VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
         let Some((origin, source)) = origin.and_then(|path| self.open_editor(&path).cloned().map(|view| (path, view)))
         else {
             self.report("No note is open", cx);
@@ -82,6 +82,7 @@ impl Workspace {
         self.preview_close(cx);
         let editor = cx.new(|cx| {
             let mut editor = Editor::new(String::new(), cx);
+            editor.set_code_font(self.code_family(), cx);
             editor.set_mode(Mode::Reading, cx);
             editor.set_scale(1.5, cx);
             editor.set_center_vertically(true, cx);
@@ -178,7 +179,12 @@ impl Workspace {
         let surface = || div().absolute().inset(px(48. - PADDING));
         Some(
             named(div().relative().size_full().bg(colors.background).occlude(), "slides")
-                .child(surface().overflow_hidden().child(slides.editor.clone()))
+                .child(
+                    surface()
+                        .overflow_hidden()
+                        .when_some(self.text_family(), |body, family| body.font_family(family))
+                        .child(slides.editor.clone()),
+                )
                 // Reading editors can tick tasks and follow footnotes. Slides only take the wheel.
                 .child(surface().block_mouse_except_scroll())
                 .child(

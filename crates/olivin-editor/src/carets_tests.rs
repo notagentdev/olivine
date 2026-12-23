@@ -192,8 +192,13 @@ fn enter_tab_and_bold_reuse_the_single_caret_commands(cx: &mut TestAppContext) {
         assert_eq!(view.buffer.version(), version + 1);
         assert_eq!(view.buffer.undo_depth(), 1);
     });
+    let after_enter = view.read_with(cx, |view, _| view.cursor());
     cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&view, cx), "8. one\n9. two\n10. tail");
+    assert_eq!(selections(&view, cx).as_slice(), std::slice::from_ref(&(13..13)));
+    cx.simulate_keystrokes("secondary-shift-z");
+    assert_eq!(text(&view, cx), "8. one\n9. \n10. two\n11. \n12. tail");
+    assert_eq!(selections(&view, cx).as_slice(), std::slice::from_ref(&(after_enter..after_enter)));
     view.update(cx, |view, cx| view.set_text("one\ntwo".into(), cx));
     install(&view, cx, &[(1, 1), (5, 5)]);
     cx.simulate_keystrokes("tab");
@@ -246,6 +251,19 @@ fn rectangle_uses_wrapped_rows(cx: &mut TestAppContext) {
     let after = selections(&view, cx);
     assert_eq!(after.len(), rows);
     assert!(after.iter().all(|selection| !selection.is_empty()));
+}
+
+#[gpui::test]
+fn dragging_only_inside_a_grid_clears_the_rectangle_but_keeps_the_main_caret(cx: &mut TestAppContext) {
+    let source = "abcdef\n\n| abc | def |\n| --- | --- |\n| ghi | jkl |";
+    let (view, cx) = open(source, cx);
+    click(&view, cx, 3, alt());
+    let from = point_at(&view, cx, source.find("ghi").unwrap());
+    let to = point_at(&view, cx, source.find("jkl").unwrap());
+    for _ in 0..2 {
+        drag(&view, cx, from, to, MouseButton::Middle);
+        assert_eq!(selections(&view, cx), std::iter::once(3..3).collect::<Vec<_>>());
+    }
 }
 
 #[gpui::test]

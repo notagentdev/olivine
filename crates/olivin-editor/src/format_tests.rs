@@ -85,6 +85,7 @@ const ROWS: &[(Cmd, &str, Option<&str>)] = &[
     (BOLD, "«**one**\n\n**two**\n**three**»", Some("«one\n\ntwo\nthree»")),
     (ITALIC, "one\n«two\n  three»\nfour", Some("one\n*«two*\n  *three»*\nfour")),
     (BOLD, "«a\r\nb»", Some("**«a**\r\n**b»**")),
+    (BOLD, "«**one**\ntwo»", Some("«**one**\n**two»**")),
     (BOLD, "ä «öü» é", Some("ä **«öü»** é")),
     (BOLD, "ä **öü«»** é", Some("ä öü«» é")),
     (STRIKE, "ä «» é", Some("ä ~~«»~~ é")),
@@ -434,9 +435,11 @@ fn a_one_line_field_has_the_word_deletes_and_nothing_else(cx: &mut TestAppContex
     select(&view, cx, 7..7);
     press(&view, cx, "alt-backspace");
     assert_eq!(text(&view, cx), "one ");
-    // Copy without a selection does nothing in a field.
+    // Neither cut nor copy without a selection takes the whole field.
     cx.write_to_clipboard(ClipboardItem::new_string("kept".to_owned()));
     press(&view, cx, "secondary-c");
+    press(&view, cx, "secondary-x");
+    assert_eq!(text(&view, cx), "one ");
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some("kept".to_owned()));
     let input: Vec<String> = crate::bindings("Input").iter().map(unparsed).collect();
     assert!(!input.contains(&shown("secondary-b")) && input.contains(&shown("alt-backspace")));
@@ -445,7 +448,7 @@ fn a_one_line_field_has_the_word_deletes_and_nothing_else(cx: &mut TestAppContex
 #[test]
 fn the_table_of_commands_is_in_order_with_unique_ids_and_keys() {
     let table = commands();
-    assert_eq!(table.len(), 29);
+    assert_eq!(table.len(), 51);
     assert_eq!(table.first().map(|command| command.id), Some("editor:toggle-bold"));
     assert_eq!(table.last().map(|command| command.id), Some("editor:unfold-all"));
     let mut ids: Vec<_> = table.iter().map(|command| command.id).collect();

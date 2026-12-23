@@ -281,7 +281,7 @@ pub fn set_color(
         return false;
     }
     let before = doc.clone();
-    for node in doc.nodes.iter_mut().filter(|node| nodes.contains(&node.id)) {
+    for node in doc.nodes.iter_mut().filter(|node| nodes.contains(&node.id) && !doc.drawings.contains_key(&node.id)) {
         node.color.clone_from(&color);
     }
     for link in doc.edges.iter_mut().filter(|link| links.contains(&link.id)) {
@@ -427,6 +427,23 @@ mod tests {
             edge.to_side = Some(Side::Left);
         }
         (doc, one, link)
+    }
+
+    #[test]
+    fn edits_to_a_deleted_link_leave_the_board_unchanged() {
+        let (mut doc, _, id) = board();
+        doc.edges.clear();
+        let before = doc.clone();
+        let mut history = History::new();
+        assert!(!move_end(&mut doc, &mut history, &id, LinkEnd::Start, before.clone(), Vec2::ZERO));
+        assert!(!set_label(&mut doc, &mut history, &id, "missing"));
+        assert_eq!(direction(&doc, &[id]), None);
+        assert_eq!(doc, before);
+    }
+
+    #[test]
+    fn a_collapsed_segment_is_a_point() {
+        assert_eq!(segment(Vec2::ZERO, Vec2::ZERO, Vec2::new(3., 4.)), 5.);
     }
 
     /// The point of the curve at `t`, moved `view_pixels` to the side of the

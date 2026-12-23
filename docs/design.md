@@ -27,6 +27,13 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
   `accent_text` (m).
 - A floating thing (menu, modal, floating controls) has `surface` as background, a 1 px `border`, `RADIUS_M`
   corners and a shadow in `shadow` (m). A modal has `RADIUS_L` and `background` (d).
+- Every area that scrolls shows a scrollbar while its content is larger than the area (chosen, 2026-12-13): a
+  vertical bar at the right edge, and a horizontal bar at the bottom for areas that scroll sideways. It lies over
+  the content and takes no width. Hit area 10 px; thumb 4 px thick, 6 px under the pointer or while dragged,
+  `RADIUS_S` corners, `text_faint`, under the pointer or while dragged `text_muted`; no track colour. The thumb's
+  length is the visible share, at least 24 px. Shown while the pointer is over the area and for 1 s after a scroll.
+  Dragging the thumb scrolls; a click on the track scrolls one page toward it. Always `olivin_ui::scrollbar`.
+  A single-line text field has no scrollbar: it follows the caret, as on every system (chosen).
 
 ## Window
 
@@ -48,7 +55,24 @@ The accent is not Obsidian's purple: it is the green of olivine, measured in pho
 buttons: Files (`Files`) and Search (`Search`); the one whose panel is shown is `accent_text`. At the right end: the
 toggle of the links panel (`LayoutSidebarRight`), `accent_text` while the panel is shown.
 
-**Title bar.** The window has no title bar of the system above the header: the header is the title bar (c).
+**Header, the tab part.** The tabs stand above the centre and nowhere else. The tab part of the header starts where
+the centre starts (after the ribbon, the sidebar and the left splitter) and ends where the centre ends (before the
+right splitter and the links panel), with one group as with more.
+
+- The left part of the header is as wide as the ribbon, the sidebar and the left splitter together. On macOS the
+  three buttons of the system and the icon buttons share that width; the room of 80 for the buttons of the system is
+  inside the left part, not added to it. The smallest left part (no ribbon, the sidebar at its smallest width) still
+  holds all of them.
+- While the links panel is shown, the right part of the header is as wide as the right splitter and the links panel
+  together. It is free room that moves the window; the toggle of the links panel (and the caption buttons where the
+  app draws them) is at its right end.
+- While the links panel is hidden, the centre goes to the right edge of the window and the tab part ends at the
+  toggle of the links panel.
+
+**Title bar.** The window has no title bar of the system above the header: the header is the title bar (c). This is
+the frame "Olivine frame" of the setting "Window frame style". With "Native frame" the window has the title bar of the
+system above the header; the header then has no inset on macOS and no caption buttons, except on Linux where the
+system draws no decorations (`docs/contracts.md`, "Stage 8, tenth set").
 
 - macOS: the three buttons of the system float over the left end of the header, in the middle of its height. The
   content of the header starts 80 from the left edge of the window. In full screen the system hides its buttons and
@@ -74,6 +98,11 @@ of the base that a theme file does not replace.
 
 **Tabs.** In the header, after its left part. A tab is 32 high and sits on the bottom edge of the header (m), at most
 200 wide (m, d), at least 80 (c), text `FONT_UI_SMALL`, 12 padding left, 8 right.
+- Too little room: when the tabs of a strip do not fit at their own widths, all of them get narrower, none under the
+  least width. The title gives way and is cut with an ellipsis ("…" at its end, drawn; never a title cut off
+  mid-letter by the edge of the tab); the icon, the dot and the close button keep their
+  size. No tab is cut at the edge of the strip while the tabs fit at the least width. When they do not fit at the
+  least width, the strip scrolls and shows the active tab (c).
 - The active tab: a card, background `surface` with a line of 1 in `border` at its top and its sides, text `text`,
   the two top corners `RADIUS_M` (c: the strip has the colour of the page, so the tab cannot be the page). The header has no bottom
   border, so the active tab runs into the document below it (m).
@@ -112,7 +141,8 @@ top left corner `RADIUS_M`, text `FONT_UI_SMALLER` in `text_muted`, padding 4 an
 - File tree: a row is 26 high (d), text `text_muted`, 8 away from both edges of the sidebar, `RADIUS_S` (m). The row
   of the open file: `surface_hover` and `text` (m). A level is 16 further in (c), with a guide line of 1 in `border`
   down each open folder (m). A folder has `ChevronRight` or `ChevronDown` (14, `text_faint`) before its name; a file
-  has no icon (m). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
+  has its file icon before its name when the setting "File icons" is on (the default), else no icon (see "File icons" in
+  `docs/contracts.md`). A file that is not Markdown has its extension as a badge at the right end of the row: capitals,
   10, semibold, `badge` behind, `text_muted`, `RADIUS_S`, padding 1 and 4 (m).
 - Foot: 40 high, a border on top; the vault name in `text`, semibold; at the right two icon buttons with a gap of
   4: the settings (`Gear`, tooltip "Settings"), then the one to close the vault (`ArrowSwap`) (m). The gear is the
@@ -382,13 +412,35 @@ tab `accent_text` on `control`, the others `text_muted` (m: the tab icons of a s
 
 **Settings.** A modal over `scrim`, in the middle of the window: 860 wide and 600 high, never nearer than 32 to an
 edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a menu (c; o: "Settings").
-- At the left a column of 200 with a border at its right: the sections as rows of 30, padding 12, `FONT_UI_SMALL`;
-  the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer.
+- At the left a column of 220 with a border at its right, padding 8; it scrolls when it is too high (m: the
+  settings window of Obsidian 1.15).
+- The close button (`settings-close`) stands in a bar of 44 at the top of the right part, 12 from the top and the right
+  edge; the page scrolls below that bar and is cut at its lower edge, so no row and no control ever lies under the
+  close button. An open list of a control (a dropdown) is drawn above everything of the dialog, the close button
+  included (c).
+  - At the top a search field: the field of the search panel, as wide as the column, the icon `Search` in it, the
+    placeholder "Search settings…" (m).
+  - Below it two groups, 12 apart. A group starts with its name in a row of 24, padding 12, `FONT_UI_SMALLER`,
+    `text_faint`: "Options", then "Core features" (m; Obsidian names its second group "Core plugins", Olivine has
+    no plugins).
+  - The sections as rows of 30, padding 12, `FONT_UI_SMALL`: an icon of 16 in the colour of the text, 8, the name;
+    the open one `text` on `control` with `RADIUS_S`, the others `text_muted`, `surface_hover` under the pointer (m).
+  - "Options": General (`Info`), Editor (`Edit`), Files and links (`Files`), Appearance (`ColorMode`), Interface
+    (`Window`), Hotkeys (`Code`), Agents (`CircuitBoard`, only with a profiles file). "Core features": Daily notes (`Calendar`),
+    Templates (`Copy`), Unique notes (`NewFile`), File recovery (`History`) (c).
 - At the right the open section, padding 24, it scrolls: its name in `FONT_UI_MEDIUM`, semibold, 16 above the first
-  row; a close icon (`Close`) at the top right of the modal.
-- One setting per row, at least 44 high, a line of 1 in `border` between rows: at the left its name in `text`,
-  `FONT_UI_SMALL`, and below it one line that says what it does in `text_muted`, `FONT_UI_SMALLER`; at the right
-  its control.
+  card; a close icon (`Close`) at the top right of the modal.
+- The rows of a section stand in cards: `background`, a border of 1 in `border`, `RADIUS_M`, 16 between two cards
+  (m). A card can have a heading above it: `FONT_UI_SMALL`, semibold, `text`, 8 above the card (m).
+- One setting per row, at least 44 high, padding 12 at the left and the right, a line of 1 in `border` between the
+  rows of a card: at the left its name in `text`, `FONT_UI_SMALL`, and below it one line that says what it does in
+  `text_muted`, `FONT_UI_SMALLER`; at the right its control.
+- Search: while the field holds text, the right part shows, in place of the open section, every row whose name or
+  description holds the text: per section one card under the name of the section as heading, in the order of the
+  list; no section is marked open at the left. Nothing found: the line "No settings found." in `text_muted` (o:
+  "Settings": "search for settings by name or description").
+- General (c): one card with the row "Version", the line "Olivine " and the version below it, and at the right the
+  plain button "About", which opens the About dialog.
 - Controls: a switch (the switch of the graph filters); a choice between a few values as plain buttons in a row
   (the look of the buttons of the find bar; the chosen one `accent_text` on `control`); a text field (the field
   of the search panel, 220 wide).
@@ -397,6 +449,23 @@ edge of the window; `surface`, a border in `border`, `RADIUS_M`, the shadow of a
   chips makes them "Press a key…" in `accent_text` until the next key press; a cross (`Close`, a button of 22)
   after the chips gives the default back and shows only when the key is not the default. A key that two commands
   have is drawn in `error` in both rows.
+- Agents (c): the first row is "Agent API" with a switch and the line "Programs on this computer can steer Olivine.
+  Off: no port is open."; while the server runs a second line in `text_faint`, "Listening on 127.0.0.1:" and the
+  port; a start that failed has its sentence there in `error`. Below it one block per profile, 16 apart:
+  `background`, a border of 1 in `border`, `RADIUS_M`, padding 12.
+  - The head of a block: the name in a text field at the left; at the right three plain buttons, 8 apart: "Copy
+    token", "New token", "Remove" (its text in `error`). After a click "Remove" reads "Really remove?" until the
+    pointer leaves the block; the second click removes. A token is never drawn.
+  - A row "Otherwise" with the line "A call that no rule names." and the choice "Deny", "Ask".
+  - Three rows "Allow", "Ask", "Deny": the word in a column of 64 in `text_muted`, `FONT_UI_SMALL`; right of it the
+    rules as chips that wrap, 6 apart: `control`, `RADIUS_S`, padding 2 and 6, the rule in `text` at
+    `FONT_UI_SMALLER`, and behind it a cross (`Close`, a button of 16) that takes the rule away; after the last chip
+    a text field of 180 with the placeholder "Add a rule…". A rule the app refuses: the border of the field in
+    `error` and the reason below the row in `error`, `FONT_UI_SMALLER`.
+  - Below the last block a plain button "Add profile", and 12 below it, in `text_faint`, `FONT_UI_SMALLER`, wrapped:
+    "A rule is a method (files.read), a group (files.*) or a class (@read, @write, @control, @admin). Brackets limit
+    it to a path or a command: files.write(Projects/**). Deny wins over Ask, Ask over Allow. A command does what
+    it does, also to the open file: allow single commands, commands.run(graph:open)."
 
 **File tree: drag and drop.** A row that is dragged follows the pointer as a chip: `surface_hover`, `RADIUS_S`,
 padding 2 and 8, its name in `text`, 12 right of and below the pointer (c). The folder it would go into has an
@@ -632,6 +701,16 @@ indentation guide: 1 wide in `border`, at the x of the middle of the mark of its
 `<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
 `text_faint`, and its line has `text_muted` (c).
 
+**Whiteboard: drawing.** The tool group: one panel with the look of the controls, four icon buttons of 32 in a
+column, apart by 2, the panel 12 from the left edge of the view and in the middle of its height (c). Icons from the
+Codicon set, each with its name and key as tooltip ("Select (V)", "Pen (P)", "Highlighter (H)", "Eraser (E)"); the
+active button has `surface_hover` behind it and its icon in `accent_text` (c). The panel of pen and highlighter
+stands right of the group, apart by 8, its top at the top of the button of the tool: a column of seven colour circles
+of 20 (as "Set color", the chosen one with a ring of 2 in `accent`), a line of 1 in `border`, then three width rows of
+28 high with a round dot of the width (capped at 20) in `text` (c). A stroke is drawn with round caps and joins in its
+colour; the highlighter's opacity is 0.35 (c). The eraser pointer: a circle of 16 across, border 1 in `text_muted`,
+no fill (c).
+
 **Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
 `menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
 direction is `Check` at 14 in `accent`, at the right of its row (c). The picker of a board is the panel of the
@@ -696,9 +775,67 @@ with `Add` as a plain button in `text_muted`. A dragged card follows the mouse a
 it has the fill `surface_hover` and a line of 2 in `accent` where the card would land (c). A dragged head: the
 same line between two columns.
 
+**Kanban.** The board of a Kanban note takes the look of "Base: kanban" with these changes. A lane is 272 wide
+(the setting `lane-width`), `surface`, `RADIUS_M`, padding 8 (c). Its head: the title in `text` at `FONT_UI_SMALL`
+in bold, the count in `text_faint` (in `error` when the WIP limit is passed), a collapse chevron at the left,
+`Ellipsis` for the menu at the right. A collapsed lane is 40 wide with its title turned 90° (c). A complete lane
+has `Check` before its title in `text_faint`. A card: `background`, a border of 1 in `border`, `RADIUS_S`, padding
+8; under the mouse the border is `accent` (c); its Markdown in the reading look of the editor at
+`FONT_UI_SMALL`; its tags as chips below when they are moved to the footer; dates in `text_muted` with `Calendar`
+16, coloured by the date colour rules; `Ellipsis` at the top right under the mouse. The form of a new card or lane:
+the card look with the editor in `Mode::LivePreview` and a border of 1 in `accent`. The header actions (S21) are
+icon buttons in the view header: `Add` add list, `Archive` archive completed, `File` open as Markdown, `Settings`
+board settings, `Search` search, and the layout switch with `SplitHorizontal` board, `ListUnordered` list, `Table`
+table. The list layout: lanes one below the other, full width with `full-list-lane-width`, else 272 (c). The table:
+"Base: table". The board settings dialog: the modal of the settings page, 640 wide (c), each row with
+"Inherit" as a plain button at its right when the board sets the key.
+
+**Tasks.** A task row (results of a `tasks` fence, the quick search, the task note list): 28 high (c), the box of
+a task (16, as in the editor; a custom status shows its character in `text_muted` inside the box), the description
+in `text` at `FONT_UI_SMALL`, then its fields in `text_muted` at `FONT_UI_SMALLER`: priority as its emoji, dates as
+`Calendar` 14 and the date, recurrence as `Refresh` 14; an overdue due date in `error`, today in `warning`. Under
+the mouse `surface_hover` and at the right end the edit (`Edit`) and postpone (`ArrowRight`) icon buttons. A group
+head: as "Base: table" groups. Columns of results and the task note Kanban: "Base: kanban", a column 280 wide (c).
+The two dialogs: the modal of the settings page, 560 wide (c), fields one below the other with their labels in
+`text_muted` at `FONT_UI_SMALL` at the left, 120 wide (c). The calendar: a grid of `border` lines of 1; the day
+number in `text_muted` at `FONT_UI_SMALLER`, today in `accent_text`; an event a block of `RADIUS_S` with fill
+`accent` at 20 % and text in `text`; a pattern occurrence the same with a dashed border and 70 % opacity; the hour
+rows 48 high (c); the line of now 2 in `error`.
+
+**PDF.** The reader fills its tab with `background`. The toolbar: 36 high, a line of 1 in `border` at its bottom;
+left, 8 from the edge: sidebar (`LayoutSidebarLeft`), back (`ArrowLeft`), forward (`ArrowRight`); in the middle the
+page field (48 wide, the look of the address field of the web viewer) with "of N" in `text_muted` at
+`FONT_UI_SMALL`; right: zoom out (`Remove`), the zoom in percent in `text_muted`, zoom in (`Add`), display options
+(`Settings`), search (`Search`); icon buttons 4 apart (c). The sidebar: 200 wide (c), `surface`, a line of 1 in
+`border` at its right; at its top two plain buttons "Thumbnails" and "Outline", the chosen one in `text`, the other
+in `text_muted`. A thumbnail: 120 wide (c), the page number under it in `text_faint` at `FONT_UI_SMALLER`, the
+current page with a border of 2 in `accent`. Outline: rows of 26 (c) indented 16 per level, the current item in
+`accent_text`. The pages: 12 apart (the layout's gap) on `background`, each with a shadow of `shadow` and no border;
+selection in `selection`; find matches in `highlight`, the current match in `accent` at 40 %; a highlight of a note
+in its colour at 35 % (c); a link under the mouse is underlined in `accent`. The find bar: 36 high under the
+toolbar, the field 240 wide, the count in `text_muted`, the option toggles as icon buttons with their state in
+`accent_text`. An error: in the middle, the message in `text` and "Open in default app" as a plain button. An
+embed: no toolbar until the mouse is over it, then the toolbar over the top edge at `surface` 90 %; no sidebar.
+
 **About.** A modal over `scrim`, in the middle of the window: a panel 360 wide (c), `surface`, a border of 1 in
 `border`, `RADIUS_L`, padding 24. One below the other, each centred: the app icon, 96 × 96 as in the vault
 picker; 16 below it "Olivine" in `text` at `FONT_TEXT` in bold; 4 below "Version 0.1.0" (the real version) in
 `text_muted` at `FONT_UI_SMALL`; 12 below "A local-first knowledge base. Your notes stay plain Markdown files."
 in `text_muted` at `FONT_UI_SMALL`, wrapped, centred; 20 below two buttons side by side, 8 apart: "Copy version"
 and "Close", the look of the buttons of the dialog that deletes a file (c).
+
+**The question of an agent** (c). The modal of the quick switcher with the same sizes, without a field, drawn above
+every other modal. At the top, padding 16: "Agent", the name of the profile and "asks for permission" in `text`,
+semibold, `FONT_UI_MEDIUM`; 4 below, "Client: " and the name the program gave in `text_faint`, `FONT_UI_SMALLER`,
+one line, cut with "…" (not drawn for an empty name); 12 below, the summary of the method in `text`,
+`FONT_UI_SMALL`; 4 below, the rule of the call (`files.delete(Projects/plan.md)`) in `text_muted`, `FONT_UI_SMALL`,
+wrapped, at most three lines, then cut with "…". Below a border of 1 the three rows, as the results of the quick
+switcher: "Deny", "Allow once", "Always allow"; behind "Always allow" in `text_faint`: "adds this rule to the
+profile". "Deny" is the row it starts on. For the first 500 ms the rows are `text_faint`, have no mark and take
+no input. The foot line: "↑↓ to move", "↵ to choose", "esc to deny", and at its
+right the number of questions that wait behind this one ("2 more"), when there is one.
+
+**Settings, the row "Accent colour".** Nine round swatches of 20, 6 apart, in one line. The first is the accent of
+the theme ("Default"), the others the eight hues of the palette in the order of `Hue::ALL`, each in the colour
+`with_accent` gives as `accent`. The swatch in use has a ring: 2 wide, colour `text`, 2 away from the swatch. A
+tooltip names the swatch: "Default", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink".

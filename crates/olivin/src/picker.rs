@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use gpui::{
-    Context, EventEmitter, Image, ImageFormat, ImageSource, Img, IntoElement, PathPromptOptions, Render, Stateful,
-    Window, div, img, prelude::*, px,
+    Axis, Context, EventEmitter, Image, ImageFormat, ImageSource, Img, IntoElement, PathPromptOptions, Render,
+    ScrollHandle, Stateful, Window, div, img, prelude::*, px,
 };
-use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, theme};
+use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_S, scrollbar, theme};
 use olivin_vault::KnownVault;
 
 use crate::named;
@@ -45,6 +45,7 @@ pub enum PickerEvent {
 /// The screen with the known vaults and a way to open another folder.
 pub struct VaultPicker {
     vaults: Vec<KnownVault>,
+    scroll: ScrollHandle,
     error: Option<String>,
 }
 
@@ -54,7 +55,7 @@ impl VaultPicker {
     pub fn new(vaults: Vec<KnownVault>, _cx: &mut Context<Self>) -> Self {
         let mut vaults = vaults;
         by_recent(&mut vaults);
-        Self { vaults, error: None }
+        Self { vaults, scroll: ScrollHandle::new(), error: None }
     }
 
     /// Shows one line of error text, or none.
@@ -77,7 +78,8 @@ impl Render for VaultPicker {
         let button_hover = theme.control_hover;
         let muted = theme.text_muted;
 
-        let mut list = div().flex().flex_col().gap_1();
+        let mut list =
+            div().id("vaults").size_full().overflow_y_scroll().track_scroll(&self.scroll).flex().flex_col().gap_1();
         if self.vaults.is_empty() {
             list = list.child(div().py_1().text_color(muted).child("No known vaults yet."));
         }
@@ -89,6 +91,7 @@ impl Render for VaultPicker {
                 named(div(), format!("vault {path}"))
                     .flex()
                     .flex_col()
+                    .flex_none()
                     .px_3()
                     .py_2()
                     .rounded(RADIUS_S)
@@ -117,7 +120,11 @@ impl Render for VaultPicker {
                     .bg(theme.surface)
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(list),
+                    .child(div().relative().size_full().child(list).child(scrollbar(
+                        "vault-scroll",
+                        Axis::Vertical,
+                        &self.scroll,
+                    ))),
             )
             .child(
                 div()
@@ -259,6 +266,10 @@ mod packaging {
         // The version of the workspace, which the crate is built with.
         assert_eq!(plist_value(&plist, "CFBundleShortVersionString").as_deref(), Some(env!("CARGO_PKG_VERSION")));
         assert!(repo("assets/app-icon/Olivin.icns").exists());
+        // macOS 26 takes the icon from Assets.car by this name; the .icns is for older systems.
+        assert_eq!(plist_value(&plist, "CFBundleIconName").as_deref(), Some("Olivin"));
+        assert!(repo("assets/app-icon/Assets.car").exists());
+        assert!(read("packaging/macos/bundle.sh").contains("assets/app-icon/Assets.car"));
     }
 
     #[test]
@@ -305,6 +316,40 @@ mod ui_tests {
     fn bounds(cx: &mut VisualTestContext, key: &str) -> Bounds<Pixels> {
         let selector: &'static str = Box::leak(key.to_owned().into_boxed_str());
         cx.debug_bounds(selector).unwrap_or_else(|| panic!("no element called {key:?}"))
+    }
+
+    #[gpui::test]
+    fn wheel_reveals_the_last_vault_and_it_opens(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, ScrollDelta, ScrollWheelEvent, TouchPhase};
+        use std::{cell::RefCell, rc::Rc};
+
+        let (view, cx) = open(cx);
+        let opened = Rc::new(RefCell::new(None));
+        cx.update(|_, app| {
+            let opened = opened.clone();
+            app.subscribe(&view, move |_, PickerEvent::Open(path), _| *opened.borrow_mut() = Some(path.clone()))
+                .detach();
+            view.update(app, |picker, cx| {
+                picker.vaults =
+                    (0..40).map(|i| KnownVault { path: format!("vault-{i}").into(), last_opened: 0 }).collect();
+                cx.notify();
+            });
+        });
+        paint(&view, cx);
+        let area = view.read_with(cx, |picker, _| picker.scroll.bounds());
+        assert!(bounds(cx, "vault vault-39").top() > area.bottom());
+        cx.simulate_event(ScrollWheelEvent {
+            position: area.center(),
+            delta: ScrollDelta::Pixels(point(px(0.), px(-10000.))),
+            modifiers: Modifiers::none(),
+            touch_phase: TouchPhase::Moved,
+        });
+        paint(&view, cx);
+        let last = bounds(cx, "vault vault-39").center();
+        assert!(area.contains(&last));
+        cx.simulate_click(last, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(opened.borrow().as_deref(), Some(Path::new("vault-39")));
     }
 
     #[gpui::test]

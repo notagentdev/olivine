@@ -24,6 +24,7 @@ impl TabsExample {
             .map(|number| TabLabel {
                 title: format!("Note {number}"),
                 dirty: number % 3 == 0,
+                file_name: None,
                 icon: None,
                 pinned: false,
             })
@@ -45,7 +46,13 @@ impl TabsExample {
                     }
                 }
                 TabBarEvent::NewTab => {
-                    this.tabs.push(TabLabel { title: "Untitled".to_string(), dirty: true, icon: None, pinned: false });
+                    this.tabs.push(TabLabel {
+                        title: "Untitled".to_string(),
+                        dirty: true,
+                        file_name: None,
+                        icon: None,
+                        pinned: false,
+                    });
                     this.active = this.tabs.len().checked_sub(1);
                 }
                 TabBarEvent::Unpin(index) => {

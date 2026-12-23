@@ -3,24 +3,29 @@
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use gpui::{
-    App, Application, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions, point, prelude::*, px,
-    size,
-};
-use olivin::root::{Launch, Root};
+use gpui::{App, Application};
+use olivin::root::Launch;
 
-/// The application id of the window: the name of the desktop entry in
-/// `packaging/linux/olivin.desktop`, so that Linux shows its icon for it.
-const APP_ID: &str = "olivin";
+/// The HTML the system clipboard holds now, or `None` when it holds none or
+/// the clipboard cannot be opened. A Wayland session without XWayland gives
+/// none, so the plain text is pasted.
+fn clipboard_html() -> Option<String> {
+    let mut clipboard = arboard::Clipboard::new().ok()?;
+    clipboard.get().html().ok()
+}
 
 fn main() {
+    olivin::root::mark_process_start();
     Application::new().with_assets(olivin_ui::Assets).run(|cx: &mut App| {
         olivin_ui::init(cx);
         olivin_editor::init(cx);
         olivin_whiteboard::init(cx);
         olivin::init(cx);
+        let reader: olivin_editor::HtmlSource = Rc::new(clipboard_html);
+        olivin::set_html_paste(Some(reader), cx);
 
         // `OLIVIN_QUIT_AFTER=<seconds>`: quit by itself, for scripted checks, and
         // never take the focus from whoever is using the machine.
@@ -33,20 +38,8 @@ fn main() {
             .detach();
         }
 
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1200.), px(800.)), cx))),
-            titlebar: Some(TitlebarOptions {
-                title: Some("Olivine".into()),
-                appears_transparent: true,
-                traffic_light_position: Some(point(px(13.), px(13.))),
-            }),
-            window_decorations: Some(WindowDecorations::Server),
-            app_id: Some(APP_ID.to_owned()),
-            ..Default::default()
-        };
         let launch = Launch::from_args(std::env::args().skip(1));
-        if let Err(error) = cx.open_window(options, move |window, cx| cx.new(|cx| Root::new(launch, window, cx))) {
-            eprintln!("olivin: cannot open the window: {error}");
+        if !olivin::root::open_window(launch, cx) {
             cx.quit();
             return;
         }
@@ -64,7 +57,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::APP_ID;
+    use olivin::root::APP_ID;
 
     /// The window and the desktop entry are one name: Linux finds the entry's
     /// icon for the window by it.

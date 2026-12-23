@@ -280,6 +280,7 @@ fn the_switch_loads_once_and_answers_both_shown_notes_without_blocking_a_frame(c
     repaint(cx);
     click(cx, "settings-section-files");
     repaint(cx);
+    crate::settings_view_tests::reveal(cx, "settings-web-pictures");
     click(cx, "settings-web-pictures");
     assert!(crate::settings::load_from(&file).load_web_pictures);
     cx.simulate_keystrokes("escape");

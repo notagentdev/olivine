@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Instant;
 
-use gpui::{AnyView, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{AnyView, AppContext, Entity, Modifiers, Pixels, Point, TestAppContext, VisualTestContext, point, px, size};
 use olivin_core::Edit;
 use olivin_ui::IconName;
 
@@ -83,6 +83,45 @@ fn affordances(
 fn click(view: &Entity<Editor>, cx: &mut VisualTestContext, at: Point<Pixels>) {
     cx.simulate_click(at, Modifiers::none());
     paint(view, cx);
+}
+
+#[gpui::test]
+fn disabled_fold_kinds_open_and_have_no_markers_or_commands(cx: &mut TestAppContext) {
+    let note = format!("{LIST}\n\n{HEADINGS}");
+    let (view, cx) = open(&note, cx);
+    let heading = note.find("# A").unwrap();
+    let log = events(&view, cx);
+    set(&view, cx, &[0, heading]);
+    for (offset, heading_option) in [(heading, true), (0, false)] {
+        view.update(cx, |editor, cx| {
+            let mut options = editor.options();
+            if heading_option {
+                options.fold_headings = false;
+            } else {
+                options.fold_indent = false;
+            }
+            editor.set_options(options, cx);
+        });
+        paint(&view, cx);
+        assert!(!folds(&view, cx).contains(&offset));
+        assert_eq!(
+            log.borrow().iter().filter(|event| matches!(event, EditorEvent::FoldsChanged)).count(),
+            if heading_option { 1 } else { 2 }
+        );
+        let arrow = affordances(&view, cx, offset).0.unwrap();
+        cx.simulate_mouse_move(arrow, None, Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(affordances(&view, cx, offset).2, None);
+        click(&view, cx, arrow);
+        move_to(&view, cx, offset);
+        command(&view, cx, "editor:toggle-fold");
+        assert!(!folds(&view, cx).contains(&offset));
+    }
+    set(&view, cx, &[0, heading]);
+    assert!(folds(&view, cx).is_empty());
+    command(&view, cx, "editor:fold-all");
+    assert!(folds(&view, cx).is_empty());
+    assert_eq!(log.borrow().iter().filter(|event| matches!(event, EditorEvent::FoldsChanged)).count(), 2);
 }
 
 #[gpui::test]
@@ -193,6 +232,29 @@ fn persistence_validates_offsets_and_commands_emit_once(cx: &mut TestAppContext)
     assert!(folds(&view, cx).is_empty());
     click(&view, cx, arrow.unwrap());
     assert_eq!(folds(&view, cx), [parent]);
+}
+
+#[gpui::test]
+fn ordinary_typing_below_a_fold_leaves_it_closed_and_reports_no_change(cx: &mut TestAppContext) {
+    let source = "# Hidden\nbody\n# Last\nplain";
+    let (view, cx) = open(source, cx);
+    move_to(&view, cx, source.len());
+    set(&view, cx, &[0]);
+    let log = events(&view, cx);
+    cx.simulate_input("ly");
+    paint(&view, cx);
+    assert!(view.read_with(cx, |v, _| v.text().ends_with("plainly")));
+    assert_eq!(folds(&view, cx), [0]);
+    assert!(!log.borrow().contains(&EditorEvent::FoldsChanged));
+}
+
+#[gpui::test]
+fn fold_more_on_an_ordinary_line_leaves_the_caret_alone(cx: &mut TestAppContext) {
+    let (view, cx) = open("plain\nbody", cx);
+    move_to(&view, cx, 3);
+    command(&view, cx, "editor:fold-more");
+    assert!(folds(&view, cx).is_empty());
+    assert_eq!(cursor(&view, cx), 3);
 }
 
 #[gpui::test]
@@ -323,8 +385,16 @@ fn typing_at_the_end_of_a_folded_big_note_is_fast(cx: &mut TestAppContext) {
     assert_eq!(note.len(), 303_890);
     let (view, cx) = open(&note, cx);
     let headings: Vec<_> = note.match_indices("# A heading").map(|(offset, _)| offset).collect();
-    for offsets in [&[][..], headings.as_slice()] {
-        view.update(cx, |v, cx| v.set_text(note.clone(), cx));
+    let title = cx.new(|cx| Editor::single_line_heading("Big note".into(), cx));
+    let lead = crate::HostView { view: title.into(), height: px(40.) };
+    for (offsets, lead) in
+        [(&[][..], None), (headings.as_slice(), None), (&[][..], Some(lead.clone())), (headings.as_slice(), Some(lead))]
+    {
+        let has_lead = lead.is_some();
+        view.update(cx, |v, cx| {
+            v.set_lead(lead, cx);
+            v.set_text(note.clone(), cx);
+        });
         set(&view, cx, offsets);
         assert_eq!(folds(&view, cx), offsets);
         move_to(&view, cx, note.len());
@@ -335,7 +405,7 @@ fn typing_at_the_end_of_a_folded_big_note_is_fast(cx: &mut TestAppContext) {
         let elapsed = start.elapsed();
         let stages = crate::timing::take();
         println!(
-            "editor: one character typed at the end of {} bytes with {} headings folded took {elapsed:?} ({:?} in layout syntax)",
+            "editor: one character typed at the end of {} bytes with lead={has_lead}, {} headings folded took {elapsed:?} ({:?} in layout syntax)",
             note.len(),
             offsets.len(),
             crate::timing::of(&stages, "syntax")

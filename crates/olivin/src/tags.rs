@@ -3,17 +3,20 @@
 use std::{collections::HashSet, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, Context, Div, EventEmitter, IntoElement, Render, Stateful, UniformListScrollHandle, WeakEntity, Window,
-    div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, EventEmitter, IntoElement, MouseButton, Pixels, Point, Render, Stateful,
+    UniformListScrollHandle, WeakEntity, Window, anchored, deferred, div, prelude::*, px, uniform_list,
 };
 use olivin_index::TagCount;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme};
 
 use crate::named;
+use crate::workspace::note_menu::{menu_item, menu_surface};
 
 #[derive(Clone, Debug)]
 pub enum TagsEvent {
     Search(String),
+    Rename(String),
+    Delete(String),
 }
 
 struct Row {
@@ -30,6 +33,7 @@ pub struct TagsPanel {
     folded: HashSet<String>,
     rows: Rc<Vec<Row>>,
     scroll: UniformListScrollHandle,
+    row_menu: Option<(Point<Pixels>, String)>,
 }
 
 impl EventEmitter<TagsEvent> for TagsPanel {}
@@ -41,6 +45,7 @@ impl TagsPanel {
             folded: HashSet::new(),
             rows: Rc::new(Vec::new()),
             scroll: UniformListScrollHandle::new(),
+            row_menu: None,
         }
     }
 
@@ -103,6 +108,7 @@ impl Render for TagsPanel {
             named(div().p(px(12.)), "no-tags").text_color(theme.text_faint).child("No tags").into_any_element()
         } else {
             div()
+                .relative()
                 .flex_1()
                 .overflow_hidden()
                 .child(
@@ -112,17 +118,43 @@ impl Render for TagsPanel {
                     .track_scroll(scroll)
                     .h_full(),
                 )
+                .child(olivin_ui::scrollbar("tags-bar", gpui::Axis::Vertical, &self.scroll))
                 .into_any_element()
         };
         div()
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
+            .bg(crate::chrome_color(theme.surface, cx))
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             .overflow_hidden()
             .child(body)
+            .children(self.row_menu.as_ref().map(|(position, tag)| {
+                let items = [
+                    ("tags-rename", "Rename tag…", theme.text, TagsEvent::Rename(tag.clone())),
+                    ("tags-delete", "Delete tag…", theme.error, TagsEvent::Delete(tag.clone())),
+                ];
+                deferred(
+                    anchored().position(*position).snap_to_window().child(
+                        menu_surface(&theme)
+                            .w(px(184.))
+                            .on_mouse_down_out(cx.listener(|panel, _, _, cx| {
+                                panel.row_menu = None;
+                                cx.notify();
+                            }))
+                            .children(items.into_iter().map(|(id, label, color, event)| {
+                                menu_item(id.into(), label, color, &theme).on_click(cx.listener(
+                                    move |panel, _, _, cx| {
+                                        panel.row_menu = None;
+                                        cx.emit(event.clone());
+                                        cx.notify();
+                                    },
+                                ))
+                            })),
+                    ),
+                )
+            }))
     }
 }
 
@@ -150,6 +182,8 @@ fn rows_in_range(
                 })
             });
             let clicked = panel.clone();
+            let menu = panel.clone();
+            let menu_tag = row.tag.clone();
             let tag = row.tag.clone();
             let hover = theme.surface_hover;
             Some(
@@ -171,6 +205,14 @@ fn rows_in_range(
                 .children(chevron)
                 .child(div().flex_1().truncate().child(row.label.clone()))
                 .child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_faint).child(row.notes.to_string()))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    cx.stop_propagation();
+                    menu.update(cx, |panel, cx| {
+                        panel.row_menu = Some((event.position, menu_tag.clone()));
+                        cx.notify();
+                    })
+                    .ok();
+                })
                 .on_click(move |_, _, cx| {
                     clicked.update(cx, |_, cx| cx.emit(TagsEvent::Search(tag.clone()))).ok();
                 }),

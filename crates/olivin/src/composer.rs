@@ -269,9 +269,9 @@ impl Workspace {
             Ok(target) => target,
             Err(error) => return self.report(format!("Cannot extract: {error}. The source is unchanged"), cx),
         };
-        let link = self.session.index().link_text(&target, path);
+        let link = self.session.index().link_markup(&target, path, &self.new_link());
         let trailing = text.trim_end_matches(['\r', '\n']).len();
-        let replacement = format!("[[{link}]]{}", text.get(trailing..).unwrap_or_default());
+        let replacement = format!("{link}{}", text.get(trailing..).unwrap_or_default());
         let edit = Edit { range: range.clone(), text: replacement };
         if !view.update(cx, |view, cx| view.edit(&edit, cx)) {
             self.report("Cannot replace the source text; the extracted text is in the destination", cx);
@@ -364,6 +364,15 @@ fn merge_text(source: &str, target: &str, place: Place) -> Result<String, String
         }
     }
     Ok(insert_body(&target, source.get(front_end(source)..).unwrap_or_default(), place))
+}
+
+#[test]
+fn composing_preserves_front_matter_and_uses_the_targets_line_endings() {
+    let target = "---\r\ntitle: Café\r\n---";
+    assert_eq!(insert_body(target, "", Place::Start), target);
+    assert_eq!(insert_body(target, "Body", Place::End), format!("{target}\r\nBody"));
+    assert_eq!(insert_body("A\r\n", "\r\nB", Place::End), "A\r\n\r\nB");
+    assert_eq!(insert_body("A\r\n", " \t", Place::Start), "A\r\n");
 }
 
 fn insert_body(target: &str, text: &str, place: Place) -> String {

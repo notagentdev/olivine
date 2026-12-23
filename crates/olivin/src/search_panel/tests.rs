@@ -369,6 +369,25 @@ fn the_more_menu_collapses_the_lines_and_explains_the_terms(cx: &mut TestAppCont
     );
 }
 
+#[test]
+fn truncating_context_never_keeps_half_a_character() {
+    let prefix = "a".repeat(CONTEXT_BYTES - 1);
+    assert_eq!(cut(&format!("{prefix}東京")), prefix);
+}
+
+#[gpui::test]
+fn choosing_the_current_sort_does_not_emit_a_preference_change(cx: &mut TestAppContext) {
+    let (panel, cx) = open(cx);
+    let log = events(&panel, cx);
+    draw(&panel, cx);
+    click(cx, "search-sort");
+    draw(&panel, cx);
+    assert!(panel.read_with(cx, |p, _| p.menu_open()));
+    click(cx, "search-sort-relevance");
+    assert!(!panel.read_with(cx, |p, _| p.menu_open()));
+    assert!(log.borrow().is_empty());
+}
+
 #[gpui::test]
 fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
     let (panel, cx) = open_with(cx, SearchPreferences { more_context: true, ..Default::default() });
@@ -381,21 +400,23 @@ fn show_more_context_adds_the_lines_around_a_hit(cx: &mut TestAppContext) {
     repaint(cx);
 
     let rows = rows(&panel, cx);
-    let contexts: Vec<String> = rows
-        .iter()
-        .filter_map(|row| match &row.kind {
-            RowKind::Context { text } => Some(text.to_string()),
-            RowKind::Note { .. } | RowKind::Line { .. } => None,
-        })
-        .collect();
-    assert_eq!(contexts.len(), 3, "the line before and behind a hit, and a blank one is left out");
-    assert_eq!(contexts.first().map(String::as_str), Some("before"));
-    assert_eq!(contexts.get(1).map(String::as_str), Some("after"));
-    assert_eq!(contexts.get(2).map(|text| text.len()), Some(CONTEXT_BYTES), "a long line of context is cut");
+    let contexts = |note: &str| {
+        rows.iter()
+            .filter(|row| row.path.as_str() == note)
+            .filter_map(|row| match &row.kind {
+                RowKind::Context { text } => Some(text.to_string()),
+                RowKind::Note { .. } | RowKind::Line { .. } => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(contexts("a.md"), ["before", "after"]);
+    let other = contexts("b.md");
+    assert_eq!(other.len(), 1, "a blank line is left out");
+    assert_eq!(other.first().map(String::len), Some(CONTEXT_BYTES), "a long line of context is cut");
 }
 
 #[gpui::test]
-fn copy_puts_one_link_per_note_on_the_clipboard(cx: &mut TestAppContext) {
+fn copy_sends_each_result_path_to_the_workspace(cx: &mut TestAppContext) {
     let (panel, cx) = open(cx);
     let events = events(&panel, cx);
     set(&panel, cx, vec![note("notes/alpha.md", 0, vec![]), note("board/beta.canvas", 0, vec![])]);
@@ -407,13 +428,8 @@ fn copy_puts_one_link_per_note_on_the_clipboard(cx: &mut TestAppContext) {
 
     assert_eq!(
         events.borrow().last(),
-        Some(&SearchPanelEvent::Notice("Copied 2 results".to_owned())),
-        "the workspace is told what was copied"
-    );
-    assert_eq!(
-        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
-        Some("- [[notes/alpha]]\n- [[board/beta.canvas]]\n"),
-        "a note keeps its folder and loses its .md, a canvas keeps its whole path"
+        Some(&SearchPanelEvent::CopyResults(vec![path("notes/alpha.md"), path("board/beta.canvas")])),
+        "the workspace receives the paths in result order"
     );
 }
 

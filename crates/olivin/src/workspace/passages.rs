@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use gpui::{App, ClipboardItem, Context, Entity, EntityId, Window};
 use olivin_core::{Edit, FileKind, Link, VaultPath};
 use olivin_editor::{Editor, Mention, PassageSource, SuggestKind, SuggestRequest, Suggestion};
+use olivin_index::NewLink;
 use olivin_markdown::{BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs_of, id_edit, parse, syntax};
 use olivin_vault::{DailyNotes, Vault, VaultError, daily_note_date};
 
@@ -84,6 +85,9 @@ impl Workspace {
 
     pub(super) fn note_memory<'a>(&'a self, path: &VaultPath, cx: &'a App) -> Option<&'a str> {
         self.open_editor(path)
+            .or_else(|| {
+                self.tabs.iter().filter(|tab| tab.path() == Some(path)).find_map(|tab| tab.kanban_source.as_ref())
+            })
             .map(|view| view.read(cx).text())
             .or_else(|| self.passages.pending.get(path).map(|pending| pending.text.as_str()))
     }
@@ -122,6 +126,8 @@ impl Workspace {
         let mut embeds = embeds::resolve(&self.session, path, links.clone(), |path| self.note_text(path, cx).ok());
         self.passages.embed_links.insert(view.entity_id(), links);
         self.refresh_base_embeds(index, &mut embeds, cx);
+        self.refresh_kanban_embeds(index, &mut embeds, cx);
+        self.refresh_pdf_embeds(index, &mut embeds, cx);
         #[cfg(test)]
         self.embeds_trace.clone_from(&embeds);
         view.update(cx, |view, cx| view.set_embeds(embeds, cx));
@@ -313,6 +319,7 @@ impl Workspace {
             self.take_snapshot(path.clone(), pending.text, cx);
         }
         self.changed(change, cx);
+        self.emit_file_event("file.changed", path);
         Ok(())
     }
 
@@ -335,7 +342,7 @@ impl Workspace {
 
     pub(super) fn save_before_leaving(&mut self, cx: &mut Context<Self>) -> bool {
         self.save_all(cx);
-        self.passages.pending.is_empty()
+        self.passages.pending.is_empty() && !self.tabs.iter().any(|tab| tab.save.dirty)
     }
 
     pub(super) fn show_mentions(&mut self, cx: &mut Context<Self>) {
@@ -473,6 +480,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.open_file(path, right, window, cx);
+        self.open_pdf_fragment(path, link.heading.as_deref(), cx);
+        self.open_epub_fragment(path, link.heading.as_deref(), cx);
         if let Some(heading) = link.heading.as_deref()
             && let Some(view) = self.open_editor(path)
         {
@@ -571,9 +580,10 @@ impl Workspace {
             }
             format!("^{id}")
         };
-        let name = self.session.index().link_text(&path, &path);
-        let prefix = if embed { "!" } else { "" };
-        cx.write_to_clipboard(ClipboardItem::new_string(format!("{prefix}[[{name}#{anchor}]]")));
+        // The clipboard link may be pasted in any note, so it has no source folder.
+        let link = NewLink { heading: Some(&anchor), embed, ..self.clipboard_link() };
+        let text = self.session.index().link_markup(&path, &path, &link);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 

@@ -9,10 +9,9 @@ use gpui::{Context, Window};
 use olivin_core::VaultPath;
 use olivin_index::LineHit;
 
-use super::Workspace;
+use super::{PanelKind, Workspace};
 use crate::embeds::Part;
 use crate::links::LinksPanelEvent;
-use crate::settings::RightTab;
 
 const LIMIT: usize = 200;
 const STALE: &str = "The note changed: search again";
@@ -31,9 +30,8 @@ impl Workspace {
     pub(super) fn refresh_unlinked(&mut self, changed: bool, cx: &mut Context<Self>) {
         #[cfg(test)]
         let started = Instant::now();
-        let target = if self.links_shown && self.right_tab == RightTab::Links && !self.links.read(cx).unlinked_folded()
-        {
-            self.active_note()
+        let target = if self.panel_shown(PanelKind::Links) && !self.links.read(cx).unlinked_folded() {
+            self.panel_note().and_then(super::Tab::path).cloned()
         } else {
             None
         };
@@ -52,7 +50,7 @@ impl Workspace {
         let links = self.session.index();
         let title = links.title(&target).unwrap_or_else(|| target.stem()).to_owned();
         let aliases = links.aliases(&target).to_vec();
-        let index = self.session.search_index().clone();
+        let index = self.session.visible_search_index();
         let of = target.clone();
         #[cfg(test)]
         let delay = std::mem::take(&mut self.unlinked.delay);
@@ -115,8 +113,12 @@ impl Workspace {
         let Ok(source) = self.note_text(path, cx) else { return self.report(STALE, cx) };
         let Some(range) = mention_range(&source, hit) else { return self.report(STALE, cx) };
         let Some(mention) = source.get(range.clone()) else { return self.report(STALE, cx) };
-        let target = self.session.index().link_text(target, path);
-        let link = if mention == target { format!("[[{target}]]") } else { format!("[[{target}|{mention}]]") };
+        let index = self.session.index();
+        let mut link = self.new_link();
+        if !self.use_wikilinks || mention != index.link_text_as(target, path, link.format) {
+            link.alias = Some(mention);
+        }
+        let link = index.link_markup(target, path, &link);
         let added = link.len() - range.len();
         if self.replace_passage(path, source, &Part::new(range), &link, cx).is_some() {
             self.links.update(cx, |panel, cx| panel.remove_unlinked_hit(path, hit, added, cx));
@@ -154,4 +156,17 @@ fn mention_range(source: &str, hit: &LineHit) -> Option<Range<usize>> {
     }
     let range = offset + start + matched.start..offset + start + matched.end;
     (source.get(range.clone())? == mention).then_some(range)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mention_needs_a_current_line_start_and_an_unambiguous_snippet() {
+        let hit = LineHit { line: 1, offset: 2, text: "é".into(), matches: std::iter::once(0..2).collect() };
+        assert_eq!(mention_range("x\né", &hit), Some(2..4));
+        assert_eq!(mention_range("xxé", &hit), None);
+        assert_eq!(mention_range("x\néé", &hit), None);
+    }
 }

@@ -183,6 +183,51 @@ fn math_next_to_small_html_keeps_its_width_and_click_target(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn math_after_a_line_break_reserves_its_width_on_the_new_row(cx: &mut TestAppContext) {
+    let source = "before\nfirst<br>then $x^2$ after";
+    let (view, cx) = open(source, cx);
+    settle(&view, cx);
+    let picture = span(&view, cx, 1).unwrap();
+    let start = source.find('$').unwrap();
+    view.read_with(cx, |editor, _| {
+        let layout = editor.layout.borrow();
+        assert!(layout.caret(start).y > layout.caret(source.find("first").unwrap()).y);
+        assert!((layout.caret(start + "$x^2$".len()).x - picture.right()).abs() < px(0.01));
+    });
+    click(&view, cx, picture);
+    assert_eq!(cursor(&view, cx), start);
+}
+
+#[gpui::test]
+fn oversized_formulas_show_an_error_without_typesetting(cx: &mut TestAppContext) {
+    let source = format!("before\n$$\n{}\n$$", "x".repeat(16_385));
+    let (view, cx) = open(&source, cx);
+    settle(&view, cx);
+    view.read_with(cx, |editor, _| {
+        let layout = editor.layout.borrow();
+        assert_eq!(layout.math_error(3).unwrap(), "Formula is too long to typeset");
+        assert_eq!(editor.text(), source);
+    });
+    assert_eq!(counts(&view, cx), (0, 0));
+}
+
+#[gpui::test]
+fn a_rectangle_skips_formula_rows_but_includes_wrapped_text(cx: &mut TestAppContext) {
+    let source = format!("before\n$x$ {}\n$$\ny\n$$\nafter", "longword".repeat(100));
+    let (view, cx) = open(&source, cx);
+    settle(&view, cx);
+    let inline = span(&view, cx, 1).unwrap();
+    view.read_with(cx, |editor, _| {
+        let layout = editor.layout.borrow();
+        assert!(layout.blocks_extra_caret(inline.center()));
+        assert!(layout.rectangle(inline.center(), inline.center()).is_empty());
+        let from = layout.caret(0);
+        let to = layout.caret(source.len());
+        assert!(layout.rectangle(from, to).len() > 2);
+    });
+}
+
+#[gpui::test]
 fn math_errors_keep_the_source_and_report_the_block_error(cx: &mut TestAppContext) {
     let (view, cx) = open("before\n$\\frac{a}$\n$$\n\\notacommand\n$$", cx);
     settle(&view, cx);

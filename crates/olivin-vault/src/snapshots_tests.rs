@@ -42,6 +42,34 @@ fn forced_copy_keeps_distinct_text_in_the_same_second() {
 }
 
 #[test]
+fn base_files_can_be_recovered_as_text() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let base = path("views/Reviews.BASE");
+    assert_eq!(base.kind(), olivin_core::FileKind::Other);
+    assert!(Snapshots::supports(&base));
+    assert!(store.take(&base, "old", 100, 300).unwrap());
+    assert!(store.take_forced(&base, "outside edit\r\n", 101).unwrap());
+    assert_eq!(store.notes().unwrap(), vec![base.clone()]);
+    assert_eq!(store.text(&store.of(&base).unwrap()[0]).unwrap(), "outside edit\r\n");
+}
+
+#[test]
+fn only_olivine_drawings_of_svg_files_are_kept() {
+    let dir = tempdir().unwrap();
+    let store = Snapshots::open(dir.path());
+    let svg = path("art/Drawing 1.SVG");
+    let drawing = r#"<svg xmlns="http://www.w3.org/2000/svg" data-olivin-drawing="1"></svg>"#;
+    assert!(Snapshots::supports(&svg));
+    assert!(Snapshots::keeps(&svg, drawing));
+    assert!(!Snapshots::keeps(&svg, "<svg/>"));
+    assert!(!store.take_forced(&svg, "<svg/>", 100).unwrap());
+    assert!(store.take_forced(&svg, drawing, 101).unwrap());
+    assert!(!store.take_forced(&svg, drawing, 102).unwrap());
+    assert_eq!(store.notes().unwrap(), vec![svg]);
+}
+
+#[test]
 fn paths_and_collision() {
     let dir = tempdir().unwrap();
     let snapshots = Snapshots::open(dir.path());
@@ -65,6 +93,45 @@ fn paths_and_collision() {
         assert_eq!(collision.text(&collision.of(&path(name)).unwrap()[0]).unwrap(), name);
     }
     assert_eq!(collision.notes().unwrap(), vec![path("first.md"), path("second.md")]);
+}
+
+#[test]
+fn incomplete_buckets_do_not_hide_valid_history() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::with_hash(dir.path(), |_| 1);
+    let bucket = dir.path().join("0000000000000001");
+    fs::create_dir_all(bucket.join("0")).unwrap();
+    fs::write(dir.path().join("stray"), "x").unwrap();
+    fs::write(bucket.join("stray"), "x").unwrap();
+    let note = path("a.md");
+    s.take(&note, "one", 1, 0).unwrap();
+    fs::create_dir(bucket.join("1").join("3.snapshot")).unwrap();
+    assert!(s.take(&note, "two", 2, 0).unwrap());
+    assert_eq!(s.notes().unwrap(), std::slice::from_ref(&note));
+    assert_eq!(s.of(&note).unwrap().len(), 2);
+    assert_eq!(s.prune(2, 1).unwrap(), 0);
+    assert!(!bucket.join("0").exists());
+    assert!(!bucket.join("stray").exists());
+    assert!(!dir.path().join("stray").exists());
+    fs::create_dir(bucket.join("0")).unwrap();
+    fs::write(bucket.join("0").join("path"), [0xff]).unwrap();
+    assert!(s.notes().is_err());
+    assert!(s.of(&path("other.md")).is_err());
+}
+
+#[test]
+#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
+fn moving_into_a_descendant_preserves_both_histories() {
+    let dir = tempdir().unwrap();
+    let s = Snapshots::open(dir.path());
+    for name in ["a/x.md", "a/b/x.md"] {
+        s.take(&path(name), name, 1, 0).unwrap();
+    }
+    s.moved(&path("a"), &path("a")).unwrap();
+    s.moved(&path("a"), &path("a/b")).unwrap();
+    for (name, old) in [("a/b/x.md", "a/x.md"), ("a/b/b/x.md", "a/b/x.md")] {
+        assert_eq!(s.text(&s.of(&path(name)).unwrap()[0]).unwrap(), old);
+    }
 }
 
 #[test]

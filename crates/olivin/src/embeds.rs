@@ -59,6 +59,11 @@ fn embed_of(
     }
 }
 
+/// Height shared by live readers in notes and link previews.
+pub(crate) fn pdf_height(heading: Option<&str>) -> f32 {
+    heading.and_then(|heading| olivin_pdf::links::Fragment::parse(heading).height).unwrap_or(400) as f32
+}
+
 /// Whether the editor can draw this file as a picture.
 pub(crate) fn picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|extension| PICTURES.contains(&extension.to_ascii_lowercase().as_str()))
@@ -234,6 +239,16 @@ mod tests {
             show(&session, "a.md", embed("s", Some("Nowhere"))),
             Embed::Note { name: "s".to_string(), text: "# One\n\na".to_string() }
         );
+    }
+
+    #[test]
+    fn deleting_an_embedded_block_removes_its_hidden_marker() {
+        let text = "café ^b\r\n";
+        let block = part(text, Some("^b")).unwrap();
+        assert!(block.replace(text, "changed ^other").is_none());
+        let (replacement, next) = block.replace(text, "").unwrap();
+        assert!(replacement.is_empty());
+        assert_eq!(next.shown("").as_deref(), Some(""));
     }
 
     #[test]

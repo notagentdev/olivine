@@ -225,7 +225,7 @@ impl Render for LinksPanel {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
+            .bg(crate::chrome_color(theme.surface, cx))
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             .overflow_hidden()
@@ -255,17 +255,22 @@ fn section(section: Section<'_>, theme: &Theme, panel: &WeakEntity<LinksPanel>) 
         let rows = rows.clone();
         let panel = panel.clone();
         let row_theme = theme.clone();
-        div().flex_1().overflow_hidden().child(
-            // The list draws no rows without a height of its own: it is not a
-            // flex item, so nothing else gives it one.
-            uniform_list(SharedString::from(format!("{prefix}-rows")), count, move |range: Range<usize>, _, _| {
-                range
-                    .filter_map(|index| rows.get(index).map(|row| file_row(row, prefix, index, &panel, &row_theme)))
-                    .collect::<Vec<_>>()
-            })
-            .track_scroll(scroll)
-            .h_full(),
-        )
+        div()
+            .relative()
+            .flex_1()
+            .overflow_hidden()
+            .child(
+                // The list draws no rows without a height of its own: it is not a
+                // flex item, so nothing else gives it one.
+                uniform_list(SharedString::from(format!("{prefix}-rows")), count, move |range: Range<usize>, _, _| {
+                    range
+                        .filter_map(|index| rows.get(index).map(|row| file_row(row, prefix, index, &panel, &row_theme)))
+                        .collect::<Vec<_>>()
+                })
+                .track_scroll(scroll.clone())
+                .h_full(),
+            )
+            .child(olivin_ui::scrollbar(SharedString::from(format!("{prefix}-bar")), gpui::Axis::Vertical, &scroll))
     };
     section_body(heading, list, folded, theme)
 }
@@ -379,24 +384,29 @@ impl LinksPanel {
             }
             UnlinkedState::Ready { rows, .. } => {
                 let (rows, panel, theme) = (rows.clone(), panel.clone(), theme.clone());
-                div().flex_1().overflow_hidden().child(
-                    uniform_list("unlinked-rows", rows.len(), move |range: Range<usize>, _, _| {
-                        range
-                            .filter_map(|index| {
-                                Some(match rows.get(index)? {
-                                    UnlinkedRow::Note(row) => {
-                                        file_row(row, "unlinked-note", index, &panel, &theme).into_any_element()
-                                    }
-                                    UnlinkedRow::Line(path, hit) => {
-                                        unlinked_line(path, hit, index, &panel, &theme).into_any_element()
-                                    }
+                div()
+                    .relative()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                        uniform_list("unlinked-rows", rows.len(), move |range: Range<usize>, _, _| {
+                            range
+                                .filter_map(|index| {
+                                    Some(match rows.get(index)? {
+                                        UnlinkedRow::Note(row) => {
+                                            file_row(row, "unlinked-note", index, &panel, &theme).into_any_element()
+                                        }
+                                        UnlinkedRow::Line(path, hit) => {
+                                            unlinked_line(path, hit, index, &panel, &theme).into_any_element()
+                                        }
+                                    })
                                 })
-                            })
-                            .collect::<Vec<_>>()
-                    })
-                    .track_scroll(self.unlinked_scroll.clone())
-                    .h_full(),
-                )
+                                .collect::<Vec<_>>()
+                        })
+                        .track_scroll(self.unlinked_scroll.clone())
+                        .h_full(),
+                    )
+                    .child(olivin_ui::scrollbar("unlinked-bar", gpui::Axis::Vertical, &self.unlinked_scroll))
             }
         };
         section_body(heading, list, self.unlinked_folded, theme)

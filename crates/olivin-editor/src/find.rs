@@ -179,9 +179,13 @@ impl Editor {
 
     /// Makes the matches again when the text, the field or a button changed since they were made.
     pub(crate) fn sync_find(&mut self, cx: &App) {
-        let Some(state) = self.find.as_mut().filter(|state| state.shown) else {
-            return;
-        };
+        if self.find.as_ref().is_some_and(|state| state.shown) {
+            self.sync_find_matches(cx);
+        }
+    }
+
+    fn sync_find_matches(&mut self, cx: &App) {
+        let Some(state) = self.find.as_mut() else { return };
         let query = state.find.read(cx).text();
         let version = self.buffer.version();
         let current = state.key.as_ref().is_some_and(|key| {
@@ -239,6 +243,22 @@ impl Editor {
         if let Some(found) = found.cloned() {
             self.select_match(found, cx);
         }
+    }
+
+    /// Repeats the last search, also after its bar is closed.
+    pub(crate) fn vim_find(&mut self, from: usize, forward: bool, count: usize, cx: &App) -> Option<usize> {
+        self.sync_find_matches(cx);
+        let matches = &self.find.as_ref()?.matches;
+        let len = matches.len();
+        if len == 0 {
+            return None;
+        }
+        let at = if forward {
+            matches.partition_point(|found| found.start <= from) + (count - 1) % len
+        } else {
+            matches.partition_point(|found| found.start < from) + len - count % len
+        };
+        matches.get(at % len).map(|found| found.start)
     }
 
     /// The index of the match that is the selection.
@@ -311,23 +331,25 @@ impl Editor {
         scroll: Pixels,
         height: Pixels,
     ) -> Vec<Bounds<Pixels>> {
-        let Some(state) = self.find.as_ref().filter(|state| state.shown) else {
+        let state = self.find.as_ref().filter(|state| state.shown);
+        if state.is_none() && self.highlights.is_empty() {
             return Vec::new();
-        };
+        }
         // The text offsets of the first and the last row on screen: only the matches between are drawn.
         let top = (scroll - px(PADDING)).max(px(0.));
         let first = layout.index_for_point(point(px(0.), top));
         let last = layout.index_for_point(point(px(1.0e6), top + height));
-        let from = state.matches.partition_point(|found| found.end <= first);
-        let to = state.matches.partition_point(|found| found.start < last);
-        let rects: Vec<_> = state
-            .matches
-            .get(from..to)
-            .unwrap_or_default()
-            .iter()
-            .flat_map(|found| layout.selection_rects(found.clone(), origin))
-            .collect();
-        state.drawn.set(rects.len());
+        let mut rects = Vec::new();
+        for matches in state.map(|s| &s.matches).into_iter().chain([&self.highlights]) {
+            let from = matches.partition_point(|found| found.end <= first);
+            let to = matches.partition_point(|found| found.start < last);
+            for found in matches.get(from..to).unwrap_or_default() {
+                rects.extend(layout.selection_rects(found.clone(), origin));
+            }
+        }
+        if let Some(state) = state {
+            state.drawn.set(rects.len());
+        }
         rects
     }
 

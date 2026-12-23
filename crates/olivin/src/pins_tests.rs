@@ -311,6 +311,17 @@ fn a_closed_tab_comes_back_at_its_place_newest_first(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn reopening_a_split_note_restores_its_copy_in_the_original_group(cx: &mut TestAppContext) {
+    let fixture = four();
+    let (ws, cx) = open(cx, &fixture, &["a", "b"]);
+    command(cx, "Split right");
+    middle_click(cx, "group-0-tab-1-label");
+    groups(cx, &ws, &[&["a"], &["b"]]);
+    command(cx, "Reopen closed tab");
+    groups(cx, &ws, &[&["a", "b"], &["b"]]);
+}
+
+#[gpui::test]
 fn a_tab_whose_group_closed_comes_back_as_the_last_tab_of_the_active_group(cx: &mut TestAppContext) {
     let fixture = four();
     let (ws, cx) = open(cx, &fixture, &["a", "b", "c"]);

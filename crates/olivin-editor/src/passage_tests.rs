@@ -84,6 +84,67 @@ fn wheel(view: &Entity<Editor>, cx: &mut VisualTestContext, dy: f32) {
 }
 
 #[gpui::test]
+fn an_embedded_note_inherits_tab_width_and_reshapes_when_it_changes(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    host.update(cx, |editor, cx| editor.set_tab_width(2, cx));
+    set_embed(&host, cx, "\ttext");
+    let (_, child) = embed(&host, cx);
+    let width = |cx: &mut TestAppContext| {
+        child.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            layout.caret(1).x - layout.caret(0).x
+        })
+    };
+    let before = width(cx);
+    assert!(before > px(0.));
+    assert_eq!(child.read_with(cx, |editor, _| editor.tab_width()), 2);
+    host.update(cx, |editor, cx| editor.set_tab_width(8, cx));
+    paint(&host, cx);
+    assert_eq!(child.read_with(cx, |editor, _| editor.tab_width()), 8);
+    assert!((width(cx) - before * 4.).abs() < px(0.05));
+}
+
+#[gpui::test]
+fn removing_a_focused_passage_returns_typing_to_the_note(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    focus(&host, cx);
+    set_embed(&host, cx, "# Head\nbody");
+    let (bounds, child) = embed(&host, cx);
+    click(bounds, 110., cx);
+    paint(&host, cx);
+    cx.update(|window, app| {
+        window.dispatch_action(Box::new(crate::layout::fold::ToggleFold), app);
+        window.dispatch_action(Box::new(crate::layout::fold::FoldMore), app);
+    });
+    assert!(child.read_with(cx, |v, _| v.folds().is_empty()));
+    host.update(cx, |v, cx| v.set_embeds(Vec::new(), cx));
+    paint(&host, cx);
+    cx.simulate_input("X");
+    assert_eq!(source(&host, cx), format!("X{NOTE}"));
+    assert_eq!(source(&child, cx), "# Head\nbody");
+}
+
+#[gpui::test]
+fn editing_a_repeated_embed_updates_both_live_copies_once(cx: &mut TestAppContext) {
+    let note = format!("{NOTE}\n![[Note#Part]]");
+    let (host, cx) = open(&note, cx);
+    let link = set_embed(&host, cx, "body");
+    let (bounds, first) = embed(&host, cx);
+    let (_, second) = host.read_with(cx, |v, _| v.embed_passage(NOTE.len() + 1)).unwrap();
+    let log = events(&host, cx);
+    click(bounds, 110., cx);
+    paint(&host, cx);
+    cx.simulate_input("!");
+    paint(&host, cx);
+    assert_eq!(source(&first, cx), "body!");
+    assert_eq!(source(&second, cx), "body!");
+    assert_eq!(source(&host, cx), note);
+    let edits =
+        log.borrow().iter().filter(|e| matches!(e, EditorEvent::EmbedEdited { .. })).cloned().collect::<Vec<_>>();
+    assert_eq!(edits, [EditorEvent::EmbedEdited { link, text: "body!".into() }]);
+}
+
+#[gpui::test]
 fn embed_input_undo_escape_and_save_stay_with_the_focused_buffer(cx: &mut TestAppContext) {
     let (host, cx) = open(NOTE, cx);
     focus(&host, cx);
@@ -223,6 +284,28 @@ fn set_mentions(host: &Entity<Editor>, cx: &mut VisualTestContext, mentions: Vec
 }
 
 #[gpui::test]
+fn changing_note_settings_updates_live_embeds_and_mentions(cx: &mut TestAppContext) {
+    let (host, cx) = open(NOTE, cx);
+    set_embed(&host, cx, "text");
+    set_mentions(&host, cx, mentions(1, "text"));
+    let children = [embed(&host, cx).1, live(&host, cx, "0").unwrap()];
+    host.update(cx, |editor, cx| {
+        editor.set_tab_width(2, cx);
+        editor.set_code_font(Some("Test Mono".into()), cx);
+        editor.set_strict_line_breaks(true, cx);
+        editor.set_html_paste(Some(Rc::new(|| Some("<b>paste</b>".into()))), cx);
+    });
+    for child in children {
+        child.read_with(cx, |editor, _| {
+            assert_eq!(editor.code_font.as_ref().map(|font| font.as_ref()), Some("Test Mono"));
+            assert_eq!(editor.tab_width, 2);
+            assert!(editor.strict_line_breaks);
+            assert_eq!(editor.html_paste.as_ref().unwrap()().as_deref(), Some("<b>paste</b>"));
+        });
+    }
+}
+
+#[gpui::test]
 fn linked_mentions_are_grouped_editable_foldable_and_outside_note_text(cx: &mut TestAppContext) {
     let (host, cx) = open("Note body", cx);
     let height = |cx: &mut TestAppContext| host.read_with(cx, |editor, _| editor.content_height());
@@ -294,7 +377,7 @@ fn only_visible_mentions_and_the_focused_one_are_kept(cx: &mut TestAppContext) {
     assert!(first.contains(&0) && first.len() < 8);
     click(rows(&host, cx)[1].2, 110., cx);
     paint(&host, cx);
-    wheel(&host, cx, 1_000_000.);
+    wheel(&host, cx, -1_000_000.);
     let last = ids(cx);
     assert_eq!(last.len(), visible_count(cx) + 1);
     assert!(last.contains(&0) && last.contains(&499) && !last.contains(&1));
@@ -325,7 +408,7 @@ fn visible_mention_frame_cost(cx: &mut TestAppContext) {
     for count in [10, 500] {
         set_mentions(&host, cx, mentions(count, "one\ntwo\nthree\nfour\nfive"));
         host.update(cx, |editor, _| editor.scroll.set(px(0.)));
-        wheel(&host, cx, 2200.);
+        wheel(&host, cx, -2200.);
         let visible = host.read_with(cx, |editor, _| editor.live_mentions().count());
         assert!((1..8).contains(&visible));
         let mut frames = [Duration::ZERO; 61];

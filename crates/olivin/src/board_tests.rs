@@ -263,6 +263,46 @@ fn a_right_click_on_the_board_offers_what_it_can_make(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn board_menu_pickers_insert_the_clicked_note_or_attachment(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", EMPTY), ("one.md", "note"), ("two.png", "")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    for (row, file) in [(0, "one.md"), (1, "two.png")] {
+        menu(cx, &ws, MenuTarget::Board(Vec2::new(10., 20.)));
+        click(cx, &format!("board-menu-item-1-{row}"));
+        repaint(cx);
+        assert_eq!(picker_rows(cx, &ws), [file]);
+        click(cx, "board-picker-row-0");
+        repaint(cx);
+        assert!(cards(cx, &ws).iter().any(|node| node.file.as_deref() == Some(file)));
+        assert!(!picker_open(cx, &ws));
+    }
+}
+
+#[gpui::test]
+fn card_menu_escape_preserves_selection_and_remove_only_deletes_the_copy(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("board.canvas", CARDS)]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture));
+    let ws = workspace(cx, &root);
+    repaint(cx);
+    let before = cards(cx, &ws).len();
+    select(cx, &ws, "card-text");
+    menu(cx, &ws, MenuTarget::Cards);
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    assert!(menu_rows(cx, &ws).is_empty());
+    assert_eq!(selected(cx, &ws), ["card-text"]);
+    for (row, count) in [(0, before + 1), (2, before + 1), (3, before)] {
+        menu(cx, &ws, MenuTarget::Cards);
+        click(cx, &format!("board-menu-item-1-{row}"));
+        repaint(cx);
+        assert_eq!(cards(cx, &ws).len(), count);
+        assert!(cards(cx, &ws).iter().any(|node| node.id == "card-text"));
+    }
+}
+
+#[gpui::test]
 fn the_row_of_a_group_makes_one_where_the_click_was(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("board.canvas", EMPTY)]);
     let (root, cx) = start(cx, &fixture, opened(&fixture));
@@ -433,6 +473,18 @@ fn a_card_that_cannot_become_a_note_says_why_and_stays_a_card(cx: &mut TestAppCo
     assert_eq!(status(cx, &workspace).as_deref(), Some("cannot convert the card: the name is empty"));
     assert_eq!(card(cx, &workspace, "card-empty").kind, NodeType::Text);
 
+    for name in ["../escape", "taken.md/nested"] {
+        menu(cx, &workspace, MenuTarget::Cards);
+        click(cx, "board-menu-item-0-1");
+        cx.simulate_input(name);
+        cx.simulate_keystrokes("enter");
+        repaint(cx);
+        let error = status(cx, &workspace).unwrap();
+        assert!(error.starts_with("cannot convert the card:"), "{error}");
+        assert_ne!(error, "cannot convert the card: the name is empty");
+        assert_eq!(card(cx, &workspace, "card-empty").kind, NodeType::Text);
+    }
+
     // The name of a note that is already there is not taken.
     select(cx, &workspace, "card-taken");
     menu(cx, &workspace, MenuTarget::Cards);
@@ -484,6 +536,9 @@ fn the_menu_of_a_link_sets_its_direction_and_removes_its_label(cx: &mut TestAppC
     );
     assert_eq!(checked(cx, &workspace), Some("Nondirectional"), "the link has no end");
 
+    click(cx, "board-menu-item-1-1");
+    right_click_at(cx, middle);
+    assert_eq!(checked(cx, &workspace), Some("Unidirectional"));
     click(cx, "board-menu-item-1-2");
     assert_eq!(direction(cx, &workspace), Some(LinkDirection::Both));
 

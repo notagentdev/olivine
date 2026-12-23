@@ -264,9 +264,27 @@ fn the_edit_button_writes_the_text_of_the_one_card(cx: &mut TestAppContext) {
         cx.notify();
     });
     keys(&view, cx, "escape");
+    select(&view, cx, &[], &[]);
+    cx.update(|w, cx| view.update(cx, |v, cx| v.edit_card(w, cx)));
+    assert_eq!(editing(&view, cx), None);
     select(&view, cx, &["f"], &[]);
+    cx.update(|w, cx| view.update(cx, |v, cx| v.edit_card(w, cx)));
+    assert_eq!(editing(&view, cx), None);
     press_control(&view, cx, "selection-edit");
     assert_eq!(editing(&view, cx), None, "a file card is written by the host");
+}
+
+#[gpui::test]
+fn removing_a_label_can_be_undone_without_removing_the_link(cx: &mut TestAppContext) {
+    let (mut doc, _, _) = linked();
+    doc.edges[0].label = Some("related".into());
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    select(&view, cx, &[], &["ab"]);
+    press_control(&view, cx, "selection-remove-label");
+    assert_eq!(board_of(&view, cx).edges[0].label, None);
+    press_control(&view, cx, "board-undo");
+    assert_eq!(board_of(&view, cx).edges[0].label.as_deref(), Some("related"));
 }
 
 #[gpui::test]
@@ -278,6 +296,10 @@ fn the_edit_label_button_opens_the_label_of_the_one_link(cx: &mut TestAppContext
 
     press_control(&view, cx, "selection-edit-label");
     assert_eq!(label_edit(&view, cx), Some("ab".to_owned()), "the field of the label of the link is open");
+    cx.simulate_input("related");
+    view.update(cx, |v, cx| v.set_settings(BoardSettings { read_only: true, ..v.settings() }, cx));
+    assert_eq!(label_edit(&view, cx), None);
+    assert_eq!(board_of(&view, cx).edges[0].label.as_deref(), Some("related"));
 }
 
 #[gpui::test]

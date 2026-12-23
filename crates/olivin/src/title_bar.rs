@@ -11,6 +11,7 @@ use olivin_ui::{IconName, Theme, icon};
 
 use crate::named;
 use crate::root::Root;
+use crate::settings::WindowFrame;
 use crate::workspace::HEADER_HEIGHT;
 
 const BUTTON_WIDTH: f32 = 46.;
@@ -42,10 +43,14 @@ pub(crate) struct Layout {
     pub(crate) captions: bool,
 }
 
-pub(crate) fn layout(platform: Platform, client_decorations: bool, fullscreen: bool) -> Layout {
+pub(crate) fn layout(platform: Platform, frame: WindowFrame, client_decorations: bool, fullscreen: bool) -> Layout {
     Layout {
-        left_inset: if platform == Platform::Mac && !fullscreen { 80. } else { 0. },
-        captions: platform == Platform::Windows || platform == Platform::Linux && client_decorations,
+        left_inset: if platform == Platform::Mac && frame == WindowFrame::Custom && !fullscreen { 80. } else { 0. },
+        captions: match frame {
+            WindowFrame::Custom => platform == Platform::Windows || platform == Platform::Linux && client_decorations,
+            // The system draws its own buttons, except on Linux, which draws none.
+            WindowFrame::Native => platform == Platform::Linux && client_decorations,
+        },
     }
 }
 
@@ -64,6 +69,7 @@ pub(crate) enum Request {
 #[derive(Clone)]
 pub(crate) struct TitleBar {
     platform: Platform,
+    frame: WindowFrame,
     pressed: Rc<Cell<bool>>,
     #[cfg(test)]
     pub(crate) client_decorations: bool,
@@ -74,9 +80,10 @@ pub(crate) struct TitleBar {
 }
 
 impl TitleBar {
-    pub(crate) fn new(platform: Platform) -> Self {
+    pub(crate) fn new(platform: Platform, frame: WindowFrame) -> Self {
         Self {
             platform,
+            frame,
             pressed: Rc::default(),
             #[cfg(test)]
             client_decorations: false,
@@ -96,10 +103,10 @@ impl TitleBar {
     }
 
     pub(crate) fn layout(&self, window: &Window) -> Layout {
-        layout(self.platform, self.client_decorations(window), window.is_fullscreen())
+        layout(self.platform, self.frame, self.client_decorations(window), window.is_fullscreen())
     }
 
-    fn request(&self, request: Request, window: &Window) {
+    pub(crate) fn request(&self, request: Request, window: &Window) {
         #[cfg(not(test))]
         match request {
             Request::Move => window.start_window_move(),

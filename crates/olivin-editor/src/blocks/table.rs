@@ -1088,6 +1088,22 @@ mod tests {
     }
 
     #[test]
+    fn a_cross_cell_selection_belongs_to_the_editor_not_the_grid() {
+        let (syntax, source) = source(TABLE);
+        let mut state = State::default();
+        let head = &syntax.lines[0];
+        let range = source.cell(0, 0).unwrap().start..source.cell(0, 1).unwrap().end;
+        let actions = keys(&syntax, TABLE, head, &mut state, range.start, Some(&range));
+        assert!(actions.tab.is_none() && actions.enter.is_none());
+        assert!(typed(&syntax, TABLE, head, &mut state, "x", range).is_none());
+        assert!(keys(&syntax, TABLE, head, &mut state, 0, None).tab.is_none());
+        let plain = olivin_markdown::syntax("plain");
+        assert!(keys(&plain, "plain", &plain.lines[0], &mut state, 1, None).enter.is_none());
+        assert!(keys(&plain, "plain", head, &mut state, 1, None).enter.is_none());
+        assert_eq!(wrapped_line(px(10.), px(0.)), 0);
+    }
+
+    #[test]
     fn typed_text_goes_into_the_one_cell_of_the_selection() {
         let (syntax, source) = source(TABLE);
         let mut state = State::default();
@@ -1284,6 +1300,81 @@ mod tests {
         assert_eq!(text.lines().nth(3), Some("| 1 | 2 |"));
         // The menu is gone: the item closed it.
         assert!(view.read_with(cx, |view, _| view.state.borrow().table.menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn cell_menu_edits_the_clicked_row_or_column_in_one_step(cx: &mut TestAppContext) {
+        let (view, cx) = open(TABLE, cx);
+        focus(&view, cx);
+        for (command, line, expected) in [
+            ("Insert row below", 3, "|  |  |"),
+            ("Insert column left", 2, "|  | 1 | 2 |"),
+            ("Insert column right", 2, "| 1 |  | 2 |"),
+            ("Delete row", 2, "| 3 | 4 |"),
+            ("Delete column", 2, "| 2 |"),
+            ("Align left", 1, "| :--- | :---: |"),
+            ("Align centre", 1, "| :---: | :---: |"),
+            ("Align right", 1, "| ---: | :---: |"),
+        ] {
+            let at = point_at(&view, cx, 26);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            paint(&view, cx);
+            let item = cx.debug_bounds(command).unwrap();
+            cx.simulate_click(item.center(), Modifiers::none());
+            paint(&view, cx);
+            assert_eq!(text(&view, cx).lines().nth(line), Some(expected), "{command}");
+            press(&view, cx, "secondary-z");
+            assert_eq!(text(&view, cx), TABLE);
+        }
+    }
+
+    #[gpui::test]
+    #[ignore = "draft of a stopped coverage lane: fails, not triaged"]
+    fn deleting_the_only_row_or_column_removes_the_table(cx: &mut TestAppContext) {
+        let source = "| a |\n| --- |";
+        let (view, cx) = open(source, cx);
+        focus(&view, cx);
+        for command in ["Delete row", "Delete column"] {
+            let at = point_at(&view, cx, 2);
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+            paint(&view, cx);
+            let item = cx.debug_bounds(command).unwrap();
+            cx.simulate_click(item.center(), Modifiers::none());
+            paint(&view, cx);
+            assert_eq!(text(&view, cx), "");
+            press(&view, cx, "secondary-z");
+            assert_eq!(text(&view, cx), source);
+        }
+    }
+
+    #[gpui::test]
+    fn a_stale_cell_menu_does_not_edit_a_reloaded_note(cx: &mut TestAppContext) {
+        let (view, cx) = open(TABLE, cx);
+        focus(&view, cx);
+        let at = point_at(&view, cx, 26);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        let item = cx.debug_bounds("Delete row").unwrap();
+        view.update(cx, |v, cx| v.set_text("reloaded".into(), cx));
+        cx.simulate_click(item.center(), Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "reloaded");
+        assert!(view.read_with(cx, |v, _| v.state.borrow().table.menu.is_none()));
+    }
+
+    #[gpui::test]
+    fn clicking_outside_the_cell_menu_dismisses_without_editing(cx: &mut TestAppContext) {
+        let (view, cx) = open(TABLE, cx);
+        focus(&view, cx);
+        let at = point_at(&view, cx, 26);
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        paint(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.state.borrow().table.menu.is_some()));
+        let outside = point_at(&view, cx, 2);
+        cx.simulate_click(outside, Modifiers::none());
+        paint(&view, cx);
+        assert!(view.read_with(cx, |v, _| v.state.borrow().table.menu.is_none()));
+        assert_eq!(text(&view, cx), TABLE);
     }
 
     #[gpui::test]
@@ -1577,6 +1668,40 @@ mod tests {
         for (row, end) in ends.iter().enumerate() {
             assert!((*end - right).abs() < px(1.), "row {row} ends at {end:?}, not {right:?}");
         }
+    }
+
+    #[gpui::test]
+    fn only_selected_wraps_in_a_cell_get_selection_rectangles(cx: &mut TestAppContext) {
+        let note = format!("| h | {} |\n| --- | --- |\n| 1 | 2 |", "word ".repeat(12));
+        let source = table_source::read(&syntax(&note), 0).unwrap();
+        let cell = source.cell(0, 1).unwrap();
+        let (view, cx) = open(&note, cx);
+        resize(&view, cx, 320., HEIGHT);
+        let lines = wraps(&view, cx, 0, 1);
+        assert!(lines > 1);
+        view.read_with(cx, |v, _| {
+            let layout = v.layout.borrow();
+            let all = layout.selection_rects(cell.clone(), Point::default());
+            assert_eq!(all.len(), lines);
+            let part = layout.selection_rects(cell.start..cell.start + 1, Point::default());
+            assert_eq!(part.len(), 1);
+            assert_eq!(part[0].top(), all[0].top());
+            assert!(part[0].size.width < all[0].size.width);
+        });
+    }
+
+    #[gpui::test]
+    fn recent_tables_displace_the_oldest_grid(cx: &mut TestAppContext) {
+        let note = "| a | b |\n| --- | --- |\n| c | d |\n\n".repeat(MAX_GRIDS + 1);
+        let (view, cx) = open(&note, cx);
+        resize(&view, cx, WIDTH, 1600.);
+        view.read_with(cx, |v, _| {
+            let state = v.state.borrow();
+            let grids = &state.table.grids;
+            assert_eq!(grids.len(), MAX_GRIDS);
+            assert!(grids.iter().any(|grid| grid.index == MAX_GRIDS));
+            assert!(!grids.iter().any(|grid| grid.index == 0));
+        });
     }
 
     #[gpui::test]

@@ -7,8 +7,8 @@ use gpui::{TestAppContext, VisualTestContext};
 
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, active_path, backlinks, click, disk, opening, repaint, right_click, row_of, rows, start, status, tabs,
-    text, titles, workspace,
+    Fixture, active_path, backlinks, click, disk, opening, path, repaint, right_click, row_of, rows, start, status,
+    tabs, text, titles, workspace,
 };
 use crate::workspace::file_actions::SystemRequest;
 
@@ -116,6 +116,22 @@ fn a_file_is_copied_beside_itself_under_the_first_free_number(cx: &mut TestAppCo
     assert_eq!(active_path(cx, &workspace).as_deref(), Some("Plan 2.md"));
     assert_eq!(disk(&fixture, "Plan 2.md"), "plan");
     assert_eq!(titles(cx, &workspace), ["Plan", "Plan 1", "Plan 2"]);
+}
+
+#[gpui::test]
+fn duplicating_a_dirty_note_saves_it_before_copying(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+    run(cx, "file:duplicate");
+    assert_eq!(disk(&fixture, "Plan.md"), "new plan");
+    assert_eq!(disk(&fixture, "Plan 1.md"), "new plan");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Plan 1.md"));
 }
 
 #[gpui::test]
@@ -232,6 +248,102 @@ fn deleting_a_file_asks_first_when_the_setting_says_for_good(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn a_confirming_delete_asks_before_it_trashes_the_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan"), ("other.md", "other")]);
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, r#"{"confirm_delete": true}"#).expect("a settings file");
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file, cx));
+    repaint(cx);
+
+    run(cx, "file:delete");
+    let question = cx.read(|app| workspace.read(app).delete_file_question_for_test(app)).expect("the question");
+    assert_eq!(question, ("Move Plan.md to the trash?".to_owned(), 0));
+    let rows = cx.read(|app| workspace.read(app).delete_file_rows_for_test(app));
+    assert_eq!(rows, Some(["Cancel", "Move to trash"].as_slice()));
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+    assert_eq!(titles(cx, &workspace), ["Plan"]);
+
+    // "Cancel" is the row it starts on, and it keeps the file.
+    click(cx, "delete-file-row-0");
+    repaint(cx);
+    assert!(cx.read(|app| workspace.read(app).delete_file_question_for_test(app)).is_none());
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+    assert_eq!(active_path(cx, &workspace).as_deref(), Some("Plan.md"));
+
+    // "Move to trash" moves it to the trash of the vault, not away for good.
+    run(cx, "file:delete");
+    click(cx, "delete-file-row-1");
+    repaint(cx);
+    assert!(!fixture.root.join("Plan.md").exists());
+    assert_eq!(disk(&fixture, ".trash/Plan.md"), "plan");
+    assert_eq!(titles(cx, &workspace), Vec::<String>::new());
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Moved Plan.md to the trash"));
+    assert_eq!(disk(&fixture, "other.md"), "other");
+}
+
+#[gpui::test]
+fn a_confirming_delete_for_good_asks_and_deletes_as_before(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, r#"{"deleted_files": "permanent", "confirm_delete": true}"#).expect("a settings file");
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    workspace.update(cx, |workspace, cx| workspace.set_settings_file(file, cx));
+    repaint(cx);
+
+    run(cx, "file:delete");
+    let question = cx.read(|app| workspace.read(app).delete_file_question_for_test(app)).expect("the question");
+    assert_eq!(question, ("Delete Plan.md for good?".to_owned(), 0));
+    let rows = cx.read(|app| workspace.read(app).delete_file_rows_for_test(app));
+    assert_eq!(rows, Some(["Cancel", "Delete"].as_slice()));
+    assert_eq!(disk(&fixture, "Plan.md"), "plan");
+
+    click(cx, "delete-file-row-1");
+    repaint(cx);
+    assert!(!fixture.root.join("Plan.md").exists());
+    assert!(!fixture.root.join(".trash/Plan.md").exists());
+    assert_eq!(status(cx, &workspace).as_deref(), Some("Deleted Plan.md"));
+}
+
+#[gpui::test]
+fn delete_confirmation_wraps_and_accepts_only_the_marked_row(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "keep")]);
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, r#"{"deleted_files":"permanent"}"#).unwrap();
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let ws = workspace(cx, &root);
+    ws.update(cx, |ws, cx| ws.set_settings_file(file, cx));
+    run(cx, "file:delete");
+    cx.simulate_keystrokes("down down enter");
+    repaint(cx);
+    assert_eq!(disk(&fixture, "Plan.md"), "keep");
+    assert!(cx.read(|app| ws.read(app).delete_file_question_for_test(app)).is_none());
+    run(cx, "file:delete");
+    cx.simulate_keystrokes("up enter");
+    repaint(cx);
+    assert!(!fixture.root.join("Plan.md").exists());
+}
+
+#[gpui::test]
+fn deleting_a_dirty_note_stops_when_its_save_fails(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Plan.md", "plan")]);
+    let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
+    let workspace = workspace(cx, &root);
+    repaint(cx);
+
+    cx.simulate_input("new ");
+    repaint(cx);
+    fs::write(fixture.root.join("Plan.md"), "outside").unwrap();
+    run(cx, "file:delete");
+    assert_eq!(disk(&fixture, "Plan.md"), "outside");
+    assert!(!fixture.root.join(".trash/Plan.md").exists());
+    assert_eq!(text(cx, &workspace).as_deref(), Some("new plan"));
+    assert_eq!(tabs(cx, &workspace), [("Plan".to_owned(), true)]);
+}
+
+#[gpui::test]
 fn the_delete_command_clears_the_tab_and_trashes_the_file(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("Plan.md", "plan")]);
     let (root, cx) = start(cx, &fixture, opened(&fixture, "Plan.md"));
@@ -239,7 +351,23 @@ fn the_delete_command_clears_the_tab_and_trashes_the_file(cx: &mut TestAppContex
     repaint(cx);
 
     run(cx, "file:delete");
+    assert!(cx.read(|app| workspace.read(app).delete_file_question_for_test(app)).is_none());
     assert!(tabs(cx, &workspace).is_empty());
     assert_eq!(status(cx, &workspace).as_deref(), Some("Moved Plan.md to the trash"));
     assert_eq!(disk(&fixture, ".trash/Plan.md"), "plan");
+}
+
+#[gpui::test]
+fn a_file_that_is_no_text_is_copied_byte_for_byte(cx: &mut TestAppContext) {
+    let bytes: Vec<u8> =
+        [0x89, b'P', b'N', b'G', 0xff, 0xfe].into_iter().chain((0..3_000_000_u32).map(|i| (i % 251) as u8)).collect();
+    let fixture = Fixture::new(&[]);
+    fs::write(fixture.root.join("p.png"), &bytes).unwrap();
+    fs::write(fixture.root.join("p 1.png"), b"taken").unwrap();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |w, window, cx| w.duplicate_file(&path("p.png"), window, cx));
+    assert_eq!(fs::read(fixture.root.join("p 2.png")).unwrap(), bytes);
+    assert_eq!(fs::read(fixture.root.join("p 1.png")).unwrap(), b"taken");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("p 2.png"));
 }

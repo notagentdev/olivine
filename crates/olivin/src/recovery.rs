@@ -115,6 +115,8 @@ impl Recovery {
     pub(super) fn protect_outside_version(&self, path: &VaultPath, text: &str, _cx: &App) -> Result<(), String> {
         let unavailable = "cannot keep the version on disk: file recovery is unavailable";
         let queue = self.queue.as_ref().ok_or(unavailable)?;
+        // `take_forced` says `false` for "already kept" too; only a kind that cannot be kept is a failure.
+        let keeps = Snapshots::keeps(path, text);
         let (path, text, now) = (path.clone(), text.to_owned(), self.now());
         let receive = queue.run(move |store| store.take_forced(&path, &text, now));
         // Close, move and quit depend on a synchronous save result. Wait only
@@ -123,10 +125,14 @@ impl Recovery {
         let result = receive.recv_blocking();
         #[cfg(test)]
         let result = _cx.background_executor().block(receive.recv());
-        result
+        let taken = result
             .map_err(|_| unavailable.to_owned())?
-            .map(|_| ())
-            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))
+            .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))?;
+        if taken || keeps {
+            Ok(())
+        } else {
+            Err("cannot keep the version on disk: no recovery snapshot was taken".to_owned())
+        }
     }
 
     fn now(&self) -> u64 {
@@ -196,7 +202,7 @@ impl Workspace {
         self.palette = None;
         let active = self.active.and_then(|index| self.tabs.get(index)).and_then(Tab::path).cloned();
         let queue = self.recovery.queue.clone();
-        let view = cx.new(|cx| RecoveryView::new(queue, active, cx));
+        let view = cx.new(|cx| RecoveryView::new(queue, active, self.code_family(), cx));
         cx.subscribe_in(&view, window, |this, view, event: &RecoveryEvent, window, cx| {
             if this.recovery.view.as_ref() != Some(view) {
                 return;
@@ -215,6 +221,15 @@ impl Workspace {
         cx.notify();
     }
 
+    pub(super) fn refresh_recovery_font(&self, family: Option<SharedString>, cx: &mut Context<Self>) {
+        if let Some(view) = &self.recovery.view {
+            view.update(cx, |view, cx| {
+                view.code_font = family;
+                cx.notify();
+            });
+        }
+    }
+
     fn close_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.recovery.view = None;
         self.focus_active(window, cx);
@@ -230,6 +245,8 @@ impl Workspace {
             _ => {}
         }
         if let Some(tab) = self.index_of(&Target::File(path.clone())).and_then(|index| self.tabs.get(index))
+            // Clean bases may have comments and formatting that the view does not retain.
+            && (!matches!(tab.kind, TabKind::Base(_)) || tab.save.dirty)
             && let Some(text) = tab.document(cx)
         {
             return text.map(Some);
@@ -249,8 +266,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if path.kind() == FileKind::Other {
-            return self.report(format!("Cannot restore {path}: not a note or a whiteboard"), cx);
+        if path.kind() == FileKind::Other && !super::base_tab::is_base(&path) && !Snapshots::keeps(&path, &text) {
+            return self.report(format!("Cannot restore {path}: not a note, whiteboard or base"), cx);
         }
         if view.read(cx).restoring || !self.check_passage_source(&path, cx) {
             return;
@@ -317,10 +334,6 @@ impl Workspace {
             } else {
                 None
             };
-            let board = match tab {
-                Some(Tab { kind: TabKind::Canvas(board), .. }) => Some(board.clone()),
-                _ => None,
-            };
             let saved = if before.is_none() {
                 self.session
                     .vault()
@@ -334,12 +347,13 @@ impl Workspace {
                 Ok(change) => change,
                 Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
             };
-            if let Some((board, canvas)) = board.zip(canvas) {
-                board.update(cx, |board, cx| board.set_doc(canvas, cx));
+            if let Some((index, canvas)) = index.zip(canvas) {
+                self.set_board_doc(index, canvas, cx);
                 self.set_save_base(&Target::File(path.clone()), text);
-                if let Some(tab) = index.and_then(|index| self.tabs.get_mut(index)) {
-                    tab.save.saved(true);
-                }
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
+            } else if let Some(index) = index.filter(|_| super::base_tab::is_base(path)) {
+                self.reload(index, path, text, cx);
+                self.update_save_state(&Target::File(path.clone()), |save| save.saved(true));
             }
             self.take_passage_edits(path, cx);
             self.changed(change, cx);
@@ -393,6 +407,7 @@ pub(crate) struct RecoveryView {
     snapshots: Rc<Vec<SnapshotRow>>,
     taken: Option<u64>,
     text: Option<SharedString>,
+    code_font: Option<SharedString>,
     loading: bool,
     restoring: bool,
     selection_job: usize,
@@ -406,7 +421,12 @@ pub(crate) struct RecoveryView {
 impl EventEmitter<RecoveryEvent> for RecoveryView {}
 
 impl RecoveryView {
-    fn new(queue: Option<Queue>, active: Option<VaultPath>, cx: &mut Context<Self>) -> Self {
+    fn new(
+        queue: Option<Queue>,
+        active: Option<VaultPath>,
+        code_font: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let field = cx.new(|cx| Editor::single_line(String::new(), "Filter notes…", cx));
         let changed = cx.subscribe(&field, |view: &mut Self, _, event: &EditorEvent, cx| {
             if matches!(event, EditorEvent::Changed) {
@@ -449,6 +469,7 @@ impl RecoveryView {
             snapshots: Rc::default(),
             taken: None,
             text: None,
+            code_font,
             restoring: false,
             selection_job: 0,
             filter_job: 0,
@@ -702,7 +723,14 @@ impl Render for RecoveryView {
                                 .child(self.field.clone()),
                         ),
                     )
-                    .child(div().flex_1().overflow_hidden().child(self.notes_list(&theme, cx))),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(self.notes_list(&theme, cx))
+                            .child(olivin_ui::scrollbar("recovery-notes-bar", gpui::Axis::Vertical, &self.note_scroll)),
+                    ),
             )
             .child(
                 div()
@@ -710,7 +738,9 @@ impl Render for RecoveryView {
                     .w(px(200_f32.min(width / 3.)))
                     .border_r_1()
                     .border_color(theme.border)
-                    .child(self.snapshots_list(&theme, cx)),
+                    .relative()
+                    .child(self.snapshots_list(&theme, cx))
+                    .child(olivin_ui::scrollbar("recovery-snapshots-bar", gpui::Axis::Vertical, &self.snapshot_scroll)),
             )
             .child(
                 div()
@@ -725,9 +755,11 @@ impl Render for RecoveryView {
                             .track_scroll(&self.text_scroll)
                             .p(px(16.))
                             .pr(px(40.))
-                            .font_family(MONOSPACE)
+                            .font_family(self.code_font.clone().unwrap_or_else(|| MONOSPACE.into()))
                             .children(self.text.clone()),
                     )
+                    .relative()
+                    .child(olivin_ui::scrollbar("recovery-preview-bar", gpui::Axis::Vertical, &self.text_scroll))
                     .child(
                         div()
                             .h(px(44.))
@@ -813,7 +845,63 @@ impl RecoveryView {
         (self.selected.as_ref(), self.text.as_ref().map(AsRef::as_ref))
     }
 
-    pub(crate) fn preview_scrolled_for_test(&self) -> bool {
-        self.text_scroll.offset().y < px(0.)
+    pub(crate) fn preview_offset_for_test(&self) -> gpui::Pixels {
+        self.text_scroll.offset().y
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui_tests::{Fixture, disk, opening, path, start, workspace};
+
+    #[test]
+    fn the_snapshot_location_keeps_the_same_vault_id_across_launches() {
+        let expected =
+            dirs::data_dir().map(|dir| dir.join("olivin").join("snapshots").join("e027b3896c83d94f70816f62377334a7"));
+        assert_eq!(snapshot_folder(Path::new("vault")), expected);
+    }
+
+    #[gpui::test]
+    fn restore_rechecks_the_destination_after_protecting_it(cx: &mut gpui::TestAppContext) {
+        let fixture = Fixture::new(&[("a.md", "updated"), ("other.xyz", "other")]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let ws = workspace(cx, &root);
+        ws.update_in(cx, |ws, window, cx| {
+            ws.clear_snapshots(cx);
+            assert_eq!(ws.status.as_deref(), Some("Snapshots cleared"));
+            ws.open_recovery(window, cx);
+            let view = ws.recovery.view.clone().unwrap();
+            ws.open_recovery(window, cx);
+            assert_eq!(ws.recovery.view.as_ref(), Some(&view));
+            ws.refresh_recovery_font(Some("Test font".into()), cx);
+            assert_eq!(view.read(cx).code_font.as_ref().map(|font| font.as_ref()), Some("Test font"));
+            ws.restore_snapshot(&view, path("other.xyz"), "old".into(), window, cx);
+            assert_eq!(ws.status.as_deref(), Some("Cannot restore other.xyz: not a note, whiteboard or base"));
+            ws.apply_snapshot(&path("a.md"), "old", Some("previous".into()), window, cx);
+            assert_eq!(ws.status.as_deref(), Some("Cannot restore a.md: it changed during recovery"));
+            assert!(ws.recovery.view.is_some());
+        });
+        assert_eq!(disk(&fixture, "a.md"), "updated");
+        assert_eq!(disk(&fixture, "other.xyz"), "other");
+    }
+
+    #[gpui::test]
+    fn unreadable_recovery_source_prevents_restore(cx: &mut gpui::TestAppContext) {
+        let fixture = Fixture::new(&[("note.md", "original")]);
+        let (root, cx) = start(cx, &fixture, opening(&fixture));
+        let ws = workspace(cx, &root);
+        std::fs::write(fixture.root.join("note.md"), [0xff]).unwrap();
+        ws.update_in(cx, |ws, window, cx| {
+            ws.set_snapshot_folder(fixture.dir.path().join("copies"), 42, cx);
+            ws.open_recovery(window, cx);
+            let view = ws.recovery.view.clone().unwrap();
+            ws.restore_snapshot(&view, path("note.md"), "old".into(), window, cx);
+            assert!(ws.status.take().unwrap().starts_with("Cannot restore note.md:"));
+            ws.apply_snapshot(&path("note.md"), "old", None, window, cx);
+            assert!(ws.status.as_deref().unwrap().starts_with("Cannot restore note.md:"));
+            assert!(!view.read(cx).restoring);
+        });
+        assert_eq!(std::fs::read(fixture.root.join("note.md")).unwrap(), [0xff]);
     }
 }

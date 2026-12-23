@@ -10,15 +10,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClipboardItem, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render,
-    ScrollStrategy, SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions,
-    deferred, div, prelude::*, px, relative, uniform_list,
+    App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, KeyBinding, Render, ScrollStrategy,
+    SharedString, Stateful, Subscription, UniformListScrollHandle, WeakEntity, Window, actions, deferred, div,
+    prelude::*, px, relative, uniform_list,
 };
-use olivin_core::{FileKind, VaultPath};
+use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorEvent};
 #[cfg(test)]
 use olivin_index::SearchOutcome;
-use olivin_index::{Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
+use olivin_index::{FieldWeights, Query, SearchIndex, SearchOptions, SearchResult, SearchSort};
 use olivin_ui::{FONT_UI_SMALLER, IconName, RADIUS_S, Theme, icon, theme, tooltip};
 
 use crate::named;
@@ -64,8 +64,10 @@ pub fn init(cx: &mut App) {
 }
 
 /// How the search compares and orders, and what it shows around its results.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchPreferences {
+    pub typos: bool,
+    pub weights: FieldWeights,
     /// Whether a term is matched with its case.
     pub match_case: bool,
     /// The order of the results.
@@ -78,10 +80,24 @@ pub struct SearchPreferences {
     pub more_context: bool,
 }
 
+impl Default for SearchPreferences {
+    fn default() -> Self {
+        Self {
+            typos: true,
+            weights: FieldWeights::default(),
+            match_case: false,
+            sort: SearchSort::default(),
+            explain: false,
+            collapse: false,
+            more_context: false,
+        }
+    }
+}
+
 impl SearchPreferences {
     /// The options a search of the index runs with.
     fn options(self) -> SearchOptions {
-        SearchOptions { match_case: self.match_case, sort: self.sort }
+        SearchOptions { match_case: self.match_case, sort: self.sort, typos: self.typos, weights: self.weights }
     }
 }
 
@@ -116,8 +132,8 @@ pub enum SearchPanelEvent {
     Dismiss,
     /// A switch or the order changed: keep it in the settings file.
     Preferences(SearchPreferences),
-    /// Something to say in the status bar.
-    Notice(String),
+    /// Copy the result paths as a list of links.
+    CopyResults(Vec<VaultPath>),
 }
 
 /// What a row shows.
@@ -230,6 +246,17 @@ impl SearchPanel {
             #[cfg(test)]
             delay: Duration::ZERO,
         }
+    }
+
+    pub(crate) fn apply_search_settings(
+        &mut self,
+        settings: &crate::settings::Search,
+        index: SearchIndex,
+        cx: &mut Context<Self>,
+    ) {
+        self.preferences.typos = settings.typos;
+        self.preferences.weights = settings.weights;
+        self.set_index(index, cx);
     }
 
     /// Takes a snapshot of the index to search, and searches again when the
@@ -423,10 +450,7 @@ impl SearchPanel {
 
     /// Puts one link per note of the results on the clipboard, and says how many.
     fn copy(&mut self, cx: &mut Context<Self>) {
-        let text = copied(&self.results);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        let notes = self.results.len();
-        cx.emit(SearchPanelEvent::Notice(format!("Copied {notes} results")));
+        cx.emit(SearchPanelEvent::CopyResults(self.results.iter().map(|result| result.path.clone()).collect()));
         self.menu = None;
         cx.notify();
     }
@@ -643,15 +667,20 @@ impl Render for SearchPanel {
                 .child(line)
             }))
             .child(
-                div().flex_1().overflow_hidden().child(
-                    // The list draws no rows without a height of its own: it is
-                    // not a flex item, so nothing else gives it one.
-                    uniform_list("search-rows", visible.len(), move |range: Range<usize>, _, _| {
-                        rows_in_range(&rows, &visible, range, marked, &folded, &entity, &row_theme)
-                    })
-                    .track_scroll(scroll)
-                    .h_full(),
-                ),
+                div()
+                    .relative()
+                    .flex_1()
+                    .overflow_hidden()
+                    .child(
+                        // The list draws no rows without a height of its own: it is
+                        // not a flex item, so nothing else gives it one.
+                        uniform_list("search-rows", visible.len(), move |range: Range<usize>, _, _| {
+                            rows_in_range(&rows, &visible, range, marked, &folded, &entity, &row_theme)
+                        })
+                        .track_scroll(scroll)
+                        .h_full(),
+                    )
+                    .child(olivin_ui::scrollbar("search-bar", gpui::Axis::Vertical, &self.scroll)),
             )
     }
 }
@@ -725,28 +754,6 @@ fn cut(line: &str) -> &str {
         end -= 1;
     }
     line.get(..end).unwrap_or_default()
-}
-
-/// The results as a list of links, one per note, for the clipboard.
-fn copied(results: &[SearchResult]) -> String {
-    let mut text = String::new();
-    for result in results {
-        text.push_str("- [[");
-        text.push_str(link(&result.path).as_str());
-        text.push_str("]]\n");
-    }
-    text
-}
-
-/// The path a link to `path` names: a note without its `.md`, anything else whole.
-fn link(path: &VaultPath) -> VaultPath {
-    if path.kind() != FileKind::Note {
-        return path.clone();
-    }
-    path.parent()
-        .and_then(|parent| parent.join(path.stem()))
-        .or_else(|| VaultPath::new(path.stem()))
-        .unwrap_or_else(|| path.clone())
 }
 
 /// One row of an options menu: its label, and a check in `accent` while it is on.
@@ -901,6 +908,16 @@ fn rows_in_range(
             Some(element)
         })
         .collect()
+}
+
+#[test]
+fn options_carry_typos_and_weights() {
+    let weights = FieldWeights { tags: 20, ..FieldWeights::default() };
+    for typos in [true, false] {
+        let options = SearchPreferences { typos, weights, ..Default::default() }.options();
+        assert_eq!(options.typos, typos);
+        assert_eq!(options.weights, weights);
+    }
 }
 
 #[cfg(test)]

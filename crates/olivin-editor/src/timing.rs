@@ -18,6 +18,7 @@ pub const SLOTS: &[&str] = &[
     "paint_text",
     "bands",
     "bars",
+    "label",
     "patches",
     "rects",
     "text",
@@ -70,6 +71,23 @@ pub fn count(slot: &str) -> u64 {
 /// The time of stage `slot` in what [`take`] returned.
 pub fn of(taken: &[(&str, Duration)], slot: &str) -> Duration {
     taken.iter().find(|(name, _)| *name == slot).map_or(Duration::ZERO, |(_, time)| *time)
+}
+
+#[test]
+fn taking_the_frame_totals_each_stage_and_resets_times_and_calls() {
+    take();
+    add("draw", Duration::from_millis(2));
+    add("shape", Duration::from_millis(4));
+    add("draw", Duration::from_millis(1));
+    add("unknown", Duration::from_secs(1));
+    assert_eq!(count("draw"), 2);
+    assert_eq!(count("unknown"), 0);
+    let frame = take();
+    assert_eq!(of(&frame, "draw"), Duration::from_millis(3));
+    assert_eq!(of(&frame, "shape"), Duration::from_millis(4));
+    assert_eq!(of(&frame, "unknown"), Duration::ZERO);
+    assert_eq!(count("draw"), 0);
+    assert!(take().iter().all(|(_, elapsed)| elapsed.is_zero()));
 }
 
 /// Prints every stage of `taken`, the slowest first.

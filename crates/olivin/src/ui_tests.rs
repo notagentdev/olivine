@@ -1730,6 +1730,8 @@ fn the_search_button_toggles_the_panel(cx: &mut TestAppContext) {
     click(cx, "search-toggle");
     repaint(cx);
     assert!(!search_shown(cx, &workspace));
+    click(cx, "files-toggle");
+    repaint(cx);
     click(cx, "row-0");
     assert_eq!(titles(cx, &workspace), ["a"]);
 }
@@ -2627,7 +2629,7 @@ fn an_opened_note_gets_what_its_embeds_show(cx: &mut TestAppContext) {
 
     // A link typed into the note shows its file's name, at the caret it was typed.
     repaint(cx);
-    cx.simulate_input("![[doc.pdf]] ");
+    cx.simulate_input("![[doc.pdf#page=3&height=375]] ");
     repaint(cx);
-    assert_eq!(embeds(cx, &workspace).first(), Some(&Embed::File { name: "doc.pdf".to_string() }));
+    assert!(matches!(embeds(cx, &workspace).first(), Some(Embed::View(view)) if view.height == gpui::px(375.)));
 }

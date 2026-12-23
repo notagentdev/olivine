@@ -58,6 +58,10 @@ impl Live {
     ) -> Self {
         let view = cx.new(|cx| {
             let mut editor = Editor::new(text, cx);
+            editor.code_font.clone_from(&host.code_font);
+            editor.tab_width = host.tab_width;
+            editor.html_paste.clone_from(&host.html_paste);
+            editor.strict_line_breaks = host.strict_line_breaks;
             editor.passages.parent = Some(host.focus_handle.clone());
             editor.state.borrow_mut().embed.set_nested(true);
             editor.mode = host.mode;
@@ -324,6 +328,35 @@ impl Editor {
         self.state.borrow().embed.set_mode(mode, cx);
     }
 
+    pub(crate) fn set_passage_code_font(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            live.view.update(cx, |editor, cx| editor.set_code_font(self.code_font.clone(), cx));
+        }
+        self.state.borrow().embed.set_code_font(&self.code_font, cx);
+    }
+
+    pub(crate) fn set_passage_tab_width(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            live.view.update(cx, |editor, cx| editor.set_tab_width(self.tab_width, cx));
+        }
+        self.state.borrow().embed.set_tab_width(self.tab_width, cx);
+    }
+
+    pub(crate) fn set_passage_html_paste(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            let source = self.html_paste.clone();
+            live.view.update(cx, |editor, cx| editor.set_html_paste(source.clone(), cx));
+        }
+        self.state.borrow().embed.set_html_paste(&self.html_paste, cx);
+    }
+
+    pub(crate) fn set_passage_strict_line_breaks(&self, cx: &mut App) {
+        for live in self.passages.live.values() {
+            live.view.update(cx, |editor, cx| editor.set_strict_line_breaks(self.strict_line_breaks, cx));
+        }
+        self.state.borrow().embed.set_strict_line_breaks(self.strict_line_breaks, cx);
+    }
+
     pub(crate) fn escape_passage(&mut self, _: &EscapePassage, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(parent) = &self.passages.parent {
             window.focus(parent);
@@ -350,6 +383,10 @@ impl Editor {
         }
         let visible = bounds.intersect(&window.content_mask().bounds);
         (Viewport { width, height: visible.size.height }, visible.top() - bounds.top())
+    }
+
+    pub(crate) fn content_height(&self) -> Pixels {
+        self.layout.borrow().height() + self.passages.height()
     }
 
     pub(crate) fn mentions_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -588,10 +625,6 @@ impl Editor {
                 Some((is_group, id, Bounds::new(point(x, y), size(column.right() - x, height))))
             })
             .collect()
-    }
-
-    pub(crate) fn content_height(&self) -> Pixels {
-        self.layout.borrow().height() + self.passages.height()
     }
 
     pub(crate) fn live_mentions(&self) -> impl Iterator<Item = (&str, &Entity<Self>)> {

@@ -1,4 +1,4 @@
-//! The tab of a file that is no note and no whiteboard: a picture, or a page with the name, the size and a
+//! The tab of a file that is no note and no whiteboard: a PDF, a picture, or a page with the name, the size and a
 //! button that opens the file in the app of the system.
 //! Contract: `docs/contracts.md`, "a tab for a picture and for any other file".
 
@@ -10,10 +10,14 @@ use gpui::{
     App, Context, Image, ImageFormat, ImageSource, IntoElement, ObjectFit, Render, RenderImage, Subscription, Window,
     canvas, div, img, prelude::*, px,
 };
-use olivin_core::VaultPath;
+use olivin_core::{FileKind, VaultPath};
+use olivin_pdf::layout::Position;
+use olivin_pdf::links::Fragment;
+use olivin_pdf_view::{Highlight, Options, PdfEvent, PdfView};
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, RADIUS_S, icon, theme};
 use olivin_vault::Vault;
 
+use super::epub_tab::{Reader, is_epub};
 use super::{TabKind, Workspace};
 use crate::named;
 
@@ -30,6 +34,19 @@ pub(super) const CANNOT_READ: &str = "Cannot read this file";
 /// Whether the ending of `path` is one of a picture.
 pub(crate) fn is_picture(path: &VaultPath) -> bool {
     path.extension().is_some_and(|ending| ENDINGS.iter().any(|known| ending.eq_ignore_ascii_case(known)))
+}
+
+pub(crate) fn is_pdf(path: &VaultPath) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// Whether Olivine has its own view for this file type.
+pub(crate) fn opens_in_app(path: &VaultPath) -> bool {
+    matches!(path.kind(), FileKind::Note | FileKind::Canvas)
+        || super::base_tab::is_base(path)
+        || is_picture(path)
+        || is_pdf(path)
+        || is_epub(path)
 }
 
 /// The size a picture of `natural` size is shown in, inside a tab of `tab` size: its own size, or as large
@@ -65,8 +82,12 @@ struct Picture {
     height: f32,
 }
 
-enum Content {
+enum Content<P = gpui::Entity<PdfView>> {
     Loading,
+    Pdf(P),
+    // The reader takes the parsed book when a window is available on first render.
+    Epub(Option<Box<olivin_epub::Book>>),
+    EpubError(String),
     Picture(Picture),
     /// The page of a file: the line of a fault, when there is one.
     Page(Option<&'static str>),
@@ -74,7 +95,7 @@ enum Content {
 
 struct Loaded {
     size: u64,
-    content: Content,
+    content: Content<Vec<u8>>,
 }
 
 /// Reads `path` for the view. Runs off the main thread.
@@ -82,6 +103,25 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     let page = |size, fault| Loaded { size, content: Content::Page(fault) };
     let Ok(metadata) = std::fs::metadata(path.to_fs(root)) else { return page(0, Some(CANNOT_READ)) };
     let size = metadata.len();
+    if is_pdf(path) || is_epub(path) {
+        if size > 200 * 1024 * 1024 {
+            return page(
+                size,
+                Some(if is_pdf(path) { "PDF exceeds the 200 MiB limit" } else { "EPUB exceeds the 200 MiB limit" }),
+            );
+        }
+        return match Vault::open(root).and_then(|vault| vault.read_bytes(path)) {
+            Ok(bytes) if is_epub(path) => {
+                let content = match olivin_epub::Book::open(&bytes) {
+                    Ok(book) => Content::Epub(Some(Box::new(book))),
+                    Err(error) => Content::EpubError(error.to_string()),
+                };
+                Loaded { size, content }
+            }
+            Ok(bytes) => Loaded { size, content: Content::Pdf(bytes) },
+            Err(_) => page(size, Some(CANNOT_READ)),
+        };
+    }
     if !is_picture(path) {
         return page(size, None);
     }
@@ -95,6 +135,21 @@ fn load(root: &Path, path: &VaultPath, decode_with: impl FnOnce(Image) -> Option
     match decode(bytes, path, decode_with) {
         Some(picture) => Loaded { size, content: Content::Picture(picture) },
         None => page(size, Some(CANNOT_SHOW)),
+    }
+}
+
+/// Apply the same read and decode limits to a whiteboard card as to a file tab.
+pub(super) fn load_card(
+    root: &Path,
+    path: &VaultPath,
+    decode_with: impl FnOnce(Image) -> Option<Arc<RenderImage>>,
+    render_pdf: impl FnOnce(Vec<u8>) -> Result<(Arc<RenderImage>, usize), String>,
+) -> Result<(Arc<RenderImage>, Option<usize>), String> {
+    match load(root, path, decode_with).content {
+        Content::Picture(picture) => Ok((picture.image, None)),
+        Content::Pdf(bytes) => render_pdf(bytes).map(|(image, pages)| (image, Some(pages))),
+        Content::Page(Some(message)) => Err(message.into()),
+        _ => Err(CANNOT_READ.into()),
     }
 }
 
@@ -135,9 +190,58 @@ fn decode(
     Some(Picture { image, width: own.width.0 as f32, height: own.height.0 as f32 })
 }
 
+#[test]
+fn card_load_rejects_oversized_files_before_reading_them() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, reason) in [
+        ("book.pdf", "PDF exceeds the 200 MiB limit"),
+        ("book.epub", "EPUB exceeds the 200 MiB limit"),
+        ("picture.png", CANNOT_SHOW),
+        ("other.txt", CANNOT_READ),
+    ] {
+        let path = VaultPath::new(name).unwrap();
+        std::fs::File::create(path.to_fs(dir.path())).unwrap().set_len(200 * 1024 * 1024 + 1).unwrap();
+        let loaded = load_card(dir.path(), &path, |_| panic!("decoded {name}"), |_| panic!("rendered {name}"));
+        assert_eq!(loaded.err().as_deref(), Some(reason));
+    }
+}
+
+#[test]
+fn directories_with_media_extensions_are_not_readable_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["docs.pdf", "photos.jpg"] {
+        let path = VaultPath::new(name).unwrap();
+        std::fs::create_dir(path.to_fs(dir.path())).unwrap();
+        let loaded = load_card(dir.path(), &path, |_| panic!("decoded {name}"), |_| panic!("rendered {name}"));
+        assert_eq!(loaded.err().as_deref(), Some(CANNOT_READ));
+    }
+}
+
+#[test]
+fn invalid_or_oversized_images_never_reach_the_renderer() {
+    let path = VaultPath::new("image.svg").unwrap();
+    for bytes in [
+        b"\xff\xd8\xff".as_slice(),
+        b"GIF89a",
+        b"RIFF1234WEBP",
+        b"BM",
+        b"II*\0",
+        b"P6\n",
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="50000" height="50000"/>"#,
+    ] {
+        assert!(decode(bytes.to_vec(), &path, |_| panic!("unexpected render")).is_none());
+    }
+}
+
 pub(crate) struct FileView {
-    path: VaultPath,
+    scroll: gpui::ScrollHandle,
+    pub(super) path: VaultPath,
     root: PathBuf,
+    pub(super) epub: Reader,
+    pub(super) options: Options,
+    pub(super) position: Option<Position>,
+    pending: Option<Fragment>,
+    pub(super) highlights: Vec<Highlight>,
     size: u64,
     content: Content,
     /// Whether the picture is shown in its own size (a click changes it).
@@ -156,8 +260,14 @@ impl FileView {
     pub(crate) fn new(path: VaultPath, root: PathBuf, cx: &mut Context<Self>) -> Self {
         let release = cx.on_release(|this, cx| this.drop_picture(cx));
         let mut view = Self {
+            scroll: gpui::ScrollHandle::new(),
             path,
             root,
+            epub: Reader::default(),
+            options: Options::default(),
+            position: None,
+            pending: None,
+            highlights: Vec::new(),
             size: 0,
             content: Content::Loading,
             own_size: false,
@@ -186,14 +296,55 @@ impl FileView {
             this.update(cx, |this, cx| {
                 if this.job == job {
                     this.drop_picture(cx);
+                    this.epub.view = None;
                     this.size = loaded.size;
-                    this.content = loaded.content;
+                    this.content = match loaded.content {
+                        Content::Pdf(bytes) => Content::Pdf(this.reader(bytes, cx)),
+                        Content::Epub(book) => Content::Epub(book),
+                        Content::EpubError(error) => Content::EpubError(error),
+                        Content::Loading => Content::Loading,
+                        Content::Picture(picture) => Content::Picture(picture),
+                        Content::Page(error) => Content::Page(error),
+                    };
                     cx.notify();
                 }
             })
             .ok();
         })
         .detach();
+    }
+
+    pub(super) fn pdf(&self) -> Option<&gpui::Entity<PdfView>> {
+        if let Content::Pdf(view) = &self.content { Some(view) } else { None }
+    }
+
+    pub(super) fn open_fragment(&mut self, fragment: Fragment, cx: &mut Context<Self>) {
+        if let Some(reader) = self.pdf() {
+            reader.update(cx, |reader, cx| reader.open_fragment(fragment, cx));
+        } else {
+            self.pending = Some(fragment);
+        }
+    }
+
+    fn reader(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) -> gpui::Entity<PdfView> {
+        let reader = cx.new(|cx| {
+            let mut reader = PdfView::new(self.path.stem().to_owned(), bytes, self.options.clone(), cx);
+            reader.set_highlights(self.highlights.clone(), cx);
+            if let Some(position) = self.position {
+                reader.set_position(position, cx);
+            }
+            if let Some(fragment) = self.pending.take() {
+                reader.open_fragment(fragment, cx);
+            }
+            reader
+        });
+        cx.subscribe(&reader, |this, reader, event: &PdfEvent, cx| {
+            if this.pdf() == Some(&reader) {
+                cx.emit(event.clone());
+            }
+        })
+        .detach();
+        reader
     }
 
     fn drop_picture(&self, cx: &mut App) {
@@ -213,7 +364,7 @@ impl FileView {
         self.path.to_fs(&self.root)
     }
 
-    fn open_default(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn open_default(&mut self, cx: &mut Context<Self>) {
         let path = self.system_path();
         // The test platform of gpui cannot start another app.
         #[cfg(test)]
@@ -238,18 +389,25 @@ impl FileView {
                 cx.notify();
             }));
         // Centred only where it fits: a picture larger than the tab starts at the edge, so all of it can be scrolled to.
-        named(div(), "file-scroll")
+        let image = named(div(), "file-scroll")
             .size_full()
             .flex()
             .p(px(MARGIN))
             .overflow_scroll()
+            .track_scroll(&self.scroll)
             .when(width + 2. * MARGIN <= self.tab.0, |scroller| scroller.justify_center())
             .when(height + 2. * MARGIN <= self.tab.1, |scroller| scroller.items_center())
-            .child(shown)
+            .child(shown);
+        div()
+            .relative()
+            .size_full()
+            .child(image)
+            .child(olivin_ui::scrollbar("file-vertical", gpui::Axis::Vertical, &self.scroll))
+            .child(olivin_ui::scrollbar("file-horizontal", gpui::Axis::Horizontal, &self.scroll))
             .into_any_element()
     }
 
-    fn page(&self, fault: Option<&'static str>, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn page(&self, fault: Option<&str>, cx: &mut Context<Self>) -> gpui::AnyElement {
         let theme = theme(cx).clone();
         let button = named(div(), "file-open")
             .px(px(10.))
@@ -286,8 +444,10 @@ impl FileView {
     }
 }
 
+impl gpui::EventEmitter<PdfEvent> for FileView {}
+
 impl Render for FileView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let measure = canvas(
             move |bounds, _, cx| {
@@ -304,8 +464,18 @@ impl Render for FileView {
         )
         .absolute()
         .size_full();
+        if let Content::Epub(book) = &mut self.content
+            && let Some(book) = book.take()
+        {
+            self.epub.open(*book, &self.path, window, cx);
+        }
         let body = match &self.content {
+            Content::Epub(_) => {
+                self.epub.view.clone().map_or_else(|| div().into_any_element(), IntoElement::into_any_element)
+            }
+            Content::EpubError(error) => self.page(Some(error), cx),
             Content::Loading => div().into_any_element(),
+            Content::Pdf(view) => view.clone().into_any_element(),
             Content::Picture(picture) => self.picture(picture, cx),
             Content::Page(fault) => self.page(*fault, cx),
         };
@@ -316,6 +486,11 @@ impl Render for FileView {
 impl Workspace {
     /// Reads the file of every tab that shows `path` again.
     pub(super) fn reload_file_tabs(&mut self, path: &VaultPath, cx: &mut Context<Self>) {
+        for view in self.pdf.live() {
+            if &view.read(cx).path == path {
+                view.update(cx, |view, cx| view.reload(cx));
+            }
+        }
         for tab in &self.tabs {
             if let (TabKind::File(view), Some(shown)) = (&tab.kind, tab.path())
                 && shown == path

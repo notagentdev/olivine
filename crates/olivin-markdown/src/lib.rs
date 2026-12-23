@@ -12,6 +12,8 @@ use olivin_core::{Heading, Link, LinkKind, ParsedNote};
 pub mod blocks;
 pub mod properties;
 pub mod syntax;
+mod tags;
+pub use tags::{remove_tag, rename_tag};
 
 pub use blocks::{
     Block, BlockKind, block_at, block_by_id, blocks, blocks_of, crumbs, crumbs_of, id_edit, section, section_of,
@@ -190,8 +192,9 @@ enum NoteLineKind {
 
 /// Every line of a note, with what it is: front matter, a fence, code, or body text.
 fn walk(text: &str) -> Vec<NoteLine<'_>> {
-    let mut lines: Vec<NoteLine<'_>> =
-        split_lines(text).map(|(offset, text)| NoteLine { offset, text, kind: NoteLineKind::Body }).collect();
+    let mut lines: Vec<NoteLine<'_>> = split_lines(text, bom_len(text))
+        .map(|(offset, text)| NoteLine { offset, text, kind: NoteLineKind::Body })
+        .collect();
 
     let mut body = 0;
     if let Some(end) = front_matter_end(&lines) {
@@ -221,9 +224,15 @@ fn walk(text: &str) -> Vec<NoteLine<'_>> {
     lines
 }
 
-/// Every line of `text` as its byte offset and its text without the line ending.
-fn split_lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
-    let mut pos = 0;
+/// The length of the UTF-8 byte order mark a note may start with: 3, or 0. Every reader of a whole
+/// note starts its first line after it, and every offset stays an offset of the full text.
+pub(crate) fn bom_len(text: &str) -> usize {
+    if text.starts_with('\u{feff}') { '\u{feff}'.len_utf8() } else { 0 }
+}
+
+/// Every line of `text` from byte `from` on, as its byte offset and its text without the line ending.
+pub(crate) fn split_lines(text: &str, from: usize) -> impl Iterator<Item = (usize, &str)> {
+    let mut pos = from;
     let mut done = text.is_empty();
     std::iter::from_fn(move || {
         if done {
@@ -254,8 +263,11 @@ fn front_matter_end(lines: &[NoteLine]) -> Option<usize> {
 }
 
 fn parse_front_matter<'a>(lines: impl Iterator<Item = &'a str>, note: &mut ParsedNote) {
+    let lines: Vec<&str> = lines.collect();
     let mut list_key: Option<String> = None;
-    for line in lines {
+    let mut index = 0;
+    while let Some(line) = lines.get(index) {
+        index += 1;
         let text = line.trim();
         if text.is_empty() || text.starts_with('#') {
             continue;
@@ -272,10 +284,62 @@ fn parse_front_matter<'a>(lines: impl Iterator<Item = &'a str>, note: &mut Parse
         if value.is_empty() {
             list_key = Some(key);
         } else {
-            front_matter_value(&key, value, note);
             list_key = None;
+            if value.starts_with('[') && matches!(key.as_str(), "tag" | "tags" | "alias" | "aliases") {
+                // A flow list may go on over the next lines; one that never closes has no items.
+                let after = lines.iter().skip(index).copied();
+                if let Some((joined, used)) = flow_lines(std::iter::once(value).chain(after)) {
+                    front_matter_value(&key, &joined, note);
+                    index += used;
+                }
+            } else {
+                front_matter_value(&key, value, note);
+            }
         }
     }
+}
+
+/// The part of a line that belongs to a flow list: up to its closing `]` or a comment; `true` when
+/// the list closes there. A quote opens only where an item starts.
+pub(crate) fn flow_part(line: &str) -> (&str, bool) {
+    let mut quote = None;
+    let mut item_start = true;
+    let mut space = true;
+    for (at, c) in line.char_indices() {
+        match quote {
+            Some(q) => quote = (c != q).then_some(q),
+            None => match c {
+                // `#a` is a tag, `# a` a comment.
+                '#' if space && line.get(at + 1..).is_none_or(|rest| rest.starts_with(char::is_whitespace)) => {
+                    return (line.get(..at).unwrap_or_default(), false);
+                }
+                ']' => return (line.get(..at).unwrap_or_default(), true),
+                '\'' | '"' if item_start => quote = Some(c),
+                _ => {}
+            },
+        }
+        space = c.is_whitespace();
+        if !space {
+            item_start = quote.is_none() && matches!(c, '[' | ',');
+        }
+    }
+    (line, false)
+}
+
+/// A flow list that starts on the first of `lines` as one line, `[a, b]`, and how many lines after
+/// the first it went on. `None` when it is never closed.
+pub(crate) fn flow_lines<'a>(lines: impl Iterator<Item = &'a str>) -> Option<(String, usize)> {
+    let mut joined = String::new();
+    for (used, line) in lines.enumerate() {
+        let (part, closed) = flow_part(line);
+        joined.push_str(part);
+        if closed {
+            joined.push(']');
+            return Some((joined, used));
+        }
+        joined.push(' ');
+    }
+    None
 }
 
 fn front_matter_value(key: &str, value: &str, note: &mut ParsedNote) {

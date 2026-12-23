@@ -463,7 +463,8 @@ fn pick_target(
             return candidate;
         }
     }
-    (from + 1) % by_folder.len().max(1)
+    // `tickets` holds every note, `by_folder` has one entry per folder.
+    tickets.iter().copied().find(|&candidate| candidate != from).unwrap_or(from)
 }
 
 // ------------------------------------------------------------------- content

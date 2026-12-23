@@ -16,6 +16,40 @@ pub struct LinkEdit {
     pub text: String,
 }
 
+/// How [`LinkIndex::link_text_as`] writes the target of a link.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkFormat {
+    /// The file name when that is enough, else the path from the vault root.
+    #[default]
+    Shortest,
+    /// The path from the folder of the linking note.
+    Relative,
+    /// The path from the vault root, always.
+    Absolute,
+}
+
+/// The syntax of a link the app writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LinkStyle {
+    /// `[[target]]`
+    #[default]
+    Wiki,
+    /// `[text](target.md)`
+    Markdown,
+}
+
+/// What a new link is made of, besides the two files.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NewLink<'a> {
+    pub format: LinkFormat,
+    pub style: LinkStyle,
+    /// The part after `#`: a heading, or `^id` for a block.
+    pub heading: Option<&'a str>,
+    /// The display text.
+    pub alias: Option<&'a str>,
+    pub embed: bool,
+}
+
 impl LinkIndex {
     /// The edits each note needs so that links survive `moves`, as (old path, edits).
     ///
@@ -78,8 +112,42 @@ impl LinkIndex {
     /// name without `.md` when that is enough, else the path from the vault
     /// root. Other files keep their extension.
     pub fn link_text(&self, to: &VaultPath, from: &VaultPath) -> String {
+        self.link_text_as(to, from, LinkFormat::Shortest)
+    }
+
+    /// Writes a link target in `format`, leaving out a note's `.md` extension.
+    pub fn link_text_as(&self, to: &VaultPath, from: &VaultPath, format: LinkFormat) -> String {
         let (bare, full) = link_targets(to, "");
-        if self.resolve(&bare, from) == Some(to) { bare } else { full }
+        match format {
+            LinkFormat::Shortest if self.resolve(&bare, from) == Some(to) => bare,
+            LinkFormat::Shortest | LinkFormat::Absolute => full,
+            LinkFormat::Relative => {
+                let relative = relative_target(&full, from);
+                if self.resolve(&relative, from) == Some(to) { relative } else { format!("./{relative}") }
+            }
+        }
+    }
+
+    /// The whole text of a new link to `to`, written in the note `from`.
+    pub fn link_markup(&self, to: &VaultPath, from: &VaultPath, link: &NewLink) -> String {
+        let markdown = link.style == LinkStyle::Markdown;
+        // A Markdown destination names a note with its `.md` extension; a
+        // wikilink leaves it out.
+        let suffix = if markdown && to.kind() == FileKind::Note { ".md" } else { "" };
+        let form = Link {
+            kind: if markdown { LinkKind::Markdown } else { LinkKind::Wiki },
+            // `link_text` writes the target it is given, so the form needs none.
+            target: String::new(),
+            heading: link.heading.map(str::to_string),
+            // A Markdown link without an alias shows the bare file name.
+            alias: match (markdown, link.alias) {
+                (true, None) => Some(link_targets(to, "").0),
+                _ => link.alias.map(str::to_string),
+            },
+            embed: link.embed,
+            range: 0..0,
+        };
+        link_text(&form, &format!("{}{suffix}", self.link_text_as(to, from, link.format)))
     }
 
     /// The whole text of `link`, rewritten to reach `expected` from `from`.
@@ -92,6 +160,18 @@ impl LinkIndex {
             if !was_path && self.resolve_with(&bare, from, Some(plan)) == Some(expected) { bare } else { full };
         link_text(link, &rewritten)
     }
+}
+
+/// A path from the folder of `from` to the vault-root target `full`.
+fn relative_target(mut full: &str, from: &VaultPath) -> String {
+    let mut parents = from.as_str().rsplit_once('/').into_iter().flat_map(|(folder, _)| folder.split('/')).peekable();
+    while let Some((folder, rest)) = full.split_once('/') {
+        if parents.next_if_eq(&folder).is_none() {
+            break;
+        }
+        full = rest;
+    }
+    format!("{}{full}", "../".repeat(parents.count()))
 }
 
 /// The two targets a link to `to` can be written as: its bare name and its path

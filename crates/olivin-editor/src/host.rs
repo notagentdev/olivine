@@ -85,6 +85,36 @@ impl Editor {
         self.after_edit(changed, cx);
     }
 
+    /// Mark passages independently of the editor's own find bar.
+    pub fn set_highlights(&mut self, mut ranges: Vec<Range<usize>>, cx: &mut Context<Self>) {
+        ranges.retain(|r| !r.is_empty() && self.text().get(r.clone()).is_some());
+        ranges.sort_unstable_by_key(|r| r.start);
+        self.highlights.clear();
+        for range in ranges {
+            if let Some(last) = self.highlights.last_mut()
+                && range.start < last.end
+            {
+                last.end = last.end.max(range.end);
+            } else {
+                self.highlights.push(range);
+            }
+        }
+        cx.notify();
+    }
+
+    /// First visible line in the last painted frame, in UTF-8 bytes.
+    pub fn top_offset(&self) -> usize {
+        let top = (self.scroll.get() - px(crate::PADDING)).max(px(0.));
+        self.layout.borrow().index_for_point(point(px(0.), top))
+    }
+
+    /// Put the line containing `offset` at the top without moving the selection.
+    pub fn scroll_to_offset(&mut self, offset: usize, cx: &mut Context<Self>) {
+        self.scroll_target.set(Some(self.text().floor_char_boundary(offset)));
+        self.reveal.set(false);
+        cx.notify();
+    }
+
     /// The scroll offset in pixels.
     pub fn scroll_top(&self) -> f32 {
         f32::from(self.scroll.get())
@@ -97,7 +127,13 @@ impl Editor {
         cx.notify();
     }
 
-    pub(crate) fn paste_from_clipboard(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn paste_from_clipboard(&mut self, plain: bool, cx: &mut Context<Self>) {
+        if !plain && let Some(markdown) = self.pasted_markdown() {
+            let range = self.selection();
+            let changed = self.buffer.replace_range(range, &markdown);
+            self.after_edit(changed, cx);
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(text) = item.text() {
             let changed = if self.buffer.multiple() {

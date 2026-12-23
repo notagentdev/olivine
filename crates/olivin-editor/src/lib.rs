@@ -15,12 +15,15 @@ mod find_tests;
 pub mod format;
 use layout::fold;
 #[cfg(test)]
+mod code_font_tests;
+#[cfg(test)]
 mod fold_tests;
 #[cfg(test)]
 mod format_tests;
 mod host;
 #[cfg(test)]
 mod host_tests;
+pub mod host_toolbar;
 mod hover;
 #[cfg(test)]
 mod hover_tests;
@@ -28,10 +31,15 @@ mod html;
 mod html_block;
 #[cfg(test)]
 mod html_block_tests;
+mod html_paste;
+#[cfg(test)]
+mod html_paste_tests;
 #[cfg(test)]
 mod html_tests;
 pub mod inline;
 pub mod layout;
+#[cfg(test)]
+mod lead_tests;
 mod math;
 #[cfg(test)]
 mod math_tests;
@@ -45,6 +53,8 @@ mod passage;
 #[cfg(test)]
 mod passage_tests;
 #[cfg(test)]
+mod properties_tests;
+#[cfg(test)]
 mod random;
 mod reading;
 #[cfg(test)]
@@ -57,7 +67,16 @@ pub mod suggest;
 #[cfg(test)]
 mod suggest_tests;
 #[cfg(test)]
+mod tab_width_tests;
+mod tasks;
+#[cfg(test)]
+#[path = "tasks_tests.rs"]
+mod tasks_tests;
+#[cfg(test)]
 mod timing;
+mod vim;
+#[cfg(test)]
+mod vim_tests;
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
@@ -74,16 +93,18 @@ use olivin_core::Link;
 use olivin_ui::{FONT_TEXT, theme};
 
 use crate::buffer::{Buffer, byte_to_utf16, utf16_to_byte};
-use crate::layout::{Column, Layout, PADDING, Style, scaled_text_width};
+use crate::layout::{Column, Layout, MONOSPACE, PADDING, Style, scaled_text_width};
 
 pub use blocks::embed::{Embed, WebPicture};
 pub use blocks::host_block::{HostBlock, HostView};
 pub use format::{EditorCommand, commands};
 pub use host::Attachment;
 pub use hover::HoveredLink;
+pub use html_paste::HtmlSource;
 pub use options::EditorOptions;
 pub use passage::{Mention, PassageSource};
 pub use suggest::{SuggestKind, SuggestRequest, Suggestion};
+pub use vim::VimMode;
 
 actions!(
     editor,
@@ -114,6 +135,7 @@ actions!(
         Copy,
         Cut,
         Paste,
+        PastePlain,
         Undo,
         Redo,
         Save,
@@ -134,9 +156,11 @@ pub fn init(cx: &mut App) {
     keys.extend(bindings("Input"));
     keys.extend(find::bindings());
     keys.extend(suggest::bindings());
+    keys.extend(tasks::bindings());
     keys.extend(passage::bindings());
     keys.extend(reading::bindings());
     keys.extend(fold::bindings());
+    keys.extend(vim::bindings());
     cx.bind_keys(keys);
 }
 
@@ -161,6 +185,7 @@ fn bindings(context: &str) -> Vec<KeyBinding> {
         KeyBinding::new("secondary-c", Copy, Some(context)),
         KeyBinding::new("secondary-x", Cut, Some(context)),
         KeyBinding::new("secondary-v", Paste, Some(context)),
+        KeyBinding::new("secondary-shift-v", PastePlain, Some(context)),
         KeyBinding::new("secondary-z", Undo, Some(context)),
         KeyBinding::new("secondary-shift-z", Redo, Some(context)),
         KeyBinding::new("secondary-y", Redo, Some(context)),
@@ -228,6 +253,8 @@ pub enum EditorEvent {
     EmbedsChanged,
     /// A named block's language or text changed, or a block was added or removed.
     HostBlocksChanged,
+    /// Up was pressed on the first drawn line while a lead is set.
+    LeadRequested,
     Suggest(Option<SuggestRequest>),
     Command(String),
     /// A passage in an embedded note, section, or block changed.
@@ -244,6 +271,14 @@ pub enum EditorEvent {
     OpenMention(String),
     /// The internal link under the pointer changed: `None` when there is none.
     LinkHovered(Option<HoveredLink>),
+    /// The Vim mode changed, also when the Vim keys were turned on or off.
+    VimModeChanged,
+    /// The user chose a status for the task on `line` (0-based) from its checkbox menu (`tasks.rs`). The editor does
+    /// not change the text: the host applies the status (done date, recurrence) and edits the line.
+    TaskStatus {
+        line: usize,
+        symbol: char,
+    },
 }
 
 /// How much of the Markdown source the editor draws.
@@ -273,11 +308,15 @@ pub struct Editor {
     reveal: Rc<Cell<bool>>,
     /// `Some` for a one-line field, holding the placeholder shown while it is empty.
     input: Option<SharedString>,
+    heading_input: bool,
+    lead: Option<HostView>,
     /// The range the IME is composing, in bytes.
     marked: Option<Range<usize>>,
     /// The column a run of up/down keeps.
     column_x: Column,
     selecting: bool,
+    brush: Option<host_toolbar::Brush>,
+    last_format: Option<host_toolbar::Brush>,
     rectangle_from: Option<Point<Pixels>>,
     #[cfg(test)]
     drawn_carets: RefCell<Vec<Bounds<Pixels>>>,
@@ -289,13 +328,22 @@ pub struct Editor {
     mode: Mode,
     options: EditorOptions,
     scale: f32,
+    code_font: Option<SharedString>,
+    tab_width: u8,
+    /// The reader of the HTML on the system clipboard, when Paste converts it.
+    html_paste: Option<HtmlSource>,
+    strict_line_breaks: bool,
     center_vertically: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
+    highlights: Vec<Range<usize>>,
+    scroll_target: Cell<Option<usize>>,
     suggest: suggest::State,
+    tasks: tasks::State,
     passages: passage::State,
     reading: reading::State,
     hover: hover::State,
+    vim: vim::State,
     /// Set while a key of the user changes the text: the lists it touched are numbered again.
     renumber: bool,
 }
@@ -323,9 +371,13 @@ impl Editor {
             scroll_x: Rc::new(Cell::new(px(0.))),
             reveal: Rc::new(Cell::new(true)),
             input: None,
+            heading_input: false,
+            lead: None,
             marked: None,
             column_x: Column::default(),
             selecting: false,
+            brush: None,
+            last_format: None,
             rectangle_from: None,
             #[cfg(test)]
             drawn_carets: RefCell::default(),
@@ -336,12 +388,20 @@ impl Editor {
             mode: Mode::LivePreview,
             options: EditorOptions::default(),
             scale: 1.,
+            code_font: None,
+            tab_width: 4,
+            html_paste: None,
+            strict_line_breaks: false,
             center_vertically: false,
             find: None,
+            highlights: Vec::new(),
+            scroll_target: Cell::new(None),
             suggest: suggest::State::default(),
+            tasks: tasks::State::default(),
             passages: passage::State::default(),
             reading: reading::State::default(),
             hover: hover::State::default(),
+            vim: vim::State::default(),
             renumber: false,
         };
         editor.web_pictures();
@@ -357,6 +417,22 @@ impl Editor {
         editor
     }
 
+    /// A masked one-line field. Only `text()` exposes the value, not copy or cut.
+    pub fn password(placeholder: &str, cx: &mut Context<Self>) -> Self {
+        let editor = Self::single_line(String::new(), placeholder.to_owned(), cx);
+        editor.layout.borrow_mut().password = true;
+        editor
+    }
+
+    /// A one-line field drawn as a level-one heading, scaled with note text and
+    /// read-only in Reading mode.
+    pub fn single_line_heading(text: String, cx: &mut Context<Self>) -> Self {
+        let mut editor = Self::single_line(text, "", cx);
+        editor.heading_input = true;
+        editor.layout.borrow_mut().heading_input = true;
+        editor
+    }
+
     /// Whether this is a one-line input field.
     fn is_input(&self) -> bool {
         self.input.is_some()
@@ -367,26 +443,31 @@ impl Editor {
         self.mode
     }
 
-    /// Switches between Live Preview, the Markdown source and the reading view. A one-line field
-    /// has no modes. The text, the caret, the selection and the undo history stay.
+    /// Switches between Live Preview, the Markdown source and the reading view. Ordinary one-line
+    /// fields have no modes. The text, the caret, the selection and the undo history stay.
     pub fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
-        if self.is_input() || self.mode == mode {
+        if (self.is_input() && !self.heading_input) || self.mode == mode {
             return;
         }
+        let joins_change = self.strict_line_breaks && (reading::on(self.mode) || reading::on(mode));
+        let previous_vim = self.vim_mode();
+        self.tasks.menu = None;
         self.mode = mode;
+        self.vim_view_changed(previous_vim, cx);
         self.set_passage_modes(mode, cx);
         self.column_x.reset();
-        // The reading view has no caret to show.
-        self.reveal.set(!reading::on(mode));
+        // Preserve the text at the top when switching between joined and source lines.
+        self.reveal.set(!reading::on(mode) && !joins_change);
         if reading::on(mode) {
+            self.brush = None;
             self.update_suggestions(cx);
         }
         cx.notify();
     }
 
-    /// Scales the note's text and maximum column width, but not a one-line field.
+    /// Scales the note's text and maximum column width, and headings in one-line fields.
     pub fn set_scale(&mut self, scale: f32, cx: &mut Context<Self>) {
-        if self.is_input() || scale.is_nan() {
+        if (self.is_input() && !self.heading_input) || scale.is_nan() {
             return;
         }
         let scale = scale.clamp(0.5, 4.);
@@ -398,6 +479,53 @@ impl Editor {
 
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// The family code is drawn in. `None`: the monospace family of the platform.
+    pub fn set_code_font(&mut self, family: Option<SharedString>, cx: &mut Context<Self>) {
+        if self.code_font == family {
+            return;
+        }
+        self.code_font = family;
+        self.set_passage_code_font(cx);
+        cx.notify();
+    }
+
+    /// The configured code family, before applying the platform default.
+    pub fn code_font(&self) -> Option<&SharedString> {
+        self.code_font.as_ref()
+    }
+
+    /// Sets the visual tab stop interval in spaces, without changing the source.
+    pub fn set_tab_width(&mut self, columns: u8, cx: &mut Context<Self>) {
+        let columns = columns.clamp(1, 16);
+        if self.tab_width != columns {
+            self.tab_width = columns;
+            self.set_passage_tab_width(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn tab_width(&self) -> u8 {
+        self.tab_width
+    }
+
+    /// Draws CommonMark soft breaks as spaces in the Reading view only.
+    pub fn set_strict_line_breaks(&mut self, strict: bool, cx: &mut Context<Self>) {
+        if self.strict_line_breaks != strict {
+            self.strict_line_breaks = strict;
+            self.set_passage_strict_line_breaks(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn strict_line_breaks(&self) -> bool {
+        self.strict_line_breaks
+    }
+
+    /// The inherited family used in the most recent text layout.
+    pub fn shaped_text_family(&self) -> Option<SharedString> {
+        self.layout.borrow().text_family()
     }
 
     /// Centers a short note vertically. Longer notes scroll as usual.
@@ -415,9 +543,11 @@ impl Editor {
     /// Replaces the whole text, e.g. after the file changed on disk.
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
         let version = self.buffer.version();
+        self.tasks.menu = None;
         self.buffer.set_text(text);
         if self.buffer.version() != version {
             self.folds_after_edit(true, cx);
+            self.place_initial_caret_after_properties();
         }
         // The blocks keep what they drew of the text that is gone no longer.
         self.reset_blocks();
@@ -448,6 +578,16 @@ impl Editor {
         self.moved(from, cx);
     }
 
+    /// Puts one caret at the start of the text and takes focus.
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.buffer.collapse();
+        self.buffer.move_to(0, false);
+        self.after_move(cx);
+        self.scroll.set(px(0.));
+        self.reveal.set(false);
+        window.focus(&self.focus_handle);
+    }
+
     /// Selects the whole text. Emits nothing.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         let from = self.buffer.cursor();
@@ -456,7 +596,8 @@ impl Editor {
     }
 
     fn after_edit(&mut self, changed: bool, cx: &mut Context<Self>) {
-        if changed && self.renumber {
+        self.tasks.menu = None;
+        if changed && self.renumber && self.options.smart_lists {
             self.numbers_again(cx);
         }
         self.folds_after_edit(changed, cx);
@@ -484,6 +625,10 @@ impl Editor {
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
         self.reveal_folds(cx);
+        self.finish_move(cx);
+    }
+
+    fn finish_move(&mut self, cx: &mut Context<Self>) {
         self.marked = None;
         self.column_x.reset();
         self.buffer.reset_columns();
@@ -604,10 +749,20 @@ impl Editor {
     }
 
     fn up(&mut self, _: &Up, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(-1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(-1., cx);
         }
         if self.suggest_move(-1, cx) {
+            return;
+        }
+        if self.lead.is_some() && self.layout.borrow().line_target(self.buffer.cursor(), -1.).is_none() {
+            self.scroll.set(px(0.));
+            self.reveal.set(false);
+            cx.emit(EditorEvent::LeadRequested);
+            cx.notify();
             return;
         }
         self.move_vertical(-1., false, cx);
@@ -618,6 +773,9 @@ impl Editor {
     }
 
     fn down(&mut self, _: &Down, _: &mut Window, cx: &mut Context<Self>) {
+        if self.move_status(1, cx) {
+            return;
+        }
         if reading::on(self.mode) {
             return self.scroll_lines(1., cx);
         }
@@ -652,7 +810,7 @@ impl Editor {
                         };
                         layout.vertical_index(point(x, y), direction)
                     }
-                    None if direction < 0. => 0,
+                    None if direction < 0. => layout.fold.visible_offset(0),
                     None => layout.fold.vertical_end(editor.buffer.text().len(), extend),
                 }
             };
@@ -670,6 +828,9 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = &self.tasks.menu {
+            return self.choose_status(menu.selected, cx);
+        }
         if reading::on(self.mode) {
             return;
         }
@@ -677,9 +838,14 @@ impl Editor {
             return;
         }
         // A block that owns a container says what its next line starts with.
-        let changed = self.at_carets(|editor, _, _| match editor.keys().enter {
-            Some(edit) => editor.apply(edit),
-            None => editor.insert_raw("\n"),
+        let changed = self.at_carets(|editor, _, _| {
+            if !editor.options.smart_lists && editor.layout.borrow_mut().list_item_at(editor.text(), editor.cursor()) {
+                return editor.insert_raw("\n");
+            }
+            match editor.keys().enter {
+                Some(edit) => editor.apply(edit),
+                None => editor.insert_raw("\n"),
+            }
         });
         self.after_key(changed, cx);
     }
@@ -704,7 +870,7 @@ impl Editor {
         }
         let changed = self.at_carets(|editor, _, _| match editor.keys().tab {
             Some(edit) => editor.apply(edit),
-            None => editor.insert_raw("\t"),
+            None => editor.insert_raw(if editor.options.indent_with_tabs { "\t" } else { "    " }),
         });
         self.after_key(changed, cx);
     }
@@ -762,9 +928,13 @@ impl Editor {
 
     fn select_all_key(&mut self, _: &SelectAll, _: &mut Window, cx: &mut Context<Self>) {
         self.select_all(cx);
+        self.paint_brush(cx);
     }
 
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.layout.borrow().password {
+            return;
+        }
         if self.buffer.multiple() {
             self.copy_selections(cx);
             return;
@@ -779,7 +949,7 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if reading::on(self.mode) {
+        if self.layout.borrow().password || reading::on(self.mode) {
             return;
         }
         if self.buffer.multiple() {
@@ -809,7 +979,16 @@ impl Editor {
             return;
         }
         self.renumber = true;
-        self.paste_from_clipboard(cx);
+        self.paste_from_clipboard(false, cx);
+        self.renumber = false;
+    }
+
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
+        if reading::on(self.mode) {
+            return;
+        }
+        self.renumber = true;
+        self.paste_from_clipboard(true, cx);
         self.renumber = false;
     }
 
@@ -821,11 +1000,38 @@ impl Editor {
         if self.passages.is_child() {
             return;
         }
+        // The delta moves the content, `scroll` is how far down the content starts: the signs are opposite.
         let delta = event.delta.pixel_delta(window.line_height());
-        self.scroll.set((self.scroll.get() + delta.y).max(px(0.)));
+        if self.is_input() {
+            self.scroll_x.set((self.scroll_x.get() - delta.x).max(px(0.)));
+        } else {
+            self.scroll.set((self.scroll.get() - delta.y).max(px(0.)));
+        }
         self.reveal.set(false);
         self.hover_again(cx);
         cx.notify();
+    }
+
+    fn scroll_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let reader = cx.entity();
+        let writer = reader.clone();
+        let source = olivin_ui::ScrollSource::custom(
+            move |cx| {
+                let editor = reader.read(cx);
+                let area = editor.suggest.bounds.get();
+                let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
+                (area, editor.content_height() + margin, editor.scroll.get())
+            },
+            move |offset, cx| {
+                writer.update(cx, |editor, cx| {
+                    editor.scroll.set(offset);
+                    editor.reveal.set(false);
+                    editor.hover_again(cx);
+                    cx.notify();
+                })
+            },
+        );
+        olivin_ui::scrollbar(("editor-bar", cx.entity_id()), gpui::Axis::Vertical, source)
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -833,8 +1039,11 @@ impl Editor {
         if self.in_gutter(event.position.x) {
             return;
         }
-        let can_add = !reading::on(self.mode) && !self.passages.is_child();
+        let can_add = !reading::on(self.mode) && !self.passages.is_child() && !self.vim_command_mode();
         if event.button == MouseButton::Middle {
+            if self.cancel_brush(cx) {
+                return;
+            }
             if can_add {
                 self.passage_mouse_down(window, cx);
                 window.focus(&self.focus_handle);
@@ -894,16 +1103,29 @@ impl Editor {
         } else if event.click_count >= 2 {
             self.selecting = false;
             self.buffer.select_word_at(offset);
+            let selection = self.selection();
+            let start = self.layout.borrow().fold.visible_offset(selection.start);
+            if start != selection.start {
+                self.buffer.select(start..selection.end.max(start));
+            }
         } else {
             self.selecting = true;
             self.buffer.move_to(offset, false);
         }
         self.moved(from, cx);
+        self.vim_mouse(false, cx);
+        if !self.selecting {
+            self.paint_brush(cx);
+        }
     }
 
     /// A right click: the block of the line under the pointer may claim it.
     fn right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Right || self.in_gutter(event.position.x) {
+            return;
+        }
+        if self.cancel_brush(cx) {
+            cx.stop_propagation();
             return;
         }
         self.passage_mouse_down(window, cx);
@@ -924,7 +1146,12 @@ impl Editor {
         if self.fold_click(position, event, cx) {
             return true;
         }
-        let answer = self.layout.borrow().click(position, event.button, event.modifiers);
+        let answer =
+            self.layout.borrow().click_with_tasks(position, event.button, event.modifiers, Some(&mut self.tasks));
+        if self.tasks.menu.is_some() {
+            self.suggest.dismissed = true;
+            cx.stop_propagation();
+        }
         if reading::on(self.mode) {
             return self.reading_answer(answer, cx);
         }
@@ -947,7 +1174,9 @@ impl Editor {
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.selecting = false;
+        if std::mem::take(&mut self.selecting) {
+            self.paint_brush(cx);
+        }
         if let Some(from) = self.rectangle_from.take() {
             self.select_rectangle(from, self.document_point(event.position), cx);
         }
@@ -969,6 +1198,7 @@ impl Editor {
         let offset = self.offset_for(event.position);
         self.buffer.move_to(offset, true);
         self.moved(from, cx);
+        self.vim_mouse(true, cx);
     }
 
     fn select_rectangle(&mut self, from: Point<Pixels>, to: Point<Pixels>, cx: &mut Context<Self>) {
@@ -1119,6 +1349,9 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
+        if self.layout.borrow().password {
+            return None;
+        }
         let text = self.buffer.text();
         let range = self.byte_range(range_utf16);
         let range = range.start..range.end.min(text.len());
@@ -1164,6 +1397,9 @@ impl EntityInputHandler for Editor {
         if reading::on(self.mode) {
             return;
         }
+        if self.vim_drop_input() {
+            return;
+        }
         if range_utf16.is_none() && self.marked.is_none() {
             // Text typed at the caret: the block of the line may claim it.
             let changed = self.insert_typed(new_text, self.pair_options());
@@ -1194,7 +1430,7 @@ impl EntityInputHandler for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if reading::on(self.mode) {
+        if reading::on(self.mode) || self.vim_drop_input() {
             return;
         }
         let range = match range_utf16 {
@@ -1294,12 +1530,15 @@ impl Render for Editor {
             .map(|bar| if has_host_views { gpui::deferred(bar).into_any_element() } else { bar.into_any_element() });
         let editor = Self::format_actions(Self::find_actions(Self::fold_actions(div(), cx), cx), cx)
             .id(("editor", cx.entity_id()))
-            .key_context(context)
+            .relative()
+            .key_context(self.vim_context(context))
+            .when(self.tasks.menu.is_some(), |editor| editor.key_context("TaskMenu"))
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
             .size_full()
             .when(!nested, |view| view.bg(background))
             .on_action(cx.listener(Self::escape_passage))
+            .on_action(cx.listener(Self::vim_key))
             .on_action(cx.listener(Self::backspace))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::left))
@@ -1326,6 +1565,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::save))
@@ -1353,6 +1593,7 @@ impl Render for Editor {
             }))
             .on_modifiers_changed(cx.listener(Self::hover_modifiers))
             .children(self.suggest_element(cx))
+            .children(self.task_menu(cx))
             .child(
                 canvas(
                     move |bounds, window, cx| {
@@ -1363,11 +1604,12 @@ impl Render for Editor {
                         let options = editor.options();
                         let mut layout = prepaint_layout.borrow_mut();
                         let available = (bounds.size.width - px(2. * PADDING)).max(px(0.));
+                        let code_font = editor.code_font.clone().unwrap_or_else(|| MONOSPACE.into());
                         let gutter = layout.configure_gutter(
                             editor.text(),
                             !single_line && !nested && options.line_numbers && !reading::on(editor.mode),
                             !single_line && options.indentation_guides && reading::formats(editor.mode),
-                            editor.scale,
+                            (editor.scale, &code_font),
                             (available - px(1.)).max(px(0.)),
                             window.text_system(),
                         );
@@ -1384,9 +1626,12 @@ impl Render for Editor {
 
                         let colors = theme(cx);
                         let style = Style {
-                            font: text_style.font(),
-                            // A note is body text; a field keeps the size of the text around it.
-                            size: if single_line {
+                            font: if editor.heading_input { text_style.font().bold() } else { text_style.font() },
+                            code_font,
+                            tab_width: editor.tab_width,
+                            join_soft_breaks: editor.strict_line_breaks && reading::on(editor.mode) && !single_line,
+                            // An ordinary field keeps the size of the text around it.
+                            size: if single_line && !editor.heading_input {
                                 text_style.font_size.to_pixels(window.rem_size())
                             } else {
                                 FONT_TEXT * editor.scale
@@ -1432,7 +1677,20 @@ impl Render for Editor {
                             prepaint_column.set(column);
                             return;
                         }
-                        if prepaint_reveal.get() {
+                        if let Some(offset) = editor.scroll_target.take() {
+                            // First bring the paragraph into view, then use its measured wrap positions.
+                            for _ in 0..2 {
+                                let wanted = layout.caret(offset).y + px(PADDING);
+                                prepared = layout.prepare(
+                                    &editor.buffer,
+                                    window.text_system(),
+                                    &style,
+                                    &viewport,
+                                    wanted,
+                                    editor.mode,
+                                );
+                            }
+                        } else if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
                             let margin = px(PADDING);
                             let caret_y = layout.caret(cursor).y;
@@ -1477,6 +1735,10 @@ impl Render for Editor {
                             column.origin.y += spare.max(px(0.)) / 2.;
                         }
                         blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
+                        if layout.single_line() {
+                            let end = layout.caret(editor.text().len()).x + px(PADDING);
+                            prepaint_scroll_x.set(prepaint_scroll_x.get().min((end - width).max(px(0.))));
+                        }
                         prepaint_column.set(column);
                         prepaint_scroll.set(if layout.single_line() { px(0.) } else { prepared });
                     },
@@ -1528,12 +1790,12 @@ impl Render for Editor {
                         }
                         if paint_focus.is_focused(window) && !reading::on(paint_entity.read(cx).mode) {
                             let editor = paint_entity.read(cx);
+                            let caret_colour =
+                                if editor.vim_command_mode() { caret_colour.opacity(0.55) } else { caret_colour };
                             for cursor in editor.buffer.carets().map(|caret| caret.head) {
-                                let caret = layout.caret(cursor);
-                                let rect = Bounds::new(
-                                    point(origin.x + caret.x, origin.y + caret.y),
-                                    size(px(1.5), layout.line_height_at(cursor)),
-                                );
+                                let (caret, width, height) = editor.vim_caret(cursor, &layout);
+                                let rect =
+                                    Bounds::new(point(origin.x + caret.x, origin.y + caret.y), size(width, height));
                                 #[cfg(test)]
                                 editor.drawn_carets.borrow_mut().push(rect);
                                 window.paint_quad(fill(rect, caret_colour));
@@ -1545,6 +1807,7 @@ impl Render for Editor {
             )
             .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx, has_host_views))
+            .when(!nested && !self.is_input(), |view| view.child(self.scroll_bar(cx)))
             .children(bar);
         if let Some(layer) = host_views {
             // Focus inside the layer cannot dispatch through the editor's key handlers.
@@ -1576,8 +1839,8 @@ mod ui_tests {
     use super::*;
     use crate::inline::{Face, Tone};
     use gpui::{
-        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollWheelEvent,
-        TestAppContext, TouchPhase, VisualTestContext, size,
+        AnyView, ClipboardItem, Entity, Hsla, Modifiers, MouseButton, MouseDownEvent, ScrollDelta, ScrollHandle,
+        ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, size,
     };
 
     /// The editor fills the window, so window coordinates are view coordinates.
@@ -1758,6 +2021,29 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn reader_positions_and_highlights_preserve_selection(cx: &mut TestAppContext) {
+        let source = paragraphs(300);
+        let offset = source.find("paragraph 100").unwrap();
+        let (view, cx) = open(&source, cx);
+        for mode in [Mode::LivePreview, Mode::Source, Mode::Reading] {
+            view.update(cx, |v, cx| {
+                v.set_mode(mode, cx);
+                v.buffer.select_all();
+                v.set_highlights(vec![offset..offset + 2, offset + 1..offset + 5], cx);
+                v.scroll_to_offset(offset + 2, cx);
+            });
+            paint(&view, cx);
+            view.update(cx, |v, cx| {
+                assert_eq!(v.top_offset(), offset);
+                assert_eq!(v.selection(), 0..source.len());
+                assert_eq!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).len(), 1);
+                v.set_highlights(Vec::new(), cx);
+                assert!(v.find_rects(&v.layout.borrow(), Point::default(), v.scroll.get(), px(300.)).is_empty());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn drawing_an_empty_document_does_not_panic(cx: &mut TestAppContext) {
         let (view, cx) = open("", cx);
         paint(&view, cx);
@@ -1784,10 +2070,17 @@ mod ui_tests {
         assert_eq!(scroll(&view, cx), px(0.0));
 
         // The middle, scrolled with the wheel.
-        cx.simulate_event(wheel(1500.0, point(px(400.0), px(300.0))));
+        cx.simulate_event(wheel(-1500.0, point(px(400.0), px(300.0))));
         paint(&view, cx);
         assert!(scroll(&view, cx) > px(0.0), "the wheel scrolls down");
         assert!(scroll(&view, cx) < height(&view, cx));
+        let before = scroll(&view, cx);
+        let track = point(px(WIDTH - 5.), px(HEIGHT - 20.));
+        cx.simulate_mouse_move(track, None, Modifiers::none());
+        paint(&view, cx);
+        cx.simulate_click(track, Modifiers::none());
+        paint(&view, cx);
+        assert!(scroll(&view, cx) > before, "the scrollbar pages down");
 
         // The end: moving the caret there scrolls it into view.
         view.update(cx, |view, cx| view.move_to_end(cx));
@@ -2128,6 +2421,31 @@ mod ui_tests {
     }
 
     #[gpui::test]
+    fn explicit_ime_ranges_use_utf16_after_an_emoji(cx: &mut TestAppContext) {
+        let (view, cx) = open("😀ab", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 4);
+        view.update_in(cx, |view, window, cx| {
+            view.replace_text_in_range(Some(2..2), "!", window, cx);
+            view.replace_and_mark_text_in_range(Some(3..5), "に", None, window, cx);
+            assert_eq!(view.marked_text_range(window, cx), Some(3..4));
+            view.replace_text_in_range(None, "日本", window, cx);
+        });
+        assert_eq!(text(&view, cx), "😀!日本");
+    }
+
+    #[gpui::test]
+    fn wrapping_a_backward_selection_preserves_the_active_end(cx: &mut TestAppContext) {
+        let (view, cx) = open("abc", cx);
+        focus(&view, cx);
+        move_caret(&view, cx, 3);
+        cx.simulate_keystrokes("shift-left shift-left");
+        cx.simulate_input("(");
+        assert_eq!(text(&view, cx), "a(bc)");
+        assert_eq!(caret(&view, cx), 2);
+    }
+
+    #[gpui::test]
     fn enter_and_tab_insert_whitespace(cx: &mut TestAppContext) {
         let (view, cx) = open("", cx);
         let log = events(&view, cx);
@@ -2405,24 +2723,70 @@ mod ui_tests {
         let at = point(px(WIDTH / 2.0), px(HEIGHT / 2.0));
 
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(120.0, at));
+        // The delta moves the content down, so the system's natural scrolling decides the sign.
+        cx.simulate_event(wheel(-120.0, at));
         paint(&view, cx);
         let down = scroll(&view, cx);
         assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
 
-        cx.simulate_event(wheel(-60.0, at));
+        cx.simulate_event(wheel(60.0, at));
         paint(&view, cx);
         assert!(scroll(&view, cx) < down, "the wheel up scrolls up");
 
         // Both ends are clamped, and scrolling is not an edit.
-        cx.simulate_event(wheel(-100_000.0, at));
+        cx.simulate_event(wheel(100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), px(0.0));
-        cx.simulate_event(wheel(100_000.0, at));
+        cx.simulate_event(wheel(-100_000.0, at));
         paint(&view, cx);
         assert_eq!(scroll(&view, cx), height(&view, cx) - px(HEIGHT));
         assert_eq!(caret(&view, cx), 0);
         assert!(log.borrow().is_empty());
+    }
+
+    /// The editor above a gpui-scrolled `div`, to compare the two on one event.
+    struct Page {
+        editor: Entity<Editor>,
+        scroll: ScrollHandle,
+    }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().child(div().h(px(HEIGHT / 2.0)).child(self.editor.clone())).child(
+                div()
+                    .id("scrolled")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
+                    .child(div().h(px(5000.0)).child("tall")),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_wheel_moves_the_editor_and_a_scrolled_div_the_same_way(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (page, cx) = cx.add_window_view(|_, cx| Page {
+            editor: cx.new(|cx| Editor::new(paragraphs(100), cx)),
+            scroll: ScrollHandle::new(),
+        });
+        cx.simulate_resize(size(px(WIDTH), px(HEIGHT)));
+        let draw = |page: &Entity<Page>, cx: &mut VisualTestContext| {
+            cx.draw(point(px(0.0), px(0.0)), size(px(WIDTH), px(HEIGHT)), |_, _| AnyView::from(page.clone()))
+        };
+        draw(&page, cx);
+        let editor = page.read_with(cx, |page, _| page.editor.clone());
+
+        // The same event over the editor, then over the div: the content moves the same way.
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT / 4.0))));
+        draw(&page, cx);
+        let down = scroll(&editor, cx);
+        assert!(down > px(0.0), "the wheel down scrolls down: {down:?}");
+
+        cx.simulate_event(wheel(-120.0, point(px(WIDTH / 2.0), px(HEIGHT * 3.0 / 4.0))));
+        draw(&page, cx);
+        let div_offset = page.read_with(cx, |page, _| page.scroll.offset().y);
+        assert_eq!(div_offset, -down, "the div and the editor follow the same delta");
     }
 
     #[gpui::test]
@@ -2965,6 +3329,23 @@ mod ui_tests {
     }
 
     // --------------------------------------------------------------- one-line fields
+
+    #[gpui::test]
+    fn password_masks_unicode_and_blocks_copy_and_cut(cx: &mut TestAppContext) {
+        cx.update(init);
+        let (view, cx) = cx.add_window_view(|_, cx| Editor::password("Password", cx));
+        focus(&view, cx);
+        cx.simulate_input("xΩ🔑");
+        paint(&view, cx);
+        view.update_in(cx, |view, window, cx| {
+            assert_eq!(view.layout.borrow().paragraph_text(0), Some("•••"));
+            assert!(view.text_for_range(0..4, &mut None, window, cx).is_none());
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("untouched".to_owned()));
+        press(&view, cx, "secondary-a secondary-c secondary-x");
+        assert_eq!(clipboard(cx), "untouched");
+        assert_eq!(text(&view, cx), "xΩ🔑");
+    }
 
     #[gpui::test]
     fn a_one_line_field_types_without_styles_or_wrapping(cx: &mut TestAppContext) {
@@ -3636,6 +4017,21 @@ mod ui_tests {
         cx.simulate_input("A");
         paint(&view, cx);
         assert_eq!(text(&view, cx), "<t<typed A>able>x\n\nbody");
+    }
+
+    #[gpui::test]
+    fn unicode_input_in_a_probe_replaces_the_selection_in_one_undo_step(cx: &mut TestAppContext) {
+        let (view, cx) = open(PROBE_NOTE, cx);
+        focus(&view, cx);
+        select(&view, cx, 1..6);
+        paint(&view, cx);
+        cx.simulate_input("🦦");
+        paint(&view, cx);
+        assert_eq!(text(&view, cx), "<<typed 🦦>>x\n\nbody");
+        assert_eq!(caret(&view, cx), "<<typed 🦦>".len());
+        press(&view, cx, "secondary-z");
+        assert_eq!(text(&view, cx), PROBE_NOTE);
+        assert_eq!(selection(&view, cx), Some(1..6));
     }
 
     /// Place 4: the block answers where a caret move may land.

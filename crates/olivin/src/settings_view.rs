@@ -12,17 +12,47 @@ use gpui::{
 };
 use olivin_core::VaultPath;
 use olivin_editor::{Editor, EditorOptions, Mode};
+use olivin_index::LinkFormat;
 use olivin_ui::{
-    FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon_button, theme,
-    theme_catalog,
+    FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_M, RADIUS_S, Theme, ThemeMode, icon,
+    icon_button, theme,
 };
 use olivin_vault::{AttachmentPlace, NewNotePlace, Trash, VaultConfig, format, now};
 
 use crate::commands::{self, Command, Hotkeys};
 use crate::named;
-use crate::palette::key_chips;
+use crate::settings;
 
-actions!(settings_view, [CloseSettings, CommitField]);
+#[path = "settings_agents.rs"]
+mod agents;
+#[path = "settings_appearance.rs"]
+mod appearance;
+#[path = "settings_editor.rs"]
+mod editor;
+#[path = "settings_features.rs"]
+mod features;
+#[path = "settings_files.rs"]
+mod files;
+#[path = "settings_general.rs"]
+mod general;
+#[path = "settings_hotkeys.rs"]
+mod hotkeys;
+#[path = "settings_interface.rs"]
+mod interface;
+#[path = "settings_kanban.rs"]
+mod kanban;
+#[path = "settings_search.rs"]
+mod search;
+#[path = "settings_tasks.rs"]
+mod tasks;
+#[path = "settings_toolbar.rs"]
+mod toolbar;
+
+pub(crate) use agents::AgentsInitial;
+#[cfg(test)]
+pub(crate) use agents::RuleList;
+
+actions!(settings_view, [CloseSettings, CommitField, EscapeSettings, FocusSearch]);
 
 /// The key context of the modal. While a key is awaited, `Capturing` is added.
 const CONTEXT: &str = "Settings";
@@ -31,14 +61,17 @@ pub(crate) const WIDTH: f32 = 860.;
 pub(crate) const HEIGHT: f32 = 600.;
 pub(crate) const MARGIN: f32 = 32.;
 const FIELD_WIDTH: f32 = 220.;
+/// The bar at the top of the right part, which holds the close button.
+const CLOSE_BAR: f32 = 44.;
 const TOGGLE: (f32, f32) = (34., 18.);
 const KNOB: f32 = 14.;
 
 /// Binds the keys of the modal. Call once at startup.
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("escape", CloseSettings, Some(IDLE)),
+        KeyBinding::new("escape", EscapeSettings, Some(IDLE)),
         KeyBinding::new("secondary-,", CloseSettings, Some(IDLE)),
+        KeyBinding::new("secondary-f", FocusSearch, Some(IDLE)),
         KeyBinding::new("enter", CommitField, Some(IDLE)),
     ]);
 }
@@ -46,56 +79,171 @@ pub fn init(cx: &mut App) {
 /// What the modal tells the workspace.
 pub(crate) enum SettingsEvent {
     Close,
+    Search(settings::Search),
     EditorMode(Mode),
     EditorOptions(EditorOptions),
     MentionsInNote(bool),
     PagePreview(bool),
     LoadWebPictures(bool),
     WebViewerLinks(bool),
+    ConfirmDelete(bool),
+    TabHeader(bool),
+    Ribbon(bool),
+    TranslucentWindow(bool),
+    StartupNotice(bool),
+    ModeInStatus(bool),
+    FileIcons(bool),
+    Toolbar(Box<crate::workspace::toolbar::Config>),
+    InlineTitle(bool),
+    FocusNewTabs(bool),
+    RibbonButton {
+        name: &'static str,
+        shown: bool,
+    },
     Theme(ThemeMode),
+    LinkFormat(LinkFormat),
+    WindowFrame(settings::WindowFrame),
+    UpdateLinks(bool),
+    UseWikilinks(bool),
+    FontSize(u32),
+    InterfaceFont(String),
+    TextFont(String),
+    MonospaceFont(String),
+    TerminalShell(String),
+    TerminalFontSize(u8),
+    AllFileTypes(bool),
+    PropertiesHidden(bool),
+    StrictLineBreaks(bool),
+    ConvertPastedHtml(bool),
+    VimKeys(bool),
+    IndentVisualWidth(u8),
+    Accent(Option<Hue>),
     DeletedFiles(Trash),
     Config(Box<VaultConfig>),
     Hotkeys(Hotkeys),
     ViewRecovery,
     ClearRecovery,
+    GitInit,
+    GitRemote(String),
+    AgentsToggled,
+    RebuildIndex,
+    /// The stored object of a feature changed (`Settings::kanban` …): the whole new object.
+    Feature(settings::Feature, serde_json::Map<String, serde_json::Value>),
 }
 
 /// What the modal starts from.
 pub(crate) struct Initial {
+    pub search: settings::Search,
+    pub ocr_dir: Option<std::path::PathBuf>,
     pub editor_mode: Mode,
     pub editor_options: EditorOptions,
     pub mentions_in_note: bool,
     pub page_preview: bool,
     pub load_web_pictures: bool,
     pub web_viewer_links: bool,
+    pub confirm_delete: bool,
+    pub tab_header: bool,
+    pub ribbon: bool,
+    pub translucent_window: bool,
+    pub startup_notice: bool,
+    pub startup_time: Option<String>,
+    pub ribbon_hidden: BTreeSet<&'static str>,
+    pub mode_in_status: bool,
+    pub file_icons: bool,
+    pub editing_toolbar: crate::workspace::toolbar::Config,
+    pub inline_title: bool,
+    pub focus_new_tabs: bool,
     pub theme: ThemeMode,
+    pub link_format: LinkFormat,
+    pub window_frame: settings::WindowFrame,
+    pub update_links: bool,
+    pub use_wikilinks: bool,
+    pub font_size: u32,
+    pub interface_font: String,
+    pub text_font: String,
+    pub monospace_font: String,
+    pub terminal_shell: String,
+    pub terminal_font_size: u8,
+    pub all_file_types: bool,
+    pub properties_hidden: bool,
+    pub strict_line_breaks: bool,
+    pub convert_pasted_html: bool,
+    pub vim_keys: bool,
+    pub indent_visual_width: u8,
     pub deleted_files: Trash,
     pub config: VaultConfig,
+    pub git_branch: Option<Result<String, olivin_vault::GitError>>,
+    pub git_origin: String,
+    /// The stored objects of the features.
+    pub features: settings::Features,
     pub hotkeys: Hotkeys,
+    pub agents: Option<AgentsInitial>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Section {
+    General,
     Editor,
+    Toolbar,
+    Search,
     Files,
     Appearance,
+    Interface,
     Hotkeys,
     Daily,
     Templates,
     Unique,
     Recovery,
+    Git,
+    Terminal,
+    Kanban,
+    Tasks,
+    TaskNotes,
+    Agents,
 }
 
-const SECTIONS: [(Section, &str, &str); 8] = [
-    (Section::Editor, "editor", "Editor"),
-    (Section::Files, "files", "Files and links"),
-    (Section::Appearance, "appearance", "Appearance"),
-    (Section::Hotkeys, "hotkeys", "Hotkeys"),
-    (Section::Daily, "daily", "Daily notes"),
-    (Section::Templates, "templates", "Templates"),
-    (Section::Unique, "unique", "Unique notes"),
-    (Section::Recovery, "recovery", "File recovery"),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Group {
+    Options,
+    CoreFeatures,
+}
+
+type SectionEntry = (Section, &'static str, &'static str, IconName, Group);
+const SECTIONS: [SectionEntry; 18] = [
+    (Section::General, "general", "General", IconName::Info, Group::Options),
+    (Section::Editor, "editor", "Editor", IconName::Edit, Group::Options),
+    (Section::Toolbar, "editing-toolbar", "Editing toolbar", IconName::Bold, Group::Options),
+    (Section::Search, "search", "Search", IconName::Search, Group::Options),
+    (Section::Files, "files", "Files and links", IconName::Files, Group::Options),
+    (Section::Appearance, "appearance", "Appearance", IconName::ColorMode, Group::Options),
+    (Section::Interface, "interface", "Interface", IconName::Window, Group::Options),
+    (Section::Hotkeys, "hotkeys", "Hotkeys", IconName::Code, Group::Options),
+    (Section::Agents, "agents", "Agents", IconName::CircuitBoard, Group::Options),
+    (Section::Daily, "daily", "Daily notes", IconName::Calendar, Group::CoreFeatures),
+    (Section::Templates, "templates", "Templates", IconName::Copy, Group::CoreFeatures),
+    (Section::Unique, "unique", "Unique notes", IconName::NewFile, Group::CoreFeatures),
+    (Section::Recovery, "recovery", "File recovery", IconName::History, Group::CoreFeatures),
+    (Section::Git, "git", "Git", IconName::GitMerge, Group::CoreFeatures),
+    (Section::Terminal, "terminal", "Terminal", IconName::Terminal, Group::CoreFeatures),
+    (Section::Kanban, "kanban", "Kanban", IconName::Layout, Group::CoreFeatures),
+    (Section::Tasks, "tasks", "Tasks", IconName::Checklist, Group::CoreFeatures),
+    (Section::TaskNotes, "task-notes", "Task notes", IconName::Tasklist, Group::CoreFeatures),
 ];
+
+pub(crate) enum Item {
+    /// Starts a new card; the text stands above it.
+    Heading(&'static str),
+    /// One setting. `key` names it: `settings-row-<key>` is its selector.
+    Row { key: &'static str, title: &'static str, help: &'static str, control: AnyElement },
+    /// What is no row: the list of hotkeys with its filter, the blocks of the page "Agents".
+    Custom(AnyElement),
+}
+
+impl Item {
+    fn row(key: &'static str, title: &'static str, help: &'static str, control: impl IntoElement) -> Self {
+        Self::Row { key, title, help, control: control.into_any_element() }
+    }
+}
 
 /// A text field of the modal.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -103,6 +251,12 @@ pub(crate) enum FieldId {
     NewFolder,
     AttachFolder,
     AttachSub,
+    ExcludedFiles,
+    InterfaceFont,
+    TextFont,
+    MonospaceFont,
+    TerminalShell,
+    TerminalFontSize,
     DailyFormat,
     DailyFolder,
     DailyTemplate,
@@ -114,13 +268,26 @@ pub(crate) enum FieldId {
     UniqueTemplate,
     RecoveryEvery,
     RecoveryKeep,
+    GitRemote,
+    GitAutoMinutes,
+    GitMessage,
+    Weight(&'static str),
+    Downranked,
     Filter,
+    Search,
 }
 
-const FIELDS: [FieldId; 15] = [
+const FIELDS: [FieldId; 26] = [
+    FieldId::Downranked,
     FieldId::NewFolder,
     FieldId::AttachFolder,
     FieldId::AttachSub,
+    FieldId::ExcludedFiles,
+    FieldId::InterfaceFont,
+    FieldId::TextFont,
+    FieldId::MonospaceFont,
+    FieldId::TerminalShell,
+    FieldId::TerminalFontSize,
     FieldId::DailyFormat,
     FieldId::DailyFolder,
     FieldId::DailyTemplate,
@@ -132,7 +299,11 @@ const FIELDS: [FieldId; 15] = [
     FieldId::UniqueTemplate,
     FieldId::RecoveryEvery,
     FieldId::RecoveryKeep,
+    FieldId::GitRemote,
+    FieldId::GitAutoMinutes,
+    FieldId::GitMessage,
     FieldId::Filter,
+    FieldId::Search,
 ];
 
 impl FieldId {
@@ -142,6 +313,12 @@ impl FieldId {
             Self::NewFolder => ("new-folder", "Folder, e.g. Inbox"),
             Self::AttachFolder => ("attachments-folder", "Folder, e.g. Files"),
             Self::AttachSub => ("attachments-sub", "Name, e.g. attachments"),
+            Self::ExcludedFiles => ("excluded-files", "Archive, Projects/Old"),
+            Self::InterfaceFont => ("interface-font", "Default"),
+            Self::TextFont => ("text-font", "Default"),
+            Self::MonospaceFont => ("monospace-font", "Default"),
+            Self::TerminalShell => ("terminal-shell", "User's shell"),
+            Self::TerminalFontSize => ("terminal-font-size", "13"),
             Self::DailyFormat => ("daily-format", "YYYY-MM-DD"),
             Self::DailyFolder => ("daily-folder", "Vault folder"),
             Self::DailyTemplate => ("daily-template", "No template"),
@@ -153,8 +330,18 @@ impl FieldId {
             Self::UniqueTemplate => ("unique-template", "No template"),
             Self::RecoveryEvery => ("recovery-every", "Minutes"),
             Self::RecoveryKeep => ("recovery-keep", "Days"),
+            Self::GitRemote => ("git-remote", "No remote"),
+            Self::GitAutoMinutes => ("git-auto-minutes", "Minutes"),
+            Self::GitMessage => ("git-message", "Notes {{date}} {{time}}"),
+            Self::Weight(key) => (key, "0–20"),
+            Self::Downranked => ("downranked", ""),
             Self::Filter => ("filter", "Filter"),
+            Self::Search => ("search", "Search settings…"),
         }
+    }
+
+    fn is_saved(self) -> bool {
+        !matches!(self, Self::Filter | Self::Search)
     }
 
     /// Whether the text is a date format, and so has a line under it with today in it.
@@ -206,6 +393,7 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
             AttachmentPlace::Subfolder(name) => name.clone(),
             _ => String::new(),
         },
+        FieldId::ExcludedFiles => config.excluded.join(", "),
         FieldId::DailyFormat => config.daily.format.clone(),
         FieldId::DailyFolder => path(&config.daily.folder),
         FieldId::DailyTemplate => path(&config.daily.template),
@@ -217,7 +405,18 @@ fn text_of(id: FieldId, config: &VaultConfig) -> String {
         FieldId::UniqueTemplate => path(&config.unique.template),
         FieldId::RecoveryEvery => config.recovery.every_minutes.to_string(),
         FieldId::RecoveryKeep => config.recovery.keep_days.to_string(),
-        FieldId::Filter => String::new(),
+        FieldId::GitAutoMinutes => config.git.auto_minutes.to_string(),
+        FieldId::GitMessage => config.git.message.clone(),
+        FieldId::InterfaceFont
+        | FieldId::TextFont
+        | FieldId::MonospaceFont
+        | FieldId::GitRemote
+        | FieldId::Filter
+        | FieldId::TerminalShell
+        | FieldId::TerminalFontSize
+        | FieldId::Weight(_)
+        | FieldId::Downranked
+        | FieldId::Search => String::new(),
     }
 }
 
@@ -235,6 +434,16 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::AttachSub => {
             set(path(), |name| config.attachments = AttachmentPlace::Subfolder(name.as_str().to_string()))
         }
+        FieldId::ExcludedFiles => {
+            let mut seen = std::collections::BTreeSet::new();
+            config.excluded = text
+                .split(',')
+                .map(|entry| entry.replace('\\', "/"))
+                .map(|entry| entry.trim_matches(|c: char| c == '/' || c.is_whitespace()).to_owned())
+                .filter(|entry| !entry.is_empty() && seen.insert(entry.clone()))
+                .collect();
+            true
+        }
         FieldId::DailyFormat => set(format(), |format| config.daily.format = format),
         FieldId::DailyFolder => set(optional(), |folder| config.daily.folder = folder),
         FieldId::DailyTemplate => set(optional(), |template| config.daily.template = template),
@@ -246,7 +455,21 @@ fn apply(id: FieldId, text: &str, config: &mut VaultConfig) -> bool {
         FieldId::UniqueTemplate => set(optional(), |template| config.unique.template = template),
         FieldId::RecoveryEvery => set(count(), |count| config.recovery.every_minutes = count),
         FieldId::RecoveryKeep => set(count(), |count| config.recovery.keep_days = count),
-        FieldId::Filter => true,
+        FieldId::GitAutoMinutes => set(text.parse::<u32>().ok(), |minutes| config.git.auto_minutes = minutes),
+        FieldId::GitMessage => {
+            config.git.message = format().unwrap_or_else(|| olivin_vault::GitSync::default().message);
+            true
+        }
+        FieldId::InterfaceFont
+        | FieldId::TextFont
+        | FieldId::MonospaceFont
+        | FieldId::GitRemote
+        | FieldId::Filter
+        | FieldId::TerminalShell
+        | FieldId::TerminalFontSize
+        | FieldId::Weight(_)
+        | FieldId::Downranked
+        | FieldId::Search => true,
     }
 }
 
@@ -291,6 +514,11 @@ pub(crate) struct HotRow {
 }
 
 pub(crate) struct SettingsView {
+    sections_scroll: gpui::ScrollHandle,
+    body_scroll: gpui::ScrollHandle,
+    search: settings::Search,
+    ocr_dir: Option<std::path::PathBuf>,
+    download: search::Download,
     focus: FocusHandle,
     /// Takes the focus while a key is awaited.
     capture: FocusHandle,
@@ -301,8 +529,33 @@ pub(crate) struct SettingsView {
     page_preview: bool,
     load_web_pictures: bool,
     web_viewer_links: bool,
+    confirm_delete: bool,
+    tab_header: bool,
+    ribbon: bool,
+    translucent_window: bool,
+    startup_notice: bool,
+    startup_time: Option<String>,
+    ribbon_hidden: BTreeSet<&'static str>,
+    mode_in_status: bool,
+    file_icons: bool,
+    toolbar: toolbar::Page,
+    inline_title: bool,
+    focus_new_tabs: bool,
     theme: ThemeMode,
+    link_format: LinkFormat,
+    window_frame: settings::WindowFrame,
+    update_links: bool,
+    use_wikilinks: bool,
+    font_size: u32,
+    all_file_types: bool,
+    properties_hidden: bool,
+    strict_line_breaks: bool,
+    convert_pasted_html: bool,
+    vim_keys: bool,
+    indent_visual_width: u8,
     config: VaultConfig,
+    git_branch: Option<Result<String, olivin_vault::GitError>>,
+    git_origin: String,
     hotkeys: Hotkeys,
     new_place: Place,
     attachment_place: Place,
@@ -313,6 +566,13 @@ pub(crate) struct SettingsView {
     /// The command whose key is awaited.
     waiting: Option<&'static str>,
     confirm_clear: bool,
+    agents: Option<agents::AgentsSection>,
+    /// The stored objects of the features (`feature`, `set_feature`).
+    features: settings::Features,
+    /// The state of the page "Kanban" (`settings_kanban.rs`).
+    kanban_page: kanban::Page,
+    /// The state of the pages "Tasks" and "Task notes" (`settings_tasks.rs`).
+    tasks_page: tasks::Page,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -328,14 +588,40 @@ impl SettingsView {
     pub(crate) fn new(initial: Initial, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let mut fields = Vec::new();
-        for id in FIELDS {
-            let text = text_of(id, &initial.config);
-            let editor = cx.new(|cx| Editor::single_line(text, id.name().1, cx));
+        let weights = settings::WEIGHTS.map(|weight| FieldId::Weight(weight.key));
+        for id in FIELDS.into_iter().chain(weights) {
+            let text = match id {
+                FieldId::Weight(key) => search::weight_text(initial.search.weights, key),
+                FieldId::Downranked => initial.search.boosts.downranked.join("\n"),
+                FieldId::InterfaceFont => initial.interface_font.clone(),
+                FieldId::TextFont => initial.text_font.clone(),
+                FieldId::MonospaceFont => initial.monospace_font.clone(),
+                FieldId::TerminalShell => initial.terminal_shell.clone(),
+                FieldId::TerminalFontSize => initial.terminal_font_size.to_string(),
+                FieldId::GitRemote => initial.git_origin.clone(),
+                _ => text_of(id, &initial.config),
+            };
+            let editor = cx.new(|cx| {
+                if id == FieldId::Downranked {
+                    let mut editor = Editor::new(text, cx);
+                    editor.set_mode(Mode::Source, cx);
+                    editor
+                } else {
+                    Editor::single_line(text, id.name().1, cx)
+                }
+            });
             let handle = editor.read(cx).focus_handle(cx);
             // The preview and the border follow the field.
             subscriptions.push(cx.observe(&editor, |_, _, cx| cx.notify()));
             subscriptions.push(cx.on_focus(&handle, window, |_, _, cx| cx.notify()));
-            if id != FieldId::Filter {
+            if id == FieldId::Downranked {
+                // Enter inserts a line in this editor rather than committing the field.
+                subscriptions.push(cx.subscribe(&editor, move |this, _, event, cx| {
+                    if matches!(event, olivin_editor::EditorEvent::Changed) {
+                        this.commit(id, cx);
+                    }
+                }));
+            } else if id.is_saved() {
                 subscriptions.push(cx.on_blur(&handle, window, move |this, _, cx| this.commit(id, cx)));
             }
             fields.push((id, editor));
@@ -343,25 +629,78 @@ impl SettingsView {
         Self {
             focus: cx.focus_handle(),
             capture: cx.focus_handle(),
-            section: Section::Editor,
+            sections_scroll: gpui::ScrollHandle::new(),
+            body_scroll: gpui::ScrollHandle::new(),
+            section: Section::General,
+            search: initial.search,
+            ocr_dir: initial.ocr_dir,
+            download: search::Download::Idle,
             editor_mode: initial.editor_mode,
             editor_options: initial.editor_options,
             mentions_in_note: initial.mentions_in_note,
             page_preview: initial.page_preview,
             load_web_pictures: initial.load_web_pictures,
             web_viewer_links: initial.web_viewer_links,
+            confirm_delete: initial.confirm_delete,
+            tab_header: initial.tab_header,
+            ribbon: initial.ribbon,
+            translucent_window: initial.translucent_window,
+            startup_notice: initial.startup_notice,
+            startup_time: initial.startup_time,
+            ribbon_hidden: initial.ribbon_hidden,
+            mode_in_status: initial.mode_in_status,
+            file_icons: initial.file_icons,
+            toolbar: toolbar::Page::new(initial.editing_toolbar, cx),
+            inline_title: initial.inline_title,
+            focus_new_tabs: initial.focus_new_tabs,
             theme: initial.theme,
+            link_format: initial.link_format,
+            window_frame: initial.window_frame,
+            update_links: initial.update_links,
+            use_wikilinks: initial.use_wikilinks,
+            font_size: initial.font_size,
+            all_file_types: initial.all_file_types,
+            properties_hidden: initial.properties_hidden,
+            strict_line_breaks: initial.strict_line_breaks,
+            convert_pasted_html: initial.convert_pasted_html,
+            vim_keys: initial.vim_keys,
+            indent_visual_width: initial.indent_visual_width,
             new_place: new_place(&initial.config),
             attachment_place: attachment_place(&initial.config),
             deleted_files: initial.deleted_files,
             config: initial.config,
+            git_branch: initial.git_branch,
+            git_origin: initial.git_origin,
             hotkeys: initial.hotkeys,
             fields,
             errors: BTreeSet::new(),
             waiting: None,
             confirm_clear: false,
+            agents: initial.agents.map(|init| agents::AgentsSection::new(init, window, cx)),
+            kanban_page: kanban::Page::new(&initial.features, window, cx),
+            tasks_page: tasks::Page::new(&initial.features, window, cx),
+            features: initial.features,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// The stored object of a feature, as the page shows it.
+    pub(crate) fn feature(&self, feature: settings::Feature) -> &serde_json::Map<String, serde_json::Value> {
+        self.features.get(feature)
+    }
+
+    /// Sets one value of a feature's object and sends the whole object to the workspace, which stores it.
+    pub(crate) fn set_feature(
+        &mut self,
+        feature: settings::Feature,
+        key: &str,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let object = self.features.get_mut(feature);
+        object.insert(key.to_owned(), value);
+        cx.emit(SettingsEvent::Feature(feature, object.clone()));
+        cx.notify();
     }
 
     fn editor(&self, id: FieldId) -> Option<&Entity<Editor>> {
@@ -372,10 +711,92 @@ impl SettingsView {
         self.editor(id).map(|editor| editor.read(cx).text().to_string()).unwrap_or_default()
     }
 
+    pub(crate) fn sync_git_enabled(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.config.git.on = on;
+        cx.notify();
+    }
+
+    pub(crate) fn update_git(
+        &mut self,
+        branch: Option<Result<String, olivin_vault::GitError>>,
+        origin: &str,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_branch = branch;
+        if self.git_origin != origin
+            && self.text(FieldId::GitRemote, cx) == self.git_origin
+            && let Some(editor) = self.editor(FieldId::GitRemote)
+        {
+            editor.update(cx, |editor, cx| editor.set_text(origin.to_owned(), cx));
+        }
+        self.git_origin = origin.to_owned();
+        cx.notify();
+    }
+
+    pub(crate) fn reject_busy_git_remote(&mut self, submitted: &str, cx: &mut Context<Self>) {
+        let id = FieldId::GitRemote;
+        if self.text(id, cx).trim() == submitted {
+            let origin = self.git_origin.clone();
+            self.sync_field(id, &origin, cx);
+            self.errors.insert(id);
+            cx.notify();
+        }
+    }
+
     /// Writes what the field says, when the type can hold it; marks the field when not.
     fn commit(&mut self, id: FieldId, cx: &mut Context<Self>) {
+        if !id.is_saved() {
+            return;
+        }
+        let text = self.text(id, cx);
+        if matches!(id, FieldId::Weight(_) | FieldId::Downranked) {
+            return self.commit_search(id, &text, cx);
+        }
+        if id == FieldId::GitRemote {
+            let url = text.trim();
+            if url != self.git_origin {
+                self.errors.remove(&id);
+                cx.emit(SettingsEvent::GitRemote(url.to_owned()));
+                cx.notify();
+            }
+            return;
+        }
+        if id == FieldId::TerminalFontSize {
+            if let Ok(size) = text.trim().parse::<u8>()
+                && size > 0
+            {
+                self.errors.remove(&id);
+                self.sync_field(id, &size.to_string(), cx);
+                cx.emit(SettingsEvent::TerminalFontSize(size));
+            } else {
+                self.errors.insert(id);
+            }
+            cx.notify();
+            return;
+        }
+        let text_event: Option<fn(String) -> SettingsEvent> = match id {
+            FieldId::InterfaceFont => Some(SettingsEvent::InterfaceFont),
+            FieldId::TextFont => Some(SettingsEvent::TextFont),
+            FieldId::MonospaceFont => Some(SettingsEvent::MonospaceFont),
+            FieldId::TerminalShell => Some(SettingsEvent::TerminalShell),
+            _ => None,
+        };
+        if let Some(event) = text_event {
+            let value = text.trim().to_owned();
+            self.sync_field(id, &value, cx);
+            cx.emit(event(value));
+            return;
+        }
         let mut config = self.config.clone();
-        if apply(id, &self.text(id, cx), &mut config) {
+        if apply(id, &text, &mut config) {
+            if id == FieldId::ExcludedFiles
+                && let Some(editor) = self.editor(id)
+            {
+                let cleaned = text_of(id, &config);
+                if text != cleaned {
+                    editor.update(cx, |editor, cx| editor.set_text(cleaned, cx));
+                }
+            }
             self.errors.remove(&id);
             self.follow(id);
             self.store(config, cx);
@@ -386,11 +807,23 @@ impl SettingsView {
     }
 
     /// Commits the field that has the focus: leaving a field writes it.
-    fn commit_focused(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn commit_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focused = self.fields.iter().find(|(_, editor)| editor.read(cx).focus_handle(cx).is_focused(window));
         if let Some(id) = focused.map(|(id, _)| *id) {
             self.commit(id, cx);
+            return;
         }
+        self.commit_focused_agent_name(window, cx);
+    }
+
+    /// Commits on Enter: a vault field, a profile name, or a new agent rule.
+    fn commit_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.fields.iter().find(|(_, editor)| editor.read(cx).focus_handle(cx).is_focused(window));
+        if let Some(id) = focused.map(|(id, _)| *id) {
+            self.commit(id, cx);
+            return;
+        }
+        self.commit_focused_agent_enter(window, cx);
     }
 
     fn store(&mut self, config: VaultConfig, cx: &mut Context<Self>) {
@@ -407,18 +840,45 @@ impl SettingsView {
         self.store(config, cx);
     }
 
-    fn close(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
         cx.emit(SettingsEvent::Close);
     }
 
-    fn open(&mut self, section: Section, window: &Window, cx: &mut Context<Self>) {
+    fn clear_search(&self, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor(FieldId::Search).filter(|editor| !editor.read(cx).text().is_empty()) {
+            editor.update(cx, |editor, cx| editor.set_text(String::new(), cx));
+        }
+    }
+
+    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.text(FieldId::Search, cx).is_empty() {
+            self.close(window, cx);
+        } else {
+            self.commit_focused(window, cx);
+            self.clear_search(cx);
+            self.focus_search(window, cx);
+        }
+    }
+
+    fn focus_search(&self, window: &mut Window, cx: &App) {
+        if let Some(editor) = self.editor(FieldId::Search) {
+            window.focus(&editor.read(cx).focus_handle(cx));
+        }
+    }
+
+    pub(crate) fn open(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_focused(window, cx);
+        self.clear_search(cx);
         if self.section != section {
             self.confirm_clear = false;
+            self.clear_agent_confirm_remove();
         }
         self.section = section;
         self.waiting = None;
+        if section == Section::Agents {
+            self.reload_agents(window, cx);
+        }
         cx.notify();
     }
 
@@ -472,6 +932,37 @@ impl SettingsView {
         cx.notify();
     }
 
+    pub(crate) fn sync_note_settings(&mut self, settings: &settings::Settings, cx: &mut Context<Self>) {
+        self.link_format = settings.link_format;
+        self.update_links = settings.update_links;
+        self.use_wikilinks = settings.use_wikilinks;
+        self.font_size = settings.font_size;
+        self.properties_hidden = settings.properties_hidden;
+        self.strict_line_breaks = settings.strict_line_breaks;
+        self.convert_pasted_html = settings.convert_pasted_html;
+        self.vim_keys = settings.vim_keys;
+        self.indent_visual_width = settings.indent_visual_width;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_field(&mut self, id: FieldId, value: &str, cx: &mut Context<Self>) {
+        if let Some(editor) = self.editor(id)
+            && editor.read(cx).text() != value
+        {
+            editor.update(cx, |editor, cx| editor.set_text(value.to_owned(), cx));
+        }
+    }
+
+    pub(crate) fn sync_all_file_types(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.all_file_types = show;
+        cx.notify();
+    }
+
+    pub(crate) fn sync_inline_title(&mut self, show: bool, cx: &mut Context<Self>) {
+        self.inline_title = show;
+        cx.notify();
+    }
+
     fn set_deleted_files(&mut self, trash: Trash, cx: &mut Context<Self>) {
         self.deleted_files = trash;
         cx.emit(SettingsEvent::DeletedFiles(trash));
@@ -499,6 +990,24 @@ impl SettingsView {
     fn toggle_web_viewer_links(&mut self, cx: &mut Context<Self>) {
         self.web_viewer_links = !self.web_viewer_links;
         cx.emit(SettingsEvent::WebViewerLinks(self.web_viewer_links));
+        cx.notify();
+    }
+
+    fn toggle_confirm_delete(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete = !self.confirm_delete;
+        cx.emit(SettingsEvent::ConfirmDelete(self.confirm_delete));
+        cx.notify();
+    }
+
+    fn toggle_tab_header(&mut self, cx: &mut Context<Self>) {
+        self.tab_header = !self.tab_header;
+        cx.emit(SettingsEvent::TabHeader(self.tab_header));
+        cx.notify();
+    }
+
+    fn toggle_ribbon(&mut self, cx: &mut Context<Self>) {
+        self.ribbon = !self.ribbon;
+        cx.emit(SettingsEvent::Ribbon(self.ribbon));
         cx.notify();
     }
 
@@ -543,28 +1052,6 @@ impl SettingsView {
         }
     }
 
-    /// The commands the filter leaves, by title or by key, with their keys.
-    fn hot_rows(&self, cx: &App) -> Vec<HotRow> {
-        let filter = self.text(FieldId::Filter, cx).trim().to_lowercase();
-        let keys: Vec<_> =
-            commands::all().iter().map(|command| (command, commands::key_of(command, &self.hotkeys))).collect();
-        let same = |a: &str, b: &str| key_chips(a) == key_chips(b);
-        keys.iter()
-            .filter(|(command, key)| {
-                command.title.to_lowercase().contains(&filter)
-                    || key.as_deref().is_some_and(|key| key.to_lowercase().contains(&filter))
-            })
-            .map(|(command, key)| HotRow {
-                id: command.id,
-                title: command.title,
-                clash: key.as_deref().is_some_and(|key| {
-                    keys.iter().filter(|(_, other)| other.as_deref().is_some_and(|other| same(key, other))).count() > 1
-                }),
-                key: key.clone(),
-            })
-            .collect()
-    }
-
     /// A plain button; the chosen one is `accent_text` on `control`.
     fn button(
         &self,
@@ -594,7 +1081,7 @@ impl SettingsView {
         &self,
         key: &str,
         on: bool,
-        click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
+        click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = theme(cx);
@@ -614,7 +1101,7 @@ impl SettingsView {
             } else {
                 theme.text_muted
             }))
-            .on_click(cx.listener(move |this, _, _, cx| click(this, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| click(this, window, cx)))
     }
 
     fn editor_switch(
@@ -627,7 +1114,7 @@ impl SettingsView {
         self.switch(
             key,
             *option(&mut options),
-            move |this, cx| {
+            move |this, _, cx| {
                 let flag = option(&mut this.editor_options);
                 *flag = !*flag;
                 cx.emit(SettingsEvent::EditorOptions(this.editor_options));
@@ -649,7 +1136,11 @@ impl SettingsView {
         } else {
             theme.border
         };
-        named(div(), format!("settings-field-{}", id.name().0))
+        let prefix = match id {
+            FieldId::InterfaceFont | FieldId::TextFont | FieldId::MonospaceFont | FieldId::GitRemote => "settings",
+            _ => "settings-field",
+        };
+        let field = named(div(), format!("{prefix}-{}", id.name().0))
             .flex()
             .items_center()
             .w(px(FIELD_WIDTH))
@@ -659,7 +1150,27 @@ impl SettingsView {
             .bg(theme.background)
             .border_1()
             .border_color(border)
-            .children(self.editor(id).cloned())
+            .when_else(
+                id == FieldId::Search,
+                |field| {
+                    field
+                        .gap_2()
+                        .child(icon(IconName::Search).size(px(16.)).flex_shrink_0().text_color(theme.text_muted))
+                        .child(div().flex_1().min_w(px(0.)).h_full().children(self.editor(id).cloned()))
+                },
+                |field| field.children(self.editor(id).cloned()),
+            );
+        if id == FieldId::GitRemote && self.errors.contains(&id) {
+            div().id("git-remote-with-error").flex().flex_col().gap_1().child(field).child(
+                named(div(), "settings-git-remote-error")
+                    .w(px(FIELD_WIDTH))
+                    .text_size(FONT_UI_SMALLER)
+                    .text_color(theme.error)
+                    .child("Git is busy. Remote not changed."),
+            )
+        } else {
+            field
+        }
     }
 
     /// What today looks like in the date format typed in the field.
@@ -687,407 +1198,133 @@ impl SettingsView {
             .into_any_element()
     }
 
-    fn rows(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = theme(cx).clone();
-        let row = |title: &'static str, help: &'static str, control: AnyElement| -> AnyElement {
-            settings_row(title, help, control, &theme)
-        };
-        let group = |buttons: Vec<Stateful<Div>>| div().flex().flex_wrap().justify_end().gap_1().children(buttons);
-        let stack = |buttons: Div, field: Option<Stateful<Div>>| {
-            div().flex().flex_col().items_end().gap_2().child(buttons).children(field).into_any_element()
-        };
-        match self.section {
-            Section::Editor => {
-                let mode = self.editor_mode;
-                let buttons = vec![
-                    self.button(
-                        "settings-mode-live",
-                        "Live Preview",
-                        mode == Mode::LivePreview,
-                        |this, _, cx| this.set_mode(Mode::LivePreview, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-mode-source",
-                        "Source",
-                        mode == Mode::Source,
-                        |this, _, cx| this.set_mode(Mode::Source, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-mode-reading",
-                        "Reading",
-                        mode == Mode::Reading,
-                        |this, _, cx| this.set_mode(Mode::Reading, cx),
-                        cx,
-                    ),
-                ];
-                vec![
-                    row(
-                        "Default editing mode",
-                        "How notes open: Live Preview hides the Markdown, Source shows all of it.",
-                        group(buttons).into_any_element(),
-                    ),
-                    row(
-                        "Linked mentions in the note",
-                        "Show the blocks that link to a note below its text.",
-                        self.switch(
-                            "settings-mentions",
-                            self.mentions_in_note,
-                            |this, cx| this.toggle_mentions(cx),
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    row(
-                        "Page preview",
-                        "Show what a link leads to when the pointer rests on it (in Live Preview and Source with the secondary key down).",
-                        self.switch(
-                            "settings-page-preview",
-                            self.page_preview,
-                            |this, cx| this.toggle_page_preview(cx),
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                    row(
-                        "Readable line length",
-                        "Keep the text column narrow even in a wide window.",
-                        self.editor_switch("settings-readable-line-length", |o| &mut o.readable_line_length, cx),
-                    ),
-                    row(
-                        "Show line numbers",
-                        "Number the source lines to the left of the text while editing.",
-                        self.editor_switch("settings-line-numbers", |o| &mut o.line_numbers, cx),
-                    ),
-                    row(
-                        "Show indentation guides",
-                        "Draw a vertical line from each parent item to its nested items.",
-                        self.editor_switch("settings-indentation-guides", |o| &mut o.indentation_guides, cx),
-                    ),
-                    row(
-                        "Auto-pair brackets",
-                        "Close brackets and quotes as you type or wrap selected text in them.",
-                        self.editor_switch("settings-pair-brackets", |o| &mut o.pair_brackets, cx),
-                    ),
-                    row(
-                        "Auto-pair Markdown syntax",
-                        "Wrap selected text in Markdown marks and close backticks as you type.",
-                        self.editor_switch("settings-pair-markdown", |o| &mut o.pair_markdown, cx),
-                    ),
-                ]
-            }
-            Section::Files => {
-                let place = self.new_place;
-                let new = vec![
-                    self.button(
-                        "settings-new-vault",
-                        "Vault folder",
-                        place == Place::Vault,
-                        |this, _, cx| this.choose_new(Place::Vault, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-new-same",
-                        "Same folder as current file",
-                        place == Place::Same,
-                        |this, _, cx| this.choose_new(Place::Same, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-new-folder",
-                        "A folder",
-                        place == Place::Folder,
-                        |this, _, cx| this.choose_new(Place::Folder, cx),
-                        cx,
-                    ),
-                ];
-                let place = self.attachment_place;
-                let attachments = vec![
-                    self.button(
-                        "settings-attachments-vault",
-                        "Vault folder",
-                        place == Place::Vault,
-                        |this, _, cx| this.choose_attachments(Place::Vault, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-attachments-same",
-                        "Same folder as current file",
-                        place == Place::Same,
-                        |this, _, cx| this.choose_attachments(Place::Same, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-attachments-sub",
-                        "Subfolder under current folder",
-                        place == Place::Sub,
-                        |this, _, cx| this.choose_attachments(Place::Sub, cx),
-                        cx,
-                    ),
-                    self.button(
-                        "settings-attachments-folder",
-                        "A folder",
-                        place == Place::Folder,
-                        |this, _, cx| this.choose_attachments(Place::Folder, cx),
-                        cx,
-                    ),
-                ];
-                let new_field = (self.new_place == Place::Folder).then(|| self.field(FieldId::NewFolder, window, cx));
-                let attachment_field = match self.attachment_place {
-                    Place::Sub => Some(self.field(FieldId::AttachSub, window, cx)),
-                    Place::Folder => Some(self.field(FieldId::AttachFolder, window, cx)),
-                    _ => None,
-                };
-                let deleted = [
-                    ("settings-deleted-vault", "Olivine trash (.trash folder)", Trash::Vault),
-                    ("settings-deleted-system", "System trash", Trash::System),
-                    ("settings-deleted-permanent", "Permanently delete", Trash::Permanent),
-                ]
-                .into_iter()
-                .map(|(key, label, trash)| {
-                    self.button(
-                        key,
-                        label,
-                        self.deleted_files == trash,
-                        move |this, _, cx| this.set_deleted_files(trash, cx),
-                        cx,
-                    )
-                })
-                .collect::<Vec<_>>();
-                vec![
-                    row("Default location for new notes", "Where a new note is made.", stack(group(new), new_field)),
-                    row(
-                        "Default location for new attachments",
-                        "Where pasted and dropped files are put.",
-                        stack(group(attachments), attachment_field),
-                    ),
-                    row("Deleted files", "Where a deleted file goes.", group(deleted).into_any_element()),
-                    row(
-                        "Load pictures from the web",
-                        "The server of a picture learns that the note was opened.",
-                        self.switch("settings-web-pictures", self.load_web_pictures, Self::toggle_web_pictures, cx)
-                            .into_any_element(),
-                    ),
-                    row(
-                        "Open web links in the web viewer",
-                        "Open web pages in a tab instead of in the default browser.",
-                        self.switch(
-                            "settings-web-viewer-links",
-                            self.web_viewer_links,
-                            Self::toggle_web_viewer_links,
-                            cx,
-                        )
-                        .into_any_element(),
-                    ),
-                ]
-            }
-            Section::Appearance => {
-                let catalog = theme_catalog(cx);
-                let modes: Vec<_> = catalog.names().map(|name| catalog.mode(name)).collect();
-                std::iter::once(ThemeMode::System)
-                    .chain(modes)
-                    .map(|mode| {
-                        let name = mode.as_str();
-                        let key = format!("settings-theme-{name}");
-                        let label = if mode == ThemeMode::System { "System" } else { name }.to_owned();
-                        self.button(
-                            &key,
-                            label,
-                            self.theme == mode,
-                            move |this, _, cx| this.set_theme(mode.clone(), cx),
-                            cx,
-                        )
-                        .w_full()
-                        .h(px(36.))
-                        .flex()
-                        .items_center()
-                        .into_any_element()
-                    })
-                    .collect()
-            }
-            Section::Hotkeys => self.hotkey_rows(window, cx),
-            Section::Daily => vec![
-                row(
-                    "Date format",
-                    "How the name of a daily note is written.",
-                    self.field_with_preview(FieldId::DailyFormat, window, cx),
-                ),
-                row(
-                    "New file location",
-                    "The folder daily notes are made in.",
-                    self.field_with_preview(FieldId::DailyFolder, window, cx),
-                ),
-                row(
-                    "Template file location",
-                    "The note a new daily note starts from.",
-                    self.field_with_preview(FieldId::DailyTemplate, window, cx),
-                ),
-                row(
-                    "Open daily note on startup",
-                    "Open today's note when the vault opens.",
-                    self.switch(
-                        "settings-daily-open",
-                        self.config.daily.open_at_start,
-                        |this, cx| this.write(|config| config.daily.open_at_start = !config.daily.open_at_start, cx),
-                        cx,
-                    )
-                    .into_any_element(),
-                ),
-            ],
-            Section::Templates => vec![
-                row(
-                    "Template folder location",
-                    "The folder the templates are in.",
-                    self.field_with_preview(FieldId::TemplateFolder, window, cx),
-                ),
-                row(
-                    "Date format",
-                    "How a template writes the date.",
-                    self.field_with_preview(FieldId::TemplateDate, window, cx),
-                ),
-                row(
-                    "Time format",
-                    "How a template writes the time.",
-                    self.field_with_preview(FieldId::TemplateTime, window, cx),
-                ),
-            ],
-            Section::Unique => vec![
-                row(
-                    "Format",
-                    "How the name of a unique note is written.",
-                    self.field_with_preview(FieldId::UniqueFormat, window, cx),
-                ),
-                row(
-                    "Folder",
-                    "The folder unique notes are made in. Empty: where new notes go.",
-                    self.field_with_preview(FieldId::UniqueFolder, window, cx),
-                ),
-                row(
-                    "Template",
-                    "The note a new unique note starts from.",
-                    self.field_with_preview(FieldId::UniqueTemplate, window, cx),
-                ),
-            ],
-            Section::Recovery => vec![
-                row(
-                    "Snapshots",
-                    "Keep copies of notes while you work.",
-                    self.switch(
-                        "settings-recovery-on",
-                        self.config.recovery.on,
-                        |this, cx| this.write(|config| config.recovery.on = !config.recovery.on, cx),
-                        cx,
-                    )
-                    .into_any_element(),
-                ),
-                row(
-                    "Snapshot interval",
-                    "Minutes between two snapshots of a note.",
-                    self.field_with_preview(FieldId::RecoveryEvery, window, cx),
-                ),
-                row(
-                    "History length",
-                    "Days a snapshot is kept.",
-                    self.field_with_preview(FieldId::RecoveryKeep, window, cx),
-                ),
-                row(
-                    "Snapshot history",
-                    "View or clear this vault’s snapshots.",
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(self.button(
-                            "settings-recovery-view",
-                            "View",
-                            false,
-                            |this, window, cx| {
-                                this.commit_focused(window, cx);
-                                cx.emit(SettingsEvent::ViewRecovery);
-                            },
-                            cx,
-                        ))
-                        .child(self.button(
-                            if self.confirm_clear { "settings-recovery-confirm" } else { "settings-recovery-clear" },
-                            if self.confirm_clear { "Clear all snapshots?" } else { "Clear" },
-                            self.confirm_clear,
-                            |this, _, cx| {
-                                if this.confirm_clear {
-                                    cx.emit(SettingsEvent::ClearRecovery);
-                                }
-                                this.confirm_clear = !this.confirm_clear;
-                                cx.notify();
-                            },
-                            cx,
-                        ))
-                        .into_any_element(),
-                ),
-            ],
+    fn items(&self, section: Section, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        match section {
+            Section::General => self.general_items(cx),
+            Section::Editor => self.editor_items(cx),
+            Section::Toolbar => self.toolbar_items(window, cx),
+            Section::Search => self.search_items(window, cx),
+            Section::Files => self.files_items(window, cx),
+            Section::Appearance => self.appearance_items(window, cx),
+            Section::Interface => self.interface_items(cx),
+            Section::Hotkeys => self.hotkey_items(window, cx),
+            Section::Daily => self.daily_items(window, cx),
+            Section::Templates => self.templates_items(window, cx),
+            Section::Unique => self.unique_items(window, cx),
+            Section::Recovery => self.recovery_items(window, cx),
+            Section::Terminal => self.terminal_items(window, cx),
+            Section::Git => self.git_items(window, cx),
+            Section::Kanban => self.kanban_items(window, cx),
+            Section::Tasks => self.tasks_items(window, cx),
+            Section::TaskNotes => self.task_notes_items(window, cx),
+            Section::Agents => self.agent_items(window, cx),
         }
     }
 
-    fn hotkey_rows(&mut self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let theme = theme(cx).clone();
-        let mut rows = vec![div().pb(px(8.)).child(self.field(FieldId::Filter, window, cx)).into_any_element()];
-        for hot in self.hot_rows(cx) {
-            let id = hot.id;
-            let chips = match (&hot.key, self.waiting == Some(id)) {
-                (_, true) => div().text_color(theme.accent_text).child("Press a key…"),
-                (None, _) => div().text_color(theme.text_faint).child("Not set"),
-                (Some(key), _) => div().flex().gap_1().children(key_chips(key).into_iter().map(|chip| {
-                    div()
-                        .bg(theme.control)
-                        .rounded(RADIUS_S)
-                        .px(px(6.))
-                        .py(px(1.))
-                        .text_color(if hot.clash { theme.error } else { theme.text_muted })
-                        .child(chip)
-                })),
-            };
-            let reset = format!("settings-hotkey-{id}-reset");
-            rows.push(
-                div()
+    fn sections(&self) -> impl Iterator<Item = SectionEntry> + '_ {
+        SECTIONS.into_iter().filter(|(section, ..)| *section != Section::Agents || self.agents.is_some())
+    }
+
+    fn search_results(&self, query: &str, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {
+        let matches = |text: &str| text.to_lowercase().contains(query);
+        let mut results = Vec::new();
+        for (section, key, name, ..) in self.sections() {
+            let items = self.items(section, window, cx);
+            let custom_only = !items.is_empty() && items.iter().all(|item| matches!(item, Item::Custom(_)));
+            if custom_only && matches(name) {
+                results.push(Item::Heading(name));
+                results.push(Item::row(
+                    key,
+                    name,
+                    "",
+                    self.button(
+                        &format!("settings-open-{key}"),
+                        "Open",
+                        false,
+                        move |this, window, cx| this.open(section, window, cx),
+                        cx,
+                    ),
+                ));
+            } else {
+                let mut matching = items
+                    .into_iter()
+                    .filter(|item| matches!(item, Item::Row { title, help, .. } if matches(title) || matches(help)))
+                    .peekable();
+                if matching.peek().is_some() {
+                    results.push(Item::Heading(name));
+                    results.extend(matching);
+                }
+            }
+        }
+        results
+    }
+
+    fn section_list(&self, searching: bool, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let colors = theme(cx).clone();
+        let mut column = named(div(), "settings-sections")
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(px(220.))
+            .p(px(8.))
+            .gap(px(12.))
+            .overflow_y_scroll()
+            .track_scroll(&self.sections_scroll)
+            .border_r_1()
+            .border_color(colors.border)
+            .child(self.field(FieldId::Search, window, cx).w_full().h(px(30.)).flex_shrink_0().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    this.focus_search(window, cx);
+                    window.prevent_default();
+                }),
+            ));
+        for (group, key, title) in
+            [(Group::Options, "options", "Options"), (Group::CoreFeatures, "core-features", "Core features")]
+        {
+            let mut list = div().flex().flex_col().flex_shrink_0().child(
+                named(div(), format!("settings-group-{key}"))
+                    .h(px(24.))
+                    .px(px(12.))
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .h(px(32.))
-                    .child(div().text_color(theme.text).child(hot.title))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .child(
-                                named(div(), format!("settings-hotkey-{id}"))
-                                    .px(px(4.))
-                                    .py(px(2.))
-                                    .rounded(RADIUS_S)
-                                    .cursor_pointer()
-                                    .text_size(FONT_UI_SMALLER)
-                                    .hover(|style| style.bg(theme.surface_hover))
-                                    .child(chips)
-                                    .on_click(
-                                        cx.listener(move |this, _, window, cx| this.wait_for_key(id, window, cx)),
-                                    ),
-                            )
-                            .when(self.hotkeys.contains_key(id), |this| {
-                                this.child(
-                                    icon_button(SharedString::from(reset.clone()), IconName::Close, cx)
-                                        .debug_selector(move || reset.clone())
-                                        .size(px(22.))
-                                        .on_click(cx.listener(move |this, _, _, cx| this.reset_key(id, cx))),
-                                )
-                            }),
-                    )
-                    .into_any_element(),
+                    .text_size(FONT_UI_SMALLER)
+                    .text_color(colors.text_faint)
+                    .child(title),
             );
+            for (section, key, name, picture, _) in self.sections().filter(|entry| entry.4 == group) {
+                let open = !searching && self.section == section;
+                let color = if open { colors.text } else { colors.text_muted };
+                list = list.child(
+                    named(div(), format!("settings-section-{key}"))
+                        .h(px(30.))
+                        .px(px(12.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(RADIUS_S)
+                        .cursor_pointer()
+                        .text_size(FONT_UI_SMALL)
+                        .when(open, |row| row.bg(colors.control))
+                        .text_color(color)
+                        .hover(|style| style.bg(if open { colors.control } else { colors.surface_hover }))
+                        .child(icon(picture).size(px(16.)).flex_shrink_0().text_color(color))
+                        .child(name)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open(section, window, cx))),
+                );
+            }
+            column = column.child(list);
         }
-        rows
+        column
     }
 }
 
+fn button_group(buttons: Vec<Stateful<Div>>) -> Div {
+    div().flex().flex_wrap().justify_end().gap_1().children(buttons)
+}
+
 /// One setting: its name and what it does at the left, its control at the right.
-fn settings_row(title: &'static str, help: &'static str, control: AnyElement, theme: &Theme) -> AnyElement {
+fn settings_row(title: &'static str, help: &'static str, control: AnyElement, theme: &Theme) -> Div {
     div()
         .flex()
         .items_center()
@@ -1095,8 +1332,6 @@ fn settings_row(title: &'static str, help: &'static str, control: AnyElement, th
         .gap_4()
         .min_h(px(44.))
         .py(px(8.))
-        .border_b_1()
-        .border_color(theme.border)
         .child(
             div()
                 .flex()
@@ -1104,10 +1339,53 @@ fn settings_row(title: &'static str, help: &'static str, control: AnyElement, th
                 .flex_1()
                 .min_w(px(0.))
                 .child(div().text_size(FONT_UI_SMALL).text_color(theme.text).child(title))
-                .child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_muted).child(help)),
+                .when(!help.is_empty(), |text| {
+                    text.child(div().text_size(FONT_UI_SMALLER).text_color(theme.text_muted).child(help))
+                }),
         )
         .child(div().flex_none().max_w(px(380.)).child(control))
-        .into_any_element()
+}
+
+fn draw_items(items: Vec<Item>, theme: &Theme) -> Vec<AnyElement> {
+    let mut content = Vec::new();
+    let mut rows = Vec::new();
+    let mut heading = None;
+    let card = |heading: Option<&str>, rows| {
+        div()
+            .flex()
+            .flex_col()
+            .when_some(heading, |card, title| {
+                card.child(
+                    div()
+                        .mb(px(8.))
+                        .text_size(FONT_UI_SMALL)
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.text)
+                        .child(title.to_owned()),
+                )
+            })
+            .child(div().rounded(RADIUS_M).bg(theme.background).border_1().border_color(theme.border).children(rows))
+            .into_any_element()
+    };
+    let mut items = items.into_iter().peekable();
+    while let Some(item) = items.next() {
+        match item {
+            Item::Heading(title) => heading = Some(title),
+            Item::Custom(element) => content.push(element),
+            Item::Row { key, title, help, control } => {
+                rows.push(
+                    named(settings_row(title, help, control, theme), format!("settings-row-{key}"))
+                        .px(px(12.))
+                        .when(!rows.is_empty(), |row| row.border_t_1().border_color(theme.border))
+                        .into_any_element(),
+                );
+                if !matches!(items.peek(), Some(Item::Row { .. })) {
+                    content.push(card(heading.take(), std::mem::take(&mut rows)));
+                }
+            }
+        }
+    }
+    content
 }
 
 impl Render for SettingsView {
@@ -1116,65 +1394,71 @@ impl Render for SettingsView {
         let viewport = window.viewport_size();
         let width = f32::from(viewport.width - px(2. * MARGIN)).clamp(0., WIDTH);
         let height = f32::from(viewport.height - px(2. * MARGIN)).clamp(0., HEIGHT);
-        let rows = self.rows(window, cx);
-        let name = SECTIONS.iter().find(|(section, ..)| *section == self.section).map_or("", |(_, _, name)| name);
+        let query = self.text(FieldId::Search, cx).trim().to_lowercase();
+        let searching = !query.is_empty();
+        let items =
+            if searching { self.search_results(&query, window, cx) } else { self.items(self.section, window, cx) };
+        let empty = searching && items.is_empty();
+        let name = self.sections().find(|(section, ..)| *section == self.section).map_or("", |(_, _, name, ..)| name);
         let capturing = self.waiting.is_some();
 
-        let sections = SECTIONS.iter().fold(
-            div().flex().flex_col().flex_none().w(px(200.)).p(px(8.)).gap_1().border_r_1().border_color(theme.border),
-            |column, (section, key, name)| {
-                let section = *section;
-                let open = self.section == section;
-                column.child(
-                    named(div(), format!("settings-section-{key}"))
-                        .h(px(30.))
-                        .px(px(12.))
-                        .flex()
-                        .items_center()
-                        .rounded(RADIUS_S)
-                        .cursor_pointer()
-                        .text_size(FONT_UI_SMALL)
-                        .when(open, |row| row.bg(theme.control))
-                        .text_color(if open { theme.text } else { theme.text_muted })
-                        .hover(|style| style.bg(if open { theme.control } else { theme.surface_hover }))
-                        .child(*name)
-                        .on_click(cx.listener(move |this, _, window, cx| this.open(section, window, cx))),
-                )
-            },
-        );
+        let sections = self.section_list(searching, window, cx);
+        // The bar holds the close button, the page scrolls below it and is cut at its lower edge.
         let content = div()
-            .relative()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w(px(0.))
             .h_full()
             .child(
-                named(div(), "settings-body")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .p(px(24.))
+                named(div(), "settings-bar")
+                    .flex_none()
+                    .h(px(CLOSE_BAR))
+                    .flex()
+                    .items_start()
+                    .justify_end()
+                    .pt(px(12.))
+                    .pr(px(12.))
                     .child(
-                        div()
-                            .mb(px(16.))
-                            .text_size(FONT_UI_MEDIUM)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text)
-                            .child(name),
-                    )
-                    .children(rows),
+                        icon_button("settings-close", IconName::Close, cx)
+                            .debug_selector(|| "settings-close".to_string())
+                            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                    ),
             )
             .child(
-                icon_button("settings-close", IconName::Close, cx)
-                    .debug_selector(|| "settings-close".to_string())
-                    .absolute()
-                    .top(px(12.))
-                    .right(px(12.))
-                    .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                named(div(), "settings-body")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.body_scroll)
+                    .p(px(24.))
+                    .when(!searching, |body| {
+                        body.child(
+                            div()
+                                .mb(px(16.))
+                                .text_size(FONT_UI_MEDIUM)
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.text)
+                                .child(name),
+                        )
+                    })
+                    .when(empty, |body| {
+                        body.child(
+                            named(div(), "settings-no-results")
+                                .text_size(FONT_UI_SMALL)
+                                .text_color(theme.text_muted)
+                                .child("No settings found."),
+                        )
+                    })
+                    .child(div().flex().flex_col().gap(px(16.)).children(draw_items(items, &theme))),
             );
         let panel = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(|this, _: &CloseSettings, window, cx| this.close(window, cx)))
-            .on_action(cx.listener(|this, _: &CommitField, window, cx| this.commit_focused(window, cx)))
+            .on_action(cx.listener(|this, _: &EscapeSettings, window, cx| this.escape(window, cx)))
+            .on_action(cx.listener(|this, _: &FocusSearch, window, cx| this.focus_search(window, cx)))
+            .on_action(cx.listener(|this, _: &CommitField, window, cx| this.commit_enter(window, cx)))
             .occlude()
             .flex()
             .flex_row()
@@ -1192,8 +1476,11 @@ impl Render for SettingsView {
                 blur_radius: px(24.),
                 spread_radius: px(0.),
             }])
+            .relative()
             .child(sections)
+            .child(olivin_ui::scrollbar("settings-sections-bar", gpui::Axis::Vertical, &self.sections_scroll))
             .child(content)
+            .child(olivin_ui::scrollbar("settings-body-bar", gpui::Axis::Vertical, &self.body_scroll))
             // The element that takes the focus while a key is awaited.
             .child(div().track_focus(&self.capture).when(capturing, |this| this.key_context("Capturing")).on_key_down(
                 cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1219,6 +1506,30 @@ impl Render for SettingsView {
 
 #[cfg(test)]
 impl SettingsView {
+    pub(crate) fn font_size_for_test(&self) -> u32 {
+        self.font_size
+    }
+
+    #[cfg(test)]
+    pub(crate) fn indent_visual_width_for_test(&self) -> u8 {
+        self.indent_visual_width
+    }
+
+    #[cfg(test)]
+    pub(crate) fn strict_line_breaks_for_test(&self) -> bool {
+        self.strict_line_breaks
+    }
+
+    #[cfg(test)]
+    pub(crate) fn convert_pasted_html_for_test(&self) -> bool {
+        self.convert_pasted_html
+    }
+
+    #[cfg(test)]
+    pub(crate) fn vim_keys_for_test(&self) -> bool {
+        self.vim_keys
+    }
+
     pub(crate) fn section_for_test(&self) -> Section {
         self.section
     }

@@ -9,7 +9,7 @@ const GAP: Pixels = px(12.);
 
 #[derive(Default)]
 pub(super) struct Gutter {
-    metrics: Option<(usize, Pixels, Pixels)>,
+    metrics: Option<(usize, Pixels, SharedString, Pixels)>,
     width: Pixels,
     guides: Option<Vec<Guide>>,
 }
@@ -26,20 +26,24 @@ impl Layout {
         text: &str,
         numbers: bool,
         guides: bool,
-        scale: f32,
+        font_style: (f32, &SharedString),
         available: Pixels,
         system: &WindowTextSystem,
     ) -> Pixels {
         self.gutter.width = if numbers {
             let digits = self.syntax.update(text).lines.len().max(1).ilog10() as usize + 1;
+            let (scale, family) = font_style;
             let font_size = FONT_UI_SMALLER * scale;
-            let metrics = self
-                .gutter
-                .metrics
-                .filter(|&(count, size, _)| (count, size) == (digits, font_size))
-                .unwrap_or_else(|| measure(digits, font_size, system));
-            self.gutter.metrics = Some(metrics);
-            metrics.2.min(available)
+            let width = match &self.gutter.metrics {
+                Some((count, size, cached, width)) if (*count, *size, cached) == (digits, font_size, family) => *width,
+                _ => {
+                    let line = shape("0".repeat(digits), font_size, font(family.clone()), Hsla::default(), system);
+                    let width = line.width + GAP;
+                    self.gutter.metrics = Some((digits, font_size, family.clone(), width));
+                    width
+                }
+            };
+            width.min(available)
         } else {
             px(0.)
         };
@@ -66,10 +70,10 @@ impl Layout {
         let from = viewport.top() - origin.y;
         let to = viewport.bottom() - origin.y;
         if self.gutter.width > px(0.)
-            && let Some((_, font_size, _)) = self.gutter.metrics
+            && let Some((_, font_size, family, _)) = &self.gutter.metrics
         {
             for (number, top, height, colour) in self.number_rows(cursor, from, to) {
-                let line = shape(number.to_string(), font_size, font(MONOSPACE), colour, window.text_system());
+                let line = shape(number.to_string(), *font_size, font(family.clone()), colour, window.text_system());
                 let point = point(origin.x - GAP - line.width, origin.y + top);
                 let _ = line.paint(point, height, window, cx);
             }
@@ -164,11 +168,6 @@ impl Layout {
             (height > px(0.)).then(|| Bounds::new(point(x - px(0.5), top), size(px(1.), height)))
         })
     }
-}
-
-fn measure(digits: usize, font_size: Pixels, system: &WindowTextSystem) -> (usize, Pixels, Pixels) {
-    let line = shape("0".repeat(digits), font_size, font(MONOSPACE), Hsla::default(), system);
-    (digits, font_size, line.width + GAP)
 }
 
 fn shape(text: String, size: Pixels, font: Font, color: Hsla, system: &WindowTextSystem) -> ShapedLine {

@@ -21,6 +21,31 @@ fn read(note: &str) -> Block {
 }
 
 #[test]
+fn malformed_tags_do_not_swallow_following_text() {
+    assert!(block("plain").is_none());
+    for tag in ["</div class=x>", "<div <b>", "<div title='unfinished>"] {
+        assert!(token(tag).is_none(), "{tag}");
+    }
+}
+
+#[test]
+fn oversized_details_stay_source_and_cannot_fold() {
+    let source = format!("<details>\n{}</details>", "row\n".repeat(1001));
+    let block = read(&source);
+    assert!(!block.supported);
+    assert!(block.details.is_none());
+}
+
+#[test]
+fn a_font_and_mark_inside_a_block_style_their_body() {
+    let text = "<div><font color='#123456'><mark>word</mark></font></div>";
+    let block = read(text);
+    let plan = block.plan(0).unwrap();
+    assert!(plan.faces.iter().any(|(range, _)| text.get(range.clone()) == Some("<mark>word</mark>")));
+    assert_eq!(text.get(plan.patches[0].0.clone()), Some("word"));
+}
+
+#[test]
 fn a_block_is_the_run_of_html_lines_of_the_note() {
     let note = "<div>\ntext\n</div>\n\nend";
     let block = read(note);

@@ -11,7 +11,7 @@ use pulldown_cmark::{
     Alignment as CmAlignment, CodeBlockKind, Event, HeadingLevel, LinkType, Options, Parser, Tag, TagEnd,
 };
 
-use crate::{fence_closes, fence_open, has_scheme, tag_at};
+use crate::{bom_len, fence_closes, fence_open, has_scheme, tag_at};
 
 // ---------------------------------------------------------------- the public types
 
@@ -91,10 +91,11 @@ pub enum CalloutKind {
     Quote,
 }
 
-/// The `[ ]` or `[x]` of a task item.
+/// The bracketed status of a task item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Task {
     pub range: Range<usize>,
+    pub symbol: char,
     pub done: bool,
 }
 
@@ -158,6 +159,40 @@ pub enum Alignment {
 /// Never panics, on any input.
 pub fn syntax(text: &str) -> Syntax {
     Builder::new(text).build()
+}
+
+/// The source byte ranges of CommonMark soft breaks, in document order.
+pub fn soft_breaks(text: &str) -> Vec<Range<usize>> {
+    let base = front_matter_end(text).map_or(bom_len(text), |(_, end)| end);
+    let body = text.get(base..).unwrap_or_default();
+    parser(body)
+        .into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::SoftBreak).then(|| base + range.start..base + range.end))
+        .collect()
+}
+
+fn parser(text: &str) -> Parser<'_> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_MATH
+        | Options::ENABLE_WIKILINKS;
+    Parser::new_ext(text, options)
+}
+
+/// The closing delimiter's line index and byte end, including its line break.
+fn front_matter_end(text: &str) -> Option<(usize, usize)> {
+    let mut lines = text.split_inclusive('\n');
+    let first = lines.next()?;
+    if first.get(bom_len(text)..)?.trim() != "---" {
+        return None;
+    }
+    let mut end = first.len();
+    lines.enumerate().find_map(|(index, line)| {
+        end += line.len();
+        (line.trim() == "---").then_some((index + 1, end))
+    })
 }
 
 // ---------------------------------------------------------------- the cache
@@ -545,7 +580,7 @@ fn moved_prefix(prefix: &Prefix, at: &impl Fn(usize) -> usize) -> Prefix {
     match prefix {
         Prefix::Quote { marker, callout } => Prefix::Quote { marker: moved(marker, at), callout: *callout },
         Prefix::Item { marker, number, task } => {
-            let task = task.as_ref().map(|task| Task { range: moved(&task.range, at), done: task.done });
+            let task = task.as_ref().map(|task| Task { range: moved(&task.range, at), ..*task });
             Prefix::Item { marker: moved(marker, at), number: *number, task }
         }
         Prefix::Footnote { marker } => Prefix::Footnote { marker: moved(marker, at) },
@@ -849,6 +884,9 @@ fn split(text: &str) -> Vec<Range<usize>> {
         lines.push(start..end);
         start += line.len() + 1;
     }
+    if let Some(first) = lines.first_mut() {
+        first.start = bom_len(text).min(first.end);
+    }
     lines
 }
 
@@ -964,6 +1002,17 @@ fn item_marker(text: &str, pos: usize, end: usize) -> Option<(usize, Option<u64>
     Some((at, number))
 }
 
+/// Read the source because pulldown-cmark only reports standard task boxes.
+fn task_box(text: &str, from: usize, end: usize) -> Option<Task> {
+    let start = first_non_space(text, from, end);
+    let mut chars = text.get(start..end)?.strip_prefix('[')?.chars();
+    let symbol = chars.next()?;
+    if matches!(symbol, ']' | '\r' | '\n') || chars.next()? != ']' || !matches!(chars.next(), None | Some(' ')) {
+        return None;
+    }
+    Some(Task { range: start..start + 2 + symbol.len_utf8(), symbol, done: matches!(symbol, 'x' | 'X') })
+}
+
 /// The bytes the marker of the item that starts at `at` takes, with the space after it.
 fn item_len(text: &str, lines: &[Range<usize>], at: usize) -> usize {
     let Some(line) = line_at(lines, at) else { return 0 };
@@ -1027,7 +1076,7 @@ fn alignment_of(alignment: CmAlignment) -> Alignment {
 #[derive(Clone, Debug)]
 enum ContainerKind {
     Quote { callout: Option<Callout> },
-    Item { task: Option<Task> },
+    Item,
     Footnote,
 }
 
@@ -1181,33 +1230,26 @@ impl<'a> Builder<'a> {
     // ------------------------------------------------------------ the event walk
 
     fn walk(&mut self) {
-        let options = Options::ENABLE_TABLES
-            | Options::ENABLE_FOOTNOTES
-            | Options::ENABLE_STRIKETHROUGH
-            | Options::ENABLE_TASKLISTS
-            | Options::ENABLE_MATH
-            | Options::ENABLE_WIKILINKS;
-        let front = self.front_matter();
+        let front = front_matter_end(self.text);
         // Front matter is not markdown: blank it out for the parser, the offsets stay the same.
-        let blanked = front.and_then(|(first, last)| {
-            let range = self.lines.get(first)?.start..self.lines.get(last)?.end;
+        let blanked = Some(front.map_or(bom_len(self.text), |(_, end)| end)).filter(|end| *end > 0).and_then(|end| {
             let mut bytes = self.text.as_bytes().to_vec();
-            for byte in bytes.get_mut(range)? {
+            for byte in bytes.get_mut(..end)? {
                 if *byte != b'\n' {
                     *byte = b' ';
                 }
             }
             String::from_utf8(bytes).ok()
         });
-        if let Some((first, last)) = front {
-            self.set(first, LineKind::FrontMatterEdge);
+        if let Some((last, _)) = front {
+            self.set(0, LineKind::FrontMatterEdge);
             self.set(last, LineKind::FrontMatterEdge);
-            for line in first + 1..last {
+            for line in 1..last {
                 self.set(line, LineKind::FrontMatter);
             }
         }
         let source = blanked.as_deref().unwrap_or(self.text);
-        for (event, range) in Parser::new_ext(source, options).into_offset_iter() {
+        for (event, range) in parser(source).into_offset_iter() {
             if !matches!(event, Event::End(TagEnd::Link) | Event::End(TagEnd::Image))
                 && let Some(frame) = self.links.last_mut()
             {
@@ -1219,7 +1261,7 @@ impl<'a> Builder<'a> {
                     Tag::BlockQuote(_) => self.quote(&range),
                     Tag::CodeBlock(kind) => self.code_block(kind, &range),
                     Tag::HtmlBlock => self.kind_lines(&range, LineKind::Html),
-                    Tag::Item => self.push_container(ContainerKind::Item { task: None }, &range),
+                    Tag::Item => self.push_container(ContainerKind::Item, &range),
                     Tag::FootnoteDefinition(_) => self.push_container(ContainerKind::Footnote, &range),
                     Tag::Table(alignments) => self.open_table(alignments, &range),
                     Tag::TableHead => self.table_head(&range),
@@ -1267,7 +1309,6 @@ impl<'a> Builder<'a> {
                 Event::HardBreak if byte(self.text, range.start) == Some(b'\\') => {
                     self.span(range.start..range.start + 1, SpanKind::Markup);
                 }
-                Event::TaskListMarker(done) => self.task_box(done, &range),
                 Event::Rule => {
                     if let Some(line) = line_at(&self.lines, range.start) {
                         self.set(line, LineKind::Rule);
@@ -1414,20 +1455,6 @@ impl<'a> Builder<'a> {
         self.claim(range);
     }
 
-    /// The lines the front matter covers, its two edges included; only at the very start.
-    fn front_matter(&self) -> Option<(usize, usize)> {
-        let first = self.lines.first()?;
-        if self.text.get(first.clone())?.trim() != "---" {
-            return None;
-        }
-        let last = 1 + self
-            .lines
-            .iter()
-            .skip(1)
-            .position(|range| self.text.get(range.clone()).is_some_and(|text| text.trim() == "---"))?;
-        Some((0, last))
-    }
-
     fn delimited(&mut self, range: &Range<usize>, kind: SpanKind) {
         let text = self.text;
         self.span(range.clone(), kind);
@@ -1461,17 +1488,6 @@ impl<'a> Builder<'a> {
         self.span(range.clone(), SpanKind::FootnoteRef);
         self.span(range.clone(), SpanKind::Shown(format!("[{label}]")));
         self.claim(range);
-    }
-
-    fn task_box(&mut self, done: bool, range: &Range<usize>) {
-        let index = self.open.iter().rev().copied().find(|index| {
-            self.containers.get(*index).is_some_and(|container| matches!(container.kind, ContainerKind::Item { .. }))
-        });
-        if let Some(container) = index.and_then(|index| self.containers.get_mut(index))
-            && let ContainerKind::Item { task } = &mut container.kind
-        {
-            *task = Some(Task { range: range.clone(), done });
-        }
     }
 
     fn open_link(&mut self, image: bool, link_type: LinkType, dest: String, range: &Range<usize>) {
@@ -1621,11 +1637,11 @@ impl<'a> Builder<'a> {
                         });
                         pos = after;
                     }
-                    ContainerKind::Item { task } => {
-                        let first = pos == container.range.start;
-                        let (marker, number) = if first {
-                            match item_marker(self.text, pos, line.end) {
-                                Some((end, number)) => (pos..end, number),
+                    ContainerKind::Item => {
+                        let (marker, number) = if line.start <= container.range.start {
+                            let start = first_non_space(self.text, container.range.start, line.end);
+                            match item_marker(self.text, start, line.end) {
+                                Some((end, number)) => (start..end, number),
                                 None => (pos..pos, None),
                             }
                         } else {
@@ -1634,8 +1650,11 @@ impl<'a> Builder<'a> {
                             let content = pos + len.min(spaces);
                             (content..content, None)
                         };
-                        let task =
-                            task.clone().filter(|task| line.start <= task.range.start && task.range.start < line.end);
+                        let task = if marker.is_empty() || self.kinds.get(index) == Some(&Some(LineKind::Code)) {
+                            None
+                        } else {
+                            task_box(self.text, marker.end, line.end)
+                        };
                         pos = marker.end;
                         list.push(Prefix::Item { marker, number, task });
                     }
@@ -2305,6 +2324,13 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn soft_break_ranges_skip_properties_and_hard_breaks() {
+        let source = "---\r\nfoo: a\r\nbar: b\r\n---\r\none\r\ntwo  \r\nthree\\\r\nfour\r\n\r\n```\r\na\r\nb\r\n```";
+        let start = source.find("\r\ntwo").unwrap();
+        assert_eq!(soft_breaks(source).as_slice(), std::slice::from_ref(&(start..start + 2)));
+    }
 
     /// The note `tests/syntax.rs` benchmarks with: no blank line, so a read of it can only be cut at a heading.
     fn editor_note(blocks: usize) -> String {

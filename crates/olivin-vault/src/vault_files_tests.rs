@@ -16,6 +16,16 @@ fn path(text: &str) -> VaultPath {
 }
 
 #[test]
+fn creation_cannot_use_an_existing_file_as_a_folder() {
+    let (_dir, vault) = new_vault();
+    let note = path("a.md");
+    vault.write(&note, "one").unwrap();
+    assert!(matches!(vault.create_note(Some(&note), "child"), Err(VaultError::Io(_))));
+    assert!(matches!(vault.create_new(&path("a.md/child.md"), "child"), Err(VaultError::Io(_))));
+    assert_eq!(vault.read(&note).unwrap(), "one");
+}
+
+#[test]
 fn file_times_and_missing_file() {
     let (_dir, vault) = new_vault();
     vault.write(&path("a.md"), "x").unwrap();
@@ -24,6 +34,28 @@ fn file_times_and_missing_file() {
             < 60
     );
     assert_eq!(vault.times(&path("missing.md")), Times::default());
+}
+
+#[test]
+fn times_reuses_the_leaf_stat_after_checking_each_component() {
+    let (_dir, vault) = new_vault();
+    let note = path("folder/a.md");
+    let leaf = note.to_fs(vault.root());
+    vault.write(&note, "text").unwrap();
+    let expected = vault.times(&note);
+    assert!(expected.modified.is_some());
+    let mut calls = Vec::new();
+    let actual = vault.times_with(&note, |path| {
+        calls.push(path.to_path_buf());
+        let metadata = fs::symlink_metadata(path)?;
+        if path == leaf {
+            // The final stat still describes the note even if it goes away.
+            fs::remove_file(path)?;
+        }
+        Ok(metadata)
+    });
+    assert_eq!(actual, expected);
+    assert_eq!(calls, [vault.root().join("folder"), leaf]);
 }
 
 #[cfg(unix)]
@@ -45,6 +77,51 @@ fn bytes_round_trip_and_leave_no_temporary_file() {
     assert_eq!(vault.read_bytes(&path("deep/er/pic.bin")).unwrap(), bytes);
     assert_eq!(fs::read_dir(vault.root().join("deep/er")).unwrap().count(), 1);
     assert!(matches!(vault.read_bytes(&path("missing.bin")), Err(VaultError::Io(_))));
+}
+
+#[test]
+fn replace_read_writes_without_a_second_text_read() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/a.md");
+    vault.write(&note, "before").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    assert_eq!(version.text(), "before");
+    vault.replace_read_with(version, "after", |_| panic!("reread unchanged text")).unwrap();
+
+    assert_eq!(vault.read(&note).unwrap(), "after");
+    assert_eq!(fs::read_dir(vault.root().join("notes")).unwrap().count(), 1);
+}
+
+#[test]
+fn replace_read_refuses_an_in_place_timestamp_change() {
+    use std::error::Error;
+    let (_dir, vault) = new_vault();
+    let note = path("a.md");
+    assert!(vault.read(&note).unwrap_err().source().is_some());
+    vault.write(&note, "one").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    let file = fs::OpenOptions::new().write(true).open(note.to_fs(vault.root())).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let error = vault.replace_read(version, "mine").unwrap_err();
+    assert!(error.source().is_none());
+    assert!(matches!(error, VaultError::Changed(path) if path == note));
+    assert_eq!(vault.read(&note).unwrap(), "one");
+}
+
+#[test]
+fn replace_read_refuses_a_replacement_with_matching_size_and_mtime() {
+    let (_dir, vault) = new_vault();
+    let note = path("notes/a.md");
+    let absolute = note.to_fs(vault.root());
+    vault.write(&note, "one").unwrap();
+    let modified = fs::metadata(&absolute).unwrap().modified().unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    vault.write(&note, "two").unwrap();
+    fs::OpenOptions::new().write(true).open(&absolute).unwrap().set_modified(modified).unwrap();
+    assert_eq!(fs::metadata(&absolute).unwrap().modified().unwrap(), modified);
+
+    assert!(matches!(vault.replace_read(version, "mine"), Err(VaultError::Changed(path)) if path == note));
+    assert_eq!(vault.read(&note).unwrap(), "two");
 }
 
 #[test]
@@ -194,6 +271,16 @@ fn create_new_writes_the_text_into_folders_it_makes() {
     let folder = path("journal/2026/07").to_fs(vault.root());
     let left: Vec<_> = fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from("01.md")]);
+}
+
+#[test]
+fn create_new_bytes_preserves_binary_data_and_refuses_to_replace_it() {
+    let (_dir, vault) = new_vault();
+    let target = path("assets/data.bin");
+    let bytes = [0, 0xFF, 0x80];
+    vault.create_new_bytes(&target, &bytes).unwrap();
+    assert!(matches!(vault.create_new_bytes(&target, b"other"), Err(VaultError::AlreadyExists(_))));
+    assert_eq!(vault.read_bytes(&target).unwrap(), bytes);
 }
 
 #[test]

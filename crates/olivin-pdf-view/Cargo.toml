@@ -1,0 +1,20 @@
+[package]
+name = "olivin-pdf-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+image = { version = "0.25", default-features = false }
+gpui.workspace = true
+olivin-core.workspace = true
+olivin-pdf.workspace = true
+olivin-ui.workspace = true
+
+[dev-dependencies]
+lopdf = "0.42"
+gpui = { workspace = true, features = ["test-support"] }

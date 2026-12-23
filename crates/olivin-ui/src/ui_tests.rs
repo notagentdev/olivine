@@ -16,6 +16,12 @@ use gpui::{
 
 use super::*;
 
+#[test]
+fn pixel_conversion_preserves_fractional_negative_positions() {
+    let position = Vec2::new(-1.25, 30.5);
+    assert_eq!(to_vec2(to_point(position)), position);
+}
+
 const VIEW_WIDTH: f32 = 200.0;
 const VIEW_HEIGHT: f32 = 200.0;
 
@@ -69,6 +75,42 @@ fn clicking_the_icon_button_runs_its_handler(cx: &mut TestAppContext) {
     cx.simulate_click(point(px(150.0), px(150.0)), Modifiers::none());
     paint(&view, cx);
     assert_eq!(clicks.get(), 1);
+}
+
+#[gpui::test]
+fn the_accent_outlasts_a_change_of_the_theme(cx: &mut TestAppContext) {
+    cx.update(init);
+    cx.update(|cx| {
+        let catalog = ThemeCatalog::default();
+        let dark = catalog.get("dark").expect("built-in dark");
+        let light = catalog.get("light").expect("built-in light");
+        assert_eq!(accent(cx), None);
+
+        set_accent(Some(Hue::Blue), cx);
+        assert_eq!(accent(cx), Some(Hue::Blue));
+        assert_eq!(theme(cx), &dark.with_accent(Hue::Blue));
+
+        // Another pick keeps the accent, from the palette of the next theme.
+        set_theme_mode(ThemeMode::Light, cx);
+        assert_eq!(theme(cx), &light.with_accent(Hue::Blue));
+        set_theme_mode(ThemeMode::Named("dracula".into()), cx);
+        assert_eq!(theme(cx), &catalog.get("dracula").expect("built-in dracula").with_accent(Hue::Blue));
+
+        set_theme_mode(ThemeMode::System, cx);
+        system_appearance_changed(WindowAppearance::Dark, cx);
+        assert_eq!(theme(cx), &dark.with_accent(Hue::Blue));
+        system_appearance_changed(WindowAppearance::Light, cx);
+        assert_eq!(theme(cx), &light.with_accent(Hue::Blue));
+
+        // The same pick again leaves the theme as it is.
+        set_accent(Some(Hue::Blue), cx);
+        assert_eq!(theme(cx), &light.with_accent(Hue::Blue));
+
+        // The default accent is the accent of the theme again.
+        set_accent(None, cx);
+        assert_eq!(accent(cx), None);
+        assert_eq!(theme(cx), light);
+    });
 }
 
 #[gpui::test]

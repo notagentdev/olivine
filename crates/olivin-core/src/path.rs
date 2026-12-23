@@ -166,6 +166,7 @@ mod tests {
         let root = Path::new("vault-root");
         let path = VaultPath::new("a/b.md").unwrap();
         let on_disk = path.to_fs(root);
+        assert!(VaultPath::from_fs(root, &root.join("..").join("outside.md")).is_none());
         assert_eq!(on_disk, root.join("a").join("b.md"));
         assert_eq!(VaultPath::from_fs(root, &on_disk).unwrap(), path);
         assert!(VaultPath::from_fs(root, root).is_none());

@@ -1,0 +1,21 @@
+[package]
+name = "olivin-epub"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async_zip = { version = "0.0.17", features = ["deflate"] }
+futures-lite = "2.7"
+htmd = "0.5.5"
+markup5ever = "0.38"
+percent-encoding = "2.3"
+pulldown-cmark = { version = "0.13", default-features = false }
+regex = "1"
+roxmltree = "0.21"
+thiserror = "2"
+url = "2.5"

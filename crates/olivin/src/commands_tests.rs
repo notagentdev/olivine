@@ -111,10 +111,10 @@ fn palette_rows_respond_to_arrows_and_clicks(cx: &mut TestAppContext) {
     query(cx, "new");
     let listed = rows(cx, &workspace).unwrap();
     assert_eq!(
-        listed.iter().take(3).map(|row| row.0).collect::<Vec<_>>(),
-        ["workspace:new-tab", "file:new-note", "file:new-whiteboard"]
+        listed.iter().take(4).map(|row| row.0).collect::<Vec<_>>(),
+        ["workspace:new-tab", "file:new-note", "app:new-window", "file:new-whiteboard"]
     );
-    press(cx, "down down enter");
+    press(cx, "down down down enter");
     assert!(rows(cx, &workspace).is_none());
     assert_eq!(titles(cx, &workspace), ["Untitled.canvas"]);
 
@@ -186,17 +186,26 @@ fn known_command_ids_and_default_keys_are_unique() {
         "workspace:goto-tab-8",
         "workspace:goto-tab-9",
         "app:toggle-theme",
+        "app:font-size-increase",
+        "app:font-size-decrease",
+        "app:font-size-reset",
         "app:toggle-links-panel",
+        "app:reset-panels",
         "app:go-back",
         "app:go-forward",
         "app:quit",
         "app:close-vault",
+        "app:new-window",
+        "window:minimize",
+        "window:zoom",
         "switcher:open",
         "global-search:open",
         "graph:open",
         "graph:toggle-mode",
         "editor:toggle-source",
         "file:rename",
+        "tags:rename",
+        "tags:delete",
         "command-palette:open",
         "app:open-settings",
         "app:about",
@@ -210,6 +219,14 @@ fn known_command_ids_and_default_keys_are_unique() {
         "editor:insert-date",
         "editor:insert-time",
         "app:file-recovery",
+        "git:toggle",
+        "git:open-settings",
+        "git:sync",
+        "git:commit",
+        "git:pull",
+        "git:push",
+        "git:init",
+        "git:show-changes",
         "bookmarks:open",
         "bookmarks:bookmark-current-view",
         "bookmarks:bookmark-current-search",
@@ -247,6 +264,10 @@ fn known_command_ids_and_default_keys_are_unique() {
         "file:duplicate",
         "file:move",
         "canvas:jump-to-group",
+        "canvas:tool-select",
+        "canvas:tool-pen",
+        "canvas:tool-highlighter",
+        "canvas:tool-eraser",
         "web-viewer:open",
         "web-viewer:back",
         "web-viewer:forward",
@@ -254,13 +275,52 @@ fn known_command_ids_and_default_keys_are_unique() {
         "web-viewer:focus-address",
         "web-viewer:copy-address",
         "web-viewer:open-in-browser",
+        "terminal:open",
         "bases:create",
         "bases:insert",
         "bases:add-view",
+        "toolbar:toggle",
+        "toolbar:top",
+        "toolbar:following",
+        "toolbar:fixed",
+        "toolbar:note",
+        "toolbar:workspace",
+        "toolbar:undo",
+        "toolbar:redo",
+        "toolbar:cut",
+        "toolbar:copy",
+        "toolbar:paste",
+        "toolbar:attach",
+        "toolbar:callout",
+        "toolbar:link",
+        "toolbar:font",
+        "toolbar:background",
+        "toolbar:plain",
+        "toolbar:symbols",
+        "toolbar:blanks",
+        "toolbar:remove-blanks",
+        "toolbar:split",
+        "toolbar:merge",
+        "toolbar:dedupe",
+        "toolbar:wrap",
+        "toolbar:number",
+        "toolbar:trim",
+        "toolbar:compress",
+        "toolbar:whitespace",
+        "toolbar:to-table",
+        "toolbar:to-list",
+        "toolbar:extract",
     ];
-    let app: BTreeSet<_> = expected.into_iter().collect();
+    // The feature files (Kanban, tasks, PDF) keep their own lists; their ids come after the table.
+    let features = crate::workspace::kanban_tab::COMMANDS
+        .iter()
+        .chain(crate::workspace::task_tab::COMMANDS)
+        .chain(crate::workspace::pdf_tab::COMMANDS)
+        .map(|command| command.id);
+    let app: BTreeSet<_> = expected.into_iter().chain(features.clone()).collect();
     let editor = olivin_editor::commands();
-    let unique: BTreeSet<_> = expected.into_iter().chain(editor.iter().map(|command| command.id)).collect();
+    let unique: BTreeSet<_> =
+        expected.into_iter().chain(features).chain(editor.iter().map(|command| command.id)).collect();
     assert_eq!(all().len(), unique.len());
     assert_eq!(all().iter().map(|command| command.id).collect::<BTreeSet<_>>(), unique);
     assert_eq!(all().iter().take(app.len()).map(|command| command.id).collect::<BTreeSet<_>>(), app);
@@ -281,11 +341,13 @@ fn known_command_ids_and_default_keys_are_unique() {
 #[test]
 fn the_default_bindings_keep_the_original_shortcuts() {
     let bound = bindings(&BTreeMap::new());
+    let font_context = Some("Workspace || (Settings && !Capturing)");
     let originals = [
         KeyBinding::new("secondary-n", NewNote, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-n", NewWhiteboard, Some(CONTEXT)),
         KeyBinding::new("secondary-w", CloseTab, Some(CONTEXT)),
         KeyBinding::new("secondary-g", OpenGraph, Some(CONTEXT)),
+        KeyBinding::new("secondary-shift-`", OpenTerminal, Some(CONTEXT)),
         KeyBinding::new("secondary-o", OpenQuickly, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-f", Search, Some(CONTEXT)),
         KeyBinding::new("f2", RenameFile, Some(CONTEXT)),
@@ -295,6 +357,9 @@ fn the_default_bindings_keep_the_original_shortcuts() {
         KeyBinding::new("secondary-alt-left", PreviousTab, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-l", ToggleLinksPanel, Some(CONTEXT)),
         KeyBinding::new("secondary-shift-t", ToggleTheme, Some(CONTEXT)),
+        KeyBinding::new("secondary-=", FontSizeIncrease, font_context),
+        KeyBinding::new("secondary--", FontSizeDecrease, font_context),
+        KeyBinding::new("secondary-0", FontSizeReset, font_context),
         KeyBinding::new("secondary-[", GoBack, Some(CONTEXT)),
         KeyBinding::new("secondary-]", GoForward, Some(CONTEXT)),
         KeyBinding::new("secondary-q", Quit, Some(CONTEXT)),

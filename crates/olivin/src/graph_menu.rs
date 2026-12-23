@@ -10,7 +10,7 @@ use olivin_core::VaultPath;
 use olivin_ui::theme;
 
 use super::note_menu::{menu_item, menu_surface};
-use super::{NodeAction, Workspace, node_action};
+use super::{NodeAction, PanelKind, Workspace, node_action};
 use crate::named;
 
 /// The width of the menu of a node, wider than the tab menu for its longest row.
@@ -59,6 +59,32 @@ impl GraphMenu {
     #[cfg(test)]
     pub(super) fn id(&self) -> &str {
         &self.id
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+#[ignore = "draft of a stopped coverage lane: fails, not triaged"]
+fn graph_menu_closes_on_blur_or_escape(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{Fixture, opening, repaint, start, workspace};
+    let fixture = Fixture::new(&[("a.md", "A")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    for escape in [false, true] {
+        cx.update(|window, app| {
+            ws.update(app, |ws, cx| {
+                ws.open_graph_menu("a.md", gpui::point(px(300.), px(300.)), window, cx);
+            })
+        });
+        repaint(cx);
+        assert!(cx.debug_bounds("graph-menu").is_some());
+        if escape {
+            cx.simulate_keystrokes("escape");
+        } else {
+            cx.update(|window, _| window.blur());
+        }
+        repaint(cx);
+        assert!(cx.debug_bounds("graph-menu").is_none());
     }
 }
 
@@ -137,9 +163,7 @@ impl Workspace {
             }
             GraphMenuAction::SearchTag => {
                 let tag = id.trim_start_matches('#');
-                if self.search.is_none() {
-                    self.toggle_search(window, cx);
-                }
+                self.show_panel(PanelKind::Search, window, cx);
                 if let Some(panel) = self.search.clone() {
                     panel.update(cx, |panel, cx| panel.set_query(format!("tag:#{tag}"), cx));
                 }

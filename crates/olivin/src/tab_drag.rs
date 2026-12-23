@@ -7,10 +7,11 @@ use gpui::{
     AnyElement, Bounds, Context, Div, Entity, IntoElement, KeyDownEvent, Pixels, Point, Window, div, point, prelude::*,
     px, size,
 };
-use olivin_ui::{RADIUS_S, theme};
+use olivin_ui::{RADIUS_S, icon, theme};
 
 use super::groups::{Direction, GroupId};
-use super::{Tab, Workspace};
+use super::panels::{DockDrop, DockPlace, PanelKind, Side};
+use super::{Target, Workspace};
 use crate::named;
 use crate::tabs::TabBar;
 
@@ -85,40 +86,66 @@ fn zone_rect(zone: Zone, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::new(point(x, y), size(width, height))
 }
 
-/// A tab being dragged, and what it is over.
-struct Drag {
-    /// The tab, by its index among the workspace's tabs.
-    tab: usize,
-    pointer: Point<Pixels>,
-    /// The strip under the pointer, and the place there.
-    strip: Option<(GroupId, usize)>,
-    /// The document under the pointer, its zone, and the document's bounds.
-    zone: Option<(GroupId, Zone, Bounds<Pixels>)>,
+#[derive(Clone, Copy)]
+enum Source {
+    Tab(usize),
+    Panel(PanelKind),
+    Ribbon(&'static str),
 }
 
-/// Where each strip was last painted, with the bar it holds.
-type Strips = Rc<RefCell<Vec<(GroupId, Entity<TabBar>, Bounds<Pixels>)>>>;
-/// Where each document was last painted.
-type Documents = Rc<RefCell<Vec<(GroupId, Bounds<Pixels>)>>>;
+#[derive(Clone, Copy)]
+enum Aim {
+    Strip(GroupId, usize),
+    Document(GroupId, Zone, Bounds<Pixels>),
+    Dock(DockDrop, Bounds<Pixels>, bool),
+    Ribbon(Option<&'static str>, Bounds<Pixels>),
+}
 
-/// The tab being dragged, and where the strips and documents were last painted.
+struct Drag {
+    source: Source,
+    pointer: Point<Pixels>,
+    aim: Option<Aim>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Hit {
+    DockStrip(Side, usize, usize),
+    DockIcon(Side, usize, usize),
+    DockBody(Side, usize, usize),
+    Ribbon,
+    RibbonIcon(&'static str),
+}
+
+type Strips = Rc<RefCell<Vec<(GroupId, Entity<TabBar>, Bounds<Pixels>)>>>;
+type Documents = Rc<RefCell<Vec<(GroupId, Bounds<Pixels>)>>>;
+type Hits = Rc<RefCell<Vec<(Hit, Bounds<Pixels>)>>>;
+
 #[derive(Default)]
 pub(crate) struct TabDrag {
+    press: Option<(Source, Point<Pixels>)>,
     drag: Option<Drag>,
+    cancelled: bool,
     strips: Strips,
     documents: Documents,
-    /// The frames that aimed a drag, for the test that a quiet frame aims none.
+    hits: Hits,
     work: u64,
 }
 
+fn vertical_line(x: Pixels, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(point(x - px(1.), bounds.origin.y), size(px(2.), bounds.size.height))
+}
+
+fn horizontal_line(y: Pixels, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    Bounds::new(point(bounds.origin.x, y - px(1.)), size(bounds.size.width, px(2.)))
+}
+
 impl TabDrag {
-    /// A frame starts over: each strip and document notes where it is painted.
     pub(super) fn begin_frame(&self) {
         self.strips.borrow_mut().clear();
         self.documents.borrow_mut().clear();
+        self.hits.borrow_mut().clear();
     }
 
-    /// Notes where the bar of `group` is painted.
     pub(super) fn strip_bounds(&self, group: GroupId, bar: Entity<TabBar>, strip: Div) -> Div {
         let strips = self.strips.clone();
         strip.on_children_prepainted(move |bounds, _, _| {
@@ -128,7 +155,6 @@ impl TabDrag {
         })
     }
 
-    /// Notes where the document of `group` is painted.
     pub(super) fn document_bounds(&self, group: GroupId, body: Div) -> Div {
         let documents = self.documents.clone();
         body.on_children_prepainted(move |bounds, _, _| {
@@ -138,137 +164,233 @@ impl TabDrag {
         })
     }
 
-    /// Whether a tab is being dragged.
+    pub(super) fn track(&self, hit: Hit, wrapper: Div) -> Div {
+        let hits = self.hits.clone();
+        wrapper.on_children_prepainted(move |bounds, _, _| {
+            if let Some(bounds) = bounds.first() {
+                hits.borrow_mut().push((hit, *bounds));
+            }
+        })
+    }
+
+    pub(super) fn press_panel(&mut self, panel: PanelKind, position: Point<Pixels>) {
+        self.press = Some((Source::Panel(panel), position));
+        self.cancelled = false;
+    }
+
+    pub(super) fn press_ribbon(&mut self, name: &'static str, position: Point<Pixels>) {
+        self.press = Some((Source::Ribbon(name), position));
+        self.cancelled = false;
+    }
+
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
 
-    /// Whether a press on a tab is waiting to become a drag: the documents answer no pointer.
-    pub(super) fn pressed(&self, cx: &gpui::App) -> bool {
-        self.strips.borrow().iter().any(|(_, bar, _)| bar.read(cx).pressing())
+    pub(super) fn allow_click(&self) -> bool {
+        !self.dragging() && !self.cancelled
     }
 
-    /// The drag is over: no strip shows a place line, and no bar holds a press.
+    pub(super) fn pressed(&self, cx: &gpui::App) -> bool {
+        self.press.is_some() || self.strips.borrow().iter().any(|(_, bar, _)| bar.read(cx).pressing())
+    }
+
     fn end(&self, cx: &mut Context<Workspace>) {
         for (_, bar, _) in self.strips.borrow().clone() {
             bar.update(cx, |bar, cx| bar.end_drag(cx));
         }
     }
+
+    fn dock_aim(&self, pointer: Point<Pixels>) -> Option<Aim> {
+        let hits = self.hits.borrow();
+        hits.iter().find_map(|(hit, bounds)| {
+            if !bounds.contains(&pointer) {
+                return None;
+            }
+            let (side, row, place, mark, line) = match *hit {
+                Hit::DockStrip(side, row, count) => {
+                    let mut icons = hits.iter().filter_map(|(hit, rect)| match *hit {
+                        Hit::DockIcon(s, r, index) if s == side && r == row => Some((index, *rect)),
+                        _ => None,
+                    });
+                    let (place, x) = icons
+                        .clone()
+                        .find_map(|(index, icon)| {
+                            (pointer.x < icon.center().x).then_some((index, icon.origin.x - px(2.)))
+                        })
+                        .unwrap_or_else(|| {
+                            (count, icons.next_back().map_or(bounds.origin.x, |(_, icon)| icon.right() + px(2.)))
+                        });
+                    (side, row, DockPlace::Insert(place), vertical_line(x, *bounds), true)
+                }
+                Hit::DockBody(side, row, count) => {
+                    let (place, zone) = if pointer.y <= bounds.origin.y + bounds.size.height * EDGE {
+                        (DockPlace::Above, Zone::Top)
+                    } else if pointer.y >= bounds.bottom() - bounds.size.height * EDGE {
+                        (DockPlace::Below, Zone::Bottom)
+                    } else {
+                        (DockPlace::Insert(count), Zone::Middle)
+                    };
+                    (side, row, place, zone_rect(zone, *bounds), false)
+                }
+                _ => return None,
+            };
+            Some(Aim::Dock(DockDrop { side, row, place }, mark, line))
+        })
+    }
+
+    fn ribbon_aim(&self, pointer: Point<Pixels>) -> Option<Aim> {
+        let hits = self.hits.borrow();
+        let bounds = hits
+            .iter()
+            .find_map(|(hit, bounds)| (matches!(hit, Hit::Ribbon) && bounds.contains(&pointer)).then_some(*bounds))?;
+        let mut buttons = hits.iter().filter_map(|(hit, rect)| match *hit {
+            Hit::RibbonIcon(name) => Some((name, *rect)),
+            _ => None,
+        });
+        let (before, y) = buttons
+            .clone()
+            .find_map(|(name, rect)| (pointer.y < rect.center().y).then_some((Some(name), rect.origin.y - px(4.))))
+            .or_else(|| buttons.next_back().map(|(_, rect)| (None, rect.bottom() + px(4.))))?;
+        Some(Aim::Ribbon(before, horizontal_line(y, bounds)))
+    }
 }
 
 impl Workspace {
-    /// A pointer move: begins a tab drag, or aims the one that is going on.
     pub(super) fn drag_tab(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.tab_drag.drag.is_none() && !self.start_tab_drag(position, cx) {
-            return;
-        }
-        if let Some(drag) = self.tab_drag.drag.as_mut() {
-            drag.pointer = position;
-        }
-        self.aim_tab_drag(cx);
-        cx.notify();
-    }
-
-    /// Starts a drag of the tab whose press passed the threshold: which bar holds it.
-    fn start_tab_drag(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        for (group, bar, _) in self.tab_drag.strips.borrow().clone() {
-            if let Some(local) = bar.update(cx, |bar, cx| bar.drag_start(position, cx))
-                && let Some(tab) = self.tab_index(group, local)
-            {
-                self.tab_drag.drag = Some(Drag { tab, pointer: position, strip: None, zone: None });
-                return true;
-            }
-        }
-        false
-    }
-
-    /// Points every strip's place line and the zone mark at what is under the pointer.
-    fn aim_tab_drag(&mut self, cx: &mut Context<Self>) {
-        let Some(pointer) = self.tab_drag.drag.as_ref().map(|drag| drag.pointer) else { return };
-        self.tab_drag.work += 1;
-        let mut aimed = None;
-        for (group, bar, bounds) in self.tab_drag.strips.borrow().clone() {
-            let place = bar.update(cx, |bar, cx| {
-                let place = bounds.contains(&pointer).then(|| bar.place_at(pointer.x));
-                bar.set_place(place, cx);
-                place
-            });
-            if let Some(place) = place
-                && aimed.is_none()
-            {
-                aimed = Some((group, place));
-            }
-        }
-        let Some(tab) = self.tab_drag.drag.as_ref().map(|drag| drag.tab) else { return };
-        let Some(origin) = self.tabs.get(tab).map(|tab| tab.group) else { return };
-        let (count, documents) = (self.tab_indexes(origin).count(), self.tab_drag.documents.borrow().clone());
-        let zone = documents.iter().find_map(|(group, bounds)| {
-            let zone = zone_of(bounds, pointer)?;
-            takes(zone, *group, origin, count).then_some((*group, zone, *bounds))
-        });
-        if let Some(drag) = self.tab_drag.drag.as_mut() {
-            drag.strip = aimed;
-            drag.zone = zone;
-        }
-    }
-
-    /// The pointer is released: the dragged tab goes where it points, if anywhere.
-    pub(super) fn end_tab_drag(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab_drag.drag.is_none() {
-            return;
+            let source = if let Some((source, start)) = self.tab_drag.press {
+                if (position - start).magnitude() < 4. {
+                    return;
+                }
+                Some(source)
+            } else {
+                self.tab_drag.strips.borrow().iter().find_map(|(group, bar, _)| {
+                    let local = bar.update(cx, |bar, cx| bar.drag_start(position, cx))?;
+                    self.tab_index(*group, local).map(Source::Tab)
+                })
+            };
+            let Some(source) = source else { return };
+            self.tab_drag.drag = Some(Drag { source, pointer: position, aim: None });
         }
-        if let Some(drag) = self.tab_drag.drag.as_mut() {
-            drag.pointer = position;
-        }
-        self.aim_tab_drag(cx);
-        let Some(drag) = self.tab_drag.drag.take() else { return };
-        self.drop_tab_drag(&drag, window, cx);
-        self.tab_drag.end(cx);
+        self.aim_tab_drag(position, cx);
         cx.notify();
     }
 
-    /// Puts the dragged tab where it was dropped.
-    fn drop_tab_drag(&mut self, drag: &Drag, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(origin) = self.tabs.get(drag.tab).map(|tab| tab.group) else { return };
-        // In its own bar the release is the bar's (`TabBarEvent::Move`): it knows its own place.
-        if let Some((group, place)) = drag.strip {
-            if group != origin {
-                self.move_tab_into(drag.tab, group, place, window, cx);
+    fn aim_tab_drag(&mut self, pointer: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(source) = self.tab_drag.drag.as_ref().map(|drag| drag.source) else { return };
+        self.tab_drag.work += 1;
+        let origin = match source {
+            Source::Tab(tab) => self.tabs.get(tab).map(|tab| (tab.group, self.tab_indexes(tab.group).count())),
+            _ => None,
+        };
+        let mut aim = match source {
+            Source::Ribbon(_) => self.tab_drag.ribbon_aim(pointer),
+            Source::Panel(_) => self.tab_drag.dock_aim(pointer),
+            Source::Tab(index) if self.tabs.get(index).is_some_and(|tab| matches!(tab.target, Target::Panel(_))) => {
+                self.tab_drag.dock_aim(pointer)
             }
-            return;
+            Source::Tab(_) => None,
+        };
+        if !matches!(source, Source::Ribbon(_)) {
+            for (group, bar, bounds) in self.tab_drag.strips.borrow().iter() {
+                let place = bar.update(cx, |bar, cx| {
+                    let place = (aim.is_none() && bounds.contains(&pointer)).then(|| bar.place_at(pointer.x));
+                    bar.set_place(place, cx);
+                    place
+                });
+                if let Some(place) = place {
+                    aim = Some(Aim::Strip(*group, place));
+                }
+            }
+            aim = aim.or_else(|| {
+                self.tab_drag.documents.borrow().iter().find_map(|(group, bounds)| {
+                    let zone = zone_of(bounds, pointer)?;
+                    origin
+                        .is_none_or(|(from, count)| takes(zone, *group, from, count))
+                        .then_some(Aim::Document(*group, zone, *bounds))
+                })
+            });
         }
-        let Some((group, zone, _)) = drag.zone else { return };
-        if let Some(direction) = zone.direction() {
-            self.move_tab_to_new(drag.tab, group, direction, window, cx);
-        } else {
-            let place = self.tab_indexes(group).count();
-            self.move_tab_into(drag.tab, group, place, window, cx);
+        if let Some(drag) = self.tab_drag.drag.as_mut() {
+            drag.pointer = pointer;
+            drag.aim = aim;
         }
     }
 
-    /// The drag is given up: `escape`, or a release outside the window. Nothing moves.
+    pub(super) fn end_tab_drag(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_drag.press = None;
+        self.tab_drag.cancelled = false;
+        self.aim_tab_drag(position, cx);
+        let Some(drag) = self.tab_drag.drag.take() else { return };
+        self.tab_drag.end(cx);
+        self.drop_tab_drag(drag, window, cx);
+        cx.notify();
+    }
+
+    fn drop_tab_drag(&mut self, drag: Drag, window: &mut Window, cx: &mut Context<Self>) {
+        match (drag.source, drag.aim) {
+            // The tab bar handles a release in its own strip.
+            (Source::Tab(index), Some(Aim::Strip(group, place)))
+                if self.tabs.get(index).is_some_and(|tab| tab.group != group) =>
+            {
+                self.move_tab_into(index, group, place, window, cx);
+            }
+            (Source::Tab(index), Some(Aim::Document(group, zone, _))) => {
+                if let Some(direction) = zone.direction() {
+                    self.move_tab_to_new(index, group, direction, window, cx);
+                } else {
+                    let place = self.tab_indexes(group).count();
+                    self.move_tab_into(index, group, place, window, cx);
+                }
+            }
+            (Source::Tab(index), Some(Aim::Dock(drop, _, _))) => {
+                if let Some(Target::Panel(panel)) = self.tabs.get(index).map(|tab| &tab.target) {
+                    self.drop_in_dock(*panel, Some(index), drop, window, cx);
+                }
+            }
+            (Source::Panel(panel), Some(Aim::Dock(drop, _, _))) => self.drop_in_dock(panel, None, drop, window, cx),
+            (Source::Panel(panel), Some(Aim::Strip(group, place))) => {
+                self.drop_panel_in_centre(panel, group, Some(place), window, cx);
+            }
+            (Source::Panel(panel), Some(Aim::Document(group, zone, _))) => {
+                let group =
+                    zone.direction().map_or(group, |direction| self.groups.insert(group, direction, window, cx));
+                self.drop_panel_in_centre(panel, group, None, window, cx);
+            }
+            (Source::Ribbon(name), Some(Aim::Ribbon(before, _))) => self.move_ribbon(name, before, cx),
+            _ => {}
+        }
+    }
+
     pub(super) fn cancel_tab_drag(&mut self, cx: &mut Context<Self>) {
+        self.tab_drag.cancelled = self.tab_drag.press.take().is_some();
         if self.tab_drag.drag.take().is_some() {
             self.tab_drag.end(cx);
             cx.notify();
         }
     }
 
-    /// Escape while dragging a tab gives the drag up.
     pub(super) fn tab_drag_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.tab_drag.drag.is_some() && event.keystroke.key == "escape" {
+        if self.tab_drag.dragging() && event.keystroke.key == "escape" {
             cx.stop_propagation();
             self.cancel_tab_drag(cx);
         }
     }
 
-    /// The zone mark and the chip that follow a dragged tab.
     pub(super) fn tab_drag_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let drag = self.tab_drag.drag.as_ref()?;
         let theme = theme(cx).clone();
         let mut layer = div().absolute().inset_0();
-        if let Some((_, zone, bounds)) = drag.zone {
-            let rect = zone_rect(zone, bounds);
+        let mark = match drag.aim {
+            Some(Aim::Document(_, zone, bounds)) => Some((zone_rect(zone, bounds), false, "tab-drag-zone")),
+            Some(Aim::Dock(_, bounds, line)) => {
+                Some((bounds, line, if line { "panel-drag-place" } else { "panel-drag-zone" }))
+            }
+            Some(Aim::Ribbon(_, bounds)) => Some((bounds, true, "ribbon-drag-place")),
+            _ => None,
+        };
+        if let Some((rect, line, selector)) = mark {
             layer = layer.child(named(
                 div()
                     .absolute()
@@ -276,14 +398,30 @@ impl Workspace {
                     .top(rect.origin.y)
                     .w(rect.size.width)
                     .h(rect.size.height)
-                    .bg(theme.selection)
-                    .border_1()
-                    .border_color(theme.accent),
-                "tab-drag-zone",
+                    .when(line, |mark| mark.bg(theme.accent))
+                    .when(!line, |mark| mark.bg(theme.selection).border_1().border_color(theme.accent)),
+                selector,
             ));
         }
-        if drag.strip.is_none() {
-            let title = self.tabs.get(drag.tab).map(Tab::title).unwrap_or_default();
+        let panel = match drag.source {
+            Source::Panel(panel) => Some(panel),
+            Source::Tab(index) => self.tabs.get(index).and_then(|tab| match tab.target {
+                Target::Panel(panel) => Some(panel),
+                _ => None,
+            }),
+            Source::Ribbon(_) => None,
+        };
+        let chip = if let Some(panel) = panel {
+            let (image, _, title) = panel.chrome();
+            Some((Some(image), title.to_owned(), "panel-drag-chip"))
+        } else if let Source::Tab(index) = drag.source
+            && !matches!(drag.aim, Some(Aim::Strip(..)))
+        {
+            self.tabs.get(index).map(|tab| (None, tab.title(), "tab-drag-chip"))
+        } else {
+            None
+        };
+        if let Some((image, title, selector)) = chip {
             layer = layer.child(named(
                 div()
                     .absolute()
@@ -293,14 +431,38 @@ impl Workspace {
                     .py(px(CHIP_PADDING_Y))
                     .rounded(RADIUS_S)
                     .occlude()
+                    .flex()
+                    .items_center()
+                    .gap_1()
                     .bg(theme.surface_hover)
                     .text_color(theme.text)
+                    .children(image.map(|image| icon(image).text_color(theme.text)))
                     .child(title),
-                "tab-drag-chip",
+                selector,
             ));
         }
         Some(layer.into_any_element())
     }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn dropping_past_the_last_visible_dock_icon_appends_the_panel(cx: &mut gpui::TestAppContext) {
+    use crate::ui_tests::{Fixture, bounds, opening, repaint, start};
+    use gpui::{Modifiers, MouseButton};
+    let fixture = Fixture::new(&[]);
+    let (_, cx) = start(cx, &fixture, opening(&fixture));
+    cx.simulate_resize(gpui::size(px(1500.), px(800.)));
+    repaint(cx);
+    let source = bounds(cx, "right-tab-outline").center();
+    let last = bounds(cx, "right-tab-footnotes");
+    let target = gpui::point(last.right() - px(2.), last.center().y);
+    cx.simulate_mouse_down(source, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(source + gpui::point(px(1.), px(0.)), Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_move(target, Some(MouseButton::Left), Modifiers::none());
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    repaint(cx);
+    assert!(bounds(cx, "right-tab-outline").center().x > bounds(cx, "right-tab-footnotes").center().x);
 }
 
 #[cfg(test)]

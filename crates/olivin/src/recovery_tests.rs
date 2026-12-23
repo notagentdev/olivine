@@ -172,6 +172,21 @@ fn a_save_waits_for_a_snapshot_before_overwriting_an_outside_edit(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_save_goes_on_if_the_outside_version_is_already_kept(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let store = copies(&fixture);
+    seed(&store, "a.md", NOW - 1, "outside");
+    let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
+    input(cx, "z");
+    fs::write(fixture.root.join("a.md"), "outside").unwrap();
+    press(cx, "secondary-s");
+    assert_eq!(disk(&fixture, "a.md"), "zone");
+    assert_eq!(tabs(cx, &workspace), [("a".into(), false)]);
+    assert!(status(cx, &workspace).unwrap().contains("changed on disk; that version is in the file recovery"));
+    assert_eq!(history(&store, "a.md"), [(NOW - 1, "outside".to_owned())]);
+}
+
+#[gpui::test]
 fn saving_an_identical_disk_version_does_not_write_it(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (workspace, cx) = launch(cx, &fixture, &["a.md"]);
@@ -304,17 +319,25 @@ fn the_modal_filters_surfaces_snapshot_details_and_copies_the_preview(cx: &mut T
         assert_eq!(date.as_ref(), format(&moment_at(taken), "YYYY-MM-DD HH:mm"));
         assert_eq!(size.as_ref(), if taken == NOW { "2 KB" } else { "5 B" });
     }
-    let position = bounds(cx, "recovery-preview").center();
+    let preview = bounds(cx, "recovery-preview");
     cx.simulate_event(ScrollWheelEvent {
-        position,
+        position: preview.center(),
         delta: ScrollDelta::Pixels(point(px(0.), px(-60.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
     });
     repaint(cx);
-    assert!(cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    let after_wheel = cx.read(|app| view.read(app).preview_offset_for_test());
+    assert!(after_wheel < px(0.));
+    // Page farther down using the scrollbar track below the thumb.
+    let track = point(preview.right() - px(5.), preview.center().y);
+    cx.simulate_mouse_move(track, None, Modifiers::none());
+    repaint(cx);
+    cx.simulate_click(track, Modifiers::none());
+    repaint(cx);
+    assert!(cx.read(|app| view.read(app).preview_offset_for_test()) < after_wheel);
     click_on(cx, &format!("recovery-time-{}", NOW - 1));
-    assert!(!cx.read(|app| view.read(app).preview_scrolled_for_test()));
+    assert_eq!(cx.read(|app| view.read(app).preview_offset_for_test()), px(0.));
     assert_eq!(selected(cx, &view), (Some("Alpha.md".to_owned()), Some("short".to_owned())));
     click_on(cx, "recovery-copy");
     assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())).as_deref(), Some("short"));
@@ -340,6 +363,36 @@ fn the_modal_closes_with_escape_the_scrim_and_the_close_button(cx: &mut TestAppC
     open_recovery(cx, &workspace);
     click_on(cx, "recovery-close");
     assert!(shown(cx, &workspace).is_none());
+}
+
+#[gpui::test]
+fn an_invalid_whiteboard_snapshot_keeps_the_file_and_the_dialog(cx: &mut TestAppContext) {
+    let empty = r#"{"nodes":[],"edges":[]}"#;
+    let fixture = Fixture::new(&[("board.canvas", empty)]);
+    let store = copies(&fixture);
+    seed(&store, "board.canvas", NOW, "bad json");
+    let (ws, cx) = launch(cx, &fixture, &["board.canvas"]);
+    open_recovery(cx, &ws);
+    click_on(cx, "recovery-restore");
+    assert!(crate::ui_tests::status(cx, &ws).unwrap().starts_with("Cannot restore board.canvas:"));
+    assert_eq!(disk(&fixture, "board.canvas"), empty);
+    assert!(shown(cx, &ws).is_some());
+}
+
+#[gpui::test]
+fn restoring_an_open_base_replaces_its_source_and_clears_dirty_state(cx: &mut TestAppContext) {
+    let current = "views:\n  - type: table\n    name: Current\n";
+    let previous = current.replace("Current", "Previous");
+    let fixture = Fixture::new(&[("list.base", current)]);
+    let store = copies(&fixture);
+    seed(&store, "list.base", NOW, &previous);
+    let (ws, cx) = launch(cx, &fixture, &["list.base"]);
+    open_recovery(cx, &ws);
+    click_on(cx, "recovery-restore");
+    assert_eq!(disk(&fixture, "list.base"), previous);
+    assert_eq!(history(&store, "list.base")[0].1, current);
+    assert!(!crate::ui_tests::tabs(cx, &ws)[0].1);
+    assert!(shown(cx, &ws).is_none());
 }
 
 #[gpui::test]

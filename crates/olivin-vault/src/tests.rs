@@ -73,6 +73,68 @@ fn scan_does_not_follow_symlinks() {
 }
 
 #[test]
+fn scan_skips_nested_metadata_but_keeps_dots_inside_unicode_names() {
+    let (_dir, vault) = new_vault();
+    let folder = path("工作 1.2");
+    let first = vault.create_note(Some(&folder), "  章.一 😀  ").unwrap();
+    vault.write(&first, "原文").unwrap();
+    let second = vault.create_note(Some(&folder), "章.一 😀").unwrap();
+    assert_eq!(second, path("工作 1.2/章.一 😀 1.md"));
+    for hidden in ["工作 1.2/.git/index", "工作 1.2/.obsidian/a.md", ".trash/工作 1.2/b.md"] {
+        vault.write(&path(hidden), "hidden").unwrap();
+    }
+    assert_eq!(names(&vault), ["工作 1.2", "工作 1.2/章.一 😀 1.md", "工作 1.2/章.一 😀.md"]);
+    assert_eq!(vault.read(&first).unwrap(), "原文");
+}
+
+#[test]
+fn a_dangling_symlink_is_skipped_but_its_name_is_taken() {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink as symlink_file;
+    #[cfg(windows)]
+    use std::os::windows::fs::symlink_file;
+
+    let (_dir, vault) = new_vault();
+    let missing = vault.root().join("missing.md");
+    let link = vault.root().join("link.md");
+    if let Err(error) = symlink_file(&missing, &link) {
+        // Windows can require a privilege to create symlinks.
+        if cfg!(windows) && error.raw_os_error() == Some(1314) {
+            return;
+        }
+        panic!("{error}");
+    }
+    assert!(names(&vault).is_empty());
+    assert_eq!(vault.create_note(None, "link").unwrap(), path("link 1.md"));
+    assert!(link.is_symlink());
+    assert!(!missing.exists());
+}
+
+#[test]
+fn replace_read_cannot_use_another_vaults_version_of_the_same_note() {
+    let (_dir, vault) = new_vault();
+    let (_other_dir, other) = new_vault();
+    let note = path("书 1.md");
+    vault.write(&note, "same").unwrap();
+    other.write(&note, "same").unwrap();
+    let version = vault.read_for_replace(&note).unwrap();
+    assert!(matches!(other.replace_read(version, "changed"), Err(VaultError::Changed(p)) if p == note));
+    assert_eq!(vault.read(&note).unwrap(), "same");
+    assert_eq!(other.read(&note).unwrap(), "same");
+}
+
+#[test]
+fn replacing_invalid_utf8_does_not_destroy_the_original_bytes() {
+    let (_dir, vault) = new_vault();
+    let note = path("broken.md");
+    vault.write_bytes(&note, b"\xff").unwrap();
+    assert!(
+        matches!(vault.replace(&note, "�", "new"), Err(VaultError::Io(err)) if err.kind() == std::io::ErrorKind::InvalidData)
+    );
+    assert_eq!(vault.read_bytes(&note).unwrap(), b"\xff");
+}
+
+#[test]
 fn write_then_read_round_trip() {
     let (_dir, vault) = new_vault();
     let note = path("notes/deep/note.md");
@@ -152,6 +214,50 @@ fn rename_moves_files_and_folders() {
     }
     assert_eq!(vault.read(&path("new/deep/c.md")).unwrap(), "text");
     assert_eq!(vault.read(&path("moved/inner.md")).unwrap(), "inner");
+}
+
+#[test]
+fn rename_changes_the_stored_case_of_files_and_folders() {
+    let (_dir, vault) = new_vault();
+    let old = path("folder/lower.md");
+    vault.write(&old, "text").unwrap();
+    vault.rename(&old, &path("folder/Lower.md")).unwrap();
+    vault.rename(&path("folder"), &path("Folder")).unwrap();
+
+    let entries = vault.scan().unwrap();
+    assert_eq!(
+        entries.into_iter().map(|entry| entry.path).collect::<Vec<_>>(),
+        [path("Folder"), path("Folder/Lower.md")]
+    );
+    assert_eq!(vault.read(&path("Folder/Lower.md")).unwrap(), "text");
+    assert_eq!(fs::read_dir(vault.root()).unwrap().count(), 1);
+}
+
+#[test]
+fn rename_does_not_replace_a_separate_case_variant_hard_link() {
+    let (_dir, vault) = new_vault();
+    let (from, to) = (path("a.md"), path("A.md"));
+    let (source, target) = (from.to_fs(vault.root()), to.to_fs(vault.root()));
+    vault.write(&from, "text").unwrap();
+    if target.exists() {
+        return; // A case-insensitive directory cannot hold both entries.
+    }
+    fs::hard_link(&source, &target).unwrap();
+    assert!(matches!(vault.rename(&from, &to), Err(VaultError::AlreadyExists(_))));
+    assert!(source.exists() && target.exists());
+}
+
+#[test]
+fn same_file_checks_identity_not_the_path_or_contents() {
+    let (_dir, vault) = new_vault();
+    let a = vault.root().join("a.md");
+    let b = vault.root().join("b.md");
+    let alias = vault.root().join("alias.md");
+    fs::write(&a, "text").unwrap();
+    fs::write(&b, "text").unwrap();
+    fs::hard_link(&a, &alias).unwrap();
+    assert!(!crate::same_file(&a, &b).unwrap());
+    assert!(crate::same_file(&a, &alias).unwrap());
 }
 
 #[test]

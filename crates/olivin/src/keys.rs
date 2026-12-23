@@ -1,12 +1,30 @@
 //! The app's keys, its menu bar, and saving everything before it quits.
 
-use std::{cell::RefCell, collections::BTreeMap};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
-use gpui::{App, Global, KeyBinding, Menu, MenuItem, WeakEntity};
+use gpui::{AnyWindowHandle, App, EntityId, Global, KeyBinding, Menu, MenuItem, WeakEntity};
+use olivin_vault::KnownVault;
 
-use crate::{commands, root::Root};
+use crate::{
+    commands,
+    picker::{by_recent, folder_name},
+    root::{Launch, Root, open_window},
+    title_bar::Request,
+};
+
+#[derive(Debug, Clone, PartialEq, gpui::Action)]
+#[action(namespace = olivin, no_json)]
+struct OpenVault(PathBuf);
 
 pub use commands::actions::*;
+
+#[cfg(test)]
+#[path = "windows_tests.rs"]
+mod windows_tests;
 
 /// The key context for app commands.
 pub const CONTEXT: &str = "Workspace";
@@ -18,10 +36,16 @@ pub(crate) const EDITOR_CONTEXT: &str = "Editor";
 pub fn init(cx: &mut App) {
     cx.bind_keys(commands::bindings(&BTreeMap::new()));
     set_menus(cx);
-    cx.on_action(|_: &Quit, cx: &mut App| {
-        save_everything(cx);
-        cx.quit();
+    cx.on_action(|_: &NewWindow, cx| {
+        open_window(Launch::default(), cx);
     });
+    cx.on_action(|OpenVault(path), cx| {
+        open_window(Launch { vault: Some(path.clone()), ..Launch::default() }, cx);
+    });
+    cx.on_action(|_: &Minimize, cx| window_request(Request::Minimize, cx));
+    cx.on_action(|_: &Zoom, cx| window_request(Request::Zoom, cx));
+    // The window the action came from is borrowed while it is dispatched.
+    cx.on_action(|_: &Quit, cx: &mut App| cx.defer(quit));
     cx.on_app_quit(|cx| {
         save_everything(cx);
         async {}
@@ -89,12 +113,49 @@ pub(crate) fn menus() -> Vec<Menu> {
                 "app:toggle-links-panel",
                 "app:toggle-theme",
                 "editor:toggle-source",
+                "terminal:open",
                 "",
                 "app:go-back",
                 "app:go-forward",
             ],
         ),
+        menu(
+            "Git",
+            &[
+                "git:toggle",
+                "",
+                "git:commit",
+                "git:pull",
+                "git:push",
+                "git:sync",
+                "",
+                "git:show-changes",
+                "git:init",
+                "",
+                "git:open-settings",
+            ],
+        ),
+        menu("Window", &["app:new-window", "", "window:minimize", "window:zoom"]),
     ]
+}
+
+pub(crate) fn dock_menu(vaults: &[KnownVault]) -> Vec<MenuItem> {
+    let mut items = menu("Dock", &["app:new-window", ""]).items;
+    let mut recent = vaults.to_vec();
+    by_recent(&mut recent);
+    items.extend(
+        recent.into_iter().take(10).map(|vault| MenuItem::action(folder_name(&vault.path), OpenVault(vault.path))),
+    );
+    items
+}
+
+fn window_request(request: Request, cx: &mut App) {
+    if let Some(handle) = cx.active_window().and_then(|window| window.downcast::<Root>()) {
+        // The active window is borrowed during action dispatch.
+        cx.defer(move |cx| {
+            handle.update(cx, |root, window, _| root.title_bar.request(request, window)).ok();
+        });
+    }
 }
 
 fn menu(name: &'static str, ids: &[&str]) -> Menu {
@@ -113,24 +174,83 @@ fn menu(name: &'static str, ids: &[&str]) -> Menu {
 
 thread_local! {
     /// The windows' roots, so quitting can save them without a window at hand.
-    static ROOTS: RefCell<Vec<WeakEntity<Root>>> = const { RefCell::new(Vec::new()) };
+    static ROOTS: RefCell<Vec<(AnyWindowHandle, WeakEntity<Root>)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Remembers a window's root, for the saves that happen when the app quits.
-pub(crate) fn remember_root(root: WeakEntity<Root>) {
+pub(crate) fn remember_root(window: AnyWindowHandle, root: WeakEntity<Root>) {
     ROOTS.with_borrow_mut(|roots| {
-        roots.retain(|root| root.upgrade().is_some());
-        roots.push(root);
+        roots.retain(|(_, root)| root.upgrade().is_some());
+        roots.push((window, root));
     });
+}
+
+pub(crate) fn activate_vault(path: &Path, except: Option<AnyWindowHandle>, cx: &mut App) -> bool {
+    let path = path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    let owner = ROOTS.with_borrow(|roots| {
+        roots.iter().find_map(|(window, root)| {
+            if Some(*window) == except {
+                return None;
+            }
+            (root.upgrade()?.read(cx).vault_path(cx) == Some(path.as_path())).then_some(*window)
+        })
+    });
+    let Some(owner) = owner else { return false };
+    cx.defer(move |cx| {
+        owner.update(cx, |_, window, _| window.activate_window()).ok();
+    });
+    true
+}
+
+/// Every window's root that is still there.
+fn roots() -> Vec<(AnyWindowHandle, WeakEntity<Root>)> {
+    ROOTS.with_borrow(Clone::clone)
+}
+
+/// Quits, unless a window has text that cannot be saved: that window asks first, and the user
+/// who closes it without saving quits again from there.
+pub(crate) fn quit(cx: &mut App) {
+    for (window, root) in roots() {
+        let close = window.update(cx, |_, window, cx| root.update(cx, |root, cx| root.may_close(true, window, cx)));
+        if matches!(close, Ok(Ok(false))) {
+            return;
+        }
+    }
+    #[cfg(test)]
+    QUITS.with(|quits| quits.set(quits.get() + 1));
+    save_everything(cx);
+    cx.quit();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How often the app quit: the test platform does nothing on `quit`.
+    pub(crate) static QUITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A window wrote the settings file: every other window that keeps its settings there reads it again.
+pub(crate) fn settings_saved(file: &Path, saver: EntityId, cx: &mut App) {
+    let workspaces: Vec<_> = roots()
+        .into_iter()
+        .filter_map(|(_, root)| root.upgrade()?.read(cx).workspace().cloned())
+        .filter(|workspace| workspace.entity_id() != saver)
+        .collect();
+    for workspace in workspaces {
+        workspace.update(cx, |workspace, cx| workspace.settings_file_changed(file, cx));
+    }
 }
 
 /// Writes every unsaved tab of every window, before the app goes away. The
 /// window-close path does the same for the window being closed.
 pub(crate) fn save_everything(cx: &mut App) {
     ROOTS.with_borrow(|roots| {
-        for root in roots {
+        for (_, root) in roots {
             // A window whose view is gone has nothing left to save.
-            root.update(cx, |root, cx| root.save_all(cx)).ok();
+            root.update(cx, |root, cx| {
+                root.save_all(cx);
+                root.stop_agent_server(cx);
+            })
+            .ok();
         }
     });
 }

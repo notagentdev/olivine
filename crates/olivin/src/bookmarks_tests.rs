@@ -142,6 +142,7 @@ fn the_tree_menu_bookmarks_a_file_and_a_folder_and_takes_them_away(cx: &mut Test
             "Rename",
             "Delete",
             "New base",
+            "New board",
         ]
     );
     click(cx, "menu-item-4");
@@ -521,6 +522,45 @@ fn a_dragged_row_lands_between_two_rows_and_comes_back_out_of_a_group(cx: &mut T
 }
 
 #[gpui::test]
+fn dragging_a_child_into_a_later_group_preserves_it(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2")],
+        json!({"items": [
+            {"type": "group", "title": "First", "items": [{"type": "file", "path": "a.md"}]},
+            {"type": "file", "path": "b.md"},
+            {"type": "group", "title": "Last", "items": []},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    let from = bounds(cx, "bookmark-row-1").center();
+    let to = bounds(cx, "bookmark-row-3").center();
+    drag(cx, from, to);
+    assert_eq!(names(cx, &ws), ["First", "b", "Last", "a"]);
+    assert_eq!(depths(cx, &ws), [0, 0, 0, 1]);
+    assert_eq!(items(&fixture)[0]["items"], json!([]));
+    assert_eq!(items(&fixture)[2]["items"], json!([{"type": "file", "path": "a.md"}]));
+}
+
+#[gpui::test]
+fn dragging_down_within_a_list_lands_before_the_marked_row(cx: &mut TestAppContext) {
+    let fixture = seed(
+        &[("a.md", "1"), ("b.md", "2"), ("c.md", "3")],
+        json!({"items": [
+            {"type": "file", "path": "a.md"},
+            {"type": "file", "path": "b.md"},
+            {"type": "file", "path": "c.md"},
+        ]}),
+    );
+    let (ws, cx) = open(cx, &fixture, &[]);
+    show(cx);
+    let from = bounds(cx, "bookmark-row-0").center();
+    let to = edge(cx, "bookmark-row-2", true);
+    drag(cx, from, to);
+    assert_eq!(names(cx, &ws), ["b", "a", "c"]);
+}
+
+#[gpui::test]
 fn a_bookmark_inside_a_group_is_renamed_moved_and_removed_there(cx: &mut TestAppContext) {
     let fixture = seed(
         &[("a.md", "1"), ("b.md", "2")],
@@ -596,6 +636,37 @@ fn a_note_without_a_heading_above_the_caret_says_so(cx: &mut TestAppContext) {
     repaint(cx);
     run(cx, "Bookmark heading under cursor");
     assert_eq!(status(cx, &ws).as_deref(), Some("No heading here"));
+}
+
+#[gpui::test]
+fn block_bookmarks_reuse_headings_and_existing_ids_at_eof(cx: &mut TestAppContext) {
+    let body = "# Café\n\nbody ^old";
+    let fixture = Fixture::new(&[("Note.md", body)]);
+    let (ws, cx) = open(cx, &fixture, &["Note.md"]);
+    run(cx, "Bookmark block under cursor");
+    assert_eq!(items(&fixture)[0]["subpath"], "#Café");
+    cx.simulate_keystrokes("secondary-end");
+    repaint(cx);
+    assert_eq!(cursor(cx, &ws), Some(body.len()));
+    run(cx, "Bookmark block under cursor");
+    assert_eq!(items(&fixture)[1]["subpath"], "#^old");
+    assert_eq!(text(cx, &ws).as_deref(), Some(body));
+}
+
+#[gpui::test]
+fn missing_bookmark_targets_do_not_write_a_file(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    for (command, message) in [
+        ("Bookmark the active tab", "Only a file can be bookmarked"),
+        ("Bookmark the current search", "There is no search to bookmark"),
+        ("Bookmark heading under cursor", "No heading here"),
+        ("Bookmark block under cursor", "There is no block at the caret"),
+    ] {
+        run(cx, command);
+        assert_eq!(status(cx, &ws).as_deref(), Some(message));
+    }
+    assert!(items_missing(&fixture));
 }
 
 #[gpui::test]

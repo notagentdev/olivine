@@ -109,7 +109,7 @@ impl Value {
             ),
             Self::Url(url) => url.display.as_ref().map_or_else(|| url.address.clone(), |value| value.display()),
             Self::File(path) => path.as_str().to_owned(),
-            Self::Regex(regex) => format!("/{}/{}", regex.pattern, regex.flags),
+            Self::Regex(regex) => format!("/{}/{}", regex.pattern.replace('/', r"\/"), regex.flags),
         }
     }
 

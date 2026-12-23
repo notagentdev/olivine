@@ -706,6 +706,24 @@ fn each_tag<T>(text: &str, mut visit: impl FnMut(usize, html_block::Tagged<'_>) 
     None
 }
 
+#[test]
+fn invalid_colours_and_empty_or_self_closing_inline_tags_have_no_style() {
+    assert_eq!(rgb("#xyz"), None);
+    assert_eq!(rgb("#1234"), None);
+    assert!(tag("<img src=' '>").is_none());
+    assert!(tag("<b/>").is_none());
+}
+
+#[test]
+fn link_hit_testing_skips_malformed_text_and_earlier_anchors() {
+    let source = "< <b>one</b> <a href='one'>x</a><a href='two'>y</a>";
+    let at = source.find('y').unwrap();
+    let link = link_at(source, at).unwrap();
+    assert_eq!(link.target, "two");
+    assert_eq!(link.range, at..at + 1);
+    assert!(link_at(source, 0).is_none());
+}
+
 /// GPUI shapes one font size per line. Only lines with small HTML text need
 /// separate shapes; they share the ordinary line height and baseline.
 #[derive(Clone)]
@@ -745,24 +763,22 @@ pub(crate) struct Shaping<'a> {
     pub(crate) breaks: &'a [usize],
     pub(crate) font_size: Pixels,
     pub(crate) wrap: Option<Pixels>,
+    pub(crate) tab_width: Option<u8>,
 }
 
 impl Mixed {
     pub(crate) fn new(text: &SharedString, shaping: &Shaping<'_>, system: &WindowTextSystem) -> Self {
-        let Shaping { runs, small, objects, breaks, font_size, wrap } = *shaping;
-        let shape = |start, text: &str, size, runs: &[TextRun]| {
-            let mut line = system.shape_line(SharedString::new(text), size, runs, None);
-            if objects.is_empty() {
-                return line;
-            }
-            let from = objects.partition_point(|(at, _)| *at < start);
-            let to = objects.partition_point(|(at, _)| *at < start + text.len());
-            if let Some(objects) = objects.get(from..to).filter(|objects| !objects.is_empty()) {
-                let layout = crate::math::fit_advances(&line, objects.iter().map(|(at, width)| (at - start, *width)));
-                *line = Arc::new(layout);
-            }
-            line
-        };
+        let Shaping { runs, small, objects, breaks, font_size, wrap, tab_width } = *shaping;
+        // Shape a regular space in the face of each tab. Keeping it one byte
+        // long preserves every source, run and wrap offset.
+        let spaces = tab_width.map(|_| text.replace('\t', " "));
+        let shaped_text = spaces.as_deref().unwrap_or(text);
+        let shape = |text: &str, size, runs: &[TextRun]| system.shape_line(SharedString::new(text), size, runs, None);
+        let mut objects = objects.iter().peekable();
+        let mut breaks_at = breaks.iter().peekable();
+        let mut left = px(0.);
+        let mut x = px(0.);
+        let mut widths = Vec::new();
         let mut start = 0;
         let mut groups = Vec::new();
         let mut runs = runs;
@@ -770,9 +786,29 @@ impl Mixed {
             let Some((group, rest)) = runs.split_at_checked(sizes.len()) else { break };
             runs = rest;
             let end = start + group.iter().map(|run| run.len).sum::<usize>();
-            let Some(slice) = text.get(start..end) else { break };
+            let Some(slice) = shaped_text.get(start..end) else { break };
             let size = if sizes.first() == Some(&true) { font_size * SMALL } else { font_size };
-            let line = shape(start, slice, size, group);
+            let mut line = shape(slice, size, group);
+            if tab_width.is_some() || objects.peek().is_some_and(|(at, _)| *at < end) {
+                *line = Arc::new(crate::math::fit_advances(&line, |index, position, space| {
+                    let at = start + index;
+                    let position = x + position;
+                    if breaks_at.next_if(|next| **next <= at).is_some() {
+                        left = position;
+                    }
+                    let width = crate::math::width_at(&mut objects, at).or_else(|| {
+                        let columns = tab_width?;
+                        (text.as_bytes().get(at) == Some(&b'\t') && space > px(0.)).then(|| {
+                            let stop = f32::from(space) * f32::from(columns);
+                            let offset = f32::from(position - left);
+                            px(stop - offset.rem_euclid(stop))
+                        })
+                    })?;
+                    widths.push((at, width));
+                    Some(width)
+                }));
+            }
+            x += line.width;
             groups.push((start, line, group));
             start = end;
         }
@@ -838,8 +874,18 @@ impl Mixed {
                             (len > 0).then(|| TextRun { len, ..run.clone() })
                         })
                         .collect();
-                    let slice = text.get(from..to).unwrap_or_default();
-                    shape(from, slice, line.font_size, &runs)
+                    let slice = shaped_text.get(from..to).unwrap_or_default();
+                    let mut line = shape(slice, line.font_size, &runs);
+                    let first = widths.partition_point(|(at, _)| *at < from);
+                    if let Some(widths) =
+                        widths.get(first..).filter(|widths| widths.first().is_some_and(|(at, _)| *at < to))
+                    {
+                        let mut widths = widths.iter().peekable();
+                        *line = Arc::new(crate::math::fit_advances(&line, |index, _, _| {
+                            crate::math::width_at(&mut widths, from + index)
+                        }));
+                    }
+                    line
                 };
                 row.width += line.width;
                 row.parts.push(line);

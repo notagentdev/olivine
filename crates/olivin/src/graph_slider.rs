@@ -248,6 +248,23 @@ impl GraphBar {
 mod tests {
     use super::*;
 
+    #[gpui::test]
+    fn moving_without_a_pressed_button_ends_the_slider_drag(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{bounds, click, repaint};
+        use gpui::Modifiers;
+
+        cx.update(olivin_ui::init);
+        let (bar, cx) = cx.add_window_view(|_, cx| GraphBar::new(cx));
+        cx.simulate_resize(gpui::size(px(400.), px(800.)));
+        repaint(cx);
+        click(cx, "graph-controls");
+        let track = bounds(cx, "graph-node-size-track");
+        cx.simulate_mouse_down(track.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(bar.read_with(cx, |bar, _| bar.dragging), Some(Knob::NodeSize));
+        cx.simulate_mouse_move(track.origin, None, Modifiers::none());
+        assert!(bar.read_with(cx, |bar, _| bar.dragging.is_none()));
+    }
+
     fn around(display: &GraphDisplay, forces: &GraphForces) -> (f32, f32) {
         (display.node_size, forces.center)
     }

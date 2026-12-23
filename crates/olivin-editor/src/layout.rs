@@ -18,7 +18,7 @@ use gpui::{
     TransformationMatrix, Window, WindowTextSystem, WrappedLine, fill, point, px, size,
 };
 use olivin_core::Link;
-use olivin_markdown::syntax::{Line, LineKind, SpanKind, Syntax, SyntaxCache};
+use olivin_markdown::syntax::{Line, LineKind, Prefix, SpanKind, Syntax, SyntaxCache};
 use olivin_ui::{FONT_UI_SMALLER, Hue, IconName, RADIUS_S, theme};
 
 use crate::blocks::{self, Caret, Drawn, Patch, code, list, quote};
@@ -103,6 +103,9 @@ pub fn paragraph_metrics(level: Option<u8>, body: Pixels) -> (Pixels, Pixels) {
 #[derive(Clone, PartialEq)]
 pub struct Style {
     pub font: Font,
+    pub(crate) code_font: SharedString,
+    pub(crate) tab_width: u8,
+    pub(crate) join_soft_breaks: bool,
     pub size: Pixels,
     /// Body text.
     pub color: Hsla,
@@ -161,11 +164,32 @@ struct Shaped {
     /// taken in another style was not kept.
     #[cfg(test)]
     colours: Vec<Hsla>,
+    #[cfg(test)]
+    families: Vec<SharedString>,
+}
+
+impl Shaped {
+    fn closest_index(&self, position: Point<Pixels>, height: Pixels) -> usize {
+        let (Ok(index) | Err(index)) = self.line.closest_index_for_position(position, height);
+        // gpui may return the end of a run for all its trailing blank space.
+        if let Some(tab) = index.checked_sub(1)
+            && self.display.text().as_bytes().get(tab) == Some(&b'\t')
+            && let Some(start) = self.line.object_baseline(tab, height)
+            && let Some(end) = self.line.position_for_index(index, height)
+            && position.y >= end.y
+            && position.y < end.y + height
+            && position.x <= (start.x + end.x) / 2.
+        {
+            return tab;
+        }
+        index
+    }
 }
 
 /// One source paragraph: the text between two `\n`s.
 struct Paragraph {
     index: usize,
+    last_index: usize,
     start: usize,
     /// Index of the `\n` that ends the paragraph, or the text length.
     end: usize,
@@ -217,6 +241,16 @@ struct Paragraph {
 }
 
 impl Paragraph {
+    fn row_y_for_offset(&self, offset: usize) -> Pixels {
+        let row = self.shaped.as_ref().map_or(0, |shaped| {
+            let index = shaped.display.to_display(offset.saturating_sub(self.start));
+            // The final boundary is past the last row, not another row.
+            let starts = shaped.boundaries.get(..shaped.boundaries.len().saturating_sub(1)).unwrap_or_default();
+            starts.partition_point(|&start| start <= index).saturating_sub(1)
+        });
+        self.top + self.line_height * row as f32
+    }
+
     fn text_height(&self) -> Pixels {
         self.height
             - self.own.filter(|own| !own.instead && self.owner == blocks::Owner::Code).map_or(px(0.), |own| own.height)
@@ -246,11 +280,13 @@ pub(crate) enum LineTarget {
 /// What the paragraphs of a frame are laid out with.
 struct Pass<'a> {
     syntax: &'a Syntax,
+    soft_breaks: &'a [Range<usize>],
     style: &'a Style,
     width: Pixels,
     font_size: Pixels,
     line_height: Pixels,
     single_line: bool,
+    heading_input: bool,
     mode: Mode,
 }
 
@@ -289,6 +325,7 @@ pub struct Layout {
     style: Option<Style>,
     /// The Markdown of the note, read when its text last changed.
     syntax: SyntaxCache,
+    soft_breaks: Option<Vec<Range<usize>>>,
     html: crate::html::Cache,
     single_line: bool,
     mode: Mode,
@@ -296,7 +333,10 @@ pub struct Layout {
     gutter: gutter::Gutter,
     pub(crate) fold: fold::Folds,
     height: Pixels,
+    lead_height: Pixels,
     tail_height: Pixels,
+    pub(crate) heading_input: bool,
+    pub(crate) password: bool,
     hide_caret_markup: bool,
     embed_revision: u64,
     /// What the blocks keep between frames.
@@ -321,6 +361,7 @@ impl Layout {
             line_height: px(24.),
             style: None,
             syntax: SyntaxCache::new(),
+            soft_breaks: None,
             html: crate::html::Cache::default(),
             single_line: false,
             mode: Mode::default(),
@@ -328,7 +369,10 @@ impl Layout {
             gutter: gutter::Gutter::default(),
             fold: fold::Folds::default(),
             height: px(0.),
+            lead_height: px(0.),
             tail_height: px(0.),
+            heading_input: false,
+            password: false,
             hide_caret_markup: false,
             embed_revision: 0,
             state: Rc::new(RefCell::new(blocks::State::default())),
@@ -384,18 +428,17 @@ impl Layout {
         let restyled = self.style.as_ref() != Some(style);
         let switched = restyled || mode != self.mode;
         let rewrap = switched || width != self.width;
+        let anchor = self.style.as_ref().is_some_and(|old| old.join_soft_breaks != style.join_soft_breaks).then(|| {
+            let offset = self.index_for_point(point(px(0.), scroll));
+            let y = self.paragraph_at(offset).map_or(px(0.), |p| p.row_y_for_offset(offset));
+            (offset, scroll - y)
+        });
 
         self.width = width;
-        self.font_size = style.size;
-        self.line_height = style.size * LINE_SPACING;
+        (self.font_size, self.line_height) = paragraph_metrics(self.heading_input.then_some(1), style.size);
         self.style = Some(style.clone());
         self.single_line = style.single_line;
         self.mode = mode;
-
-        let stale = std::mem::take(&mut self.fold.dirty) || self.version != buffer.version();
-        if stale {
-            self.version = buffer.version();
-        }
 
         let text = buffer.text();
         let paragraphs = &mut self.paragraphs;
@@ -403,13 +446,24 @@ impl Layout {
         // The syntax is read once per change of the text, and only the lines that
         // changed are read again.
         let syntax = timed!("syntax", self.syntax.update(text));
+        self.fold.update_properties(syntax, buffer, mode);
+        let edited = self.version != buffer.version();
+        let stale = std::mem::take(&mut self.fold.dirty) || edited;
+        self.version = buffer.version();
+        if !style.join_soft_breaks {
+            self.soft_breaks = None;
+        } else if edited || self.soft_breaks.is_none() {
+            self.soft_breaks = Some(olivin_markdown::syntax::soft_breaks(text));
+        }
         let pass = Pass {
             syntax,
+            soft_breaks: self.soft_breaks.as_deref().unwrap_or_default(),
             style,
             width: self.width,
             font_size: self.font_size,
             line_height: self.line_height,
             single_line: self.single_line,
+            heading_input: self.heading_input,
             mode: self.mode,
         };
         let code_ready = state.borrow_mut().code.became_ready();
@@ -460,9 +514,10 @@ impl Layout {
             (refresh, embed.focused())
         };
         if rewrap || stale || code_ready || refresh_embeds {
-            top_up(paragraphs);
+            top_up(paragraphs, self.lead_height);
         }
 
+        let scroll = anchored_scroll(paragraphs, anchor).unwrap_or(scroll);
         let from = scroll - self.line_height;
         let to = scroll + viewport.height + self.line_height;
         let live = pass.live();
@@ -539,6 +594,7 @@ impl Layout {
             let at_cursor = cursor >= paragraph.start && cursor <= paragraph.end;
             let needed = on_screen
                 || at_cursor
+                || anchor.is_some_and(|(offset, _)| paragraph.start <= offset && offset <= paragraph.end)
                 || code_own.is_some()
                 || focused_embed == Some(paragraph.start)
                 || (math_kind && math_frame.needs_row(index, paragraph.math_row.as_deref(), &caret));
@@ -551,20 +607,29 @@ impl Layout {
             if let Some(line) = container {
                 blocks::callout::prepare(syntax, index, line, &mut state.borrow_mut().callout);
             }
-            let line = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+            let source = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+            let line = if paragraph.last_index == index {
+                source
+            } else {
+                paragraph.line.as_ref().and_then(|line| text.get(line.range.clone())).unwrap_or(source)
+            };
             let html = (!pass.single_line).then(|| self.html.line(pass.syntax, index, text, line)).flatten();
-            let mut drawn = timed!("draw", {
-                let state = state.borrow();
-                blocks::draw_with_code(
-                    pass.syntax,
-                    index,
-                    line,
-                    &caret,
-                    drawn_mode,
-                    Some(&state.code),
-                    html.map(|html| (html, &state.embed)),
-                )
-            });
+            let mut drawn = if pass.heading_input {
+                blocks::Drawn::default()
+            } else {
+                timed!("draw", {
+                    let state = state.borrow();
+                    blocks::draw_with_code(
+                        pass.syntax,
+                        index,
+                        line,
+                        &caret,
+                        drawn_mode,
+                        Some(&state.code),
+                        html.map(|html| (html, &state.embed)),
+                    )
+                })
+            };
             // A heading of a block of HTML has the look of a heading, and is no
             // heading of the note: only its size and line height change.
             if let Some(kind) = drawn
@@ -594,18 +659,8 @@ impl Layout {
             } else {
                 Vec::new()
             };
-            let pieces = pieces_of(&drawn, paragraph.start);
-            // Where a `<br>` is in the drawn text: a row starts there, at the same
-            // inset as the rest of the line.
-            let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
-            if !pass.single_line {
-                // A field draws its text plain: no colour and no background of the
-                // Markdown shows in it.
-                paragraph.faces = ranges_of(&drawn.faces, paragraph.start);
-                paragraph.patches = ranges_of(&drawn.patches, paragraph.start);
-            }
-            paragraph.dots = drawn.dots;
-            paragraph.label = drawn.label;
+            paragraph.dots = std::mem::take(&mut drawn.dots);
+            paragraph.label = drawn.label.take();
             paragraph.strip = drawn.strip;
             paragraph.align = drawn.align;
             paragraph.details = html.and_then(|html| html.details(drawn_mode, &caret));
@@ -618,7 +673,9 @@ impl Layout {
             }
             // Math rows own their space even when showing only source. Otherwise
             // ask the code renderer, HTML and the remaining block painters, in order.
-            paragraph.own = if let Some(row) = &paragraph.math_row {
+            paragraph.own = if pass.heading_input {
+                None
+            } else if let Some(row) = &paragraph.math_row {
                 row.own
             } else {
                 code_own.or_else(|| {
@@ -638,6 +695,47 @@ impl Layout {
                     })
                 })
             };
+            if paragraph.last_index > index {
+                let mut after = paragraph.start + line.len();
+                for next in index + 1..=paragraph.last_index {
+                    let Some(next_line) = syntax.lines.get(next) else { break };
+                    let next_source = text.get(next_line.range.clone()).unwrap_or_default();
+                    let mut state = state.borrow_mut();
+                    let html = self.html.line(syntax, next, text, next_source);
+                    let mut continuation = blocks::draw_with_code(
+                        syntax,
+                        next,
+                        next_source,
+                        &caret,
+                        drawn_mode,
+                        Some(&state.code),
+                        html.map(|html| (html, &state.embed)),
+                    );
+                    let base = next_line.range.start - paragraph.start;
+                    paragraph.formulas.extend(
+                        math::spans(&mut state.math, syntax, next_line, text, &space, &mut continuation, text_system)
+                            .into_iter()
+                            .map(|span| SpanPicture { range: base + span.range.start..base + span.range.end, ..span }),
+                    );
+                    append_continuation(text, after, next_line, &mut drawn, continuation);
+                    after = next_line.range.end;
+                }
+            }
+            let pieces = if self.password {
+                source
+                    .char_indices()
+                    .map(|(i, ch)| Piece { range: i..i + ch.len_utf8(), shown: Some("•".to_owned()) })
+                    .collect()
+            } else {
+                pieces_of(&drawn, paragraph.start)
+            };
+            // Where a `<br>` is in the drawn text: a row starts there, at the same inset.
+            let breaks: Vec<usize> = drawn.breaks.iter().map(|range| relative(range, paragraph.start).start).collect();
+            if !pass.single_line {
+                // A field draws its text plain: no colour and no background of the Markdown.
+                paragraph.faces = ranges_of(&drawn.faces, paragraph.start);
+                paragraph.patches = ranges_of(&drawn.patches, paragraph.start);
+            }
             let own = paragraph.own;
             let shape_width = pass.width - paragraph.inset - paragraph.right;
             let wrap = wrap_width(&pass, shape_width, paragraph.unwrapped);
@@ -653,7 +751,7 @@ impl Layout {
                             .iter()
                             .copied()
                             .eq(paragraph.formulas.iter().map(|span| span.picture.width))
-                        && shaped.display.drawn_from(line, &pieces)
+                        && shaped.display.drawn_from(source, &pieces)
                 });
             if let Some(own) = own
                 && own.instead
@@ -671,7 +769,7 @@ impl Layout {
                     // takes half a line.
                     paragraph.shaped = None;
                 } else {
-                    let display = timed!("display", Display::new(line, pieces));
+                    let display = timed!("display", Display::new(source, pieces));
                     let breaks: Vec<usize> = breaks.iter().map(|&at| display.to_display(at)).collect();
                     paragraph.shaped = timed!(
                         "shape",
@@ -693,20 +791,34 @@ impl Layout {
             paragraph.height = match &paragraph.shaped {
                 Some(shaped) => shaped.line.size(paragraph.line_height).height,
                 None if paragraph.strip => paragraph.line_height * 0.5,
-                None => estimated_height(line, paragraph.font_size, paragraph.line_height, &pass),
+                None => estimated_height(source, paragraph.font_size, paragraph.line_height, &pass),
             };
             if let Some(own) = own {
                 // The space of the block goes below its text.
                 paragraph.height += own.height;
             }
-            if math_kind || had_formulas || !paragraph.formulas.is_empty() || code_own.is_some() || container.is_some()
+            if math_kind
+                || had_formulas
+                || !paragraph.formulas.is_empty()
+                || code_own.is_some()
+                || container.is_some()
+                || paragraph.last_index > index
             {
                 height_shift += paragraph.height - old_height;
             }
         }
 
-        self.height = top_up(paragraphs);
-        scroll.clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
+        self.height = top_up(paragraphs, self.lead_height);
+        anchored_scroll(paragraphs, anchor)
+            .unwrap_or(scroll)
+            .clamp(px(0.), (self.height + self.tail_height - viewport.height).max(px(0.)))
+    }
+
+    pub(crate) fn set_lead_height(&mut self, height: Pixels) {
+        if self.lead_height != height {
+            self.lead_height = height;
+            self.height = top_up(&mut self.paragraphs, height);
+        }
     }
 
     pub(crate) fn set_passage_layout(&mut self, tail_height: Pixels, hide_caret_markup: bool) {
@@ -768,8 +880,15 @@ impl Layout {
         &mut self,
         text: &str,
         caret: usize,
+        tasks: bool,
     ) -> Option<(crate::suggest::SuggestRequest, Range<usize>)> {
-        crate::suggest::query_at(text, caret, self.syntax.update(text))
+        let syntax = self.syntax.update(text);
+        crate::suggest::query_at(text, caret, syntax)
+            .or_else(|| if tasks { crate::tasks::query(text, caret, syntax) } else { None })
+    }
+
+    pub(crate) fn list_item_at(&mut self, text: &str, offset: usize) -> bool {
+        blocks::list_item_at(self.syntax.update(text), offset)
     }
 
     /// What the block of the line under `offset` does with a key, if it owns
@@ -825,6 +944,11 @@ impl Layout {
         pairs::backspace_allowed(self.syntax.update(text), caret)
     }
 
+    /// Whether a paste at these selections may put HTML in as Markdown.
+    pub(crate) fn paste_converts(&mut self, text: &str, selections: &[Range<usize>]) -> bool {
+        crate::html_paste::converts(self.syntax.update(text), selections)
+    }
+
     /// Where the caret may go, from `from` to `to`, if a block claims the move
     /// (see `blocks`, place 4).
     pub fn allowed(&mut self, text: &str, from: usize, to: usize) -> usize {
@@ -836,6 +960,16 @@ impl Layout {
 
     /// What a click at `position` does, in document pixels (see `blocks`, place 8).
     pub fn click(&self, position: Point<Pixels>, button: MouseButton, modifiers: Modifiers) -> blocks::Answer {
+        self.click_with_tasks(position, button, modifiers, None)
+    }
+
+    pub(crate) fn click_with_tasks(
+        &self,
+        position: Point<Pixels>,
+        button: MouseButton,
+        modifiers: Modifiers,
+        tasks: Option<&mut crate::tasks::State>,
+    ) -> blocks::Answer {
         let Some(paragraph) = self.paragraphs.iter().find(|paragraph| position.y < paragraph.top + paragraph.height)
         else {
             return blocks::Answer::Pass;
@@ -896,6 +1030,9 @@ impl Layout {
             mode: self.drawn_mode(),
             offset: self.index_for_point(position),
         };
+        if tasks.is_some_and(|tasks| tasks.open(line, &click, self.syntax())) {
+            return blocks::Answer::Repaint;
+        }
         blocks::click(paragraph.owner, line, &mut state.borrow_mut(), &click)
     }
 
@@ -950,7 +1087,7 @@ impl Layout {
     /// Where the caret for `offset` is, in document pixels.
     pub fn caret(&self, offset: usize) -> Point<Pixels> {
         let Some(paragraph) = self.paragraph_at(offset) else {
-            return point(px(0.), px(0.));
+            return point(px(0.), self.lead_height);
         };
         if let Some(own) = paragraph.own
             && own.instead
@@ -974,6 +1111,23 @@ impl Layout {
             .map_or(point(paragraph.inset, paragraph.top), |position| {
                 point(paragraph.inset + position.x, paragraph.top + position.y)
             })
+    }
+
+    pub(crate) fn block_caret(&self, start: usize, end: usize) -> (Point<Pixels>, Pixels) {
+        let from = self.caret(start);
+        let to = self.caret(end);
+        let (position, width) = if from.y == to.y {
+            (from, (to.x - from.x).abs())
+        } else if let Some(paragraph) = self.paragraph_at(start)
+            && end <= paragraph.text_end
+        {
+            // At a wrap the ordinary caret sits after the preceding glyph.
+            // The block belongs on the new row, over its first glyph.
+            (point(paragraph.inset, to.y), (to.x - paragraph.inset).abs())
+        } else {
+            (from, px(0.))
+        };
+        (position, if width > px(0.) { width } else { px(8.) })
     }
 
     pub(crate) fn blocks_extra_caret(&self, position: Point<Pixels>) -> bool {
@@ -1027,7 +1181,7 @@ impl Layout {
                 }
                 let offset = |x| {
                     let Some(shaped) = &paragraph.shaped else { return paragraph.start };
-                    let (Ok(index) | Err(index)) = shaped.line.closest_index_for_position(
+                    let index = shaped.closest_index(
                         point(x - paragraph.inset, y + paragraph.line_height / 2.),
                         paragraph.line_height,
                     );
@@ -1050,7 +1204,7 @@ impl Layout {
             .find(|paragraph| position.y < paragraph.top + paragraph.height)
             .or(self.paragraphs.last());
         let Some(paragraph) = paragraph else {
-            return 0;
+            return self.fold.visible_offset(0);
         };
         if let Some(row) = &paragraph.math_row
             && row.hidden()
@@ -1074,9 +1228,7 @@ impl Layout {
         // Keep the point on the paragraph: below it, gpui reports the start of the paragraph.
         let y = (position.y - paragraph.top).clamp(px(0.), (paragraph.text_height() - px(1.)).max(px(0.)));
         let x = position.x - paragraph.inset;
-        let local = match shaped.line.closest_index_for_position(point(x, y), paragraph.line_height) {
-            Ok(index) | Err(index) => index,
-        };
+        let local = shaped.closest_index(point(x, y), paragraph.line_height);
         let len = shaped.display.text().len();
         // Hidden syntax collapses to its start: a click on the first glyph of an
         // element lands at the element's left edge, which reveals its marks.
@@ -1346,6 +1498,12 @@ impl Layout {
                 );
                 list::paint_dots(&paragraph.dots, paragraph.line_height, painted);
             }
+            // A fence strip has no shaped text of its own.
+            if paragraph.strip
+                && let Some(label) = &paragraph.label
+            {
+                timed!("label", self.paint_label(label, point(origin.x, top), window, cx));
+            }
             let rows = visible_rows(paragraph, from - origin.y, to - origin.y);
             if let Some(shaped) = &paragraph.shaped {
                 timed!("patches", {
@@ -1393,11 +1551,6 @@ impl Layout {
                         }
                     }
                 });
-                if paragraph.strip
-                    && let Some(label) = &paragraph.label
-                {
-                    self.paint_label(label, point(origin.x, top), window, cx);
-                }
                 let text = Bounds::new(
                     point(origin.x + paragraph.inset, top),
                     size((self.width - paragraph.inset - paragraph.right).max(px(0.)), paragraph.height),
@@ -1630,6 +1783,10 @@ impl Layout {
         Some(line.unwrapped_layout.font_size)
     }
 
+    pub(crate) fn text_family(&self) -> Option<SharedString> {
+        self.style.as_ref().map(|style| style.font.family.clone())
+    }
+
     /// How many paragraphs keep a shape between frames.
     #[cfg(test)]
     pub fn shaped_paragraphs(&self) -> usize {
@@ -1641,6 +1798,11 @@ impl Layout {
     #[cfg(test)]
     pub fn run_colours(&self, index: usize) -> Option<&[Hsla]> {
         self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.colours.as_slice())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn run_families(&self, index: usize) -> Option<&[SharedString]> {
+        self.paragraphs.get(index)?.shaped.as_ref().map(|shaped| shaped.families.as_slice())
     }
 
     #[cfg(test)]
@@ -1734,6 +1896,19 @@ fn rebuild(
     state.code.begin();
     state.diagram.begin();
     fold::each_visible_line(pass.syntax, text, hidden, |index, range| {
+        if !pass.soft_breaks.is_empty()
+            && let Some(previous) = paragraphs.last_mut()
+            && previous.end + 1 == range.start
+            && pass.soft_breaks.binary_search_by_key(&range.start, |range| range.end).is_ok()
+            && can_join(pass.syntax, previous.last_index)
+            && can_join(pass.syntax, index)
+        {
+            previous.last_index = index;
+            previous.end = range.end;
+            previous.text_end = text_end(text, &range);
+            previous.shaped = None;
+            return;
+        }
         let paragraph = paragraph(pass, text, index, range, kept(index));
         if !pass.single_line
             && let Some(line) = paragraph.line.as_ref().filter(|line| line.kind == LineKind::Fence)
@@ -1745,6 +1920,15 @@ fn rebuild(
         }
         paragraphs.push(paragraph);
     });
+    for paragraph in paragraphs.iter_mut().filter(|p| p.last_index > p.index) {
+        let source = text.get(paragraph.start..paragraph.text_end).unwrap_or_default();
+        paragraph.shaped =
+            kept(paragraph.index).and_then(|(_, shaped)| (shaped.display.line() == source).then(|| shaped.clone()));
+        paragraph.height = paragraph.shaped.as_ref().map_or_else(
+            || estimated_height(source, paragraph.font_size, paragraph.line_height, pass),
+            |shaped| shaped.line.size(paragraph.line_height).height,
+        );
+    }
     state.code.end(hidden);
     state.diagram.end(hidden);
     // Matching shaped lines by position only holds while no line was added or removed.
@@ -1765,14 +1949,12 @@ fn paragraph(
 ) -> Paragraph {
     let start = range.start;
     let end = range.end;
-    let text_end = match text.get(start..end) {
-        Some(line) if line.ends_with('\r') => end - 1,
-        _ => end,
-    };
+    let text_end = text_end(text, &range);
     let line = text.get(start..text_end).unwrap_or_default();
-    let syntax = pass.syntax.lines.get(index);
+    let syntax = if pass.heading_input { None } else { pass.syntax.lines.get(index) };
     let kind = syntax.map_or(LineKind::Text, |line| line.kind);
-    let (font_size, line_height) = blocks::metrics(kind, pass.font_size);
+    let (font_size, line_height) =
+        if pass.heading_input { (pass.font_size, pass.line_height) } else { blocks::metrics(kind, pass.font_size) };
     let (inset, bars) = match syntax {
         Some(line) if pass.live() => (blocks::live_inset(line), blocks::bars(line)),
         _ => (px(0.), 0),
@@ -1789,6 +1971,7 @@ fn paragraph(
     };
     Paragraph {
         index,
+        last_index: index,
         start,
         end,
         text_end,
@@ -1817,6 +2000,47 @@ fn paragraph(
         align: TextAlign::Left,
         details: None,
     }
+}
+
+fn text_end(text: &str, range: &Range<usize>) -> usize {
+    match text.get(range.clone()) {
+        Some(line) if line.ends_with('\r') => range.end - 1,
+        _ => range.end,
+    }
+}
+
+fn can_join(syntax: &Syntax, index: usize) -> bool {
+    syntax.lines.get(index).is_some_and(|line| {
+        line.kind == LineKind::Text
+            && blocks::owner_of(syntax, line) != blocks::Owner::Embed
+            && !line
+                .prefix
+                .iter()
+                .any(|prefix| matches!(prefix, Prefix::Quote { callout: Some(callout), .. } if callout.title))
+    })
+}
+
+fn append_continuation(text: &str, after: usize, line: &Line, drawn: &mut Drawn, mut next: Drawn) {
+    let trailing = text.get(..after).unwrap_or_default();
+    let start = trailing.trim_end_matches([' ', '\t']).len();
+    let prefix = blocks::content_start(line);
+    let rest = text.get(prefix..line.range.end).unwrap_or_default();
+    let end = prefix + rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    // If the previous source row ends with `<br>`, keep that break but do not
+    // draw a leading space on the new row. The range still maps back to source.
+    let hard = drawn.breaks.last().is_some_and(|range| range.end == start);
+    drawn.pieces.push(Piece { range: start..end, shown: (!hard).then(|| " ".to_owned()) });
+    next.pieces.retain(|piece| piece.range.end > end);
+    drawn.pieces.append(&mut next.pieces);
+    drawn.faces.append(&mut next.faces);
+    drawn.patches.append(&mut next.patches);
+    drawn.breaks.append(&mut next.breaks);
+}
+
+fn anchored_scroll(paragraphs: &[Paragraph], anchor: Option<(usize, Pixels)>) -> Option<Pixels> {
+    let (offset, delta) = anchor?;
+    let paragraph = paragraphs.get(paragraphs.partition_point(|paragraph| paragraph.end < offset))?;
+    Some(paragraph.row_y_for_offset(offset) + delta)
 }
 
 /// The height of a paragraph never shaped, from its character count.
@@ -1861,10 +2085,18 @@ fn shape(
     let len = text.len();
     let objects: Vec<_> =
         formulas.iter().map(|span| (display.to_display(span.range.start), span.picture.width)).collect();
-    let (line, boundaries) = if !breaks.is_empty() || faces_of_runs.iter().any(|(_, face)| face.small) {
+    let tabs = text.contains('\t');
+    let (line, boundaries) = if tabs || !breaks.is_empty() || faces_of_runs.iter().any(|(_, face)| face.small) {
         let small: Vec<_> = faces_of_runs.iter().map(|(_, face)| face.small).collect();
-        let shaping =
-            crate::html::Shaping { runs: &runs, small: &small, objects: &objects, breaks, font_size, wrap: wrap_width };
+        let shaping = crate::html::Shaping {
+            runs: &runs,
+            small: &small,
+            objects: &objects,
+            breaks,
+            font_size,
+            wrap: wrap_width,
+            tab_width: tabs.then_some(pass.style.tab_width),
+        };
         let line = crate::html::Mixed::new(&text, &shaping, text_system);
         let boundaries = line.boundaries(len);
         (crate::html::TextLine::Mixed(line), boundaries)
@@ -1886,6 +2118,8 @@ fn shape(
     };
     #[cfg(test)]
     let colours = runs.iter().map(|run| run.color).collect();
+    #[cfg(test)]
+    let families = runs.iter().map(|run| run.font.family.clone()).collect();
     Some(Shaped {
         line,
         display,
@@ -1896,6 +2130,8 @@ fn shape(
         font_size,
         #[cfg(test)]
         colours,
+        #[cfg(test)]
+        families,
     })
 }
 
@@ -1944,8 +2180,7 @@ fn relative(range: &Range<usize>, base: usize) -> Range<usize> {
     range.start.saturating_sub(base)..range.end.saturating_sub(base)
 }
 
-fn top_up(paragraphs: &mut [Paragraph]) -> Pixels {
-    let mut top = px(0.);
+fn top_up(paragraphs: &mut [Paragraph], mut top: Pixels) -> Pixels {
     for paragraph in paragraphs {
         top += paragraph.above;
         paragraph.top = top;
@@ -1975,6 +2210,117 @@ impl Column {
 mod tests {
     use super::*;
     use gpui::px;
+
+    #[gpui::test]
+    fn the_language_is_painted_only_on_the_collapsed_fence(cx: &mut gpui::TestAppContext) {
+        use crate::ui_tests::{move_caret, open, paint};
+        let (view, cx) = open("before\n```rust\nlet a;\n```", cx);
+        crate::timing::take();
+        paint(&view, cx);
+        assert!(crate::timing::count("label") > 0);
+        move_caret(&view, cx, 16);
+        crate::timing::take();
+        paint(&view, cx);
+        assert_eq!(crate::timing::count("label"), 0);
+    }
+
+    #[gpui::test]
+    fn ordinary_blocks_leave_geometry_and_right_clicks_to_the_text(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = crate::ui_tests::open("plain", cx);
+        view.update(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let space = blocks::Space {
+                style: layout.style.as_ref().unwrap(),
+                width: layout.width,
+                font_size: layout.font_size(),
+                line_height: layout.line_height(),
+                mode: Mode::LivePreview,
+                caret: blocks::Caret { cursor: 0, selection: None, extra: &[] },
+            };
+            let click = blocks::Click {
+                point: Point::default(),
+                bounds: Bounds::default(),
+                own: None,
+                button: MouseButton::Right,
+                modifiers: Modifiers::default(),
+                mode: space.mode,
+                offset: 0,
+            };
+            let mut state = blocks::State::default();
+            for source in ["plain", "- list", "> quote", "> [!success] title", "***", "```rs\ncode\n```", "![[note]]"] {
+                let syntax = olivin_markdown::syntax(source);
+                let line = &syntax.lines[0];
+                let owner = blocks::owner_of(&syntax, line);
+                assert!(blocks::typed(&syntax, source, &mut state, "x", 0..0, space.mode).is_none());
+                assert_eq!(blocks::caret_at(owner, line, &mut state, &space, 0), None, "{source}");
+                assert_eq!(blocks::offset_at(owner, line, &mut state, &space, click.point), None);
+                assert_eq!(blocks::rects(owner, line, &mut state, &space, &line.range), None);
+                assert_eq!(blocks::click(owner, line, &mut state, &click), blocks::Answer::Pass);
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn mixed_size_wraps_keep_their_hit_limits_and_visible_patch_geometry(cx: &mut gpui::TestAppContext) {
+        let source = format!("intro\n\n`code` <small>{}</small> tail\n\n```\na\n```", "word ".repeat(90));
+        let (view, cx) = crate::ui_tests::open(&source, cx);
+        view.read_with(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let paragraph = &layout.paragraphs[2];
+            let line = &paragraph.shaped.as_ref().unwrap().line;
+            let height = paragraph.line_height;
+            assert!(matches!(line, crate::html::TextLine::Mixed(_)));
+            assert!(paragraph.height > height);
+            assert_eq!(line.position_for_index(usize::MAX, height), None);
+            assert_eq!(line.object_baseline(usize::MAX, height), None);
+            assert!(line.closest_index_for_position(point(px(900.), px(0.)), height).is_err());
+            let origin = Point::default();
+            assert!(layout.selection_rects(2..2, origin).is_empty());
+            for p in &layout.paragraphs {
+                let len = p.text_end - p.start;
+                for (start, end) in [(0, len), (1, len.saturating_sub(1)), (0, 0)] {
+                    assert_eq!(
+                        layout.paragraph_rects(p, start, end, origin, true, 0..usize::MAX),
+                        layout.paragraph_rects_reference(p, start, end, origin, true)
+                    );
+                }
+            }
+            let viewport = paragraph.top + height;
+            let patches = layout.patch_rects(origin, viewport);
+            assert!(!patches.is_empty());
+            assert_eq!(patches, layout.patch_rects_reference(origin, viewport));
+        });
+    }
+
+    #[gpui::test]
+    fn a_block_caret_crosses_wraps_but_not_hard_breaks(cx: &mut gpui::TestAppContext) {
+        let text = format!("{}\nnext", "body ".repeat(80));
+        let (view, cx) = crate::ui_tests::open(&text, cx);
+        view.update(cx, |editor, _| {
+            let layout = editor.layout.borrow();
+            let newline = text.find('\n').unwrap();
+            let wrap = (0..newline).find(|&at| layout.caret(at).y < layout.caret(at + 1).y).unwrap();
+            let (origin, width) = layout.block_caret(wrap, wrap + 1);
+            assert_eq!(origin.y, layout.caret(wrap + 1).y);
+            assert!(width > px(0.));
+            assert_eq!(layout.block_caret(newline, newline + 1), (layout.caret(newline), px(8.)));
+            assert!(!layout.blocks_extra_caret(point(px(0.), layout.height() + px(1.))));
+            let from = layout.caret(0);
+            let to = layout.caret(text.len());
+            let mut backwards = layout.rectangle(to, from);
+            backwards.reverse();
+            assert_eq!(backwards.len(), layout.rectangle(from, to).len());
+            assert!(backwards.len() > 2);
+        });
+    }
+
+    #[test]
+    fn an_unpainted_layout_leaves_regular_typing_and_clicks_to_the_editor() {
+        let mut layout = Layout::default();
+        assert!(layout.typed("> [!success] Title", "a", 14..14).is_none());
+        assert_eq!(layout.click(Point::default(), MouseButton::Left, Modifiers::default()), blocks::Answer::Pass);
+        assert!(layout.selection_rects(0..1, Point::default()).is_empty());
+    }
 
     #[test]
     fn the_link_at_an_offset() {

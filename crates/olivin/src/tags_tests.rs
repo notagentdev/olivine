@@ -1,7 +1,9 @@
 //! Headless tests of the tags tab.
 
-use gpui::{Entity, TestAppContext};
+use crate::ui_tests::{disk, path, status, text};
+use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use olivin_index::TagCount;
+use olivin_vault::{Snapshots, Vault, VaultConfig};
 
 use crate::root::Launch;
 use crate::settings::{self, RightTab};
@@ -89,6 +91,131 @@ fn saved_tag_changes_refresh_the_panel(cx: &mut TestAppContext) {
     cx.simulate_input("plain");
     advance(cx, 1200);
     assert!(rows(cx, &id).is_empty());
+}
+
+fn menu(cx: &mut VisualTestContext, action: &str) {
+    let point = bounds(cx, "tags-row-0").center();
+    cx.simulate_mouse_down(point, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(point, MouseButton::Right, Modifiers::none());
+    repaint(cx);
+    bounds(cx, "tags-rename");
+    bounds(cx, "tags-delete");
+    click(cx, action);
+    repaint(cx);
+}
+
+fn command(cx: &mut VisualTestContext, title: &str) {
+    cx.simulate_keystrokes("secondary-p");
+    repaint(cx);
+    cx.simulate_input(title);
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    bounds(cx, "tag-picker");
+}
+
+fn wait_notice(cx: &mut VisualTestContext, ws: &Entity<Workspace>, prefix: &str) -> String {
+    for _ in 0..200 {
+        if let Some(line) = status(cx, ws).filter(|line| line.starts_with(prefix)) {
+            return line;
+        }
+        advance(cx, 16);
+    }
+    panic!("expected {prefix}: {:?}", status(cx, ws));
+}
+
+#[gpui::test]
+fn rename_merges_snapshots_and_is_one_undo(cx: &mut TestAppContext) {
+    let notes = [("a.md", "#old and #old/sub"), ("b.md", "---\ntags: [old, new]\n---\n#Old")];
+    let fixture = Fixture::new(&notes);
+    let mut config = VaultConfig::default();
+    config.recovery.on = true;
+    config.save(&Vault::open(&fixture.root).unwrap()).unwrap();
+    let (root, cx) = start(cx, &fixture, Launch { open: vec!["a.md".into()], ..opening(&fixture) });
+    let ws = workspace(cx, &root);
+    let folder = fixture.dir.path().join("copies");
+    let store = Snapshots::open(&folder);
+    ws.update(cx, |ws, cx| ws.set_snapshot_folder(folder, 2_000_000_000, cx));
+    click(cx, "right-tab-tags");
+    repaint(cx);
+    command(cx, "Tags: Rename tag");
+    cx.simulate_keystrokes("down up");
+    cx.simulate_input("#old");
+    repaint(cx);
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    bounds(cx, "tag-rename");
+    cx.simulate_input("two tags");
+    cx.simulate_keystrokes("enter");
+    repaint(cx);
+    bounds(cx, "tag-rename");
+    cx.simulate_keystrokes("secondary-a");
+    cx.simulate_input("#new");
+    repaint(cx);
+    click(cx, "tag-confirm-rename");
+    assert_eq!(wait_notice(cx, &ws, "Renamed"), "Renamed #old to #new in 2 notes");
+    assert_eq!(disk(&fixture, "a.md"), "#new and #new/sub");
+    assert_eq!(disk(&fixture, "b.md"), "---\ntags: [new]\n---\n#new");
+    assert_eq!(rows(cx, &ws), [("#new".into(), 0, 2), ("sub".into(), 1, 1)]);
+    for (name, before) in notes {
+        let copies = store.of(&path(name)).unwrap();
+        assert_eq!(store.text(&copies[0]).unwrap(), before);
+    }
+    cx.simulate_keystrokes("secondary-z");
+    repaint(cx);
+    assert_eq!(text(cx, &ws).as_deref(), Some(notes[0].1));
+}
+
+#[gpui::test]
+fn menu_cancel_delete_and_refuse_concurrent_changes(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "---\ntags: [a/b, a]\n---\n#a body #a/b")]);
+    let mut config = VaultConfig::default();
+    config.recovery.on = false;
+    config.save(&Vault::open(&fixture.root).unwrap()).unwrap();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    click(cx, "right-tab-tags");
+    repaint(cx);
+    let before = rows(cx, &ws);
+    menu(cx, "right-tab-tags");
+    assert_eq!(rows(cx, &ws), before);
+    menu(cx, "tags-rename");
+    cx.simulate_keystrokes("escape");
+    repaint(cx);
+    menu(cx, "tags-delete");
+    click(cx, "tag-cancel");
+    repaint(cx);
+    command(cx, "Tags: Delete tag");
+    click(cx, "tag-picker-row-0");
+    repaint(cx);
+    let (send, receive) = async_channel::bounded(1);
+    ws.update(cx, |ws, _| ws.hold_tag_change(receive));
+    click(cx, "tag-confirm-delete");
+    repaint(cx);
+    menu(cx, "tags-rename");
+    assert_eq!(status(cx, &ws).as_deref(), Some("A tag change is already in progress"));
+    send.try_send(()).unwrap();
+    assert_eq!(wait_notice(cx, &ws, "Deleted"), "Deleted #a from 1 notes");
+    assert_eq!(disk(&fixture, "a.md"), "---\ntags: []\n---\nbody");
+    assert!(rows(cx, &ws).is_empty());
+}
+
+#[gpui::test]
+fn enter_rename_reports_missing_note(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "#old"), ("b.md", "#old")]);
+    let mut config = VaultConfig::default();
+    config.recovery.on = false;
+    config.save(&Vault::open(&fixture.root).unwrap()).unwrap();
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    click(cx, "right-tab-tags");
+    repaint(cx);
+    menu(cx, "tags-rename");
+    std::fs::remove_file(fixture.root.join("b.md")).unwrap();
+    cx.simulate_input("new");
+    cx.simulate_keystrokes("enter");
+    assert!(wait_notice(cx, &ws, "Renamed").starts_with("Renamed #old to #new in 1 notes; 1 failed: b.md:"));
+    assert_eq!(disk(&fixture, "a.md"), "#new");
 }
 
 #[gpui::test]

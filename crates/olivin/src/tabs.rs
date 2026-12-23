@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point,
-    Render, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
+    AnyElement, App, Bounds, Context, EventEmitter, IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, Pixels,
+    Point, Render, RenderOnce, ScrollHandle, SharedString, Window, canvas, div, prelude::*, px, transparent_black,
 };
 use olivin_ui::{self, Theme, theme};
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, icon};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::title_bar::TitleBar;
 use crate::{chrome_icon_button, named};
@@ -16,9 +17,9 @@ use crate::{chrome_icon_button, named};
 /// The height of a tab, on the bottom edge of the window header.
 const HEIGHT: f32 = 32.;
 /// No tab is wider than this; a longer title is cut with an ellipsis.
-const MAX_WIDTH: f32 = 200.;
+pub(crate) const MAX_WIDTH: f32 = 200.;
 /// No tab is narrower than this.
-const MIN_WIDTH: f32 = 80.;
+pub(crate) const MIN_WIDTH: f32 = 80.;
 const PADDING_LEFT: f32 = 12.;
 const PADDING_RIGHT: f32 = 8.;
 /// The dot that says the tab has unsaved changes.
@@ -36,7 +37,9 @@ const PLACE_LINE: f32 = 2.;
 pub struct TabLabel {
     pub title: String,
     pub dirty: bool,
-    /// The icon a whiteboard or a graph shows before its title.
+    /// The full file name, including any extension hidden from the title.
+    pub file_name: Option<String>,
+    /// The icon a whiteboard or a graph shows without a file icon.
     pub icon: Option<IconName>,
     /// The tab stands in front and shows `Pinned` where the close button stands.
     pub pinned: bool,
@@ -64,8 +67,11 @@ fn active_index(len: usize, active: Option<usize>) -> Option<usize> {
     active.filter(|index| *index < len)
 }
 
+type TabBounds = Rc<RefCell<Vec<(usize, Bounds<Pixels>)>>>;
+
 pub struct TabBar {
     tabs: Vec<TabLabel>,
+    hidden: Option<usize>,
     active: Option<usize>,
     focused: bool,
     group: Option<usize>,
@@ -74,7 +80,9 @@ pub struct TabBar {
     /// A press on a tab that may still become a drag.
     press: Option<Press>,
     /// Where the tabs were painted, in tab order.
-    rects: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    rects: TabBounds,
+    /// The tab to bring into view in the next frame.
+    reveal: Option<usize>,
     /// Where a dragged tab would go, drawn as a line; the workspace decides.
     place: Option<usize>,
 }
@@ -88,6 +96,69 @@ struct Press {
 
 pub(crate) struct TabMenuEvent(pub usize, pub Point<gpui::Pixels>);
 
+#[derive(IntoElement)]
+struct TabTitle {
+    title: SharedString,
+    #[cfg(test)]
+    index: usize,
+}
+
+impl RenderOnce for TabTitle {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        let line_height = style.line_height.to_pixels(font_size.into(), window.rem_size());
+        let font = style.font();
+        let shape = move |text: SharedString, window: &Window| {
+            let run = style.to_run(text.len());
+            window.text_system().shape_line(text, font_size, &[run], None)
+        };
+        let full = shape(self.title, window);
+        let width = full.width.ceil();
+        canvas(
+            move |bounds, window, cx| {
+                // GPUI reuses the intrinsic measurement of nowrap text before flex has settled its width.
+                let available = bounds.size.width;
+                if full.width <= available {
+                    return full;
+                }
+                let mut wrapper = cx.text_system().line_wrapper(font, font_size);
+                let title = wrapper.truncate_line(full.text.clone(), available, "…", &mut Vec::new());
+                let mut line = shape(title, window);
+                // Per-character advances can differ from the shaped width (e.g. with font fallback).
+                while line.width > available {
+                    let prefix = line.text.strip_suffix('…').unwrap_or(&line.text);
+                    let Some((end, _)) = prefix.grapheme_indices(true).next_back() else { break };
+                    let Some(prefix) = prefix.get(..end) else { break };
+                    line = shape(format!("{prefix}…").into(), window);
+                }
+                line
+            },
+            move |bounds, line, window, cx| {
+                if line.width <= bounds.size.width {
+                    let _ = line.paint(bounds.origin, line_height, window, cx);
+                    #[cfg(test)]
+                    if cx.has_global::<DrawnTabTitles>() {
+                        let ink = Bounds::new(bounds.origin, gpui::size(line.width, line_height));
+                        cx.global_mut::<DrawnTabTitles>().0.insert(self.index, (line.text, ink));
+                    }
+                }
+            },
+        )
+        .flex_auto()
+        .w(width)
+        .h(line_height)
+        .min_w(px(0.))
+    }
+}
+
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct DrawnTabTitles(pub std::collections::BTreeMap<usize, (SharedString, Bounds<Pixels>)>);
+
+#[cfg(test)]
+impl gpui::Global for DrawnTabTitles {}
+
 impl EventEmitter<TabBarEvent> for TabBar {}
 impl EventEmitter<TabMenuEvent> for TabBar {}
 
@@ -95,6 +166,7 @@ impl TabBar {
     pub fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             tabs: Vec::new(),
+            hidden: None,
             active: None,
             focused: true,
             group: None,
@@ -102,12 +174,20 @@ impl TabBar {
             scroll: ScrollHandle::new(),
             press: None,
             rects: Rc::default(),
+            reveal: None,
             place: None,
         }
     }
 
     pub fn set_tabs(&mut self, tabs: Vec<TabLabel>, active: Option<usize>, cx: &mut Context<Self>) {
         self.set_group_tabs(tabs, active, true, None, cx);
+    }
+
+    pub(crate) fn set_hidden(&mut self, hidden: Option<usize>, cx: &mut Context<Self>) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            cx.notify();
+        }
     }
 
     pub(crate) fn set_title_bar(&mut self, title_bar: Option<&TitleBar>, cx: &mut Context<Self>) {
@@ -135,7 +215,7 @@ impl TabBar {
         self.focused = focused;
         self.group = group;
         if changed && let Some(index) = active {
-            self.scroll.scroll_to_item(index);
+            self.reveal = Some(index);
         }
         cx.notify();
     }
@@ -164,7 +244,8 @@ impl TabBar {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .flex_shrink_0()
+                // Too little room: every tab gives way down to `MIN_WIDTH`, and the title is cut.
+                .flex_shrink()
                 .h(px(HEIGHT))
                 .relative()
                 .min_w(px(MIN_WIDTH))
@@ -188,7 +269,12 @@ impl TabBar {
             tab.rounded(radius).text_color(muted).hover(move |style| style.bg(surface_hover))
         };
 
-        let tab_icon = label.icon.map(|name| icon(name).text_color(faint));
+        let tab_icon = label
+            .file_name
+            .as_deref()
+            .filter(|_| crate::file_icons(cx))
+            .map(|name| olivin_ui::file_icon_element(name, cx))
+            .or_else(|| label.icon.map(|name| icon(name).text_color(faint)));
         let pinned = label.pinned;
 
         tab.on_mouse_down(
@@ -207,7 +293,7 @@ impl TabBar {
             // Where the tab is, for the place a dragged tab would take.
             {
                 let rects = self.rects.clone();
-                canvas(move |bounds, _, _| rects.borrow_mut().push(bounds), |_, _, _, _: &mut gpui::App| {})
+                canvas(move |bounds, _, _| rects.borrow_mut().push((index, bounds)), |_, _, _, _: &mut gpui::App| {})
                     .absolute()
                     .size_full()
             },
@@ -219,7 +305,11 @@ impl TabBar {
                 format!("{group}-label"),
             )
             .children(tab_icon)
-            .child(div().flex_1().min_w(px(0.)).truncate().child(SharedString::from(label.title.clone())))
+            .child(TabTitle {
+                title: label.title.replace(['\n', '\r'], " ").into(),
+                #[cfg(test)]
+                index,
+            })
             .child(div().size(px(DOT)).flex_none().rounded_full().bg(dot))
             .on_mouse_down(
                 MouseButton::Left,
@@ -264,7 +354,7 @@ impl TabBar {
     pub(crate) fn drag_start(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) -> Option<usize> {
         let press = self.press.as_mut()?;
         if !press.moved {
-            if (position - press.start).magnitude() <= DRAG_THRESHOLD {
+            if (position - press.start).magnitude() < DRAG_THRESHOLD {
                 return None;
             }
             press.moved = true;
@@ -275,7 +365,11 @@ impl TabBar {
 
     /// The place a tab dropped at `x` takes: before the first tab the pointer is left of.
     pub(crate) fn place_at(&self, x: Pixels) -> usize {
-        self.rects.borrow().iter().filter(|bounds| bounds.origin.x + bounds.size.width < x).count()
+        self.rects
+            .borrow()
+            .iter()
+            .find_map(|(index, bounds)| (x <= bounds.origin.x + bounds.size.width).then_some(*index))
+            .unwrap_or(self.tabs.len())
     }
 
     /// Shows the line where a dragged tab would go, or none.
@@ -338,19 +432,32 @@ impl Render for TabBar {
         let theme = theme(cx).clone();
         self.rects.borrow_mut().clear();
         let place = self.place;
+        let reveal = self.reveal.take();
         let mut tabs = Vec::with_capacity(self.tabs.len().saturating_mul(2));
+        let mut child = None;
         for (index, label) in self.tabs.iter().enumerate() {
             if place == Some(index) {
                 tabs.push(Self::place_line(&theme));
             }
+            if self.hidden == Some(index) {
+                continue;
+            }
             tabs.extend(self.divider(index, &theme));
+            if reveal == Some(index) {
+                child = Some(tabs.len());
+            }
             tabs.push(self.tab(index, label, cx));
         }
         if place == Some(self.tabs.len()) {
             tabs.push(Self::place_line(&theme));
         }
+        // The rules and the place line stand between the tabs, so a tab is not always child `index`.
+        if let Some(child) = child {
+            self.scroll.scroll_to_item(child);
+        }
 
         div()
+            .relative()
             .flex()
             .flex_row()
             .items_end()
@@ -377,6 +484,7 @@ impl Render for TabBar {
                         named(title_bar.drag_area(div().flex_1().min_w(px(0.)).h_full()), self.selector("tab-filler"))
                     })),
             )
+            .child(olivin_ui::scrollbar("tab-scrollbar", gpui::Axis::Horizontal, &self.scroll))
             .child(
                 div().flex().items_center().flex_none().px_1().pb(px(3.)).child(
                     chrome_icon_button(self.selector("new-tab"), IconName::Add, &theme, theme.text_muted, theme.text)
@@ -394,7 +502,21 @@ mod tests {
     use super::*;
 
     fn label(title: &str, dirty: bool) -> TabLabel {
-        TabLabel { title: title.to_string(), dirty, icon: None, pinned: false }
+        TabLabel { title: title.to_string(), dirty, file_name: None, icon: None, pinned: false }
+    }
+
+    #[gpui::test]
+    fn a_small_pointer_movement_keeps_the_tab_press_a_click(cx: &mut gpui::TestAppContext) {
+        let bar = cx.new(TabBar::new);
+        bar.update(cx, |bar, cx| {
+            bar.set_tabs(vec![label("A", false), label("B", true)], Some(1), cx);
+            assert_eq!(bar.active, Some(1));
+            bar.pressed(1, &MouseDownEvent::default(), cx);
+            assert_eq!(bar.drag_start(gpui::point(px(1.), px(0.)), cx), None);
+            assert_eq!(bar.drag_start(gpui::point(px(40.), px(0.)), cx), Some(1));
+            bar.end_drag(cx);
+            assert!(!bar.pressing());
+        });
     }
 
     #[test]

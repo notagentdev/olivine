@@ -285,3 +285,20 @@ impl Editor {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_stops_count_columns_but_digits_keep_byte_offsets() {
+        let marker = marker(" \t12. item").unwrap();
+        assert_eq!((marker.inset, marker.content), (4, 8));
+        assert_eq!(marker.number, Some((12, 2..4, b'.')));
+    }
+
+    #[test]
+    fn a_caret_in_renumbered_digits_clamps_to_the_new_width() {
+        assert_eq!(moved(6, &[(0..1, "10".into()), (4..7, "1".into())]), 6);
+    }
+}

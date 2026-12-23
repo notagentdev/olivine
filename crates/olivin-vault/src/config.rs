@@ -76,6 +76,21 @@ impl Default for Recovery {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct GitSync {
+    /// Whether this vault uses Git at all.
+    pub on: bool,
+    pub auto_minutes: u32,
+    pub pull_on_open: bool,
+    pub message: String,
+}
+
+impl Default for GitSync {
+    fn default() -> Self {
+        Self { on: false, auto_minutes: 0, pull_on_open: false, message: "Notes {{date}} {{time}}".into() }
+    }
+}
+
 /// The settings of one vault. Keys this version does not know are kept in `rest`
 /// and written back by `save`, so a newer version's settings survive.
 #[derive(Clone, Debug, Default)]
@@ -85,7 +100,10 @@ pub struct VaultConfig {
     pub daily: DailyNotes,
     pub templates: Templates,
     pub recovery: Recovery,
+    pub git: GitSync,
     pub unique: UniqueNotes,
+    /// Folders and files the user keeps out of search, suggestions and the graph: paths from the vault root.
+    pub excluded: Vec<String>,
     rest: Value,
 }
 
@@ -96,7 +114,9 @@ impl PartialEq for VaultConfig {
             && self.daily == other.daily
             && self.templates == other.templates
             && self.recovery == other.recovery
+            && self.git == other.git
             && self.unique == other.unique
+            && self.excluded == other.excluded
     }
 }
 
@@ -111,7 +131,7 @@ impl VaultConfig {
         let section = |name: &str| json.get(name).cloned().unwrap_or_default();
         let (attachments, new_notes, daily, templates) =
             (section("attachments"), section("new_notes"), section("daily"), section("templates"));
-        let (recovery, unique) = (section("recovery"), section("unique"));
+        let (recovery, unique, git) = (section("recovery"), section("unique"), section("git"));
         let default = Self::default();
         Self {
             attachments: place(&attachments, "vault", &["folder", "same-folder", "subfolder"])
@@ -145,11 +165,18 @@ impl VaultConfig {
                 every_minutes: positive(&recovery, "every_minutes").unwrap_or(default.recovery.every_minutes),
                 keep_days: positive(&recovery, "keep_days").unwrap_or(default.recovery.keep_days),
             },
+            git: GitSync {
+                on: git.get("on").and_then(Value::as_bool).unwrap_or(default.git.on),
+                auto_minutes: number(&git, "auto_minutes").unwrap_or(default.git.auto_minutes),
+                pull_on_open: git.get("pull_on_open").and_then(Value::as_bool).unwrap_or_default(),
+                message: text(&git, "message").unwrap_or(default.git.message),
+            },
             unique: UniqueNotes {
                 format: text(&unique, "format").unwrap_or(default.unique.format),
                 folder: path(&unique, "folder"),
                 template: path(&unique, "template"),
             },
+            excluded: excluded(&json),
             rest: json,
         }
     }
@@ -207,6 +234,15 @@ impl VaultConfig {
             ],
         );
         set(
+            "git",
+            vec![
+                ("on", Some(json!(self.git.on))),
+                ("auto_minutes", Some(json!(self.git.auto_minutes))),
+                ("pull_on_open", Some(json!(self.git.pull_on_open))),
+                ("message", Some(json!(self.git.message))),
+            ],
+        );
+        set(
             "unique",
             vec![
                 ("format", Some(json!(self.unique.format))),
@@ -214,13 +250,47 @@ impl VaultConfig {
                 ("template", optional(&self.unique.template)),
             ],
         );
+        if self.excluded.is_empty() {
+            json.remove("excluded");
+        } else {
+            json.insert("excluded".into(), json!(self.excluded));
+        }
         let bytes = serde_json::to_vec_pretty(&Value::Object(json)).map_err(std::io::Error::other)?;
         Ok(atomic_write(&file(vault), &bytes)?)
+    }
+
+    /// Whether `path` is one of the entries of `excluded` or lies below one.
+    pub fn is_excluded(&self, path: &VaultPath) -> bool {
+        let path = path.as_str().to_lowercase();
+        self.excluded.iter().any(|entry| {
+            let entry = entry.to_lowercase();
+            path.strip_prefix(entry.as_str()).is_some_and(|below| below.starts_with('/') || below.is_empty())
+        })
     }
 }
 
 fn file(vault: &Vault) -> std::path::PathBuf {
     vault.root().join(".olivin").join("config.json")
+}
+
+/// The entries of `excluded`: `/` separators, nothing at the ends, no empty entry, no repeat.
+fn excluded(json: &Value) -> Vec<String> {
+    let Some(entries) = json.get("excluded").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = Vec::new();
+    for entry in entries.iter().filter_map(Value::as_str) {
+        let entry = entry.replace('\\', "/");
+        let entry = entry.trim_matches(|c: char| c == '/' || c.is_whitespace());
+        if !entry.is_empty() && !out.iter().any(|kept| kept == entry) {
+            out.push(entry.to_string());
+        }
+    }
+    out
+}
+
+fn number(section: &Value, key: &str) -> Option<u32> {
+    section.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok())
 }
 
 fn positive(section: &Value, key: &str) -> Option<u32> {

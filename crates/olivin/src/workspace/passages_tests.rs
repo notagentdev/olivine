@@ -3,6 +3,7 @@ use std::fs;
 use gpui::{Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px};
 use olivin_editor::layout::text_width;
 use olivin_editor::{EditorEvent, Embed, Mention, PassageSource};
+use olivin_index::LinkFormat;
 use olivin_markdown::parse;
 
 use super::Workspace;
@@ -123,6 +124,34 @@ fn pending_passages_are_opened_and_save_all_flushes_them(cx: &mut TestAppContext
     assert_eq!(text(cx, &ws), Some(SOURCE.replace("item", "itemxy")));
     advance(cx, 1000);
     assert_eq!(disk(&fixture, "Note.md"), SOURCE.replace("item", "itemxy"));
+}
+
+#[gpui::test]
+fn a_delayed_passage_save_preserves_an_external_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", HOST), ("Note.md", SOURCE)]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    emit(cx, &ws, EditorEvent::EmbedEdited { link: parse(HOST).links.remove(0), text: "changed".into() });
+    fs::write(fixture.root.join("Note.md"), "external").unwrap();
+    advance(cx, 1000);
+    assert_eq!(status(cx, &ws).as_deref(), Some("Cannot save passage: Note.md changed on disk"));
+    ws.update_in(cx, |ws, _, cx| assert!(!ws.check_passage_source(&path("Note.md"), cx)));
+    assert_eq!(disk(&fixture, "Note.md"), "external");
+}
+
+#[gpui::test]
+fn reverting_a_mention_before_the_delay_clears_the_pending_edit(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Host.md", "Host"), ("Source.md", "[[Host]] one\n\n[[Host]] two\n")]);
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &["Host.md"]));
+    let ws = workspace(cx, &root);
+    for value in ["[[Host]] longer", "[[Host]] one"] {
+        let id = mentions(cx, &ws)[0].id.clone();
+        emit(cx, &ws, EditorEvent::MentionEdited { id, text: value.into() });
+        assert!(cx.read(|app| ws.read(app).pending_passage_base(&path("Source.md")).is_some()));
+    }
+    advance(cx, 1000);
+    assert!(cx.read(|app| ws.read(app).pending_passage_base(&path("Source.md")).is_none()));
+    assert_eq!(disk(&fixture, "Source.md"), "[[Host]] one\n\n[[Host]] two\n");
 }
 
 #[gpui::test]
@@ -277,6 +306,8 @@ fn the_switch_of_the_settings_shows_and_hides_mentions(cx: &mut TestAppContext) 
     repaint(cx);
     assert_eq!(mentions(cx, &ws).len(), 1);
     press(cx, "secondary-,");
+    click(cx, "settings-section-editor");
+    repaint(cx);
     click(cx, "settings-mentions");
     repaint(cx);
     assert!(mentions(cx, &ws).is_empty());
@@ -343,6 +374,23 @@ fn copy_block_commands_insert_reuse_and_undo_an_id(cx: &mut TestAppContext) {
     assert_eq!(clipboard(cx).as_deref(), Some("[[Note#Heading]]"));
     assert_eq!(status(cx, &ws).as_deref(), Some("This block cannot carry an id"));
     assert_eq!(text(cx, &ws).as_deref(), Some(source));
+}
+
+#[gpui::test]
+fn a_copied_heading_link_uses_the_vault_path_when_links_are_relative(cx: &mut TestAppContext) {
+    let note = "folder/Note.md";
+    let fixture = Fixture::new(&[(note, "# Heading\n")]);
+    let file = fixture.dir.path().join("settings.json");
+    settings::save_to(&file, &settings::Settings { link_format: LinkFormat::Relative, ..Default::default() }).unwrap();
+    let (root, cx) = start(cx, &fixture, launch(&fixture, &[note]));
+    let ws = workspace(cx, &root);
+    ws.update_in(cx, |ws, window, cx| {
+        ws.set_settings_file(file, cx);
+        ws.move_caret(&path(note), 0, window, cx);
+    });
+    repaint(cx);
+    command(cx, "copy link to block");
+    assert_eq!(clipboard(cx).as_deref(), Some("[[folder/Note#Heading]]"));
 }
 
 #[gpui::test]

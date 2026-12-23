@@ -15,6 +15,9 @@ use olivin_markdown::{BlockKind, blocks_of};
 
 use crate::Editor;
 
+mod toolbar;
+pub(crate) use toolbar::{color_change, sample};
+
 /// One editor command a palette or a hotkey list can show; the fields of the app's `Command`.
 pub struct EditorCommand {
     pub id: &'static str,
@@ -57,6 +60,28 @@ table! {
     SwapLineDown, "editor:swap-line-down", "Swap line down", Some("alt-down");
     DeleteLine, "editor:delete-line", "Delete line", Some("secondary-shift-k");
     DuplicateLine, "editor:duplicate-line", "Duplicate line", None;
+    ToggleUnderline, "editor:toggle-underline", "Toggle underline", None;
+    ToggleSuperscript, "editor:toggle-superscript", "Toggle superscript", None;
+    ToggleSubscript, "editor:toggle-subscript", "Toggle subscript", None;
+    InsertCodeBlock, "editor:insert-code-block", "Insert code block", None;
+    InsertHorizontalRule, "editor:insert-horizontal-rule", "Insert horizontal rule", None;
+    ToggleInlineMath, "editor:toggle-inline-math", "Toggle inline math", None;
+    InsertMathBlock, "editor:insert-math-block", "Insert math block", None;
+    RenumberList, "editor:renumber-list", "Renumber list", None;
+    IndentList, "editor:indent-list", "Indent list", None;
+    OutdentList, "editor:outdent-list", "Outdent list", None;
+    AlignLeft, "editor:align-left", "Align left", None;
+    AlignCenter, "editor:align-center", "Align center", None;
+    AlignRight, "editor:align-right", "Align right", None;
+    AlignJustify, "editor:align-justify", "Justify", None;
+    InsertTable, "editor:insert-table", "Insert table", None;
+    CycleListChecklist, "editor:cycle-list-checklist", "Cycle list/checklist", None;
+    InsertWikilink, "editor:insert-wikilink", "Insert wikilink", None;
+    InsertEmbed, "editor:insert-embed", "Insert embed", None;
+    InsertTag, "editor:insert-tag", "Insert tag", None;
+    InsertCallout, "editor:insert-callout", "Insert callout", None;
+    ClearFormatting, "editor:clear-formatting", "Clear formatting", None;
+    FormatBrush, "editor:format-brush", "Toggle format brush", None;
     ;;
     crate::find::OpenFind, "editor:open-search", "Search in the note", Some("secondary-f");
     crate::find::OpenReplace, "editor:open-search-replace", "Search and replace in the note", Some("secondary-h");
@@ -105,6 +130,16 @@ pub(crate) struct Change {
 /// Several small replacements of one text, none overlapping, made as one edit.
 #[derive(Default)]
 struct Splice(Vec<(Range<usize>, String)>);
+
+#[cfg(test)]
+#[test]
+fn selection_edges_inside_replaced_text_snap_outwards() {
+    let mut splice = Splice::default();
+    splice.push(0..0, "# ");
+    splice.push(1..5, "é");
+    assert_eq!(splice.map(3, false), 3);
+    assert_eq!(splice.map(3, true), 5);
+}
 
 impl Splice {
     fn push(&mut self, range: Range<usize>, text: impl Into<String>) {
@@ -158,6 +193,11 @@ struct Span {
     next: usize,
 }
 
+pub(crate) fn line(text: &str, at: usize) -> Range<usize> {
+    let span = span_at(text, at);
+    span.start..span.end
+}
+
 /// The line `offset` is on; an offset on a line break belongs to the line that break ends.
 fn span_at(text: &str, offset: usize) -> Span {
     let offset = offset.min(text.len());
@@ -209,6 +249,8 @@ pub(crate) enum Mark {
     Highlight,
     Code,
     Comment,
+    Math,
+    Html(&'static str, &'static str),
 }
 
 impl Mark {
@@ -220,6 +262,15 @@ impl Mark {
             Mark::Highlight => "==",
             Mark::Code => "`",
             Mark::Comment => "%%",
+            Mark::Math => "$",
+            Mark::Html(open, _) => open,
+        }
+    }
+
+    fn close(self) -> &'static str {
+        match self {
+            Mark::Html(_, close) => close,
+            _ => self.token(),
         }
     }
 }
@@ -265,12 +316,13 @@ fn removal(text: &str, part: &Range<usize>, mark: Mark) -> Option<(Range<usize>,
         });
     }
     let token = mark.token();
+    let close = mark.close();
     let inner = text.get(part.clone())?;
-    if inner.len() >= 2 * token.len() && inner.starts_with(token) && inner.ends_with(token) {
-        return Some((part.start..part.start + token.len(), part.end - token.len()..part.end));
+    if inner.len() >= token.len() + close.len() && inner.starts_with(token) && inner.ends_with(close) {
+        return Some((part.start..part.start + token.len(), part.end - close.len()..part.end));
     }
-    let outside = text.get(..part.start)?.ends_with(token) && text.get(part.end..)?.starts_with(token);
-    outside.then(|| (part.start - token.len()..part.start, part.end..part.end + token.len()))
+    let outside = text.get(..part.start)?.ends_with(token) && text.get(part.end..)?.starts_with(close);
+    outside.then(|| (part.start - token.len()..part.start, part.end..part.end + close.len()))
 }
 
 /// Marks go round the selection (round the word at the caret without one), or come off when they are there.
@@ -303,10 +355,10 @@ fn toggle_mark(text: &str, sel: &Range<usize>, mark: Mark) -> Option<Change> {
                 splice.push(right, "");
             }
             Some(_) => {}
-            None if part.is_empty() => splice.push(part.clone(), format!("{token}{token}")),
+            None if part.is_empty() => splice.push(part.clone(), format!("{token}{}", mark.close())),
             None => {
                 splice.push(part.start..part.start, token);
-                splice.push(part.end..part.end, token);
+                splice.push(part.end..part.end, mark.close());
             }
         }
     }
@@ -657,6 +709,12 @@ pub(crate) enum Cmd {
     SwapDown,
     DeleteLine,
     DuplicateLine,
+    Wrap(&'static str, &'static str),
+    Block(&'static str),
+    Cycle,
+    Renumber,
+    Indent(bool),
+    Clear,
 }
 
 impl Cmd {
@@ -673,6 +731,10 @@ impl Cmd {
             Cmd::SwapDown => swap_line(text, sel, true),
             Cmd::DeleteLine => delete_line(text, sel),
             Cmd::DuplicateLine => duplicate_line(text, sel),
+            Cmd::Wrap(open, close) => toolbar::wrap(text, sel, open, close),
+            Cmd::Block(kind) => toolbar::block(text, sel, kind),
+            Cmd::Cycle | Cmd::Renumber | Cmd::Indent(_) => toolbar::list(text, sel, self),
+            Cmd::Clear => toolbar::clear(text, sel),
         }
     }
 }
@@ -680,20 +742,12 @@ impl Cmd {
 impl Editor {
     /// Runs a command as one step of undo with one `Changed`; a one-line field has none.
     pub(crate) fn command(&mut self, command: Cmd, cx: &mut Context<Self>) {
-        if self.is_input() || crate::reading::on(self.mode) {
+        if !self.change_at_carets(|text, sel| command.apply(text, sel)) {
             return;
         }
-        let mut applied = false;
-        let changed = self.at_carets(|editor, _, _| {
-            let selection = editor.buffer.active().range();
-            let Some(change) = command.apply(editor.buffer.text(), &selection) else { return false };
-            applied = true;
-            let changed = editor.buffer.replace_range(change.edit.range, &change.edit.text);
-            editor.buffer.select(change.select);
-            changed
-        });
-        if applied {
-            self.after_key(changed, cx);
+        self.after_key(true, cx);
+        if matches!(command, Cmd::Mark(_) | Cmd::Heading(1..) | Cmd::Block("callout" | "```" | "$$")) {
+            self.last_format = Some(crate::host_toolbar::Brush::Command(command));
         }
     }
 
@@ -728,13 +782,37 @@ impl Editor {
             SwapLineDown => Cmd::SwapDown,
             DeleteLine => Cmd::DeleteLine,
             DuplicateLine => Cmd::DuplicateLine,
+            ToggleUnderline => Cmd::Mark(toolbar::UNDERLINE),
+            ToggleSuperscript => Cmd::Mark(toolbar::SUP),
+            ToggleSubscript => Cmd::Mark(toolbar::SUB),
+            ToggleInlineMath => Cmd::Mark(Mark::Math),
+            InsertCodeBlock => Cmd::Block("```"),
+            InsertMathBlock => Cmd::Block("$$"),
+            InsertHorizontalRule => Cmd::Block("---"),
+            InsertTable => Cmd::Block("table"),
+            InsertCallout => Cmd::Block("callout"),
+            InsertWikilink => Cmd::Wrap("[[", "]]"),
+            InsertEmbed => Cmd::Wrap("![[", "]]"),
+            InsertTag => Cmd::Wrap("#", ""),
+            AlignLeft => Cmd::Mark(toolbar::LEFT),
+            AlignCenter => Cmd::Mark(toolbar::CENTER),
+            AlignRight => Cmd::Mark(toolbar::RIGHT),
+            AlignJustify => Cmd::Mark(toolbar::JUSTIFY),
+            CycleListChecklist => Cmd::Cycle,
+            RenumberList => Cmd::Renumber,
+            IndentList => Cmd::Indent(true),
+            OutdentList => Cmd::Indent(false),
+            ClearFormatting => Cmd::Clear,
         );
-        root.on_action(
-            cx.listener(|editor: &mut Editor, _: &DeleteWordBack, _: &mut Window, cx| editor.delete_word(false, cx)),
-        )
-        .on_action(
-            cx.listener(|editor: &mut Editor, _: &DeleteWordForward, _: &mut Window, cx| editor.delete_word(true, cx)),
-        )
+        root.on_action(cx.listener(|editor: &mut Editor, _: &FormatBrush, _, cx| editor.toggle_brush(cx)))
+            .on_action(
+                cx.listener(|editor: &mut Editor, _: &DeleteWordBack, _: &mut Window, cx| {
+                    editor.delete_word(false, cx)
+                }),
+            )
+            .on_action(cx.listener(|editor: &mut Editor, _: &DeleteWordForward, _: &mut Window, cx| {
+                editor.delete_word(true, cx)
+            }))
     }
 
     /// From the caret to the word boundary `alt-left` or `alt-right` goes to; the selection when there is one.

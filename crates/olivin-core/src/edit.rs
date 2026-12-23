@@ -52,6 +52,8 @@ mod tests {
 
     #[test]
     fn apply_refuses_a_range_that_does_not_fit() {
+        let end = "é".len();
+        assert_eq!(Edit { range: end..0, text: String::new() }.apply("é"), None);
         assert_eq!(Edit { range: 2..9, text: String::new() }.apply("abc"), None);
         // The second byte of "é" is no character boundary.
         assert_eq!(Edit { range: 1..2, text: String::new() }.apply("é"), None);

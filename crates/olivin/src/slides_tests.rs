@@ -128,6 +128,19 @@ fn arrows_stop_at_the_ends_and_close_gives_focus_back(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn presenting_a_background_note_activates_it_before_returning_focus(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", THREE), ("b.md", "other")]);
+    let (ws, cx) = open(cx, &fixture, &["a.md", "b.md"]);
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("b.md"));
+    ws.update_in(cx, |w, window, cx| w.start_slides(Some(crate::ui_tests::path("a.md")), window, cx));
+    repaint(cx);
+    shown(cx, &ws, "1 / 3", "a");
+    keys(cx, "escape");
+    assert_eq!(active_path(cx, &ws).as_deref(), Some("a.md"));
+    assert_closed_then_type(cx, &ws, THREE);
+}
+
+#[gpui::test]
 fn the_tab_menu_presents_its_note_not_the_active_graph(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", THREE)]);
     let (ws, cx) = open(cx, &fixture, &["a.md"]);
@@ -205,7 +218,7 @@ fn a_long_slide_scrolls_and_a_new_slide_starts_at_its_top(cx: &mut TestAppContex
     let position = bounds(cx, "slides").center();
     cx.simulate_event(ScrollWheelEvent {
         position,
-        delta: ScrollDelta::Pixels(point(px(0.), px(100.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-100.))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
     });

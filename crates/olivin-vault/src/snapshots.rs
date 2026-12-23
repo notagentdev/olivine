@@ -108,8 +108,22 @@ impl Snapshots {
         self.take_at(path, text, now, None)
     }
 
+    /// Whether this path holds a document that can be snapshotted and restored as text.
+    pub fn supports(path: &VaultPath) -> bool {
+        path.kind() != FileKind::Other
+            || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("base") || ext.eq_ignore_ascii_case("svg"))
+    }
+
+    /// Whether this text of this path can be kept: like `supports`, but a `.svg` only if it is
+    /// an Olivine drawing, not a picture.
+    pub fn keeps(path: &VaultPath, text: &str) -> bool {
+        Self::supports(path)
+            && (!path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
+                || text.contains("data-olivin-drawing"))
+    }
+
     fn take_at(&self, path: &VaultPath, text: &str, mut now: u64, every: Option<u64>) -> Result<bool, VaultError> {
-        if path.kind() == FileKind::Other {
+        if !Self::keeps(path, text) {
             return Ok(false);
         }
         if let Some(folder) = self.folder(path, false)? {

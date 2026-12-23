@@ -130,6 +130,266 @@ pub(super) fn examples(scope: &Scope<'_>, cases: &[(&str, &str)]) {
     }
 }
 
+pub(super) fn errors(scope: &Scope<'_>, sources: &[&str]) {
+    for source in sources {
+        assert!(matches!(eval(scope, source), Value::Error(message) if !message.is_empty()), "{source}");
+    }
+}
+
+#[test]
+fn equal_precedence_is_left_associative_and_postfix_binds_before_signs() {
+    let vault = Fixture::new();
+    examples(
+        &vault.scope(),
+        &[
+            ("20 - 6 - 3 + 1", "12"),
+            ("24 / 4 / 2 * 5 % 4", "3"),
+            ("-2.7.floor() + +[3,4][1]", "2"),
+            ("true || false && false", "true"),
+            ("false == 2 + 3 * 4 <= 13", "true"),
+            ("!false != 4 > 3 && false || 3 >= 4", "false"),
+        ],
+    );
+}
+
+#[test]
+fn unicode_literals_and_escaped_controls_survive_multiline_input() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    eq(
+        &scope,
+        "{東京2: [\r\n .5E+2, null, true, false,],}.東京2",
+        Value::list([Value::Number(50.0), Value::Null, Value::Bool(true), Value::Bool(false)]),
+    );
+    eq(&scope, r#""\"\\\r\n\t\b\f\x41\u00fc😀""#, Value::Text("\"\\\r\n\t\u{8}\u{c}Aü😀".into()));
+    eq(&scope, r"'it\'s'", Value::Text("it's".into()));
+}
+
+#[test]
+fn syntax_errors_highlight_bad_tokens_or_the_missing_delimiter_at_eof() {
+    for (source, range) in [
+        ("", 0..0),
+        (" \r\n", 3..3),
+        ("(2 + 1", 6..6),
+        ("[1, 2)", 5..6),
+        ("file.42", 5..6),
+        ("{名 2}", 5..6),
+        ("'😀' true", 7..8),
+        ("1 + 1e999", 4..9),
+        (r"'\xg'", 3..4),
+        (r"'\uD800'", 3..7),
+        ("  'ü", 2..5),
+        ("'abc\\", 0..5),
+        ("/x/z", 0..4),
+        ("/(/", 0..3),
+        ("1 + /a\\", 4..7),
+    ] {
+        let error = parse(source).unwrap_err();
+        assert_eq!(error.range, range, "{source}");
+        assert!(!error.message.is_empty(), "{source}");
+    }
+}
+
+#[test]
+fn displayed_regex_is_a_reusable_literal_with_canonical_flags() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    let regex = eval(&scope, r"/notes\/東京/ig");
+    assert_eq!(regex.display(), r"/notes\/東京/gi");
+    eq(&scope, &regex.display(), regex);
+}
+
+#[test]
+fn equality_never_coerces_unlike_values_with_matching_display_text() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    let values = [
+        "false",
+        "0",
+        "''",
+        "today()",
+        "duration('0s')",
+        "file",
+        "external",
+        "[]",
+        "{}",
+        "//",
+        "html('')",
+        "image('')",
+        "icon('')",
+        "null",
+    ];
+    for (i, left) in values.iter().enumerate() {
+        for (j, right) in values.iter().enumerate() {
+            eq(&scope, &format!("{left} == {right}"), Value::Bool(i == j));
+            eq(&scope, &format!("{left} != {right}"), Value::Bool(i != j));
+        }
+    }
+    errors(&scope, &["0 < false", "today() >= 0", "null <= 1", "1 > '0'", "true + 1", "-'1'", "3 % 0", "1e308 * 2"]);
+}
+
+#[test]
+fn oversized_properties_are_cell_errors_without_affecting_other_columns() {
+    let mut vault = Fixture::new();
+    vault.0[0].properties.push(("huge".into(), Text("a".repeat(super::value::MAX_BYTES + 1))));
+    let scope = vault.scope();
+    let invalid = BTreeMap::new();
+    let mut row = super::eval::Eval::for_row(&scope, &invalid);
+    assert_eq!(row.property(("note", "huge")), Value::Error("value is too large".into()));
+    assert_eq!(row.property(("note", "price")), Value::Number(12.5));
+}
+
+#[test]
+fn nested_formulas_share_the_evaluation_depth_limit() {
+    let vault = Fixture::new();
+    let mut scope = vault.scope();
+    let prefix = "1 + ".repeat(34);
+    let formulas = BTreeMap::from([("total".into(), parse(&format!("{prefix}1")).unwrap())]);
+    scope.formulas = Some(&formulas);
+    let source = format!("formula.total{}", " + 1".repeat(34));
+    assert_eq!(eval(&scope, &source), Value::Error("expression exceeds evaluation limits".into()));
+}
+
+#[test]
+fn dynamic_keys_distinguish_missing_properties_from_invalid_access() {
+    let vault = Fixture::new();
+    let mut scope = vault.scope();
+    let formulas = BTreeMap::from([("total.cost".into(), parse("quantity * price").unwrap())]);
+    scope.formulas = Some(&formulas);
+    examples(
+        &scope,
+        &[
+            ("formula['total.' + 'cost']", "25"),
+            ("note['pri' + 'ce']", "12.5"),
+            ("file['note']['first_name']", "'Ada'"),
+            ("{}.absent", "null"),
+            ("'Ü😀東'[1]", "'😀'"),
+            ("external[5]", "':'"),
+        ],
+    );
+    errors(
+        &scope,
+        &["formula.missing", "note[0]", "formula[null]", "{}[1]", "'Ü😀東'[3]", "external[-1]", "[][1e100]"],
+    );
+    scope.row = None;
+    examples(
+        &scope,
+        &[("file", "null"), ("note.price", "null"), ("this.status", "'Active'"), ("link('#Here').asFile()", "this")],
+    );
+    scope.this = None;
+    eq(&scope, "this", Value::Null);
+    errors(&scope, &["file.name", "this.status"]);
+}
+
+#[test]
+fn nested_front_matter_preserves_types_and_resolves_links_from_its_own_note() {
+    let mut vault = Fixture::new();
+    vault.0[1].properties.extend([
+        ("nested".into(), Other("[null, 1.25, {here: '[[#Local]]', site: 'HTTP://example.org'}]".into())),
+        ("raw".into(), Other("[&a original, *a]".into())),
+        ("bad".into(), Date("2025-02-29".into())),
+    ]);
+    let scope = vault.scope();
+    examples(
+        &scope,
+        &[
+            ("this.nested[0]", "null"),
+            ("this.nested[1]", "1.25"),
+            ("this.nested[2].here.asFile() == this", "true"),
+            ("this.nested[2].site.isType('url')", "true"),
+            ("this.raw", "'[&a original, *a]'"),
+        ],
+    );
+    errors(&scope, &["this.bad"]);
+}
+
+#[test]
+fn file_metadata_keeps_missing_times_and_unresolved_embed_aliases() {
+    let mut vault = Fixture::new();
+    let row = &mut vault.0[0];
+    row.path = path("Übung 1.v2.md");
+    row.created = None;
+    row.modified = None;
+    row.links = vec![LinkRef { target: "lost.png".into(), display: Some("図".into()), path: None, embed: true }];
+    examples(
+        &vault.scope(),
+        &[
+            ("[file.folder, file.basename, file.ext]", "['', 'Übung 1.v2', 'md']"),
+            ("[file.ctime, file.mtime]", "[null, null]"),
+            ("file.embeds[0].toString()", "'図'"),
+            ("file.links[0].asFile()", "null"),
+            ("file.hasLink('lost.png')", "false"),
+        ],
+    );
+}
+
+#[test]
+fn calendar_arithmetic_preserves_milliseconds_across_midnight_and_the_epoch() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    for (source, expected) in [
+        ("date('1970-01-01') - '0.001s'", "1969-12-31 23:59:59.999"),
+        ("date('2024-03-31T12:30:00.01') - duration('1M')", "2024-02-29 12:30:00.010"),
+        ("date('2024-12-31 23:59:59.999') + '0.001s'", "2025-01-01 00:00:00"),
+        ("today() - '1M'", "2024-12-08"),
+    ] {
+        assert_eq!(eval(&scope, source).display(), expected, "{source}");
+    }
+    examples(
+        &scope,
+        &[
+            ("number(date('1969-12-31 23:59:59.999'))", "-1"),
+            ("(today() - now()).minutes", "-720"),
+            ("(-duration('1m') / 2).seconds", "-30"),
+            ("(duration('1s') - duration('0.25s')).milliseconds", "750"),
+        ],
+    );
+}
+
+#[test]
+fn calendar_arithmetic_rejects_days_beyond_the_last_year() {
+    let last = DateValue::midnight(olivin_vault::Date { year: i32::MAX, month: 12, day: 31 });
+    assert!(last.add(super::Duration::parse("1d").unwrap()).is_none());
+}
+
+#[test]
+fn malformed_clocks_and_invalid_duration_operations_are_cell_errors() {
+    let vault = Fixture::new();
+    let scope = vault.scope();
+    for clock in ["1:00", "24:00", "23:60", "23:59:60", "00:00:00.", "00:00:00.0001", "00:00:00:00"] {
+        errors(&scope, &[&format!("date('2025-01-01T{clock}')")]);
+    }
+    errors(
+        &scope,
+        &[
+            "date('')",
+            "today().weekday",
+            "duration('1d').years",
+            "now() + '1D'",
+            "duration('1h') / 0",
+            "duration('1e308y')",
+        ],
+    );
+}
+
+#[test]
+fn relative_time_uses_the_scope_clock_for_short_and_calendar_intervals() {
+    let vault = Fixture::new();
+    for (shift, expected) in [
+        ("44s", "in a few seconds"),
+        ("-45s", "a minute ago"),
+        ("90s", "in 2 minutes"),
+        ("-3h", "3 hours ago"),
+        ("1d", "in a day"),
+        ("-1M", "a month ago"),
+        ("2M", "in 2 months"),
+        ("-1y", "a year ago"),
+        ("2y", "in 2 years"),
+    ] {
+        eq(&vault.scope(), &format!("(now() + '{shift}').relative()"), Value::Text(expected.into()));
+    }
+}
+
 #[test]
 fn operators_and_properties() {
     let vault = Fixture::new();

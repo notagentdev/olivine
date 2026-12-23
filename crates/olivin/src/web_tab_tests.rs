@@ -93,6 +93,10 @@ fn open_focuses_the_address_enter_loads_and_escape_restores_it(cx: &mut TestAppC
     assert_eq!(cx.read(|app| field.read(app).text().to_owned()), URL);
     assert_eq!(cx.read(|app| page.read(app).address().to_owned()), URL);
 
+    for suffix in ["Go back", "Go forward", "Reload", "Open in default browser"] {
+        command(cx, &format!("Web viewer: {suffix}"));
+        assert_eq!(cx.read(|app| page.read(app).address().to_owned()), URL);
+    }
     for button in ["web-back", "web-forward", "web-reload", "web-browser"] {
         click(cx, button);
     }
@@ -100,6 +104,18 @@ fn open_focuses_the_address_enter_loads_and_escape_restores_it(cx: &mut TestAppC
     assert!(cx.update(|window, app| field.focus_handle(app).is_focused(window)));
     command(cx, "Web viewer: Copy address");
     assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(URL));
+}
+
+#[gpui::test]
+fn the_ribbon_button_opens_a_web_viewer_with_its_address_focused(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (ws, cx) = open(cx, &fixture, &[]);
+    click(cx, "ribbon-web-viewer");
+    repaint(cx);
+    let (page, field) = browser(cx, &ws);
+    assert!(cx.update(|window, app| field.focus_handle(app).is_focused(window)));
+    assert_eq!(titles(cx, &ws), ["Web viewer"]);
+    assert!(cx.read(|app| page.read(app).address().is_empty()));
 }
 
 #[gpui::test]
@@ -123,6 +139,7 @@ fn navigation_follows_the_page_without_interrupting_an_address_edit(cx: &mut Tes
     let redirect = "https://next.example";
     cx.update(|_, app| {
         page.update(app, |page, cx| {
+            cx.emit(WebViewEvent::Loading(true));
             page.load(redirect, cx);
             cx.emit(WebViewEvent::Address(redirect.into()));
         });
@@ -199,6 +216,7 @@ fn the_setting_routes_only_web_links_and_reuses_the_tab(cx: &mut TestAppContext)
 
     keys(cx, "secondary-,");
     click(cx, "settings-section-files");
+    crate::settings_view_tests::reveal(cx, "settings-web-viewer-links");
     click(cx, "settings-web-viewer-links");
     click(cx, "settings-close");
     let file: Value = serde_json::from_str(&fs::read_to_string(settings).unwrap()).unwrap();

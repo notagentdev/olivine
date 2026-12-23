@@ -41,10 +41,12 @@ pub(super) enum Page {
 }
 
 pub(super) struct Menu {
+    scroll: gpui::ScrollHandle,
     pub(super) owner: EntityId,
     pub(super) page: Page,
     position: Point<Pixels>,
     focus: FocusHandle,
+    previous_focus: Option<FocusHandle>,
     _blur: Subscription,
 }
 
@@ -97,7 +99,19 @@ impl Workspace {
     ) {
         let focus = cx.focus_handle();
         let blur = cx.on_focus_out(&focus, window, |this, _, _, cx| this.dismiss_base_menu(cx));
-        self.base_menu = Some(Menu { owner, page, position, focus: focus.clone(), _blur: blur });
+        let previous_focus = match self.base_menu.take() {
+            Some(menu) => menu.previous_focus,
+            None => window.focused(cx),
+        };
+        self.base_menu = Some(Menu {
+            owner,
+            page,
+            position,
+            focus: focus.clone(),
+            previous_focus,
+            _blur: blur,
+            scroll: gpui::ScrollHandle::new(),
+        });
         window.focus(&focus);
         cx.notify();
     }
@@ -168,7 +182,13 @@ impl Workspace {
             }))
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_base_menu(cx)))
             .overflow_y_scroll()
+            .track_scroll(&menu.scroll)
             .children(items);
+        let panel = div().relative().child(panel).child(olivin_ui::scrollbar(
+            "base-menu-bar",
+            gpui::Axis::Vertical,
+            &menu.scroll,
+        ));
         Some(deferred(anchored().position(menu.position).snap_to_window().child(panel)).into_any_element())
     }
 
@@ -287,8 +307,20 @@ impl Workspace {
                 let path = path.clone();
                 rows.push(
                     row(format!("base-file-open-{index}-{new_tab}"), label, false, cx, move |this, window, cx| {
-                        this.dismiss_base_menu(cx);
-                        this.open_from_base(owner, &path, new_tab, window, cx);
+                        if new_tab {
+                            if let Some(menu) = this.base_menu.take() {
+                                if let Some(previous) = menu.previous_focus {
+                                    window.focus(&previous);
+                                } else {
+                                    window.blur();
+                                }
+                            }
+                            this.open_menu_tab(&path, window, cx);
+                            cx.notify();
+                        } else {
+                            this.dismiss_base_menu(cx);
+                            this.open_from_base(owner, &path, false, window, cx);
+                        }
                     })
                     .into_any_element(),
                 );

@@ -140,7 +140,7 @@ fn a_button_and_a_scroll_take_the_link_away(cx: &mut TestAppContext) {
     assert_eq!(log.borrow().len(), 3);
     cx.simulate_event(ScrollWheelEvent {
         position: at,
-        delta: ScrollDelta::Pixels(point(px(0.), px(200.))),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-200.))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
     });

@@ -78,10 +78,12 @@ icons![
     ("color-mode" => ColorMode),
     ("combine" => Combine),
     ("copy" => Copy),
+    ("cursor" => Cursor),
     ("dash" => Dash),
     ("discard" => Discard),
     ("edit" => Edit),
     ("ellipsis" => Ellipsis),
+    ("eraser" => Eraser),
     ("error" => Error),
     ("expand-all" => ExpandAll),
     ("extensions" => Extensions),
@@ -98,6 +100,7 @@ icons![
     ("folder" => Folder),
     ("gear" => Gear),
     ("git-merge" => GitMerge),
+    ("globe" => Globe),
     ("go-to-file" => GoToFile),
     ("go-to-search" => GoToSearch),
     ("grabber" => Grabber),
@@ -134,6 +137,7 @@ icons![
     ("notebook" => Notebook),
     ("open-preview" => OpenPreview),
     ("organization" => Organization),
+    ("paintcan" => Paintcan),
     ("pin" => Pin),
     ("pinned" => Pinned),
     ("preview" => Preview),
@@ -172,6 +176,7 @@ icons![
     ("tag" => Tag),
     ("target" => Target),
     ("tasklist" => Tasklist),
+    ("terminal" => Terminal),
     ("text-size" => TextSize),
     ("three-bars" => ThreeBars),
     ("trash" => Trash),
@@ -197,6 +202,10 @@ pub struct Assets;
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        if path.starts_with("file-icons/") {
+            let asset = crate::file_icons::ASSETS.iter().find(|(name, _)| *name == path);
+            return Ok(asset.map(|(_, bytes)| Cow::Borrowed(*bytes)));
+        }
         let icon = IconName::ALL.iter().find(|icon| icon.path() == path);
         Ok(icon.map(|icon| Cow::Borrowed(icon.bytes())))
     }
@@ -205,6 +214,7 @@ impl AssetSource for Assets {
         Ok(IconName::ALL
             .iter()
             .map(|icon| icon.path())
+            .chain(crate::file_icons::ASSETS.iter().map(|(name, _)| *name))
             .filter(|icon_path| icon_path.starts_with(path))
             .map(SharedString::from)
             .collect())

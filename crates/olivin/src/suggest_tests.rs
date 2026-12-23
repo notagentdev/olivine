@@ -3,6 +3,7 @@ use std::path::Path;
 
 use olivin_core::VaultPath;
 use olivin_editor::{SuggestKind, SuggestRequest};
+use olivin_index::NewLink;
 
 use crate::{Session, suggest::Cache};
 
@@ -19,7 +20,7 @@ fn write(root: &Path, name: &str, text: &str) {
 fn answers_cover_link_alias_heading_block_tag_and_command() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "from.md", "");
-    write(dir.path(), "one/Same.md", "# Heading\n\n- A block ^abc\n\nNo id\n\n#topic/child\n");
+    write(dir.path(), "one/Same.md", "# Heading\n\n- A block ^abc\n\n12. [x] Ordered ^done\n\nNo id\n\n#topic/child\n");
     write(dir.path(), "two/Same.md", "---\ntitle: Special title\naliases: [Alpha alias, Beta alias]\n---\n");
     write(dir.path(), "picture.png", "data");
     write(dir.path(), "paper.pdf", "data");
@@ -32,6 +33,7 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
             &from,
             &SuggestRequest { kind, query: query.into() },
             &[from.clone(), path("picture.png")],
+            NewLink::default(),
             |p| session.read_note(p).ok(),
         )
     };
@@ -50,6 +52,10 @@ fn answers_cover_link_alias_heading_block_tag_and_command() {
     let blocks = ask(SuggestKind::Block { target: "one/Same".into() }, "block");
     assert_eq!(blocks[0].insert, "abc");
     assert_eq!(blocks[0].label, "A block");
+    assert!(ask(SuggestKind::Block { target: "missing".into() }, "").is_empty());
+    let ordered = ask(SuggestKind::Block { target: "one/Same".into() }, "Ordered");
+    assert_eq!(ordered[0].label, "Ordered");
+    assert_eq!(ordered[0].insert, "done");
     assert_eq!(ask(SuggestKind::Tag, "child")[0].insert, "topic/child");
     assert!(ask(SuggestKind::Command, "toggle").iter().any(|row| row.insert == "editor:toggle-source"));
 }
@@ -67,6 +73,7 @@ fn link_answers_are_capped() {
         &path("match0.md"),
         &SuggestRequest { kind: SuggestKind::Link, query: "match".into() },
         &[],
+        NewLink::default(),
         |_| None,
     );
     assert_eq!(rows.len(), 50);
@@ -159,12 +166,12 @@ fn benchmark_link_answers() {
     let request = SuggestRequest { kind: SuggestKind::Link, query: "not".into() };
     let mut cache = Cache::default();
     let start = Instant::now();
-    cache.answer(&session, &from, &request, &[], |_| None);
+    cache.answer(&session, &from, &request, &[], NewLink::default(), |_| None);
     println!("first answer including cache build: {:?}", start.elapsed());
     let mut times = Vec::new();
     for _ in 0..15 {
         let start = Instant::now();
-        cache.answer(&session, &from, &request, &[], |_| None);
+        cache.answer(&session, &from, &request, &[], NewLink::default(), |_| None);
         times.push(start.elapsed());
     }
     times.sort();
@@ -183,7 +190,7 @@ fn blocks_without_an_id_are_listed_in_order_with_an_id_made_for_them() {
     let mut cache = Cache::default();
     let request = SuggestRequest { kind: SuggestKind::Block { target: "Note".into() }, query: String::new() };
     // The text of the note as the workspace has it, not the disk.
-    let rows = cache.answer(&session, &from, &request, &[], |_| Some(NOTE.to_string()));
+    let rows = cache.answer(&session, &from, &request, &[], NewLink::default(), |_| Some(NOTE.to_string()));
     let shown: Vec<_> = rows.iter().map(|row| (row.label.as_str(), row.detail.as_deref())).collect();
     assert_eq!(shown, [("First para", None), ("item", Some("^abc")), ("```", None)]);
     assert_eq!(rows[1].insert, "abc");
@@ -196,7 +203,7 @@ fn blocks_without_an_id_are_listed_in_order_with_an_id_made_for_them() {
     let id = rows[0].insert.clone();
     assert_eq!(cache.take_block(&path("Note.md"), &id).map(|(_, text)| text), Some("First para\n".into()));
     assert_eq!(cache.take_block(&path("Note.md"), &id), None);
-    cache.answer(&session, &from, &request, &[], |_| Some(NOTE.to_string()));
+    cache.answer(&session, &from, &request, &[], NewLink::default(), |_| Some(NOTE.to_string()));
     assert_eq!(cache.take_block(&path("Note.md"), "abc"), None);
 }
 

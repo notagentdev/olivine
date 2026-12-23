@@ -390,6 +390,71 @@ fn built_in_summaries_apply_to_columns_and_each_group() {
     }
 }
 
+fn summary(files: &Vault, name: &str) -> Value {
+    let source = format!("views: [{{order: [item], summaries: {{item: {name}}}}}]");
+    let result = query(&source, files);
+    assert!(result.problems.is_empty());
+    result.summaries[0].as_ref().unwrap().value.clone()
+}
+
+#[test]
+fn empty_views_have_zero_totals_but_no_extrema_or_statistics() {
+    let files = Vault::default();
+    for name in ["Sum", "Empty", "Filled", "Checked", "Unchecked", "Unique"] {
+        assert_eq!(summary(&files, name), Value::Number(0.0), "{name}");
+    }
+    for name in ["Average", "Min", "Max", "Range", "Median", "Stddev", "Earliest", "Latest"] {
+        assert_eq!(summary(&files, name), Value::Null, "{name}");
+    }
+}
+
+#[test]
+fn mixed_columns_count_false_zero_and_empty_text_as_filled_without_coercion() {
+    let files = vault([
+        note("A.md", &[], &[("item", Number(0.0))]),
+        note("B.md", &[], &[("item", Number(-4.0))]),
+        note("C.md", &[], &[("item", Checkbox(false))]),
+        note("D.md", &[], &[("item", text(""))]),
+        note("E.md", &[], &[("item", text("12"))]),
+        note("F.md", &[], &[]),
+    ]);
+    for (name, expected) in [("Filled", 5.0), ("Average", -2.0), ("Range", 4.0), ("Unchecked", 1.0), ("Unique", 6.0)] {
+        assert_eq!(summary(&files, name), Value::Number(expected), "{name}");
+    }
+}
+
+#[test]
+fn date_ranges_keep_subsecond_precision_across_day_boundaries() {
+    let row = |name, time: &str| note(name, &[], &[("item", PropertyValue::DateTime(time.into()))]);
+    let files = vault([row("A.md", "2026-01-02T00:00:00.001"), row("B.md", "2026-01-01T23:59:59.999")]);
+    assert_eq!(summary(&files, "Range"), Value::Duration(Duration { months: 0.0, milliseconds: 2.0 }));
+}
+
+#[test]
+fn custom_summaries_see_visible_values_in_group_and_row_order() {
+    let files = vault([
+        note("A.md", &[], &[("team", text("blue"))]),
+        note("B.md", &[], &[("team", text("red"))]),
+        note("C.md", &[], &[("team", text("blue"))]),
+        note("D.md", &[], &[]),
+    ]);
+    let result = query(
+        r#"
+summaries:
+  Names: 'values.join(",")'
+views:
+  - order: [file.name]
+    groupBy: {property: team, direction: ASC}
+    groupOrder: [red, blue]
+    sort: [{property: file.name, direction: DESC}]
+    summaries: {file.name: Names}
+"#,
+        &files,
+    );
+    assert_eq!(result.summaries[0].as_ref().unwrap().value.display(), "B.md,C.md,A.md");
+    assert_eq!(result.groups[1].summaries[0].as_ref().unwrap().value.display(), "C.md,A.md");
+}
+
 #[test]
 fn custom_and_unknown_summaries_and_bad_summary_syntax() {
     let files = vault([note("A.md", &[], &[("amount", Number(3.0))]), note("B.md", &[], &[("amount", Number(8.0))])]);

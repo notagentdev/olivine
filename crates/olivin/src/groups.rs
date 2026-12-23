@@ -8,10 +8,10 @@ use super::*;
 use crate::tabs::{TabBar, TabBarEvent, TabLabel, TabMenuEvent};
 
 const MIN_WIDTH: f32 = 240.;
-const MIN_HEIGHT: f32 = 120.;
+pub(super) const MIN_HEIGHT: f32 = 120.;
 const TAB_MENU_WIDTH: f32 = 240.;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub(super) struct GroupId(usize);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -104,6 +104,10 @@ impl Groups {
         }
     }
 
+    pub(super) fn ids(&self) -> Vec<GroupId> {
+        self.ordered.iter().map(|group| group.id).collect()
+    }
+
     pub(super) fn focused(&self) -> GroupId {
         self.focused
     }
@@ -126,7 +130,7 @@ impl Groups {
         MIN_WIDTH * count as f32 + SPLITTER_WIDTH * count.saturating_sub(1) as f32
     }
 
-    fn position(&self, id: GroupId) -> Option<usize> {
+    pub(super) fn position(&self, id: GroupId) -> Option<usize> {
         self.ordered.iter().position(|group| group.id == id)
     }
 
@@ -184,7 +188,7 @@ impl Groups {
         Some(adjacent.last()?.id)
     }
 
-    fn insert(
+    pub(super) fn insert(
         &mut self,
         beside: GroupId,
         direction: Direction,
@@ -302,7 +306,7 @@ impl Groups {
     }
 }
 
-fn centre_height(window: &Window) -> f32 {
+pub(super) fn centre_height(window: &Window) -> f32 {
     (f32::from(window.viewport_size().height) - HEADER_HEIGHT).max(0.)
 }
 
@@ -311,6 +315,10 @@ fn minimum_column_height(count: usize) -> f32 {
 }
 
 fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
+    weighted_heights(&column.iter().map(|group| group.height).collect::<Vec<_>>(), height)
+}
+
+pub(super) fn weighted_heights(column: &[f32], height: f32) -> Vec<f32> {
     let room = height - SPLITTER_WIDTH * column.len().saturating_sub(1) as f32;
     if room <= MIN_HEIGHT * column.len() as f32 {
         return vec![MIN_HEIGHT; column.len()];
@@ -318,7 +326,7 @@ fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
     if column.len() == 1 {
         return vec![room];
     }
-    let mut weights: Vec<_> = column.iter().map(|group| group.height).collect();
+    let mut weights = column.to_vec();
     weights.sort_unstable_by(f32::total_cmp);
     let mut available = room;
     let mut total: f32 = weights.iter().sum();
@@ -333,7 +341,14 @@ fn group_heights(column: &[Group], height: f32) -> Vec<f32> {
         available -= MIN_HEIGHT;
         total -= weight;
     }
-    column.iter().map(|group| (available * group.height / total).max(MIN_HEIGHT)).collect()
+    column.iter().map(|weight| (available * weight / total).max(MIN_HEIGHT)).collect()
+}
+
+#[test]
+fn stacked_groups_reserve_the_minimum_before_sharing_remaining_height() {
+    assert_eq!(weighted_heights(&[0., 0.], 600. + SPLITTER_WIDTH), [300., 300.]);
+    let height = 600. + MIN_HEIGHT + 2. * SPLITTER_WIDTH;
+    assert_eq!(weighted_heights(&[1., 0., 2.], height), [200., MIN_HEIGHT, 400.]);
 }
 
 fn normalize<T>(items: &mut [T], weight: impl Fn(&mut T) -> &mut f32) {
@@ -388,9 +403,10 @@ impl Workspace {
     pub(super) fn group_layout(&self) -> (Vec<GroupLayout>, usize) {
         let groups = self.groups.ordered.iter().map(|group| {
             let tabs: Vec<_> = self.tabs.iter().filter(|tab| tab.group == group.id).collect();
-            // An empty tab is not in the layout: the active tab is counted among the others.
-            let real: Vec<_> = tabs.iter().filter(|tab| tab.target != Target::Empty).collect();
-            let before = |local: usize| tabs.iter().take(local).filter(|tab| tab.target != Target::Empty).count();
+            // Empty and terminal tabs are not saved; indexes count only saved tabs.
+            let saved = |target: &Target| !matches!(target, Target::Empty | Target::Terminal(_));
+            let real: Vec<_> = tabs.iter().filter(|tab| saved(&tab.target)).collect();
+            let before = |local: usize| tabs.iter().take(local).filter(|tab| saved(&tab.target)).count();
             GroupLayout {
                 id: Some(group.id),
                 share: self.groups.columns.get(group.column).map_or(0., |column| column.share),
@@ -459,10 +475,15 @@ impl Workspace {
                     tab.pinned = true;
                 }
             }
-            let mut active = active.unwrap_or(start);
-            while active < self.tabs.len() && !self.load_tab(active, window, cx) {
-                self.tabs.remove(active);
-                active = start;
+            let mut active = active.filter(|&index| self.tab_available(index));
+            loop {
+                active = active.or_else(|| self.available_tab_indexes(id).next());
+                let Some(index) = active else { break };
+                if self.load_tab(index, window, cx) {
+                    break;
+                }
+                self.tabs.remove(index);
+                active = None;
             }
             if self.tabs.len() > start {
                 if previous_column != Some(group.column) {
@@ -470,7 +491,7 @@ impl Workspace {
                     columns.push(Column::new(group.share));
                 }
                 let mut built = Group::new(id, columns.len() - 1, group.height, window, cx);
-                built.active = Some(active - start);
+                built.active = active.map(|index| index - start);
                 ordered.push(built);
                 if let Some(slot) = ids.get_mut(index) {
                     *slot = Some(id);
@@ -489,6 +510,9 @@ impl Workspace {
         let tabs = std::mem::replace(&mut self.tabs, old_tabs);
         for index in 0..self.tabs.len() {
             self.forget_passage_tab(index);
+        }
+        for tab in &self.tabs {
+            tab.stop_terminal(cx);
         }
         self.tabs = tabs;
         if let Some(first) = ordered.first() {
@@ -520,6 +544,16 @@ impl Workspace {
         self.tabs.iter().enumerate().filter_map(move |(index, tab)| (tab.group == group).then_some(index))
     }
 
+    pub(super) fn tab_available(&self, index: usize) -> bool {
+        self.tabs
+            .get(index)
+            .is_some_and(|tab| !matches!(tab.target, Target::Panel(panel) if !self.panel_available(panel)))
+    }
+
+    pub(super) fn available_tab_indexes(&self, group: GroupId) -> impl Iterator<Item = usize> + '_ {
+        self.tab_indexes(group).filter(|&index| self.tab_available(index))
+    }
+
     pub(super) fn tab_index(&self, group: GroupId, local: usize) -> Option<usize> {
         self.tab_indexes(group).nth(local)
     }
@@ -536,7 +570,13 @@ impl Workspace {
         while let Some(group) = self.groups.ordered.get(at) {
             let id = group.id;
             let shown = group.active.and_then(|local| self.tab_index(id, local));
-            if let Some(index) = shown
+            let available =
+                shown.filter(|&index| self.tab_available(index)).or_else(|| self.available_tab_indexes(id).next());
+            if shown != available {
+                let local = available.and_then(|index| self.tab_indexes(id).position(|candidate| candidate == index));
+                self.groups.set_active(id, local);
+            }
+            if let Some(index) = available
                 && !self.load_tab(index, window, cx)
             {
                 self.take_group_tab(index);
@@ -556,8 +596,10 @@ impl Workspace {
         self.sync_active_index();
         self.groups.reveal = true;
         if !self.history_hold
-            && let Some(tab) =
-                self.active.and_then(|index| self.tabs.get(index)).filter(|tab| tab.target != Target::Empty)
+            && let Some(tab) = self
+                .active
+                .and_then(|index| self.tabs.get(index))
+                .filter(|tab| !matches!(tab.target, Target::Empty | Target::Panel(_)))
         {
             self.history.push(tab.target.clone());
         }
@@ -566,12 +608,14 @@ impl Workspace {
         self.set_links(cx);
         self.set_outline(cx);
         self.set_footnotes(cx);
+        self.set_tags(cx);
         self.set_properties(cx);
         if let Some(index) = self.active {
             self.show_embeds(index, cx);
         }
         self.show_mentions(cx);
         self.refresh_unlinked(false, cx);
+        self.emit_active_tab_event();
     }
 
     pub(super) fn take_group_tab(&mut self, index: usize) -> Tab {
@@ -752,13 +796,14 @@ impl Workspace {
 
     pub(super) fn refresh_group_bars(&self, cx: &mut Context<Self>) {
         for (index, group) in self.groups.ordered.iter().enumerate() {
-            let labels = self
-                .tabs
-                .iter()
-                .filter(|tab| tab.group == group.id)
+            let tabs = self.tabs.iter().filter(|tab| tab.group == group.id);
+            let hidden =
+                tabs.clone().position(|tab| matches!(tab.target, Target::Panel(panel) if !self.panel_available(panel)));
+            let labels = tabs
                 .map(|tab| TabLabel {
                     title: tab.title(),
                     dirty: tab.save.dirty,
+                    file_name: tab.path().map(|path| path.file_name().to_owned()),
                     icon: tab_icon(&tab.target),
                     pinned: tab.pinned,
                 })
@@ -769,6 +814,7 @@ impl Workspace {
             .then_some(&self.title_bar);
             group.bar.update(cx, |bar, cx| {
                 bar.set_title_bar(title_bar, cx);
+                bar.set_hidden(hidden, cx);
                 bar.set_group_tabs(labels, group.active, group.id == self.groups.focused, position, cx);
             });
         }
@@ -825,8 +871,9 @@ impl Workspace {
     }
 
     fn centre_width(&self, window: &Window) -> f32 {
-        let right = if self.links_shown { self.links_width + SPLITTER_WIDTH } else { 0. };
-        (f32::from(window.viewport_size().width) - RIBBON_WIDTH - self.sidebar_width - SPLITTER_WIDTH - right).max(0.)
+        let right = if self.dock_shown(Side::Right) { self.links_width + SPLITTER_WIDTH } else { 0. };
+        let ribbon = if self.ribbon_shown() { RIBBON_WIDTH } else { 0. };
+        (f32::from(window.viewport_size().width) - ribbon - self.left_width() - right).max(0.)
     }
 
     fn group_widths(&self, window: &Window) -> Vec<f32> {
@@ -950,25 +997,32 @@ impl Workspace {
             // The strips and documents must scroll by the same amount.
             let mut row = row.id(id).overflow_x_scroll().track_scroll(&self.groups.scroll);
             row.style().restrict_scroll_to_axis = Some(true);
-            row.into_any_element()
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w(px(0.))
+                .min_h(px(0.))
+                .h_full()
+                .child(row)
+                .child(olivin_ui::scrollbar(
+                    gpui::SharedString::from(format!("{id}-bar")),
+                    gpui::Axis::Horizontal,
+                    &self.groups.scroll,
+                ))
+                .into_any_element()
         } else {
             row.overflow_hidden().into_any_element()
         }
     }
 
-    pub(super) fn group_strips(
-        &self,
-        widths: &[f32],
-        left_inset: f32,
-        right_inset: f32,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    pub(super) fn group_strips(&self, widths: &[f32], right_inset: f32, cx: &mut Context<Self>) -> AnyElement {
         let mut row = div().flex().h_full().flex_1().min_w(px(0.));
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(group) = column.first() else { continue };
             let last = group.column + 1 == widths.len();
-            let width = width - if index == 0 { left_inset } else { 0. } - if last { right_inset } else { 0. };
+            let width = width - if last { right_inset } else { 0. };
             let strip = self
                 .tab_drag
                 .strip_bounds(group.id, group.bar.clone(), div().flex().h_full())
@@ -994,11 +1048,15 @@ impl Workspace {
     ) -> gpui::Stateful<Div> {
         let tab = group.active.and_then(|local| self.tab_index(group.id, local)).and_then(|i| self.tabs.get(i));
         let document = tab.and_then(|tab| match &tab.kind {
-            TabKind::Note(view) => Some(view.clone().into_any_element()),
+            TabKind::Note(view) => Some(self.toolbar_document(group.id, view, window, cx).into_any_element()),
             TabKind::Canvas(view) => Some(view.clone().into_any_element()),
             TabKind::Base(base) => Some(self.base_document(base, cx)),
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
+            TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
+            TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
+            TabKind::Tasks(tab) => Some(super::task_tab::document(tab, cx)),
+            TabKind::Panel(panel) => self.panel_body(*panel, cx),
             TabKind::Empty => Some(self.empty_tab_document(cx)),
             TabKind::File(view) => Some(view.clone().into_any_element()),
             TabKind::Parked => None,
@@ -1051,9 +1109,16 @@ impl Workspace {
                         .child(group.bar.clone()),
                 )
             })
+            .when(!self.tab_header_shown() && !self.groups.is_split(), |pane| {
+                // No header carries the chrome's focus, so the pane does.
+                pane.track_focus(&self.chrome)
+            })
             .child(self.view_header(tab, group.id == self.groups.focused, window, cx))
             .children(tab.and_then(|tab| match &tab.kind {
-                TabKind::Base(base) if base.current().is_some() => Some(Self::base_toolbar(base, false, cx)),
+                TabKind::Base(base) if base.current().is_some() => {
+                    Some(Self::base_toolbar(base, false, cx).into_any_element())
+                }
+                TabKind::Note(view) => self.toolbar_top(group.id, view, window, cx),
                 _ => None,
             }))
             .child(body);
@@ -1062,14 +1127,13 @@ impl Workspace {
 
     pub(super) fn group_documents(&self, widths: &[f32], window: &Window, cx: &mut Context<Self>) -> Div {
         const STATUS_HEIGHT: f32 = 24.;
-        let footer = self
-            .tabs
-            .iter()
-            .enumerate()
-            .any(|(index, tab)| matches!(tab.kind, TabKind::Web(_)) && self.tab_is_shown(index, tab));
+        let footer = self.tabs.iter().enumerate().any(|(index, tab)| {
+            matches!(tab.kind, TabKind::Web(_) | TabKind::Terminal(_)) && self.tab_is_shown(index, tab)
+        });
         let status = self.status_box(footer, STATUS_HEIGHT, cx);
         let height = (centre_height(window) - if footer && status.is_some() { STATUS_HEIGHT } else { 0. }).max(0.);
-        let mut row = div().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full();
+        let mut row =
+            div().relative().flex().flex_1().min_w(px(0.)).min_h(px(0.)).h_full().bg(olivin_ui::theme(cx).background);
         let mut index = 0;
         for (column, width) in self.groups.ordered.chunk_by(|a, b| a.column == b.column).zip(widths) {
             let Some(first) = column.first() else { continue };
@@ -1082,9 +1146,9 @@ impl Workspace {
                 .when(self.groups.has_columns(), |stack| stack.flex_none().w(px(*width)))
                 .when(!self.groups.has_columns(), |stack| stack.flex_1().min_w(px(0.)));
             let mut stack = stack.id(("column", first.id.0));
-            if height < minimum_column_height(column.len())
-                && let Some(column) = self.groups.columns.get(first.column)
-            {
+            let scrolling =
+                self.groups.columns.get(first.column).filter(|_| height < minimum_column_height(column.len()));
+            if let Some(column) = scrolling {
                 stack = stack.overflow_y_scroll().track_scroll(&column.scroll);
                 stack.style().restrict_scroll_to_axis = Some(true);
             }
@@ -1103,7 +1167,9 @@ impl Workspace {
                 }
                 index += 1;
             }
-            row = row.child(stack);
+            row = row.child(stack).when_some(scrolling, |row, column| {
+                row.child(olivin_ui::scrollbar(("column-bar", first.id.0), gpui::Axis::Vertical, &column.scroll))
+            });
             if first.column + 1 < widths.len() {
                 let column = first.column;
                 row = row.child(self.splitter(Splitter::Group(first.id), format!("group-splitter-{column}"), cx));

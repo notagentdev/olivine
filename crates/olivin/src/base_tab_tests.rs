@@ -1,4 +1,5 @@
 use std::fs;
+use std::sync::Arc;
 
 use gpui::{TestAppContext, VisualTestContext, point, px, size};
 use olivin_base_view::{BaseMenu, BaseViewEvent, NotePlace};
@@ -10,8 +11,30 @@ use olivin_markdown::PropertyValue;
 use super::*;
 use crate::root::Launch;
 use crate::ui_tests::{
-    Fixture, advance, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
+    Fixture, advance, apply, bounds, click, disk, opening, path, repaint, right_click, row_of, start, titles, workspace,
 };
+
+#[cfg(test)]
+#[path = "base_config_tests.rs"]
+mod base_config_tests;
+#[cfg(test)]
+#[path = "base_events_tests.rs"]
+mod base_events_tests;
+#[cfg(test)]
+#[path = "base_filters_tests.rs"]
+mod base_filters_tests;
+#[cfg(test)]
+#[path = "base_menus_tests.rs"]
+mod base_menus_tests;
+#[cfg(test)]
+#[path = "base_properties_tests.rs"]
+mod base_properties_tests;
+#[cfg(test)]
+#[path = "base_records_tests.rs"]
+mod base_records_tests;
+#[cfg(test)]
+#[path = "base_toolbar_tests.rs"]
+mod base_toolbar_tests;
 
 fn open<'a>(
     cx: &'a mut TestAppContext,
@@ -23,6 +46,21 @@ fn open<'a>(
     cx.simulate_resize(size(px(1500.), px(800.)));
     repaint(cx);
     (workspace(cx, &root), cx)
+}
+
+#[gpui::test]
+fn a_second_base_copy_keeps_the_loaded_version_even_when_the_file_disappears(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table}]")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    fs::remove_file(fixture.root.join("Report.base")).unwrap();
+    ws.update(cx, |ws, cx| {
+        let (TabKind::Base(copy), save) = ws.build_base(&path("Report.base"), cx) else { panic!() };
+        assert!(copy.file.is_ok());
+        assert!(save.base.is_some());
+        let (TabKind::Base(missing), save) = ws.build_base(&path("gone.base"), cx) else { panic!() };
+        assert!(missing.file.is_err());
+        assert!(save.base.is_none());
+    });
 }
 
 fn active_base(ws: &Workspace) -> &BaseTab {
@@ -105,6 +143,29 @@ fn records_follow_note_edits_and_file_additions_and_removals(cx: &mut TestAppCon
         assert!(result_row(ws.read(app), "New.md").is_some());
         assert!(result_row(ws.read(app), "Target.md").is_none());
     });
+}
+
+#[gpui::test]
+fn a_closed_base_does_not_pin_the_session_index_or_rebuild_on_edits(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("Report.base", "views: [{type: table, order: [file.name]}]"), ("Note.md", "note")]);
+    let (ws, cx) = open(cx, &fixture, &["Report.base"]);
+    cx.run_until_parked();
+    cx.read(|app| {
+        let ws = ws.read(app);
+        assert!(ws.base_records.snapshot.is_some());
+        let index = ws.session.link_snapshot();
+        assert_eq!(Arc::strong_count(&index), 2, "only the session and this test hold the index");
+    });
+
+    click(cx, "tab-0-close");
+    assert!(!titles(cx, &ws).iter().any(|title| title == "Report"));
+    fs::write(fixture.root.join("New.md"), "new").unwrap();
+    apply(cx, &ws, vec![VaultEvent::Changed(path("New.md"))]);
+    cx.read(|app| assert!(ws.read(app).base_records.snapshot.is_none()));
+
+    cx.update(|window, app| ws.update(app, |ws, cx| ws.open_path(&path("Report.base"), window, cx)));
+    cx.run_until_parked();
+    cx.read(|app| assert!(result_row(ws.read(app), "New.md").is_some()));
 }
 
 fn result_row<'a>(ws: &'a Workspace, name: &str) -> Option<&'a olivin_bases::query::Row> {
@@ -479,6 +540,7 @@ fn base_urls_follow_the_web_viewer_link_setting(cx: &mut TestAppContext) {
     ws.update(cx, |ws, cx| ws.set_settings_file(settings, cx));
     keys(cx, "secondary-,");
     click(cx, "settings-section-files");
+    crate::settings_view_tests::reveal(cx, "settings-web-viewer-links");
     click(cx, "settings-web-viewer-links");
     click(cx, "settings-close");
     let view = cx.read(|app| active_base(ws.read(app)).view.clone());

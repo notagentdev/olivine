@@ -3,7 +3,7 @@
 use std::ops::Range;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, AnyView, Bounds, Context, ElementId, Pixels, div, px};
+use gpui::{AnyElement, AnyView, Bounds, Context, ElementId, Pixels, div, px, size};
 use olivin_markdown::syntax::{Line, LineKind, Syntax};
 
 use super::{Caret, Own, code};
@@ -148,19 +148,40 @@ impl Editor {
         }
     }
 
+    /// Draws a host view above the first line, inside the scrolling text column.
+    /// `None` removes the view and its height.
+    pub fn set_lead(&mut self, lead: Option<HostView>, cx: &mut Context<Self>) {
+        if self.lead != lead {
+            self.layout.borrow_mut().set_lead_height(lead.as_ref().map_or(px(0.), |view| view.height));
+            self.lead = lead;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn host_view_layer(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let state = self.state.borrow();
-        if self.mode == Mode::Source || (!state.embed.has_views() && !state.host.views.iter().any(Option::is_some)) {
+        let has_blocks =
+            self.mode != Mode::Source && (state.embed.has_views() || state.host.views.iter().any(Option::is_some));
+        if self.lead.is_none() && !has_blocks {
             return None;
         }
         let entity = cx.entity();
         Some(passage::layer(move |bounds, window, cx| {
             let viewport = bounds.intersect(&window.content_mask().bounds);
-            let views = entity.read(cx).host_view_slots(viewport);
+            let views = entity.read(cx).host_view_slots(viewport, has_blocks);
             views
                 .into_iter()
                 .map(|(id, view, slot)| {
-                    let element = div().id(id).size_full().grid().grid_cols(1).grid_rows(1).occlude().child(view.view);
+                    let is_lead = id == ElementId::from("editor-lead");
+                    let element = div()
+                        .id(id)
+                        .size_full()
+                        .grid()
+                        .grid_cols(1)
+                        .grid_rows(1)
+                        .when(is_lead, |element| element.block_mouse_except_scroll())
+                        .when(!is_lead, |element| element.occlude())
+                        .child(view.view);
                     let clip = slot.intersect(&viewport);
                     LayerItem::prepaint_clipped(element.into_any_element(), slot, clip, window, cx)
                 })
@@ -168,11 +189,25 @@ impl Editor {
         }))
     }
 
-    fn host_view_slots(&self, viewport: Bounds<Pixels>) -> Vec<(ElementId, HostView, Bounds<Pixels>)> {
-        let origin = self.text_origin(self.column.get());
+    fn host_view_slots(
+        &self,
+        viewport: Bounds<Pixels>,
+        has_blocks: bool,
+    ) -> Vec<(ElementId, HostView, Bounds<Pixels>)> {
+        let column = self.column.get();
+        let origin = self.text_origin(column);
+        let mut views = Vec::new();
+        if let Some(lead) = &self.lead {
+            let slot = Bounds::new(origin, size(column.size.width, lead.height));
+            if slot.intersects(&viewport) {
+                views.push(("editor-lead".into(), lead.clone(), slot));
+            }
+        }
+        if !has_blocks {
+            return views;
+        }
         let layout = self.layout.borrow();
         let state = self.state.borrow();
-        let mut views = Vec::new();
         if state.embed.has_views() {
             views.extend(layout.embed_slots(origin, viewport, None).into_iter().filter_map(|(start, slot)| {
                 let (view, bounds) = state.embed.view_at(start, slot)?;

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use gpui::{Modifiers, MouseButton, TestAppContext, px};
+use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext, point, px};
 use olivin_bases::expr::{LinkValue, Value};
 use olivin_bases::model::View;
 use olivin_editor::WebPicture;
@@ -73,4 +73,47 @@ fn cards_have_width_title_properties_covers_and_open(cx: &mut TestAppContext) {
         BaseViewEvent::Open { path: plate, new_tab: true },
         BaseViewEvent::Menu { menu: BaseMenu::Files(files), .. },
     ] if vase == &path("Vase.md") && plate == &path("Plate.md") && files == &[path("Plate.md")]));
+}
+
+#[gpui::test]
+fn grouped_cards_use_file_and_image_covers_but_not_invalid_hex(cx: &mut TestAppContext) {
+    let mut view = View { kind: Some("cards".into()), ..View::default() };
+    view.set_option_number("cardSize", 160.);
+    view.set_option_text("image", "cover");
+    let mut data = result(
+        &["cover"],
+        vec![
+            row("A.md", vec![Value::File(path("A.PNG"))]),
+            row("B.md", vec![Value::Image("https://example.org/b.png".into())]),
+            row("C.md", vec![Value::Text("#xyz".into())]),
+        ],
+    );
+    data.grouped = true;
+    let (_base, cx) = open(view, data, cx);
+    assert!(cx.debug_bounds("base-cover:A.md").unwrap().top() >= px(32.));
+    assert!(cx.debug_bounds("base-cover:B.md").is_some());
+    assert!(cx.debug_bounds("base-card:C.md").is_some());
+    assert!(cx.debug_bounds("base-cover:C.md").is_none());
+}
+
+#[gpui::test]
+fn frame_builds_only_visible_cards(cx: &mut TestAppContext) {
+    let view = View { kind: Some("cards".into()), ..View::default() };
+    let rows = (0..10_000).map(|i| row(&format!("{i}.md"), vec![Value::Text(format!("Card {i}"))])).collect();
+    let (base, cx) = open(view, result(&["title"], rows), cx);
+    assert!(cx.debug_bounds("base-card:0.md").is_some());
+    assert!(cx.debug_bounds("base-card:9999.md").is_none());
+    assert!(cx.update(|_, cx| base.read(cx).cards.drawn.get()) < 60);
+    let position = point(px(450.), px(250.));
+    for _ in 0..12 {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(-3000.))),
+            ..Default::default()
+        });
+        paint(&base, cx);
+    }
+    assert!(cx.debug_bounds("base-card:100.md").is_some());
+    assert!(cx.debug_bounds("base-card:9999.md").is_none());
+    assert!(cx.update(|_, cx| base.read(cx).cards.drawn.get()) < 60);
 }

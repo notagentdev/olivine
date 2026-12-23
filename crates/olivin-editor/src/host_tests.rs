@@ -28,6 +28,18 @@ fn events(view: &Entity<Editor>, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<E
 }
 
 #[gpui::test]
+fn invalid_host_edits_clear_extra_carets_without_changing_text(cx: &mut TestAppContext) {
+    let (view, cx) = open("aébc", cx);
+    view.update(cx, |v, cx| {
+        v.buffer.toggle_caret(3);
+        assert_eq!(v.buffer.extra_carets().len(), 1);
+        assert!(!v.edit(&Edit { range: 1..2, text: "x".into() }, cx));
+        assert!(v.buffer.extra_carets().is_empty());
+        assert_eq!(v.text(), "aébc");
+    });
+}
+
+#[gpui::test]
 fn host_edits_preserve_selection_and_undo(cx: &mut TestAppContext) {
     let (view, cx) = open("aébcdef", cx);
     let log = events(&view, cx);
@@ -73,6 +85,21 @@ fn clipboard_image_and_drop_are_events(cx: &mut TestAppContext) {
     assert!(
         matches!(log.borrow().first(), Some(EditorEvent::Pasted(a)) if a.name == "Pasted image.png" && a.bytes == [1,2,3])
     );
+    for (format, extension) in [
+        (ImageFormat::Jpeg, "jpg"),
+        (ImageFormat::Webp, "webp"),
+        (ImageFormat::Gif, "gif"),
+        (ImageFormat::Svg, "svg"),
+        (ImageFormat::Bmp, "bmp"),
+        (ImageFormat::Tiff, "tiff"),
+    ] {
+        cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(format, vec![4, 5]))));
+        cx.simulate_keystrokes("secondary-v");
+        paint(&view, cx);
+        assert!(
+            matches!(log.borrow().last(), Some(EditorEvent::Pasted(a)) if a.name == format!("Pasted image.{extension}") && a.bytes == [4,5])
+        );
+    }
     let paths = vec!["one.png".into(), "two.png".into()];
     view.update(cx, |v, cx| {
         let origin = v.text_origin(v.column.get());
@@ -139,7 +166,14 @@ fn single_line_and_passage_do_not_emit_attachments(cx: &mut TestAppContext) {
     cx.update(|_, app| app.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, vec![1]))));
     for editor in [&child, &input] {
         editor.update(cx, |v, cx| {
-            v.paste_from_clipboard(cx);
+            v.set_web_pictures(
+                vec![("https://example.org/a.png".into(), crate::WebPicture::Failed("offline".into()))],
+                cx,
+            );
+            assert!(v.web_pictures().is_empty());
+            v.set_folds(&[0], cx);
+            assert!(v.folds().is_empty());
+            v.paste_from_clipboard(false, cx);
             v.drop_paths(vec!["a.png".into()], point(px(0.), px(0.)), cx);
         });
     }

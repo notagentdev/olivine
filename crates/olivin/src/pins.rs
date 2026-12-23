@@ -94,7 +94,7 @@ impl Workspace {
         let closed = Closed { target: tab.target.clone(), group: tab.group, place };
         let count = self.tabs.len();
         self.close(index, window, cx);
-        if self.tabs.len() < count && closed.target != Target::Empty {
+        if self.tabs.len() < count && !matches!(closed.target, Target::Empty | Target::Panel(_) | Target::Terminal(_)) {
             self.closed.push(closed);
         }
     }

@@ -362,12 +362,37 @@ fn task_boxes() {
     let text = "- [ ] open\n- [x] done\n";
     assert_eq!(
         render(text)[0],
-        "Text Item { marker: 0..2, number: None, task: Some(Task { range: 2..5, done: false }) }"
+        "Text Item { marker: 0..2, number: None, task: Some(Task { range: 2..5, symbol: ' ', done: false }) }"
     );
     assert_eq!(
         render(text)[1],
-        "Text Item { marker: 11..13, number: None, task: Some(Task { range: 13..16, done: true }) }"
+        "Text Item { marker: 11..13, number: None, task: Some(Task { range: 13..16, symbol: 'x', done: true }) }"
     );
+}
+
+#[test]
+fn custom_task_boxes() {
+    assert!(matches!(prefixes("  + [/] work")[0].last(), Some(Prefix::Item { task: Some(_), .. })));
+    for symbol in ['/', '-', '>', '!', '🟢', 'X', '['] {
+        let text = format!("> 1)  [{symbol}] work\r\n>     - [{symbol}]\r\n");
+        let lines = prefixes(&text);
+        for line in &lines[..2] {
+            let Some(Prefix::Item { task: Some(task), .. }) = line.last() else { panic!("{line:?}") };
+            assert_eq!(slice(&text, &task.range), format!("[{symbol}]"));
+            assert_eq!(task.symbol, symbol);
+            assert_eq!(task.done, symbol == 'X');
+        }
+    }
+}
+
+#[test]
+fn only_a_single_status_at_the_start_of_an_item_is_a_task() {
+    for text in ["- []", "- []]", "- [ab]", "- [/]text", "- [x](url)", "- text [!]", "- text\n  [>]", "-     [/] code"]
+    {
+        for prefix in prefixes(text).iter().flatten() {
+            assert!(!matches!(prefix, Prefix::Item { task: Some(_), .. }), "{text}");
+        }
+    }
 }
 
 #[test]
@@ -642,7 +667,7 @@ const SAMPLES: &[&str] = &[
     "> [!nonsense]+\n> x\n",
     "- a\n  continued\n\n* b\n",
     "1. one\n2) two\n10. ten\n",
-    "- [ ] open\n- [x] done\n",
+    "- [ ] open\n- [x] done\n- [🟢] custom\n",
     "- a\n  - b\n    - c\n",
     "```rust ignore\n# not a tag\n```\n",
     "~~~\nnever closed\n",
@@ -1303,6 +1328,38 @@ fn a_stand_in_leaves_the_lines_and_tables_away_from_the_edit_alone() {
         );
     }
     assert_eq!(guessed.tables, read.tables);
+}
+
+#[test]
+fn a_multiline_replacement_moves_the_following_table_and_its_cells() {
+    let note = "one\n\n| a | b |\n| - | - |\n| x |\n";
+    let mut cache = SyntaxCache::new();
+    cache.update(note);
+    let changed = note.replace("one", "é\n東京");
+    let guessed = cache.stand_in(&changed);
+    assert!(!guessed.tables.is_empty());
+    assert_eq!(guessed.tables, syntax(&changed).tables);
+    assert!(cache.is_stand_in());
+    check(&mut cache, &changed);
+    assert!(!cache.is_stand_in());
+}
+
+#[test]
+fn replacements_crossing_markup_and_shared_utf8_suffixes_keep_valid_ranges() {
+    for (before, after) in [
+        ("[^id]: café", "[^id]: cafĩ"),
+        ("a **bold** word", "a fresh word"),
+        ("a **bold** word", "a newld** word"),
+        ("| abc | def |\n| - | - |", "| xyf |\n| - | - |"),
+        ("é", "ĩ"),
+    ] {
+        let mut cache = SyntaxCache::new();
+        cache.update(before);
+        let guessed = cache.stand_in(after);
+        check_lines(after, guessed);
+        check_spans(after, guessed);
+        check(&mut cache, after);
+    }
 }
 
 #[test]

@@ -68,6 +68,12 @@ fn frame_builds_only_visible_rows_and_columns_and_header_stays(cx: &mut TestAppC
     assert_eq!(cx.update(|_, cx| base.read(cx).table.drawn.get()), (16, 6));
     assert!(cx.debug_bounds("base-head-10").is_some());
     assert_eq!(cx.debug_bounds("base-table-head"), header);
+    let track = point(header.unwrap().right() - px(5.), px(350.));
+    cx.simulate_mouse_move(track, None, Modifiers::none());
+    paint(&base, cx);
+    cx.simulate_click(track, Modifiers::none());
+    paint(&base, cx);
+    assert!(cx.debug_bounds("base-row-120").is_some(), "track click pages down");
 }
 
 #[gpui::test]
@@ -111,6 +117,76 @@ fn resize_groups_summary_and_menus(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn paste_validates_typed_columns_and_clears_empty_fields(cx: &mut TestAppContext) {
+    use olivin_bases::expr::DateValue;
+    use olivin_vault::{Date, Moment};
+    let date = Date { year: 2026, month: 8, day: 2 };
+    let mut view = View::default();
+    view.set_option_text("rowHeight", "extra-tall");
+    let rows = vec![
+        row(
+            "A.md",
+            vec![
+                text("old"),
+                Value::Bool(false),
+                Value::list([text("old")]),
+                Value::Date(DateValue::midnight(date)),
+                Value::Date(DateValue::from_moment(Moment { date, hour: 1, minute: 2, second: 0 })),
+            ],
+        ),
+        row("B.md", vec![Value::Null; 5]),
+    ];
+    let (base, cx) = open(view, result(&["title", "ready", "tags", "day", "start"], rows), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    cx.update(|_, cx| {
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            "\ttrue\tα, , β\t2026-08-03\t2026-08-03T11:30\r\nnext\tbad\tfoo\tbad\tbad".into(),
+        ))
+    });
+    key(&base, cx, "secondary-v");
+    let values = log
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            BaseViewEvent::SetProperty { value, .. } => Some(value.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [
+            None,
+            Some(PropertyValue::Checkbox(true)),
+            Some(PropertyValue::List(vec!["α".into(), "β".into()])),
+            Some(PropertyValue::Date("2026-08-03".into())),
+            Some(PropertyValue::DateTime("2026-08-03T11:30".into())),
+            Some(PropertyValue::Text("next".into())),
+            Some(PropertyValue::List(vec!["foo".into()]))
+        ]
+    );
+    key(&base, cx, "right right secondary-c");
+    assert_eq!(cx.update(|_, cx| cx.read_from_clipboard().unwrap().text()).as_deref(), Some("old"));
+}
+
+#[gpui::test]
+fn context_menu_replaces_an_unrelated_selection(cx: &mut TestAppContext) {
+    let (base, cx) =
+        open(View::default(), result(&["title"], vec![row("A.md", vec![text("A")]), row("B.md", vec![text("B")])]), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    let position = center(cx, "base-cell-1-0");
+    cx.simulate_mouse_down(position, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_up(position, MouseButton::Right, Modifiers::none());
+    paint(&base, cx);
+    key(&base, cx, "tab q secondary-q");
+    assert_eq!(selection(&base, cx).unwrap().head, at(1, 0));
+    assert!(
+        matches!(log.borrow().as_slice(),[BaseViewEvent::Menu{menu:BaseMenu::Files(files),..}] if files==&[path("B.md")])
+    );
+}
+
+#[gpui::test]
 fn selection_shortcuts(cx: &mut TestAppContext) {
     let mut results = result(&["note.name", "score", "ready"], plain_rows(42));
     results.grouped = true;
@@ -142,6 +218,46 @@ fn selection_shortcuts(cx: &mut TestAppContext) {
     assert_eq!(selection(&base, cx), Some(Selection { anchor: at(0, 0), head: at(39, 2) }));
     key(&base, cx, "escape");
     assert_eq!(selection(&base, cx), None);
+}
+
+#[gpui::test]
+fn a_reverse_range_copies_the_refreshed_cells_in_reading_order(cx: &mut TestAppContext) {
+    let columns = ["title", "points"];
+    let (base, cx) = open(View::default(), result(&columns, plain_rows(3)), cx);
+    click(&base, cx, "base-cell-1-1", Modifiers::none());
+    click(&base, cx, "base-cell-0-0", Modifiers::shift());
+    let rows = vec![row("A.md", vec![text("雪"), Value::Number(7.)]), row("B.md", vec![text("ö"), Value::Number(8.)])];
+    base.update(cx, |v, cx| v.set(View::default(), result(&columns, rows), cx));
+    paint(&base, cx);
+    key(&base, cx, "secondary-c");
+    assert_eq!(
+        cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).as_deref(),
+        Some("雪\t7\nö\t8")
+    );
+    key(&base, cx, "shift-right");
+    assert_eq!(selection(&base, cx), Some(Selection { anchor: at(1, 1), head: at(0, 1) }));
+}
+
+#[gpui::test]
+fn removing_either_range_endpoint_cancels_destructive_keys(cx: &mut TestAppContext) {
+    let columns = ["title", "points"];
+    let (base, cx) = open(View::default(), result(&columns, plain_rows(2)), cx);
+    let log = events(&base, cx);
+    for (anchor, head, refreshed) in [
+        ("base-cell-1-1", "base-cell-0-0", result(&columns, plain_rows(1))),
+        ("base-cell-0-0", "base-cell-1-1", result(&["title"], plain_rows(2))),
+        ("base-cell-0-0", "base-cell-0-0", result(&columns, Vec::new())),
+    ] {
+        base.update(cx, |v, cx| v.set(View::default(), result(&columns, plain_rows(2)), cx));
+        click(&base, cx, anchor, Modifiers::none());
+        click(&base, cx, head, Modifiers::shift());
+        assert!(selection(&base, cx).is_some());
+        base.update(cx, |v, cx| v.set(View::default(), refreshed, cx));
+        paint(&base, cx);
+        assert_eq!(selection(&base, cx), None);
+        key(&base, cx, "backspace");
+        assert!(log.borrow().is_empty());
+    }
 }
 
 #[gpui::test]
@@ -239,4 +355,23 @@ fn copy_paste_backspace_and_files_menu(cx: &mut TestAppContext) {
         assert!(matches!(event, BaseViewEvent::SetProperty { path: source, key, value: Some(value) }
             if source == &path(note) && key == name && value == &expected));
     }
+}
+
+#[gpui::test]
+fn paste_ending_in_a_line_break_leaves_the_next_row_alone(cx: &mut TestAppContext) {
+    let rows = vec![row("A.md", vec![text("a")]), row("B.md", vec![text("b")]), row("C.md", vec![text("precious")])];
+    let (base, cx) = open(View::default(), result(&["title"], rows), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\n\r\n".into())));
+    key(&base, cx, "secondary-v");
+    let written = log
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            BaseViewEvent::SetProperty { path, value, .. } => Some((path.as_str().to_owned(), value.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(written, [("A.md".to_owned(), Some(PropertyValue::Text("one".into()))), ("B.md".to_owned(), None)]);
 }

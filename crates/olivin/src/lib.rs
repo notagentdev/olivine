@@ -9,7 +9,43 @@ use gpui::{App, Div, Hsla, SharedString, Stateful, div, px};
 use olivin_ui::Theme;
 use olivin_ui::{IconName, RADIUS_S, icon};
 
+pub(crate) const TRANSLUCENT_ALPHA: f32 = 0.75;
+
+struct FileIcons(bool);
+impl gpui::Global for FileIcons {}
+
+fn file_icons(cx: &App) -> bool {
+    cx.try_global::<FileIcons>().is_none_or(|setting| setting.0)
+}
+
+/// Whether the window being drawn is translucent: `Root::render` sets it for its own window.
+struct Translucent(bool);
+impl gpui::Global for Translucent {}
+
+fn chrome_color(mut color: Hsla, cx: &App) -> Hsla {
+    if cx.try_global::<Translucent>().is_some_and(|state| state.0) {
+        color.a = TRANSLUCENT_ALPHA;
+    }
+    color
+}
+
+/// The reader of the system clipboard's HTML, when the host installed one.
+struct HtmlPaste(Option<olivin_editor::HtmlSource>);
+impl gpui::Global for HtmlPaste {}
+
+/// Installs the reader of the system clipboard's HTML for the process: every
+/// note pastes HTML as Markdown while it is there, and none does without it.
+pub fn set_html_paste(source: Option<olivin_editor::HtmlSource>, cx: &mut App) {
+    cx.set_global(HtmlPaste(source));
+}
+
+/// The installed reader, for a note tab that keeps up with the setting.
+pub(crate) fn html_paste(cx: &App) -> Option<olivin_editor::HtmlSource> {
+    cx.try_global::<HtmlPaste>().and_then(|state| state.0.clone())
+}
+
 pub mod commands;
+mod extract_index;
 pub mod footnotes;
 pub mod graph_bar;
 pub mod graph_slider;
@@ -56,6 +92,7 @@ pub fn init(cx: &mut App) {
     search_panel::init(cx);
     settings_view::init(cx);
     properties::init(cx);
+    workspace::inline_title::init(cx);
     workspace::recovery::init(cx);
 }
 
@@ -74,6 +111,8 @@ mod file_actions_tests;
 #[cfg(test)]
 mod file_view_tests;
 #[cfg(test)]
+mod flows_tests;
+#[cfg(test)]
 mod folds_tests;
 #[cfg(test)]
 mod footnotes_tests;
@@ -90,6 +129,8 @@ mod note_menu_tests;
 #[cfg(test)]
 mod outline_tests;
 #[cfg(test)]
+mod panel_drag_tests;
+#[cfg(test)]
 mod pins_tests;
 #[cfg(test)]
 mod preview_tests;
@@ -99,6 +140,8 @@ mod properties_all_tests;
 mod properties_tests;
 #[cfg(test)]
 mod property_rename_tests;
+#[cfg(test)]
+mod rebuild_tests;
 #[cfg(test)]
 mod recovery_tests;
 #[cfg(test)]
@@ -111,6 +154,8 @@ mod slides_tests;
 mod suggest_tests;
 #[cfg(test)]
 mod tab_drag_tests;
+#[cfg(test)]
+mod tab_size_tests;
 #[cfg(test)]
 mod tags_tests;
 #[cfg(test)]

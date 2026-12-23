@@ -128,6 +128,7 @@ impl Row {
 }
 
 pub struct PropertiesPanel {
+    scroll: gpui::ScrollHandle,
     pub(crate) all: AllProperties,
     focus: FocusHandle,
     note: Option<VaultPath>,
@@ -183,6 +184,7 @@ fn parse(old: &PropertyValue, text: &str) -> Option<PropertyValue> {
 impl PropertiesPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         Self {
+            scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             note: None,
             rows: Vec::new(),
@@ -671,7 +673,7 @@ impl Render for PropertiesPanel {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme.surface)
+            .bg(crate::chrome_color(theme.surface, cx))
             .text_color(theme.text)
             .text_size(FONT_UI_SMALL)
             .overflow_hidden()
@@ -705,6 +707,7 @@ impl Render for PropertiesPanel {
                 .id("properties-scroll")
                 .flex_1()
                 .overflow_y_scroll()
+                .track_scroll(&self.scroll)
                 .child(div().flex().flex_col().w_full().children(rows).children(new))
                 .when(empty, |this| {
                     this.child(
@@ -731,6 +734,8 @@ impl Render for PropertiesPanel {
                     ),
                 ),
         )
+        .relative()
+        .child(olivin_ui::scrollbar("properties-bar", gpui::Axis::Vertical, &self.scroll))
     }
 }
 

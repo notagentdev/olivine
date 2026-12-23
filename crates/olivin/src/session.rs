@@ -86,6 +86,9 @@ pub struct Session {
     /// Every file (not folder) of the vault, sorted by path, so a name search
     /// does not collect them on every keystroke.
     files: Vec<VaultPath>,
+    /// Whether [`Session::rename`] rewrites the links to what it moves.
+    update_links: bool,
+    pub(crate) all_file_types: bool,
 }
 
 impl Session {
@@ -125,7 +128,20 @@ impl Session {
             }
         }
         let files = entries.iter().filter(|entry| !entry.is_dir).map(|entry| entry.path.clone()).collect();
-        Ok((Self { vault, config, entries, index: Arc::new(index), notes, texts, files }, warnings))
+        Ok((
+            Self {
+                vault,
+                config,
+                entries,
+                index: Arc::new(index),
+                notes,
+                texts,
+                files,
+                update_links: true,
+                all_file_types: true,
+            },
+            warnings,
+        ))
     }
 
     /// The vault on disk: its root, its name, and where to start watching.
@@ -167,15 +183,63 @@ impl Session {
 
     /// The graph of the vault, for the graph view.
     pub fn graph(&self, options: &GraphOptions) -> GraphData {
-        self.index.graph(options)
+        self.exclude_graph_files(self.index.graph(options))
+    }
+
+    pub(crate) fn local_graph(&self, center: &VaultPath, depth: u32, options: &GraphOptions) -> GraphData {
+        if self.config.is_excluded(center) {
+            return GraphData::default();
+        }
+        self.exclude_graph_files(self.index.local_graph(center, depth, options))
+    }
+
+    fn exclude_graph_files(&self, graph: GraphData) -> GraphData {
+        if self.config.excluded.is_empty() {
+            return graph;
+        }
+        let kept = graph
+            .nodes
+            .iter()
+            .map(|node| {
+                matches!(node.kind, olivin_core::NodeKind::Tag | olivin_core::NodeKind::Unresolved)
+                    || VaultPath::new(&node.id).is_none_or(|path| !self.config.is_excluded(&path))
+            })
+            .collect();
+        let mut graph = crate::graph_groups::keep_nodes(graph, kept);
+        for node in &mut graph.nodes {
+            node.degree = 0;
+        }
+        for edge in &graph.edges {
+            for id in [edge.source, edge.target] {
+                if let Some(node) = graph.nodes.get_mut(id as usize) {
+                    node.degree += 1;
+                }
+            }
+        }
+        graph
     }
 
     pub fn read_note(&self, path: &VaultPath) -> Result<String, SessionError> {
         Ok(self.vault.read(path)?)
     }
 
+    pub(crate) fn set_search_boosts(&mut self, boosts: olivin_index::Boosts) {
+        self.texts.set_boosts(boosts);
+    }
+
     pub(crate) fn search_index(&self) -> &SearchIndex {
         &self.texts
+    }
+
+    /// Snapshot for the search panel and unlinked mentions, before either ranks or limits results.
+    pub(crate) fn visible_search_index(&self) -> SearchIndex {
+        let mut index = self.texts.clone();
+        if !self.config.excluded.is_empty() {
+            for path in self.notes.keys().filter(|path| self.config.is_excluded(path)) {
+                index.remove(path);
+            }
+        }
+        index
     }
 
     /// The search index alone, for a search that runs off the main thread: the
@@ -216,6 +280,21 @@ impl Session {
                 Some(FileMatch { path: self.files.get(found.index)?.clone(), positions: found.positions })
             })
             .collect()
+    }
+
+    pub(crate) fn lists_file(&self, path: &VaultPath) -> bool {
+        self.all_file_types || crate::workspace::file_view::opens_in_app(path)
+    }
+
+    pub(crate) fn switcher_matches(&self, query: &str, limit: usize) -> Vec<FileMatch> {
+        if self.all_file_types && self.config.excluded.is_empty() {
+            return self.find_files(query, limit);
+        }
+        let mut matches = self.find_files(query, self.files.len());
+        matches.retain(|row| self.lists_file(&row.path));
+        matches.sort_by_key(|row| self.config.is_excluded(&row.path));
+        matches.truncate(limit);
+        matches
     }
 
     /// Writes a note and updates the index with what the new text says.
@@ -316,6 +395,15 @@ impl Session {
         Ok(path)
     }
 
+    pub(crate) fn update_links(&self) -> bool {
+        self.update_links
+    }
+
+    /// Whether `rename` rewrites the links to what it moves. `true` at the start.
+    pub fn set_update_links(&mut self, on: bool) {
+        self.update_links = on;
+    }
+
     /// Renames or moves a file or a folder and keeps the links that point at it.
     ///
     /// A folder moves with everything below it, and every link that would
@@ -323,6 +411,9 @@ impl Session {
     /// files that moved and `failed` the notes whose links could not be kept; the
     /// rename is not undone for those. The session afterwards describes the vault
     /// as it is on disk.
+    ///
+    /// With [`Session::set_update_links`] off, nothing is rewritten and `failed`
+    /// stays empty; the links to what moved are left as they are.
     ///
     /// A name is refused before anything is touched when its last part starts
     /// with `.` or holds `/ \ | # ^ [ ] :` or a control character (it could not
@@ -361,39 +452,41 @@ impl Session {
         // The original and rewritten texts, by the path each note has after the move.
         let mut failed = Vec::new();
         let mut written = BTreeMap::new();
-        for (path, edits) in self.link_edits(&moves) {
-            let new_path = moved_to(&moves, &path);
-            let text = match self.vault.read(&path) {
-                Ok(text) => text,
-                Err(error) => {
-                    failed.push((path.clone(), error.to_string()));
-                    continue;
-                }
-            };
-            match rewritten(&text, &edits) {
-                Some(replacement) => {
-                    written.insert(new_path, (text, replacement));
-                }
-                None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
-            }
-        }
-
-        // A whiteboard holds links too: a file card's path and the links of its
-        // text cards. Its new text is made before the move, like a note's.
         let mut canvases: BTreeMap<VaultPath, (String, String)> = BTreeMap::new();
-        let boards: Vec<VaultPath> = self
-            .entries
-            .iter()
-            .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Canvas)
-            .map(|entry| entry.path.clone())
-            .collect();
-        for path in boards {
-            match self.retargeted_canvas(&path, &moves) {
-                Ok(Some((text, replacement))) => {
-                    canvases.insert(path, (text, replacement));
+        if self.update_links {
+            for (path, edits) in self.link_edits(&moves) {
+                let new_path = moved_to(&moves, &path);
+                let text = match self.vault.read(&path) {
+                    Ok(text) => text,
+                    Err(error) => {
+                        failed.push((path.clone(), error.to_string()));
+                        continue;
+                    }
+                };
+                match rewritten(&text, &edits) {
+                    Some(replacement) => {
+                        written.insert(new_path, (text, replacement));
+                    }
+                    None => failed.push((path.clone(), "the link ranges do not fit the note".to_string())),
                 }
-                Ok(None) => {}
-                Err(reason) => failed.push((path, reason)),
+            }
+
+            // A whiteboard holds links too: a file card's path and the links of its
+            // text cards. Its new text is made before the move, like a note's.
+            let boards: Vec<VaultPath> = self
+                .entries
+                .iter()
+                .filter(|entry| !entry.is_dir && entry.path.kind() == FileKind::Canvas)
+                .map(|entry| entry.path.clone())
+                .collect();
+            for path in boards {
+                match self.retargeted_canvas(&path, &moves) {
+                    Ok(Some((text, replacement))) => {
+                        canvases.insert(path, (text, replacement));
+                    }
+                    Ok(None) => {}
+                    Err(reason) => failed.push((path, reason)),
+                }
             }
         }
 
@@ -588,8 +681,10 @@ impl Session {
             .map(|entry| entry.path.clone())
             .collect();
         for path in notes {
-            let text = self.vault.read(&path)?;
-            change.graph |= self.set_note(path, &text);
+            match self.vault.read(&path) {
+                Ok(text) => change.graph |= self.set_note(path, &text),
+                Err(error) => eprintln!("cannot read {path} during vault rescan: {error}"),
+            }
         }
         Ok(change)
     }

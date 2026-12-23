@@ -6,9 +6,9 @@ use gpui::{
 };
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, FONT_UI_SMALLER, RADIUS_L, RADIUS_S, Theme, theme};
-use olivin_vault::Trash;
+use olivin_vault::{Trash, VaultEvent};
 
-use super::Workspace;
+use super::{Target, Workspace};
 use crate::modal::{self, Modal};
 use crate::named;
 use crate::switcher::{DismissSwitcher, OpenMarked, SelectNext, SelectPrevious};
@@ -23,7 +23,7 @@ impl Workspace {
     }
 
     /// Where a delete sends a file: what the settings say.
-    fn deleted_files(&self) -> Trash {
+    pub(super) fn deleted_files(&self) -> Trash {
         self.settings.as_ref().map_or(Trash::Vault, |(_, settings)| settings.deleted_files)
     }
 
@@ -93,13 +93,22 @@ impl Workspace {
     }
 
     /// Copies `path` beside itself under the first free number, in a new tab.
-    pub(super) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        let text = match self.session.vault().read(path) {
-            Ok(text) => text,
+    pub(crate) fn duplicate_file(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.index_of(&Target::File(path.clone()))
+            && self.tabs.get(index).is_some_and(|tab| tab.save.dirty)
+        {
+            self.save(index, cx);
+            if self.tabs.get(index).is_some_and(|tab| tab.save.dirty) {
+                return;
+            }
+        }
+        let bytes = match self.session.vault().read_bytes(path) {
+            Ok(bytes) => bytes,
             Err(error) => return self.report(format!("cannot copy {path}: {error}"), cx),
         };
         let Some(copy) = self.free_copy(path) else { return self.report(format!("cannot copy {path}"), cx) };
-        match self.session.create_new(&copy, &text) {
+        let created = self.session.vault().create_new_bytes(&copy, &bytes).map_err(|error| error.to_string());
+        match created.and_then(|()| self.session.apply(&VaultEvent::Changed(copy.clone())).map_err(|e| e.to_string())) {
             Ok(_) => self.opened(copy, cx, window),
             Err(error) => self.report(format!("cannot copy {path}: {error}"), cx),
         }
@@ -167,12 +176,21 @@ impl Workspace {
         }
     }
 
+    /// Whether a delete asks first: a delete for good always does, another
+    /// only when the setting says so.
+    fn asks_before_delete(&self, trash: Trash) -> bool {
+        trash == Trash::Permanent || self.settings.as_ref().is_some_and(|(_, settings)| settings.confirm_delete)
+    }
+
     /// Deletes the file or folder `path`, the way the settings say: to the trash
-    /// of the vault, to the system's, or after a question for good.
+    /// of the vault, to the system's, or for good, after a question if they ask
+    /// for one.
     pub(super) fn delete_path(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
-        match self.deleted_files() {
-            Trash::Permanent => self.confirm_delete(path, window, cx),
-            trash => self.delete_with(path, trash, window, cx),
+        let trash = self.deleted_files();
+        if self.asks_before_delete(trash) {
+            self.confirm_delete(path, trash, window, cx);
+        } else {
+            self.delete_with(path, trash, window, cx);
         }
     }
 
@@ -182,10 +200,10 @@ impl Workspace {
         self.delete_path(&path, window, cx);
     }
 
-    /// Asks before a delete that cannot be undone.
-    fn confirm_delete(&mut self, path: &VaultPath, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks before a delete the user started.
+    fn confirm_delete(&mut self, path: &VaultPath, trash: Trash, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_modal(window, cx);
-        let dialog = cx.new(|cx| DeleteFileDialog::new(path.clone(), cx));
+        let dialog = cx.new(|cx| DeleteFileDialog::new(path.clone(), trash, cx));
         cx.subscribe_in(&dialog, window, |this, _, event: &DeleteEvent, window, cx| {
             this.delete_file_event(event, window, cx);
         })
@@ -196,38 +214,54 @@ impl Workspace {
     }
 
     fn delete_file_event(&mut self, event: &DeleteEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.delete_file.as_ref().map(|dialog| dialog.read(cx).path.clone());
+        let choice = self.delete_file.as_ref().map(|dialog| {
+            let dialog = dialog.read(cx);
+            (dialog.path.clone(), dialog.trash)
+        });
         match event {
             DeleteEvent::Dismiss => self.dismiss_modal(window, cx),
             DeleteEvent::Delete => {
-                let Some(path) = path else { return };
+                let Some((path, trash)) = choice else { return };
                 self.dismiss_modal(window, cx);
-                self.delete_with(&path, Trash::Permanent, window, cx);
+                self.delete_with(&path, trash, window, cx);
             }
         }
     }
 
     /// Deletes `path` now, closing the tabs it holds and keeping the rest in step.
     pub(super) fn delete_with(&mut self, path: &VaultPath, trash: Trash, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(error) = self.delete_with_result(path, trash, window, cx) {
+            self.report(error, cx);
+        }
+    }
+
+    pub(super) fn delete_with_result(
+        &mut self,
+        path: &VaultPath,
+        trash: Trash,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         if !self.save_before_leaving(cx) {
-            return;
+            return Err(format!("cannot save pending edits before deleting {path}"));
         }
         self.close_path_tabs(path, window, cx);
         self.closed.forget(path);
         let name = path.file_name().to_string();
-        match self.session.delete_as(path, trash) {
-            Ok(change) => {
-                self.bookmarks_forget(path, cx);
-                self.folds_removed(path, cx);
-                self.changed(change, cx);
-                if trash == Trash::Permanent {
-                    self.report(format!("Deleted {name}"), cx);
-                } else {
-                    self.report(format!("Moved {name} to the trash"), cx);
-                }
-            }
-            Err(error) => self.report(format!("cannot delete {path}: {error}"), cx),
+        let change = self.session.delete_as(path, trash).map_err(|error| format!("cannot delete {path}: {error}"))?;
+        let deleted = change.paths.clone();
+        self.bookmarks_forget(path, cx);
+        self.folds_removed(path, cx);
+        self.changed(change, cx);
+        for removed in &deleted {
+            self.emit_file_event("file.deleted", removed);
         }
+        if trash == Trash::Permanent {
+            self.report(format!("Deleted {name}"), cx);
+        } else {
+            self.report(format!("Moved {name} to the trash"), cx);
+        }
+        Ok(())
     }
 }
 
@@ -308,24 +342,37 @@ pub(super) enum DeleteEvent {
     Dismiss,
 }
 
-/// The question a delete for good asks first: "Cancel" is the row it starts on.
+/// The question a delete asks first: where the file goes, and the two rows of the
+/// answer. "Cancel" is the row it starts on.
 pub(super) struct DeleteFileDialog {
     pub(super) path: VaultPath,
+    /// Where a confirmed delete sends the file.
+    pub(super) trash: Trash,
     pub(super) focus: FocusHandle,
     marked: usize,
 }
 
 const ROWS: [&str; 2] = ["Cancel", "Delete"];
+const TRASH_ROWS: [&str; 2] = ["Cancel", "Move to trash"];
 
 impl EventEmitter<DeleteEvent> for DeleteFileDialog {}
 
 impl DeleteFileDialog {
-    fn new(path: VaultPath, cx: &mut Context<Self>) -> Self {
-        Self { path, focus: cx.focus_handle(), marked: 0 }
+    fn new(path: VaultPath, trash: Trash, cx: &mut Context<Self>) -> Self {
+        Self { path, trash, focus: cx.focus_handle(), marked: 0 }
+    }
+
+    fn rows(&self) -> &'static [&'static str] {
+        if self.trash == Trash::Permanent { &ROWS } else { &TRASH_ROWS }
     }
 
     fn question(&self) -> String {
-        format!("Delete {} for good?", self.path.file_name())
+        let name = self.path.file_name();
+        if self.trash == Trash::Permanent {
+            format!("Delete {name} for good?")
+        } else {
+            format!("Move {name} to the trash?")
+        }
     }
 
     fn pick(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -342,7 +389,7 @@ impl DeleteFileDialog {
         })
         .when(marked, |row| row.bg(hover))
         .hover(move |style| style.bg(hover))
-        .child(ROWS.get(index).copied().unwrap_or_default())
+        .child(self.rows().get(index).copied().unwrap_or_default())
     }
 }
 
@@ -352,7 +399,7 @@ impl Render for DeleteFileDialog {
         let width = f32::from(window.viewport_size().width - px(32.)).min(modal::WIDTH);
         let question = self.question();
         let entity = cx.entity();
-        let rows = (0..ROWS.len()).map(|index| {
+        let rows = (0..self.rows().len()).map(|index| {
             let entity = entity.clone();
             self.row(index, &colors).on_click(move |_, _, cx| entity.update(cx, |dialog, cx| dialog.pick(index, cx)))
         });
@@ -379,11 +426,13 @@ impl Render for DeleteFileDialog {
                     .children(["↑↓ to move", "↵ to choose", "esc to close"]),
             )
             .on_action(cx.listener(|this, _: &SelectNext, _, cx| {
-                this.marked = (this.marked + 1) % ROWS.len();
+                let rows = this.rows().len();
+                this.marked = (this.marked + 1) % rows;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SelectPrevious, _, cx| {
-                this.marked = (this.marked + ROWS.len() - 1) % ROWS.len();
+                let rows = this.rows().len();
+                this.marked = (this.marked + rows - 1) % rows;
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenMarked, _, cx| {
@@ -413,9 +462,14 @@ impl Workspace {
         Some(picker.modal.rows().iter().map(folder_label).collect())
     }
 
-    /// The question of a delete for good, and the row it starts on.
+    /// The question of a delete, and the row it starts on.
     pub(crate) fn delete_file_question_for_test(&self, cx: &gpui::App) -> Option<(String, usize)> {
         let dialog = self.delete_file.as_ref()?.read(cx);
         Some((dialog.question(), dialog.marked))
+    }
+
+    /// The rows of the question of a delete, as they are on screen.
+    pub(crate) fn delete_file_rows_for_test(&self, cx: &gpui::App) -> Option<&'static [&'static str]> {
+        Some(self.delete_file.as_ref()?.read(cx).rows())
     }
 }

@@ -12,6 +12,8 @@
     <string>olivin</string>
     <key>CFBundleIconFile</key>
     <string>Olivin</string>
+    <key>CFBundleIconName</key>
+    <string>Olivin</string>
     <key>CFBundleShortVersionString</key>
     <string>0.1.0</string>
     <key>CFBundleVersion</key>

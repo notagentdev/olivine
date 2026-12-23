@@ -47,14 +47,25 @@ impl Splice {
 
     pub(crate) fn new(text: &str, old: Range<usize>, replacement: &str) -> Self {
         let removed = text.get(old.clone()).unwrap_or_default();
+        let previous = old.start.checked_sub(1).and_then(|i| text.as_bytes().get(i)).copied();
+        let at_end = old.start == text.len();
+        Self::from_parts(old, removed, replacement, previous, at_end)
+    }
+
+    pub(crate) fn from_parts(
+        old: Range<usize>,
+        removed: &str,
+        replacement: &str,
+        previous: Option<u8>,
+        at_end: bool,
+    ) -> Self {
         // Text inside a word cannot change a block prefix or make an empty line.
-        let previous = old.start.checked_sub(1).and_then(|i| text.as_bytes().get(i));
         let word_text = |b: u8| b.is_ascii_alphabetic() || b == b' ';
-        let plain = previous.is_some_and(u8::is_ascii_alphabetic)
+        let plain = previous.is_some_and(|b| b.is_ascii_alphabetic())
             && removed.bytes().all(word_text)
             && replacement.bytes().all(word_text);
-        let append_line = old.start == text.len()
-            && previous == Some(&b'\n')
+        let append_line = at_end
+            && previous == Some(b'\n')
             && replacement.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
             && replacement.bytes().all(word_text);
         Self { end: old.start + replacement.len(), old, plain, append_line, reload: false }
@@ -155,10 +166,14 @@ impl Fold {
 pub(crate) struct Folds {
     active: Vec<Fold>,
     hidden: Vec<Range<usize>>,
+    properties_hidden: bool,
+    /// End of the invisible prefix, or zero when it is drawn.
+    properties_end: usize,
     pub(crate) dirty: bool,
     pub(crate) disabled: bool,
     hover: Option<(usize, bool)>,
     arrow_cache: Cell<Option<(u64, usize, bool)>>,
+    options: crate::EditorOptions,
     chip_size: Cell<Size<Pixels>>,
 }
 
@@ -172,7 +187,14 @@ impl Folds {
             return;
         }
         self.active = active;
+        self.rebuild_hidden();
+    }
+
+    fn rebuild_hidden(&mut self) {
         self.hidden.clear();
+        if self.properties_end != 0 {
+            self.hidden.push(0..self.properties_end);
+        }
         for fold in &self.active {
             if let Some(last) = self.hidden.last_mut().filter(|last| fold.hidden.start <= last.end) {
                 last.end = last.end.max(fold.hidden.end);
@@ -187,9 +209,32 @@ impl Folds {
         self.active.binary_search_by_key(&start, |fold| fold.start).ok().and_then(|i| self.active.get(i))
     }
 
+    /// Is the offset in a user fold, rather than in the properties prefix?
     fn hides(&self, offset: usize) -> bool {
         let index = self.hidden.partition_point(|range| range.end <= offset);
-        self.hidden.get(index).is_some_and(|range| range.contains(&offset))
+        offset >= self.properties_end && self.hidden.get(index).is_some_and(|range| range.contains(&offset))
+    }
+
+    pub(crate) fn visible_offset(&self, offset: usize) -> usize {
+        offset.max(self.properties_end)
+    }
+
+    pub(crate) fn update_properties(&mut self, syntax: &Syntax, buffer: &crate::Buffer, mode: Mode) {
+        let end = if self.properties_hidden && !self.disabled && mode != Mode::Source {
+            let end = properties_end(syntax, buffer.text().len());
+            // Select All anchors at zero but leaves the caret outside the block.
+            if buffer.carets().any(|caret| caret.head < end || (caret.anchor != 0 && caret.anchor < end)) {
+                0
+            } else {
+                end
+            }
+        } else {
+            0
+        };
+        if self.properties_end != end {
+            self.properties_end = end;
+            self.rebuild_hidden();
+        }
     }
 
     pub(crate) fn vertical_end(&self, end: usize, extend: bool) -> usize {
@@ -198,6 +243,38 @@ impl Folds {
         }
         self.active.iter().find(|fold| fold.hidden.contains(&end)).map_or(end, |fold| fold.head_end)
     }
+}
+
+#[test]
+fn fold_splices_map_inside_replacements_and_preserve_a_terminal_heading() {
+    assert!(Splice::between("é", "é").is_none());
+    let change = Splice::between("éabc", "éxc").unwrap();
+    assert_eq!(change.map(3), 2);
+    assert_eq!(change.map(5), 4);
+    let mut fold = Fold { start: 0, head_end: 3, hidden: 4..6, terminal_heading: true };
+    fold.remap(&Splice::new("# A\nx\n", 6..6, "abc"));
+    assert_eq!(fold.hidden, 4..10);
+}
+
+#[test]
+fn collapsed_crlf_rows_are_skipped_but_can_be_selected() {
+    let text = "# A\r\nx\r\n# B";
+    let syntax = olivin_markdown::syntax::syntax(text);
+    let mut folds = Folds::default();
+    folds.replace(vec![Fold { start: 0, head_end: 3, hidden: 5..8, terminal_heading: false }]);
+    assert_eq!(folds.vertical_end(6, false), 3);
+    assert_eq!(folds.vertical_end(6, true), 6);
+    let mut rows = Vec::new();
+    each_visible_line(&syntax, text, folds.hidden(), |line, range| rows.push((line, range)));
+    assert_eq!(rows, [(0, 0..4), (2, 8..11)]);
+}
+
+fn properties_end(syntax: &Syntax, len: usize) -> usize {
+    syntax
+        .lines
+        .iter()
+        .find(|line| !matches!(line.kind, LineKind::FrontMatterEdge | LineKind::FrontMatter))
+        .map_or(len, |line| line.range.start)
 }
 
 /// Skip entire collapsed stretches rather than visiting their source rows.
@@ -236,7 +313,7 @@ pub(crate) fn each_visible_line(
     }
 }
 
-fn candidates(text: &str, syntax: &Syntax) -> Vec<Fold> {
+fn candidates(text: &str, syntax: &Syntax, options: crate::EditorOptions) -> Vec<Fold> {
     let mut folds = Vec::new();
     let eof = text.len() + usize::from(!text.ends_with('\n'));
     let mut headings = Vec::new();
@@ -259,12 +336,15 @@ fn candidates(text: &str, syntax: &Syntax) -> Vec<Fold> {
         while headings.last().is_some_and(|&(next_level, _)| next_level > level) {
             headings.pop();
         }
-        add(index, headings.last().map_or(eof, |&(_, start)| start), headings.is_empty());
+        if options.fold_headings {
+            add(index, headings.last().map_or(eof, |&(_, start)| start), headings.is_empty());
+        }
         headings.push((level, line.range.start));
     }
     let blocks = blocks_of(text, syntax);
     for block in &blocks {
-        if block.kind == BlockKind::ListItem
+        if options.fold_indent
+            && block.kind == BlockKind::ListItem
             && let Some(parent) = block.parent.and_then(|index| blocks.get(index))
             && parent.kind == BlockKind::ListItem
             && parent.whole.start < block.whole.start
@@ -282,6 +362,39 @@ fn candidates(text: &str, syntax: &Syntax) -> Vec<Fold> {
 impl Editor {
     fn can_fold(&self) -> bool {
         !self.is_input() && !self.passages.is_child()
+    }
+
+    /// Hides the front matter in Live Preview and Reading view. Source mode always draws it.
+    pub fn set_properties_hidden(&mut self, hidden: bool, cx: &mut Context<Self>) {
+        if !self.can_fold() || self.properties_hidden() == hidden {
+            return;
+        }
+        self.layout.borrow_mut().fold.properties_hidden = hidden;
+        self.place_initial_caret_after_properties();
+        cx.notify();
+    }
+
+    /// Whether front matter is set to be hidden outside Source mode. Defaults to `false`.
+    pub fn properties_hidden(&self) -> bool {
+        self.layout.borrow().fold.properties_hidden
+    }
+
+    /// A newly opened or reloaded note starts at zero; start it on the first visible line instead.
+    pub(crate) fn place_initial_caret_after_properties(&mut self) {
+        if self.mode != Mode::Source
+            && !self.buffer.multiple()
+            && self.buffer.cursor() == 0
+            && !self.buffer.has_selection()
+            && self.properties_hidden()
+        {
+            let text = self.buffer.text();
+            let end = properties_end(self.layout.borrow_mut().syntax.update(text), text.len());
+            if end != 0 {
+                self.buffer.move_to(end, false);
+                self.column_x.reset();
+                self.reveal.set(true);
+            }
+        }
     }
 
     /// The byte offsets of the starts of the folded lines, sorted.
@@ -308,7 +421,19 @@ impl Editor {
     fn fold_candidates(&self) -> Vec<Fold> {
         let text = self.text();
         let mut layout = self.layout.borrow_mut();
-        candidates(text, layout.syntax.update(text))
+        candidates(text, layout.syntax.update(text), self.options)
+    }
+
+    pub(crate) fn update_fold_options(&mut self, cx: &mut Context<Self>) {
+        {
+            let mut layout = self.layout.borrow_mut();
+            layout.fold.options = self.options;
+            layout.fold.arrow_cache.set(None);
+        }
+        let candidates = self.fold_candidates();
+        let active =
+            self.layout.borrow().fold.active.iter().filter(|fold| candidates.contains(fold)).cloned().collect();
+        self.install_folds(active, true, cx);
     }
 
     fn install_folds(&mut self, active: Vec<Fold>, user: bool, cx: &mut Context<Self>) {
@@ -407,8 +532,10 @@ impl Editor {
                     syntax.lines.get(index.checked_sub(1)?).map(|line| line.range.start)
                 })
                 .collect();
-            active =
-                candidates(text, syntax).into_iter().filter(|fold| starts.binary_search(&fold.start).is_ok()).collect();
+            active = candidates(text, syntax, self.options)
+                .into_iter()
+                .filter(|fold| starts.binary_search(&fold.start).is_ok())
+                .collect();
         }
         active.retain(|fold| !fold.hidden.contains(&head) && !fold.hidden.contains(&anchor));
         let changed = !active.iter().map(|fold| fold.start).eq(layout.fold.active.iter().map(|fold| fold.start));
@@ -611,10 +738,14 @@ impl Layout {
         let syntax = self.syntax.syntax();
         let Some(line) = paragraph.line.as_ref() else { return false };
         if let LineKind::Heading(level) = line.kind {
-            return syntax.lines.get(paragraph.index + 1).is_some_and(|next| {
-                let sentinel = next.range.is_empty() && paragraph.index + 2 == syntax.lines.len();
-                !sentinel && !matches!(next.kind, LineKind::Heading(n) if n <= level)
-            });
+            return self.fold.options.fold_headings
+                && syntax.lines.get(paragraph.index + 1).is_some_and(|next| {
+                    let sentinel = next.range.is_empty() && paragraph.index + 2 == syntax.lines.len();
+                    !sentinel && !matches!(next.kind, LineKind::Heading(n) if n <= level)
+                });
+        }
+        if !self.fold.options.fold_indent {
+            return false;
         }
         let Some(depth) = line
             .prefix
@@ -667,9 +798,10 @@ impl Layout {
         offset: usize,
     ) -> (Option<Point<Pixels>>, Option<Point<Pixels>>, Option<IconName>) {
         let paragraph = self.paragraph_at(offset).unwrap();
+        let chip = self.fold.at(paragraph.start).and_then(|_| self.chip(paragraph));
         (
             self.arrow(paragraph).map(|bounds| bounds.center()),
-            self.chip(paragraph).map(|bounds| bounds.center()),
+            chip.map(|bounds| bounds.center()),
             self.arrow_icon(paragraph).map(|(icon, _)| icon),
         )
     }
