@@ -4,7 +4,7 @@ use std::{collections::HashSet, ops::Range};
 
 use olivin_core::Edit;
 
-use crate::{SpanKind, properties, syntax, unquote};
+use crate::{SpanKind, flow_part, properties, syntax, unquote};
 
 /// Rename a tag and its descendants. Names do not include the leading `#`.
 pub fn rename_tag(text: &str, from: &str, to: &str) -> Vec<Edit> {
@@ -89,6 +89,7 @@ fn front(source: &str, base: usize, from: &str, to: Option<&str>, edits: &mut Ve
     let mut items = Vec::new();
     let mut block = false;
     let mut flow = false;
+    let mut open = false;
     let mut scalar = None;
     for (index, line) in value.split_inclusive('\n').enumerate() {
         let start = offset;
@@ -101,8 +102,9 @@ fn front(source: &str, base: usize, from: &str, to: Option<&str>, edits: &mut Ve
             }
             flow = raw.starts_with('[');
             if flow {
-                let Some((inner, _)) = raw.split_once(']') else { return };
-                raw = inner.trim_start_matches('[');
+                let (part, closed) = flow_part(raw);
+                open = !closed;
+                raw = part.trim_start_matches('[');
             } else {
                 let value = unquote(raw);
                 if value != raw
@@ -118,6 +120,10 @@ fn front(source: &str, base: usize, from: &str, to: Option<&str>, edits: &mut Ve
             }
             let Some(item) = raw.strip_prefix("- ") else { return };
             raw = item.trim_start();
+        } else if open {
+            let (part, closed) = flow_part(raw);
+            open = !closed;
+            raw = part.trim();
         } else {
             break;
         }
@@ -139,6 +145,9 @@ fn front(source: &str, base: usize, from: &str, to: Option<&str>, edits: &mut Ve
                 break;
             }
         }
+    }
+    if open {
+        return;
     }
     let mut keep: HashSet<_> =
         items.iter().filter(|item| suffix(item.tag, from).is_none()).map(|item| item.tag.to_lowercase()).collect();
