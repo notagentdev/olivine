@@ -96,7 +96,7 @@ fn outline_has_levels_quotes_and_limits() {
     let many = (0..MAX_ELEMENTS).map(|i| entry(&format!("#e{i}"), "button", &name, 0)).collect();
     let result = snapshot_result(&page(URL, many, false), &mut refs).unwrap();
     let text = result["text"].as_str().unwrap();
-    assert!(text.len() <= MAX_CHARS, "{}", text.len());
+    assert!(text.chars().count() <= MAX_CHARS);
     assert!(text.lines().count() < MAX_ELEMENTS);
     assert_eq!(result["cut"], true);
 

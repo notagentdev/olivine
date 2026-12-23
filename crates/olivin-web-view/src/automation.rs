@@ -236,7 +236,7 @@ pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refus
         let indent = "  ".repeat(usize::try_from(level).unwrap_or(0).min(64));
         let shown = if name.is_empty() { String::new() } else { format!(" \"{}\"", name.replace('"', "'")) };
         // The id is known only after the line fits, so its length is counted at most.
-        let length = indent.len() + role.len() + shown.len() + 24;
+        let length = indent.len() + role.chars().count() + shown.chars().count() + 24;
         if chars + length > MAX_CHARS {
             cut = true;
             break;
@@ -249,7 +249,7 @@ pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refus
         };
         let id = refs.allocate(entry);
         let line = format!("{indent}- {role}{shown} [ref={id}]");
-        chars += line.len() + 1;
+        chars += line.chars().count() + 1;
         lines.push(line);
     }
     let text = if lines.is_empty() { text_of("text").to_owned() } else { lines.join("\n") };
