@@ -15,12 +15,14 @@ enum Call {
     FocusParent,
     Load(String),
     Script(String),
+    Run(String),
     Drop,
 }
 
 type Calls = Rc<RefCell<Vec<Call>>>;
+type Answers = Rc<RefCell<Vec<Sender<String>>>>;
 
-struct Fake(Calls, Rc<Cell<bool>>);
+struct Fake(Calls, Rc<Cell<bool>>, Answers);
 
 impl NativeView for Fake {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {
@@ -48,6 +50,11 @@ impl NativeView for Fake {
     fn evaluate(&self, script: &str) {
         self.0.borrow_mut().push(Call::Script(script.to_owned()));
     }
+
+    fn run(&self, script: &str, answer: Sender<String>) {
+        self.0.borrow_mut().push(Call::Run(script.to_owned()));
+        self.2.borrow_mut().push(answer);
+    }
 }
 
 impl Drop for Fake {
@@ -57,7 +64,10 @@ impl Drop for Fake {
 }
 
 fn fake(cx: &mut Context<WebView>, calls: Calls, receive: async_channel::Receiver<NativeMessage>) -> WebView {
-    WebView::with_native(BLANK.to_owned(), Ok((Box::new(Fake(calls, Rc::default())), listen(receive, cx))))
+    WebView::with_native(
+        BLANK.to_owned(),
+        Ok((Box::new(Fake(calls, Rc::default(), Answers::default())), listen(receive, cx))),
+    )
 }
 
 fn message(send: &Sender<NativeMessage>, event: WebViewEvent) {
@@ -143,7 +153,7 @@ fn normalize_and_filter_addresses() {
 fn failed_resize_hides_the_child_until_bounds_are_applied(cx: &mut TestAppContext) {
     let calls = Calls::default();
     let fail_next = Rc::new(Cell::new(false));
-    let native = Fake(calls.clone(), fail_next.clone());
+    let native = Fake(calls.clone(), fail_next.clone(), Answers::default());
     let (holder, cx) = cx.add_window_view(|_, cx| Holder {
         page: Some(cx.new(|cx| {
             let mut page = WebView::with_native(BLANK.into(), Ok((Box::new(native), gpui::Task::ready(()))));
@@ -423,4 +433,51 @@ fn commands_and_allowed_popups_reach_the_same_child(cx: &mut TestAppContext) {
         ]
     );
     assert!(cx.update(|_, cx| page.read(cx).address() == "https://popup.example"));
+}
+
+#[gpui::test]
+fn run_gives_the_value_or_why_there_is_none(cx: &mut TestAppContext) {
+    let calls = Calls::default();
+    let answers = Answers::default();
+    let native = Fake(calls.clone(), Rc::default(), answers.clone());
+    let (page, cx) = cx.add_window_view(|_, cx| {
+        WebView::with_native(
+            "https://example.com/".to_owned(),
+            Ok((Box::new(native), listen(async_channel::unbounded().1, cx))),
+        )
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&page, move |_, event: &WebViewEvent, _| events.borrow_mut().push(format!("{event:?}")))
+    });
+    let run = |cx: &mut VisualTestContext| cx.update(|_, cx| page.update(cx, |page, cx| page.run("script()", cx)));
+    let answer = |json: &str| answers.borrow_mut().remove(0).try_send(json.to_owned()).unwrap();
+
+    let task = run(cx);
+    assert_eq!(calls.borrow().last(), Some(&Call::Run("script()".to_owned())));
+    answer(r#"{"url":"https://example.com/","ok":true,"value":3}"#);
+    assert_eq!(cx.executor().block_test(task).unwrap()["value"], 3);
+
+    let task = run(cx);
+    answer("");
+    assert_eq!(cx.executor().block_test(task), Err("The script gave no value.".to_owned()));
+
+    let task = run(cx);
+    answers.borrow_mut().clear();
+    assert_eq!(cx.executor().block_test(task), Err("The page ended before it answered.".to_owned()));
+    assert!(events.borrow().is_empty());
+
+    for url in ["https://moved.example/#part", "https://moved.example/#part", "file:///etc/passwd"] {
+        let task = run(cx);
+        answer(&serde_json::json!({ "url": url, "ok": false, "error": "conflict" }).to_string());
+        assert_eq!(cx.executor().block_test(task).unwrap()["url"], url);
+    }
+    assert_eq!(cx.update(|_, cx| page.read(cx).address().to_owned()), "https://moved.example/#part");
+    assert_eq!(events.borrow().as_slice(), [r#"Address("https://moved.example/#part")"#]);
+
+    let (stand_in, cx) =
+        cx.add_window_view(|_, _| WebView::with_native(String::new(), Err("No native page".to_owned())));
+    let task = cx.update(|_, cx| stand_in.update(cx, |page, cx| page.run("script()", cx)));
+    assert_eq!(cx.executor().block_test(task), Err("No native page".to_owned()));
 }

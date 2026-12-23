@@ -1,5 +1,6 @@
 use std::cell::Cell;
 
+use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
 use wry::dpi::{LogicalPosition, LogicalSize};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder};
@@ -91,5 +92,12 @@ impl NativeView for Child {
 
     fn evaluate(&self, script: &str) {
         let _ = self.0.evaluate_script(script);
+    }
+
+    fn run(&self, script: &str, answer: Sender<String>) {
+        // When the script cannot be queued, the callback and with it `answer` is dropped: the task ends with `Err`.
+        let _ = self.0.evaluate_script_with_callback(script, move |json| {
+            let _ = answer.try_send(json);
+        });
     }
 }

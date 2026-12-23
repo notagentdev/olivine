@@ -5630,6 +5630,7 @@ dependencies = [
  "gpui",
  "lb-wry",
  "olivin-ui",
+ "serde_json",
 ]
 
 [[package]]

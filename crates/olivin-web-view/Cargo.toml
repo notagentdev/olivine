@@ -22,6 +22,7 @@ gpui = { workspace = true, features = ["test-support"] }
 async-channel = "2"
 olivin-ui.workspace = true
 gpui.workspace = true
+serde_json.workspace = true
 
 # The native web view. On Linux the crate has none: see `docs/contracts.md`, "Stage 6".
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

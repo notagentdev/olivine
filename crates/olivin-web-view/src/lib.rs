@@ -4,8 +4,13 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use async_channel::Sender;
 use gpui::{Bounds, Context, EventEmitter, IntoElement, Pixels, Render, Task, Window};
+use serde_json::Value;
 
+#[cfg(feature = "test-support")]
+mod answering;
+pub mod automation;
 #[cfg(any(test, target_os = "macos", target_os = "windows"))]
 mod events;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -36,6 +41,8 @@ pub(crate) trait NativeView {
     fn focus_parent(&self);
     fn load(&self, address: &str);
     fn evaluate(&self, script: &str);
+    /// Runs `script` and sends the JSON of its value. Dropping `answer` unsent means the page ended.
+    fn run(&self, script: &str, answer: Sender<String>);
 }
 
 type Native = (Box<dyn NativeView>, Task<()>);
@@ -134,6 +141,33 @@ impl WebView {
 
     pub fn unavailable(&self) -> Option<&str> {
         self.host.as_ref().err().map(String::as_str)
+    }
+
+    /// Runs `script` in the page and gives its value. A text `url` in the value that may be loaded becomes the
+    /// address: a page changes its address by script without a load.
+    pub fn run(&mut self, script: &str, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
+        let host = match &self.host {
+            Ok(host) => host,
+            Err(reason) => return Task::ready(Err(reason.clone())),
+        };
+        let (send, receive) = async_channel::bounded(1);
+        host.borrow().native().run(script, send);
+        cx.spawn(async move |this, cx| {
+            let json = receive.recv().await.map_err(|_| "The page ended before it answered.".to_owned())?;
+            let value: Value = serde_json::from_str(&json).map_err(|_| "The script gave no value.".to_owned())?;
+            if let Some(url) = value.get("url").and_then(Value::as_str) {
+                let url = url.to_owned();
+                this.update(cx, |page, cx| {
+                    if url != page.address && allows_navigation(&url) {
+                        page.address.clone_from(&url);
+                        cx.emit(WebViewEvent::Address(url));
+                        cx.notify();
+                    }
+                })
+                .map_err(|_| "The page ended before it answered.".to_owned())?;
+            }
+            Ok(value)
+        })
     }
 
     fn evaluate(&self, script: &str) {
