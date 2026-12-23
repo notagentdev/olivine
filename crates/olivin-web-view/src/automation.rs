@@ -1,0 +1,397 @@
+//! The scripts that read a page and act on it, and the refs of a snapshot.
+//! Contract: `docs/contracts.md`, "olivin-web-view", `automation`, and "The pages of the web viewer".
+//!
+//! Ported from NotMux (`browser_automation.rs`, MIT), which ported them from agent-browser of Vercel Labs
+//! (Apache-2.0). Changed here: every script checks the address first and gives `url`; a selector leads to exactly
+//! its element; the name of a text field never comes from its value; an action checks role and name again; limits
+//! of the snapshot; no value of a password field.
+
+use std::collections::HashMap;
+
+use serde_json::{Value, json};
+
+/// Most elements in one outline.
+pub const MAX_ELEMENTS: usize = 1_000;
+/// Most characters of the outline.
+pub const MAX_CHARS: usize = 100_000;
+/// Characters of a page's text when it has no element to act on.
+const TEXT_EXCERPT: usize = 2_000;
+
+/// One element of a snapshot: where it is and what it was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefEntry {
+    /// The address of the page the snapshot was taken of.
+    pub url: String,
+    pub selector: String,
+    pub role: String,
+    pub name: String,
+}
+
+/// The refs of one tab. Numbers go up and are never used twice.
+#[derive(Debug, Default)]
+pub struct RefMap {
+    map: HashMap<String, RefEntry>,
+    last: u64,
+}
+
+impl RefMap {
+    /// The entry of `id` when it was made for `url`.
+    pub fn resolve(&self, id: &str, url: &str) -> Option<&RefEntry> {
+        self.map.get(id).filter(|entry| entry.url == url)
+    }
+
+    fn allocate(&mut self, entry: RefEntry) -> String {
+        self.last += 1;
+        let id = format!("e{}", self.last);
+        self.map.insert(id.clone(), entry);
+        id
+    }
+}
+
+/// Why a script did not do what it was asked.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// The page is at this other address.
+    Conflict(String),
+    NotFound(String),
+    Failed(String),
+}
+
+const STALE: &str = "the element is gone or changed: take a new snapshot";
+
+/// A text as a JavaScript string literal, so no text of a call can leave its string.
+pub fn js_string(text: &str) -> String {
+    serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned())
+}
+
+/// The `value` of a script's answer, or why there is none.
+pub fn answer(result: &Value) -> Result<Value, Refusal> {
+    let url = result.get("url").and_then(Value::as_str);
+    let ok = result.get("ok").and_then(Value::as_bool);
+    let (Some(url), Some(ok)) = (url, ok) else {
+        return Err(Refusal::Failed("the page gave no answer".to_owned()));
+    };
+    if ok {
+        return Ok(result.get("value").cloned().unwrap_or(Value::Null));
+    }
+    Err(match result.get("error").and_then(Value::as_str).unwrap_or("the script failed") {
+        "conflict" => Refusal::Conflict(url.to_owned()),
+        "not_found" => Refusal::NotFound(STALE.to_owned()),
+        "no_option" => Refusal::NotFound("an option is not in the list; nothing was chosen".to_owned()),
+        other => Refusal::Failed(other.to_owned()),
+    })
+}
+
+/// Role, name and visibility, the same for a snapshot and for an action that checks its element again.
+const HELPERS: &str = r#"
+  const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+  const cap = (s) => s.slice(0, 120);
+  const done = (value) => ({ url, ok: true, error: null, value });
+  const fail = (error) => ({ url, ok: false, error, value: null });
+  const textRoles = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+  const visible = (el) => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0 && style.display !== 'none' && style.visibility !== 'hidden'
+      && parseFloat(style.opacity || '1') > 0.01;
+  };
+  const roleOf = (el) => {
+    const explicit = norm(el.getAttribute('role')).toLowerCase().split(' ')[0];
+    if (explicit) return explicit;
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'button' || tag === 'summary') return 'button';
+    if (tag === 'a') return el.hasAttribute('href') ? 'link' : '';
+    if (tag === 'input') {
+      const type = String(el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'hidden') return '';
+      if (type === 'checkbox' || type === 'radio') return type;
+      if (['submit', 'button', 'reset', 'image'].includes(type)) return 'button';
+      if (type === 'range') return 'slider';
+      if (type === 'number') return 'spinbutton';
+      if (type === 'search') return 'searchbox';
+      return 'textbox';
+    }
+    if (tag === 'textarea') return 'textbox';
+    if (tag === 'select') return el.multiple || el.size > 1 ? 'listbox' : 'combobox';
+    if (/^h[1-6]$/.test(tag)) return 'heading';
+    if (tag === 'li') return 'listitem';
+    if (tag === 'td') return 'cell';
+    if (tag === 'th') return 'columnheader';
+    if (tag === 'nav') return 'navigation';
+    if (tag === 'main' || tag === 'article') return tag;
+    if (tag === 'section' && el.hasAttribute('aria-label')) return 'region';
+    if (el.isContentEditable && !(el.parentElement && el.parentElement.isContentEditable)) return 'textbox';
+    return '';
+  };
+  // A text field is named by its label, never by its value.
+  const nameOf = (el, role) => {
+    const aria = norm(el.getAttribute('aria-label'));
+    if (aria) return cap(aria);
+    const by = norm(el.getAttribute('aria-labelledby'));
+    if (by) {
+      const text = norm(by.split(' ').map((id) => document.getElementById(id)).filter(Boolean)
+        .map((n) => n.textContent).join(' '));
+      if (text) return cap(text);
+    }
+    const tag = el.tagName.toLowerCase();
+    const type = String(el.getAttribute('type') || '').toLowerCase();
+    if (tag === 'input' && ['submit', 'button', 'reset'].includes(type)) return cap(norm(el.value) || type);
+    if (tag === 'input' && type === 'image') return cap(norm(el.getAttribute('alt')));
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      const label = el.labels ? norm(Array.from(el.labels).map((l) => l.textContent).join(' ')) : '';
+      return cap(label || norm(el.getAttribute('placeholder')) || norm(el.getAttribute('title')));
+    }
+    const title = norm(el.getAttribute('title'));
+    if (title || textRoles.has(role)) return cap(title);
+    return cap(norm(el.innerText || el.textContent));
+  };
+"#;
+
+/// A script for the page at `url`: nothing is read or done at another address.
+fn script(url: &str, body: &str) -> String {
+    format!(
+        "(() => {{\n  const url = String(location.href);\n  if (url !== {expected}) return {{ url, ok: false, error: \
+         'conflict', value: null }};\n{HELPERS}\n  try {{\n{body}\n  }} catch (e) {{ return fail(String((e && \
+         e.message) || e)); }}\n}})()",
+        expected = js_string(url)
+    )
+}
+
+/// A script on the element of a ref, when it still has the role and the name of the snapshot.
+fn on_element(target: &RefEntry, body: &str) -> String {
+    script(
+        &target.url,
+        &format!(
+            "    const el = document.querySelector({selector});\n    if (!el || roleOf(el) !== {role} || \
+             nameOf(el, {role}) !== {name}) return fail('not_found');\n{body}",
+            selector = js_string(&target.selector),
+            role = js_string(&target.role),
+            name = js_string(&target.name),
+        ),
+    )
+}
+
+/// The outline of the page at `url`; with `full` also headings, list items, cells and named regions.
+pub fn snapshot_script(url: &str, full: bool) -> String {
+    script(
+        url,
+        &format!(
+            r#"    const full = {full};
+    const actRoles = new Set(['button', 'link', 'textbox', 'checkbox', 'radio', 'combobox', 'listbox', 'menuitem',
+      'menuitemcheckbox', 'menuitemradio', 'option', 'searchbox', 'slider', 'spinbutton', 'switch', 'tab', 'treeitem']);
+    const contentRoles = new Set(['heading', 'cell', 'gridcell', 'columnheader', 'rowheader', 'listitem', 'article',
+      'region', 'main', 'navigation']);
+    const path = (el, ids) => {{
+      const parts = [];
+      for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {{
+        const tag = cur.tagName.toLowerCase();
+        if (ids && cur.id) {{ parts.unshift('#' + CSS.escape(cur.id)); break; }}
+        const parent = cur.parentElement;
+        const same = parent ? Array.from(parent.children).filter((n) => n.tagName === cur.tagName) : [];
+        parts.unshift(same.length > 1 ? tag + ':nth-of-type(' + (same.indexOf(cur) + 1) + ')' : tag);
+      }}
+      return parts.join(' > ');
+    }};
+    // A selector is kept only when it leads to exactly this element; a repeated id falls back to the full path.
+    const selectorOf = (el) => [path(el, true), path(el, false)].find((s) => document.querySelector(s) === el);
+    const entries = [];
+    let more = false;
+    const walk = (el, level) => {{
+      if (more || el.getAttribute('aria-hidden') === 'true') return;
+      let next = level;
+      const role = roleOf(el);
+      if (role && (actRoles.has(role) || (full && contentRoles.has(role))) && visible(el)) {{
+        const name = nameOf(el, role);
+        const selector = (actRoles.has(role) || name) ? selectorOf(el) : null;
+        if (selector) {{
+          if (entries.length === {MAX_ELEMENTS}) {{ more = true; return; }}
+          entries.push({{ selector, role, name, level }});
+          next = level + 1;
+        }}
+      }}
+      for (const child of Array.from(el.children)) walk(child, next);
+    }};
+    if (document.body) walk(document.body, 0);
+    const text = entries.length ? '' : norm(document.body ? document.body.innerText : '').slice(0, {TEXT_EXCERPT});
+    return done({{ title: norm(document.title), loading: document.readyState !== 'complete', text, entries, more }});"#
+        ),
+    )
+}
+
+/// Turns the answer of [`snapshot_script`] into the result of `web.snapshot` and gives every element a new ref.
+pub fn snapshot_result(result: &Value, refs: &mut RefMap) -> Result<Value, Refusal> {
+    let value = answer(result)?;
+    let url = result.get("url").and_then(Value::as_str).unwrap_or_default();
+    let text_of = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default();
+    let mut cut = value.get("more").and_then(Value::as_bool).unwrap_or(false);
+    let mut lines = Vec::new();
+    let mut chars = 0;
+    for entry in value.get("entries").and_then(Value::as_array).into_iter().flatten() {
+        let field = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (selector, role, name) = (field("selector"), field("role"), field("name"));
+        if selector.is_empty() || role.is_empty() {
+            continue;
+        }
+        let level = entry.get("level").and_then(Value::as_u64).unwrap_or(0);
+        let indent = "  ".repeat(usize::try_from(level).unwrap_or(0).min(64));
+        let shown = if name.is_empty() { String::new() } else { format!(" \"{}\"", name.replace('"', "'")) };
+        // The id is known only after the line fits, so its length is counted at most.
+        let length = indent.len() + role.len() + shown.len() + 24;
+        if chars + length > MAX_CHARS {
+            cut = true;
+            break;
+        }
+        let entry = RefEntry {
+            url: url.to_owned(),
+            selector: selector.to_owned(),
+            role: role.to_owned(),
+            name: name.to_owned(),
+        };
+        let id = refs.allocate(entry);
+        let line = format!("{indent}- {role}{shown} [ref={id}]");
+        chars += line.len() + 1;
+        lines.push(line);
+    }
+    let text = if lines.is_empty() { text_of("text").to_owned() } else { lines.join("\n") };
+    let loading = value.get("loading").and_then(Value::as_bool).unwrap_or(false);
+    Ok(json!({ "url": url, "title": text_of("title"), "loading": loading, "text": text, "cut": cut }))
+}
+
+/// Scrolls the element into view and clicks it, twice with a `dblclick` for `double`.
+pub fn click_script(target: &RefEntry, double: bool) -> String {
+    on_element(
+        target,
+        &format!(
+            r"    el.scrollIntoView({{ block: 'center', inline: 'center' }});
+    const rect = el.getBoundingClientRect();
+    const opts = {{ bubbles: true, cancelable: true, view: window, clientX: rect.left + rect.width / 2,
+      clientY: rect.top + rect.height / 2 }};
+    const once = (detail) => {{
+      el.dispatchEvent(new PointerEvent('pointerdown', opts));
+      el.dispatchEvent(new MouseEvent('mousedown', {{ ...opts, detail }}));
+      el.dispatchEvent(new PointerEvent('pointerup', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', {{ ...opts, detail }}));
+      el.click();
+    }};
+    once(1);
+    if ({double}) {{ once(2); el.dispatchEvent(new MouseEvent('dblclick', {{ ...opts, detail: 2 }})); }}
+    return done({{}});"
+        ),
+    )
+}
+
+/// Sets the text of a field with the events of typing. An element that takes no text fails.
+pub fn fill_script(target: &RefEntry, text: &str) -> String {
+    on_element(
+        target,
+        &format!(
+            r"    const text = {text};
+    const noText = ['checkbox', 'radio', 'submit', 'button', 'reset', 'image', 'file', 'hidden', 'range', 'color'];
+    const field = el instanceof HTMLTextAreaElement
+      || (el instanceof HTMLInputElement && !noText.includes(String(el.type).toLowerCase()));
+    if (!field && !el.isContentEditable) return fail('the element takes no text');
+    if (el.disabled || el.readOnly) return fail('the field cannot be changed');
+    el.focus();
+    if (field) {{
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value');
+      if (setter && setter.set) setter.set.call(el, text); else el.value = text;
+    }} else {{
+      el.textContent = text;
+    }}
+    el.dispatchEvent(new InputEvent('input', {{ bubbles: true, inputType: 'insertText', data: text }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return done({{}});",
+            text = js_string(text)
+        ),
+    )
+}
+
+/// A key on the element. `Enter` in a field of a form sends the form when the page did not stop the key.
+pub fn press_script(target: &RefEntry, key: &str) -> String {
+    on_element(
+        target,
+        &format!(
+            r"    const key = {key};
+    el.focus();
+    const opts = {{ key, bubbles: true, cancelable: true }};
+    const go = el.dispatchEvent(new KeyboardEvent('keydown', opts));
+    el.dispatchEvent(new KeyboardEvent('keyup', opts));
+    if (go && key === 'Enter' && el instanceof HTMLInputElement && el.form) el.form.requestSubmit();
+    return done({{}});",
+            key = js_string(key)
+        ),
+    )
+}
+
+/// Chooses the options of a list by value or text; nothing is chosen when one is not there.
+pub fn select_script(target: &RefEntry, values: &[String]) -> String {
+    let wanted: Vec<String> = values.iter().map(|value| js_string(value)).collect();
+    on_element(
+        target,
+        &format!(
+            r"    if (!(el instanceof HTMLSelectElement)) return fail('the element is not a list');
+    const wanted = [{wanted}];
+    const options = Array.from(el.options);
+    const chosen = wanted.map((w) => options.find((o) => o.value === w || o.textContent.trim() === w));
+    if (chosen.some((o) => !o)) return fail('no_option');
+    if (!el.multiple && chosen.length > 1) return fail('the list takes one option');
+    for (const option of options) option.selected = chosen.includes(option);
+    el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+    el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+    return done({{}});",
+            wanted = wanted.join(", ")
+        ),
+    )
+}
+
+/// Scrolls the element of `target`, else the page, by `dx` and `dy`; an element alone comes into view.
+pub fn scroll_script(url: &str, target: Option<&RefEntry>, dx: i64, dy: i64) -> String {
+    match target {
+        Some(target) if dx == 0 && dy == 0 => {
+            on_element(target, "    el.scrollIntoView({ block: 'center', inline: 'center' });\n    return done({});")
+        }
+        Some(target) => on_element(target, &format!("    el.scrollBy({dx}, {dy});\n    return done({{}});")),
+        None => script(url, &format!("    window.scrollBy({dx}, {dy});\n    return done({{}});")),
+    }
+}
+
+/// One look for `web.wait`: `true` once an element of `selector` is visible, without one once the page has loaded.
+pub fn wait_script(url: &str, selector: Option<&str>) -> String {
+    match selector {
+        Some(selector) => script(
+            url,
+            &format!(
+                "    const found = Array.from(document.querySelectorAll({})).some(visible);\n    return done(found);",
+                js_string(selector)
+            ),
+        ),
+        None => script(url, "    return done(document.readyState === 'complete');"),
+    }
+}
+
+/// What `web.get` reads: `text`, `value`, `attribute` (with `attribute`), `visible`, `enabled` or `checked`.
+/// `None` for another word or `attribute` without a name.
+pub fn get_script(target: &RefEntry, what: &str, attribute: Option<&str>) -> Option<String> {
+    const SECRET: &str = "if (el instanceof HTMLInputElement && String(el.type).toLowerCase() === 'password') \
+                          return fail('the value of a password field is never given');\n    ";
+    let body = match what {
+        "text" => "    return done(String(el.innerText || el.textContent || ''));".to_owned(),
+        "value" => format!("    {SECRET}return done(el.value === undefined ? null : String(el.value));"),
+        "attribute" => {
+            let name = js_string(attribute?);
+            format!(
+                "    if ({name}.toLowerCase() === 'value') {{ {SECRET}}}\n    return done(el.getAttribute({name}));"
+            )
+        }
+        "visible" => "    return done(visible(el));".to_owned(),
+        "enabled" => "    return done(!el.disabled);".to_owned(),
+        "checked" => "    return done(!!el.checked);".to_owned(),
+        _ => return None,
+    };
+    Some(on_element(target, &body))
+}
+
+#[cfg(test)]
+#[path = "automation_tests.rs"]
+mod tests;
