@@ -168,6 +168,8 @@ use file_view::FileView;
 use groups::{Direction, GroupId, Groups};
 use pins::Many;
 
+#[path = "close_question.rs"]
+mod close_question;
 #[path = "file_actions.rs"]
 pub(crate) mod file_actions;
 #[path = "folds.rs"]
@@ -179,6 +181,9 @@ mod passages;
 mod passages_tests;
 #[path = "recovery.rs"]
 pub(crate) mod recovery;
+#[cfg(test)]
+#[path = "several_windows_tests.rs"]
+mod several_windows_tests;
 #[path = "tab_drag.rs"]
 mod tab_drag;
 use panels::{Docks, PanelKind, Side};
@@ -217,6 +222,8 @@ pub enum WorkspaceEvent {
     CloseVault,
     /// The user wants the vault read again from its files.
     ReloadVault,
+    /// The user chose to close the window (or, with `quit`, to quit) though text is not saved.
+    CloseWithoutSaving { quit: bool },
 }
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
@@ -531,6 +538,8 @@ pub struct Workspace {
     move_file: Option<Entity<file_actions::MoveFile>>,
     /// The question a delete for good asks first, while it is on screen.
     delete_file: Option<Entity<file_actions::DeleteFileDialog>>,
+    /// The question a close asks when text could not be saved, while it is on screen.
+    close_question: Option<Entity<close_question::CloseQuestion>>,
     /// The about dialog, while it is on screen.
     about: Option<Entity<about::AboutDialog>>,
     agent_asks: agent_ask::AgentAsks,
@@ -782,6 +791,7 @@ impl Workspace {
             note_menu: None,
             move_file: None,
             delete_file: None,
+            close_question: None,
             about: None,
             agent_asks: agent_ask::AgentAsks::default(),
             board_menu: None,
@@ -1150,23 +1160,28 @@ impl Workspace {
 
     /// Writes one tab, and says so in the status bar when it cannot.
     fn save(&mut self, index: usize, cx: &mut Context<Self>) {
-        // Retry any failed attachment write before committing references to it.
-        if let Err(error) = self.save_drawings(index, cx) {
-            return self.report(error, cx);
+        if let Err(error) = self.try_save(index, cx) {
+            self.report(error, cx);
         }
-        let Some(tab) = self.tabs.get(index) else { return };
-        let Some(path) = tab.path().cloned() else { return };
+    }
+
+    /// Writes one tab, or says why it cannot.
+    fn try_save(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), String> {
+        // Retry any failed attachment write before committing references to it.
+        self.save_drawings(index, cx)?;
+        let Some(tab) = self.tabs.get(index) else { return Ok(()) };
+        let Some(path) = tab.path().cloned() else { return Ok(()) };
         let text = match tab.document(cx) {
             Some(Ok(text)) => text,
-            Some(Err(error)) => return self.report(format!("{path}: {error}"), cx),
-            None => return,
+            Some(Err(error)) => return Err(format!("{path}: {error}")),
+            None => return Ok(()),
         };
         let target = Target::File(path.clone());
         let result = match self.write_tab(&path, tab.save.base.as_deref(), &text, cx) {
             Ok(result) => result,
             Err(error) => {
                 self.update_save_state(&target, |save| save.saved(false));
-                return self.report(format!("cannot save {path}: {error}"), cx);
+                return Err(format!("cannot save {path}: {error}"));
             }
         };
         #[cfg(test)]
@@ -1176,6 +1191,7 @@ impl Workspace {
         self.set_save_base(&target, text.as_str());
         self.update_save_state(&target, |save| save.saved(true));
         self.saved_document(path, text, result, cx);
+        Ok(())
     }
 
     fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
@@ -2604,6 +2620,7 @@ impl Workspace {
         let tag_rename = self.tag_rename.dialog.take();
         let move_file = self.move_file.take();
         let delete_file = self.delete_file.take();
+        let close_question = self.close_question.take();
         let about = self.about.take();
         let board_picker = self.board_picker.take();
         if self.palette.take().is_none()
@@ -2614,6 +2631,7 @@ impl Workspace {
             && tag_rename.is_none()
             && move_file.is_none()
             && delete_file.is_none()
+            && close_question.is_none()
             && about.is_none()
             && board_picker.is_none()
         {
@@ -3915,6 +3933,7 @@ impl Workspace {
             .or_else(|| self.move_file.clone().map(IntoElement::into_any_element))
             .or_else(|| self.board_picker.clone().map(IntoElement::into_any_element))
             .or_else(|| self.delete_file.clone().map(IntoElement::into_any_element))
+            .or_else(|| self.close_question.clone().map(IntoElement::into_any_element))
             .or_else(|| self.toolbar_dialog(cx));
         let widths = self.layout_groups(window);
         let (header, ribbon, centre) = (
@@ -3959,6 +3978,7 @@ impl Workspace {
                 && self.tag_rename.dialog.is_none()
                 && self.move_file.is_none()
                 && self.delete_file.is_none()
+                && self.close_question.is_none()
                 && self.about.is_none()
                 && self.toolbar.dialog.is_none()
                 && self.board_picker.is_none(),
