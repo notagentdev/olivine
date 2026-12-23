@@ -7,6 +7,10 @@ fn fixture(count: usize, encrypted: bool) -> Vec<u8> {
 }
 
 fn fixture_height(count: usize, encrypted: bool, height: i32) -> Vec<u8> {
+    fixture_page(count, encrypted, 100, height)
+}
+
+fn fixture_page(count: usize, encrypted: bool, width: i32, height: i32) -> Vec<u8> {
     let mut pdf = lopdf::Document::with_version("1.6");
     let pages = pdf.new_object_id();
     let font = pdf.add_object(dictionary! {"Type"=>"Font", "Subtype"=>"Type1", "BaseFont"=>"Helvetica"});
@@ -24,7 +28,7 @@ fn fixture_height(count: usize, encrypted: bool, height: i32) -> Vec<u8> {
     pdf.objects.insert(
         pages,
         dictionary! {"Type"=>"Pages", "Kids"=>kids, "Count"=>count as i64,
-        "MediaBox"=>vec![0.into(),0.into(),100.into(),height.into()]}
+        "MediaBox"=>vec![0.into(),0.into(),width.into(),height.into()]}
         .into(),
     );
     let chapter =
@@ -65,9 +69,74 @@ fn oversized_inputs_and_page_surfaces_have_distinct_errors(cx: &mut TestAppConte
     });
     cx.run_until_parked();
     view.read_with(cx, |v, _| {
-        assert_eq!(v.error.as_deref(), Some("Invalid or oversized PDF page surface"));
-        assert!(v.session.image(0).is_none());
+        // Too large for the engine at this zoom: drawn smaller, not an error.
+        assert!(v.error.is_none());
+        assert!(v.session.image(0).is_some());
     });
+}
+
+fn pixels(view: &Entity<PdfView>, page: usize, cx: &mut TestAppContext) -> Option<(i32, i32)> {
+    view.read_with(cx, |v, _| {
+        let size = v.session.image(page)?.size(0);
+        Some((size.width.0, size.height.0))
+    })
+}
+
+#[gpui::test]
+fn a_page_too_large_for_the_zoom_is_drawn_smaller_and_zooming_back_recovers(cx: &mut TestAppContext) {
+    let view = reader(fixture_page(1, false, 2384, 3370), cx); // A0 in points.
+    for (zoom, large) in [(Zoom::Scale(5.), true), (Zoom::Scale(1.), false)] {
+        view.update(cx, |v, cx| {
+            v.zoom = zoom;
+            refresh(v, Vec2::new(100., 200.), cx);
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |v, _| assert!(v.error.is_none()));
+        let (w, h) = pixels(&view, 0, cx).unwrap();
+        if large {
+            // Drawn from the largest raster allowed, with the page's aspect ratio.
+            assert!(i64::from(w) * i64::from(h) <= 64_000_000 && w * h > 2384 * 3370);
+            assert!((f64::from(w) / f64::from(h) - 2384. / 3370.).abs() < 0.01);
+        } else {
+            assert_eq!((w, h), (2384, 3370));
+        }
+    }
+}
+
+#[gpui::test]
+fn a_page_that_cannot_be_rendered_leaves_the_other_pages_and_the_zoom_usable(cx: &mut TestAppContext) {
+    let mut pdf = lopdf::Document::load_mem(&fixture(2, false)).unwrap();
+    let page = *pdf.get_pages().get(&2).unwrap();
+    // Half a point wide: the engine's surface has no pixel.
+    pdf.get_object_mut(page)
+        .and_then(Object::as_dict_mut)
+        .unwrap()
+        .set("MediaBox", vec![0.into(), 0.into(), 0.5.into(), 200.into()]);
+    let mut bytes = Vec::new();
+    pdf.save_to(&mut bytes).unwrap();
+    let view = reader(bytes, cx);
+    view.update(cx, |v, cx| {
+        v.zoom = Zoom::Scale(0.5);
+        refresh(v, Vec2::new(100., 400.), cx);
+        assert!(v.session.thumbnail(1, cx).is_none());
+    });
+    cx.run_until_parked();
+    view.update(cx, |v, cx| {
+        assert!(v.error.is_none());
+        assert_eq!(v.session.pages().len(), 2);
+        assert!(v.session.image(1).is_none());
+        assert!(v.session.thumbnail(1, cx).is_none());
+        assert!(v.session.failed.contains(&(false, 1)) && v.session.failed.contains(&(true, 1)));
+    });
+    assert_eq!(pixels(&view, 0, cx), Some((50, 100)));
+    view.update(cx, |v, cx| {
+        v.zoom = Zoom::Scale(1.);
+        refresh(v, Vec2::new(100., 400.), cx);
+        assert!(v.session.thumbnail(0, cx).is_none());
+    });
+    cx.run_until_parked();
+    assert_eq!(pixels(&view, 0, cx), Some((100, 200)));
+    view.update(cx, |v, cx| assert!(v.session.thumbnail(0, cx).is_some()));
 }
 
 #[gpui::test]
