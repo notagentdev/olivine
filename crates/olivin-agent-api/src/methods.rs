@@ -98,6 +98,9 @@ const fn param(
     Param { name, kind, required, resource, summary }
 }
 
+const PAGE: Param = param("url", ParamKind::Text, true, Some(Resource::Url), "Address of the page");
+const ELEMENT: Param = param("ref", ParamKind::Text, true, None, "Element ref from web.snapshot");
+
 const METHODS: &[Method] = &[
     Method { name: "app.info", access: Access::Read, summary: "Read app and vault information", params: &[] },
     Method { name: "app.methods", access: Access::Read, summary: "List available API methods", params: &[] },
@@ -302,6 +305,68 @@ const METHODS: &[Method] = &[
         access: Access::Control,
         summary: "Open a URL in the web view",
         params: &[param("url", ParamKind::Text, true, Some(Resource::Url), "URL to open")],
+    },
+    Method {
+        name: "web.snapshot",
+        access: Access::Control,
+        summary: "Read a web page as an outline with element refs",
+        params: &[PAGE, param("full", ParamKind::Flag, false, None, "Also headings, list items, cells and regions")],
+    },
+    Method {
+        name: "web.click",
+        access: Access::Control,
+        summary: "Click an element of a web page",
+        params: &[PAGE, ELEMENT, param("double", ParamKind::Flag, false, None, "Double click")],
+    },
+    Method {
+        name: "web.fill",
+        access: Access::Control,
+        summary: "Set the text of a field of a web page",
+        params: &[PAGE, ELEMENT, param("text", ParamKind::Text, true, None, "Text of the field")],
+    },
+    Method {
+        name: "web.press",
+        access: Access::Control,
+        summary: "Press a key on an element of a web page",
+        params: &[PAGE, ELEMENT, param("key", ParamKind::Text, true, None, "Key such as Enter, Escape, Tab or a")],
+    },
+    Method {
+        name: "web.select",
+        access: Access::Control,
+        summary: "Choose options of a list of a web page",
+        params: &[PAGE, ELEMENT, param("values", ParamKind::List, true, None, "Values or texts of the options")],
+    },
+    Method {
+        name: "web.scroll",
+        access: Access::Control,
+        summary: "Scroll a web page or one of its elements",
+        params: &[
+            PAGE,
+            param("ref", ParamKind::Text, false, None, "Element ref from web.snapshot"),
+            param("dx", ParamKind::Integer, false, None, "Points to the right"),
+            param("dy", ParamKind::Integer, false, None, "Points down"),
+        ],
+    },
+    Method {
+        name: "web.wait",
+        access: Access::Control,
+        summary: "Wait until an element of a web page is visible or the page has loaded",
+        params: &[
+            PAGE,
+            param("selector", ParamKind::Text, false, None, "CSS selector"),
+            param("timeout", ParamKind::Integer, false, None, "Milliseconds, 5000 by default, at most 25000"),
+        ],
+    },
+    Method {
+        name: "web.get",
+        access: Access::Control,
+        summary: "Read the text, value, an attribute or a state of an element of a web page",
+        params: &[
+            PAGE,
+            ELEMENT,
+            param("what", ParamKind::Text, true, None, "text, value, attribute, visible, enabled or checked"),
+            param("attribute", ParamKind::Text, false, None, "Name of the attribute"),
+        ],
     },
     Method { name: "settings.get", access: Access::Read, summary: "Read app settings", params: &[] },
     Method {

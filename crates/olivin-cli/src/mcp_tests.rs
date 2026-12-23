@@ -121,7 +121,7 @@ fn modern_discovery_and_tool_list_do_not_need_an_app_or_handshake() {
         assert!(result["ttlMs"].as_u64().unwrap() > 0);
     }
     let tools = list["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 35);
+    assert_eq!(tools.len(), 43);
     let exposed = methods().iter().filter(|entry| !matches!(entry.name, "events.subscribe" | "app.methods"));
     for (tool, entry) in tools.iter().zip(exposed) {
         assert_eq!(tool["name"], entry.name.replace('.', "_"));

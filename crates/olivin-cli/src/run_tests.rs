@@ -267,7 +267,7 @@ fn methods_prints_the_list_that_needs_no_app() {
     assert_eq!(outcome.code, 0);
     let lines: Vec<&str> = outcome.stdout.lines().collect();
     assert_eq!(lines.len(), methods().len());
-    assert_eq!(lines.len(), 37);
+    assert_eq!(lines.len(), 45);
     for entry in methods() {
         let line = lines.iter().find(|line| line.starts_with(entry.name)).unwrap();
         assert!(line.contains(entry.summary), "summary missing in {line}");
