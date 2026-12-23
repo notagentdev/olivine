@@ -115,6 +115,8 @@ impl Recovery {
     pub(super) fn protect_outside_version(&self, path: &VaultPath, text: &str, _cx: &App) -> Result<(), String> {
         let unavailable = "cannot keep the version on disk: file recovery is unavailable";
         let queue = self.queue.as_ref().ok_or(unavailable)?;
+        // `take_forced` says `false` for "already kept" too; only a kind that cannot be kept is a failure.
+        let keeps = Snapshots::keeps(path, text);
         let (path, text, now) = (path.clone(), text.to_owned(), self.now());
         let receive = queue.run(move |store| store.take_forced(&path, &text, now));
         // Close, move and quit depend on a synchronous save result. Wait only
@@ -126,7 +128,11 @@ impl Recovery {
         let taken = result
             .map_err(|_| unavailable.to_owned())?
             .map_err(|error| format!("cannot keep the version on disk in file recovery: {error}"))?;
-        if taken { Ok(()) } else { Err("cannot keep the version on disk: no recovery snapshot was taken".to_owned()) }
+        if taken || keeps {
+            Ok(())
+        } else {
+            Err("cannot keep the version on disk: no recovery snapshot was taken".to_owned())
+        }
     }
 
     fn now(&self) -> u64 {
@@ -260,7 +266,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if path.kind() == FileKind::Other && !super::base_tab::is_base(&path) {
+        if path.kind() == FileKind::Other && !super::base_tab::is_base(&path) && !Snapshots::keeps(&path, &text) {
             return self.report(format!("Cannot restore {path}: not a note, whiteboard or base"), cx);
         }
         if view.read(cx).restoring || !self.check_passage_source(&path, cx) {
