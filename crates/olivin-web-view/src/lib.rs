@@ -143,8 +143,8 @@ impl WebView {
         self.host.as_ref().err().map(String::as_str)
     }
 
-    /// Runs `script` in the page and gives its value. A text `url` in the value that may be loaded becomes the
-    /// address: a page changes its address by script without a load.
+    /// Runs `script` in the page and gives its value. A text `url` in the value of the same origin as the address
+    /// becomes the address: a page changes its address by script without a load, but never to another origin.
     pub fn run(&mut self, script: &str, cx: &mut Context<Self>) -> Task<Result<Value, String>> {
         let host = match &self.host {
             Ok(host) => host,
@@ -158,7 +158,7 @@ impl WebView {
             if let Some(url) = value.get("url").and_then(Value::as_str) {
                 let url = url.to_owned();
                 this.update(cx, |page, cx| {
-                    if url != page.address && allows_navigation(&url) {
+                    if url != page.address && same_origin(&url, &page.address) {
                         page.address.clone_from(&url);
                         cx.emit(WebViewEvent::Address(url));
                         cx.notify();
@@ -200,6 +200,14 @@ fn allows_navigation(address: &str) -> bool {
         || address
             .split_once("://")
             .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http"))
+}
+
+/// A page can lie about its address; only the load tells another origin. Opaque origins (`about:blank`) never match.
+fn same_origin(a: &str, b: &str) -> bool {
+    match (url::Url::parse(a), url::Url::parse(b)) {
+        (Ok(a), Ok(b)) => a.origin().is_tuple() && a.origin() == b.origin(),
+        _ => false,
+    }
 }
 
 fn approved_address(text: &str) -> Option<String> {

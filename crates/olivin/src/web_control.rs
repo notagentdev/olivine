@@ -10,6 +10,7 @@ use gpui::{App, AsyncApp, Context, Task, WeakEntity};
 use olivin_agent_api::{ApiError, Call, ErrorCode};
 use olivin_web_view::WebView;
 use olivin_web_view::automation::{self, RefEntry, Refusal};
+use reqwest::Url;
 use serde_json::{Value, json};
 
 use super::super::web_tab::WebTab;
@@ -31,7 +32,7 @@ enum Job {
     Snapshot(String),
     Act(String),
     Get(String),
-    Wait { script: String, timeout: u64 },
+    Wait { url: String, script: String, timeout: u64 },
 }
 
 fn failed(message: impl Into<String>) -> ApiError {
@@ -75,7 +76,7 @@ impl Workspace {
                 },
                 Job::Act(script) => run(&page, &script, cx).await.map(|_| json!({})),
                 Job::Get(script) => run(&page, &script, cx).await.map(|value| json!({ "value": value })),
-                Job::Wait { script, timeout } => wait(&page, &script, timeout, cx).await,
+                Job::Wait { url, script, timeout } => wait(&page, &url, &script, timeout, cx).await,
             };
             call.reply(result);
         })
@@ -106,6 +107,7 @@ impl Workspace {
                 Job::Act(automation::scroll_script(url, element.as_ref(), dx, dy))
             }
             "web.wait" => Job::Wait {
+                url: url.to_owned(),
                 script: automation::wait_script(url, call.text("selector")),
                 timeout: call
                     .integer("timeout")
@@ -186,18 +188,39 @@ async fn raw(page: &WeakEntity<WebView>, script: &str, cx: &mut AsyncApp) -> Res
     run_within(page, script, SCRIPT_LIMIT, cx).await?.ok_or_else(|| failed(NO_ANSWER))
 }
 
-async fn wait(page: &WeakEntity<WebView>, script: &str, timeout: u64, cx: &mut AsyncApp) -> Result<Value, ApiError> {
+/// Asks again while the page gives no answer yet or is still at another address, as right after `web.open`; at the
+/// deadline the last cause is the error.
+async fn wait(
+    page: &WeakEntity<WebView>,
+    url: &str,
+    script: &str,
+    timeout: u64,
+    cx: &mut AsyncApp,
+) -> Result<Value, ApiError> {
     let executor = cx.background_executor().clone();
     let deadline = executor.now() + Duration::from_millis(timeout);
     loop {
         let limit = SCRIPT_LIMIT.min(deadline.saturating_duration_since(executor.now()).max(WAIT_POLL));
-        match run_within(page, script, limit, cx).await? {
-            Some(raw) if automation::answer(&raw).map_err(refused)? == Value::Bool(true) => return Ok(json!({})),
-            None if limit == SCRIPT_LIMIT => return Err(failed(NO_ANSWER)),
-            _ => {}
-        }
+        let cause = match run_within(page, script, limit, cx).await {
+            // The page drops scripts before its first load; a closed tab ends the wait.
+            Err(error) if page.upgrade().is_some() => error,
+            Err(_) => return Err(failed(CLOSED)),
+            Ok(None) => failed(NO_ANSWER),
+            Ok(Some(raw)) => match automation::answer(&raw) {
+                Ok(Value::Bool(true)) => return Ok(json!({})),
+                Ok(_) => failed(format!("not there after {timeout} ms")),
+                // The same address in another spelling never becomes the one of the call.
+                Err(Refusal::Conflict(at))
+                    if Url::parse(&at).ok().is_some_and(|at| Url::parse(url).ok() == Some(at)) =>
+                {
+                    return Err(refused(Refusal::Conflict(at)));
+                }
+                Err(Refusal::Conflict(at)) => refused(Refusal::Conflict(at)),
+                Err(other) => return Err(refused(other)),
+            },
+        };
         if executor.now() >= deadline {
-            return Err(failed(format!("not there after {timeout} ms")));
+            return Err(cause);
         }
         executor.timer(WAIT_POLL).await;
     }

@@ -150,7 +150,7 @@ const HELPERS: &str = r#"
 /// A script for the page at `url`: nothing is read or done at another address.
 fn script(url: &str, body: &str) -> String {
     format!(
-        "(() => {{\n  const url = String(location.href);\n  if (url !== {expected}) return {{ url, ok: false, error: \
+        "(() => {{\n  const url = location.href;\n  if (url !== {expected}) return {{ url, ok: false, error: \
          'conflict', value: null }};\n{HELPERS}\n  try {{\n{body}\n  }} catch (e) {{ return fail(String((e && \
          e.message) || e)); }}\n}})()",
         expected = js_string(url)

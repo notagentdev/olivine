@@ -468,13 +468,21 @@ fn run_gives_the_value_or_why_there_is_none(cx: &mut TestAppContext) {
     assert_eq!(cx.executor().block_test(task), Err("The page ended before it answered.".to_owned()));
     assert!(events.borrow().is_empty());
 
-    for url in ["https://moved.example/#part", "https://moved.example/#part", "file:///etc/passwd"] {
+    // Another origin, a blank page and a lie of the page change nothing; a new path of the same origin does, once.
+    for url in [
+        "https://other.example/",
+        "http://example.com/",
+        "about:blank",
+        "file:///etc/passwd",
+        "https://example.com/next#part",
+        "https://example.com/next#part",
+    ] {
         let task = run(cx);
         answer(&serde_json::json!({ "url": url, "ok": false, "error": "conflict" }).to_string());
         assert_eq!(cx.executor().block_test(task).unwrap()["url"], url);
     }
-    assert_eq!(cx.update(|_, cx| page.read(cx).address().to_owned()), "https://moved.example/#part");
-    assert_eq!(events.borrow().as_slice(), [r#"Address("https://moved.example/#part")"#]);
+    assert_eq!(cx.update(|_, cx| page.read(cx).address().to_owned()), "https://example.com/next#part");
+    assert_eq!(events.borrow().as_slice(), [r#"Address("https://example.com/next#part")"#]);
 
     let (stand_in, cx) =
         cx.add_window_view(|_, _| WebView::with_native(String::new(), Err("No native page".to_owned())));

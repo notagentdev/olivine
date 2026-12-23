@@ -5631,6 +5631,7 @@ dependencies = [
  "lb-wry",
  "olivin-ui",
  "serde_json",
+ "url",
 ]
 
 [[package]]

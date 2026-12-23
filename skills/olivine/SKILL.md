@@ -117,7 +117,8 @@ The `web.*` methods read and steer a page in a web tab of the app. `url` is the 
 the page, as `workspace.tabs` or the last answer gave it; the rules of a profile are checked
 against it (`web.click(https://example.com/**)`).
 
-1. `web.open` the page, or find its tab with `workspace.tabs`.
+1. `web.open` the page, then `web.wait` with the same `url` until it has loaded. Or find an
+   open page with `workspace.tabs`.
 2. `web.snapshot`: an outline in which every element has a ref, `- button "Sign in" [ref=e3]`.
 3. Act on a ref: `web.click`, `web.fill`, `web.press`, `web.select`, `web.scroll`; read one with `web.get`.
 4. `web.snapshot` again after every action that changes the page. Refs belong to one

@@ -7,9 +7,9 @@ use gpui::{Bounds, Pixels, Task};
 
 use crate::{NativeView, WebView, approved_address};
 
-type Answer = Box<dyn Fn(&str) -> Option<String>>;
+type Answer = Box<dyn Fn(&str, Sender<String>) -> Option<Sender<String>>>;
 
-/// `None` from the function keeps a script waiting until the page is dropped.
+/// A sender the function gives back keeps its script waiting until the page is dropped.
 struct Answering(Answer, RefCell<Vec<Sender<String>>>);
 
 impl NativeView for Answering {
@@ -30,18 +30,16 @@ impl NativeView for Answering {
     fn evaluate(&self, _script: &str) {}
 
     fn run(&self, script: &str, answer: Sender<String>) {
-        match (self.0)(script) {
-            Some(json) => {
-                let _ = answer.try_send(json);
-            }
-            None => self.1.borrow_mut().push(answer),
+        if let Some(waiting) = (self.0)(script, answer) {
+            self.1.borrow_mut().push(waiting);
         }
     }
 }
 
 impl WebView {
-    /// A page at `address` whose scripts `answer` answers with the JSON of their value.
-    pub fn answering(address: &str, answer: impl Fn(&str) -> Option<String> + 'static) -> Self {
+    /// A page at `address` whose scripts `answer` gets with their sender: it sends the JSON of a value, drops the
+    /// sender (the page dropped the script), or gives it back to keep the script waiting.
+    pub fn answering(address: &str, answer: impl Fn(&str, Sender<String>) -> Option<Sender<String>> + 'static) -> Self {
         let native = Answering(Box::new(answer), RefCell::default());
         Self::with_native(approved_address(address).unwrap_or_default(), Ok((Box::new(native), Task::ready(()))))
     }

@@ -45,7 +45,7 @@ fn setup(cx: &mut TestAppContext, links: bool) -> (Fixture, Entity<Workspace>, &
     (fixture, ws, cx)
 }
 
-/// A web tab at `URL` whose scripts get the replies in order; with none left a script waits.
+/// A web tab at `URL` whose scripts get the replies in order; `null` drops the script, with none left it waits.
 fn page(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> (Scripts, Replies) {
     let scripts = Scripts::default();
     let replies = Replies::default();
@@ -53,9 +53,16 @@ fn page(cx: &mut VisualTestContext, ws: &Entity<Workspace>) -> (Scripts, Replies
     ws.update_in(cx, |ws, window, cx| {
         ws.push_web(URL, window, cx);
         let page = cx.new(|_| {
-            WebView::answering(URL, move |script| {
+            WebView::answering(URL, move |script, answer| {
                 seen.borrow_mut().push(script.to_owned());
-                queue.borrow_mut().pop_front().map(|reply| reply.to_string())
+                match queue.borrow_mut().pop_front() {
+                    Some(Value::Null) => None,
+                    Some(reply) => {
+                        answer.try_send(reply.to_string()).unwrap();
+                        None
+                    }
+                    None => Some(answer),
+                }
             })
         });
         let web = ws
@@ -183,9 +190,11 @@ fn the_address_decides_permission_and_conflict(cx: &mut TestAppContext) {
     replies.borrow_mut().push_back(json!({ "url": moved, "ok": false, "error": "conflict", "value": null }));
     let error = call(cx, &ws, "web.click", &[("url", json!(URL)), ("ref", json!("e1"))]).unwrap_err();
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::Conflict, "the page is at https://moved.example/"));
+    // A page cannot name an address of another origin: the tab stays where the load put it.
     let tabs = call(cx, &ws, "workspace.tabs", &[]).unwrap();
-    assert!(tabs.as_array().unwrap().iter().any(|tab| tab["url"] == moved));
-    // The refs belong to the old address; the page is found at its new one.
+    let urls: Vec<&Value> = tabs.as_array().unwrap().iter().map(|tab| &tab["url"]).collect();
+    assert!(urls.contains(&&json!(URL)) && !urls.contains(&&json!(moved)), "{urls:?}");
+    // The refs belong to their address; another address finds the active web tab and no ref.
     assert_eq!(code(call(cx, &ws, "web.click", &[("url", json!(moved)), ("ref", json!("e1"))])), ErrorCode::NotFound);
 }
 
@@ -228,4 +237,60 @@ fn no_tab_setting_off_stand_in_and_limits(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let error = answered.take().unwrap().unwrap_err();
     assert_eq!(error.code, ErrorCode::Failed);
+}
+
+fn wait_for(cx: &mut VisualTestContext, ws: &Entity<Workspace>, url: &str, timeout: u64) -> Answered {
+    let answered =
+        send(cx, ws, &profile(&["*"]), "web.wait", args(&[("url", json!(url)), ("timeout", json!(timeout))]));
+    cx.run_until_parked();
+    answered
+}
+
+fn tick(cx: &mut VisualTestContext, times: usize) {
+    for _ in 0..times {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+}
+
+fn conflict(at: &str) -> Value {
+    json!({ "url": at, "ok": false, "error": "conflict", "value": null })
+}
+
+#[gpui::test]
+fn wait_asks_again_until_the_page_is_there(cx: &mut TestAppContext) {
+    let (_fixture, ws, cx) = setup(cx, true);
+    let (_scripts, replies) = page(cx, &ws);
+    let before = "https://before.example/";
+
+    // Right after `web.open`: a dropped script, then the page before, then the new page.
+    replies.borrow_mut().extend([Value::Null, conflict(before), ok(json!(true))]);
+    let answered = wait_for(cx, &ws, URL, 1_000);
+    assert!(answered.take().is_none());
+    tick(cx, 2);
+    assert_eq!(answered.take().unwrap().unwrap(), json!({}));
+
+    // Still at another address when the time is over: that address is the error.
+    replies.borrow_mut().extend([conflict(before), conflict(before), conflict(before), conflict(before)]);
+    let answered = wait_for(cx, &ws, URL, 300);
+    tick(cx, 3);
+    let error = answered.take().unwrap().unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::Conflict, "the page is at https://before.example/"));
+
+    // The same address in another spelling ends at once; the url of the call is never normalized.
+    replies.borrow_mut().push_back(conflict(URL));
+    let answered = wait_for(cx, &ws, "https://example.com", 5_000);
+    let error = answered.take().unwrap().unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::Conflict, "the page is at https://example.com/"));
+
+    // A closed tab ends the wait at once.
+    let answered = wait_for(cx, &ws, URL, 5_000);
+    assert!(answered.take().is_none());
+    ws.update_in(cx, |ws, window, cx| {
+        let index = ws.active.unwrap();
+        ws.close_tab(index, window, cx);
+    });
+    cx.run_until_parked();
+    let error = answered.take().unwrap().unwrap_err();
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::Failed, "the tab of the page was closed"));
 }

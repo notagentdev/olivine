@@ -40,7 +40,7 @@ fn hostile_text_stays_inside_its_json_string() {
     for script in scripts {
         assert!(script.contains(&escaped), "{script}");
         assert!(!script.replace(&escaped, "").contains("alert(1)"), "{script}");
-        assert!(script.starts_with("(() => {\n  const url = String(location.href);\n  if (url !== "));
+        assert!(script.starts_with("(() => {\n  const url = location.href;\n  if (url !== "));
     }
 }
 
