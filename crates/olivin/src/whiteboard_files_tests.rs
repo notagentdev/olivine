@@ -187,7 +187,8 @@ fn a_drawing_changed_outside_is_kept_in_recovery_and_the_board_saves(cx: &mut Te
     let outside = DRAWING.replace("ff0000", "00ff00");
     let (fixture, result) = resize_card(cx, &outside);
     assert!(result.is_ok(), "{result:?}");
-    assert!(disk(&fixture, "d.svg").contains("viewBox=\"0 0 200 100\""), "the board was saved");
+    let saved = disk(&fixture, "d.svg");
+    assert!(saved.contains(r#"width="200" height="100""#) && saved.contains("#ff0000"), "{saved}");
     let store = olivin_vault::Snapshots::open(fixture.dir.path().join("copies"));
     let kept = store.of(&path("d.svg")).unwrap();
     assert_eq!(kept.len(), 1);
