@@ -524,6 +524,8 @@ pub struct Workspace {
     closed: pins::ClosedTabs,
     /// The settings file and the values the workspace loaded from it, when it may save.
     settings: Option<(PathBuf, settings::Settings)>,
+    /// The settings file as this window last read or wrote it: a save writes only what differs.
+    settings_base: serde_json::Value,
     web_pictures: web_pictures::Shown,
     /// The last error or warning. While there is none the note count is shown.
     status: Option<String>,
@@ -781,6 +783,7 @@ impl Workspace {
             history_hold: false,
             closed: pins::ClosedTabs::default(),
             settings: None,
+            settings_base: serde_json::Value::Null,
             web_pictures: web_pictures::Shown::default(),
             status,
             startup_pending: None,
@@ -1787,12 +1790,31 @@ impl Workspace {
     /// mode and the panel widths kept there.
     pub fn set_settings_file(&mut self, file: PathBuf, cx: &mut Context<Self>) {
         let settings = settings::load_with_themes(&file, theme_catalog(cx));
-        cx.set_global(crate::Translucent(settings.translucent_window));
-        cx.set_global(crate::FileIcons(settings.file_icons));
-        self.toolbar.config = settings.editing_toolbar.clone();
         self.sidebar_width = settings.sidebar_width;
         self.links_width = settings.links_width;
         self.set_legacy_right_tab(settings.right_tab);
+        self.apply_settings(file, settings, cx);
+    }
+
+    /// Another window wrote the settings file: takes over what applies to the whole app, and keeps
+    /// what belongs to this window (the sizes of the docks, the tab shown on the right).
+    pub(crate) fn settings_file_changed(&mut self, file: &std::path::Path, cx: &mut Context<Self>) {
+        if self.settings.as_ref().is_none_or(|(own, _)| own != file) {
+            return;
+        }
+        // Hotkeys, theme and accent are globals of the app: the saving window has set them already.
+        let settings = settings::load_with_themes(file, theme_catalog(cx));
+        self.apply_settings(file.to_owned(), settings, cx);
+    }
+
+    /// Applies the settings read from `file`, apart from this window's own values.
+    fn apply_settings(&mut self, file: PathBuf, mut settings: settings::Settings, cx: &mut Context<Self>) {
+        settings.sidebar_width = self.sidebar_width;
+        settings.links_width = self.links_width;
+        settings.right_tab = self.right_tab;
+        cx.set_global(crate::Translucent(settings.translucent_window));
+        cx.set_global(crate::FileIcons(settings.file_icons));
+        self.toolbar.config = settings.editing_toolbar.clone();
         self.ribbon_order.clone_from(&settings.ribbon_order);
         self.set_outline(cx);
         self.set_footnotes(cx);
@@ -1822,6 +1844,7 @@ impl Workspace {
         self.sidebar.update(cx, |sidebar, cx| sidebar.set_sort(settings.tree_sort, self.session.vault().root(), cx));
         let load_web_pictures = settings.load_web_pictures;
         self.apply_search_settings(&settings.search, cx);
+        self.settings_base = settings::to_json(&settings);
         self.settings = Some((file, settings));
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
@@ -1886,8 +1909,18 @@ impl Workspace {
         settings.links_width = self.links_width;
         settings.right_tab = self.right_tab;
         settings.ribbon_order.clone_from(&self.ribbon_order);
-        if let Err(error) = settings::save_to(file, settings) {
-            self.report(format!("cannot save the settings: {error}"), cx);
+        match settings::save_changes(file, &self.settings_base, settings) {
+            Ok(kept) => {
+                self.settings_base = settings::to_json(settings);
+                let file = file.clone();
+                if let Some(kept) = kept {
+                    self.report(format!("The settings file was no valid JSON; it is kept as {}", kept.display()), cx);
+                }
+                let saver = cx.entity_id();
+                // The other windows are read after this update, when no view of theirs is borrowed.
+                cx.defer(move |cx| keys::settings_saved(&file, saver, cx));
+            }
+            Err(error) => self.report(format!("cannot save the settings: {error}"), cx),
         }
     }
 

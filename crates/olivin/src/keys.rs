@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui::{AnyWindowHandle, App, Global, KeyBinding, Menu, MenuItem, WeakEntity};
+use gpui::{AnyWindowHandle, App, EntityId, Global, KeyBinding, Menu, MenuItem, WeakEntity};
 use olivin_vault::KnownVault;
 
 use crate::{
@@ -226,6 +226,18 @@ pub(crate) fn quit(cx: &mut App) {
 thread_local! {
     /// How often the app quit: the test platform does nothing on `quit`.
     pub(crate) static QUITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A window wrote the settings file: every other window that keeps its settings there reads it again.
+pub(crate) fn settings_saved(file: &Path, saver: EntityId, cx: &mut App) {
+    let workspaces: Vec<_> = roots()
+        .into_iter()
+        .filter_map(|(_, root)| root.upgrade()?.read(cx).workspace().cloned())
+        .filter(|workspace| workspace.entity_id() != saver)
+        .collect();
+    for workspace in workspaces {
+        workspace.update(cx, |workspace, cx| workspace.settings_file_changed(file, cx));
+    }
 }
 
 /// Writes every unsaved tab of every window, before the app goes away. The

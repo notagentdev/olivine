@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::root::{Launch, Root};
-use crate::ui_tests::{Fixture, click, opening, path, repaint, start, workspace};
+use crate::ui_tests::{Fixture, click, opening, path, repaint, start, status, workspace};
 use gpui::{AnyWindowHandle, TestAppContext, VisualTestContext};
 
 /// Opens a second window on `launch` and returns it with its root.
@@ -25,6 +25,10 @@ fn unsaveable(cx: &mut VisualTestContext, fixture: &Fixture, name: &str) {
     let file = fixture.root.join(name);
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(file).unwrap();
+}
+
+fn on_disk(file: &std::path::Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
 }
 
 fn question(cx: &TestAppContext, ws: &Entity<Workspace>) -> Option<(&'static str, String, usize)> {
@@ -116,4 +120,90 @@ fn quit_stops_at_the_unsaved_window_and_goes_on_after_close_without_saving(cx: &
     cx_two.run_until_parked();
     assert_eq!(crate::keys::QUITS.with(std::cell::Cell::get), quits + 1);
     assert_eq!(cx.read(|app| app.windows().len()), 1, "the unsaved window closed, the clean one is left");
+}
+
+#[gpui::test]
+fn two_windows_keep_each_others_settings(cx: &mut TestAppContext) {
+    let (one, two) = (Fixture::new(&[]), Fixture::new(&[]));
+    let (root, cx) = start(cx, &one, opening(&one));
+    let first = workspace(cx, &root);
+    let file = one.dir.path().join("settings.json");
+    first.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    let (_, second) = open_second(cx, opening(&two));
+    let second = workspace(cx, &second);
+    second.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    let width = second.read_with(cx, |w, _| w.sidebar_width);
+    first.update(cx, |w, cx| {
+        w.sidebar_width = 400.;
+        w.toggle_editor_mode(cx);
+    });
+    repaint(cx);
+    let changed = first.read_with(cx, |w, _| w.editor_mode);
+    assert_eq!(second.read_with(cx, |w, _| w.editor_mode), changed, "the other window took the mode over");
+    assert_eq!(second.read_with(cx, |w, _| w.sidebar_width), width, "the dock of the other window stayed");
+    second.update(cx, |w, cx| {
+        w.links_width += 10.;
+        w.save_settings(cx)
+    });
+    assert_eq!(settings::load_from(&file).editor_mode, changed, "the second window put the old mode back");
+    assert_eq!(on_disk(&file)["sidebar_width"], 400., "the second window put its old width back");
+}
+
+#[gpui::test]
+fn an_unknown_key_in_the_settings_file_survives_a_save(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let file = fixture.dir.path().join("settings.json");
+    std::fs::write(&file, r#"{"from_a_newer_version": {"x": 1}, "font_size": 17}"#).unwrap();
+    ws.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    ws.update(cx, |w, cx| w.toggle_editor_mode(cx));
+    let saved = on_disk(&file);
+    assert_eq!(saved["from_a_newer_version"], serde_json::json!({"x": 1}));
+    assert_eq!(saved["font_size"], 17);
+    assert!(saved.get("editor_mode").is_some());
+    let names: Vec<_> =
+        std::fs::read_dir(fixture.dir.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert!(names.iter().all(|name| !name.to_string_lossy().ends_with(".tmp")), "{names:?}");
+}
+
+#[gpui::test]
+fn a_hotkey_changed_in_one_window_works_after_a_save_in_the_other(cx: &mut TestAppContext) {
+    let (one, two) = (Fixture::new(&[]), Fixture::new(&[("b.md", "b")]));
+    let (root, cx) = start(cx, &one, opening(&one));
+    let first = workspace(cx, &root);
+    let file = one.dir.path().join("settings.json");
+    first.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    let (second, other) = open_second(cx, Launch { open: vec!["b.md".into()], ..opening(&two) });
+    let other = workspace(cx, &other);
+    other.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    let hotkeys = crate::commands::Hotkeys::from([("command-palette:open".into(), Some("secondary-shift-y".into()))]);
+    first.update_in(cx, |w, window, cx| w.settings_event(&SettingsEvent::Hotkeys(hotkeys.clone()), window, cx));
+    repaint(cx);
+    other.update(cx, |w, cx| {
+        w.links_width += 10.;
+        w.save_settings(cx)
+    });
+    assert_eq!(on_disk(&file)["hotkeys"]["command-palette:open"], "secondary-shift-y");
+    assert_eq!(other.read_with(cx, |w, _| w.settings.as_ref().map(|(_, s)| s.hotkeys.clone())), Some(hotkeys));
+    let mut cx_two = VisualTestContext::from_window(second, cx);
+    cx_two.simulate_keystrokes("secondary-shift-y");
+    repaint(&mut cx_two);
+    assert!(cx_two.read(|app| other.read(app).palette_for_test().is_some()), "the new key opens the palette");
+}
+
+#[gpui::test]
+fn a_broken_settings_file_is_kept(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let ws = workspace(cx, &root);
+    let file = fixture.dir.path().join("settings.json");
+    std::fs::write(&file, "{\"hotkeys\": {").unwrap();
+    ws.update(cx, |w, cx| w.set_settings_file(file.clone(), cx));
+    ws.update(cx, |w, cx| w.toggle_editor_mode(cx));
+    let kept = fixture.dir.path().join("settings.json.broken-1");
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), "{\"hotkeys\": {");
+    assert!(on_disk(&file).get("editor_mode").is_some());
+    let status = status(cx, &ws).unwrap();
+    assert!(status.contains("settings.json.broken-1"), "{status}");
 }
