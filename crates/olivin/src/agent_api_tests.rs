@@ -1224,26 +1224,27 @@ fn server_lifecycle_no_file_disabled_enabled_and_close_vault(cx: &mut TestAppCon
     assert!(cx.read(|app| ws.read(app).agent_port_for_test()).is_none());
 
     let agents_file = fixture.dir.path().join("agents.json");
-    let endpoint_file = fixture.dir.path().join("run").join(format!("{}.json", std::process::id()));
+    let run = fixture.dir.path().join("run");
+    let files = || std::fs::read_dir(&run).map_or(0, Iterator::count);
 
     // 2. Missing agents file -> no server.
     ws.update(cx, |ws, cx| ws.set_agents_file(agents_file.clone(), cx));
     assert!(cx.read(|app| ws.read(app).agent_port_for_test()).is_none());
-    assert!(!endpoint_file.exists());
+    assert_eq!(files(), 0);
 
     // 3. Agents file with enabled: false -> no server.
     let disabled = Agents { enabled: false, profiles: vec![full_profile()] };
     disabled.save_to(&agents_file).expect("save disabled agents");
     ws.update(cx, |ws, cx| ws.set_agents_file(agents_file.clone(), cx));
     assert!(cx.read(|app| ws.read(app).agent_port_for_test()).is_none());
-    assert!(!endpoint_file.exists());
+    assert_eq!(files(), 0);
 
     // 4. Agents file with enabled: true -> server runs and endpoint file exists.
     let enabled = Agents { enabled: true, profiles: vec![full_profile()] };
     enabled.save_to(&agents_file).expect("save enabled agents");
     ws.update(cx, |ws, cx| ws.set_agents_file(agents_file, cx));
     assert!(cx.read(|app| ws.read(app).agent_port_for_test()).is_some());
-    assert!(endpoint_file.exists(), "endpoint file must exist while enabled");
+    assert_eq!(files(), 1, "endpoint file must exist while enabled");
 
     // 5. Vault closes -> endpoint file is gone.
     cx.update(|window, app| {
@@ -1252,7 +1253,7 @@ fn server_lifecycle_no_file_disabled_enabled_and_close_vault(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     repaint(cx);
-    assert!(!endpoint_file.exists(), "endpoint file must be deleted when vault closes");
+    assert_eq!(files(), 0, "endpoint file must be deleted when vault closes");
 }
 
 #[gpui::test]

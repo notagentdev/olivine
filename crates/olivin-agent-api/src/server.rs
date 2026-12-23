@@ -559,7 +559,8 @@ impl fmt::Debug for Server {
 }
 
 impl Server {
-    /// Binds `127.0.0.1:0`, writes the endpoint file, starts to accept.
+    /// Binds `127.0.0.1:0`, writes the endpoint file `<pid>-<port>.json` (one per server, so two
+    /// servers of one process do not share it), starts to accept.
     /// Reads `agents_file` now, and again when its modification time or its length changed;
     /// it looks at each `auth` and at each request.
     pub fn start(agents_file: PathBuf, run_dir: &Path, vault: &Path) -> io::Result<Server> {
@@ -578,7 +579,7 @@ impl Server {
         let port = listener.local_addr()?.port();
         let pid = std::process::id();
         let endpoint = Endpoint { pid, port, vault: vault.to_path_buf(), api: API_VERSION };
-        let endpoint_file = run_dir.join(format!("{pid}.json"));
+        let endpoint_file = run_dir.join(format!("{pid}-{port}.json"));
         write_endpoint(&endpoint_file, &endpoint)?;
 
         let shared = Arc::new(Shared {
