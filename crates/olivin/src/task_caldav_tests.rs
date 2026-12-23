@@ -98,10 +98,15 @@ fn fixture(dir: &tempfile::TempDir, listener: &TcpListener) -> Sync {
     }
 }
 
-fn run(sync: &Sync) -> Result<(), String> {
-    let writes =
-        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(sync.run("dummy"))?;
-    commit(&sync.vault, &writes)
+fn requests(sync: &Sync) -> Result<Synced, String> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(sync.run("dummy"))
+}
+
+/// One sync as the app runs it; the lines of the skipped items.
+fn run(sync: &Sync) -> Result<Vec<String>, String> {
+    let synced = requests(sync)?;
+    synced.finish(&sync.vault, None)?;
+    Ok(synced.skipped)
 }
 
 fn load(sync: &mut Sync, path: &VaultPath) -> String {
@@ -158,7 +163,7 @@ fn fake_server_conditional_put_delete_and_failure_leave_local_intact() {
     let before = sync.vault.read(&state).unwrap();
     sync.vault.write(&path, "---\ntags: [task]\ntitle: Edited\n---\nprivate").unwrap();
     let text = load(&mut sync, &path);
-    assert!(run(&sync).unwrap_err().contains("412"));
+    assert_eq!(run(&sync).unwrap(), ["Tasks/Original.md: CalDAV HTTP 412 Precondition Failed"]);
     assert_eq!(sync.vault.read(&state).unwrap(), before);
     assert_eq!(sync.vault.read(&path).unwrap(), text);
     run(&sync).unwrap();
@@ -240,4 +245,127 @@ fn failed_state_save_rolls_back_notes() {
     assert!(commit(&vault, &writes).is_err());
     assert_eq!(vault.read(&path).unwrap(), "original");
     assert_eq!(existing(&vault, &created).unwrap(), None);
+}
+
+fn task(sync: &mut Sync, path: &str) -> VaultPath {
+    let path = VaultPath::new(path).unwrap();
+    let title = path.stem().to_owned();
+    sync.vault.write(&path, &format!("---\ntags: [task]\ntitle: {title}\n---\n")).unwrap();
+    load(sync, &path);
+    path
+}
+
+fn summaries(requests: &[String], method: &str) -> Vec<String> {
+    requests
+        .iter()
+        .filter(|r| r.starts_with(method))
+        .map(|r| r.lines().find(|l| l.starts_with("SUMMARY")).unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn an_interrupted_sync_does_not_upload_a_task_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let created = || ("201 Created\r\nETag: \"a\"".to_string(), String::new());
+    let server = serve(
+        listener,
+        vec![listing("", ""), created(), ("503 Service Unavailable".into(), String::new()), listing("", ""), created()],
+    );
+    task(&mut sync, "Tasks/a.md");
+    task(&mut sync, "Tasks/b.md");
+    assert!(run(&sync).unwrap_err().contains("503"));
+    let state = sync.vault.read(&VaultPath::new(".olivin/caldav.json").unwrap()).unwrap();
+    assert!(state.contains("Tasks/a.md") && !state.contains("Tasks/b.md"));
+    assert!(run(&sync).unwrap().is_empty());
+    assert_eq!(summaries(&server.join().unwrap(), "PUT "), ["SUMMARY:a", "SUMMARY:b", "SUMMARY:b"]);
+}
+
+#[test]
+fn refused_local_writes_keep_what_the_server_accepted_but_no_pulled_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let server = serve(listener, vec![listing("a", "Original"), ("201 Created\r\nETag: \"b\"".into(), String::new())]);
+    task(&mut sync, "Tasks/b.md");
+    let synced = requests(&sync).unwrap();
+    assert_eq!(synced.finish(&sync.vault, Some("Tasks changed".into())).unwrap_err(), "Tasks changed");
+    let state = sync.vault.read(&VaultPath::new(".olivin/caldav.json").unwrap()).unwrap();
+    assert!(state.contains("Tasks/b.md") && !state.contains("item.ics"));
+    assert_eq!(existing(&sync.vault, &VaultPath::new("Tasks/Original.md").unwrap()).unwrap(), None);
+    server.join().unwrap();
+}
+
+#[test]
+fn an_unreadable_or_refused_item_is_skipped_and_the_others_sync() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let bad = r#"<response><href>/tasks/bad.ics</href><propstat><prop><getetag>"x"</getetag><calendar-data xmlns="urn:ietf:params:xml:ns:caldav">BEGIN:VCALENDAR
+BEGIN:VTODO
+UID:x
+END:VTODO
+BEGIN:VTODO
+UID:x
+RECURRENCE-ID:20260101
+END:VTODO
+END:VCALENDAR</calendar-data></prop><status>HTTP/1.1 200 OK</status></propstat></response>"#;
+    let (status, body) = listing("a", "Original");
+    let body = body.replacen("<response>", &format!("{bad}<response>"), 1);
+    let server = serve(listener, vec![(status, body), ("412 Precondition Failed".into(), String::new())]);
+    task(&mut sync, "Tasks/a.md");
+    assert_eq!(
+        run(&sync).unwrap(),
+        ["Tasks/a.md: CalDAV HTTP 412 Precondition Failed", "/tasks/bad.ics: Expected one VTODO per resource"]
+    );
+    let state = sync.vault.read(&VaultPath::new(".olivin/caldav.json").unwrap()).unwrap();
+    assert!(state.contains("Tasks/Original.md") && !state.contains("bad.ics") && !state.contains("Tasks/a.md"));
+    server.join().unwrap();
+}
+
+#[test]
+fn a_renamed_note_keeps_its_link_unless_two_notes_could_be_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut sync = fixture(&dir, &listener);
+    let created = || ("201 Created\r\nETag: \"c\"".to_string(), String::new());
+    let server = serve(
+        listener,
+        vec![
+            listing("a", "Original"),
+            listing("a", "Original"),
+            ("204 No Content\r\nETag: \"b\"".into(), String::new()),
+            listing("b", "Renamed"),
+            ("204 No Content".into(), String::new()),
+            created(),
+            created(),
+        ],
+    );
+    run(&sync).unwrap();
+    let original = VaultPath::new("Tasks/Original.md").unwrap();
+    let renamed = VaultPath::new("Tasks/Renamed.md").unwrap();
+    load(&mut sync, &original);
+    sync.vault.rename(&original, &renamed).unwrap();
+    sync.notes.clear();
+    load(&mut sync, &renamed);
+    run(&sync).unwrap();
+    let state = VaultPath::new(".olivin/caldav.json").unwrap();
+    assert!(sync.vault.read(&state).unwrap().contains("Tasks/Renamed.md"));
+    // Two notes that could both be the renamed one: as before, delete and upload.
+    let moved = VaultPath::new("Tasks/Moved/Renamed.md").unwrap();
+    let text = sync.vault.read(&renamed).unwrap();
+    sync.vault.rename(&renamed, &moved).unwrap();
+    sync.vault.write(&VaultPath::new("Tasks/Other/Renamed.md").unwrap(), &text).unwrap();
+    sync.notes.clear();
+    load(&mut sync, &moved);
+    load(&mut sync, &VaultPath::new("Tasks/Other/Renamed.md").unwrap());
+    run(&sync).unwrap();
+    let requests = server.join().unwrap();
+    let methods: Vec<&str> = requests.iter().map(|r| r.split(' ').next().unwrap()).collect();
+    assert_eq!(methods, ["REPORT", "REPORT", "PUT", "REPORT", "DELETE", "PUT", "PUT"]);
+    let put = &requests[2];
+    assert!(
+        put.starts_with("PUT /tasks/item.ics") && put.contains("if-match: \"a\"") && put.contains("SUMMARY:Renamed")
+    );
 }

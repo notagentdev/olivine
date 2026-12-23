@@ -356,3 +356,22 @@ fn copy_paste_backspace_and_files_menu(cx: &mut TestAppContext) {
             if source == &path(note) && key == name && value == &expected));
     }
 }
+
+#[gpui::test]
+fn paste_ending_in_a_line_break_leaves_the_next_row_alone(cx: &mut TestAppContext) {
+    let rows = vec![row("A.md", vec![text("a")]), row("B.md", vec![text("b")]), row("C.md", vec![text("precious")])];
+    let (base, cx) = open(View::default(), result(&["title"], rows), cx);
+    let log = events(&base, cx);
+    click(&base, cx, "base-cell-0-0", Modifiers::none());
+    cx.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("one\n\r\n".into())));
+    key(&base, cx, "secondary-v");
+    let written = log
+        .borrow()
+        .iter()
+        .filter_map(|e| match e {
+            BaseViewEvent::SetProperty { path, value, .. } => Some((path.as_str().to_owned(), value.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(written, [("A.md".to_owned(), Some(PropertyValue::Text("one".into()))), ("B.md".to_owned(), None)]);
+}

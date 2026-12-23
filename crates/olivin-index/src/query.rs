@@ -43,7 +43,7 @@ impl Query {
     /// As [`Query::parse`]. With `match_case` a term is matched with its case,
     /// unless `ignore-case:` holds it.
     pub fn parse_with(text: &str, match_case: bool) -> Self {
-        Parser { text, pos: 0 }.list(match_case, None)
+        Parser { text, pos: 0, depth: 0 }.list(match_case, None)
     }
 
     /// Whether the query has no term at all, and so matches nothing.
@@ -1011,7 +1011,13 @@ enum Atom {
 struct Parser<'a> {
     text: &'a str,
     pos: usize,
+    /// How many atoms are open around the position.
+    depth: usize,
 }
+
+/// The greatest nesting of groups, operators and properties; deeper text is
+/// read as plain words, so a hostile query cannot overflow the stack.
+const MAX_DEPTH: usize = 32;
 
 impl Parser<'_> {
     fn peek(&self) -> Option<char> {
@@ -1102,6 +1108,17 @@ impl Parser<'_> {
     /// The atom at the position: a quoted part, an expression, a group, a
     /// property or an operator; anything else is a plain token.
     fn atom(&mut self, match_case: bool, stop: Option<char>) -> Atom {
+        if self.depth >= MAX_DEPTH {
+            return self.fallback_word(self.pos, stop);
+        }
+        self.depth += 1;
+        let atom = self.nested_atom(match_case, stop);
+        self.depth -= 1;
+        atom
+    }
+
+    /// [`Parser::atom`] inside the depth limit.
+    fn nested_atom(&mut self, match_case: bool, stop: Option<char>) -> Atom {
         let start = self.pos;
         match self.peek() {
             None => Atom::Empty,
@@ -1487,6 +1504,23 @@ fn folded_ranges<'a>(hay: &'a str, needle: &'a str) -> impl Iterator<Item = Rang
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deep_nesting_is_read_as_words_without_overflowing_the_stack() {
+        let n = 100_000;
+        for text in [
+            format!("{}alpha{}", "(".repeat(n), ")".repeat(n)),
+            format!("{}alpha", "path:".repeat(n)),
+            format!("{}alpha", "-(".repeat(n)),
+            format!("{}alpha", "[a:".repeat(n)),
+        ] {
+            let query = Query::parse(&text);
+            assert!(!query.is_empty());
+            assert!(query.summary().contains("alpha"));
+        }
+        // Inside the limit a group stays a group.
+        assert_eq!(Query::parse("((a) b)").summary(), "((a) b)");
+    }
 
     #[test]
     fn summaries_preserve_nested_scopes_and_operators() {
