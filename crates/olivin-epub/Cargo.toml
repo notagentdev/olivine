@@ -12,6 +12,7 @@ workspace = true
 async_zip = { version = "0.0.17", features = ["deflate"] }
 futures-lite = "2.7"
 htmd = "0.5.5"
+markup5ever = "0.38"
 percent-encoding = "2.3"
 pulldown-cmark = { version = "0.13", default-features = false }
 regex = "1"

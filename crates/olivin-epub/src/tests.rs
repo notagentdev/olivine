@@ -135,3 +135,67 @@ fn damaged_and_encrypted_books_are_errors() {
         Err(EpubError::Encrypted)
     ));
 }
+
+fn one_chapter(chapter: &str) -> Result<String, EpubError> {
+    let opf =
+        r#"<package><manifest><item id="a" href="a.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#;
+    Ok(Book::open(&package(opf, &[("OEBPS/a.xhtml", chapter)]))?.chapters()[0].markdown.clone())
+}
+
+#[test]
+fn xhtml_doctype_with_named_entities_opens() {
+    let chapter = r#"<?xml version="1.0"?>
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.1//EN" "http://www.w3.org/TR/xhtml11/DTD/xhtml11.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml"><body><p title="a&nbsp;b">one&nbsp;two &mdash; &copy; &amp; &lt;x&gt; &#233; &NotEqualTilde;</p></body></html>"#;
+    let md = one_chapter(chapter).unwrap();
+    for value in ["one\u{a0}two", "—", "©", "& \\<x>", "é", "≂\u{338}"] {
+        assert!(md.contains(value), "{value}: {md}");
+    }
+}
+
+#[test]
+fn html5_doctype_opens_in_every_file() {
+    let doctype = "<!DOCTYPE html>";
+    let opf = format!(
+        r#"{doctype}<package><manifest><item id="n" properties="nav" href="nav.xhtml"/><item id="a" href="a.xhtml"/></manifest><spine><itemref idref="a"/></spine></package>"#
+    );
+    let container =
+        format!(r#"{doctype}<container><rootfiles><rootfile full-path="OEBPS/book.opf"/></rootfiles></container>"#);
+    let nav = format!(
+        r#"{doctype}<html xmlns:epub="http://www.idpf.org/2007/ops"><nav epub:type="toc"><a href="a.xhtml">Start&nbsp;here</a></nav></html>"#
+    );
+    let chapter = format!("{doctype}<html><body><p>plain</p></body></html>");
+    let book = Book::open(&package(
+        &opf,
+        &[("META-INF/container.xml", &container), ("OEBPS/nav.xhtml", &nav), ("OEBPS/a.xhtml", &chapter)],
+    ))
+    .unwrap();
+    assert_eq!(book.toc()[0].title, "Start here");
+    assert!(book.chapters()[0].markdown.contains("plain"));
+}
+
+#[test]
+fn unknown_entities_and_bare_ampersands_do_not_fail_the_book() {
+    let md = one_chapter("<html><body><p>a &nonsense; b &amp c & d</p></body></html>").unwrap();
+    assert!(md.contains("a &nonsense; b &amp c & d"), "{md}");
+}
+
+#[test]
+fn cdata_comments_and_internal_entities_stay_as_they_are() {
+    let chapter = r#"<!DOCTYPE html [<!ENTITY mine "x">]>
+<html><body><!-- &nbsp; --><p>&mine; &nbsp; <![CDATA[&nbsp; <b>]]></p><?pi &nbsp;?></body></html>"#;
+    let files = package::Files::from([("a.xhtml".to_owned(), chapter.as_bytes().to_vec())]);
+    assert_eq!(package::xml(&files, "a.xhtml").unwrap(), chapter.replace("&nbsp; <![CDATA[", "&#160; <![CDATA["));
+    assert!(one_chapter(chapter).is_ok());
+}
+
+#[test]
+fn entity_expansion_bombs_are_still_refused() {
+    let mut dtd = String::from(r#"<!ENTITY a0 "lol">"#);
+    for i in 1..12 {
+        let refs = format!("&a{};", i - 1).repeat(10);
+        dtd.push_str(&format!(r#"<!ENTITY a{i} "{refs}">"#));
+    }
+    let chapter = format!("<!DOCTYPE html [{dtd}]><html><body><p>&a11;</p></body></html>");
+    assert!(one_chapter(&chapter).is_err());
+}

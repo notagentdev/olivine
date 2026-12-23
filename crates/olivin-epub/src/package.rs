@@ -1,13 +1,61 @@
 use super::{Book, Chapter, EpubError, TocItem, decode};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
-use roxmltree::{Document, Node};
-use std::collections::HashMap;
+use roxmltree::{Document, Node, ParsingOptions};
+use std::collections::{HashMap, HashSet};
 use url::Url;
 
-type Files = HashMap<String, Vec<u8>>;
+pub(super) type Files = HashMap<String, Vec<u8>>;
 
 fn text<'a>(files: &'a Files, path: &str) -> Result<&'a str, EpubError> {
     files.get(&decode(path)).and_then(|b| std::str::from_utf8(b).ok()).ok_or_else(|| EpubError::Missing(path.into()))
+}
+
+/// Books nearly always start with a DOCTYPE; roxmltree still caps entity expansion.
+fn parse(xml: &str) -> Result<Document<'_>, roxmltree::Error> {
+    Document::parse_with_options(xml, ParsingOptions { allow_dtd: true, ..Default::default() })
+}
+
+/// The text of an XML file with its HTML entities (`&nbsp;`) as numeric references: roxmltree does
+/// not load the external DTD that defines them. Entities of XML, of the internal subset and
+/// numeric ones stay; an unknown one becomes plain text. Comments, CDATA and instructions stay.
+pub(super) fn xml(files: &Files, path: &str) -> Result<String, EpubError> {
+    let source = text(files, path)?;
+    let declared: HashSet<&str> =
+        source.split("<!ENTITY").skip(1).filter_map(|s| s.split_whitespace().next()).collect();
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source;
+    while let Some((head, tail)) = rest.find(['<', '&']).and_then(|i| rest.split_at_checked(i)) {
+        out.push_str(head);
+        if let Some(end) = [("<!--", "-->"), ("<![CDATA[", "]]>"), ("<?", "?>")]
+            .into_iter()
+            .find_map(|(open, close)| tail.strip_prefix(open).map(|body| (open.len(), body, close)))
+            .map(|(open, body, close)| open + body.find(close).map_or(body.len(), |i| i + close.len()))
+        {
+            let (block, after) = tail.split_at_checked(end).unwrap_or((tail, ""));
+            out.push_str(block);
+            rest = after;
+            continue;
+        }
+        let Some(after) = tail.strip_prefix('&') else {
+            out.push('<');
+            rest = tail.get(1..).unwrap_or_default();
+            continue;
+        };
+        rest = after;
+        let name = after.split_once(';').map(|(name, _)| name).filter(|n| n.len() <= 32).unwrap_or_default();
+        if name.starts_with('#') || declared.contains(name) || matches!(name, "amp" | "lt" | "gt" | "quot" | "apos") {
+            out.push('&');
+        } else if let Some(&(a, b)) = markup5ever::data::NAMED_ENTITIES.get(format!("{name};").as_str()) {
+            for c in [a, b].into_iter().filter(|&c| c != 0) {
+                out.push_str(&format!("&#{c};"));
+            }
+            rest = after.get(name.len() + 1..).unwrap_or_default();
+        } else {
+            out.push_str("&amp;");
+        }
+    }
+    out.push_str(rest);
+    Ok(out)
 }
 
 fn label(node: Node<'_, '_>) -> String {
@@ -32,7 +80,7 @@ fn resolve(base: &Url, href: &str) -> Option<Url> {
 pub(super) fn read(files: Files) -> Result<Book, EpubError> {
     if let Some(encryption) = files.get("META-INF/encryption.xml") {
         let xml = std::str::from_utf8(encryption).map_err(|_| EpubError::Encrypted)?;
-        let doc = Document::parse(xml).map_err(|_| EpubError::Encrypted)?;
+        let doc = parse(xml).map_err(|_| EpubError::Encrypted)?;
         for data in doc.descendants().filter(|n| n.has_tag_name("EncryptedData")) {
             // Obfuscated embedded fonts don't prevent reading the book in the app font.
             if !data.descendants().any(|n| {
@@ -45,7 +93,8 @@ pub(super) fn read(files: Files) -> Result<Book, EpubError> {
             }
         }
     }
-    let container = Document::parse(text(&files, "META-INF/container.xml")?)?;
+    let container_xml = xml(&files, "META-INF/container.xml")?;
+    let container = parse(&container_xml)?;
     let root = container
         .descendants()
         .find(|n| n.has_tag_name("rootfile"))
@@ -55,7 +104,8 @@ pub(super) fn read(files: Files) -> Result<Book, EpubError> {
         .ok()
         .and_then(|u| resolve(&u, root))
         .ok_or(EpubError::Invalid("bad package path"))?;
-    let opf = Document::parse(text(&files, path(&base))?)?;
+    let opf_xml = xml(&files, path(&base))?;
+    let opf = parse(&opf_xml)?;
     let field = |name: &str| opf.descendants().find(|n| n.has_tag_name(name)).map(label).unwrap_or_default();
     let mut manifest = HashMap::new();
     let mut nav = None;
@@ -86,7 +136,8 @@ pub(super) fn read(files: Files) -> Result<Book, EpubError> {
     let mut toc = Vec::new();
     let index = nav.as_ref().or_else(|| spine.attribute("toc").and_then(|id| manifest.get(id))).or(ncx.as_ref());
     if let Some(url) = index {
-        let doc = Document::parse(text(&files, path(url))?)?;
+        let index_xml = xml(&files, path(url))?;
+        let doc = parse(&index_xml)?;
         let root = doc
             .descendants()
             .find(|n| {
@@ -122,15 +173,15 @@ pub(super) fn read(files: Files) -> Result<Book, EpubError> {
     }
     let mut chapters = Vec::new();
     for (i, url) in urls.into_iter().enumerate() {
-        let source = text(&files, path(url))?;
-        let doc = Document::parse(source)?;
+        let source = xml(&files, path(url))?;
+        let doc = parse(&source)?;
         let title = toc
             .iter()
             .find(|t| t.chapter == i)
             .map(|t| t.title.clone())
             .or_else(|| doc.descendants().find(|n| n.has_tag_name("title") || n.has_tag_name("h1")).map(label))
             .unwrap_or_else(|| format!("Chapter {}", i + 1));
-        let (markdown, anchors) = convert(source, &doc, url, &ids)?;
+        let (markdown, anchors) = convert(&source, &doc, url, &ids)?;
         chapters.push(Chapter { href: path(url).into(), title, markdown, anchors });
     }
     if toc.is_empty() {
@@ -155,7 +206,8 @@ fn convert(
         return Err(EpubError::Invalid("chapter nesting too deep"));
     }
     let mut html = String::new();
-    let mut cursor = 0;
+    // The prolog (declaration, DOCTYPE with its subset) is not content.
+    let mut cursor = doc.root_element().range().start;
     let mut names = Vec::new();
     // Carry ids through conversion, then remove the markers in a single pass.
     const MARK: char = '\u{e000}';
