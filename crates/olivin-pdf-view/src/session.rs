@@ -16,6 +16,18 @@ use olivin_ui::{Appearance, theme};
 use crate::{PdfView, surface};
 
 const CACHE_SIZE: usize = 24;
+// The limits of `Document::render` (`olivin-pdf`, `engine.rs`, `render`); keep them in step.
+const MAX_PIXELS: f32 = 64_000_000.;
+const MAX_SIDE: f32 = 65_535.;
+
+/// The scale to rasterize a page at: the layout scale, or the largest one the engine allows.
+/// The image is stretched to the page's place. 1 % margin: the engine truncates and uses its own floats.
+fn raster_scale(page: Option<&PageInfo>, scale: f32) -> f32 {
+    let Some(page) = page else { return scale };
+    scale
+        .min(0.99 * (MAX_PIXELS / (page.width * page.height)).sqrt())
+        .min(0.99 * MAX_SIDE / page.width.max(page.height))
+}
 
 struct PageData {
     space: PageSpace,
@@ -63,6 +75,8 @@ pub struct Session {
     images: VecDeque<(usize, Arc<RenderImage>)>,
     thumbnails: HashMap<usize, Arc<RenderImage>>,
     requested: BTreeSet<usize>,
+    /// Rasters that could not be made, `(thumbnail, page)`: not tried again until the scale or theme changes.
+    failed: BTreeSet<(bool, usize)>,
     _release: Option<Subscription>,
 }
 
@@ -82,6 +96,9 @@ impl Session {
         self.pages().get(page)?;
         if let Some(image) = self.thumbnails.get(&page) {
             return Some(image.clone());
+        }
+        if self.failed.contains(&(true, page)) {
+            return None;
         }
         self.requested.insert(page);
         self.render_next(cx);
@@ -118,6 +135,7 @@ impl Session {
 
     fn clear_images(&mut self, thumbnails: bool, cx: &mut App) {
         let images = std::mem::take(&mut self.images);
+        self.failed.retain(|&(thumbnail, _)| thumbnail && !thumbnails);
         let thumbs = thumbnails.then(|| std::mem::take(&mut self.thumbnails));
         // During render the current window isn't in App's window list yet.
         cx.defer(move |cx| {
@@ -131,14 +149,19 @@ impl Session {
         if self.document.is_none() {
             return;
         }
-        let missing = self.visible.iter().copied().find(|&page| self.image(page).is_none());
+        let missing = self
+            .visible
+            .iter()
+            .copied()
+            .find(|&page| self.image(page).is_none() && !self.failed.contains(&(false, page)));
         let Some(page) = missing.or_else(|| self.requested.first().copied()) else { return };
         let Some(document) = self.document.take() else { return };
         let thumbnail = missing.is_none();
         let (generation, scale, dark) = (self.generation, self.scale, self.dark);
+        let raster = raster_scale(self.contents.pages.get(page), scale);
         let job = cx.background_spawn(async move {
             let result = catch_unwind(AssertUnwindSafe(|| {
-                let pixels = if thumbnail { document.thumbnail(page, 160) } else { document.render(page, scale) }?;
+                let pixels = if thumbnail { document.thumbnail(page, 160) } else { document.render(page, raster) }?;
                 render_image(pixels, dark)
             }))
             .unwrap_or_else(|_| Err("Could not render PDF page".into()));
@@ -166,11 +189,12 @@ impl Session {
                                 cx.drop_image(old, None);
                             }
                         }
-                        Err(error) => {
-                            view.error = Some(error);
-                            session.document = None;
-                            cx.notify();
-                            return;
+                        // Only this page or thumbnail stays empty; the document and the other pages are fine.
+                        Err(_) => {
+                            if thumbnail {
+                                session.requested.remove(&page);
+                            }
+                            session.failed.insert((thumbnail, page));
                         }
                     }
                     cx.notify();
