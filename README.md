@@ -205,7 +205,9 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
 - **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
   is also an MCP server. The user decides for each agent what it may do. The connection is off until it is
-  switched on in Settings → Agents. The skill in `skills/olivine/` teaches an agent how to use it.
+  switched on in Settings → Agents. An agent can also read a page of the web viewer and act on it: click, fill
+  in, choose, scroll. Each rule for that can name the site it holds for. The skill in `skills/olivine/` teaches
+  an agent how to use it.
 
 Keys (Cmd on macOS, Ctrl elsewhere): N new note, Shift-N new whiteboard, W close tab, 1 to 9 and Alt-Left /
 Alt-Right switch tabs, G graph, Shift-G whole vault or open note in the graph, O quick switcher, P command
@@ -324,5 +326,7 @@ the licence text and the source commit are in `crates/olivin-ui/assets/icons/`. 
 [syntect](https://crates.io/crates/syntect) (MIT) and the syntax definitions it ships. Formulas are typeset by
 [latex-rust](https://crates.io/crates/latex-rust) (MIT OR Apache-2.0) with the font STIX Two Math (SIL Open Font
 License 1.1). Diagrams are drawn by [mermaid-rs-renderer](https://crates.io/crates/mermaid-rs-renderer) (MIT).
+The scripts that let an agent steer a web page come from NotMux (MIT), which ported them from
+[agent-browser](https://github.com/vercel-labs/agent-browser) by Vercel Labs (Apache-2.0); they were changed here.
 `packaging/THIRD-PARTY-NOTICES.md` has their notices. The app icon was painted for Olivine; its prompt and the
 script that makes its sizes are in `assets/app-icon/`.
