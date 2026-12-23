@@ -679,7 +679,7 @@ pub fn rename_property(text: &str, from: &str, to: &str) -> Option<Edit>;
   ends. A note without front matter has no properties.
 - Types, as Obsidian's "Properties" page lists them. A scalar `true` or `false` is a `Checkbox`; a number is a
   `Number`; a date is a `Date`, with a time a `DateTime`; any other scalar is `Text`, without its quotes and with
-  its escapes resolved. A flow list (`[a, b]`) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
+  its escapes resolved. A flow list (`[a, b]`, also over several lines) or a block list (`- a` lines) of scalars is a `List`. The keys `tags`,
   `aliases` and `cssclasses` are always a `List`: a scalar there is a list of one, and `tags: a, b` is the two tags
   `a` and `b`. Everything else is `Other`. A flow list that holds a list or a mapping (`[{a: 1}]`, `[[a, b], c]`, the
   unquoted `[[Link]]`) is `Other`: the reader does not flatten what it cannot give back.
@@ -1225,7 +1225,9 @@ impl Snapshots {
   by a time.
 - Snapshots follow Obsidian's "File recovery": whole copies, at least `every` seconds apart per note, kept for
   `keep` seconds. `take` writes a copy when the newest one of that path is older than `every` seconds (or there is
-  none) and has another text, and says whether it wrote one. Only notes and whiteboards (`.md`, `.canvas`).
+  none) and has another text, and says whether it wrote one. Only notes, whiteboards, bases (`.md`, `.canvas`,
+  `.base`) and the drawings of whiteboards: an `.svg` whose text has `data-olivin-drawing`; another `.svg` is a
+  picture and gets none. `Snapshots::supports(path)` tells it by the name, `Snapshots::keeps(path, text)` for a text.
 - They are kept outside the vault, in a folder the app names (one per vault, below the app's data folder), so a
   vault that is lost or synced takes no snapshots with it and gets none into it. `Snapshots` never writes into a
   vault.
@@ -1760,7 +1762,8 @@ Typeset math, Mermaid diagrams, HTML in the text, a split downward, a property r
 ```rust
 impl Snapshots {
     /// Keeps `text` as a snapshot of `path` taken at `now`, whatever the interval of the settings is.
-    /// `Ok(false)` and nothing written when the newest snapshot of the note holds the same text.
+    /// `Ok(false)` and nothing written when the newest snapshot of the note holds the same text, or when
+    /// `Snapshots::keeps` is false for it. The first is no failure: that text is kept already.
     /// It never replaces a snapshot: when one of the second `now` is there, it takes the next free second.
     pub fn take_forced(&self, path: &VaultPath, text: &str, now: u64) -> Result<bool, VaultError>;
 }
@@ -2612,7 +2615,7 @@ impl Vault {
   | `file:show-in-system` | "Show in system explorer" | `App::reveal_path` (o; one title on every system (c)). |
   | `file:open-default-app` | "Open in default app" | `App::open_with_system` (o). |
   | `file:delete` | "Delete current file" | What "Delete" of the tree does (o: "Manage notes"). |
-  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
+  | `file:duplicate` | "Make a copy of the current file" | A copy beside the file, of any kind and byte for byte, named with the first free number ("Plan 1.md", "Plan 2.md"); the copy opens in a new tab (c). |
   | `file:move` | "Move current file to another folder" | Opens a list of the folders of the vault, the vault folder first as "/", filtered by typing; `enter` moves the file there with the same hooks as a drag in the tree (links, tabs, bookmarks, folds, snapshots) (o: "File explorer", "Move a file or folder"). |
 
 - **The menu of a note,** in this order, with a line between the parts (o: "More options menu"): "Split
@@ -2936,12 +2939,15 @@ New:
   3. the file holds another text (it changed behind the tab, with or without a `Conflict` before): that text is
      kept first as a snapshot (`Snapshots::take_forced`), also when file recovery is off (c: the outside version is
      the user's data); then the text of the tab is written, and the status bar says "<file name> changed on disk;
-     that version is in the file recovery". When the snapshot cannot be taken, nothing is written, the tab stays
-     dirty and the status bar says why;
+     that version is in the file recovery". A text that is the newest snapshot already needs no second one. When
+     the text cannot be kept, nothing is written, the tab stays dirty and the status bar says why. The drawings of
+     a whiteboard (`.svg`) are saved by the same rule;
   4. the file is not there: as before.
   After a write or a reload the base is the text that is now on disk.
 - The link rewrite of a rename or a move writes each note with `replace` against the text it read; a note that
   changed in between is in `failed`, as a note that cannot be written is.
+- A note may start with a byte order mark (U+FEFF): it stays in the file, and the front matter, headings, tags and
+  links are read as if it were not there.
 - Not built: a merge of the two versions; a dialog that asks which version to keep.
 
 ### olivin-ui: the neutral colours of the graph and of the whiteboard follow the theme file
@@ -3735,7 +3741,8 @@ The API is off until the user switches it on: with no file, or `enabled: false`,
 
 ### olivin-agent-api: the endpoint files
 
-A running app with the API on writes `<config dir>/olivin/run/<pid>.json`. It holds no token.
+Every server writes its own file `<config dir>/olivin/run/<pid>-<port>.json`: an app with two windows has two. It
+holds no token. The name is not read: a file `<pid>.json` of an older version is found and cleaned up as well.
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -5950,7 +5957,8 @@ issues read 2026-12-13): continue where they stopped (#99), search (#7, #192), t
 
 - `Book::open(bytes: &[u8]) -> Result<Book, EpubError>`: the ZIP container, `META-INF/container.xml`, the OPF
   package (title, author, language), the spine in reading order, the table of contents from `nav.xhtml` (EPUB 3) or
-  `toc.ncx` (EPUB 2). A damaged or DRM-protected book gives an `EpubError` with a readable message, never a panic.
+  `toc.ncx` (EPUB 2). A `DOCTYPE` and the named entities of HTML (`&nbsp;`) are read; an unknown entity is plain text.
+  A damaged or DRM-protected book gives an `EpubError` with a readable message, never a panic.
 - `Book::chapters() -> &[Chapter]`, `Chapter { href, title, markdown }`: each spine item's XHTML as Markdown
   (headings, paragraphs, emphasis, lists, tables, block quotes, links, pictures; `htmd` is in the lock); links inside
   the book become `#chapter=<index>&anchor=<id>` (chosen); pictures keep their book path.
