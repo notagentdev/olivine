@@ -724,3 +724,60 @@ fn the_public_commands_add_a_lane_archive_completed_and_switch_the_format(cx: &m
     assert_eq!(ui.board().format, BoardFormat::Table);
     assert!(ui.events.borrow().iter().any(|event| matches!(event, KanbanEvent::Changed(_))));
 }
+
+fn texts(board: &Board) -> Vec<&str> {
+    board.lanes[0].cards.iter().map(|c| c.text.as_str()).collect()
+}
+
+#[gpui::test]
+fn an_open_form_follows_its_card_through_an_outside_change(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.double("card-0-0");
+    ui.input("!");
+    let mut outside = sample();
+    ops::add_card(&mut outside, 0, "Brand new from disk".into(), true).unwrap();
+    ui.entity.update(ui.cx, |v, cx| v.set_board(outside, cx));
+    ui.paint();
+    ui.keys("enter");
+    let board = ui.board();
+    assert_eq!(texts(&board), ["Brand new from disk", "Zephyr #gh @[ [x] @{2026-03-16} [rank:: 1]!", "Ant [rank:: 2]"]);
+}
+
+#[gpui::test]
+fn a_form_whose_card_is_gone_closes_writes_nothing_and_shows_the_text(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    ui.double("card-0-0");
+    ui.input("!");
+    let mut outside = sample();
+    ops::delete_card(&mut outside, (0, 0)).unwrap();
+    ui.entity.update(ui.cx, |v, cx| v.set_board(outside.clone(), cx));
+    ui.paint();
+    ui.click("Copy text");
+    assert_eq!(
+        ui.cx.update(|_, app| app.read_from_clipboard().and_then(|item| item.text())).as_deref(),
+        Some("Zephyr #gh @[ [x] @{2026-03-16} [rank:: 1]!")
+    );
+    assert_eq!(ui.board(), outside);
+    assert!(ui.events.borrow().is_empty());
+}
+
+#[gpui::test]
+fn the_card_menu_follows_its_card_and_a_question_about_a_changed_list_closes(cx: &mut TestAppContext) {
+    let mut ui = open(sample(), Settings::default(), cx);
+    let p = ui.center("card-0-0");
+    ui.cx.simulate_mouse_down(p, MouseButton::Right, Modifiers::none());
+    ui.cx.simulate_mouse_up(p, MouseButton::Right, Modifiers::none());
+    ui.paint();
+    let mut outside = sample();
+    ops::add_card(&mut outside, 0, "Brand new from disk".into(), true).unwrap();
+    ui.entity.update(ui.cx, |v, cx| v.set_board(outside.clone(), cx));
+    ui.paint();
+    ui.click("Delete card");
+    assert_eq!(texts(&ui.board()), ["Brand new from disk", "Ant [rank:: 2]"]);
+    ui.lane_menu("Delete list");
+    ops::add_card(&mut outside, 0, "Another one".into(), true).unwrap();
+    ui.entity.update(ui.cx, |v, cx| v.set_board(outside.clone(), cx));
+    ui.paint();
+    assert!(ui.cx.update(|_, cx| ui.entity.read(cx).board_state.menu.is_none()));
+    assert_eq!(ui.board(), outside);
+}

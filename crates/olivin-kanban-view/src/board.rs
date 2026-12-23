@@ -4,7 +4,7 @@ use chrono::{Datelike, Days, Local, Months, NaiveDate, NaiveTime};
 use gpui::{prelude::*, *};
 use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_kanban::{
-    BoardFormat, Card, Lane,
+    Board, BoardFormat, Card, Lane,
     ops::{self, Address, Side},
     projection::{self, CardFacts},
     settings::{self, InsertionMethod, MetadataPosition, NewLineTrigger, Settings, Swimlanes, TagAction},
@@ -34,6 +34,8 @@ pub struct State {
     hovered: Option<(Address, olivin_editor::HoveredLink)>,
     new_tab: bool,
     started: bool,
+    /// The text of a form whose card or list an outside change took away, shown by [`Menu::Lost`].
+    lost: String,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -64,6 +66,7 @@ enum Menu {
     Lane(usize),
     Card(Address),
     Confirm(Destructive),
+    Lost,
 }
 #[derive(Clone, Copy)]
 enum Destructive {
@@ -116,6 +119,29 @@ fn card_at(view: &KanbanView, at: Address) -> Option<&Card> {
 fn project(card: &Card, s: &Settings) -> CardFacts {
     projection::facts(card, &s.date_trigger, &s.time_trigger)
 }
+fn lane_text(lane: &Lane) -> String {
+    lane.wip_limit.map_or_else(|| lane.title.clone(), |n| format!("{} ({n})", lane.title))
+}
+/// The only item of `items`, or `None` when there is none or more than one.
+fn only<T>(mut items: impl Iterator<Item = T>) -> Option<T> {
+    let first = items.next()?;
+    items.next().is_none().then_some(first)
+}
+/// Where the card at `at` of `old` is in `new`: the one card equal to it.
+fn follow_card(old: &Board, new: &Board, at: Address) -> Option<Address> {
+    let card = old.lanes.get(at.0)?.cards.get(at.1)?;
+    only(
+        new.lanes.iter().enumerate().flat_map(|(i, lane)| {
+            lane.cards.iter().enumerate().filter(move |(_, c)| *c == card).map(move |(j, _)| (i, j))
+        }),
+    )
+}
+/// Where lane `i` of `old` is in `new`: the one lane with its title, or equal to it in all when `whole`.
+fn follow_lane(old: &Board, new: &Board, i: usize, whole: bool) -> Option<usize> {
+    let lane = old.lanes.get(i)?;
+    only(new.lanes.iter().enumerate().filter(|(_, l)| if whole { *l == lane } else { l.title == lane.title }))
+        .map(|(k, _)| k)
+}
 
 impl KanbanView {
     pub(crate) fn completion_date(&self) -> Option<NaiveDate> {
@@ -139,7 +165,7 @@ impl KanbanView {
             Target::Lane(i) => {
                 let Some(lane) = self.board.lanes.get(i) else { return };
                 complete = lane.complete;
-                lane.wip_limit.map_or_else(|| lane.title.clone(), |n| format!("{} ({n})", lane.title))
+                lane_text(lane)
             }
             Target::Card(at) => card_at(self, at).map(|c| c.text.clone()).unwrap_or_default(),
             _ => String::new(),
@@ -219,6 +245,60 @@ impl KanbanView {
             if repeat && let Target::NewLane(i) = target {
                 self.start(Target::NewLane(i + 1), window, cx);
             }
+        }
+    }
+
+    /// After an outside change from `old`: the form, the menu and a pending question follow their card or list
+    /// when it is found again without doubt, else they close and write nothing. Typed text that is closed so is shown.
+    pub(crate) fn follow(&mut self, old: &Board, cx: &mut Context<Self>) {
+        let new = &self.board;
+        let state = &mut self.board_state;
+        state.menu = match state.menu {
+            Some(Menu::Lane(i)) => follow_lane(old, new, i, false).map(Menu::Lane),
+            Some(Menu::Card(at)) => follow_card(old, new, at).map(Menu::Card),
+            // A question about a list holds only while the list is unchanged.
+            Some(Menu::Confirm(Destructive::Cards(i))) => {
+                follow_lane(old, new, i, true).map(|i| Menu::Confirm(Destructive::Cards(i)))
+            }
+            Some(Menu::Confirm(Destructive::Archive(i))) => {
+                follow_lane(old, new, i, true).map(|i| Menu::Confirm(Destructive::Archive(i)))
+            }
+            Some(Menu::Confirm(Destructive::Delete(i))) => {
+                follow_lane(old, new, i, true).map(|i| Menu::Confirm(Destructive::Delete(i)))
+            }
+            menu => menu,
+        };
+        let Some(form) = &mut state.form else { return };
+        let (target, before) = match form.target {
+            Target::Card(at) => (
+                follow_card(old, new, at).map(Target::Card),
+                old.lanes.get(at.0).and_then(|l| l.cards.get(at.1)).map(|c| c.text.clone()),
+            ),
+            Target::Lane(i) => (follow_lane(old, new, i, false).map(Target::Lane), old.lanes.get(i).map(lane_text)),
+            Target::NewLane(i) => {
+                let at = if i == old.lanes.len() { Some(new.lanes.len()) } else { follow_lane(old, new, i, false) };
+                (at.map(Target::NewLane), None)
+            }
+            Target::NewCard((i, j)) => {
+                let end = old.lanes.get(i).map(|l| l.cards.len());
+                let at = if j == 0 || Some(j) == end {
+                    follow_lane(old, new, i, false)
+                        .and_then(|k| Some((k, if j == 0 { 0 } else { new.lanes.get(k)?.cards.len() })))
+                } else {
+                    follow_card(old, new, (i, j))
+                };
+                (at.map(Target::NewCard), None)
+            }
+        };
+        if let Some(target) = target {
+            form.target = target;
+            return;
+        }
+        let text = form.editor.read(cx).text().trim().to_owned();
+        state.form = None;
+        if !text.is_empty() && Some(&text) != before.as_ref() {
+            state.lost = text;
+            state.menu = Some(Menu::Lost);
         }
     }
 
@@ -507,6 +587,15 @@ fn menu_element(view: &KanbanView, menu: Menu, cx: &mut Context<KanbanView>) -> 
                         })),
                 );
             }
+        }
+        Menu::Lost => {
+            let text = view.board_state.lost.clone();
+            list = list
+                .child("The card or list changed outside this view. Your text was not saved:")
+                .child(div().p(px(6.)).text_color(theme(cx).text_muted).child(text.clone()))
+                .child(option("Copy text", cx, move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                }));
         }
         Menu::Confirm(action) => {
             list = list

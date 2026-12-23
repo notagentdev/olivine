@@ -65,7 +65,10 @@ impl KanbanView {
 
     /// A change from outside (the file changed on disk).
     pub fn set_board(&mut self, board: Board, cx: &mut Context<Self>) {
-        self.board = board;
+        if self.board != board {
+            let old = std::mem::replace(&mut self.board, board);
+            self.follow(&old, cx);
+        }
         cx.notify();
     }
 
