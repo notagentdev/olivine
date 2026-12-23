@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use olivin_core::Edit;
 
-use crate::{NoteLine, NoteLineKind, bom_len, front_matter_end, split_lines};
+use crate::{NoteLine, NoteLineKind, bom_len, flow_lines, front_matter_end, split_lines};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PropertyValue {
@@ -209,6 +209,17 @@ fn value(key: &str, first: &str, rest: &str) -> PropertyValue {
         if let Some(items) = items {
             return PropertyValue::List(items);
         }
+    }
+    if first.starts_with('[')
+        && !lines.is_empty()
+        && let Some((joined, used)) = flow_lines(first.lines().chain(rest.lines()))
+        && used > 0
+        && rest.lines().skip(used).all(|l| l.trim().is_empty() || l.trim_start().starts_with('#'))
+    {
+        return match flow(&joined) {
+            Some(Ok(items)) => PropertyValue::List(items),
+            _ => PropertyValue::Other(format!("{raw}{rest}")),
+        };
     }
     if !lines.is_empty() || first.starts_with(['{', '|', '>', '&', '*', '!']) {
         return PropertyValue::Other(format!("{raw}{rest}"));

@@ -71,3 +71,55 @@ fn setting_into_a_note_without_front_matter_writes_after_the_mark() {
     let only = format!("{BOM}---\na: 1\n---\nbody");
     assert_eq!(remove_property(&only, "a").expect("remove").apply(&only).expect("apply"), format!("{BOM}body"));
 }
+
+#[test]
+fn a_flow_list_over_several_lines_is_read_like_one_line() {
+    let lists = ["[a,\n  b]", "[\n  a,\n  b\n]", "[a, # first\n  # a comment\n  \"b\"\n]", "[ 'a',\n\n  \"b\" ] "];
+    for list in lists {
+        for nl in ["\n", "\r\n"] {
+            let list = list.replace('\n', nl);
+            let text = format!("---{nl}tags: {list}{nl}aliases: {list}{nl}title: T{nl}---{nl}");
+            let note = parse(&text);
+            assert_eq!((&note.tags, &note.aliases), (&vec!["a".into(), "b".into()], &vec!["a".into(), "b".into()]));
+            assert_eq!(note.title.as_deref(), Some("T"));
+            let props = properties(&text);
+            assert_eq!(props[0].value, V::List(vec!["a".into(), "b".into()]), "{list:?}");
+            assert_eq!(props.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn an_unclosed_flow_list_has_no_junk_tags() {
+    for text in ["---\ntags: [a,\n---\n", "---\ntags: [a,\n  b\n---\n", "---\ntags: [\ntitle: T\n---\n"] {
+        assert!(parse(text).tags.is_empty(), "{text:?}");
+        assert!(rename_tag(text, "a", "z").is_empty());
+        assert!(remove_tag(text, "a").is_empty());
+    }
+}
+
+#[test]
+fn rename_and_remove_work_inside_a_flow_list_over_several_lines() {
+    for nl in ["\n", "\r\n"] {
+        for lead in ["", BOM] {
+            let text = format!("{lead}---{nl}tags: [a, # c ]{nl}  \"b\",{nl}  'c'{nl}]{nl}x: 1{nl}---{nl}#b");
+            let edits = rename_tag(&text, "b", "z");
+            assert_eq!(edits[0].range.len(), 1);
+            assert_eq!(text.get(edits[0].range.clone()), Some("b"));
+            assert_eq!(
+                apply(&text, edits),
+                format!("{lead}---{nl}tags: [a, # c ]{nl}  \"z\",{nl}  'c'{nl}]{nl}x: 1{nl}---{nl}#z")
+            );
+            assert_eq!(
+                apply(&text, remove_tag(&text, "b")),
+                format!("{lead}---{nl}tags: [a, # c ]{nl}  'c'{nl}]{nl}x: 1{nl}---{nl}")
+            );
+            assert_eq!(
+                apply(&text, remove_tag(&text, "c")),
+                format!("{lead}---{nl}tags: [a, # c ]{nl}  \"b\"{nl}]{nl}x: 1{nl}---{nl}#b")
+            );
+        }
+    }
+    let all = "---\ntags: [\n  a\n]\n---\n";
+    assert_eq!(apply(all, remove_tag(all, "a")), "---\ntags: [\n  ]\n---\n");
+}
