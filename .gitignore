@@ -3,5 +3,6 @@
 /.orchestrator/
 .DS_Store
 /assets/app-icon-candidates/
-# Third-party projects cloned for local study only (Logseq is AGPL-3.0): never committed, never copied from.
+# Third-party projects cloned for local study: never committed. Logseq is AGPL-3.0: never copied from.
+# Pi with Pi Roam (reference/pi) is MIT: what is taken from it is named in packaging/THIRD-PARTY-NOTICES.md.
 /reference/
