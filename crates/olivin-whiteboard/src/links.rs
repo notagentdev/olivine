@@ -7,10 +7,10 @@
 
 use std::collections::HashMap;
 
-use olivin_canvas::{CanvasDoc, End, History, Side};
+use olivin_canvas::{CanvasDoc, Edge, End, History, Side};
 use olivin_core::{Rect, Vec2};
 
-use crate::edge::{self, Curve};
+use crate::edge::{self, Line};
 use crate::interact::{self, Drag, Edit, HANDLE_SIZE, NEW_CARD};
 use crate::{LABEL_PATCH, LABEL_SIZE, LINE_HEIGHT};
 
@@ -26,8 +26,6 @@ const LABEL_FIELD: f32 = 80.0;
 /// text instead of its shape, so a wide or a narrow script is slightly off;
 /// upgrade when a label must be hit exactly.
 const CHAR_SHARE: f32 = 0.6;
-/// How many straight steps the curve is walked in to find its distance.
-const SAMPLES: usize = 24;
 
 /// Which end of a link a handle moves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,12 +69,11 @@ pub fn under(doc: &CanvasDoc, point: Vec2, zoom: f32) -> Option<String> {
         if around(&cards, &link.from_node, &link.to_node, near).is_none_or(|box_| !box_.contains(point)) {
             continue;
         }
-        let Some(curve) = curve(doc, &link.id) else {
+        let Some(line) = line_of(doc, link) else {
             continue;
         };
-        let on_label =
-            link.label.as_deref().is_some_and(|label| label_box(curve.middle(), label, zoom).contains(point));
-        let away = if on_label { 0.0 } else { distance(curve, point) * zoom };
+        let on_label = link.label.as_deref().is_some_and(|label| label_box(line.middle(), label, zoom).contains(point));
+        let away = if on_label { 0.0 } else { line.distance(point) * zoom };
         if away > GRAB {
             continue;
         }
@@ -97,10 +94,10 @@ pub fn handle_at(doc: &CanvasDoc, point: Vec2, zoom: f32) -> Option<(String, Lin
         if around(&cards, &link.from_node, &link.to_node, reach).is_none_or(|box_| !box_.contains(point)) {
             continue;
         }
-        let Some(curve) = curve(doc, &link.id) else {
+        let Some(line) = line_of(doc, link) else {
             continue;
         };
-        for (end, at) in [(LinkEnd::Start, curve.start), (LinkEnd::Finish, curve.end)] {
+        for (end, at) in [(LinkEnd::Start, line.start), (LinkEnd::Finish, line.end)] {
             let away = (at - point).length();
             if away > reach {
                 continue;
@@ -113,16 +110,23 @@ pub fn handle_at(doc: &CanvasDoc, point: Vec2, zoom: f32) -> Option<(String, Lin
     nearest.map(|(_, id, end)| (id, end))
 }
 
-/// The curve of the link `id`, if both of its cards are there.
-pub fn curve(doc: &CanvasDoc, id: &str) -> Option<Curve> {
-    let link = doc.edges.iter().find(|link| link.id == id)?;
-    let (start, from_side, end, to_side) = doc.edge_route(link)?;
-    Some(edge::curve(start, from_side, end, to_side))
+/// The line of the link `id`, if both of its cards are there.
+pub fn line(doc: &CanvasDoc, id: &str) -> Option<Line> {
+    line_of(doc, doc.edges.iter().find(|link| link.id == id)?)
+}
+
+/// The line of `link` the way it takes, if both of its cards are there and
+/// shown.
+pub fn line_of(doc: &CanvasDoc, link: &Edge) -> Option<Line> {
+    let (_, from_side, _, to_side) = doc.edge_route(link)?;
+    let from = doc.node(&link.from_node)?.rect();
+    let to = doc.node(&link.to_node)?.rect();
+    Some(edge::route(link.way(), from, from_side, to, to_side))
 }
 
 /// The middle of the link `id`, where its label and its field go.
 pub fn middle(doc: &CanvasDoc, id: &str) -> Option<Vec2> {
-    Some(curve(doc, id)?.middle())
+    Some(line(doc, id)?.middle())
 }
 
 /// The size of the label patch of `label`, in view pixels.
@@ -142,18 +146,6 @@ pub fn label_box(middle: Vec2, label: &str, zoom: f32) -> Rect {
     Rect::from_center_size(middle, label_size(label) / zoom.max(0.01))
 }
 
-/// How far `point` lies from `curve`, in world units.
-pub fn distance(curve: Curve, point: Vec2) -> f32 {
-    let mut nearest = f32::INFINITY;
-    let mut from = curve.start;
-    for step in 1..=SAMPLES {
-        let to = along(curve, step as f32 / SAMPLES as f32);
-        nearest = nearest.min(segment(from, to, point));
-        from = to;
-    }
-    nearest
-}
-
 /// One undo step taking away every selected link with every selected card and
 /// the links that hung on it. False when nothing changed.
 pub fn delete(doc: &mut CanvasDoc, nodes: &mut Vec<String>, links: &mut Vec<String>, history: &mut History) -> bool {
@@ -171,13 +163,13 @@ pub fn delete(doc: &mut CanvasDoc, nodes: &mut Vec<String>, links: &mut Vec<Stri
     record(history, doc, before)
 }
 
-/// A port drag released on the empty board leaves a card there, linked to the
-/// port it came from: the new card's middle at `world`. Both are one undo step.
-pub fn drop_card(doc: &mut CanvasDoc, history: &mut History, drag: &Drag, world: Vec2) -> Option<Edit> {
+/// A link drag released on the empty board leaves a card there, linked from
+/// where it began: the new card's middle at `world`. Both are one undo step.
+pub fn drop_card(doc: &mut CanvasDoc, history: &mut History, drag: &Drag, world: Vec2, zoom: f32) -> Option<Edit> {
     let Drag::Connect { from, side, .. } = drag else {
         return None;
     };
-    if doc.node_at(world).is_some() {
+    if interact::end_at(doc, world, zoom).is_some() {
         return None;
     }
     let before = doc.clone();
@@ -186,7 +178,7 @@ pub fn drop_card(doc: &mut CanvasDoc, history: &mut History, drag: &Drag, world:
     if let Some(id) = doc.add_edge(from, &card)
         && let Some(link) = doc.edges.iter_mut().find(|link| link.id == id)
     {
-        link.from_side = Some(*side);
+        link.from_side = *side;
     }
     history.record(&before);
     Some(Edit { id: card, before: String::new() })
@@ -237,19 +229,58 @@ pub fn move_end(
 /// The direction of the selected links: their own when they all agree, `None`
 /// when they differ or nothing is selected.
 pub fn direction(doc: &CanvasDoc, links: &[String]) -> Option<LinkDirection> {
-    let mut found: Option<LinkDirection> = None;
-    for id in links {
-        let Some(link) = doc.edges.iter().find(|link| &link.id == id) else {
-            continue;
-        };
-        let one = direction_of(link);
-        match found {
+    common(doc, links, direction_of)
+}
+
+/// What `read` gives for every selected link, when they all agree; `None` when
+/// they differ or nothing is selected.
+pub fn common<T: PartialEq>(doc: &CanvasDoc, links: &[String], read: impl Fn(&Edge) -> T) -> Option<T> {
+    let mut found: Option<T> = None;
+    for link in doc.edges.iter().filter(|link| links.contains(&link.id)) {
+        let one = read(link);
+        match &found {
             None => found = Some(one),
-            Some(other) if other != one => return None,
+            Some(other) if *other != one => return None,
             Some(_) => {}
         }
     }
     found
+}
+
+/// Changes every selected link by `change`, as one undo step. False when none
+/// of them changed.
+pub fn restyle(
+    doc: &mut CanvasDoc,
+    history: &mut History,
+    links: &[String],
+    change: impl Fn(&mut Edge) -> bool,
+) -> bool {
+    let before = doc.clone();
+    for link in doc.edges.iter_mut().filter(|link| links.contains(&link.id)) {
+        change(link);
+    }
+    record(history, doc, before)
+}
+
+/// Links each card of `nodes` with the next one, in their order, as one undo
+/// step; a link that is there already in that direction is not made twice.
+/// False when nothing was made.
+pub fn connect_all(doc: &mut CanvasDoc, history: &mut History, nodes: &[String]) -> bool {
+    let before = doc.clone();
+    for pair in nodes.windows(2) {
+        let [from, to] = pair else {
+            continue;
+        };
+        if find(doc, from, to).is_none() {
+            doc.add_edge(from, to);
+        }
+    }
+    record(history, doc, before)
+}
+
+/// The link from `from` to `to`, in that direction, if there is one.
+pub fn find(doc: &CanvasDoc, from: &str, to: &str) -> Option<String> {
+    doc.edges.iter().find(|link| link.from_node == from && link.to_node == to).map(|link| link.id.clone())
 }
 
 /// Gives every selected link `direction`, as one undo step. False when they
@@ -371,28 +402,6 @@ fn around(cards: &HashMap<&str, Rect>, from: &str, to: &str, near: f32) -> Optio
     Some(box_.expand((box_.max - box_.min).length() * 0.5 + near))
 }
 
-/// The point of `curve` at `t`.
-fn along(curve: Curve, t: f32) -> Vec2 {
-    let left = 1.0 - t;
-    curve.start * (left * left * left)
-        + curve.control_a * (3.0 * left * left * t)
-        + curve.control_b * (3.0 * left * t * t)
-        + curve.end * (t * t * t)
-}
-
-/// How far `point` lies from the straight line from `a` to `b`.
-fn segment(a: Vec2, b: Vec2, point: Vec2) -> f32 {
-    let along = b - a;
-    let length = along.length_squared();
-    let t = if length > 0.0 {
-        let to = point - a;
-        ((to.x * along.x + to.y * along.y) / length).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (point - (a + along * t)).length()
-}
-
 /// Records the state before a change, unless there was no change. True when
 /// the document changed.
 pub(crate) fn record(history: &mut History, doc: &CanvasDoc, before: CanvasDoc) -> bool {
@@ -443,12 +452,20 @@ mod tests {
 
     #[test]
     fn a_collapsed_segment_is_a_point() {
-        assert_eq!(segment(Vec2::ZERO, Vec2::ZERO, Vec2::new(3., 4.)), 5.);
+        assert_eq!(edge::segment(Vec2::ZERO, Vec2::ZERO, Vec2::new(3., 4.)), 5.);
+    }
+
+    /// The point of the curve at `t`.
+    fn along(curve: &Line, t: f32) -> Vec2 {
+        let edge::Bend::Curve(a, b) = curve.bend else {
+            panic!("a curve");
+        };
+        edge::bezier(curve.start, a, b, curve.end, t)
     }
 
     /// The point of the curve at `t`, moved `view_pixels` to the side of the
     /// curve at `zoom`.
-    fn beside(curve: Curve, t: f32, view_pixels: f32, zoom: f32) -> Vec2 {
+    fn beside(curve: &Line, t: f32, view_pixels: f32, zoom: f32) -> Vec2 {
         let point = along(curve, t);
         let step = 0.01;
         let ahead = along(curve, (t + step).min(1.0));
@@ -461,23 +478,23 @@ mod tests {
     #[test]
     fn a_point_on_the_curve_is_no_distance_from_it() {
         let (doc, _, link) = board();
-        let curve = curve(&doc, &link).expect("a curve between the two cards");
+        let curve = line(&doc, &link).expect("a curve between the two cards");
         let middle = curve.middle();
         assert!((middle - Vec2::new(250.0, 200.0)).length() < 1e-3, "{middle:?}");
         for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
-            assert!(distance(curve, along(curve, t)) < 0.5, "{t} lies on the curve");
+            assert!(curve.distance(along(&curve, t)) < 0.5, "{t} lies on the curve");
         }
     }
 
     #[test]
     fn a_press_up_to_six_view_pixels_from_the_curve_hits_its_link() {
         let (doc, _, link) = board();
-        let curve = curve(&doc, &link).expect("a curve between the two cards");
+        let curve = line(&doc, &link).expect("a curve between the two cards");
         for zoom in [0.5, 1.0, 2.0] {
             for t in [0.25, 0.5, 0.75] {
-                let near = beside(curve, t, 5.0, zoom);
+                let near = beside(&curve, t, 5.0, zoom);
                 assert_eq!(under(&doc, near, zoom).as_deref(), Some(link.as_str()), "5px at zoom {zoom}");
-                let far = beside(curve, t, 7.0, zoom);
+                let far = beside(&curve, t, 7.0, zoom);
                 assert_eq!(under(&doc, far, zoom), None, "7px at zoom {zoom}");
             }
         }
@@ -510,7 +527,7 @@ mod tests {
     #[test]
     fn a_handle_sits_on_each_end_of_the_link() {
         let (doc, _, link) = board();
-        let curve = curve(&doc, &link).expect("a curve between the two cards");
+        let curve = line(&doc, &link).expect("a curve between the two cards");
         let start = handle_at(&doc, curve.start, 1.0);
         assert_eq!(start.as_ref().map(|(id, end)| (id.as_str(), *end)), Some((link.as_str(), LinkEnd::Start)));
         let finish = handle_at(&doc, curve.end, 1.0);
@@ -592,7 +609,7 @@ mod tests {
             }
         }
         assert_eq!(doc.edges.len(), 2000);
-        let curve = doc.edges.first().and_then(|edge| curve(&doc, &edge.id));
+        let curve = doc.edges.first().and_then(|edge| line(&doc, &edge.id));
         let somewhere = curve.map_or(Vec2::new(150.0, 50.0), |curve| curve.middle());
         let start = std::time::Instant::now();
         let found = under(&doc, somewhere, 1.0);

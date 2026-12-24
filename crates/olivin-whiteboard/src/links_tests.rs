@@ -661,13 +661,13 @@ fn the_handle_at_an_end_of_a_link_is_ten_view_pixels_at_every_zoom(_cx: &mut Tes
     for zoom in [0.5, 1.0, 2.0] {
         let near = finish + Vec2::new(0.0, 4.0 / zoom);
         assert_eq!(
-            interact::target(&doc, &[], near, zoom),
+            interact::target(&doc, &[], None, near, zoom),
             interact::Target::LinkEnd(link.clone(), crate::links::LinkEnd::Finish),
             "four view pixels from the end is on its handle at zoom {zoom}"
         );
         let far = finish + Vec2::new(0.0, 7.0 / zoom);
         assert!(
-            !matches!(interact::target(&doc, &[], far, zoom), interact::Target::LinkEnd(..)),
+            !matches!(interact::target(&doc, &[], None, far, zoom), interact::Target::LinkEnd(..)),
             "seven view pixels from it is not, at zoom {zoom}"
         );
     }

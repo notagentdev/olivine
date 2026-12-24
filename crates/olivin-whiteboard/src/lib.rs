@@ -41,7 +41,7 @@ use gpui::{
     MouseUpEvent, Path, PathBuilder, Pixels, Point, RenderImage, Rgba, ScrollWheelEvent, SharedString, TextAlign,
     TextRun, Window, WrappedLine, actions, canvas, div, point, prelude::*, px, quad, rgb, size, transparent_black,
 };
-use olivin_canvas::{CanvasDoc, End, History, Node, NodeType, Side};
+use olivin_canvas::{CanvasDoc, Dash, End, History, Node, NodeType, Side, Way};
 use olivin_core::{Camera, Rect, Vec2};
 use olivin_editor::Editor;
 use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme, to_point, to_vec2};
@@ -122,6 +122,10 @@ const MAX_SHAPES: usize = 512;
 const TEXT_HEAD: usize = 2000;
 /// A card stays the hovered one this far around it, in view pixels: its ports and marks stand outside of it.
 const HOVER_REACH: f32 = 56.0;
+/// The outline of the card a link would end at stands this far outside it, in view pixels.
+const AIM_GAP: f32 = 3.0;
+/// The width of that outline, in view pixels.
+const AIM_WIDTH: f32 = 2.0;
 /// How much of the accent colour a selection box shows.
 const BOX_ALPHA: f32 = 0.1;
 
@@ -195,6 +199,8 @@ pub struct WhiteboardView {
     hover: Option<String>,
     /// The card under the pointer or beside it, which shows its ports and marks.
     hover_card: Option<String>,
+    /// The port under the pointer, which is drawn larger.
+    hot_port: Option<(String, Side)>,
     settings: BoardSettings,
     /// The panel of a control that stands open, if any.
     panel: Option<controls::Panel>,
@@ -320,6 +326,7 @@ impl WhiteboardView {
             ink: Default::default(),
             mind: Default::default(),
             hover_card: None,
+            hot_port: None,
             drawing_folder: None,
             drawing_target: None,
             history: History::new(),
@@ -606,6 +613,44 @@ impl WhiteboardView {
         }
     }
 
+    /// Gives every selected link the stroke `dash`, as one undo step.
+    pub fn set_link_dash(&mut self, dash: Dash, cx: &mut Context<Self>) {
+        self.restyle_links(|link| link.set_dash(dash), cx);
+    }
+
+    /// Sends every selected link the way `way`, as one undo step.
+    pub fn set_link_way(&mut self, way: Way, cx: &mut Context<Self>) {
+        self.restyle_links(|link| link.set_way(way), cx);
+    }
+
+    fn restyle_links(&mut self, change: impl Fn(&mut olivin_canvas::Edge) -> bool, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if links::restyle(&mut self.doc, &mut self.history, &self.links, change) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// Links each selected card with the next one, in the order they were
+    /// selected, as one undo step.
+    pub fn connect_selection(&mut self, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        if links::connect_all(&mut self.doc, &mut self.history, &self.selected) {
+            cx.emit(WhiteboardEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// The card whose ports show because the pointer is over it: only for the
+    /// tool "Select" on a board that may change.
+    fn port_card(&self) -> Option<String> {
+        self.hover_card.clone().filter(|_| !self.locked() && self.tool == Tool::Select)
+    }
+
     /// Gives every selected card and link `color`: `None` takes the colour
     /// away, `"1"` to `"6"` is a preset of the theme, `"#rrggbb"` a colour of
     /// its own, and any other text changes nothing.
@@ -819,6 +864,15 @@ impl WhiteboardView {
                     return;
                 }
             }
+            // A drag from anywhere on a card draws a link; the empty board does nothing.
+            Tool::Connector => {
+                if let Some(id) = self.doc.node_at(world).map(|node| node.id.clone()) {
+                    self.drag = interact::connect_from(&self.doc, &id, world);
+                    self.links.clear();
+                    cx.notify();
+                }
+                return;
+            }
             Tool::MindMap => return self.mind_press(world, window, cx),
             Tool::Shape(shape) => return self.shape_press(shape, world, cx),
             _ => return self.start_drawing(world, cx),
@@ -897,10 +951,13 @@ impl WhiteboardView {
         let was = self.selected.clone();
         let was_links = self.links.clone();
         let shift = event.modifiers.shift;
+        // The card under the press shows its ports, moved to or not.
+        self.hover(event.position, cx);
+        let hover = self.port_card();
         // A read-only board still selects and still draws a box; it changes
         // nothing else, and a press on a handle starts no resize.
         self.drag = if locked {
-            match interact::target(&self.doc, &self.selected, world, camera.zoom) {
+            match interact::target(&self.doc, &self.selected, None, world, camera.zoom) {
                 interact::Target::Node(id) => {
                     select::card_press(&mut self.selected, &id, shift);
                     None
@@ -912,12 +969,12 @@ impl WhiteboardView {
                     Some(interact::Drag::Link(id))
                 }
                 interact::Target::Background => {
-                    interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
+                    interact::press(&mut self.doc, &mut self.selected, None, camera, viewport, view, shift)
                 }
-                interact::Target::Resize(_) | interact::Target::Port(_) | interact::Target::LinkEnd(..) => None,
+                interact::Target::Resize(_) | interact::Target::Port(..) | interact::Target::LinkEnd(..) => None,
             }
         } else {
-            interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
+            interact::press(&mut self.doc, &mut self.selected, hover.as_deref(), camera, viewport, view, shift)
         };
         if let Some(interact::Drag::Move { ids, .. }) = self.drag.as_mut() {
             mind::with_branches(&self.doc, ids);
@@ -990,7 +1047,9 @@ impl WhiteboardView {
         let world = camera.view_to_world(self.view_at(position), self.viewport());
         let reach = HOVER_REACH / camera.zoom;
         let near = |id: &String| self.doc.node(id).is_some_and(|node| node.rect().expand(reach).contains(world));
-        let card = self.doc.node_at(world).map(|node| node.id.clone()).or_else(|| self.hover_card.clone().filter(near));
+        // A port stands half outside its card: near one, the card is the one under the pointer.
+        let under = interact::end_at(&self.doc, world, camera.zoom).map(|(id, _)| id);
+        let card = under.or_else(|| self.hover_card.clone().filter(near));
         if self.hover_card != card {
             self.hover_card = card;
             cx.notify();
@@ -1000,7 +1059,17 @@ impl WhiteboardView {
             self.hovered_pdf = pdf;
             cx.notify();
         }
-        let cursor = match interact::target(&self.doc, &self.selected, world, camera.zoom) {
+        let target = interact::target(&self.doc, &self.selected, self.port_card().as_deref(), world, camera.zoom);
+        let hot = match &target {
+            interact::Target::Port(id, side) if !self.locked() => Some((id.clone(), *side)),
+            _ => None,
+        };
+        if self.hot_port != hot {
+            self.hot_port = hot;
+            cx.notify();
+        }
+        let cursor = match target {
+            _ if self.tool == Tool::Connector => CursorStyle::Crosshair,
             interact::Target::Resize(handle) => resize_cursor(handle),
             _ => CursorStyle::Arrow,
         };
@@ -1060,15 +1129,31 @@ impl WhiteboardView {
             return;
         }
         let world = camera.view_to_world(view, viewport);
-        // A port drag let go of on the empty board leaves a card there, linked
-        // to the port, ready to be written. A read-only board leaves none.
+        // A link drag let go of on the empty board leaves a card there, linked
+        // from where it began, ready to be written. A read-only board leaves none.
         if !self.locked()
-            && let Some(edit) = links::drop_card(&mut self.doc, &mut self.history, &drag, world)
+            && let Some(edit) = links::drop_card(&mut self.doc, &mut self.history, &drag, world, camera.zoom)
         {
             self.selected = vec![edit.id.clone()];
             self.links.clear();
             cx.emit(WhiteboardEvent::Changed);
             self.begin_edit(edit, window, cx);
+            return;
+        }
+        // Let go on a card: a link to it, or the one there already, selected.
+        if let interact::Drag::Connect { from, side, .. } = &drag {
+            if !self.locked()
+                && let Some((id, made)) =
+                    interact::connect(&mut self.doc, &mut self.history, from, *side, world, camera.zoom)
+            {
+                if made {
+                    cx.emit(WhiteboardEvent::Changed);
+                } else {
+                    self.selected.clear();
+                    self.links = vec![id];
+                }
+            }
+            cx.notify();
             return;
         }
         let preview = drag.preview().is_some();
@@ -1234,7 +1319,14 @@ impl Render for WhiteboardView {
         });
         let label_links = self.links.clone();
         let hover = self.hover.clone();
-        let hover_card = self.hover_card.clone().filter(|_| !self.locked() && self.tool == Tool::Select);
+        let hover_card = self.port_card();
+        let hot_port = self.hot_port.clone();
+        let aim = match self.drag.as_ref() {
+            Some(interact::Drag::Connect { from, cursor, .. }) => {
+                interact::end_at(&self.doc, *cursor, self.camera().zoom).filter(|(id, _)| id != from)
+            }
+            _ => None,
+        };
         let editing_label = self.label_edit.as_ref().map(|label| label.edge.clone());
         let label = self.label_area().and_then(|area| {
             let label = self.label_edit.as_ref()?;
@@ -1307,6 +1399,8 @@ impl Render for WhiteboardView {
                             links: label_links,
                             hover,
                             hover_card,
+                            hot_port,
+                            aim,
                             editing_label,
                             box_,
                             guides,
@@ -1389,6 +1483,20 @@ fn fit(doc: &CanvasDoc, viewport: Vec2) -> Camera {
     };
     camera.fit(world, viewport, FIT_PADDING);
     camera
+}
+
+/// The dash array of a stroke, in view pixels, so it looks the same at every
+/// zoom; `None` for a solid line.
+///
+/// shortcut: gpui's path builder has no round caps, so a dot is a dash as long
+/// as the line is wide; upgrade if the builder gets caps.
+fn dashes(dash: Dash) -> Option<[Pixels; 2]> {
+    match dash {
+        Dash::Solid => None,
+        Dash::Dotted => Some([px(EDGE_WIDTH), px(6.0 - EDGE_WIDTH)]),
+        Dash::Short => Some([px(6.0), px(6.0)]),
+        Dash::Long => Some([px(14.0), px(8.0)]),
+    }
 }
 
 /// The name a file card shows: the last part of its path, without the `.md`.
@@ -1535,6 +1643,11 @@ struct Board<'a> {
     hover: Option<String>,
     /// The card under the pointer or beside it.
     hover_card: Option<String>,
+    /// The port under the pointer.
+    hot_port: Option<(String, Side)>,
+    /// The card a link being drawn would end at, and the side of the port it
+    /// is near.
+    aim: Option<(String, Option<Side>)>,
     /// The link whose label is being written, and so not painted.
     editing_label: Option<String>,
     /// The box the background drag is drawing, in world units.
@@ -1611,6 +1724,7 @@ impl Board<'_> {
         }
         self.mind_marks(doc, window, cx);
         self.selection(doc, window);
+        self.ports(doc, window);
         self.link_handles(doc, window);
         self.selecting(window);
         self.guide(window);
@@ -1633,12 +1747,11 @@ impl Board<'_> {
         let size = ARROW_SIZE / self.camera.zoom;
         let visible = self.camera.visible_world(self.viewport);
         for edge in &doc.edges {
-            let Some((start, from_side, end, to_side)) = doc.edge_route(edge) else {
+            let Some(line) = links::line_of(doc, edge) else {
                 continue;
             };
-            let curve = edge::curve(start, from_side, end, to_side);
             // An edge wholly off the view is not drawn, and not shaped.
-            if !visible.intersects(curve.bounds(size)) {
+            if !visible.intersects(line.bounds(size)) {
                 continue;
             }
             #[cfg(test)]
@@ -1654,23 +1767,39 @@ impl Board<'_> {
             // shortcut: one tessellated path per edge; batch by colour when a
             // board has hundreds.
             let mut path = PathBuilder::stroke(px(width));
-            path.move_to(self.at(curve.start));
-            path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
+            if let Some(dashes) = dashes(edge.dash()) {
+                path = path.dash_array(&dashes);
+            }
+            self.trace(&mut path, &line);
             if let Ok(path) = path.build() {
                 window.paint_path(path, color);
             }
 
             if edge.start_end() == End::Arrow {
-                self.arrow(curve.start, curve.start_direction(), size, color, window);
+                self.arrow(line.start, line.start_direction(), size, color, window);
             }
             if edge.finish_end() == End::Arrow {
-                self.arrow(curve.end, curve.end_direction(), size, color, window);
+                self.arrow(line.end, line.end_direction(), size, color, window);
             }
             if let Some(label) = edge.label.clone() {
                 // The field of the edit stands there instead.
                 if self.editing_label.as_deref() != Some(edge.id.as_str()) {
-                    self.label(&label, curve.middle(), window, cx);
+                    self.label(&label, line.middle(), window, cx);
                 }
+            }
+        }
+    }
+
+    /// Adds `line` to `path`, in window pixels.
+    fn trace(&self, path: &mut PathBuilder, line: &edge::Line) {
+        path.move_to(self.at(line.start));
+        match &line.bend {
+            edge::Bend::Curve(a, b) => path.cubic_bezier_to(self.at(line.end), self.at(*a), self.at(*b)),
+            edge::Bend::Corners(corners) => {
+                for corner in corners {
+                    path.line_to(self.at(*corner));
+                }
+                path.line_to(self.at(line.end));
             }
         }
     }
@@ -1737,7 +1866,55 @@ impl Board<'_> {
         let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
     }
 
-    /// The handle and the ports of the one selected node.
+    /// The ports of the one selected card, of the card under the pointer and
+    /// of the card a link being drawn would end at, which is marked. The port
+    /// under the pointer, or the one the link would end at, is larger.
+    fn ports(&self, doc: &CanvasDoc, window: &mut Window) {
+        let zoom = self.camera.zoom;
+        if let Some(node) = self.aim.as_ref().and_then(|(id, _)| doc.node(id)) {
+            let ring = AIM_GAP / zoom;
+            let quad = quad(
+                self.area(node.rect().expand(ring)),
+                RADIUS_M,
+                transparent_black(),
+                px(AIM_WIDTH),
+                self.palette.accent,
+                BorderStyle::default(),
+            );
+            window.paint_quad(quad);
+        }
+        let one = match self.selected.as_slice() {
+            [id] => Some(id),
+            _ => None,
+        };
+        let aimed = self.aim.as_ref().map(|(id, _)| id);
+        let mut cards: Vec<&String> = Vec::new();
+        for id in [one, self.hover_card.as_ref(), aimed].into_iter().flatten() {
+            if !cards.contains(&id) {
+                cards.push(id);
+            }
+        }
+        for node in cards.into_iter().filter_map(|id| doc.node(id)) {
+            let rect = node.rect();
+            if !interact::has_ports(rect, zoom) {
+                continue;
+            }
+            for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+                let hot = self.hot_port.as_ref().is_some_and(|(id, at)| *id == node.id && *at == side)
+                    || self.aim.as_ref().is_some_and(|(id, at)| *id == node.id && *at == Some(side));
+                let radius = px(if hot { interact::PORT_HOT } else { interact::PORT_RADIUS });
+                let center = self.at(edge::port(rect, side));
+                let area = Bounds {
+                    origin: point(center.x - radius, center.y - radius),
+                    size: size(radius * 2.0, radius * 2.0),
+                };
+                let quad = quad(area, radius, self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
+                window.paint_quad(quad);
+            }
+        }
+    }
+
+    /// The corners of the one selected node.
     fn selection(&self, doc: &CanvasDoc, window: &mut Window) {
         let [id] = self.selected.as_slice() else {
             return;
@@ -1746,14 +1923,6 @@ impl Board<'_> {
             return;
         };
         let rect = node.rect();
-        let radius = px(interact::PORT_RADIUS);
-        for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
-            let center = self.at(edge::port(rect, side));
-            let area =
-                Bounds { origin: point(center.x - radius, center.y - radius), size: size(radius * 2.0, radius * 2.0) };
-            let quad = quad(area, radius, self.palette.accent, px(0.), transparent_black(), BorderStyle::default());
-            window.paint_quad(quad);
-        }
         // Only the corners are marked; an edge is sized from the band beside
         // it, and the pointer over it shows the cursor of its direction.
         for corner in select::corners(rect, select::CORNER / self.camera.zoom) {
@@ -1788,10 +1957,10 @@ impl Board<'_> {
         let radius = interact::HANDLE_SIZE / 2.0 / self.camera.zoom;
         let around = Vec2::new(radius * 2.0, radius * 2.0);
         for id in shown {
-            let Some(curve) = links::curve(doc, &id) else {
+            let Some(line) = links::line(doc, &id) else {
                 continue;
             };
-            for end in [curve.start, curve.end] {
+            for end in [line.start, line.end] {
                 let area = self.area(Rect::from_center_size(end, around));
                 let quad = quad(
                     area,
@@ -1836,8 +2005,7 @@ impl Board<'_> {
         #[cfg(test)]
         counted::add(&counted::DRAG_PATHS);
         let mut path = PathBuilder::stroke(px(EDGE_WIDTH));
-        path.move_to(self.at(curve.start));
-        path.cubic_bezier_to(self.at(curve.end), self.at(curve.control_a), self.at(curve.control_b));
+        self.trace(&mut path, &curve);
         if let Ok(path) = path.build() {
             window.paint_path(path, color);
         }
