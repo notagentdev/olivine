@@ -2,19 +2,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use async_channel::{Receiver, Sender};
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use olivin_agent_api::{Otherwise, Profile, local_call, new_token};
-use olivin_agents::{Change, Event, Session, StepKind, TurnEnd};
+use olivin_agents::{AgentKind, Change, Event, Session, StepKind, TurnEnd};
 use serde_json::{Map, Value, json};
 
 use super::panels::{Docks, PanelKind};
 use super::{TabKind, Target, Workspace};
 use crate::root::Launch;
 use crate::settings_view::Section;
-use crate::ui_tests::{Fixture, bounds, click, disk, opening, repaint, start, workspace};
+use crate::ui_tests::{Fixture, bounds, click, disk, opening, repaint, selector, start, workspace};
 
 /// What the scripted sessions saw.
 #[derive(Default)]
@@ -72,6 +73,14 @@ fn on() -> Value {
     json!({"agent_window": {"claude-code": {"on": true, "program": ""}}})
 }
 
+/// Two agents on, each with the program the setting names.
+fn both() -> Value {
+    json!({"agent_window": {
+        "claude-code": {"on": true, "program": "/agents/claude"},
+        "codex": {"on": true, "program": "/agents/codex"},
+    }})
+}
+
 fn keys(cx: &mut VisualTestContext, keys: &str) {
     cx.simulate_keystrokes(keys);
     repaint(cx);
@@ -121,6 +130,38 @@ fn all_off_there_is_no_agent_place_and_open_leads_to_the_switch(cx: &mut TestApp
     assert_eq!(section, Some(Section::Agents));
     assert_eq!(views(cx, &ws), 0);
     bounds(cx, "settings-row-agent-claude-code");
+}
+
+#[gpui::test]
+fn the_agents_page_has_a_row_and_a_switch_for_every_agent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, json!({}));
+    command(cx, "Agent: Open");
+    // One row per agent, in the order of `AgentKind::ALL`, with its switch and what the search found. The field
+    // "Program" waits for the switch.
+    let mut tops = Vec::new();
+    for kind in AgentKind::ALL {
+        let id = kind.id();
+        tops.push(bounds(cx, &format!("settings-row-agent-{id}")).origin.y);
+        bounds(cx, &format!("settings-agent-{id}-on"));
+        bounds(cx, &format!("settings-agent-{id}-found"));
+        let field = selector(&format!("settings-field-agent-{id}-program"));
+        assert!(cx.debug_bounds(field).is_none(), "{} is off at first", kind.name());
+    }
+    assert!(tops.windows(2).all(|pair| pair[0] < pair[1]), "the rows follow `AgentKind::ALL`: {tops:?}");
+
+    // The second agent on: its own setting, and the field "Program" for it alone.
+    click(cx, "settings-agent-codex-on");
+    repaint(cx);
+    let saved: Value =
+        serde_json::from_str(&fs::read_to_string(fixture.dir.path().join("settings.json")).unwrap()).unwrap();
+    assert_eq!(saved["agent_window"]["codex"], json!({"on": true, "program": ""}));
+    let claude = saved["agent_window"].get("claude-code").and_then(|agent| agent.get("on"));
+    assert_ne!(claude.and_then(Value::as_bool), Some(true), "only the switched agent is written: {saved}");
+    bounds(cx, "settings-field-agent-codex-program");
+    assert!(cx.debug_bounds(selector("settings-field-agent-claude-code-program")).is_none());
+    assert!(cx.debug_bounds(selector("settings-field-agent-notagent-lite-program")).is_none());
+    assert!(cx.read(|app| ws.read(app).agents_on_for_test()));
 }
 
 #[gpui::test]
@@ -242,6 +283,29 @@ fn undo_restores_deletes_a_new_file_and_leaves_a_changed_one(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+fn undo_brings_back_the_note_the_agent_deleted(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "gone"), ("b.md", "keep")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    ask(cx, "Delete a.md");
+    let root = cx.read(|app| ws.read(app).vault_root().to_owned());
+    fs::remove_file(root.join("a.md")).unwrap();
+    // `after` None: the agent deleted the file.
+    let change = Change { path: root.join("a.md"), before: Some("gone".into()), after: None };
+    script.send(Event::Step { id: "t".into(), step: StepKind::Edit(change.path.clone()) });
+    script.send(Event::StepDone { id: "t".into(), ok: true, change: Some(change) });
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    assert!(!root.join("a.md").exists());
+
+    click(cx, "agent-undo-0");
+    assert_eq!(disk(&fixture, "a.md"), "gone", "the deleted note is back with what it held");
+    assert_eq!(disk(&fixture, "b.md"), "keep", "the notes of the turn that it did not touch stay");
+    let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
+    assert_eq!(status, "Undid the changes of the agent", "nothing was kept back");
+}
+
+#[gpui::test]
 fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (ws, cx, script) = open(cx, &fixture, on());
@@ -265,6 +329,39 @@ fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
     assert_eq!(script.starts.get(), 1);
     let title = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().title.clone());
     assert_eq!(title, "Hello");
+}
+
+#[gpui::test]
+fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, both());
+    repaint(cx);
+    // Both agents, with the program of their setting, in the order of `AgentKind::ALL`.
+    let claude = (AgentKind::ClaudeCode, PathBuf::from("/agents/claude"));
+    let codex = (AgentKind::Codex, PathBuf::from("/agents/codex"));
+    let host = cx.read(|app| ws.read(app).agent_host_for_test().agents.clone());
+    assert_eq!(host, [claude.clone(), codex.clone()]);
+
+    // A conversation of each kind; the list under the title names both.
+    command(cx, "Agent: New conversation");
+    ws.update_in(cx, |ws, window, cx| ws.new_agent_of_for_test(AgentKind::Codex, window, cx));
+    repaint(cx);
+    assert_eq!(views(cx, &ws), 2);
+    click(cx, "agent-head-title");
+    bounds(cx, "agent-menu-conversation-0");
+    bounds(cx, "agent-menu-conversation-1");
+    click(cx, "agent-menu-conversation-0");
+
+    // Codex off: its conversation closes, Claude's stays, and the host loses it too.
+    keys(cx, "secondary-,");
+    click(cx, "settings-section-agents");
+    click(cx, "settings-agent-codex-on");
+    repaint(cx);
+    let kinds: Vec<AgentKind> = cx.read(|app| {
+        ws.read(app).agent_views_for_test().iter().map(|view| view.read(app).conversation().kind).collect()
+    });
+    assert_eq!(kinds, [AgentKind::ClaudeCode]);
+    assert_eq!(cx.read(|app| ws.read(app).agent_host_for_test().agents.clone()), [claude]);
 }
 
 #[gpui::test]
