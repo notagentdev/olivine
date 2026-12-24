@@ -5,7 +5,7 @@ use olivin_canvas::Shape;
 use olivin_ui::{IconName, RADIUS_S, Theme, icon, tooltip};
 
 use crate::controls::{BAR_GAP, GROUP_BORDER, GROUP_BUTTON, PANEL_AWAY, PANEL_PADDING, panel};
-use crate::shapes::Choice;
+use crate::shapes::{Choice, LastShape};
 use crate::{WhiteboardView, drawing};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,9 +59,17 @@ impl WhiteboardView {
         self.tool
     }
 
+    /// `Tool::Shape(Shape::Card)` is the tool as the key and the bar name it: it takes the shape used last.
     pub fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        let tool = match tool {
+            Tool::Shape(Shape::Card) => Tool::Shape(cx.default_global::<LastShape>().0),
+            _ => tool,
+        };
         if !self.allows(tool) {
             return;
+        }
+        if let Tool::Shape(shape) = tool {
+            cx.set_global(LastShape(shape));
         }
         self.cancel_drawing();
         self.tool = tool;
