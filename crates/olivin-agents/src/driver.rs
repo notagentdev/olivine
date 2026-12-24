@@ -55,7 +55,7 @@ pub(crate) fn args(kind: AgentKind, options: &StartOptions) -> Result<Vec<String
 /// `options`: `None` in a scripted session.
 pub(crate) fn driver(kind: AgentKind, options: Option<StartOptions>) -> Box<dyn Driver> {
     match kind {
-        AgentKind::ClaudeCode => Box::new(Claude::default()),
+        AgentKind::ClaudeCode => Box::new(Claude::new(options.as_ref())),
         AgentKind::Codex => Box::new(Codex::new(options)),
         AgentKind::NotagentLite => Box::new(Notagent::new(options)),
     }
@@ -84,6 +84,23 @@ impl Driver for Claude {
 
     fn set_model(&mut self, model: Option<&str>) -> Vec<String> {
         vec![Claude::set_model(self, model)]
+    }
+
+    fn user_with(&mut self, text: &str, images: &[Image]) -> Vec<String> {
+        vec![Claude::user_with(self, text, images)]
+    }
+
+    fn steer(&mut self, text: &str) -> Option<Vec<String>> {
+        Claude::steer(self, text).map(|line| vec![line])
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Vec<String> {
+        vec![Claude::set_effort(self, effort)]
+    }
+
+    /// A turn of ours: `compact_boundary` and `status` come in it, its `result` ends it.
+    fn compact(&mut self) -> Vec<String> {
+        vec![Claude::user(self, "/compact")]
     }
 
     fn files(&self, line: &Value) -> Vec<PathBuf> {

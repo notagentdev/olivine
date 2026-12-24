@@ -75,8 +75,9 @@ fn replay() -> Vec<(usize, Event)> {
             codex = Codex::new(None);
             written = codex.open().into();
         } else if method == "turn/start" {
+            // Not `set_model`: the recorded program was not asked for its models again.
             if let Some(model) = params.get("model").and_then(Value::as_str) {
-                codex.set_model(Some(model));
+                codex.model = Some(model.to_owned());
             }
             let text = params.pointer("/input/0/text").and_then(Value::as_str).expect("text");
             written.extend(codex.user(text));
@@ -885,5 +886,145 @@ fn the_common_turn() {
             Event::Text("notes.".into()),
             Event::TurnEnded(TurnEnd::Done),
         ]
+    );
+}
+
+/// The answer to `model/list` with the request id `id`: `m1` is the default one.
+fn model_list(id: u64) -> String {
+    let option = |level: &str| json!({"reasoningEffort": level, "description": ""});
+    json!({"id": id, "result": {"data": [
+        {"id": "m1", "displayName": "M1", "isDefault": true, "defaultReasoningEffort": "medium",
+            "supportedReasoningEfforts": [option("low"), option("medium"), option("ultra"), option("persistent")]},
+        {"id": "m2", "displayName": "M2", "isDefault": false, "defaultReasoningEffort": "high",
+            "supportedReasoningEfforts": [option("high")]},
+    ]}})
+    .to_string()
+}
+
+fn levels(levels: &[&str]) -> Event {
+    Event::Efforts(levels.iter().map(|level| (*level).to_owned()).collect())
+}
+
+fn complete(codex: &mut Codex) -> Vec<Event> {
+    feed(codex, r#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"status":"completed"}}}"#).0
+}
+
+#[test]
+fn efforts_follow_the_model_without_persistent() {
+    let mut codex = ready();
+    let (events, _) = feed(&mut codex, &model_list(2));
+    assert_eq!(events.last(), Some(&levels(&["low", "medium", "ultra"])), "the default model when none is chosen");
+    let lines = values(codex.set_model(Some("m2")));
+    assert_eq!(lines, vec![json!({"id": 4, "method": "model/list", "params": {}})], "asked again");
+    assert_eq!(feed(&mut codex, &model_list(4)).0.last(), Some(&levels(&["high"])));
+    assert!(Codex::new(None).set_model(Some("m2")).is_empty(), "before initialize the list comes anyway");
+}
+
+#[test]
+fn an_effort_goes_into_every_turn_and_the_models_own_once_after_none() {
+    let effort = |codex: &mut Codex, text: &str| {
+        let line = values(codex.user(text)).remove(0);
+        complete(codex);
+        line["params"].get("effort").and_then(Value::as_str).map(str::to_owned)
+    };
+    // Chosen before the first message.
+    let mut codex = Codex::new(Some(StartOptions { effort: Some("ultra".into()), ..options() }));
+    codex.open();
+    feed(&mut codex, r#"{"id":1,"result":{}}"#);
+    feed(&mut codex, &model_list(2));
+    feed(&mut codex, r#"{"id":3,"result":{"thread":{"id":"t1"},"model":"m1"}}"#);
+    assert_eq!(effort(&mut codex, "a"), Some("ultra".into()));
+    assert_eq!(effort(&mut codex, "b"), Some("ultra".into()), "every turn");
+    codex.set_effort(None);
+    assert_eq!(effort(&mut codex, "c"), Some("medium".into()), "the model's own, once");
+    assert_eq!(effort(&mut codex, "d"), None);
+
+    // After a change of the model: its own effort.
+    let mut codex = ready();
+    feed(&mut codex, &model_list(2));
+    assert_eq!(effort(&mut codex, "a"), None, "never sent without a choice");
+    codex.set_effort(Some("low"));
+    codex.set_model(Some("m2"));
+    assert_eq!(effort(&mut codex, "b"), Some("low".into()));
+    codex.set_effort(None);
+    assert_eq!(effort(&mut codex, "c"), Some("high".into()), "the own effort of m2");
+}
+
+#[test]
+fn a_message_is_steered_into_the_running_turn() {
+    let mut codex = ready();
+    assert!(codex.steer("no turn").is_none());
+    codex.user("go");
+    assert!(codex.steer("no id yet").is_none());
+    feed(&mut codex, r#"{"id":4,"result":{"turn":{"id":"u1"}}}"#);
+    let lines = values(codex.steer("and the tests").expect("steered"));
+    let input = json!([{"type": "text", "text": "and the tests"}]);
+    assert_eq!(
+        lines,
+        vec![
+            json!({"id": 5, "method": "turn/steer", "params": {"threadId": "t1", "input": input, "expectedTurnId": "u1"}})
+        ]
+    );
+    assert!(feed(&mut codex, r#"{"id":5,"result":{"turnId":"u1"}}"#).0.is_empty());
+
+    codex.steer("too late").expect("steered");
+    let (events, _) = feed(&mut codex, r#"{"id":6,"error":{"code":-1,"message":"No active turn"}}"#);
+    assert_eq!(
+        events,
+        vec![Event::Notice("The message did not reach the running turn: No active turn\n\ntoo late".into())]
+    );
+    assert_eq!(complete(&mut codex), vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert!(codex.steer("after").is_none(), "after the turn");
+}
+
+#[test]
+fn two_compactions_and_one_that_fails_end_exactly_once() {
+    let mut codex = ready();
+    for (id, turn) in [(4, "c1"), (5, "c2")] {
+        let lines = values(codex.compact());
+        assert_eq!(lines, vec![json!({"id": id, "method": "thread/compact/start", "params": {"threadId": "t1"}})]);
+        assert!(feed(&mut codex, &format!(r#"{{"id":{id},"result":{{}}}}"#)).0.is_empty());
+        let started = format!(r#"{{"turn":{{"id":"{turn}"}}}}"#);
+        assert!(note(&mut codex, "turn/started", &started).is_empty());
+        let item = r#"{"item":{"type":"contextCompaction","id":"k"}}"#;
+        assert_eq!(note(&mut codex, "item/started", item), vec![Event::Doing(Doing::Compacting)]);
+        assert_eq!(note(&mut codex, "item/completed", item), vec![Event::Doing(Doing::Waiting)]);
+        assert_eq!(complete(&mut codex), vec![Event::TurnEnded(TurnEnd::Done)]);
+    }
+    codex.compact();
+    let (events, _) = feed(&mut codex, r#"{"id":6,"error":{"code":-1,"message":"busy"}}"#);
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed("busy".into()))]);
+    assert_eq!(values(codex.user("next"))[0]["method"], "turn/start", "the thread goes on");
+}
+
+#[test]
+fn a_compaction_before_the_thread_waits_for_it() {
+    let mut codex = Codex::new(None);
+    codex.open();
+    assert!(codex.compact().is_empty(), "no process ready");
+    feed(&mut codex, r#"{"id":1,"result":{}}"#);
+    let (_, lines) = feed(&mut codex, r#"{"id":3,"result":{"thread":{"id":"t1"},"model":"m1"}}"#);
+    assert_eq!(lines, vec![json!({"id": 4, "method": "thread/compact/start", "params": {"threadId": "t1"}})]);
+
+    let mut codex = Codex::new(None);
+    codex.open();
+    codex.compact();
+    feed(&mut codex, r#"{"id":1,"result":{}}"#);
+    let (events, _) = feed(&mut codex, r#"{"id":3,"error":{"code":-1,"message":"no thread"}}"#);
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed("no thread".into()))], "ended once");
+}
+
+#[test]
+fn pictures_are_local_images_with_the_absolute_path() {
+    let mut codex = ready();
+    let image = |path: &str| Image { path: path.into(), mime: "image/png", bytes: Vec::new() };
+    let lines = values(codex.user_with("Look", &[image("/pictures/a.png"), image("b.png")]));
+    assert_eq!(
+        lines[0]["params"]["input"],
+        json!([
+            {"type": "localImage", "path": "/pictures/a.png"},
+            {"type": "localImage", "path": Path::new("/vault").join("b.png").to_string_lossy()},
+            {"type": "text", "text": "Look"},
+        ])
     );
 }
