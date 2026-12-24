@@ -9,6 +9,7 @@ mod find;
 mod history;
 mod notagent;
 mod session;
+mod snapshot;
 
 use std::path::{Path, PathBuf};
 
@@ -277,5 +278,7 @@ pub enum Answer {
 
 #[cfg(test)]
 mod conversation_tests;
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;
