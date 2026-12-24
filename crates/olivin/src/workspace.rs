@@ -1219,6 +1219,10 @@ impl Workspace {
     fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
         let change = self.session.saved_document(&path, &text);
         let created = change.entries;
+        // Olivine wrote it: the agent conversations are told before the text goes.
+        if !matches!(result, TabWrite::Unchanged) {
+            self.tell_saved(&path, &text, cx);
+        }
         if matches!(result, TabWrite::Protected) {
             self.report(format!("{} changed on disk; that version is in the file recovery", path.file_name()), cx);
         } else {
@@ -2350,7 +2354,7 @@ impl Workspace {
                 "whiteboard" => IconName::Layout,
                 "web-viewer" => IconName::Globe,
                 "terminal" => IconName::Terminal,
-                "agent" => IconName::Lightbulb,
+                "agent" => IconName::Robot,
                 _ => IconName::ColorMode,
             };
             let title = if name == "theme" { format!("Theme: {}", mode_name(&theme_mode(cx))) } else { title.into() };
@@ -4767,7 +4771,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::Terminal(_) => Some(IconName::Terminal),
-        Target::Agent(_) => Some(IconName::Lightbulb),
+        Target::Agent(_) => Some(IconName::Robot),
         Target::Tasks(_) => Some(IconName::Checklist),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
