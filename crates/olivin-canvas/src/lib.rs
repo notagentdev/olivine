@@ -8,7 +8,7 @@ mod drawing;
 pub mod mindmap;
 mod style;
 
-pub use drawing::{Drawing, Stroke};
+pub use drawing::{Drawing, INK_REACH, Stroke, smooth_points};
 pub use style::{Dash, Shape, Way};
 
 use std::collections::HashMap;
@@ -329,7 +329,12 @@ impl CanvasDoc {
     /// The topmost node containing `point`. A group is only hit where no
     /// other node is.
     pub fn node_at(&self, point: Vec2) -> Option<&Node> {
-        let hit = |node: &&Node| !node.hidden() && node.rect().contains(point);
+        // A drawing only near its ink, so the cards behind it stay usable.
+        let hit = |node: &&Node| {
+            !node.hidden()
+                && node.rect().contains(point)
+                && self.drawings.get(&node.id).is_none_or(|drawing| drawing.touches(node.rect(), point, INK_REACH))
+        };
         let mut cards = self.nodes.iter().rev().filter(|node| node.kind != NodeType::Group);
         let mut groups = self.nodes.iter().rev().filter(|node| node.kind == NodeType::Group);
         cards.find(hit).or_else(|| groups.find(hit))

@@ -1,4 +1,8 @@
 //! Freehand drawings are ordinary SVG attachments, one path per stroke.
+//!
+//! A smooth stroke is quadratic pieces: from the first point a line to the middle of the first two, then each inner
+//! point is the control of a piece to the middle of it and the next, then a line to the last point. So the file holds
+//! the points as they were, and a doubled point is a sharp corner.
 
 use std::fmt::Write;
 
@@ -14,6 +18,43 @@ pub struct Stroke {
     pub color: String,
     pub width: f32,
     pub opacity: f32,
+    /// The points are the ends and controls of quadratic pieces, not corners of straight ones.
+    pub smooth: bool,
+}
+
+/// Board units within which a drawing is hit by the pointer: `CanvasDoc::node_at`.
+pub const INK_REACH: f32 = 8.0;
+
+impl Stroke {
+    /// The line that is seen after the first point: `(control, end)`, a straight piece without a control.
+    pub fn pieces(&self) -> impl Iterator<Item = (Option<Vec2>, Vec2)> + '_ {
+        let curved = self.smooth && self.points.len() > 2;
+        let mid = |a: Vec2, b: Vec2| (a + b) * 0.5;
+        let straight = self.points.iter().skip(1).filter(move |_| !curved).map(|&p| (None, p));
+        let start = self.points.array_windows().take(1).filter(move |_| curved).map(move |&[a, b]| (None, mid(a, b)));
+        let inner = self.points.get(1..).unwrap_or_default();
+        let quads = inner.array_windows().filter(move |_| curved).map(move |&[c, d]| (Some(c), mid(c, d)));
+        let end = self.points.last().filter(|_| curved).map(|&p| (None, p));
+        straight.chain(start).chain(quads).chain(end)
+    }
+
+    /// The line that is seen as straight pieces, the curves cut into eight each.
+    pub fn line(&self) -> Vec<Vec2> {
+        let Some(&first) = self.points.first() else { return Vec::new() };
+        let mut line = vec![first];
+        let mut last = first;
+        for (control, end) in self.pieces() {
+            if let Some(c) = control {
+                for k in 1..8 {
+                    let t = k as f32 / 8.0;
+                    line.push(last * ((1.0 - t) * (1.0 - t)) + c * (2.0 * t * (1.0 - t)) + end * (t * t));
+                }
+            }
+            line.push(end);
+            last = end;
+        }
+        line
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -35,9 +76,14 @@ impl Drawing {
         );
         for stroke in &self.strokes {
             svg.push_str("\n  <path d=\"");
-            for (i, p) in stroke.points.iter().enumerate() {
-                let command = if i == 0 { "M" } else { " L" };
-                let _ = write!(svg, "{command}{:.1} {:.1}", p.x, p.y);
+            if let Some(p) = stroke.points.first() {
+                let _ = write!(svg, "M{:.1} {:.1}", p.x, p.y);
+            }
+            for (control, p) in stroke.pieces() {
+                let _ = match control {
+                    Some(c) => write!(svg, " Q{:.1} {:.1} {:.1} {:.1}", c.x, c.y, p.x, p.y),
+                    None => write!(svg, " L{:.1} {:.1}", p.x, p.y),
+                };
             }
             let color = if valid_color(&stroke.color) { &stroke.color } else { "#000000" };
             let _ = write!(svg, r#"" fill="none" stroke="{color}" stroke-width="{}""#, stroke.width);
@@ -119,27 +165,47 @@ fn read_path(node: roxmltree::Node<'_, '_>) -> Option<Stroke> {
     {
         return None;
     }
-    let mut points = Vec::new();
-    for segment in PathParser::from(node.attribute("d")?) {
-        points.push(match segment.ok()? {
-            PathSegment::MoveTo { abs: true, x, y } if points.is_empty() => point(x, y)?,
-            PathSegment::LineTo { abs: true, x, y } if !points.is_empty() => point(x, y)?,
+    let mut segments = PathParser::from(node.attribute("d")?);
+    let Some(Ok(PathSegment::MoveTo { abs: true, x, y })) = segments.next() else { return None };
+    let first = point(x, y)?;
+    let mut pieces = Vec::new();
+    for segment in segments {
+        pieces.push(match segment.ok()? {
+            PathSegment::LineTo { abs: true, x, y } => (None, point(x, y)?),
+            PathSegment::Quadratic { abs: true, x1, y1, x, y } => (Some(point(x1, y1)?), point(x, y)?),
             _ => return None,
         });
     }
-    (points.len() >= 2).then(|| Stroke { points, color: color.to_owned(), width, opacity })
+    let smooth = pieces.iter().any(|(control, _)| control.is_some());
+    let points: Vec<Vec2> = if smooth {
+        // Only the form of `Stroke::pieces`: a line, quadratic pieces, a line.
+        let [(None, _), middle @ .., (None, last)] = pieces.as_slice() else { return None };
+        let controls = middle.iter().map(|(control, _)| *control);
+        std::iter::once(Some(first)).chain(controls).chain([Some(*last)]).collect::<Option<_>>()?
+    } else {
+        std::iter::once(first).chain(pieces.iter().map(|(_, p)| *p)).collect()
+    };
+    let stroke = Stroke { points, color: color.to_owned(), width, opacity, smooth };
+    // The middles are written with one decimal of points that had more.
+    let same = |a: (Option<Vec2>, Vec2), b: &(Option<Vec2>, Vec2)| a.0 == b.0 && (a.1 - b.1).length() <= 0.15;
+    let ours = stroke.pieces().count() == pieces.len() && stroke.pieces().zip(&pieces).all(|(a, b)| same(a, b));
+    (stroke.points.len() >= 2 && ours).then_some(stroke)
 }
 
 impl CanvasDoc {
     /// Add board-space ink, growing the card and viewBox together so old ink stays put.
     pub fn add_stroke(&mut self, target: Option<&str>, mut stroke: Stroke, folder: &str) -> String {
-        let Some(bounds) = Rect::bounding(stroke.points.iter().copied()) else { return String::new() };
+        let Some(bounds) = Rect::bounding(stroke.line()) else { return String::new() };
         let bounds = bounds.expand(8.0 + stroke.width / 2.0);
         let area = Rect::new(
             Vec2::new(bounds.min.x.floor(), bounds.min.y.floor()),
             Vec2::new(bounds.max.x.ceil(), bounds.max.y.ceil()),
         );
-        stroke.points = simplify(&stroke.points);
+        // A smooth stroke was thinned in view pixels already.
+        stroke.smooth &= stroke.points.len() > 2;
+        if !stroke.smooth {
+            stroke.points = simplify(&stroke.points);
+        }
         if let Some(id) = target
             && let Some(drawing) = self.drawings.get_mut(id)
             && let Some(node) = self.nodes.iter_mut().find(|node| node.id == id)
@@ -180,16 +246,9 @@ impl CanvasDoc {
             if !card.expand(radius).contains(at) {
                 continue;
             }
-            let scale = drawing.scale(card);
-            let board = |p: Vec2| {
-                let p = p - drawing.view.min;
-                card.min + Vec2::new(p.x * scale.x, p.y * scale.y)
-            };
+            let (view, scale) = (drawing.view, drawing.scale(card));
             let before = drawing.strokes.len();
-            drawing.strokes.retain(|stroke| {
-                let reach = radius + stroke.width * (scale.x * scale.y).sqrt() / 2.0;
-                !stroke.points.array_windows().any(|&[a, b]| distance(at, board(a), board(b)) <= reach)
-            });
+            drawing.strokes.retain(|stroke| !near(view, scale, card, stroke, at, radius));
             if drawing.strokes.len() < before {
                 removed = true;
                 if drawing.strokes.is_empty() {
@@ -204,11 +263,158 @@ impl CanvasDoc {
     }
 }
 
+impl Drawing {
+    /// Whether the ink of this drawing on the card `card` passes within `reach` board units of `at`.
+    pub fn touches(&self, card: Rect, at: Vec2, reach: f32) -> bool {
+        let scale = self.scale(card);
+        card.expand(reach).contains(at)
+            && self.strokes.iter().any(|stroke| near(self.view, scale, card, stroke, at, reach))
+    }
+}
+
+/// By the line that is seen, not by its control points; `reach` from the edge of the ink.
+fn near(view: Rect, scale: Vec2, card: Rect, stroke: &Stroke, at: Vec2, reach: f32) -> bool {
+    let board = |p: Vec2| {
+        let p = p - view.min;
+        card.min + Vec2::new(p.x * scale.x, p.y * scale.y)
+    };
+    let reach = reach + stroke.width * (scale.x * scale.y).sqrt() / 2.0;
+    stroke.line().array_windows().any(|&[a, b]| distance(at, board(a), board(b)) <= reach)
+}
+
 fn distance(p: Vec2, a: Vec2, b: Vec2) -> f32 {
     let d = b - a;
     let w = p - a;
     let t = (w.x * d.x + w.y * d.y) / d.length_squared().max(f32::MIN_POSITIVE);
     (w - d * t.clamp(0.0, 1.0)).length()
+}
+
+/// View pixels between the samples of a stroke that is smoothed.
+const SAMPLE: f32 = 2.0;
+/// Samples on each side that a sample is averaged with, in each of two passes.
+const HALF_WINDOW: usize = 3;
+/// View pixels a thinned stroke may leave the smoothed one.
+const TOLERANCE: f32 = 0.25;
+/// At most this many samples are left out between two points that are kept.
+const MAX_RUN: usize = 32;
+/// A corner turns more than this many degrees between the points this many view pixels before and after it.
+const CORNER_TURN: f32 = 60.0;
+const CORNER_REACH: f32 = 6.0;
+
+/// The points of a smooth stroke for the points of the pointer, at `zoom` view pixels per board unit: the trembling
+/// of the hand and the steps of whole pixels taken out, both ends and the sharp corners kept (a corner twice), thinned
+/// in view pixels. Points far behind the last one do not change when more come.
+pub fn smooth_points(raw: &[Vec2], zoom: f32) -> Vec<Vec2> {
+    let zoom = if zoom.is_finite() && zoom > 0.0 { zoom } else { 1.0 };
+    let mut view: Vec<Vec2> = Vec::with_capacity(raw.len());
+    for &p in raw {
+        if view.last() != Some(&(p * zoom)) {
+            view.push(p * zoom);
+        }
+    }
+    let mut result = Vec::new();
+    let mut start = 0;
+    for end in corners(&view).into_iter().chain([view.len().saturating_sub(1)]) {
+        if let Some(part) = view.get(start..=end) {
+            result.extend(thin(&average(resample(part))));
+        }
+        start = end;
+    }
+    result.into_iter().map(|p| p / zoom).collect()
+}
+
+/// The points that turn more than `CORNER_TURN`, the sharpest one of each run.
+fn corners(points: &[Vec2]) -> Vec<usize> {
+    let mut corners = Vec::new();
+    let mut run: Option<(usize, f32)> = None;
+    for (i, &p) in points.iter().enumerate() {
+        let far = |q: &&Vec2| (**q - p).length() >= CORNER_REACH;
+        let back = points.get(..i).and_then(|before| before.iter().rev().find(far));
+        let ahead = points.get(i + 1..).and_then(|after| after.iter().find(far));
+        let turn = match (back, ahead) {
+            (Some(&b), Some(&a)) => {
+                let (u, v) = (p - b, a - p);
+                ((u.x * v.x + u.y * v.y) / (u.length() * v.length())).clamp(-1.0, 1.0).acos()
+            }
+            _ => 0.0,
+        };
+        if turn > CORNER_TURN.to_radians() {
+            if run.is_none_or(|(_, sharpest)| turn > sharpest) {
+                run = Some((i, turn));
+            }
+        } else if let Some((corner, _)) = run.take() {
+            corners.push(corner);
+        }
+    }
+    corners
+}
+
+/// Samples every `SAMPLE` pixels along the line, with both ends.
+fn resample(part: &[Vec2]) -> Vec<Vec2> {
+    let mut samples: Vec<Vec2> = part.first().copied().into_iter().collect();
+    let mut next = SAMPLE;
+    for &[a, b] in part.array_windows() {
+        let length = (b - a).length();
+        while next <= length {
+            samples.push(a + (b - a) * (next / length));
+            next += SAMPLE;
+        }
+        next -= length;
+    }
+    if let Some(&last) = part.last()
+        && samples.last() != Some(&last)
+    {
+        samples.push(last);
+    }
+    samples
+}
+
+/// Two passes of a moving average whose window shrinks towards the ends, so the ends stay.
+fn average(mut points: Vec<Vec2>) -> Vec<Vec2> {
+    for _ in 0..2 {
+        let n = points.len();
+        points = points
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let k = HALF_WINDOW.min(i).min(n - 1 - i);
+                let window = points.get(i - k..=i + k).unwrap_or_default();
+                if window.is_empty() {
+                    p
+                } else {
+                    window.iter().fold(Vec2::ZERO, |sum, &q| sum + q) / window.len() as f32
+                }
+            })
+            .collect();
+    }
+    points
+}
+
+/// Keeps a point only where the line from the last kept one would leave the others by more than `TOLERANCE`: from
+/// the start forwards, so a longer stroke keeps the points it had.
+fn thin(points: &[Vec2]) -> Vec<Vec2> {
+    let (Some(&first), Some(&last)) = (points.first(), points.last()) else { return Vec::new() };
+    let mut kept = vec![first];
+    let mut anchor = 0;
+    let mut end = 2;
+    while end < points.len() {
+        let fits = end - anchor <= MAX_RUN
+            && match (points.get(anchor), points.get(end), points.get(anchor + 1..end)) {
+                (Some(&a), Some(&b), Some(between)) => between.iter().all(|&p| distance(p, a, b) <= TOLERANCE),
+                _ => false,
+            };
+        if fits {
+            end += 1;
+        } else {
+            anchor = end - 1;
+            kept.extend(points.get(anchor).copied());
+            end = anchor + 2;
+        }
+    }
+    if points.len() > 1 {
+        kept.push(last);
+    }
+    kept
 }
 
 /// Ramer–Douglas–Peucker with an explicit stack for long strokes.
@@ -248,7 +454,119 @@ mod tests {
             color: "#23abff".into(),
             width: 4.,
             opacity: 1.,
+            smooth: false,
         }
+    }
+
+    fn smooth(points: &[(f32, f32)]) -> Stroke {
+        Stroke { smooth: true, ..stroke(points) }
+    }
+
+    /// The line that is seen, walked in chords of `step`.
+    fn chords(stroke: &Stroke, step: f32) -> Vec<Vec2> {
+        let line = stroke.line();
+        let mut out = vec![line[0]];
+        for &p in &line[1..] {
+            if (p - *out.last().unwrap()).length() >= step {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    fn turn(a: Vec2, b: Vec2, c: Vec2) -> f32 {
+        let (u, v) = (b - a, c - b);
+        ((u.x * v.x + u.y * v.y) / (u.length() * v.length())).clamp(-1., 1.).acos().to_degrees()
+    }
+
+    #[test]
+    fn a_trembling_circle_comes_out_round_at_every_zoom() {
+        let center = Vec2::new(100., 100.);
+        let count = (std::f32::consts::TAU * 50. / 4.).round() as usize;
+        let raw: Vec<Vec2> = (0..=count)
+            .map(|i| {
+                let a = i as f32 / count as f32 * std::f32::consts::TAU;
+                let p = center + Vec2::new(a.cos(), a.sin()) * 50.;
+                Vec2::new(p.x.round(), p.y.round())
+            })
+            .collect();
+        let points = smooth_points(&raw, 1.);
+        assert_eq!((points[0], *points.last().unwrap()), (raw[0], *raw.last().unwrap()));
+        assert!(points.len() < raw.len(), "thinned: {} of {}", points.len(), raw.len());
+        let circle = Stroke { points: points.clone(), ..smooth(&[]) };
+        for p in circle.line() {
+            let off = ((p - center).length() - 50.).abs();
+            assert!(off <= 1.5, "{p:?} is {off} from the circle");
+        }
+        for &[a, b, c] in chords(&circle, 4.).array_windows() {
+            assert!(turn(a, b, c) <= 25., "turn {} at {b:?}", turn(a, b, c));
+        }
+        let board: Vec<Vec2> = raw.iter().map(|&p| p / 4.).collect();
+        for (near, far) in smooth_points(&board, 4.).iter().zip(&points) {
+            assert!((*near * 4. - *far).length() < 1e-3);
+        }
+        let board: Vec<Vec2> = raw.iter().map(|&p| p * 4.).collect();
+        assert_eq!(smooth_points(&board, 0.25).len(), points.len());
+    }
+
+    #[test]
+    fn a_corner_and_both_ends_stay_and_more_points_change_only_the_end() {
+        let raw: Vec<Vec2> = (0..=30)
+            .map(|i| Vec2::new(i as f32 * 2., (i % 2) as f32 * 0.6))
+            .chain((1..=30).map(|i| Vec2::new(60. + (i % 2) as f32 * 0.6, i as f32 * 2.)))
+            .collect();
+        let points = smooth_points(&raw, 1.);
+        assert_eq!(points[0], raw[0]);
+        assert_eq!(points.last(), raw.last());
+        let corner = Vec2::new(60., 0.);
+        let line = Stroke { points: points.clone(), ..smooth(&[]) };
+        let nearest = line.line().iter().map(|&p| (p - corner).length()).fold(f32::MAX, f32::min);
+        assert!(nearest <= 1.5, "the corner is {nearest} away");
+        let longer: Vec<Vec2> = raw.iter().copied().chain((31..=40).map(|i| Vec2::new(60., i as f32 * 2.))).collect();
+        let grown = smooth_points(&longer, 1.);
+        let kept = points.iter().zip(&grown).take_while(|(a, b)| a == b).count();
+        assert!(kept + 4 >= points.len(), "{kept} of {} points stay", points.len());
+    }
+
+    #[test]
+    fn a_smooth_stroke_round_trips_and_the_eraser_follows_the_curve() {
+        let curve = smooth(&[(0., 4.6), (12., 13.), (20., 2.2), (20., 2.2), (30., 7.)]);
+        let drawing = Drawing {
+            view: Rect::new(Vec2::new(-3., 1.), Vec2::new(50., 40.)),
+            strokes: vec![curve, stroke(&[(1., 2.), (2., 2.), (3., 9.)])],
+        };
+        let svg = drawing.to_svg(Vec2::new(90., 70.));
+        assert!(
+            svg.contains("M0.0 4.6 L6.0 8.8 Q12.0 13.0 16.0 7.6 Q20.0 2.2 20.0 2.2 Q20.0 2.2 25.0 4.6 L30.0 7.0\"")
+        );
+        assert_eq!(Drawing::from_svg(&svg), Some(drawing));
+        for foreign in [
+            svg.replace("L6.0 8.8", "L7.0 8.8"),
+            svg.replace("M0.0 4.6 L6.0 8.8 Q", "M0.0 4.6 Q"),
+            svg.replace(" L30.0 7.0", ""),
+            svg.replace("Q12.0", "q12.0"),
+        ] {
+            assert_eq!(Drawing::from_svg(&foreign), None);
+        }
+
+        let mut doc = CanvasDoc::default();
+        let id = doc.add_stroke(None, Stroke { width: 2., ..smooth(&[(0., 0.), (50., 100.), (100., 0.)]) }, "");
+        assert!(doc.drawings[&id].strokes[0].smooth);
+        let card = doc.node(&id).unwrap().rect();
+        assert!(card.max.y < 75. + 10., "the box follows the curve: {card:?}");
+        assert!(!doc.erase_at(Vec2::new(50., 90.), 8.), "the control point is no ink");
+        assert!(doc.erase_at(Vec2::new(50., 74.), 1.));
+    }
+
+    #[test]
+    fn a_drawing_is_hit_near_its_ink_only() {
+        let mut doc = CanvasDoc::default();
+        let behind = doc.add_text_node(Rect::from_origin_size(Vec2::new(40., 40.), Vec2::new(20., 20.)), "behind");
+        let id = doc.add_stroke(None, stroke(&[(0., 0.), (100., 0.), (100., 100.)]), "");
+        assert_eq!(doc.node_at(Vec2::new(50., 9.)).map(|node| node.id.clone()), Some(id.clone()));
+        assert_eq!(doc.node_at(Vec2::new(50., 50.)).map(|node| node.id.clone()), Some(behind));
+        assert!(doc.node_at(Vec2::new(20., 80.)).is_none());
+        assert!(doc.node_at(Vec2::new(91., 60.)).is_some());
     }
 
     #[test]

@@ -1223,7 +1223,7 @@ impl Render for WhiteboardView {
         let groups = self.control_groups(&palette, cx);
         let tools = self.tool_bar(&palette, cx);
         let eraser = self.tool == Tool::Eraser;
-        let live = self.drag.as_ref().and_then(drawing::live);
+        let live = self.live_ink();
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
         let pages = self.page_controls(&palette, cx);
