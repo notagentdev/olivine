@@ -5,8 +5,11 @@
 //! a file edited here stays intact for other tools.
 
 mod drawing;
+pub mod mindmap;
+mod style;
 
 pub use drawing::{Drawing, Stroke};
+pub use style::{Dash, Shape, Way};
 
 use std::collections::HashMap;
 use std::fmt;
@@ -326,28 +329,36 @@ impl CanvasDoc {
     /// The topmost node containing `point`. A group is only hit where no
     /// other node is.
     pub fn node_at(&self, point: Vec2) -> Option<&Node> {
-        self.nodes.iter().rev().find(|node| node.kind != NodeType::Group && node.rect().contains(point)).or_else(|| {
-            self.nodes.iter().rev().find(|node| node.kind == NodeType::Group && node.rect().contains(point))
-        })
+        let hit = |node: &&Node| !node.hidden() && node.rect().contains(point);
+        let mut cards = self.nodes.iter().rev().filter(|node| node.kind != NodeType::Group);
+        let mut groups = self.nodes.iter().rev().filter(|node| node.kind == NodeType::Group);
+        cards.find(hit).or_else(|| groups.find(hit))
     }
 
     /// Ids of the nodes intersecting `rect`, in z-order.
     pub fn nodes_in(&self, rect: Rect) -> Vec<&str> {
-        self.nodes.iter().filter(|node| node.rect().intersects(rect)).map(|node| node.id.as_str()).collect()
+        self.nodes
+            .iter()
+            .filter(|node| !node.hidden() && node.rect().intersects(rect))
+            .map(|node| node.id.as_str())
+            .collect()
     }
 
     /// The rectangle enclosing all nodes; `None` for an empty canvas.
     pub fn bounds(&self) -> Option<Rect> {
-        self.nodes.iter().map(Node::rect).reduce(Rect::union)
+        self.nodes.iter().filter(|node| !node.hidden()).map(Node::rect).reduce(Rect::union)
     }
 
     /// Where an edge starts and ends: (from point, from side, to point, to side).
     /// The point is the middle of that side of the node. A side the edge does
     /// not name is chosen so the two nodes face each other. `None` if a node
-    /// is missing.
+    /// is missing or hidden.
     pub fn edge_route(&self, edge: &Edge) -> Option<(Vec2, Side, Vec2, Side)> {
         let from = self.node(&edge.from_node)?;
         let to = self.node(&edge.to_node)?;
+        if from.hidden() || to.hidden() {
+            return None;
+        }
         let (from_side, to_side) = match (edge.from_side, edge.to_side) {
             (Some(from), Some(to)) => (from, to),
             (Some(from), None) => (from, opposite(from)),
@@ -422,6 +433,15 @@ impl History {
         };
         self.redo.push(std::mem::replace(doc, previous));
         true
+    }
+
+    /// Puts `doc` back as `undo` does, and forgets what was: there is nothing to redo.
+    pub fn take_back(&mut self, doc: &mut CanvasDoc) -> bool {
+        let back = self.undo(doc);
+        if back {
+            self.redo.pop();
+        }
+        back
     }
 
     pub fn redo(&mut self, doc: &mut CanvasDoc) -> bool {
@@ -751,6 +771,15 @@ mod tests {
         assert!(doc.bring_to_front("g"));
         assert_eq!(ids(&doc), vec!["g", "b", "a"]);
         assert!(!doc.bring_to_front("missing"));
+    }
+
+    #[test]
+    fn a_step_taken_back_leaves_nothing_to_redo() {
+        let (mut doc, mut history) = (CanvasDoc::default(), History::new());
+        history.record(&doc);
+        doc.add_text_node(rect(0.0, 0.0, 100.0, 100.0), "");
+        assert!(history.take_back(&mut doc) && doc.nodes.is_empty());
+        assert!(!history.can_undo() && !history.can_redo() && !history.take_back(&mut doc));
     }
 
     #[test]

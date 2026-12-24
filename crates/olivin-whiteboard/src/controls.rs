@@ -16,7 +16,8 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_b
 
 use crate::interact;
 use crate::links::{self, LinkDirection};
-use crate::{Arrange, FIT_PADDING, WhiteboardEvent, WhiteboardView};
+use crate::shapes::Choice;
+use crate::{Arrange, FIT_PADDING, WhiteboardEvent, WhiteboardView, mind};
 
 /// What a right click asks the host to show a menu for.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,6 +44,7 @@ pub(crate) enum Panel {
     Color,
     Arrange,
     Direction,
+    Shape,
 }
 
 /// What a click on a control does.
@@ -112,7 +114,9 @@ impl WhiteboardView {
         if self.locked() {
             return;
         }
+        mind::with_branches(&self.doc, &mut self.selected);
         if links::delete(&mut self.doc, &mut self.selected, &mut self.links, &mut self.history) {
+            self.mind_removed();
             cx.emit(WhiteboardEvent::Changed);
             cx.notify();
         }
@@ -380,7 +384,7 @@ impl WhiteboardView {
             bar = bar.child(control(button.id, button.icon, button.tip, BAR_BUTTON, cx, button.action));
         }
         let open = match self.panel {
-            Some(open @ (Panel::Color | Panel::Arrange | Panel::Direction)) => Some(open),
+            Some(open @ (Panel::Color | Panel::Arrange | Panel::Direction | Panel::Shape)) => Some(open),
             _ => None,
         };
         if let Some(open) = open
@@ -389,6 +393,7 @@ impl WhiteboardView {
             let content = match open {
                 Panel::Arrange => arrange_panel(palette, cx),
                 Panel::Direction => direction_panel(self, palette, cx),
+                Panel::Shape => self.shape_panel(Choice::Selection, palette, cx),
                 _ => color_panel(self, palette, cx),
             };
             // Below the bar, 4 apart, its left edge at the left edge of its
@@ -459,6 +464,10 @@ impl WhiteboardView {
 
     fn color_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_panel(Panel::Color, cx);
+    }
+
+    fn shape_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_panel(Panel::Shape, cx);
     }
 
     fn align_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -543,6 +552,15 @@ pub(crate) fn bar_buttons(view: &WhiteboardView) -> Vec<Button> {
             icon: IconName::Edit,
             tip: "Edit",
             action: WhiteboardView::edit_click,
+        });
+    }
+    let text = |id: &String| view.doc.node(id).is_some_and(|node| node.kind == NodeType::Text);
+    if !no_card && view.links.is_empty() && view.selected.iter().all(text) {
+        buttons.push(Button {
+            id: "selection-shape",
+            icon: IconName::CircleLarge,
+            tip: "Shape",
+            action: WhiteboardView::shape_click,
         });
     }
     if view.selected.len() >= 2 {
@@ -686,6 +704,7 @@ fn panel_button(panel: Panel) -> &'static str {
         Panel::Color => "selection-color",
         Panel::Arrange => "selection-align",
         Panel::Direction => "selection-direction",
+        Panel::Shape => "selection-shape",
     }
 }
 

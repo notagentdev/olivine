@@ -5,6 +5,7 @@
 //! never every frame.
 
 mod arrange;
+mod card_paint;
 mod cards;
 mod controls;
 mod drawing;
@@ -13,14 +14,21 @@ mod drawing_tests;
 mod edge;
 mod interact;
 mod links;
+mod mind;
+#[cfg(test)]
+mod mind_tests;
 mod select;
+mod shapes;
+#[cfg(test)]
+mod shapes_tests;
 mod snap;
+mod tools;
 
 pub use arrange::Arrange;
 pub use cards::{CardInfo, pdf_page};
 pub use controls::{MenuTarget, PickKind};
-pub use drawing::Tool;
 pub use links::LinkDirection;
+pub use tools::Tool;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -40,7 +48,24 @@ use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, RADIUS_M, RADIUS_S, Theme, theme,
 
 use interact::Preview;
 
-actions!(whiteboard, [Undo, Redo, DeleteSelection, EndEdit, FitBoard, FitSelection, SelectAll]);
+actions!(
+    whiteboard,
+    [
+        Undo,
+        Redo,
+        DeleteSelection,
+        EndEdit,
+        FitBoard,
+        FitSelection,
+        SelectAll,
+        Child,
+        Sibling,
+        GoUp,
+        GoDown,
+        GoLeft,
+        GoRight
+    ]
+);
 
 /// The key context the bindings of this view listen in.
 const CONTEXT: &str = "Whiteboard";
@@ -95,6 +120,8 @@ const EDIT_FRAME: f32 = 4.0;
 const MAX_SHAPES: usize = 512;
 /// How much of a note a file card shows below its name, in bytes.
 const TEXT_HEAD: usize = 2000;
+/// A card stays the hovered one this far around it, in view pixels: its ports and marks stand outside of it.
+const HOVER_REACH: f32 = 56.0;
 /// How much of the accent colour a selection box shows.
 const BOX_ALPHA: f32 = 0.1;
 
@@ -154,6 +181,8 @@ pub struct WhiteboardView {
     tool: Tool,
     drawing_folder: Option<String>,
     drawing_target: Option<String>,
+    ink: drawing::Session,
+    mind: mind::State,
     history: History,
     focus_handle: FocusHandle,
     /// The card whose text is being written, if any.
@@ -164,6 +193,8 @@ pub struct WhiteboardView {
     links: Vec<String>,
     /// The link under the pointer, which shows its handles.
     hover: Option<String>,
+    /// The card under the pointer or beside it, which shows its ports and marks.
+    hover_card: Option<String>,
     settings: BoardSettings,
     /// The panel of a control that stands open, if any.
     panel: Option<controls::Panel>,
@@ -256,6 +287,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("shift-1", FitBoard, Some(KEYS)),
         KeyBinding::new("shift-2", FitSelection, Some(KEYS)),
         KeyBinding::new("secondary-a", SelectAll, Some(KEYS)),
+        KeyBinding::new("tab", Child, Some(KEYS)),
+        KeyBinding::new("enter", Sibling, Some(KEYS)),
+        KeyBinding::new("up", GoUp, Some(KEYS)),
+        KeyBinding::new("down", GoDown, Some(KEYS)),
+        KeyBinding::new("left", GoLeft, Some(KEYS)),
+        KeyBinding::new("right", GoRight, Some(KEYS)),
     ]);
 }
 
@@ -280,6 +317,9 @@ impl WhiteboardView {
             selected: Vec::new(),
             drag: None,
             tool: Tool::Select,
+            ink: Default::default(),
+            mind: Default::default(),
+            hover_card: None,
             drawing_folder: None,
             drawing_target: None,
             history: History::new(),
@@ -734,6 +774,7 @@ impl WhiteboardView {
         let changed = interact::end_edit(&mut self.doc, &mut self.history, &editing.edit, &text);
         window.focus(&self.focus_handle);
         if changed {
+            self.mind_edited(&editing.edit.id, window, cx);
             cx.emit(WhiteboardEvent::Changed);
         }
         cx.notify();
@@ -772,9 +813,15 @@ impl WhiteboardView {
             return;
         }
 
-        if self.tool != Tool::Select {
-            self.start_drawing(world, cx);
-            return;
+        match self.tool {
+            Tool::Select => {
+                if !locked && self.mind_mark_press(world, cx) {
+                    return;
+                }
+            }
+            Tool::MindMap => return self.mind_press(world, window, cx),
+            Tool::Shape(shape) => return self.shape_press(shape, world, cx),
+            _ => return self.start_drawing(world, cx),
         }
 
         // A press with the key of the platform on a web card opens its page, at
@@ -872,6 +919,9 @@ impl WhiteboardView {
         } else {
             interact::press(&mut self.doc, &mut self.selected, camera, viewport, view, shift)
         };
+        if let Some(interact::Drag::Move { ids, .. }) = self.drag.as_mut() {
+            mind::with_branches(&self.doc, ids);
+        }
         // A press on a link picks it; any other press lets the links go, and a
         // box with shift keeps them.
         match self.drag.as_ref() {
@@ -938,6 +988,13 @@ impl WhiteboardView {
     fn hover(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         let camera = self.camera();
         let world = camera.view_to_world(self.view_at(position), self.viewport());
+        let reach = HOVER_REACH / camera.zoom;
+        let near = |id: &String| self.doc.node(id).is_some_and(|node| node.rect().expand(reach).contains(world));
+        let card = self.doc.node_at(world).map(|node| node.id.clone()).or_else(|| self.hover_card.clone().filter(near));
+        if self.hover_card != card {
+            self.hover_card = card;
+            cx.notify();
+        }
         let pdf = self.doc.node_at(world).filter(|node| pdf_page(node).is_some()).map(|node| node.id.clone());
         if self.hovered_pdf != pdf {
             self.hovered_pdf = pdf;
@@ -956,20 +1013,8 @@ impl WhiteboardView {
     /// Space held turns a drag of the board into a drag of the camera, and
     /// turns snapping off while a card moves or is sized.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.drawing_folder.is_some()
-            && !self.locked()
-            && self.edit.is_none()
-            && self.label_edit.is_none()
-            && !event.keystroke.modifiers.modified()
-        {
-            let tool = match event.keystroke.key.as_str() {
-                "v" => Some(Tool::Select),
-                "p" => Some(Tool::Pen),
-                "h" => Some(Tool::Highlighter),
-                "e" => Some(Tool::Eraser),
-                _ => None,
-            };
-            if let Some(tool) = tool {
+        if self.edit.is_none() && self.label_edit.is_none() && !event.keystroke.modifiers.modified() {
+            if let Some(tool) = Tool::of_key(&event.keystroke.key) {
                 self.set_tool(tool, cx);
                 cx.stop_propagation();
                 return;
@@ -1004,6 +1049,16 @@ impl WhiteboardView {
             }
             return;
         }
+        if let Some((shape, area)) = shapes::drawn(&drag) {
+            self.shape_release(shape, area, window, cx);
+            return;
+        }
+        if matches!(drag, interact::Drag::Draw { .. }) {
+            let mut drag = drag;
+            interact::pointer(&mut self.doc, &mut camera, viewport, &mut drag, view);
+            self.ink_release(drag, cx);
+            return;
+        }
         let world = camera.view_to_world(view, viewport);
         // A port drag let go of on the empty board leaves a card there, linked
         // to the port, ready to be written. A read-only board leaves none.
@@ -1018,7 +1073,14 @@ impl WhiteboardView {
         }
         let preview = drag.preview().is_some();
         let guides = !drag.guides().is_empty();
-        let changed = interact::release(&mut self.doc, &mut self.history, &mut camera, viewport, drag, view);
+        let moved = match &drag {
+            interact::Drag::Move { ids, before, .. } => Some((ids.clone(), before.clone())),
+            _ => None,
+        };
+        let mut changed = interact::release(&mut self.doc, &mut self.history, &mut camera, viewport, drag, view);
+        if changed && let Some((ids, before)) = moved {
+            changed |= self.mind_dropped(&ids, &before, world);
+        }
         self.camera.set(Some(camera));
         // A link may be gone with the drag, or with a card it hung on.
         self.links.retain(|id| self.doc.edges.iter().any(|link| &link.id == id));
@@ -1063,6 +1125,19 @@ impl WhiteboardView {
         }
         self.panel = None;
         self.end_edit(window, cx);
+    }
+
+    /// A key of the mind map the selected card is in; elsewhere `enter` writes the one selected card and the others
+    /// go on to who else listens.
+    fn mind_action(&mut self, key: mind::MindKey, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.locked() && self.mind_key(key, window, cx) {
+            return;
+        }
+        if key == mind::MindKey::Sibling && self.selected.len() == 1 {
+            self.edit_card(window, cx);
+        } else {
+            cx.propagate();
+        }
     }
 
     fn delete_selection(&mut self, _: &DeleteSelection, _: &mut Window, cx: &mut Context<Self>) {
@@ -1140,17 +1215,15 @@ impl Render for WhiteboardView {
         let messages = self.image_messages.clone();
         let preview = self.drag.as_ref().and_then(interact::Drag::preview);
         let box_ = self.drag.as_ref().and_then(interact::Drag::box_);
+        let shape = self.drag.as_ref().and_then(shapes::drawn);
         let guides = self.drag.as_ref().map(|drag| drag.guides().to_vec()).unwrap_or_default();
         let cursor = self.cursor;
         let doc = self.doc.clone();
         let selected = self.selected.clone();
         let groups = self.control_groups(&palette, cx);
-        let tools = self.drawing_tools(&palette, cx);
+        let tools = self.tool_bar(&palette, cx);
         let eraser = self.tool == Tool::Eraser;
-        let live = match &self.drag {
-            Some(interact::Drag::Draw { stroke, .. }) => Some(stroke.clone()),
-            _ => None,
-        };
+        let live = self.drag.as_ref().and_then(drawing::live);
         let add = self.add_button(&palette, cx);
         let selection = self.selection_controls(&palette, cx);
         let pages = self.page_controls(&palette, cx);
@@ -1161,6 +1234,7 @@ impl Render for WhiteboardView {
         });
         let label_links = self.links.clone();
         let hover = self.hover.clone();
+        let hover_card = self.hover_card.clone().filter(|_| !self.locked() && self.tool == Tool::Select);
         let editing_label = self.label_edit.as_ref().map(|label| label.edge.clone());
         let label = self.label_area().and_then(|area| {
             let label = self.label_edit.as_ref()?;
@@ -1179,6 +1253,25 @@ impl Render for WhiteboardView {
             .on_action(cx.listener(Self::fit_board))
             .on_action(cx.listener(Self::fit_selection))
             .on_action(cx.listener(Self::select_all))
+            .on_action(cx.listener(|view, _: &Child, window, cx| view.mind_action(mind::MindKey::Child, window, cx)))
+            .on_action(
+                cx.listener(|view, _: &Sibling, window, cx| view.mind_action(mind::MindKey::Sibling, window, cx)),
+            )
+            .on_action(cx.listener(|view, _: &GoUp, window, cx| view.mind_action(mind::MindKey::Up, window, cx)))
+            .on_action(cx.listener(|view, _: &GoDown, window, cx| view.mind_action(mind::MindKey::Down, window, cx)))
+            .on_action(cx.listener(|view, _: &GoLeft, window, cx| view.mind_action(mind::MindKey::Left, window, cx)))
+            .on_action(cx.listener(|view, _: &GoRight, window, cx| view.mind_action(mind::MindKey::Right, window, cx)))
+            // While a card is written, the board looks at these keys before the editor does.
+            .capture_action(cx.listener(|view, _: &olivin_editor::Tab, window, cx| {
+                if view.edit.is_some() && view.mind_edit_key(mind::MindKey::Child, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|view, _: &olivin_editor::Enter, window, cx| {
+                if view.edit.is_some() && view.mind_edit_key(mind::MindKey::Sibling, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_menu))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_middle))
@@ -1213,6 +1306,7 @@ impl Render for WhiteboardView {
                             preview,
                             links: label_links,
                             hover,
+                            hover_card,
                             editing_label,
                             box_,
                             guides,
@@ -1224,6 +1318,9 @@ impl Render for WhiteboardView {
                         board.paint(&doc, window, cx);
                         if let Some(stroke) = live {
                             board.ink(&stroke, Vec2::ZERO, Vec2::new(1.0, 1.0), window);
+                        }
+                        if let Some((shape, area)) = shape {
+                            board.shape_outline(shape, area, window);
                         }
                         if eraser {
                             board.eraser(window);
@@ -1436,6 +1533,8 @@ struct Board<'a> {
     links: Vec<String>,
     /// The link under the pointer.
     hover: Option<String>,
+    /// The card under the pointer or beside it.
+    hover_card: Option<String>,
     /// The link whose label is being written, and so not painted.
     editing_label: Option<String>,
     /// The box the background drag is drawing, in world units.
@@ -1485,7 +1584,7 @@ impl Board<'_> {
         self.edges(doc, window, cx);
         let visible = self.camera.visible_world(self.viewport);
         for node in &doc.nodes {
-            if !visible.intersects(node.rect()) {
+            if node.hidden() || !visible.intersects(node.rect()) {
                 continue;
             }
             let selected = self.selected.contains(&node.id);
@@ -1510,6 +1609,7 @@ impl Board<'_> {
                 self.node(node, selected, window, cx);
             }
         }
+        self.mind_marks(doc, window, cx);
         self.selection(doc, window);
         self.link_handles(doc, window);
         self.selecting(window);
@@ -1635,114 +1735,6 @@ impl Board<'_> {
         };
         window.paint_quad(quad(area, RADIUS_S, patch, px(0.), transparent_black(), BorderStyle::default()));
         let _ = line.paint(origin, line_height, TextAlign::Left, None, window, cx);
-    }
-
-    fn node(&mut self, node: &Node, selected: bool, window: &mut Window, cx: &mut App) {
-        let area = self.area(node.rect());
-        let background = fill(&self.palette, node);
-        let outline = border(&self.palette, node, selected);
-        let radius = RADIUS_M * self.camera.zoom;
-        window.paint_quad(quad(area, radius, background, px(CARD_BORDER), outline, BorderStyle::default()));
-        self.card_text(node, window, cx);
-    }
-
-    fn card_text(&mut self, node: &Node, window: &mut Window, cx: &mut App) {
-        let zoom = self.camera.zoom;
-        let padding = CARD_PADDING * zoom;
-        let area = self.area(node.rect());
-        let width = f32::from(area.size.width) - 2.0 * padding;
-        let height = f32::from(area.size.height) - 2.0 * padding;
-        let small = px((f32::from(FONT_UI_SMALL) * zoom).max(MIN_FONT_SIZE));
-        let medium = px((f32::from(FONT_UI_MEDIUM) * zoom).max(MIN_FONT_SIZE));
-        let (text, muted, faint) = (self.palette.text, self.palette.text_muted, self.palette.text_faint);
-        let body = body(node);
-        // The name of a file card, the host of a web card and the label of a
-        // group stand above the card, where even a card too small for a line
-        // still has room.
-        match node.kind {
-            NodeType::File => {
-                let name = cards::file_label(body, node.subpath.as_deref());
-                let (paragraph, top) = above(area, &name, small, faint, true, zoom);
-                self.block(paragraph, top, window, cx);
-            }
-            NodeType::Link => {
-                let (paragraph, top) = above(area, cards::host(body), small, faint, true, zoom);
-                self.block(paragraph, top, window, cx);
-            }
-            NodeType::Group => {
-                let (paragraph, top) = above(area, body, medium, muted, false, zoom);
-                self.block(paragraph, top, window, cx);
-            }
-            NodeType::Text => {}
-        }
-        if width < 1.0 || height < 1.0 {
-            return;
-        }
-        let font_size = px((FONT_SIZE * zoom).max(MIN_FONT_SIZE));
-        let wrap = Some(px(width));
-        let inner = Bounds {
-            origin: point(area.origin.x + px(padding), area.origin.y + px(padding)),
-            size: size(px(width), px(height)),
-        };
-        let top = inner.origin.y;
-        match node.kind {
-            NodeType::File => {
-                // The texts live as long as the board, so the note outlives the
-                // mutable use of the shape cache below.
-                let texts = self.texts;
-                let key = cards::text_key(body, node.subpath.as_deref());
-                if let Some(image) = self.images.get(key.as_ref()) {
-                    let bounds = gpui::ObjectFit::Contain.get_bounds(inner, image.size(0));
-                    let _ = window.paint_image(bounds, Default::default(), image.clone(), 0, false);
-                    return;
-                }
-                let note = self
-                    .messages
-                    .get(key.as_ref())
-                    .map(String::as_str)
-                    .unwrap_or_else(|| texts.get(key.as_ref()).map_or("", |text| card_body(text)));
-                self.block(
-                    Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
-                    top,
-                    window,
-                    cx,
-                );
-            }
-            NodeType::Text | NodeType::Link => {
-                self.block(Paragraph { text: body, font_size, wrap, color: text, bold: false, inner }, top, window, cx);
-            }
-            NodeType::Group => {}
-        }
-    }
-
-    /// Shapes and paints one paragraph at `top`, and returns the height it
-    /// took. What hangs below the card is clipped away.
-    fn block(&mut self, paragraph: Paragraph<'_>, top: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
-        if paragraph.text.is_empty() {
-            return px(0.0);
-        }
-        let line_height = paragraph.font_size * LINE_HEIGHT;
-        let shaped = shape(
-            self.text,
-            paragraph.text,
-            paragraph.font_size,
-            paragraph.wrap,
-            paragraph.color,
-            paragraph.bold,
-            window,
-        );
-        let Some(shaped) = shaped else {
-            return px(0.0);
-        };
-        window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
-            let mut y = top;
-            for line in &shaped.lines {
-                // Failing to paint one line must not take the frame down.
-                let _ = line.paint(point(paragraph.inner.origin.x, y), line_height, TextAlign::Left, None, window, cx);
-                y += line_height;
-            }
-        });
-        line_height * shaped.lines.len() as f32
     }
 
     /// The handle and the ports of the one selected node.

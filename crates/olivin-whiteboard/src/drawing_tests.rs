@@ -67,7 +67,7 @@ fn buttons_and_keys_choose_independent_brushes_and_a_drag_erases_in_one_step(cx:
     assert_eq!(pen.size, gpui::size(px(32.), px(32.)));
     assert_eq!(pen.origin.x, px(17.));
     let first_color = control_bounds(cx, "ink-color-0");
-    assert_eq!(first_color.origin.y, pen.origin.y + px(5.));
+    assert_eq!(first_color.origin.y, control_bounds(cx, "tool-select").origin.y);
     assert_eq!(first_color.center().x, pen.right() + px(32.));
     press_control(&view, cx, "ink-color-1");
     press_control(&view, cx, "ink-width-8");
@@ -125,5 +125,5 @@ fn drawings_select_copy_and_reopen_in_pen_and_read_only_hides_the_group(cx: &mut
     view.update(cx, |v, cx| v.set_settings(BoardSettings { read_only: true, ..v.settings() }, cx));
     keys(&view, cx, "p");
     assert_eq!(view.read_with(cx, |v, _| v.tool()), Tool::Select);
-    assert!(view.update(cx, |v, cx| v.drawing_tools(&theme(cx).clone(), cx).is_none()));
+    assert!(view.update(cx, |v, cx| v.tool_bar(&theme(cx).clone(), cx).is_none()));
 }

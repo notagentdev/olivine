@@ -156,6 +156,9 @@ commands! {
     MoveFile, "file:move", "Move current file to another folder", None;
     JumpToGroup, "canvas:jump-to-group", "Jump to group", None;
     CanvasSelect, "canvas:tool-select", "Canvas: Select tool", None;
+    CanvasConnector, "canvas:tool-connector", "Canvas: Connect", None;
+    CanvasShape, "canvas:tool-shape", "Canvas: Shape", None;
+    CanvasMindMap, "canvas:tool-mind-map", "Canvas: Mind map", None;
     CanvasPen, "canvas:tool-pen", "Canvas: Pen", None;
     CanvasHighlighter, "canvas:tool-highlighter", "Canvas: Highlighter", None;
     CanvasEraser, "canvas:tool-eraser", "Canvas: Eraser", None;

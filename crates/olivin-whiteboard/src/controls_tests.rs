@@ -89,7 +89,10 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
 
     // A text card: everything, with its own edit.
     select(&view, cx, &[&one], &[]);
-    assert_eq!(bar_ids(&view, cx), ["selection-remove", "selection-color", "selection-zoom", "selection-edit"]);
+    assert_eq!(
+        bar_ids(&view, cx),
+        ["selection-remove", "selection-color", "selection-zoom", "selection-edit", "selection-shape"]
+    );
 
     // A file card is written by the host, so it cannot be edited here.
     select(&view, cx, &["f"], &[]);
@@ -97,7 +100,10 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
 
     // Two cards align.
     select(&view, cx, &[&one, &two], &[]);
-    assert_eq!(bar_ids(&view, cx), ["selection-remove", "selection-color", "selection-zoom", "selection-align"]);
+    assert_eq!(
+        bar_ids(&view, cx),
+        ["selection-remove", "selection-color", "selection-zoom", "selection-shape", "selection-align"]
+    );
 
     // A card and a link together: no align, no line direction, no edit.
     select(&view, cx, &[&one], &["ab"]);
@@ -172,18 +178,18 @@ fn the_bar_stands_above_the_selection_or_below_it_when_there_is_no_room(cx: &mut
     select(&view, cx, &[&one], &[]);
 
     // Card "one" is at world (0,0)-(100,100), so at view (250,250)-(350,350)
-    // with the camera of `camera()`: four buttons of 28 with 2 between them,
-    // the padding of a group and its border are 4*28 + 3*2 + 2*5 = 128 wide
+    // with the camera of `camera()`: five buttons of 28 with 2 between them,
+    // the padding of a group and its border are 5*28 + 4*2 + 2*5 = 158 wide
     // and 28 + 2*5 = 38 high, centred on 300 and 8 above the card.
     let bar = control_bounds(cx, "selection-bar");
-    assert_eq!(bar.origin, point(px(236.0), px(204.0)), "centred on the selection, 8 above it");
-    assert_eq!(bar.size, size(px(128.0), px(38.0)));
+    assert_eq!(bar.origin, point(px(221.0), px(204.0)), "centred on the selection, 8 above it");
+    assert_eq!(bar.size, size(px(158.0), px(38.0)));
 
     // With the card against the top of the view there is no room above it, so
     // the bar goes below.
     place(&view, cx, Camera { center: Vec2::new(50.0, 290.0), zoom: 1.0 });
     let bar = control_bounds(cx, "selection-bar");
-    assert_eq!(bar.origin, point(px(336.0), px(118.0)), "8 below the selection when above is outside the view");
+    assert_eq!(bar.origin, point(px(321.0), px(118.0)), "8 below the selection when above is outside the view");
 }
 
 #[gpui::test]

@@ -134,7 +134,7 @@ use gpui::{
     IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Render, SharedString, Stateful,
     Subscription, Window, div, prelude::*, px,
 };
-use olivin_canvas::{CanvasDoc, NodeType};
+use olivin_canvas::{CanvasDoc, NodeType, Shape};
 use olivin_core::{FileKind, GraphData, Link, VaultPath};
 use olivin_editor::{Editor, EditorEvent, EditorOptions, Mode, SuggestKind, VimMode};
 use olivin_graph_view::{GraphView, GraphViewEvent, NodeGroup};
@@ -4290,6 +4290,15 @@ impl Workspace {
         }))
         .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasSelect, _, cx| {
             this.board_tool(Tool::Select, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasConnector, _, cx| {
+            this.board_tool(Tool::Connector, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasShape, _, cx| {
+            this.board_tool(Tool::Shape(Shape::Card), cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasMindMap, _, cx| {
+            this.board_tool(Tool::MindMap, cx);
         }))
         .on_action(cx.listener(|this, _: &crate::commands::actions::CanvasPen, _, cx| {
             this.board_tool(Tool::Pen, cx);

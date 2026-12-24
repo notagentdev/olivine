@@ -6537,3 +6537,93 @@ editor keeps around it; `None` before the first frame.
   each turn. The button `History` lists them, newest first; a conversation opened from there starts no process until the
   next message.
 - Turning an agent off closes its conversations. Tabs are not restored after a restart.
+
+## Stage 21: connecting, shapes, mind maps and better ink on whiteboards
+
+The file stays JSON Canvas 1.0. What the format does not have stands in fields of its own, which every other app keeps
+or ignores: `styleAttributes` with the names and values of the Obsidian plugin Advanced Canvas (`olivin_canvas::Shape`,
+`Dash`, `Way`), `olivinBranch` on a link, `olivinMindMap` and `olivinHidden` on a card.
+
+**Tools** (`olivin_whiteboard::Tool`): `Select` V, `Connector` L, `Shape(Shape)` S, `MindMap` M, `Pen` P,
+`Highlighter` H, `Eraser` E; the commands `canvas:tool-connector`, `canvas:tool-shape`, `canvas:tool-mind-map` beside
+those of stage 18. Escape goes back to `Select`. `Shape` and `MindMap` go back by themselves after one card, the others
+stay. A read-only board has only `Select`.
+
+**Connecting.**
+- Ports show on the selected card and on the card under the pointer. A drag from a port draws a link; every kind of card
+  can be an end: text, note, picture, web page, group, drawing.
+- With `Connector` a drag from anywhere on a card draws one. A press on the empty board does nothing.
+- The card under the pointer is marked while the link is drawn. Let go within 12 view pixels of a port of it, the link
+  ends at that side; anywhere else on it, the side stays open (`to_side: None`) and follows the cards. A link drawn with
+  the tool has no fixed side at its start either. Let go on the empty board, a text card is made there and linked, and
+  its text is written at once. Let go on the card it began at: nothing.
+- A second link between the same two cards in the same direction is not made; the one that is there gets selected.
+- "Connect" in the bar over two or more selected cards links the first with the second, the second with the third.
+- "Line" in the bar over selected links sets the stroke and the way of all of them, one undo step. The hit test, the
+  middle where the label stands, the arrowheads and the handles follow the way. `Square` leaves both cards straight out
+  of their sides and has only right angles.
+
+**Shapes.** A drag with the tool makes a card of the shape in the drawn area (shift: equal sides), at least
+`MIN_NODE_SIZE`; a press without a drag one of 160 by 100 (ellipse and diamond 160 by 120) with its middle there. The
+card is selected and its text written at once. "Shape" in the bar over selected text cards changes all of them, one undo
+step. A shape keeps its text, colour and links. The tool remembers the last shape while the app runs.
+
+**Mind maps** (`olivin_canvas::mindmap`, no gpui):
+```rust
+impl Edge { pub fn is_branch(&self) -> bool; pub fn set_branch(&mut self, branch: bool); }
+impl CanvasDoc {
+    /// The card is in a mind map: the root made as one, or a card with a branch above it.
+    pub fn in_mind_map(&self, id: &str) -> bool;
+    /// The mark `olivinMindMap` of a root.
+    pub fn set_mind_root(&mut self, id: &str, root: bool);
+    pub fn mind_root<'a>(&'a self, id: &'a str) -> &'a str;
+    pub fn mind_parent(&self, id: &str) -> Option<&str>;
+    /// From top to bottom, by the middle of the cards; of a root first those at the right.
+    pub fn mind_children(&self, id: &str) -> Vec<&str>;
+    /// All cards under the card, without it.
+    pub fn mind_branch(&self, id: &str) -> Vec<&str>;
+    /// A card under `parent`, after `after` or as the last one. `None`: no such card.
+    pub fn add_mind_child(&mut self, parent: &str, after: Option<&str>, text: &str) -> Option<String>;
+    /// Hangs a card with its branch under another one. False for a card of its own branch.
+    pub fn move_mind_card(&mut self, id: &str, parent: &str, before: Option<&str>) -> bool;
+    pub fn mind_folded(&self, id: &str) -> bool;
+    pub fn fold_mind_card(&mut self, id: &str, folded: bool);
+    /// Puts the whole tree of `id` in order; its root stays where it is.
+    pub fn layout_mind_map(&mut self, id: &str);
+}
+```
+- A tree is what the branches (links with `is_branch`) make. A file may hold anything: of two branches into one card the
+  first counts, a ring is cut where it closes, a branch to a missing card is ignored; no function loops or fails.
+- Layout: the root stays. Children stand 60 from the side of their parent, one under the other 16 apart, 28 apart at the
+  root; the block of the children has its middle at the middle of the parent; two branches never overlap, whatever size
+  their cards have. A child of the root is at the left when its middle is left of the middle of the root; everything
+  below follows its side. A new child of the root goes to the right. A folded branch takes the room of its card only.
+- A branch has `fromSide` and `toSide` by its direction, `toEnd` `none`, and the colour of its branch.
+- In the view, with one selected card of a mind map: Tab adds a card under it, Enter one after it (at the root: under
+  it), the arrow keys go to the parent, the children, the card above and below; the new card is written at once. While it
+  is written, Enter ends the writing, Tab ends it and adds a card under it, shift-enter makes a line. Tab on a selected
+  text card outside a mind map makes it a root. With no use for a key the board goes on as before: Enter writes the
+  selected card. A new card that stays empty goes again when its writing ends.
+- A card is as big as its text: at most 280 wide, then it wraps, at least 80 by 40; measured when its writing ends.
+  The size the user gave by a handle stays until the text is written again.
+- `MindMap`: a press on the empty board makes a root "Central topic", its text written at once and selected as a whole;
+  a press on a text card makes this card a root.
+- Moving a card takes its branch along. Let go over a card of a mind map (not of its own branch), it hangs under that
+  one; let go at the other side of the root, it changes the side; let go between its brothers, it takes that place; else
+  it goes back into order. A root moves the whole map. A single text card let go over a card of a mind map joins it.
+- Removing a card removes its branch; the rest is put in order. Every one of these is one undo step.
+- A hidden card is not painted, not hit, not selected by a box or by "select all", and its links are not painted.
+
+**Ink.**
+- A stroke is smooth. While it is drawn it looks as it will look when it is done. The file holds a smooth stroke as
+  `M`, `L` and `Q`, which every program that shows SVG draws alike; a file with only `M` and `L` stays as it is.
+- The end of a stroke does not jump, and a corner the hand made on purpose stays a corner.
+- Shift held: a straight line from the start to the pointer, at steps of 45 degrees when it is within 5 of one.
+- Strokes that belong together go into one drawing: a new stroke goes into the drawing it touches, else into the nearest
+  one within 80 view pixels of its box, but only into drawings that were begun or continued since the tool was chosen.
+  Else it makes a new one.
+- A press without a movement of 3 view pixels makes a dot in such a drawing and otherwise nothing: no card, no file, no
+  undo step.
+- A drawing is hit only within 8 board units of its ink, or anywhere in its box while it is selected. Cards behind a
+  drawing stay usable.
+

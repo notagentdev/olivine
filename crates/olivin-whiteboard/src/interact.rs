@@ -4,7 +4,7 @@
 //! No window and no gpui here, so every rule below is tested directly. The
 //! view only turns mouse events into these calls.
 
-use olivin_canvas::{CanvasDoc, History, Node, NodeType, Side, Stroke};
+use olivin_canvas::{CanvasDoc, History, Node, NodeType, Shape, Side, Stroke};
 use olivin_core::{Camera, Rect, Vec2};
 
 use crate::edge;
@@ -112,10 +112,19 @@ pub enum Drag {
         stroke: Stroke,
         target: Option<String>,
         folder: String,
+        /// Shift is held: a straight line from the first point to the pointer.
+        straight: bool,
     },
     Erase {
         last: Vec2,
         before: CanvasDoc,
+    },
+    /// A new card of this shape grows from `start` to the pointer; `square` while shift is held.
+    Shape {
+        shape: Shape,
+        start: Vec2,
+        cursor: Vec2,
+        square: bool,
     },
     /// Dragging the background moves the camera.
     Pan {
@@ -200,6 +209,8 @@ impl Drag {
     pub fn options(&mut self, set: Options) {
         match self {
             Self::Move { options, .. } | Self::Resize { options, .. } => *options = set,
+            Self::Shape { square, .. } => *square = set.shift,
+            Self::Draw { straight, .. } => *straight = set.shift,
             _ => {}
         }
     }
@@ -246,6 +257,11 @@ pub fn target(doc: &CanvasDoc, selected: &[String], point: Vec2, zoom: f32) -> T
     }
     if let Some((id, end)) = links::handle_at(doc, point, zoom) {
         return Target::LinkEnd(id, end);
+    }
+    // A drawing is hit by its ink, the selected one anywhere in its box.
+    let chosen = |id: &String| doc.drawings.contains_key(id) && doc.node(id).is_some_and(|n| n.rect().contains(point));
+    if let Some(id) = selected.iter().find(|id| chosen(id)) {
+        return Target::Node(id.clone());
     }
     match doc.node_at(point) {
         // A group is the body of a board, not a card: a link over it wins.
@@ -363,12 +379,7 @@ pub fn release(
     // there.
     pointer(doc, camera, viewport, &mut drag, view);
     match drag {
-        Drag::Pan { .. } | Drag::Select { .. } => false,
-        Drag::Draw { stroke, target, folder } => {
-            history.record(doc);
-            doc.add_stroke(target.as_deref(), stroke, &folder);
-            true
-        }
+        Drag::Pan { .. } | Drag::Select { .. } | Drag::Shape { .. } | Drag::Draw { .. } => false,
         Drag::Move { before, .. } | Drag::Resize { before, .. } | Drag::Erase { before, .. } => {
             commit(history, doc, before)
         }
@@ -422,7 +433,7 @@ pub fn add_file_card(
 
 /// Selects every node. True when that changed the selection.
 pub fn select_all(doc: &CanvasDoc, selected: &mut Vec<String>) -> bool {
-    let ids: Vec<String> = doc.nodes.iter().map(|node| node.id.clone()).collect();
+    let ids: Vec<String> = doc.nodes.iter().filter(|node| !node.hidden()).map(|node| node.id.clone()).collect();
     if *selected == ids {
         return false;
     }
@@ -514,7 +525,7 @@ fn edit(doc: &mut CanvasDoc, drag: &mut Drag, world: Vec2) {
             doc.resize_node(id, rect);
         }
         Drag::Connect { cursor, .. } => *cursor = world,
-        Drag::Select { cursor, .. } => *cursor = world,
+        Drag::Select { cursor, .. } | Drag::Shape { cursor, .. } => *cursor = world,
         Drag::Draw { stroke, .. } => {
             if stroke.points.last() != Some(&world) {
                 stroke.points.push(world);

@@ -701,15 +701,42 @@ indentation guide: 1 wide in `border`, at the x of the middle of the mark of its
 `<details>` line is the mark of a fold (`ChevronRight` closed, `ChevronDown` open) in
 `text_faint`, and its line has `text_muted` (c).
 
-**Whiteboard: drawing.** The tool group: one panel with the look of the controls, four icon buttons of 32 in a
+**Whiteboard: drawing.** The tool group: one panel with the look of the controls, icon buttons of 32 in a
 column, apart by 2, the panel 12 from the left edge of the view and in the middle of its height (c). Icons from the
-Codicon set, each with its name and key as tooltip ("Select (V)", "Pen (P)", "Highlighter (H)", "Eraser (E)"); the
+Codicon set, each with its name and key as tooltip ("Select (V)", "Connect (L)", "Shape (S)", "Mind map (M)",
+"Pen (P)", "Highlighter (H)", "Eraser (E)"; the last three only when drawings have a folder); the
 active button has `surface_hover` behind it and its icon in `accent_text` (c). The panel of pen and highlighter
-stands right of the group, apart by 8, its top at the top of the button of the tool: a column of seven colour circles
+stands right of the group, apart by 8, their tops in line: a column of seven colour circles
 of 20 (as "Set color", the chosen one with a ring of 2 in `accent`), a line of 1 in `border`, then three width rows of
 28 high with a round dot of the width (capped at 20) in `text` (c). A stroke is drawn with round caps and joins in its
 colour; the highlighter's opacity is 0.35 (c). The eraser pointer: a circle of 16 across, border 1 in `text_muted`,
 no fill (c).
+
+**Whiteboard: ports and links.** A port is a circle of 10 view pixels in the middle of a side, fill `accent`; the
+four ports show on the one selected card and on the card under the pointer, and a press counts up to 12 view pixels
+from the middle. The port under the pointer is 14. A card with a side of less than 48 view pixels shows none. The
+card a link would end at has an outline of 2 in `accent`, 3 view pixels outside its edge. With the tool "Connect" the
+pointer is a cross. The panel "Line" of the bar (`Link`): the rows "Solid", "Dotted", "Short dashes", "Long dashes", a
+line of 1 in `border`, "Curved", "Straight", "Square"; `Check` at what all selected links have. Dots: 0 long and 6
+apart with round caps, else as near as gpui allows; short dashes 6 and 6; long dashes 14 and 8, all in view pixels (c).
+
+**Whiteboard: shapes.** A shape has the border, the fill and the colours of a card, 2 wide at every zoom. Pill: the
+radius is half the shorter side. Ellipse and diamond fill the rectangle of the card. Parallelogram: slanted to the
+right by 20 % of the width, at most half of the height. Process: a card with a line at each side, 10 % of the width
+in, at most 16. Document: the bottom is one wave, 10 % of the height, at most 16. Database: the top and the bottom are
+arcs of 12 % of the height each, at most 20, and the arc of the top is drawn whole. The text of a shape stands in the
+middle, in both directions, inside the area where it cannot cross the outline: a diamond the middle half of width and
+height, an ellipse 70 % of both, the others the card without the parts named here. The panel of shapes: eight rows of
+28, 150 wide, each with the shape as an outline of 20 by 14 in `text_muted` and its name; the chosen one has `Check`.
+While a shape is drawn: its outline, 2 in `accent` (c).
+
+**Whiteboard: mind maps.** The root is a pill with its fill in the colour at 20 % alpha instead of 7. The branches of
+the root take the preset colours 1 to 6 in turn, and every card and link below a branch has its colour. A link of a
+branch has no arrowhead. The marks: circles of 18 view pixels at the outer side of a card, their middle 20 from it,
+border 1 and the sign in the colour of the card, fill `background`. "+" on the one selected card adds a card under it;
+"−" on a card under the pointer with cards below it folds them (when both would stand at one place, the "−" stands
+nearer to the card and the "+" 22 further out); a folded card always shows the count of its hidden cards instead. A card less than 24 view
+pixels high shows none (c).
 
 **Whiteboard: the menus of the host.** The menu of a board is the menu of a node of the graph (`menu_surface`,
 `menu_item`), 200 wide (c), with the line between parts that "Menus of a file" gives. The check mark of a
