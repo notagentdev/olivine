@@ -6332,7 +6332,9 @@ and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends th
   running turn (`steer`). `true`: it leaves the queue and stands under the user's message (`Conversation::steered`).
 - **Effort:** `None` is the program's own choice and is never sent at a start. `Efforts` follow the chosen model.
 - **Commands** are what the program names, without `olivine-rights` and without what only its own window can do. A message
-  that begins with "/" and the name of a known command goes out as it is; any other "/" at the start is text.
+  that begins with "/" and the name of a known command goes out as it is; any other "/" at the start is text. "As it
+  is" also means without the open note, lines and folders, because the program reads what follows the name; pictures go
+  with it. `Conversation::is_command` tells the view, whose chips stay for the next message.
 - **Compact:** only between two turns; `Doing(Compacting)` begins a turn without a message, which ends as every turn does.
 - **Pictures:** PNG, JPEG, GIF, WebP of 5 MB at most, read off the main thread.
 

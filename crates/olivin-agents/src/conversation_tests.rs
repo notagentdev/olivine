@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
-use crate::{AgentKind, Ask, Change, Conversation, Doing, Event, Now, Request, StepKind, TurnEnd};
+use olivin_core::VaultPath;
+
+use crate::{AgentKind, Ask, Attached, Change, Command, Conversation, Doing, Event, Now, Request, StepKind, TurnEnd};
 
 fn asked() -> Conversation {
     let mut conversation = Conversation::new(AgentKind::Codex);
@@ -37,6 +39,35 @@ fn a_turn_names_what_happens_now() {
     assert_eq!(now(&conversation), "Waiting", "the model has the result and is asked again");
     conversation.apply(Event::TurnEnded(TurnEnd::Done));
     assert_eq!(now(&conversation), "ended");
+}
+
+fn note() -> Attached {
+    Attached::Note(VaultPath::new("Sun.md").unwrap())
+}
+
+#[test]
+fn a_command_goes_out_without_the_open_note() {
+    let picture = Attached::Image(PathBuf::from("/tmp/a.png"));
+    let mut conversation = Conversation::new(AgentKind::NotagentLite);
+    let command = Command { name: "goal".into(), description: String::new() };
+    conversation.apply(Event::Commands(vec![command]));
+    assert!(!conversation.is_command("/goals") && !conversation.is_command("goal") && !conversation.is_command("/"));
+    let text = conversation.ask("/goal pause".into(), vec![note(), picture.clone()]);
+    assert_eq!(text.as_deref(), Some("/goal pause"));
+    assert_eq!(conversation.turns[0].attached, [picture.name()], "only what went out is shown");
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    assert!(conversation.ask("/other".into(), vec![note()]).unwrap().starts_with("<olivine-context>"));
+}
+
+#[test]
+fn a_waiting_message_gives_the_text_it_would_send() {
+    let attached = vec![note()];
+    let sent = Conversation::new(AgentKind::ClaudeCode).ask("Why?".into(), attached.clone());
+    let mut conversation = asked();
+    assert_eq!(conversation.ask("Why?".into(), attached), None);
+    assert_eq!(conversation.queued_text(0), sent);
+    assert_eq!(conversation.queue.len(), 1, "it still waits");
+    assert_eq!(conversation.queued_text(1), None);
 }
 
 #[test]

@@ -179,6 +179,23 @@ impl Conversation {
         (index < self.queue.len()).then(|| self.queue.remove(index).message)
     }
 
+    /// The text a waiting message sends, with what is attached to it, as `ask` builds it.
+    pub fn queued_text(&self, index: usize) -> Option<String> {
+        self.queue.get(index).map(|queued| compose(&queued.message, &self.sent_with(&queued.message, &queued.attached)))
+    }
+
+    /// The text is a command of the program: "/" and a name it told. Such a message goes out as it is, because the
+    /// program reads what follows the name; of what is attached only pictures go with it.
+    pub fn is_command(&self, text: &str) -> bool {
+        let name = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
+        name.is_some_and(|name| self.commands.iter().any(|command| command.name == name))
+    }
+
+    fn sent_with(&self, message: &str, attached: &[Attached]) -> Vec<Attached> {
+        let command = self.is_command(message);
+        attached.iter().filter(|part| !command || matches!(part, Attached::Image(_))).cloned().collect()
+    }
+
     /// Begins a turn without a message, to summarize the conversation; `false` while a turn runs.
     pub fn compact(&mut self) -> bool {
         let free = !self.running();
@@ -301,6 +318,7 @@ impl Conversation {
         if self.title.is_empty() {
             self.title = message.lines().next().unwrap_or_default().trim().chars().take(60).collect();
         }
+        let attached = self.sent_with(&message, &attached);
         let text = compose(&message, &attached);
         self.turns.push(Turn {
             message,
