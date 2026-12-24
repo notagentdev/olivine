@@ -1,14 +1,61 @@
 //! How a card is painted: its shape, its colours and its text.
 
+use olivin_canvas::Shape;
+
 use super::*;
+
+/// Paints `shape` into `area`: the fill, then a border `width` wide inside it, as a card has it. `scale` is the
+/// length of one board unit in view pixels. A card is one quad, so a board of thousands of cards stays fast.
+pub(crate) fn paint_shape(
+    window: &mut Window,
+    shape: Shape,
+    area: Bounds<Pixels>,
+    scale: f32,
+    fill: Hsla,
+    border: Hsla,
+    width: f32,
+) {
+    let (w, h) = (f32::from(area.size.width), f32::from(area.size.height));
+    let radius = match shape {
+        Shape::Card => RADIUS_M * scale,
+        Shape::Pill => px(w.min(h) / 2.0),
+        _ => {
+            // A stroke stands on both sides of its line: half a border in, it stays inside as a quad's border does.
+            let half = Vec2::new(width / 2.0, width / 2.0);
+            let (min, max) = (to_vec2(area.origin) + half, to_vec2(area.bottom_right()) - half);
+            if max.x <= min.x || max.y <= min.y {
+                return;
+            }
+            let outline = shapes::outline(shape, Rect::new(min, max), scale);
+            let edge: Vec<_> = outline.edge.iter().copied().map(to_point).collect();
+            if fill.a > 0.0 {
+                let mut path = PathBuilder::fill();
+                path.add_polygon(&edge, true);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, fill);
+                }
+            }
+            let mut path = PathBuilder::stroke(px(width));
+            path.add_polygon(&edge, true);
+            for line in &outline.lines {
+                let line: Vec<_> = line.iter().copied().map(to_point).collect();
+                path.add_polygon(&line, false);
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, border);
+            }
+            return;
+        }
+    };
+    window.paint_quad(quad(area, radius, fill, px(width), border, BorderStyle::default()));
+}
 
 impl Board<'_> {
     pub(super) fn node(&mut self, node: &Node, selected: bool, window: &mut Window, cx: &mut App) {
         let area = self.area(node.rect());
         let background = fill(&self.palette, node);
         let outline = border(&self.palette, node, selected);
-        let radius = RADIUS_M * self.camera.zoom;
-        window.paint_quad(quad(area, radius, background, px(CARD_BORDER), outline, BorderStyle::default()));
+        paint_shape(window, node.shape(), area, self.camera.zoom, background, outline, CARD_BORDER);
         self.card_text(node, window, cx);
     }
 
@@ -29,15 +76,15 @@ impl Board<'_> {
             NodeType::File => {
                 let name = cards::file_label(body, node.subpath.as_deref());
                 let (paragraph, top) = above(area, &name, small, faint, true, zoom);
-                self.block(paragraph, top, window, cx);
+                self.block(paragraph, top, false, window, cx);
             }
             NodeType::Link => {
                 let (paragraph, top) = above(area, cards::host(body), small, faint, true, zoom);
-                self.block(paragraph, top, window, cx);
+                self.block(paragraph, top, false, window, cx);
             }
             NodeType::Group => {
                 let (paragraph, top) = above(area, body, medium, muted, false, zoom);
-                self.block(paragraph, top, window, cx);
+                self.block(paragraph, top, false, window, cx);
             }
             NodeType::Text => {}
         }
@@ -70,20 +117,39 @@ impl Board<'_> {
                 self.block(
                     Paragraph { text: note, font_size, wrap, color: muted, bold: false, inner },
                     top,
+                    false,
                     window,
                     cx,
                 );
             }
+            NodeType::Text if node.centered() => {
+                let inner = self.area(shapes::text_area(node.shape(), node.rect(), 1.0)).inset(px(padding));
+                if inner.size.width < px(1.0) || inner.size.height < px(1.0) {
+                    return;
+                }
+                let wrap = Some(inner.size.width);
+                let paragraph = Paragraph { text: body, font_size, wrap, color: text, bold: false, inner };
+                self.block(paragraph, inner.origin.y, true, window, cx);
+            }
             NodeType::Text | NodeType::Link => {
-                self.block(Paragraph { text: body, font_size, wrap, color: text, bold: false, inner }, top, window, cx);
+                let paragraph = Paragraph { text: body, font_size, wrap, color: text, bold: false, inner };
+                self.block(paragraph, top, false, window, cx);
             }
             NodeType::Group => {}
         }
     }
 
-    /// Shapes and paints one paragraph at `top`, and returns the height it
-    /// took. What hangs below the card is clipped away.
-    fn block(&mut self, paragraph: Paragraph<'_>, top: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+    /// Shapes and paints one paragraph at `top`, or `centered` in the middle of
+    /// its area in both directions, and returns the height it took. What hangs
+    /// below the card is clipped away.
+    fn block(
+        &mut self,
+        paragraph: Paragraph<'_>,
+        top: Pixels,
+        centered: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pixels {
         if paragraph.text.is_empty() {
             return px(0.0);
         }
@@ -100,14 +166,23 @@ impl Board<'_> {
         let Some(shaped) = shaped else {
             return px(0.0);
         };
-        window.with_content_mask(Some(ContentMask { bounds: paragraph.inner }), |window| {
-            let mut y = top;
+        // A paragraph that wraps takes a line for every piece.
+        let height = shaped.lines.iter().fold(px(0.0), |sum, line| sum + line.size(line_height).height);
+        let inner = paragraph.inner;
+        let (mut y, align, bounds) = if centered {
+            // Text taller than its area starts at the top and is cut at the bottom, as in a card.
+            let free = f32::from(inner.size.height - height).max(0.0);
+            (top + px(free / 2.0), TextAlign::Center, Some(inner))
+        } else {
+            (top, TextAlign::Left, None)
+        };
+        window.with_content_mask(Some(ContentMask { bounds: inner }), |window| {
             for line in &shaped.lines {
                 // Failing to paint one line must not take the frame down.
-                let _ = line.paint(point(paragraph.inner.origin.x, y), line_height, TextAlign::Left, None, window, cx);
-                y += line_height;
+                let _ = line.paint(point(inner.origin.x, y), line_height, align, bounds, window, cx);
+                y += line.size(line_height).height;
             }
         });
-        line_height * shaped.lines.len() as f32
+        height
     }
 }
