@@ -8,9 +8,10 @@ use serde_json::{Value, json};
 use crate::claude::SYSTEM_PROMPT;
 use crate::driver::{Driver, ReadFile};
 use crate::{
-    AgentError, Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
-    StartOptions, StepKind, TurnEnd,
+    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption,
+    Request, Rights, StartOptions, StepKind, TurnEnd,
 };
+use base64::Engine;
 
 /// The extension that asks, written into `StartOptions::data` at every start.
 const EXTENSION: &str = include_str!("notagent-ask.mjs");
@@ -18,6 +19,8 @@ const EXTENSION_FILE: &str = "notagent-ask.mjs";
 /// The title of the `confirm` of our extension.
 const APPROVAL: &str = "olivine-approval";
 const NOT_LOADED: &str = "notagent-lite did not load Olivine's approval extension";
+/// The command of our extension: never reachable by a message of the user.
+const RIGHTS: &str = "olivine-rights";
 
 pub(crate) fn args(options: &StartOptions) -> Result<Vec<String>, AgentError> {
     // A security rule: the file is ours, so it must not be in a vault that came from somebody else.
@@ -37,6 +40,9 @@ pub(crate) fn args(options: &StartOptions) -> Result<Vec<String>, AgentError> {
     if let Some(session) = options.resume.as_deref().filter(|session| !session.is_empty()) {
         args.extend(["--session-id".to_owned(), session.to_owned()]);
     }
+    if let Some(effort) = effort(options) {
+        args.extend(["--thinking".to_owned(), effort.to_owned()]);
+    }
     Ok(args)
 }
 
@@ -46,6 +52,12 @@ enum Cmd {
     Prompt,
     /// The answer to a message sent after the extension failed.
     Refuse,
+    /// A message into the running turn, its text.
+    Steer(String),
+    Effort,
+    Compact,
+    /// Whether a run goes on after the turn's end was held for a steered message.
+    Settle,
 }
 
 enum Open {
@@ -75,8 +87,20 @@ pub(crate) struct Notagent {
     default_model: Option<String>,
     rights: Rights,
     check: Check,
-    /// Messages that wait until the extension is confirmed.
-    waiting: Vec<String>,
+    /// Messages that wait until the extension is confirmed, with their pictures.
+    waiting: Vec<(String, Vec<Value>)>,
+    /// The names of the program's commands, without ours.
+    commands: Vec<String>,
+    /// The thinking level the program had at its start; `None` also when we started it with one.
+    default_effort: Option<String>,
+    effort_given: bool,
+    /// Steered messages whose answer is still open.
+    steers: usize,
+    /// The end of a turn that waits for the answer to a steered message: the program may run it as a new run.
+    held: Option<TurnEnd>,
+    /// A `compact` of ours runs, and whether it announced itself.
+    compacting: bool,
+    compaction_seen: bool,
     stopped_early: bool,
     next: u64,
     pending: HashMap<String, Cmd>,
@@ -96,6 +120,7 @@ pub(crate) struct Notagent {
 impl Notagent {
     /// `None`: a scripted session.
     pub(crate) fn new(options: Option<StartOptions>) -> Self {
+        let effort_given = options.as_ref().and_then(effort).is_some();
         let (folder, model, rights) = match options {
             Some(options) => (options.folder, options.model, options.rights),
             None => (PathBuf::from("/vault"), None, Rights::AskFirst),
@@ -107,6 +132,13 @@ impl Notagent {
             rights,
             check: Check::Waiting,
             waiting: Vec::new(),
+            commands: Vec::new(),
+            default_effort: None,
+            effort_given,
+            steers: 0,
+            held: None,
+            compacting: false,
+            compaction_seen: false,
             stopped_early: false,
             next: 0,
             pending: HashMap::new(),
@@ -131,17 +163,46 @@ impl Notagent {
         (id, body.to_string())
     }
 
-    fn prompt(&mut self, text: &str) -> String {
+    fn prompt(&mut self, text: &str, images: &[Value]) -> String {
         self.running = true;
         self.interrupted = false;
         self.had_text = false;
         self.thinking = false;
         self.retrying = false;
-        // A message that begins with `/` would be a command of the program.
-        let message = if text.starts_with('/') { format!(" {text}") } else { text.to_owned() };
-        let (id, line) = self.command(json!({"type": "prompt", "message": message}));
+        let mut body = json!({"type": "prompt", "message": self.message(text)});
+        if let Some(object) = body.as_object_mut().filter(|_| !images.is_empty()) {
+            object.insert("images".to_owned(), images.into());
+        }
+        let (id, line) = self.command(body);
         self.pending.insert(id, Cmd::Prompt);
         line
+    }
+
+    /// A message that begins with `/` and no known command gets a space in front, so it is text.
+    fn message(&self, text: &str) -> String {
+        let name = text.strip_prefix('/').and_then(|rest| rest.split_whitespace().next());
+        match name {
+            Some(name) if self.commands.iter().any(|known| known == name) => text.to_owned(),
+            _ if text.starts_with('/') => format!(" {text}"),
+            _ => text.to_owned(),
+        }
+    }
+
+    fn levels_line(&mut self) -> String {
+        self.command(json!({"type": "get_available_thinking_levels"})).1
+    }
+
+    /// The end of a turn of ours, and the context after it.
+    fn finish(&mut self, end: TurnEnd, events: &mut Vec<Event>, writes: &mut Vec<String>) {
+        self.running = false;
+        self.interrupted = false;
+        self.had_text = false;
+        self.compacting = false;
+        self.held = None;
+        self.open.clear();
+        self.started.clear();
+        events.push(Event::TurnEnded(end));
+        writes.push(self.command(json!({"type": "get_session_stats"})).1);
     }
 
     fn rights_line(&mut self) -> String {
@@ -194,8 +255,8 @@ impl Notagent {
             }
             return;
         }
-        for text in waiting {
-            writes.push(self.prompt(&text));
+        for (text, images) in waiting {
+            writes.push(self.prompt(&text, &images));
         }
     }
 
@@ -229,7 +290,58 @@ impl Notagent {
                 let error = if error.is_empty() { "The turn failed".to_owned() } else { error };
                 events.push(Event::TurnEnded(TurnEnd::Failed(error)));
             }
+            // A command of the program that runs no turn; our own `/olivine-rights` has no `Cmd`.
+            (Some(Cmd::Prompt), _) if text(data, "disposition") == "handled" && self.running && !self.compacting => {
+                self.finish(TurnEnd::Done, events, writes);
+            }
+            (Some(Cmd::Steer(message)), _) => {
+                self.steers = self.steers.saturating_sub(1);
+                if !ok {
+                    events.push(Event::Notice(format!("Not delivered ({}): {message}", text(line, "error"))));
+                }
+                if self.steers == 0 && self.held.is_some() {
+                    let (id, line) = self.command(json!({"type": "get_state"}));
+                    self.pending.insert(id, Cmd::Settle);
+                    writes.push(line);
+                }
+            }
+            (Some(Cmd::Settle), _) => {
+                if let Some(end) = self.held.take() {
+                    if data.get("isStreaming").and_then(Value::as_bool).unwrap_or(false) {
+                        self.went_on(writes);
+                    } else {
+                        self.finish(end, events, writes);
+                    }
+                }
+            }
+            (Some(Cmd::Effort), _) if !ok => events.push(Event::Notice(text(line, "error"))),
+            (Some(Cmd::Compact), _) => {
+                if !self.compaction_seen {
+                    events.push(Event::Doing(Doing::Compacting));
+                }
+                let error = text(line, "error");
+                let end = if self.interrupted {
+                    TurnEnd::Stopped
+                } else if ok {
+                    TurnEnd::Done
+                } else if error.is_empty() {
+                    TurnEnd::Failed("The summary failed".to_owned())
+                } else {
+                    TurnEnd::Failed(error)
+                };
+                self.finish(end, events, writes);
+            }
+            (_, "set_model") if ok => writes.push(self.levels_line()),
+            (_, "get_available_thinking_levels") if ok => {
+                let levels = data.get("levels").and_then(Value::as_array).into_iter().flatten();
+                let levels: Vec<String> = levels.filter_map(Value::as_str).map(str::to_owned).collect();
+                // One level is no choice.
+                events.push(Event::Efforts(if levels.len() > 1 { levels } else { Vec::new() }));
+            }
             (_, "get_state") if ok => {
+                if !self.effort_given && self.default_effort.is_none() {
+                    self.default_effort = Some(text(data, "thinkingLevel")).filter(|level| !level.is_empty());
+                }
                 let model = data.get("model").unwrap_or(&Value::Null);
                 let (provider, id) = (text(model, "provider"), text(model, "id"));
                 if !provider.is_empty() && !id.is_empty() {
@@ -240,15 +352,28 @@ impl Notagent {
                     events.push(Event::Started { session });
                 }
             }
-            (_, "get_commands") if self.check == Check::Waiting => {
-                let found = |command: &&Value| {
-                    text(command, "name") == "olivine-rights" && text(command, "source") == "extension"
-                };
-                let commands = data.get("commands").and_then(Value::as_array);
-                if ok && commands.is_some_and(|commands| commands.iter().any(|command| found(&command))) {
-                    self.passed(events, writes);
-                } else {
-                    self.fail(events, writes);
+            (_, "get_commands") => {
+                let commands = data.get("commands").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+                if ok {
+                    let theirs = commands.iter().filter(|command| text(command, "name") != RIGHTS);
+                    let theirs: Vec<Command> = theirs
+                        .map(|command| Command {
+                            name: text(command, "name"),
+                            description: text(command, "description"),
+                        })
+                        .filter(|command| !command.name.is_empty())
+                        .collect();
+                    self.commands = theirs.iter().map(|command| command.name.clone()).collect();
+                    events.push(Event::Commands(theirs));
+                }
+                if self.check == Check::Waiting {
+                    let found =
+                        |command: &Value| text(command, "name") == RIGHTS && text(command, "source") == "extension";
+                    if ok && commands.iter().any(found) {
+                        self.passed(events, writes);
+                    } else {
+                        self.fail(events, writes);
+                    }
                 }
             }
             (_, "get_available_models") if ok => {
@@ -375,7 +500,7 @@ impl Notagent {
 
     fn settled(&mut self, line: &Value, events: &mut Vec<Event>, writes: &mut Vec<String>) {
         // No message of ours runs: a compaction outside a turn, or the turn was already ended.
-        if !self.running {
+        if !self.running || self.compacting {
             return;
         }
         let aborted = line.get("aborted").and_then(Value::as_bool).unwrap_or(false);
@@ -385,29 +510,46 @@ impl Notagent {
             Some(error) => TurnEnd::Failed(error),
             None => TurnEnd::Done,
         };
-        self.running = false;
-        self.interrupted = false;
-        self.had_text = false;
-        self.open.clear();
-        self.started.clear();
-        events.push(Event::TurnEnded(end));
-        writes.push(self.command(json!({"type": "get_session_stats"})).1);
+        // A steered message the program took after its run ended starts a new run: the turn goes on in it.
+        if self.steers > 0 {
+            self.held = Some(end);
+            return;
+        }
+        self.finish(end, events, writes);
+    }
+
+    /// A held turn goes on in a new run; a stop that came before it ends that run too.
+    fn went_on(&mut self, writes: &mut Vec<String>) {
+        if self.interrupted {
+            writes.push(self.command(json!({"type": "abort"})).1);
+        }
     }
 }
 
 impl Driver for Notagent {
     fn open(&mut self) -> Vec<String> {
-        ["get_state", "get_commands", "get_available_models"]
+        ["get_state", "get_commands", "get_available_models", "get_available_thinking_levels"]
             .into_iter()
             .map(|command| self.command(json!({"type": command})).1)
             .collect()
     }
 
     fn user(&mut self, text: &str) -> Vec<String> {
+        self.user_with(text, &[])
+    }
+
+    fn user_with(&mut self, text: &str, images: &[Image]) -> Vec<String> {
+        let images: Vec<Value> = images
+            .iter()
+            .map(|image| {
+                let data = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+                json!({"type": "image", "data": data, "mimeType": image.mime})
+            })
+            .collect();
         match self.check {
-            Check::Passed => vec![self.prompt(text)],
+            Check::Passed => vec![self.prompt(text, &images)],
             Check::Waiting => {
-                self.waiting.push(text.to_owned());
+                self.waiting.push((text.to_owned(), images));
                 Vec::new()
             }
             Check::Failed => {
@@ -464,6 +606,39 @@ impl Driver for Notagent {
         wanted.and_then(|model| self.model_line(&model)).into_iter().collect()
     }
 
+    fn steer(&mut self, text: &str) -> Option<Vec<String>> {
+        if self.check != Check::Passed || !self.running || self.compacting {
+            return None;
+        }
+        let (id, line) = self.command(json!({"type": "steer", "message": self.message(text)}));
+        self.pending.insert(id, Cmd::Steer(text.to_owned()));
+        self.steers += 1;
+        Some(vec![line])
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Vec<String> {
+        let effort = effort.filter(|level| !level.is_empty()).map(str::to_owned);
+        let Some(level) = effort.or_else(|| self.default_effort.clone()) else {
+            return Vec::new();
+        };
+        let (id, line) = self.command(json!({"type": "set_thinking_level", "level": level}));
+        self.pending.insert(id, Cmd::Effort);
+        vec![line]
+    }
+
+    fn compact(&mut self) -> Vec<String> {
+        if self.check != Check::Passed || self.running {
+            return Vec::new();
+        }
+        self.running = true;
+        self.interrupted = false;
+        self.compacting = true;
+        self.compaction_seen = false;
+        let (id, line) = self.command(json!({"type": "compact"}));
+        self.pending.insert(id, Cmd::Compact);
+        vec![line]
+    }
+
     fn files(&self, line: &Value) -> Vec<PathBuf> {
         let path = match text(line, "type").as_str() {
             "tool_execution_start" => self.named(&text(line, "toolName"), line.get("args").unwrap_or(&Value::Null)),
@@ -492,6 +667,9 @@ impl Driver for Notagent {
             "extension_error" if ours(&text(line, "extensionPath")) => self.fail(&mut events, &mut writes),
             "agent_start" => {
                 self.failure = None;
+                if self.held.take().is_some() {
+                    self.went_on(&mut writes);
+                }
                 if std::mem::take(&mut self.retrying) {
                     events.push(Event::Doing(Doing::Waiting));
                 }
@@ -509,17 +687,21 @@ impl Driver for Notagent {
                 self.retrying = false;
                 events.push(Event::Doing(Doing::Waiting));
             }
-            "compaction_start" => events.push(Event::Doing(Doing::Compacting)),
+            "compaction_start" => {
+                self.compaction_seen = true;
+                events.push(Event::Doing(Doing::Compacting));
+            }
             "compaction_end" => {
                 events.push(Event::Doing(Doing::Waiting));
                 let error = text(line, "errorMessage");
-                if !error.is_empty() {
+                // The error of our own `compact` ends its turn.
+                if !error.is_empty() && !self.compacting {
                     events.push(Event::Notice(error));
                 }
             }
             // The program's own queue (we keep ours and never queue there), a saved entry of the session (its content
             // came as messages already), the session's name (the conversation has its title), the thinking level
-            // (not set from here yet), and the output of a user's `!` command (we send none): nothing to tell.
+            // (its answer tells what we need), and the output of a user's `!` command (we send none): nothing to tell.
             "queue_update"
             | "entry_appended"
             | "session_info_changed"
@@ -586,6 +768,11 @@ impl Driver for Notagent {
         }
         (events, writes)
     }
+}
+
+/// The thinking level the program starts with.
+fn effort(options: &StartOptions) -> Option<&str> {
+    options.effort.as_deref().filter(|effort| !effort.is_empty())
 }
 
 fn text(value: &Value, key: &str) -> String {

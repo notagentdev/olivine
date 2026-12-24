@@ -33,9 +33,9 @@ fn commands(source: &str, success: bool) -> String {
 /// A driver whose extension is confirmed. The lines of the start are returned too.
 fn ready(options: Option<StartOptions>) -> (Notagent, Vec<String>) {
     let mut driver = Notagent::new(options);
-    assert_eq!(driver.open().len(), 3);
+    assert_eq!(driver.open().len(), 4);
     let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
-    assert!(events.is_empty());
+    assert_eq!(events, vec![Event::Commands(Vec::new())], "ours is not one of them");
     (driver, writes)
 }
 
@@ -70,10 +70,10 @@ fn replay() -> Vec<Event> {
                     files.insert("/vault/note.md".into(), "# Note\n\nOne line.\n".into());
                     assert_eq!(
                         driver.open().iter().map(|line| self::kind(line)).collect::<Vec<_>>(),
-                        ["get_state", "get_commands", "get_available_models"]
+                        ["get_state", "get_commands", "get_available_models", "get_available_thinking_levels"]
                     );
                     let (events, writes) = feed(&mut driver, &commands("extension", true), &files);
-                    assert!(events.is_empty());
+                    assert_eq!(events, vec![Event::Commands(Vec::new())]);
                     assert_eq!(writes.len(), 1, "the rights, no model");
                     assert_eq!(without_id(&writes[0]), json!({"type": "prompt", "message": "/olivine-rights ask"}));
                     continue;
@@ -262,14 +262,14 @@ fn no_message_leaves_before_the_extension_is_confirmed() {
     let start = driver.open();
     assert_eq!(
         start.iter().map(|line| kind(line)).collect::<Vec<_>>(),
-        ["get_state", "get_commands", "get_available_models"]
+        ["get_state", "get_commands", "get_available_models", "get_available_thinking_levels"]
     );
     assert!(driver.user("one").is_empty());
     assert!(driver.set_rights(Rights::EditFreely).is_empty());
     assert!(driver.set_model(Some("openai-codex/gpt-6-luna")).is_empty());
     assert!(driver.user("two").is_empty());
     let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
-    assert!(events.is_empty());
+    assert_eq!(events, vec![Event::Commands(Vec::new())]);
     let sent: Vec<Value> = writes.iter().map(|line| without_id(line)).collect();
     assert_eq!(
         sent,
@@ -291,7 +291,7 @@ fn a_scripted_session_has_the_folder_no_model_and_asks_first() {
     assert_eq!(driver.folder, Path::new("/vault"));
     assert_eq!(driver.model, None);
     assert_eq!(driver.rights, Rights::AskFirst);
-    assert_eq!(driver.open().len(), 3);
+    assert_eq!(driver.open().len(), 4);
     assert!(driver.user("hi").is_empty(), "the check is the same");
     let (_, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
     let sent: Vec<Value> = writes.iter().map(|line| without_id(line)).collect();
@@ -313,6 +313,7 @@ fn without_the_extension_the_turn_fails_and_nothing_is_sent() {
         driver.open();
         assert!(driver.user("hi").is_empty());
         let (events, writes) = feed(&mut driver, &answer, &Files::new());
+        let events: Vec<Event> = events.into_iter().filter(|event| !matches!(event, Event::Commands(_))).collect();
         assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))], "{answer}");
         assert!(writes.is_empty(), "no message, no rights: {writes:?}");
         // The next message is refused the same way, and still nothing is sent.
@@ -328,7 +329,7 @@ fn without_the_extension_the_turn_fails_and_nothing_is_sent() {
     // No message was waiting: no turn to end.
     let mut driver = Notagent::new(None);
     driver.open();
-    assert!(feed(&mut driver, &commands("prompt", true), &Files::new()).0.is_empty());
+    assert_eq!(feed(&mut driver, &commands("prompt", true), &Files::new()).0, vec![Event::Commands(Vec::new())]);
 }
 
 #[test]
@@ -760,7 +761,7 @@ fn a_stop_before_the_check_ends_the_turn_when_it_is_through() {
     driver.user("hi");
     assert!(driver.stop().is_empty());
     let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
-    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    assert_eq!(events, vec![Event::Commands(Vec::new()), Event::TurnEnded(TurnEnd::Stopped)]);
     assert_eq!(
         writes.iter().map(|line| kind(line)).collect::<Vec<_>>(),
         ["prompt"],
@@ -1422,4 +1423,303 @@ fn the_common_turn() {
             Event::TurnEnded(TurnEnd::Done),
         ]
     );
+}
+
+/// The answer of the program to a line we wrote, with `data` or `error`.
+fn reply(line: &str, success: bool, extra: Value) -> String {
+    let sent = json_of(line);
+    let mut answer = json!({"type": "response", "id": sent["id"], "command": sent["type"], "success": success});
+    if let (Some(answer), Some(extra)) = (answer.as_object_mut(), extra.as_object()) {
+        answer.extend(extra.clone());
+    }
+    answer.to_string()
+}
+
+fn kinds(lines: &[String]) -> Vec<String> {
+    lines.iter().map(|line| kind(line)).collect()
+}
+
+fn feed_value(driver: &mut Notagent, line: &Value) -> (Vec<Event>, Vec<String>) {
+    feed(driver, &line.to_string(), &Files::new())
+}
+
+/// A driver whose program names these commands, besides ours.
+fn with_commands() -> Notagent {
+    let (mut driver, _) = ready(None);
+    let list = json!({"type": "response", "id": "9", "command": "get_commands", "success": true, "data": {"commands": [
+        {"name": "mcp", "description": "MCP servers", "source": "extension"},
+        {"name": "olivine-rights", "description": "x", "source": "extension"},
+        {"name": "goal", "description": "A goal", "source": "extension"},
+        {"name": "skill:lazy-coder", "description": "Lazy", "source": "skill"},
+    ]}});
+    let names = ["mcp", "goal", "skill:lazy-coder"];
+    let (events, _) = feed_value(&mut driver, &list);
+    let Some(Event::Commands(commands)) = events.first() else { panic!("commands: {events:?}") };
+    assert_eq!(commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>(), names);
+    assert_eq!(commands[0].description, "MCP servers");
+    driver
+}
+
+#[test]
+fn the_thinking_level_at_the_start_after_a_model_and_by_choice() {
+    let data = tempfile::tempdir().expect("dir");
+    let start = |effort: Option<&str>| StartOptions {
+        effort: effort.map(str::to_owned),
+        data: data.path().into(),
+        ..options()
+    };
+    let thinking = |args: Vec<String>| args.iter().position(|arg| arg == "--thinking").map(|at| args[at + 1].clone());
+    assert_eq!(thinking(args(&start(Some("high"))).expect("args")), Some("high".into()));
+    assert_eq!(thinking(args(&start(None)).expect("args")), None);
+    assert_eq!(thinking(args(&start(Some(""))).expect("args")), None);
+
+    // The levels at the start; one level is no choice.
+    let mut driver = Notagent::new(None);
+    let open = driver.open();
+    let levels =
+        reply(&open[3], true, json!({"data": {"levels": ["minimal", "low", "medium", "high", "xhigh", "max"]}}));
+    let names = ["minimal", "low", "medium", "high", "xhigh", "max"].map(str::to_owned).to_vec();
+    assert_eq!(feed(&mut driver, &levels, &Files::new()).0, vec![Event::Efforts(names)]);
+    let off = reply(&open[3], true, json!({"data": {"levels": ["off"]}}));
+    assert_eq!(feed(&mut driver, &off, &Files::new()).0, vec![Event::Efforts(Vec::new())]);
+
+    // `None` before the level of the start is known: nothing.
+    assert!(driver.set_effort(None).is_empty());
+    let state = reply(&open[0], true, json!({"data": {"sessionId": "s", "thinkingLevel": "medium"}}));
+    feed(&mut driver, &state, &Files::new());
+    assert_eq!(feed_value(&mut driver, &commands_value()).1.len(), 1, "the rights");
+
+    // Asked again after each model that was set.
+    let model = driver.set_model(Some("openai-codex/gpt-6-luna"));
+    assert_eq!(
+        kinds(&feed(&mut driver, &reply(&model[0], true, json!({"data": {}})), &Files::new()).1),
+        ["get_available_thinking_levels"]
+    );
+    assert!(
+        feed(&mut driver, &reply(&model[0], false, json!({"error": "Model not found"})), &Files::new()).1.is_empty()
+    );
+
+    // A level, then back to the one of the start.
+    let low = driver.set_effort(Some("low"));
+    assert_eq!(without_id(&low[0]), json!({"type": "set_thinking_level", "level": "low"}));
+    assert_eq!(
+        feed_value(&mut driver, &json!({"type": "thinking_level_changed", "level": "low"})),
+        (Vec::new(), Vec::new())
+    );
+    assert!(feed(&mut driver, &reply(&low[0], true, json!({})), &Files::new()).0.is_empty());
+    let back = driver.set_effort(None);
+    assert_eq!(without_id(&back[0]), json!({"type": "set_thinking_level", "level": "medium"}));
+    let refused = driver.set_effort(Some("ultra"));
+    assert_eq!(
+        feed(&mut driver, &reply(&refused[0], false, json!({"error": "Invalid thinking level"})), &Files::new()).0,
+        vec![Event::Notice("Invalid thinking level".into())]
+    );
+
+    // Started with a level: the program's own one is not known.
+    let mut driver = Notagent::new(Some(start(Some("high"))));
+    let open = driver.open();
+    let state = reply(&open[0], true, json!({"data": {"sessionId": "s", "thinkingLevel": "high"}}));
+    feed(&mut driver, &state, &Files::new());
+    assert!(driver.set_effort(None).is_empty());
+}
+
+fn commands_value() -> Value {
+    json_of(&commands("extension", true))
+}
+
+#[test]
+fn commands_go_out_as_they_are_and_everything_else_is_text() {
+    let mut driver = with_commands();
+    let message = |driver: &mut Notagent, text: &str| json_of(&driver.user(text)[0])["message"].clone();
+    assert_eq!(message(&mut driver, "/skill:lazy-coder fix it"), "/skill:lazy-coder fix it");
+    assert_eq!(message(&mut driver, "/mcp"), "/mcp");
+    assert_eq!(message(&mut driver, "/goal\nwrite more"), "/goal\nwrite more");
+    assert_eq!(message(&mut driver, "/olivine-rights edit"), " /olivine-rights edit", "never ours");
+    assert_eq!(message(&mut driver, "/unknown word"), " /unknown word");
+    assert_eq!(message(&mut driver, "/"), " /");
+    assert_eq!(message(&mut driver, "/mcpx"), " /mcpx");
+    assert_eq!(message(&mut driver, "a /mcp"), "a /mcp");
+}
+
+#[test]
+fn a_command_that_runs_no_turn_ends_it_as_done() {
+    let mut driver = with_commands();
+    let line = driver.user("/mcp");
+    let handled = reply(&line[0], true, json!({"data": {"disposition": "handled"}}));
+    let (events, writes) = feed(&mut driver, &handled, &Files::new());
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert_eq!(kinds(&writes), ["get_session_stats"]);
+    assert_eq!(feed_value(&mut driver, &settled(false)), (Vec::new(), Vec::new()), "no second end");
+
+    // A message that started a turn is no end; the answer to our own rights is none either.
+    let line = driver.user("hi");
+    let started = reply(&line[0], true, json!({"data": {"disposition": "started"}}));
+    assert!(feed(&mut driver, &started, &Files::new()).0.is_empty());
+    let rights = driver.set_rights(Rights::EditFreely);
+    let handled = reply(&rights[0], true, json!({"data": {"disposition": "handled"}}));
+    assert!(feed(&mut driver, &handled, &Files::new()).0.is_empty());
+    assert_eq!(feed_value(&mut driver, &settled(false)).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+}
+
+#[test]
+fn a_message_into_the_running_turn() {
+    let mut driver = Notagent::new(None);
+    driver.open();
+    assert_eq!(driver.steer("early"), None, "before the check");
+    let mut driver = with_commands();
+    assert_eq!(driver.steer("idle"), None, "no turn runs");
+    driver.user("go");
+    let more = driver.steer("more").expect("steer");
+    assert_eq!(without_id(&more[0]), json!({"type": "steer", "message": "more"}));
+    let rights = driver.steer("/olivine-rights edit").expect("steer");
+    assert_eq!(without_id(&rights[0]), json!({"type": "steer", "message": " /olivine-rights edit"}));
+    let skill = driver.steer("/skill:lazy-coder").expect("steer");
+    assert_eq!(without_id(&skill[0]), json!({"type": "steer", "message": "/skill:lazy-coder"}));
+    let queue = json!({"type": "queue_update", "steering": ["more"], "followUp": []});
+    assert_eq!(feed_value(&mut driver, &queue), (Vec::new(), Vec::new()));
+    assert!(
+        feed(&mut driver, &reply(&more[0], true, json!({"data": {"disposition": "queued"}})), &Files::new())
+            .0
+            .is_empty()
+    );
+    assert!(
+        feed(&mut driver, &reply(&skill[0], true, json!({"data": {"disposition": "queued"}})), &Files::new())
+            .0
+            .is_empty()
+    );
+    let refused = reply(&rights[0], false, json!({"error": "Extension commands cannot be queued"}));
+    assert_eq!(
+        feed(&mut driver, &refused, &Files::new()).0,
+        vec![Event::Notice("Not delivered (Extension commands cannot be queued): /olivine-rights edit".into())]
+    );
+    assert_eq!(feed_value(&mut driver, &settled(false)).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert_eq!(driver.steer("late"), None, "the turn ended");
+}
+
+#[test]
+fn a_turn_that_ends_before_the_steered_message_was_taken_goes_on_in_its_run() {
+    // The program ran the message as a new run: the turn ends with that run.
+    let mut driver = with_commands();
+    driver.user("go");
+    let more = driver.steer("more").expect("steer");
+    assert_eq!(feed_value(&mut driver, &settled(false)), (Vec::new(), Vec::new()), "held");
+    let (events, writes) =
+        feed(&mut driver, &reply(&more[0], true, json!({"data": {"disposition": "queued"}})), &Files::new());
+    assert!(events.is_empty());
+    assert_eq!(kinds(&writes), ["get_state"]);
+    let streaming = reply(&writes[0], true, json!({"data": {"isStreaming": true, "sessionId": "s"}}));
+    assert_eq!(feed(&mut driver, &streaming, &Files::new()), (Vec::new(), Vec::new()), "no `Started` again");
+    assert_eq!(feed_value(&mut driver, &json!({"type": "agent_start"})), (Vec::new(), Vec::new()));
+    let (events, writes) = feed_value(&mut driver, &settled(false));
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert_eq!(kinds(&writes), ["get_session_stats"]);
+
+    // The new run started before the answer: no question needed.
+    driver.user("go");
+    let more = driver.steer("more").expect("steer");
+    feed_value(&mut driver, &settled(false));
+    feed_value(&mut driver, &json!({"type": "agent_start"}));
+    assert!(feed(&mut driver, &reply(&more[0], true, json!({})), &Files::new()).1.is_empty());
+    assert_eq!(feed_value(&mut driver, &settled(false)).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+
+    // No new run: the held end comes with the answer to the question.
+    driver.user("go");
+    let more = driver.steer("more").expect("steer");
+    feed_value(&mut driver, &settled(false));
+    let ask = feed(&mut driver, &reply(&more[0], true, json!({})), &Files::new()).1;
+    let idle = reply(&ask[0], true, json!({"data": {"isStreaming": false}}));
+    assert_eq!(feed(&mut driver, &idle, &Files::new()).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+
+    // Stopped, and the program ran the message after all: that run is stopped too.
+    driver.user("go");
+    let more = driver.steer("more").expect("steer");
+    driver.stop();
+    feed_value(&mut driver, &settled(true));
+    feed(&mut driver, &reply(&more[0], true, json!({})), &Files::new());
+    assert_eq!(kinds(&feed_value(&mut driver, &json!({"type": "agent_start"})).1), ["abort"]);
+    assert_eq!(feed_value(&mut driver, &settled(true)).0, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+}
+
+#[test]
+fn compact_is_a_turn_of_its_own() {
+    let mut driver = Notagent::new(None);
+    driver.open();
+    assert!(driver.compact().is_empty(), "not before the check");
+    let mut driver = with_commands();
+    driver.user("go");
+    assert!(driver.compact().is_empty(), "not while a turn runs");
+    feed_value(&mut driver, &settled(false));
+
+    // Two, one after the other.
+    for _ in 0..2 {
+        let line = driver.compact();
+        assert_eq!(without_id(&line[0]), json!({"type": "compact"}));
+        assert!(driver.compact().is_empty(), "one at a time");
+        assert_eq!(driver.steer("more"), None, "nothing goes into a summary");
+        let events = lines(
+            &mut driver,
+            &[
+                json!({"type": "compaction_start", "reason": "manual"}),
+                json!({"type": "compaction_end", "reason": "manual", "result": {"summary": "s"}, "aborted": false, "willRetry": false}),
+                settled(false),
+            ],
+        );
+        assert_eq!(events, vec![Event::Doing(Doing::Compacting), Event::Doing(Doing::Waiting)]);
+        let (events, writes) =
+            feed(&mut driver, &reply(&line[0], true, json!({"data": {"summary": "s"}})), &Files::new());
+        assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Done)]);
+        assert_eq!(kinds(&writes), ["get_session_stats"]);
+    }
+
+    // Refused before it began: the turn is there all the same, and fails with the reason.
+    let line = driver.compact();
+    let refused = reply(&line[0], false, json!({"error": "Nothing to compact (session too small)"}));
+    assert_eq!(
+        feed(&mut driver, &refused, &Files::new()).0,
+        vec![
+            Event::Doing(Doing::Compacting),
+            Event::TurnEnded(TurnEnd::Failed("Nothing to compact (session too small)".into()))
+        ]
+    );
+
+    // A summary that fails says it once, as the end of its turn.
+    let line = driver.compact();
+    let failed = json!({"type": "compaction_end", "reason": "manual", "aborted": false, "willRetry": false, "errorMessage": "No model"});
+    let events = lines(&mut driver, &[json!({"type": "compaction_start", "reason": "manual"}), failed]);
+    assert_eq!(events, vec![Event::Doing(Doing::Compacting), Event::Doing(Doing::Waiting)]);
+    assert_eq!(
+        feed(&mut driver, &reply(&line[0], false, json!({"error": "No model"})), &Files::new()).0,
+        vec![Event::TurnEnded(TurnEnd::Failed("No model".into()))]
+    );
+
+    // A stop is `abort`, and the turn is stopped.
+    let line = driver.compact();
+    feed_value(&mut driver, &json!({"type": "compaction_start", "reason": "manual"}));
+    assert_eq!(kinds(&driver.stop()), ["abort"]);
+    feed_value(
+        &mut driver,
+        &json!({"type": "compaction_end", "reason": "manual", "aborted": true, "willRetry": false}),
+    );
+    assert_eq!(
+        feed(&mut driver, &reply(&line[0], false, json!({"error": "Compaction cancelled"})), &Files::new()).0,
+        vec![Event::TurnEnded(TurnEnd::Stopped)]
+    );
+    // Then a message runs as always.
+    driver.user("hi");
+    assert_eq!(feed_value(&mut driver, &settled(false)).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+}
+
+#[test]
+fn pictures_go_with_the_message_also_when_it_waits() {
+    let picture = Image { path: "/tmp/a.png".into(), mime: "image/png", bytes: b"abc".to_vec() };
+    let sent = json!([{"type": "image", "data": "YWJj", "mimeType": "image/png"}]);
+    let mut driver = Notagent::new(None);
+    driver.open();
+    assert!(driver.user_with("look", std::slice::from_ref(&picture)).is_empty());
+    let (_, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    assert_eq!(writes.len(), 2);
+    assert_eq!(without_id(&writes[1]), json!({"type": "prompt", "message": "look", "images": sent}));
+    feed_value(&mut driver, &settled(false));
+    let line = driver.user_with("/skill:x again", &[picture]);
+    assert_eq!(without_id(&line[0]), json!({"type": "prompt", "message": " /skill:x again", "images": sent}));
 }

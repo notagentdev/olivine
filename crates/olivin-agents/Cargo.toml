@@ -10,6 +10,7 @@ workspace = true
 
 [dependencies]
 async-channel = "2.5"
+base64 = "0.23"
 olivin-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
