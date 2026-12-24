@@ -63,6 +63,8 @@ Format before you commit. `rustfmt.toml` sets the line width.
 | `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
 | `olivin-epub-view` | The EPUB reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
+| `olivin-agents` | The agent window without its look: Claude Code driven as a process, conversation, diff, history. | no |
+| `olivin-agent-view` | The agent window: messages, approvals, input. | yes |
 | `olivin` | The app: window, sidebar, tabs. Owned by the orchestrator. | yes |
 
 `docs/contracts.md` has the public API each crate must provide. `docs/design.md` has the look of every view: sizes, colours by theme field, icons. `docs/gpui.md` has the gpui patterns that are verified to work here.

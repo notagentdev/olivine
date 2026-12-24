@@ -839,3 +839,37 @@ right the number of questions that wait behind this one ("2 more"), when there i
 the theme ("Default"), the others the eight hues of the palette in the order of `Hue::ALL`, each in the colour
 `with_accent` gives as `accent`. The swatch in use has a ring: 2 wide, colour `text`, 2 away from the swatch. A
 tooltip names the swatch: "Default", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Pink".
+
+## Agent window
+
+As a panel (at the side, 440 wide when it is first opened) or as a tab (the messages and the input in a column of 760
+in the middle). All (c).
+
+- **Head**, 40 high, a border of 1 below: the icon in `accent_text`, the title semibold with `ChevronDown` (the open
+  conversations), at the right `History`, `Add` (new conversation), `Ellipsis` (open in a tab, close conversation).
+- **Messages**, 14 apart, padding 16 and 14; they stand at the bottom in the panel and start at the top in a tab. New
+  text keeps the end in view, unless the user scrolled up.
+  - The user's message: at the right, 84 % wide at most, `control`, `RADIUS_L`, padding 9 and 13, 14 px.
+  - One card per turn of the agent: a border of 1 in `border`, `RADIUS_L`, `background`.
+    - Its first row, `text_muted`, padding 9 and 13: the summary ("Read 4 notes, ran 1 search"), at the right the time and
+      `ChevronRight`; a click shows the steps. While the turn runs: a dot of 8 in `accent`, what happens now in `text`
+      ("Editing Soundings"), the steps below it, each with its icon of 13, the running one in `text`; one that waits for
+      the user has "waits for you" in `text_faint`.
+    - The answer, 14 px, padding 4, 13 and 12.
+    - After changes, over a border of 1: `SourceControl`, "2 changed notes", at the right the counts, a button "Undo" and
+      a chevron that shows the diff. After Undo the button is gone and the row says "Undone".
+    - A turn that failed has its sentence in `error`; a stopped one the word "Stopped" in `text_faint`.
+- **Diff**: monospace 12, the path above it in `text_muted`; an added line on `Hue::Green` at 13 %, a removed one on
+  `Hue::Red` at 13 %, with "+" and "−" in front; three lines around a change, "… 12 lines" in `text_faint` for the rest.
+- **Approval bar**, over the input, the frame of a card, 8 above it: `Lock`, what is asked ("Edit **Soundings** +3 −1", "Run
+  `git status`" on one line), at the right "View" (shows the diff or the whole command in the bar, 320 high at most,
+  scrolls), "Deny" (`control`), "Allow" (`accent`, `on_accent`, semibold). A file outside the vault shows its whole path.
+  Several requests: the first one, and "1 of 3" in `text_faint`. A question shows its text, its options as rows to
+  choose, a field for another answer, and "Send".
+- **Input**, the frame of a card, padding 10 and 12: the chips (22 high, `control`, `RADIUS_S`, 12 px, a cross on hover);
+  the text, 14 px, 8 lines at most, then it scrolls; the placeholder "Message Claude Code…", while a turn runs "Add to the
+  queue…"; the last row, 12 px: agent (a choice only before the first message), model, rights ("Ask first", "Edit
+  freely") as menus, at the right how full the context is ("38%", `text_faint`), and the button of 28, `accent`: `ArrowUp`,
+  while a turn runs a filled square of 10 (stop). Enter sends, Shift+Enter is a new line, Escape stops a running turn.
+- Waiting messages stand between the approval bar and the input as rows of 26 in `text_muted` with a cross.
+- Nothing yet: in the middle "Ask about your vault" in `text_muted`.

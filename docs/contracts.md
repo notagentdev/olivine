@@ -6215,3 +6215,171 @@ pub fn remove_tag(text: &str, tag: &str) -> Vec<Edit>;
   (file recovery), so every change can be brought back. A notice at the end: "Renamed #a to #b in N notes" or
   "Deleted #a from N notes", and the number of notes that failed with the first error. A second run while one runs is
   refused with a notice.
+
+## Stage 20: the agent window (olivin-agents, olivin-agent-view, olivin)
+
+A window for the coding agents the user already has on the computer. Olivine starts the agent's own program, shows the
+conversation and asks the user before a change. This stage has Claude Code; Codex and notagent-lite follow, each as one
+more `AgentKind` with its own driver. An agent that has no driver yet is shown nowhere.
+
+"Agent window" is this; "agent API" (`olivin-agent-api`) is the port through which programs steer Olivine.
+
+**One process per conversation.** The program starts with the first message and stays open until the conversation is
+closed, the window closes or the app ends. It is never ended between two messages. `resume` is only for a conversation
+opened again later, and for the message after the program ended by itself.
+
+### olivin-agents (no gpui)
+
+```rust
+pub enum AgentKind { ClaudeCode }                     // ALL, id() "claude-code", from_id, name() "Claude Code"
+pub struct Program { pub path: PathBuf, pub version: String }
+/// Looks for the program; `configured` wins when it is not empty. Blocks: call it off the main thread.
+pub fn find(kind: AgentKind, configured: &str) -> Result<Program, AgentError>;
+
+pub enum Rights { AskFirst, EditFreely }              // default AskFirst
+pub struct Model { pub id: String, pub name: String }
+pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub model: Option<String>, pub rights: Rights, pub resume: Option<String> }
+
+pub struct Session { /* the process and its writer */ }
+impl Session {
+    pub fn start(kind: AgentKind, options: StartOptions) -> Result<(Self, async_channel::Receiver<Event>), AgentError>;
+    pub fn send(&self, text: &str) -> Result<(), AgentError>;
+    pub fn answer(&self, request: &str, answer: Answer) -> Result<(), AgentError>;
+    pub fn stop(&self) -> Result<(), AgentError>;     // ends the turn, not the process
+    pub fn set_rights(&self, rights: Rights) -> Result<(), AgentError>;
+    pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError>;
+}                                                     // dropping it closes stdin and kills what is left after 2 s, off the caller's thread
+
+pub enum Event {
+    Models(Vec<Model>),
+    Started { session: String },                      // the id for `resume`
+    Text(String),                                     // a piece of the answer
+    TextBreak,                                        // the next `Text` starts a new paragraph
+    Step { id: String, step: StepKind },              // the same id again replaces the step
+    StepDone { id: String, ok: bool, change: Option<Change> },
+    Asks(Request),
+    Context { percent: u8 },
+    TurnEnded(TurnEnd),                               // Done, Stopped, Failed(String)
+    Exited { message: Option<String> },               // the last event; `None`: we closed it
+}
+pub enum StepKind { Read(PathBuf), Edit(PathBuf), Write(PathBuf), Search(String), Run(String), Web(String), Other(String) }
+pub struct Change { pub path: PathBuf, pub before: Option<String>, pub after: String }   // `before` None: a new file
+pub struct Request { pub id: String, pub step: Option<String>, pub ask: Ask }
+pub enum Ask {
+    Change(Change),                                   // the file as it would be
+    Run { command: String, note: String },
+    Questions(Vec<Question>),
+    Other { name: String, detail: String },
+}
+pub struct Question { pub text: String, pub header: String, pub options: Vec<QuestionOption>, pub many: bool }
+pub struct QuestionOption { pub label: String, pub description: String }
+pub enum Answer { Allow, Deny, Answers(Vec<Vec<String>>) }   // one list per question, in their order
+
+/// What the view draws: pure data, changed only by its functions; serde, for the history.
+pub struct Conversation { /* id, kind, title, turns, queue, model, rights, session, context */ }
+impl Conversation {
+    pub fn new(kind: AgentKind) -> Self;
+    pub fn ask(&mut self, text: String, attached: Vec<Attached>) -> Option<String>;   // the text to send now; None: queued
+    pub fn unqueue(&mut self, index: usize) -> Option<String>;
+    pub fn apply(&mut self, event: Event) -> Option<String>;                          // a queued text that is to be sent now
+    pub fn running(&self) -> bool;
+}
+pub enum Attached { Note(VaultPath), Lines { path: VaultPath, first: usize, last: usize, text: String }, Folder(VaultPath) }
+pub fn summary(turn: &Turn) -> String;                // "Read 4 notes, ran 1 search"
+
+pub enum DiffLine { Same(String), Added(String), Removed(String), Gap(usize) }
+pub fn diff(before: &str, after: &str, context: usize) -> Vec<DiffLine>;
+pub fn counts(before: &str, after: &str) -> (usize, usize);                           // added, removed
+
+pub struct History { /* a folder */ }                 // one JSON file per conversation, written atomically
+impl History { open(dir), save(&Conversation), list() -> Vec<Entry>, load(&id), remove(&id) }
+```
+
+**Claude Code.** Measured with 2.1.358. The program runs in the vault folder with
+
+`-p --input-format stream-json --output-format stream-json --include-partial-messages --verbose
+--permission-prompt-tool stdio --permission-mode <default|acceptEdits> --setting-sources user
+--append-system-prompt <text> [--model <id>] [--resume=<session>]`
+
+- `-p` is what opens the two-way channel; the process takes messages until its stdin closes. `CLAUDECODE` is removed
+  from its environment.
+- **`--setting-sources user` is a security rule.** Without it, a `.claude/settings.json` or `.mcp.json` inside a vault
+  starts programs with no question, and a vault can come from somebody else. No option may bring them back.
+- The system prompt text is one constant, the same in every start, so that the prompt cache holds: the folder is an
+  Olivine vault of Markdown notes; name a note as `[[Name]]`; read `CLAUDE.md` or `AGENTS.md` in the folder first when
+  there is one. What changes (open note, selected lines, time) goes into the message, never there.
+- To the program, one JSON per line: `{"type":"user","message":{"role":"user","content":[{"type":"text","text":…}]},
+  "parent_tool_use_id":null}`; `{"type":"control_request","request_id":…,"request":{"subtype":…}}` with `initialize`
+  (first line of every process; the answer has `models`), `interrupt`, `set_permission_mode` (`mode`), `set_model`
+  (`model`), `get_context_usage` (the answer has `percentage`; asked after each turn).
+- From the program: `system/init` (`session_id`), `stream_event` (`text_delta`), `assistant` (`tool_use` blocks), `user`
+  (`tool_result` blocks, and `tool_use_result`), `control_request` `can_use_tool`, `control_cancel_request`,
+  `control_response`, `result`. A line that is no JSON or of an unknown type is passed over. A message with a
+  `parent_tool_use_id` belongs to a helper of the agent: its text is not shown, its steps are.
+- The answer to `can_use_tool` is `{"type":"control_response","response":{"subtype":"success","request_id":…,
+  "response":{"behavior":"allow","updatedInput":<the input>}}}` or `{"behavior":"deny","message":…}`. For the tool
+  `AskUserQuestion` the input gets `answers`: the text of each question to the label, several joined by ", ".
+- `result` with `terminal_reason` `aborted_streaming`, or any error result after our `interrupt`, is `Stopped`.
+- `Change` comes from `tool_use_result`: `filePath`, `originalFile` (`null`: new), and the file read at that moment. The
+  text before keeps the line endings of the file on disk. A tool result without these fields has no change.
+- **Finding the program.** The configured path; else the `PATH` of the app; else the `PATH` of the user's login shell
+  (Unix, 5 s at most) and the usual folders (`~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin`,
+  `%USERPROFILE%\.local\bin`, `%APPDATA%\npm`). An app started from the Dock has a `PATH` without them. The process
+  gets the `PATH` the program was found with. A path inside the vault is never taken.
+- Nothing of the conversation, of the account in the answer to `initialize`, or of the environment is logged.
+
+**Conversation.** A message while a turn runs waits in the queue and goes out alone when the turn ended with `Done`. After
+`Stopped` or `Failed` the queue stays and waits for the user. The text that is sent is the attached parts in a block
+`<olivine-context>` (path, and for lines their numbers and text), then the message; the conversation shows the message
+and the names. The title is the first line of the first message, 60 characters at most. An open request ends with its
+turn. When the program ends during a turn, the turn is `Failed` with the last line of its error output, and the next
+message starts it again with `resume`.
+
+### olivin-agent-view (gpui)
+
+```rust
+pub struct AgentView { /* Conversation, Option<Session>, the input, one reading editor per answer */ }
+pub enum AgentViewEvent { OpenLink { target: String, new_tab: bool }, OpenUrl(SharedString), BeforeSend, Undo { turn: usize }, Changed }
+impl AgentView {
+    pub fn new(conversation: Conversation, host: Host, window: &mut Window, cx: &mut Context<Self>) -> Self;
+    pub fn conversation(&self) -> &Conversation;
+    pub fn attach(&mut self, attached: Vec<Attached>, cx: &mut Context<Self>);
+    pub fn close(&mut self, cx: &mut Context<Self>);
+}
+```
+
+- `Host` holds what the app knows: the vault folder, the agents that are on with their programs, and how a session is
+  started (a function, so that a test puts a scripted one in its place).
+- Look: `docs/design.md`, "Agent window". The answer is drawn by `Editor` in `Mode::Reading`. What the agent writes is
+  text of a stranger: it loads no picture from the web, and a link opens only after a click.
+- Nothing allows a request but a click on "Allow". No key does it, and no request is answered by closing its view:
+  closing denies it.
+- A long conversation stays fluid: only what is on the screen is laid out, and `Text` events are drawn at most once a
+  frame.
+
+### olivin (the app): the agent window
+
+- **Settings.** The page "Agents" starts with a card "Agent window": one row per agent in `AgentKind::ALL` with its
+  name, a switch, and below it the program that was found with its version, or "Not found on this computer" in `error`;
+  while the switch is on, a row "Program" with a text field (empty: found automatically). **Every agent is off until the
+  user turns it on.** The page is there also without a profiles file; the cards of the agent API are not. App setting
+  `agent_window`: `{"claude-code": {"on": false, "program": ""}}`. The agent API can neither read nor change it: an
+  agent must not turn an agent on or name a program to start.
+- **Places.** A panel `PanelKind::Agent` (right side by default, name "agent", title "Agent") and a tab
+  `Target::Agent(u32)`. Both, the ribbon button (`agent`, `ribbon-agent`, icon `Lightbulb`) and the commands are there
+  only while an agent is on. With none on, `agent:open` opens the settings page "Agents".
+- **Commands:** `agent:open` ("Agent: Open"), `agent:new` ("Agent: New conversation"), `agent:open-tab` ("Agent: Open
+  conversation in a tab"), `agent:ask-selection` ("Agent: Ask about the selection"), `agent:stop` ("Agent: Stop").
+- The workspace holds the open conversations. The panel shows one of them; "New conversation" leaves the others open,
+  and the menu at the title lists them. "Close conversation" ends the process and keeps the history.
+- **What goes along.** The open note, and the selected lines when there are any, are chips the user can take away.
+- `BeforeSend` saves every open note first, so that the agent reads what the user sees. Changes of the agent arrive
+  through the watcher of the vault, as every change on disk.
+- **Undo** puts back every file of the turn inside the vault, from the last change to the first: with the guarded write
+  (`Vault::replace`) and only when the file still holds what the agent wrote; a new file goes the way of deleted files.
+  A file that has changed since stays, and the notice names it. Files outside the vault, and what a command changed,
+  are not undone; the notice says so when the turn had such a step.
+- **History.** One folder per vault below the app's data folder, beside the snapshots; never in the vault. Saved after
+  each turn. The button `History` lists them, newest first; a conversation opened from there starts no process until the
+  next message.
+- Turning an agent off closes its conversations. Tabs are not restored after a restart.
