@@ -862,8 +862,8 @@ in the middle). All (c).
 - **Diff**: monospace 12, the path above it in `text_muted`; an added line on `Hue::Green` at 13 %, a removed one on
   `Hue::Red` at 13 %, with "+" and "−" in front; three lines around a change, "… 12 lines" in `text_faint` for the rest.
 - **Approval bar**, over the input, the frame of a card, 8 above it: `Lock`, what is asked ("Edit **Soundings** +3 −1", "Run
-  `git status`" on one line), at the right "View" (shows the diff or the whole command in the bar, 320 high at most,
-  scrolls), "Deny" (`control`), "Allow" (`accent`, `on_accent`, semibold). A file outside the vault shows its whole path.
+  `git status`" on one line), at the right "View" (shows the diff or the whole command in the bar, 320 high at
+  most, scrolls; a command of several lines shows its first line and "+3 lines" in `warning`), "Deny" (`control`), "Allow" (`accent`, `on_accent`, semibold). A file outside the vault shows its whole path.
   Several requests: the first one, and "1 of 3" in `text_faint`. A question shows its text, its options as rows to
   choose, a field for another answer, and "Send".
 - **Input**, the frame of a card, padding 10 and 12: the chips (22 high, `control`, `RADIUS_S`, 12 px, a cross on hover);

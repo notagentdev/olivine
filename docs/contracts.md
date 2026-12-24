@@ -6258,6 +6258,7 @@ pub enum Event {
     Step { id: String, step: StepKind },              // the same id again replaces the step
     StepDone { id: String, ok: bool, change: Option<Change> },
     Asks(Request),
+    Withdrawn { id: String },                         // the agent took the request back
     Context { percent: u8 },
     TurnEnded(TurnEnd),                               // Done, Stopped, Failed(String)
     Exited { message: Option<String> },               // the last event; `None`: we closed it
@@ -6285,7 +6286,7 @@ impl Conversation {
     pub fn running(&self) -> bool;
 }
 pub enum Attached { Note(VaultPath), Lines { path: VaultPath, first: usize, last: usize, text: String }, Folder(VaultPath) }
-pub fn summary(turn: &Turn) -> String;                // "Read 4 notes, ran 1 search"
+pub fn summary(turn: &Turn) -> String;                // "Read 4 notes, ran 1 search": only steps that ended well
 
 pub enum DiffLine { Same(String), Added(String), Removed(String), Gap(usize) }
 pub fn diff(before: &str, after: &str, context: usize) -> Vec<DiffLine>;
@@ -6333,7 +6334,9 @@ impl History { open(dir), save(&Conversation), list() -> Vec<Entry>, load(&id), 
 `<olivine-context>` (path, and for lines their numbers and text), then the message; the conversation shows the message
 and the names. The title is the first line of the first message, 60 characters at most. An open request ends with its
 turn. When the program ends during a turn, the turn is `Failed` with the last line of its error output, and the next
-message starts it again with `resume`.
+message starts it again with `resume`. A conversation that is loaded with a turn that never ended (the app was killed)
+gets that turn as `Stopped`. A path is inside the vault when it is so after symbolic links are followed. Only regular
+files of up to 16 MB are read for a `Change`.
 
 ### olivin-agent-view (gpui)
 
@@ -6354,8 +6357,15 @@ impl AgentView {
   text of a stranger: it loads no picture from the web, and a link opens only after a click.
 - Nothing allows a request but a click on "Allow". No key does it, and no request is answered by closing its view:
   closing denies it.
-- A long conversation stays fluid: only what is on the screen is laid out, and `Text` events are drawn at most once a
-  frame.
+- A long conversation stays fluid: only what is on the screen is laid out, `Text` events are drawn at most once a
+  frame, and a diff and its counts are worked out once per change, not in every frame.
+- An answer has exactly the height of its text: `Editor::content_height` of the last frame, an estimate only before the
+  first one. Nothing of an answer is cut off.
+
+### olivin-editor: the height of a text
+
+`Editor::content_height(&self) -> Option<Pixels>`: how high the whole text was in the last frame, without the room the
+editor keeps around it; `None` before the first frame.
 
 ### olivin (the app): the agent window
 
@@ -6372,7 +6382,12 @@ impl AgentView {
   conversation in a tab"), `agent:ask-selection` ("Agent: Ask about the selection"), `agent:stop` ("Agent: Stop").
 - The workspace holds the open conversations. The panel shows one of them; "New conversation" leaves the others open,
   and the menu at the title lists them. "Close conversation" ends the process and keeps the history.
-- **What goes along.** The open note, and the selected lines when there are any, are chips the user can take away.
+- **What goes along.** The open note, and the selected lines when there are any, are chips. They follow the active tab and
+  its selection while the user writes, for every message anew; a chip the user took away stays away until the message is
+  sent. A note goes along again only when it is not the one of the message before.
+- **Models.** The list the program gave last is kept per agent beside the history, so that a model can be chosen before
+  the first message.
+- A tab has the same head as the panel, and its title is the title of the conversation.
 - `BeforeSend` saves every open note first, so that the agent reads what the user sees. Changes of the agent arrive
   through the watcher of the vault, as every change on disk.
 - **Undo** puts back every file of the turn inside the vault, from the last change to the first: with the guarded write
