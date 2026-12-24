@@ -6337,6 +6337,10 @@ and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends th
   with it. `Conversation::is_command` tells the view, whose chips stay for the next message.
 - **Compact:** only between two turns; `Doing(Compacting)` begins a turn without a message, which ends as every turn does.
 - **Pictures:** PNG, JPEG, GIF, WebP of 5 MB at most, read off the main thread.
+- **A stop takes back what was steered and not read:** a `Notice` "Not delivered (stopped): …" names it.
+- **The process starts when the user begins to write** or opens the model menu, once per agent, so that `Efforts` and
+  `Commands` are there before the first message. No message goes out.
+- `AgentView::undone` is called by the app when Undo put back at least one file; the view does not say it before.
 
 | | Claude Code | Codex | notagent-lite |
 |---|---|---|---|

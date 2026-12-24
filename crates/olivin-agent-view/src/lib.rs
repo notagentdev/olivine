@@ -688,12 +688,12 @@ impl AgentView {
                 }
                 Event::TurnEnded(_) => changed = true,
                 // A model without the chosen level goes back to the program's own choice.
-                Event::Efforts(efforts) => {
-                    if self.conversation.effort.as_ref().is_some_and(|effort| !efforts.contains(effort)) {
-                        self.conversation.effort = None;
-                        if let Some(session) = &self.session {
-                            let _ = session.set_effort(None);
-                        }
+                Event::Efforts(efforts)
+                    if self.conversation.effort.as_ref().is_some_and(|effort| !efforts.contains(effort)) =>
+                {
+                    self.conversation.effort = None;
+                    if let Some(session) = &self.session {
+                        let _ = session.set_effort(None);
                     }
                 }
                 _ => {}

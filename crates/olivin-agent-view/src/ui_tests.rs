@@ -1206,7 +1206,7 @@ fn a_command_leaves_the_note_for_the_next_message(cx: &mut TestAppContext) {
     update(&mut ui, |view, cx| view.attach(vec![note.clone()], cx));
     ui.send("/review now");
     assert_eq!(ui.user_texts(), ["/review now"], "a command goes out as it is");
-    assert_eq!(ui.read(|view| view.chips()), [note.clone()], "the chip stays");
+    assert_eq!(ui.read(|view| view.chips()), std::slice::from_ref(&note), "the chip stays");
     ui.push(Event::TurnEnded(TurnEnd::Done));
     ui.send("And this?");
     let texts = ui.user_texts();
@@ -1276,7 +1276,7 @@ fn a_pasted_picture_is_saved_and_goes_along(cx: &mut TestAppContext) {
     ui.type_text("What is it?");
     ui.keys("enter");
     assert_eq!(ui.user_texts(), ["What is it?"]);
-    assert_eq!(ui.read(|view| view.conversation.turns[0].images.clone()), [path.clone()]);
+    assert_eq!(ui.read(|view| view.conversation.turns[0].images.clone()), std::slice::from_ref(path));
     assert!(shown(&mut ui, "agent-picture-0-0"), "the picture as a chip under the bubble");
     assert!(ui.read(|view| view.chips().is_empty()));
     // A queued message keeps its picture and cannot be sent into the running turn.

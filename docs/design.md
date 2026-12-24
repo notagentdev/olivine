@@ -880,5 +880,13 @@ in the middle). All (c).
   while a turn runs a filled square of 10 (stop). **The button is in view at every width.** When the row gets too narrow,
   the names shorten with "…", then each menu is only its icon (agent `Robot`, model `Chip`, rights `Lock`) with its name as
   a tooltip, then the percentage goes. Enter sends, Shift+Enter is a new line, Escape stops a running turn.
-- Waiting messages stand between the approval bar and the input as rows of 26 in `text_muted` with a cross.
+- Waiting messages stand between the approval bar and the input as rows of 26 in `text_muted`: `ArrowUp` ("Send now",
+  into the running turn; not for a message with pictures) and a cross. What went into the running turn stands as a
+  bubble under the message of the turn. When the program takes none: "Claude Code takes it after this turn".
+- **Thinking level**: a section "Thinking" in the model menu, under the models; the model button shows the chosen level
+  behind the name in `text_faint`, which goes first when the row gets narrow.
+- **Commands**: while the input is "/" and a word, a list over the input: name in `text`, description in `text_muted`,
+  rows of 26, 320 high at most. Up and Down choose, Tab and Enter take, Escape closes it.
+- **Pictures**, pasted or dropped: a chip with `FileMedia`; after sending under the message.
+- `Ellipsis` has "Summarize conversation" between two turns: a card without a message, "Conversation summarized".
 - Nothing yet: in the middle "Ask about your vault" in `text_muted`.

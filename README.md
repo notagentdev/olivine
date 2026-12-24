@@ -205,7 +205,9 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
 - **Agent window.** Claude Code, Codex and notagent-lite in a panel or a tab, with the same look: an agent reads and
   edits the notes of the vault, asks before a change, shows the diff and takes the changes of a turn back on request.
-  The agent and its model are chosen at the message. Olivine uses the programs that are installed on the computer.
+  Changes made by a shell command count too, with their diff and the output of the command. The agent, its model and
+  its thinking level are chosen at the message; pictures, slash commands, a message into the running turn and a
+  summary of the conversation work from the same input. Olivine uses the programs that are installed on the computer.
   Settings that a vault brings along start nothing. Each agent is off until it is switched on in Settings → Agents.
 - **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
   is also an MCP server. The user decides for each agent what it may do. The connection is off until it is

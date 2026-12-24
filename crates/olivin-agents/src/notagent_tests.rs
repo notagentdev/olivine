@@ -241,7 +241,7 @@ fn the_recording_gives_the_expected_events() {
             .to_vec(),
         "the empty first piece gives none, a read or an edit that worked none"
     );
-    let index = |pick: &dyn Fn(&Event) -> bool| events.iter().position(|event| pick(event)).expect("event");
+    let index = |pick: &dyn Fn(&Event) -> bool| events.iter().position(pick).expect("event");
     assert!(
         index(&|event| matches!(event, Event::Output { id, .. } if id == "id-53|id-54"))
             < index(&|event| matches!(event, Event::StepDone { id, .. } if id == "id-53|id-54")),
