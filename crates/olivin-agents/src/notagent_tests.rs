@@ -1291,26 +1291,6 @@ fn what_a_tool_writes_is_its_output() {
 }
 
 #[test]
-fn control_sequences_are_taken_out() {
-    assert_eq!(plain("\u{1b}[31mred\u{1b}[0m \u{1b}[?25lx"), "red x");
-    assert_eq!(plain("\u{1b}]8;;http://a\u{1b}\\link\u{1b}]8;;\u{1b}\\"), "link");
-    assert_eq!(plain("a\u{8}\u{7}b\r\n\tc\u{1b}7d"), "ab\n\tcd");
-    assert_eq!(plain("ünï ✓"), "ünï ✓");
-}
-
-#[test]
-fn a_long_output_keeps_its_end_and_whole_characters() {
-    // `ä` is two bytes: the cut falls into the middle of one and moves to the next character.
-    let text = format!("{}{}", "ä".repeat(OUTPUT_MAX / 2), "z");
-    let cut = tail(&text);
-    assert_eq!(cut.len(), OUTPUT_MAX - 1);
-    assert!(cut.ends_with("äz") && cut.starts_with('ä'));
-    let exact = "a".repeat(OUTPUT_MAX + 10);
-    assert_eq!(tail(&exact).len(), OUTPUT_MAX);
-    assert_eq!(tail("short"), "short");
-}
-
-#[test]
 fn lines_that_tell_the_user_nothing_give_nothing() {
     let (mut driver, _) = ready(None);
     driver.user("hi");
@@ -1722,4 +1702,34 @@ fn pictures_go_with_the_message_also_when_it_waits() {
     feed_value(&mut driver, &settled(false));
     let line = driver.user_with("/skill:x again", &[picture]);
     assert_eq!(without_id(&line[0]), json!({"type": "prompt", "message": " /skill:x again", "images": sent}));
+}
+
+#[test]
+fn a_stop_takes_back_a_steered_message_the_model_has_not_read() {
+    let (mut driver, _) = ready(None);
+    driver.user("Go");
+    assert_eq!(driver.stop().iter().map(|line| kind(line)).collect::<Vec<_>>(), ["abort"], "nothing was steered");
+    driver.user("Go");
+    driver.steer("Also this").expect("a turn runs");
+    let lines = driver.stop();
+    assert_eq!(lines.iter().map(|line| kind(line)).collect::<Vec<_>>(), ["clear_queue", "abort"]);
+    let answer = json!({"type": "response", "id": json_of(&lines[0])["id"], "command": "clear_queue", "success": true,
+        "data": {"steering": ["Also this"], "followUp": []}});
+    let (events, _) = feed(&mut driver, &answer.to_string(), &Files::new());
+    assert_eq!(events, [Event::Notice("Not delivered (stopped): Also this".into())]);
+}
+
+#[test]
+fn a_compact_before_the_check_waits_for_it() {
+    let mut driver = Notagent::new(None);
+    driver.open();
+    assert!(driver.compact().is_empty());
+    let (_, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    assert_eq!(writes.last().map(|line| kind(line)).as_deref(), Some("compact"));
+
+    let mut driver = Notagent::new(None);
+    driver.open();
+    driver.compact();
+    let (events, _) = feed(&mut driver, &commands("skill", true), &Files::new());
+    assert_eq!(events.last(), Some(&Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))));
 }

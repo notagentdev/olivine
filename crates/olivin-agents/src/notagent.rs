@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::claude::SYSTEM_PROMPT;
+use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
 use crate::{
-    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption,
-    Request, Rights, StartOptions, StepKind, TurnEnd,
+    AgentError, Answer, Ask, Change, Command, Doing, Event, Image, Model, Question, QuestionOption, Request, Rights,
+    StartOptions, StepKind, TurnEnd,
 };
 use base64::Engine;
 
@@ -56,6 +56,8 @@ enum Cmd {
     Steer(String),
     Effort,
     Compact,
+    /// What a stop took out of the program's queue.
+    Cleared,
     /// Whether a run goes on after the turn's end was held for a steered message.
     Settle,
 }
@@ -96,6 +98,10 @@ pub(crate) struct Notagent {
     effort_given: bool,
     /// Steered messages whose answer is still open.
     steers: usize,
+    /// A message was steered into this turn.
+    steered: bool,
+    /// A `compact` that waits until the extension is confirmed.
+    compact_waits: bool,
     /// The end of a turn that waits for the answer to a steered message: the program may run it as a new run.
     held: Option<TurnEnd>,
     /// A `compact` of ours runs, and whether it announced itself.
@@ -136,6 +142,8 @@ impl Notagent {
             default_effort: None,
             effort_given,
             steers: 0,
+            steered: false,
+            compact_waits: false,
             held: None,
             compacting: false,
             compaction_seen: false,
@@ -165,6 +173,7 @@ impl Notagent {
 
     fn prompt(&mut self, text: &str, images: &[Value]) -> String {
         self.running = true;
+        self.steered = false;
         self.interrupted = false;
         self.had_text = false;
         self.thinking = false;
@@ -190,6 +199,13 @@ impl Notagent {
 
     fn levels_line(&mut self) -> String {
         self.command(json!({"type": "get_available_thinking_levels"})).1
+    }
+
+    /// A line whose answer ends the turn as failed: without our extension nothing goes out.
+    fn refuse(&mut self) -> String {
+        let (id, line) = self.command(json!({"type": "get_state"}));
+        self.pending.insert(id, Cmd::Refuse);
+        line
     }
 
     /// The end of a turn of ours, and the context after it.
@@ -248,9 +264,10 @@ impl Notagent {
         }
         writes.push(self.rights_line());
         let waiting = std::mem::take(&mut self.waiting);
+        let compact = std::mem::take(&mut self.compact_waits);
         if self.stopped_early {
             self.stopped_early = false;
-            if !waiting.is_empty() {
+            if compact || !waiting.is_empty() {
                 events.push(Event::TurnEnded(TurnEnd::Stopped));
             }
             return;
@@ -258,6 +275,19 @@ impl Notagent {
         for (text, images) in waiting {
             writes.push(self.prompt(&text, &images));
         }
+        if compact {
+            writes.push(self.compact_line());
+        }
+    }
+
+    fn compact_line(&mut self) -> String {
+        self.running = true;
+        self.interrupted = false;
+        self.compacting = true;
+        self.compaction_seen = false;
+        let (id, line) = self.command(json!({"type": "compact"}));
+        self.pending.insert(id, Cmd::Compact);
+        line
     }
 
     /// The extension did not load or failed: nothing may be sent any more.
@@ -265,7 +295,7 @@ impl Notagent {
         if self.check == Check::Failed {
             return;
         }
-        let turn = self.running || !self.waiting.is_empty();
+        let turn = self.running || !self.waiting.is_empty() || std::mem::take(&mut self.compact_waits);
         if self.running {
             // Its `agent_settled` is no turn end of ours: `running` is false then.
             writes.push(self.command(json!({"type": "abort"})).1);
@@ -303,6 +333,13 @@ impl Notagent {
                     let (id, line) = self.command(json!({"type": "get_state"}));
                     self.pending.insert(id, Cmd::Settle);
                     writes.push(line);
+                }
+            }
+            (Some(Cmd::Cleared), _) => {
+                for list in ["steering", "followUp"] {
+                    let texts = data.get(list).and_then(Value::as_array).into_iter().flatten();
+                    let lost = texts.filter_map(Value::as_str).map(|text| format!("Not delivered (stopped): {text}"));
+                    events.extend(lost.map(Event::Notice));
                 }
             }
             (Some(Cmd::Settle), _) => {
@@ -552,11 +589,7 @@ impl Driver for Notagent {
                 self.waiting.push((text.to_owned(), images));
                 Vec::new()
             }
-            Check::Failed => {
-                let (id, line) = self.command(json!({"type": "get_state"}));
-                self.pending.insert(id, Cmd::Refuse);
-                vec![line]
-            }
+            Check::Failed => vec![self.refuse()],
         }
     }
 
@@ -587,7 +620,15 @@ impl Driver for Notagent {
             Check::Failed => Vec::new(),
             Check::Passed => {
                 self.interrupted = true;
-                vec![self.command(json!({"type": "abort"})).1]
+                let mut lines = Vec::new();
+                // The program would keep a steered message it has not read, and give it to the model with the next one.
+                if self.steered {
+                    let (id, line) = self.command(json!({"type": "clear_queue"}));
+                    self.pending.insert(id, Cmd::Cleared);
+                    lines.push(line);
+                }
+                lines.push(self.command(json!({"type": "abort"})).1);
+                lines
             }
         }
     }
@@ -613,6 +654,7 @@ impl Driver for Notagent {
         let (id, line) = self.command(json!({"type": "steer", "message": self.message(text)}));
         self.pending.insert(id, Cmd::Steer(text.to_owned()));
         self.steers += 1;
+        self.steered = true;
         Some(vec![line])
     }
 
@@ -627,16 +669,15 @@ impl Driver for Notagent {
     }
 
     fn compact(&mut self) -> Vec<String> {
-        if self.check != Check::Passed || self.running {
-            return Vec::new();
+        match self.check {
+            Check::Passed if self.running => Vec::new(),
+            Check::Passed => vec![self.compact_line()],
+            Check::Waiting => {
+                self.compact_waits = true;
+                Vec::new()
+            }
+            Check::Failed => vec![self.refuse()],
         }
-        self.running = true;
-        self.interrupted = false;
-        self.compacting = true;
-        self.compaction_seen = false;
-        let (id, line) = self.command(json!({"type": "compact"}));
-        self.pending.insert(id, Cmd::Compact);
-        vec![line]
     }
 
     fn files(&self, line: &Value) -> Vec<PathBuf> {
@@ -793,49 +834,8 @@ fn output(line: &Value, key: &str, failed: bool) -> Option<Event> {
     let blocks = line.get(key)?.get("content")?.as_array()?;
     let said: String =
         blocks.iter().filter(|block| text(block, "type") == "text").map(|block| text(block, "text")).collect();
-    let said = tail(&plain(&said));
+    let said = output_text(&said);
     (!said.is_empty()).then(|| Event::Output { id: text(line, "toolCallId"), text: said })
-}
-
-/// The text without the control sequences of a terminal: escape sequences (CSI, OSC and the short ones) and every
-/// other control character but line feed and tab.
-fn plain(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                // CSI: parameters up to a final byte from `@` to `~`.
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-                // OSC, DCS and the like: up to BEL or ESC `\`.
-                Some(']' | 'P' | '_' | '^' | 'X') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// At most `OUTPUT_MAX` bytes from the end, cut at the start of a character.
-fn tail(text: &str) -> String {
-    let start = text.len().saturating_sub(OUTPUT_MAX);
-    let start = (start..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
-    text.get(start..).unwrap_or_default().to_owned()
 }
 
 fn cancelled(id: &str) -> String {

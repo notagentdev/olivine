@@ -40,6 +40,16 @@ fn a_turn_names_what_happens_now() {
 }
 
 #[test]
+fn a_summary_is_a_turn_without_a_message() {
+    let mut conversation = asked();
+    assert!(!conversation.compact(), "a turn runs");
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    assert!(conversation.compact());
+    assert_eq!(conversation.turns[1].message, "");
+    assert_eq!(conversation.turns[1].now(), Some(Now::Doing(&Doing::Compacting)));
+}
+
+#[test]
 fn a_change_by_a_command_joins_the_change_of_the_same_file() {
     let mut conversation = asked();
     conversation.apply(Event::Step { id: "1".into(), step: StepKind::Run("x".into()) });

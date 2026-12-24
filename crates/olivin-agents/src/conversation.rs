@@ -179,6 +179,15 @@ impl Conversation {
         (index < self.queue.len()).then(|| self.queue.remove(index).message)
     }
 
+    /// Begins a turn without a message, to summarize the conversation; `false` while a turn runs.
+    pub fn compact(&mut self) -> bool {
+        let free = !self.running();
+        if free {
+            self.turns.push(Turn { started: now(), heard: now(), doing: Doing::Compacting, ..Turn::default() });
+        }
+        free
+    }
+
     /// A message went into the running turn.
     pub fn steered(&mut self, text: String) {
         if let Some(turn) = self.current() {
