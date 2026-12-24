@@ -1,65 +1,671 @@
 //! Codex: the pure translation between the JSON-RPC lines of `codex app-server` and our events and actions.
 
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::claude::SYSTEM_PROMPT;
 use crate::driver::{Driver, ReadFile};
-use crate::{Answer, Event, Rights, StartOptions};
+use crate::{
+    Answer, Ask, Change, Event, Model, Question, QuestionOption, Request, Rights, StartOptions, StepKind, TurnEnd,
+};
+
+/// A security rule: every thread and every turn names it, so that no configuration file decides.
+const APPROVAL: &str = "on-request";
 
 pub(crate) fn args() -> Vec<String> {
     vec!["app-server".to_owned()]
 }
 
+/// What we are waiting for from the program, by the id of our request.
+enum Pending {
+    Initialize,
+    Models,
+    Thread,
+    Turn,
+    Interrupt,
+}
+
+/// A request of the program that waits for the user.
+enum Open {
+    Approval,
+    /// The ids of the questions.
+    Questions(Vec<String>),
+}
+
+/// One file of a `fileChange` item.
+struct File {
+    path: PathBuf,
+    kind: String,
+    moved: Option<PathBuf>,
+    diff: String,
+    /// The text on disk when the item started, before the program writes.
+    before: Option<String>,
+}
+
+/// What a line of the program means: events for the window, lines to write back.
+#[derive(Default)]
+struct Out {
+    events: Vec<Event>,
+    lines: Vec<String>,
+}
+
 pub(crate) struct Codex {
-    /// `None` in a scripted session.
-    options: Option<StartOptions>,
+    folder: PathBuf,
+    model: Option<String>,
+    rights: Rights,
+    resume: Option<String>,
+    next: u64,
+    pending: HashMap<u64, Pending>,
+    /// `initialize` is answered.
+    ready: bool,
+    thread: Option<String>,
+    thread_asked: bool,
+    /// The model of the thread, for "Default model".
+    default_model: Option<String>,
+    /// The model the next turn runs with unless a turn names another one.
+    current_model: Option<String>,
+    waiting: VecDeque<String>,
+    running: bool,
+    turn: Option<String>,
+    stop_wanted: bool,
+    /// Requests that wait for the user: the id as the program wrote it.
+    open: HashMap<String, (Value, Open)>,
+    /// The files of the `fileChange` items that run, until they end.
+    changes: HashMap<String, Vec<File>>,
+    had_text: bool,
 }
 
 impl Codex {
+    /// `options`: `None` in a scripted session.
     pub(crate) fn new(options: Option<StartOptions>) -> Self {
-        Codex { options }
+        let (folder, model, rights, resume) = match options {
+            Some(options) => {
+                (options.folder, options.model.filter(|model| !model.is_empty()), options.rights, options.resume)
+            }
+            None => (PathBuf::from("/vault"), None, Rights::AskFirst, None),
+        };
+        Codex {
+            folder,
+            model,
+            rights,
+            resume,
+            next: 0,
+            pending: HashMap::new(),
+            ready: false,
+            thread: None,
+            thread_asked: false,
+            default_model: None,
+            current_model: None,
+            waiting: VecDeque::new(),
+            running: false,
+            turn: None,
+            stop_wanted: false,
+            open: HashMap::new(),
+            changes: HashMap::new(),
+            had_text: false,
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value, pending: Pending) -> String {
+        self.next += 1;
+        self.pending.insert(self.next, pending);
+        json!({"id": self.next, "method": method, "params": params}).to_string()
+    }
+
+    fn thread_request(&mut self) -> String {
+        self.thread_asked = true;
+        let mut params = json!({
+            "cwd": self.folder.to_string_lossy(),
+            "approvalPolicy": APPROVAL,
+            "sandbox": match self.rights {
+                Rights::AskFirst => "read-only",
+                Rights::EditFreely => "workspace-write",
+            },
+            "developerInstructions": SYSTEM_PROMPT,
+        });
+        let resume = self.resume.clone();
+        if let Some(object) = params.as_object_mut() {
+            if let Some(model) = &self.model {
+                object.insert("model".to_owned(), json!(model));
+            }
+            if let Some(thread) = &resume {
+                object.insert("threadId".to_owned(), json!(thread));
+            }
+        }
+        self.request(if resume.is_some() { "thread/resume" } else { "thread/start" }, params, Pending::Thread)
+    }
+
+    /// Sends the next waiting message when the thread is there and no turn runs.
+    fn start_turn(&mut self, out: &mut Out) {
+        let (Some(thread), false) = (self.thread.clone(), self.running) else { return };
+        let Some(text) = self.waiting.pop_front() else { return };
+        let mut params = json!({
+            "threadId": thread,
+            "input": [{"type": "text", "text": text}],
+            "approvalPolicy": APPROVAL,
+            "sandboxPolicy": match self.rights {
+                Rights::AskFirst => json!({"type": "readOnly", "networkAccess": false}),
+                Rights::EditFreely => json!({"type": "workspaceWrite", "networkAccess": false}),
+            },
+        });
+        // "Default model" is the one the thread started with; a turn names a model only when it changes.
+        let wanted = self.model.clone().or_else(|| self.default_model.clone());
+        if let (Some(model), Some(object)) = (wanted.clone(), params.as_object_mut())
+            && wanted != self.current_model
+        {
+            object.insert("model".to_owned(), json!(model));
+            self.current_model = wanted;
+        }
+        self.running = true;
+        let line = self.request("turn/start", params, Pending::Turn);
+        out.lines.push(line);
+    }
+
+    /// The turn id is known: an interrupt that waited can go out.
+    fn turn_known(&mut self, turn: &str, out: &mut Out) {
+        self.turn = Some(turn.to_owned());
+        if self.stop_wanted
+            && let Some(thread) = self.thread.clone()
+        {
+            self.stop_wanted = false;
+            let line = self.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}), Pending::Interrupt);
+            out.lines.push(line);
+        }
+    }
+
+    fn end_turn(&mut self, end: TurnEnd, out: &mut Out) {
+        self.running = false;
+        self.turn = None;
+        self.stop_wanted = false;
+        self.had_text = false;
+        self.open.clear();
+        self.changes.clear();
+        out.events.push(Event::TurnEnded(end));
+    }
+
+    /// An error answer to `thread/start`, `thread/resume` or `turn/start`.
+    fn fail(&mut self, error: &Value, out: &mut Out) {
+        let message = text(error, "message");
+        self.thread_asked = false;
+        self.waiting.clear();
+        self.end_turn(TurnEnd::Failed(if message.is_empty() { "The turn failed".to_owned() } else { message }), out);
+    }
+
+    fn response(&mut self, id: u64, line: &Value, out: &mut Out) {
+        let Some(pending) = self.pending.remove(&id) else { return };
+        let error = line.get("error");
+        let result = line.get("result").unwrap_or(&Value::Null);
+        match pending {
+            Pending::Initialize => {
+                if let Some(error) = error {
+                    return self.fail(error, out);
+                }
+                self.ready = true;
+                out.lines.push(json!({"method": "initialized"}).to_string());
+                out.lines.push(self.request("model/list", json!({}), Pending::Models));
+                if !self.thread_asked {
+                    out.lines.push(self.thread_request());
+                }
+            }
+            Pending::Models => {
+                let models: Vec<&Value> = result.get("data").and_then(Value::as_array).into_iter().flatten().collect();
+                if self.default_model.is_none() {
+                    self.default_model = models
+                        .iter()
+                        .find(|model| model.get("isDefault").and_then(Value::as_bool) == Some(true))
+                        .map(|model| text(model, "id"));
+                }
+                out.events.push(Event::Models(
+                    models
+                        .iter()
+                        .map(|model| {
+                            let id = text(model, "id");
+                            let name = text(model, "displayName");
+                            Model { name: if name.is_empty() { id.clone() } else { name }, id }
+                        })
+                        .filter(|model| !model.id.is_empty())
+                        .collect(),
+                ));
+            }
+            Pending::Thread => {
+                if let Some(error) = error {
+                    return self.fail(error, out);
+                }
+                let session = text(result.get("thread").unwrap_or(&Value::Null), "id");
+                if session.is_empty() {
+                    return self.fail(&json!({"message": "The thread has no id"}), out);
+                }
+                let model = text(result, "model");
+                if !model.is_empty() {
+                    if self.model.is_none() {
+                        self.default_model = Some(model.clone());
+                    }
+                    self.current_model = Some(model);
+                }
+                self.thread = Some(session.clone());
+                self.thread_asked = false;
+                out.events.push(Event::Started { session });
+                self.start_turn(out);
+            }
+            Pending::Turn => {
+                if let Some(error) = error {
+                    return self.fail(error, out);
+                }
+                let turn = text(result.get("turn").unwrap_or(&Value::Null), "id");
+                if !turn.is_empty() && self.running {
+                    self.turn_known(&turn, out);
+                }
+            }
+            Pending::Interrupt => {}
+        }
+    }
+
+    /// A request of the program: command, file change, question; everything else is refused at once.
+    fn server_request(&mut self, method: &str, id: &Value, params: &Value, out: &mut Out) {
+        let step = Some(text(params, "itemId")).filter(|item| !item.is_empty());
+        let ask = match method {
+            "item/commandExecution/requestApproval" => {
+                let reason = text(params, "reason");
+                match params.get("command").and_then(Value::as_str) {
+                    Some(command) => Ask::Run { command: unwrapped(command).to_owned(), note: reason },
+                    None => Ask::Other { name: "Command".to_owned(), detail: reason },
+                }
+            }
+            "item/fileChange/requestApproval" => self.file_ask(step.as_deref().unwrap_or_default()),
+            "item/tool/requestUserInput" => {
+                let questions: Vec<&Value> =
+                    params.get("questions").and_then(Value::as_array).into_iter().flatten().collect();
+                self.open.insert(
+                    id_text(id),
+                    (id.clone(), Open::Questions(questions.iter().map(|q| text(q, "id")).collect())),
+                );
+                let questions = questions.iter().map(|question| Question {
+                    text: text(question, "question"),
+                    header: text(question, "header"),
+                    options: question
+                        .get("options")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .map(|option| QuestionOption {
+                            label: text(option, "label"),
+                            description: text(option, "description"),
+                        })
+                        .collect(),
+                    many: false,
+                });
+                out.events.push(Event::Asks(Request {
+                    id: id_text(id),
+                    step,
+                    ask: Ask::Questions(questions.collect()),
+                }));
+                return;
+            }
+            "mcpServer/elicitation/request" => {
+                out.lines.push(json!({"id": id, "result": {"action": "decline"}}).to_string());
+                return;
+            }
+            _ => {
+                let error = json!({"code": -32601, "message": "Olivine does not support this request"});
+                out.lines.push(json!({"id": id, "error": error}).to_string());
+                return;
+            }
+        };
+        self.open.insert(id_text(id), (id.clone(), Open::Approval));
+        out.events.push(Event::Asks(Request { id: id_text(id), step, ask }));
+    }
+
+    /// The change a file change item asks for: its only file, or the list of paths.
+    fn file_ask(&self, item: &str) -> Ask {
+        let files = self.changes.get(item).map(Vec::as_slice).unwrap_or_default();
+        if let [file] = files
+            && let Some(change) = change(file)
+        {
+            return Ask::Change(change);
+        }
+        let detail = files.iter().map(|file| file.path.display().to_string()).collect::<Vec<_>>().join("\n");
+        Ask::Other { name: "Change files".to_owned(), detail }
+    }
+
+    fn notification(&mut self, method: &str, params: &Value, file: ReadFile<'_>, out: &mut Out) {
+        // What another thread (a helper of the program) does is not ours.
+        if let (Some(mine), Some(theirs)) = (self.thread.as_deref(), params.get("threadId").and_then(Value::as_str))
+            && mine != theirs
+        {
+            return;
+        }
+        let item = params.get("item").unwrap_or(&Value::Null);
+        match method {
+            "turn/started" => {
+                let turn = text(params.get("turn").unwrap_or(&Value::Null), "id");
+                if self.turn.is_none() && !turn.is_empty() {
+                    self.turn_known(&turn, out);
+                }
+            }
+            "item/started" => self.item_started(item, file, out),
+            "item/completed" => self.item_completed(item, out),
+            "item/agentMessage/delta" => {
+                let piece = text(params, "delta");
+                if !piece.is_empty() {
+                    self.had_text = true;
+                    out.events.push(Event::Text(piece));
+                }
+            }
+            "thread/tokenUsage/updated" => {
+                let usage = params.get("tokenUsage").unwrap_or(&Value::Null);
+                let used = usage.pointer("/last/totalTokens").and_then(Value::as_f64);
+                let window = usage.get("modelContextWindow").and_then(Value::as_f64);
+                if let (Some(used), Some(window)) = (used, window)
+                    && window > 0.
+                {
+                    out.events.push(Event::Context { percent: (used / window * 100.).clamp(0., 100.).round() as u8 });
+                }
+            }
+            "turn/completed" => {
+                let turn = params.get("turn").unwrap_or(&Value::Null);
+                let end = match text(turn, "status").as_str() {
+                    "completed" => TurnEnd::Done,
+                    "interrupted" => TurnEnd::Stopped,
+                    "failed" => {
+                        let message = text(turn.get("error").unwrap_or(&Value::Null), "message");
+                        TurnEnd::Failed(if message.is_empty() { "The turn failed".to_owned() } else { message })
+                    }
+                    _ => return,
+                };
+                self.end_turn(end, out);
+                self.start_turn(out);
+            }
+            "serverRequest/resolved" => {
+                let id = params.get("requestId").map(id_text).unwrap_or_default();
+                if self.open.remove(&id).is_some() {
+                    out.events.push(Event::Withdrawn { id });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn item_started(&mut self, item: &Value, file: ReadFile<'_>, out: &mut Out) {
+        let id = text(item, "id");
+        let step = match text(item, "type").as_str() {
+            "agentMessage" => {
+                if self.had_text {
+                    out.events.push(Event::TextBreak);
+                }
+                return;
+            }
+            "reasoning" | "userMessage" => return,
+            "commandExecution" => command_step(item),
+            "fileChange" => {
+                let files = files_of(item, file);
+                for (index, file) in files.iter().enumerate() {
+                    let path = file.moved.clone().unwrap_or_else(|| file.path.clone());
+                    let step = if file.kind == "add" { StepKind::Write(path) } else { StepKind::Edit(path) };
+                    out.events.push(Event::Step { id: step_id(&id, index), step });
+                }
+                self.changes.insert(id, files);
+                return;
+            }
+            "webSearch" => StepKind::Web(text(item, "query")),
+            "mcpToolCall" | "dynamicToolCall" => StepKind::Other(text(item, "tool")),
+            other => StepKind::Other(other.to_owned()),
+        };
+        out.events.push(Event::Step { id, step });
+    }
+
+    fn item_completed(&mut self, item: &Value, out: &mut Out) {
+        let id = text(item, "id");
+        let ok = !matches!(text(item, "status").as_str(), "declined" | "failed");
+        match text(item, "type").as_str() {
+            "agentMessage" | "reasoning" | "userMessage" => {}
+            "fileChange" => {
+                let files = self.changes.remove(&id).unwrap_or_else(|| files_of(item, &|_: &Path| None));
+                for (index, file) in files.iter().enumerate() {
+                    let change = if ok { change(file) } else { None };
+                    out.events.push(Event::StepDone { id: step_id(&id, index), ok, change });
+                }
+            }
+            _ => out.events.push(Event::StepDone { id, ok, change: None }),
+        }
     }
 }
 
 impl Driver for Codex {
     fn open(&mut self) -> Vec<String> {
-        Vec::new()
+        let info = json!({"name": "olivine", "title": "Olivine", "version": env!("CARGO_PKG_VERSION")});
+        vec![self.request("initialize", json!({"clientInfo": info}), Pending::Initialize)]
     }
 
-    fn user(&mut self, _text: &str) -> Vec<String> {
-        Vec::new()
+    fn user(&mut self, text: &str) -> Vec<String> {
+        self.waiting.push_back(text.to_owned());
+        let mut out = Out::default();
+        if self.thread.is_some() {
+            self.start_turn(&mut out);
+        } else if self.ready && !self.thread_asked {
+            out.lines.push(self.thread_request());
+        }
+        out.lines
     }
 
-    fn answer(&mut self, _request: &str, _answer: Answer) -> Vec<String> {
-        Vec::new()
+    fn answer(&mut self, request: &str, answer: Answer) -> Vec<String> {
+        let Some((id, open)) = self.open.remove(request) else { return Vec::new() };
+        let result = match (open, answer) {
+            (Open::Approval, Answer::Allow) => json!({"decision": "accept"}),
+            (Open::Approval, _) => json!({"decision": "decline"}),
+            (Open::Questions(ids), Answer::Answers(lists)) => {
+                let answers: serde_json::Map<String, Value> =
+                    ids.into_iter().zip(lists).map(|(id, labels)| (id, json!({"answers": labels}))).collect();
+                json!({"answers": answers})
+            }
+            (Open::Questions(_), _) => json!({"answers": {}}),
+        };
+        vec![json!({"id": id, "result": result}).to_string()]
     }
 
     fn stop(&mut self) -> Vec<String> {
-        Vec::new()
+        let mut out = Out::default();
+        // Without a turn id yet, the interrupt waits for it.
+        self.stop_wanted = self.running || !self.waiting.is_empty();
+        if let Some(turn) = self.turn.clone() {
+            self.turn_known(&turn, &mut out);
+        }
+        out.lines
     }
 
     fn set_rights(&mut self, rights: Rights) -> Vec<String> {
-        if let Some(options) = &mut self.options {
-            options.rights = rights;
-        }
+        self.rights = rights;
         Vec::new()
     }
 
     fn set_model(&mut self, model: Option<&str>) -> Vec<String> {
-        if let Some(options) = &mut self.options {
-            options.model = model.map(str::to_owned);
+        self.model = model.filter(|model| !model.is_empty()).map(str::to_owned);
+        Vec::new()
+    }
+
+    fn files(&self, line: &Value) -> Vec<PathBuf> {
+        let item = line.pointer("/params/item").unwrap_or(&Value::Null);
+        if line.get("method").and_then(Value::as_str) != Some("item/started") || text(item, "type") != "fileChange" {
+            return Vec::new();
         }
-        Vec::new()
+        item.get("changes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|change| PathBuf::from(text(change, "path")))
+            .collect()
     }
 
-    fn files(&self, _line: &Value) -> Vec<PathBuf> {
-        Vec::new()
+    fn read(&mut self, line: &Value, file: ReadFile<'_>) -> (Vec<Event>, Vec<String>) {
+        let mut out = Out::default();
+        let params = line.get("params").unwrap_or(&Value::Null);
+        match (line.get("method").and_then(Value::as_str), line.get("id")) {
+            (Some(method), Some(id)) => self.server_request(method, id, params, &mut out),
+            (Some(method), None) => self.notification(method, params, file, &mut out),
+            (None, Some(id)) => {
+                if let Some(id) = id.as_u64() {
+                    self.response(id, line, &mut out);
+                }
+            }
+            (None, None) => {}
+        }
+        (out.events, out.lines)
     }
+}
 
-    fn read(&mut self, _line: &Value, _file: ReadFile<'_>) -> (Vec<Event>, Vec<String>) {
-        (Vec::new(), Vec::new())
+fn text(value: &Value, key: &str) -> String {
+    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// The id of a request as the window knows it.
+fn id_text(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
+/// The first file of a change keeps the id of its item, so that the request names a step.
+fn step_id(item: &str, index: usize) -> String {
+    if index == 0 { item.to_owned() } else { format!("{item}#{index}") }
+}
+
+fn command_step(item: &Value) -> StepKind {
+    let command = text(item, "command");
+    let actions: Vec<&Value> = item.get("commandActions").and_then(Value::as_array).into_iter().flatten().collect();
+    let kind = |action: &Value| text(action, "type");
+    if actions.is_empty() || !actions.iter().all(|action| matches!(kind(action).as_str(), "read" | "search")) {
+        return StepKind::Run(unwrapped(&command).to_owned());
     }
+    let first = actions.first().copied().unwrap_or(&Value::Null);
+    if kind(first) == "read" {
+        let path = text(first, "path");
+        return StepKind::Read(PathBuf::from(if path.is_empty() { text(first, "name") } else { path }));
+    }
+    let query = text(first, "query");
+    StepKind::Search(if query.is_empty() { text(first, "command") } else { query })
+}
+
+/// The shell around a command (`/bin/zsh -lc '…'`) is taken off only when the rest is one single quoted word
+/// without a quote inside; else the whole line is shown, because it is what the user allows.
+fn unwrapped(command: &str) -> &str {
+    let inner = || {
+        let (program, rest) = command.split_once(' ')?;
+        let (flag, rest) = rest.split_once(' ')?;
+        let shell = Path::new(program).file_name()?.to_str()?;
+        let word = rest.strip_prefix('\'')?.strip_suffix('\'')?;
+        let plain = !program.contains(['\'', '"']) && !word.contains(['\'', '"']);
+        (matches!(shell, "sh" | "bash" | "zsh") && matches!(flag, "-c" | "-lc") && plain && !word.is_empty())
+            .then_some(word)
+    };
+    inner().unwrap_or(command)
+}
+
+fn files_of(item: &Value, file: ReadFile<'_>) -> Vec<File> {
+    item.get("changes")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|change| {
+            let path = PathBuf::from(text(change, "path"));
+            File {
+                before: file(&path),
+                kind: text(change.get("kind").unwrap_or(&Value::Null), "type"),
+                moved: change.pointer("/kind/move_path").and_then(Value::as_str).map(PathBuf::from),
+                diff: text(change, "diff"),
+                path,
+            }
+        })
+        .collect()
+}
+
+/// The change of one file: the text before is the file at `item/started`, the text after the hunks applied to it.
+/// A moved file and a hunk that does not fit give no change.
+fn change(file: &File) -> Option<Change> {
+    if file.moved.is_some() {
+        return None;
+    }
+    let path = file.path.clone();
+    match file.kind.as_str() {
+        "add" => Some(Change { path, before: file.before.clone(), after: Some(file.diff.clone()) }),
+        "delete" => Some(Change { path, before: file.before.clone().or_else(|| Some(file.diff.clone())), after: None }),
+        "update" => {
+            let before = file.before.as_ref()?;
+            Some(Change { path, before: Some(before.clone()), after: Some(apply_hunks(before, &file.diff)?) })
+        }
+        _ => None,
+    }
+}
+
+/// `@@ -3,2 +3,4 @@` → (3, 2); a missing count is 1.
+fn range(range: &str) -> Option<(usize, usize)> {
+    match range.split_once(',') {
+        Some((start, count)) => Some((start.parse().ok()?, count.parse().ok()?)),
+        None => Some((range.parse().ok()?, 1)),
+    }
+}
+
+/// Unified hunks applied to a text: line numbers from the header, context and removed lines checked, line endings
+/// of the file kept. A hunk that does not fit gives `None`, never a wrong text.
+fn apply_hunks(before: &str, diff: &str) -> Option<String> {
+    let ending = if before.contains("\r\n") { "\r\n" } else { "\n" };
+    let old: Vec<&str> = before.split_inclusive('\n').collect();
+    let same = |line: &str, content: &str| {
+        line.trim_end_matches('\n').trim_end_matches('\r') == content.trim_end_matches('\r')
+    };
+    let mut rows = diff.lines().skip_while(|row| !row.starts_with("@@")).peekable();
+    let mut out = String::new();
+    let mut at = 0;
+    while let Some(header) = rows.next() {
+        let spans = header.strip_prefix("@@ -")?.split_once(" +")?;
+        let (old_start, old_count) = range(spans.0)?;
+        let (_, new_count) = range(spans.1.split_once(" @@")?.0)?;
+        let from = if old_count == 0 { old_start } else { old_start.checked_sub(1)? };
+        out.extend(old.get(at..from)?.iter().copied());
+        at = from;
+        let (mut seen_old, mut seen_new, mut last) = (0, 0, ' ');
+        let mut added = 0;
+        while let Some(row) = rows.next_if(|row| !row.starts_with("@@")) {
+            if row.starts_with('\\') {
+                // "\ No newline at end of file": about the line before.
+                match last {
+                    '+' => out.truncate(out.len().checked_sub(added)?),
+                    _ if old.get(at.checked_sub(1)?)?.ends_with('\n') => return None,
+                    _ => {}
+                }
+                continue;
+            }
+            let (tag, content) = match row.chars().next() {
+                None => (' ', ""),
+                Some(tag @ (' ' | '-' | '+')) => (tag, row.get(1..)?),
+                Some(_) => return None,
+            };
+            last = tag;
+            if tag == '+' {
+                if !out.is_empty() && !out.ends_with('\n') {
+                    return None;
+                }
+                out.push_str(content);
+                out.push_str(ending);
+                added = ending.len();
+                seen_new += 1;
+                continue;
+            }
+            let line = old.get(at)?;
+            if !same(line, content) {
+                return None;
+            }
+            if tag == ' ' {
+                out.push_str(line);
+                seen_new += 1;
+            }
+            seen_old += 1;
+            at += 1;
+        }
+        if seen_old != old_count || seen_new != new_count {
+            return None;
+        }
+    }
+    out.extend(old.get(at..)?.iter().copied());
+    Some(out)
 }
 
 #[cfg(test)]
