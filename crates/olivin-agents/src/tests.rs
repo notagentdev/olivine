@@ -120,6 +120,16 @@ fn the_recording_gives_the_expected_events() {
         Some((true, Some(Change { path: "/vault/new.md".into(), before: None, after: Some("hello\n".into()) })))
     );
     assert_eq!(done("toolu_271"), Some((false, None)), "the refusal");
+    // What happens now: four thoughts with six signs of life, seven tools announced; the error of the refused
+    // step and the result of the question (a tool of the kind `Other`) are outputs, a read and an edit have none.
+    assert_eq!(only(|event| matches!(event, Event::Doing(Doing::Thinking))).len(), 10);
+    assert_eq!(only(|event| matches!(event, Event::Doing(Doing::Working))).len(), 7);
+    assert_eq!(only(|event| matches!(event, Event::Doing(_))).len(), 17);
+    let outputs = only(|event| matches!(event, Event::Output { .. }));
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(outputs.first(), Some(&Event::Output { id: "toolu_271".into(), text: "The user refused this.".into() }));
+    assert!(matches!(outputs.get(1), Some(Event::Output { id, text })
+        if id == "toolu_275" && text.starts_with("Your questions have been answered")));
     assert!(events.iter().any(|(_, event)| matches!(
         event,
         Event::Step { id, step: StepKind::Write(path) } if id == "toolu_266" && path == Path::new("/vault/new.md")
@@ -159,6 +169,175 @@ fn the_text_of_a_helper_is_not_shown_its_steps_are() {
     assert!(claude.read(text, &read).0.is_empty());
     let step = r#"{"type":"assistant","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_use","id":"t2","name":"Grep","input":{"pattern":"tea"}}]}}"#;
     assert_eq!(claude.read(step, &read).0, vec![Event::Step { id: "t2".into(), step: StepKind::Search("tea".into()) }]);
+    // Its thoughts and tools change nothing of what the agent does now.
+    let thought = r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_start","content_block":{"type":"thinking"}}}"#;
+    assert!(claude.read(thought, &read).0.is_empty());
+    let tool = r#"{"type":"stream_event","parent_tool_use_id":"toolu_1","event":{"type":"content_block_start","content_block":{"type":"tool_use"}}}"#;
+    assert!(claude.read(tool, &read).0.is_empty());
+    let tokens = r#"{"type":"system","subtype":"thinking_tokens","parent_tool_use_id":"toolu_1","estimated_tokens":5}"#;
+    assert!(claude.read(tokens, &read).0.is_empty());
+    let done = r#"{"type":"user","parent_tool_use_id":"toolu_1","message":{"content":[{"type":"tool_result","tool_use_id":"t2","content":"x"}]}}"#;
+    assert_eq!(claude.read(done, &read).0, vec![Event::StepDone { id: "t2".into(), ok: true, change: None }]);
+}
+
+fn events_of(claude: &mut Claude, line: &str) -> Vec<Event> {
+    claude.read(line, &|_: &Path| None).0
+}
+
+fn stream(event: &str) -> String {
+    format!(r#"{{"type":"stream_event","parent_tool_use_id":null,"event":{event}}}"#)
+}
+
+#[test]
+fn a_thought_and_a_tool_block_name_what_happens_once_per_block() {
+    let mut claude = Claude::default();
+    let thinking =
+        stream(r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#);
+    assert_eq!(events_of(&mut claude, &thinking), vec![Event::Doing(Doing::Thinking)]);
+    let piece = stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"a"}}"#);
+    assert!(events_of(&mut claude, &piece).is_empty(), "not per piece");
+    let tokens = r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":50,"estimated_tokens_delta":50}"#;
+    assert_eq!(events_of(&mut claude, tokens), vec![Event::Doing(Doing::Thinking)], "a sign of life");
+    let tool = stream(
+        r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t","name":"Bash"}}"#,
+    );
+    assert_eq!(events_of(&mut claude, &tool), vec![Event::Doing(Doing::Working)]);
+    let json =
+        stream(r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{"}}"#);
+    assert!(events_of(&mut claude, &json).is_empty());
+}
+
+#[test]
+fn a_retry_names_the_try_and_the_reason_then_the_agent_waits() {
+    let mut claude = Claude::default();
+    let retry = r#"{"type":"system","subtype":"api_retry","attempt":2,"max_retries":10,"retry_delay_ms":500,"error_status":529,"error":"overloaded"}"#;
+    let reason = "The model is overloaded (529)".to_owned();
+    assert_eq!(events_of(&mut claude, retry), vec![Event::Doing(Doing::Retry { attempt: 2, of: 10, reason })]);
+    let start = stream(r#"{"type":"message_start","message":{}}"#);
+    assert_eq!(events_of(&mut claude, &start), vec![Event::Doing(Doing::Waiting)]);
+    assert!(events_of(&mut claude, &start).is_empty(), "once");
+
+    let unknown =
+        r#"{"type":"system","subtype":"api_retry","attempt":1,"max_retries":3,"error_status":null,"error":"teapot"}"#;
+    let reason = "teapot".to_owned();
+    assert_eq!(events_of(&mut claude, unknown), vec![Event::Doing(Doing::Retry { attempt: 1, of: 3, reason })]);
+    let thinking = stream(r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking"}}"#);
+    assert_eq!(events_of(&mut claude, &thinking), vec![Event::Doing(Doing::Thinking)], "it names a state by itself");
+}
+
+#[test]
+fn compacting_then_waiting_and_other_states_are_passed_over() {
+    let mut claude = Claude::default();
+    let status = |value: &str| format!(r#"{{"type":"system","subtype":"status","status":{value},"session_id":"s"}}"#);
+    assert!(events_of(&mut claude, &status("null")).is_empty(), "a change of the rights, no compaction");
+    assert!(events_of(&mut claude, &status(r#""requesting""#)).is_empty(), "only that the model is asked");
+    assert_eq!(events_of(&mut claude, &status(r#""compacting""#)), vec![Event::Doing(Doing::Compacting)]);
+    assert_eq!(events_of(&mut claude, &status("null")), vec![Event::Doing(Doing::Waiting)]);
+    assert!(events_of(&mut claude, &status("null")).is_empty());
+}
+
+#[test]
+fn a_command_another_tool_and_a_failed_step_have_output() {
+    let mut claude = Claude::default();
+    let tool = |id: &str, name: &str| {
+        format!(
+            r#"{{"type":"assistant","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"command":"ls"}}}}]}}}}"#
+        )
+    };
+    let result = |id: &str, content: &str, error: bool, result: &str| {
+        format!(
+            r#"{{"type":"user","parent_tool_use_id":null,"message":{{"content":[{{"type":"tool_result","tool_use_id":"{id}","content":{content},"is_error":{error}}}]}},"tool_use_result":{result}}}"#
+        )
+    };
+    let output = |id: &str, text: &str| Event::Output { id: id.into(), text: text.into() };
+    let done = |id: &str, ok: bool| Event::StepDone { id: id.into(), ok, change: None };
+    for (id, name) in [("b", "Bash"), ("c", "Bash"), ("m", "mcp__notes__find"), ("r", "Read"), ("e", "Edit")] {
+        events_of(&mut claude, &tool(id, name));
+    }
+    let bash =
+        result("b", r#""shown""#, false, r#"{"stdout":"out\u001b[1m!\u001b[0m","stderr":"err\n","interrupted":false}"#);
+    assert_eq!(events_of(&mut claude, &bash), vec![output("b", "out!\nerr\n"), done("b", true)]);
+    let plain = result("c", r#""a.md\nb.md""#, false, r#""text""#);
+    assert_eq!(events_of(&mut claude, &plain), vec![output("c", "a.md\nb.md"), done("c", true)]);
+    let other = result("m", r#"[{"type":"text","text":"one"},{"type":"text","text":"two"}]"#, false, "null");
+    assert_eq!(events_of(&mut claude, &other), vec![output("m", "one\ntwo"), done("m", true)]);
+    let read = result("r", r#""1\tline""#, false, "null");
+    assert_eq!(events_of(&mut claude, &read), vec![done("r", true)], "a read has no output");
+    let failed = result("e", r#""String to replace not found""#, true, r#""Error: String to replace not found""#);
+    assert_eq!(events_of(&mut claude, &failed), vec![output("e", "String to replace not found"), done("e", false)]);
+}
+
+#[test]
+fn the_output_has_no_control_sequences_and_ends_at_most_output_max() {
+    assert_eq!(
+        claude::output_text("\u{1b}[31mred\u{1b}[0m \u{1b}]0;title\u{7}a\u{1b}]8;;x\u{1b}\\b\u{1b}(Bc\r\n\td\u{8}"),
+        "red abc\n\td"
+    );
+    // One byte too many falls in the middle of the first "é": the cut moves to the next character.
+    let long = format!("{}!", "é".repeat(OUTPUT_MAX / 2));
+    let text = claude::output_text(&long);
+    assert_eq!(text.len(), OUTPUT_MAX - 1);
+    assert!(text.starts_with('é') && text.ends_with("é!"));
+    assert_eq!(claude::output_text("short"), "short");
+}
+
+/// Without `Started`, `Models` and `Context`, and equal events that follow each other counted once.
+pub(crate) fn common(events: Vec<Event>) -> Vec<Event> {
+    let mut out: Vec<Event> = Vec::new();
+    for event in events {
+        if !matches!(event, Event::Started { .. } | Event::Models(_) | Event::Context { .. })
+            && out.last() != Some(&event)
+        {
+            out.push(event);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_common_turn() {
+    let lines = [
+        r#"{"type":"system","subtype":"init","session_id":"s1"}"#.to_owned(),
+        r#"{"type":"system","subtype":"status","status":"requesting","session_id":"s1"}"#.to_owned(),
+        stream(r#"{"type":"message_start","message":{}}"#),
+        stream(r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#),
+        r#"{"type":"system","subtype":"thinking_tokens","estimated_tokens":5,"estimated_tokens_delta":5}"#.to_owned(),
+        stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"List "}}"#),
+        stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"them."}}"#),
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"thinking","thinking":"List them."}]}}"#.to_owned(),
+        stream(r#"{"type":"content_block_stop","index":0}"#),
+        stream(r#"{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"Bash","input":{}}}"#),
+        stream(r#"{"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\"command\":\"ls\"}"}}"#),
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"ls","description":"List the files"}}]}}"#.to_owned(),
+        stream(r#"{"type":"content_block_stop","index":1}"#),
+        r#"{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"a.md\nb.md","is_error":false}]},"tool_use_result":{"stdout":"a.md\nb.md\n","stderr":"","interrupted":false,"isImage":false}}"#.to_owned(),
+        r#"{"type":"system","subtype":"status","status":"requesting","session_id":"s1"}"#.to_owned(),
+        stream(r#"{"type":"message_start","message":{}}"#),
+        stream(r#"{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}"#),
+        stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Two "}}"#),
+        stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"notes."}}"#),
+        r#"{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Two notes."}]}}"#.to_owned(),
+        stream(r#"{"type":"content_block_stop","index":0}"#),
+        stream(r#"{"type":"message_delta","delta":{"stop_reason":"end_turn"}}"#),
+        stream(r#"{"type":"message_stop"}"#),
+        r#"{"type":"result","subtype":"success","is_error":false,"result":"Two notes.","session_id":"s1"}"#.to_owned(),
+        r#"{"type":"control_response","response":{"subtype":"success","request_id":"olivine-1","response":{"percentage":3}}}"#.to_owned(),
+    ];
+    let mut claude = Claude::default();
+    let events = lines.iter().flat_map(|line| events_of(&mut claude, line)).collect();
+    assert_eq!(
+        common(events),
+        vec![
+            Event::Doing(Doing::Thinking),
+            Event::Doing(Doing::Working),
+            Event::Step { id: "toolu_1".into(), step: StepKind::Run("ls".into()) },
+            Event::Output { id: "toolu_1".into(), text: "a.md\nb.md\n".into() },
+            Event::StepDone { id: "toolu_1".into(), ok: true, change: None },
+            Event::Text("Two ".into()),
+            Event::Text("notes.".into()),
+            Event::TurnEnded(TurnEnd::Done),
+        ]
+    );
 }
 
 #[test]
@@ -480,7 +659,13 @@ fn history_saves_lists_loads_and_passes_over_a_broken_file() {
 
     let list = history.list();
     assert_eq!(list.iter().map(|entry| entry.title.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
-    assert_eq!(history.load(&first.id).expect("load"), first);
+    // What happens now and when the agent was heard last are not saved.
+    let mut expected = first.clone();
+    for turn in &mut expected.turns {
+        turn.doing = Doing::default();
+        turn.heard = 0;
+    }
+    assert_eq!(history.load(&first.id).expect("load"), expected);
     let loaded = history.load(&second.id).expect("load");
     assert_eq!(loaded.turns.last().and_then(|turn| turn.end.clone()), Some(TurnEnd::Stopped));
     assert!(!loaded.running(), "a message after it is sent, not queued for ever");
