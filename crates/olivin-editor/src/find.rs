@@ -11,7 +11,7 @@ use gpui::{
 };
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, Theme, icon, theme, tooltip};
 
-use crate::layout::{Layout, PADDING};
+use crate::layout::Layout;
 use crate::{Editor, EditorEvent};
 
 actions!(editor_find, [OpenFind, OpenReplace, FindNext, FindPrevious, CloseFind, SwitchField]);
@@ -336,7 +336,7 @@ impl Editor {
             return Vec::new();
         }
         // The text offsets of the first and the last row on screen: only the matches between are drawn.
-        let top = (scroll - px(PADDING)).max(px(0.));
+        let top = (scroll - self.padding()).max(px(0.));
         let first = layout.index_for_point(point(px(0.), top));
         let last = layout.index_for_point(point(px(1.0e6), top + height));
         let mut rects = Vec::new();

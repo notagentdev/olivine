@@ -9,12 +9,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_channel::Receiver;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, SharedString, Stateful, Task, Window,
-    canvas, div, list, prelude::*, px, relative,
+    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseDownEvent, SharedString, Stateful,
+    Task, Window, canvas, deferred, div, list, prelude::*, px, relative,
 };
 use olivin_agents::{
-    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Rights, Session, StartOptions,
-    StepKind, Turn, TurnEnd, diff, summary,
+    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Model, Rights, Session,
+    StartOptions, StepKind, Turn, TurnEnd, diff, summary,
 };
 use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme};
@@ -34,12 +34,14 @@ pub struct Host {
     pub data: PathBuf,
     /// The agents that are on, with their programs.
     pub agents: Vec<(AgentKind, PathBuf)>,
+    /// The models each agent's program named last: choosing an agent before the first message offers them.
+    pub models: Vec<(AgentKind, Vec<Model>)>,
     pub start: StartFn,
 }
 
 impl Host {
     pub fn new(folder: PathBuf, data: PathBuf, agents: Vec<(AgentKind, PathBuf)>) -> Self {
-        Host { folder, data, agents, start: Rc::new(Session::start) }
+        Host { folder, data, agents, models: Vec::new(), start: Rc::new(Session::start) }
     }
 }
 
@@ -61,8 +63,6 @@ pub enum AgentViewEvent {
 
 const ANSWER_FONT: f32 = 14.;
 const ANSWER_LINE: f32 = ANSWER_FONT * 1.5;
-/// The editor keeps this much room around its text; a card takes it back.
-const EDITOR_PADDING: f32 = 32.;
 const INPUT_LINES: usize = 8;
 /// The greatest height of a menu; a longer one scrolls.
 pub const MENU_HEIGHT: f32 = 320.;
@@ -77,6 +77,7 @@ const MONOSPACE: &str = if cfg!(target_os = "macos") {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Menu {
+    Agent,
     Model,
     Rights,
 }
@@ -116,6 +117,10 @@ pub struct AgentView {
     input: Entity<Editor>,
     readers: Vec<Option<Entity<Editor>>>,
     list: ListState,
+    /// The user scrolled the messages since the last frame.
+    scrolled: Rc<Cell<bool>>,
+    /// New text keeps the end in view: the user did not scroll up.
+    follow: bool,
     focus: FocusHandle,
     /// Turns whose steps are shown after they ended.
     open_steps: HashSet<usize>,
@@ -158,6 +163,7 @@ impl AgentView {
         let input = cx.new(|cx| {
             let mut editor = Editor::new(String::new(), cx);
             editor.set_scale(ANSWER_FONT / f32::from(FONT_TEXT), cx);
+            editor.set_bare(true, cx);
             editor
         });
         cx.subscribe(&input, |_, _, event, cx| {
@@ -168,13 +174,19 @@ impl AgentView {
         .detach();
         let count = conversation.turns.len() * 2;
         let folders = Places::new(&host.folder);
+        let list = ListState::new(count, ListAlignment::Top, px(400.));
+        let scrolled = Rc::new(Cell::new(false));
+        let flag = scrolled.clone();
+        list.set_scroll_handler(move |_, _, _| flag.set(true));
         AgentView {
             readers: Vec::new(),
             conversation,
             session: None,
             host,
             input,
-            list: ListState::new(count, ListAlignment::Bottom, px(400.)),
+            list,
+            scrolled,
+            follow: true,
             focus: cx.focus_handle(),
             open_steps: HashSet::new(),
             open_diff: HashSet::new(),
@@ -239,11 +251,9 @@ impl AgentView {
         cx.notify();
     }
 
-    /// In a tab the messages stand in a column of 760 and start at the top.
+    /// In a tab the messages stand in a column of 760.
     pub fn set_tab(&mut self, tab: bool, cx: &mut Context<Self>) {
         self.tab = tab;
-        let alignment = if tab { ListAlignment::Top } else { ListAlignment::Bottom };
-        self.list = ListState::new(self.conversation.turns.len() * 2, alignment, px(400.));
         cx.notify();
     }
 
@@ -380,9 +390,6 @@ impl AgentView {
         let old = self.list.item_count();
         if count > old {
             self.list.splice(old..old, count - old);
-            if self.tab {
-                self.list.scroll_to(ListOffset { item_ix: count, offset_in_item: px(0.) });
-            }
         } else if count < old {
             self.list.reset(count);
         }
@@ -446,14 +453,19 @@ impl AgentView {
         cx.notify();
     }
 
-    fn next_agent(&mut self, cx: &mut Context<Self>) {
-        if !self.conversation.turns.is_empty() {
-            return;
-        }
-        let kinds: Vec<AgentKind> = self.host.agents.iter().map(|(kind, _)| *kind).collect();
-        let at = kinds.iter().position(|kind| *kind == self.conversation.kind).map_or(0, |at| at + 1);
-        if let Some(kind) = kinds.get(at % kinds.len().max(1)) {
-            self.conversation.kind = *kind;
+    /// Before the first message: another agent, with its models and its default model.
+    fn set_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.conversation.turns.is_empty() && self.conversation.kind != kind {
+            self.conversation.kind = kind;
+            self.conversation.models = self
+                .host
+                .models
+                .iter()
+                .find(|(known, _)| *known == kind)
+                .map(|(_, models)| models.clone())
+                .unwrap_or_default();
+            self.conversation.model = None;
         }
         cx.notify();
     }
@@ -480,13 +492,15 @@ impl AgentView {
         }
     }
 
-    /// In a tab, new text keeps the end in view while the end was in view: the user did not scroll up. (In the
-    /// panel the list stands at the bottom and does this itself.)
+    /// New text keeps the end in view, unless the user scrolled up. Whether the user follows is decided when they
+    /// scroll, not from the last frame: by then the last card may have grown past the end of the view.
     fn follow_end(&mut self) {
-        let Some(last) = self.list.item_count().checked_sub(1).filter(|_| self.tab) else { return };
-        let viewport = self.list.viewport_bounds();
-        if self.list.bounds_for_item(last).is_some_and(|item| item.bottom() <= viewport.bottom() + px(1.)) {
-            self.list.scroll_to(ListOffset { item_ix: last + 1, offset_in_item: px(0.) });
+        if self.scrolled.take() {
+            let end = self.list.max_offset_for_scrollbar().height;
+            self.follow = -self.list.scroll_px_offset_for_scrollbar().y >= end - px(1.);
+        }
+        if self.follow {
+            self.list.scroll_to(ListOffset { item_ix: self.list.item_count(), offset_in_item: px(0.) });
         }
     }
 
@@ -506,6 +520,7 @@ impl AgentView {
             let mut editor = Editor::new(text, cx);
             editor.set_scale(ANSWER_FONT / f32::from(FONT_TEXT), cx);
             editor.set_mode(Mode::Reading, cx);
+            editor.set_bare(true, cx);
             editor
         });
         cx.subscribe(&editor, |_, _, event, cx| match event {
@@ -625,31 +640,35 @@ fn button(key: impl Into<String>, label: &str, background: Hsla, color: Hsla) ->
         .child(label.to_owned())
 }
 
-/// The height of an editor's text from its last layout, `estimate` before it has one, `max` at most.
-fn fit(editor: &Editor, estimate: f32, max: f32) -> f32 {
-    editor.content_height().map_or(estimate, f32::from).min(max)
+/// The height of an editor's text from its last layout, `estimate` before it has one, between `min` and `max`.
+fn fit(editor: &Editor, estimate: f32, (min, max): (f32, f32)) -> f32 {
+    editor.content_height().map_or(estimate, f32::from).clamp(min, max)
 }
 
-/// The editor's own room taken back: a box as high as its text was in the last frame. When the text came out at
-/// another height (headings, tables, code, wide characters), the view is drawn again.
-fn editor_box(key: String, editor: Entity<Editor>, estimate: f32, max: f32, view: EntityId, cx: &App) -> Stateful<Div> {
-    let height = fit(editor.read(cx), estimate, max);
+/// A bare editor in a box as high as its text was in the last frame. When the text came out at another height
+/// (headings, tables, code, wide characters), the view is drawn again. `{key}-editor` is the editor's own element.
+fn editor_box(
+    key: String,
+    editor: Entity<Editor>,
+    estimate: f32,
+    range: (f32, f32),
+    view: EntityId,
+    cx: &App,
+) -> Stateful<Div> {
+    let height = fit(editor.read(cx), estimate, range);
     let laid_out = editor.clone();
     let check = canvas(
         |_, _, _| {},
         move |_, (), _, cx| {
-            if (fit(laid_out.read(cx), estimate, max) - height).abs() > 0.5 {
+            if (fit(laid_out.read(cx), estimate, range) - height).abs() > 0.5 {
                 cx.defer(move |cx| cx.notify(view));
             }
         },
     )
     .absolute()
     .size_0();
-    named(div(), key)
-        .relative()
-        .h(px(height))
-        .child(div().m(px(-EDITOR_PADDING)).h(px(height + 2. * EDITOR_PADDING)).child(editor))
-        .child(check)
+    let inner = named(div(), format!("{key}-editor")).size_full().child(editor);
+    named(div(), key).relative().h(px(height)).child(inner).child(check)
 }
 
 /// How many lines a text takes at `width`, before its editor has laid it out.
@@ -800,7 +819,7 @@ impl AgentView {
             }),
         );
 
-        let mut card = div()
+        let mut card = named(div(), format!("agent-card-{index}"))
             .border_1()
             .border_color(t.border)
             .rounded(RADIUS_L)
@@ -815,7 +834,7 @@ impl AgentView {
                 format!("agent-reader-{index}"),
                 reader,
                 estimate,
-                f32::INFINITY,
+                (0., f32::INFINITY),
                 view,
                 cx,
             )));
@@ -1135,7 +1154,7 @@ impl AgentView {
         }))
     }
 
-    fn composer(&self, cx: &Context<Self>) -> Div {
+    fn composer(&self, cx: &Context<Self>) -> Stateful<Div> {
         let t = theme(cx);
         let running = self.conversation.running();
         let text = self.input.read(cx).text().to_owned();
@@ -1179,7 +1198,7 @@ impl AgentView {
             },
         ));
         let width = self.width.get() - 2. * 14. - 2. * 12.;
-        let estimate = lines_of(&text, width) as f32 * ANSWER_LINE;
+        let estimate = lines_of(&text, width).max(1) as f32 * ANSWER_LINE;
         let placeholder = if running {
             "Add to the queue\u{2026}".to_owned()
         } else {
@@ -1192,17 +1211,18 @@ impl AgentView {
                 "agent-input-box".into(),
                 self.input.clone(),
                 estimate,
-                INPUT_LINES as f32 * ANSWER_LINE,
+                (ANSWER_LINE, INPUT_LINES as f32 * ANSWER_LINE),
                 cx.entity_id(),
                 cx,
             ))
             .when(text.is_empty(), |field| {
                 field.child(
-                    div()
+                    named(div(), "agent-placeholder")
                         .absolute()
                         .top(px(6.))
                         .left_0()
-                        .text_size(px(14.))
+                        .text_size(px(ANSWER_FONT))
+                        .line_height(px(ANSWER_LINE))
                         .text_color(t.text_faint)
                         .child(placeholder),
                 )
@@ -1245,49 +1265,27 @@ impl AgentView {
             .gap(px(14.))
             .text_size(FONT_UI_SMALLER)
             .text_color(t.text_muted)
-            .child(
-                named(div(), "agent-kind")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
+            .child(if choosing_agent {
+                self.menu_button("agent-kind", Menu::Agent, cx)
                     .text_color(t.text)
                     .child(self.conversation.kind.name())
-                    .when(choosing_agent, |d| d.cursor_pointer().child(chevron()))
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.next_agent(cx))),
-            )
-            .child(
-                named(div(), "agent-model")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
-                    .child(model_name)
                     .child(chevron())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.menu = if this.menu == Some(Menu::Model) { None } else { Some(Menu::Model) };
-                        cx.notify();
-                    })),
-            )
+            } else {
+                named(div(), "agent-kind").text_color(t.text).child(self.conversation.kind.name())
+            })
+            .child(self.menu_button("agent-model", Menu::Model, cx).child(model_name).child(chevron()))
             .child(
-                named(div(), "agent-rights")
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .cursor_pointer()
+                self.menu_button("agent-rights", Menu::Rights, cx)
                     .child(icon(IconName::Lock).size(px(13.)).text_color(t.text_muted))
                     .child(self.conversation.rights.name())
-                    .child(chevron())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.menu = if this.menu == Some(Menu::Rights) { None } else { Some(Menu::Rights) };
-                        cx.notify();
-                    })),
+                    .child(chevron()),
             )
             .child(div().flex_1())
             .when_some(self.conversation.context, |row, percent| {
                 row.child(div().text_color(t.text_faint).child(format!("{percent}%")))
             })
             .child(send);
-        div()
+        named(div(), "agent-composer")
             .relative()
             .border_1()
             .border_color(t.border)
@@ -1300,10 +1298,25 @@ impl AgentView {
             .when(!attached.is_empty(), |composer| composer.child(chips))
             .child(field)
             .child(row)
-            .when_some(self.menu, |composer, menu| composer.child(self.menu_list(menu, cx)))
     }
 
-    fn menu_list(&self, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
+    /// A button of the last row that opens `menu`; the open menu stands above it.
+    fn menu_button(&self, key: &'static str, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
+        named(div(), key)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.menu = Some(menu);
+                cx.notify();
+            }))
+            .when(self.menu == Some(menu), |button| button.child(self.menu_list(menu, cx)))
+    }
+
+    /// Drawn over everything and not clipped by a parent; a press anywhere else closes it.
+    fn menu_list(&self, menu: Menu, cx: &Context<Self>) -> AnyElement {
         let t = theme(cx);
         let entry = |key: String, label: String, chosen: bool| {
             named(div(), key)
@@ -1324,8 +1337,8 @@ impl AgentView {
         };
         let mut items = named(div(), "agent-menu-list")
             .absolute()
-            .bottom(px(44.))
-            .left(px(12.))
+            .bottom(px(22.))
+            .left(px(-8.))
             .w(px(220.))
             .max_h(px(MENU_HEIGHT))
             .overflow_y_scroll()
@@ -1336,8 +1349,22 @@ impl AgentView {
             .bg(t.surface)
             .shadow_lg()
             .occlude()
-            .text_size(FONT_UI_SMALL);
+            .text_size(FONT_UI_SMALL)
+            .text_color(t.text)
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }));
         match menu {
+            Menu::Agent => {
+                for (index, (kind, _)) in self.host.agents.iter().enumerate() {
+                    let kind = *kind;
+                    items = items.child(
+                        entry(format!("agent-agent-{index}"), kind.name().to_owned(), self.conversation.kind == kind)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_agent(kind, cx))),
+                    );
+                }
+            }
             Menu::Rights => {
                 for (index, rights) in [Rights::AskFirst, Rights::EditFreely].into_iter().enumerate() {
                     items = items.child(
@@ -1370,7 +1397,7 @@ impl AgentView {
                 }
             }
         }
-        items
+        deferred(items).with_priority(2).into_any_element()
     }
 }
 
@@ -1409,7 +1436,10 @@ impl Render for AgentView {
                 .child(queue)
                 .child(composer),
         );
+        // While a menu is open, a press beside it only closes it.
+        let shield = self.menu.map(|_| deferred(div().absolute().inset_0().occlude()).with_priority(1));
         named(div(), "agent-view")
+            .relative()
             .key_context("AgentView")
             .track_focus(&self.focus)
             .size_full()
@@ -1441,5 +1471,6 @@ impl Render for AgentView {
             }))
             .child(div().relative().flex_1().min_h(px(0.)).child(measure).child(messages))
             .child(bottom)
+            .children(shield)
     }
 }

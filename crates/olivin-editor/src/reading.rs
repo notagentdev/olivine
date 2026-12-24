@@ -13,7 +13,6 @@ use gpui::{
 use olivin_markdown::syntax::{SpanKind, Syntax};
 
 use crate::blocks::{Answer, Edit};
-use crate::layout::PADDING;
 use crate::{Editor, EditorEvent, Mode};
 
 actions!(reading, [PageUp, PageDown]);
@@ -125,7 +124,7 @@ impl Editor {
         }
         if let Some(target) = footnote {
             let top = self.layout.borrow().caret(target).y;
-            return self.scroll_to(top - px(PADDING), cx);
+            return self.scroll_to(top - self.padding(), cx);
         }
         let offset = self.offset_for(event.position);
         let (url, link) = {
