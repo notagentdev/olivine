@@ -6240,6 +6240,9 @@ pub enum Rights { AskFirst, EditFreely }              // default AskFirst
 pub struct Model { pub id: String, pub name: String }
 pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub data: PathBuf, pub model: Option<String>, pub rights: Rights, pub resume: Option<String> }
 
+/// The models the program names at its start, without a message. Blocks, 15 s at most.
+pub fn models(kind: AgentKind, options: StartOptions) -> Vec<Model>;
+
 pub struct Session { /* the process and its writer */ }
 impl Session {
     pub fn start(kind: AgentKind, options: StartOptions) -> Result<(Self, async_channel::Receiver<Event>), AgentError>;
@@ -6415,7 +6418,8 @@ impl AgentView {
 }
 ```
 
-- `Host` holds what the app knows: the vault folder, the app's own folder for a file a program needs, the agents that are on with their programs, and how a session is
+- `Host` holds what the app knows: the vault folder, the app's own folder for a file a program needs, the models of
+  each agent, the agents that are on with their programs, and how a session is
   started (a function, so that a test puts a scripted one in its place).
 - Look: `docs/design.md`, "Agent window". The answer is drawn by `Editor` in `Mode::Reading`. What the agent writes is
   text of a stranger: it loads no picture from the web, and a link opens only after a click.
@@ -6456,7 +6460,8 @@ editor keeps around it; `None` before the first frame.
   its selection while the user writes, for every message anew; a chip the user took away stays away until the message is
   sent. A note goes along again only when it is not the one of the message before.
 - **Models.** The list the program gave last is kept per agent beside the history, so that a model can be chosen before
-  the first message.
+  the first message. An agent that is on and has no list yet is asked once (`olivin_agents::models`): its program starts
+  without a message, names its models and is closed.
 - A tab has the same head as the panel, and its title is the title of the conversation.
 - `BeforeSend` saves every open note first, so that the agent reads what the user sees. Changes of the agent arrive
   through the watcher of the vault, as every change on disk.

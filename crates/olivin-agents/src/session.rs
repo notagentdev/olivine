@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 
 use crate::driver::{self, Driver};
-use crate::{AgentError, AgentKind, Answer, Event, Rights, StartOptions, find};
+use crate::{AgentError, AgentKind, Answer, Event, Model, Rights, StartOptions, find};
 
 type State = Arc<Mutex<Box<dyn Driver>>>;
 
@@ -20,6 +20,22 @@ pub struct Session {
     state: State,
     writer: Sender<String>,
     process: Option<(Child, Arc<AtomicBool>)>,
+}
+
+/// The models the program names at its start, without a message: it costs nothing. Empty when it names none
+/// within 15 s. Blocks: call it off the main thread.
+pub fn models(kind: AgentKind, options: StartOptions) -> Vec<Model> {
+    let Ok((_session, events)) = Session::start(kind, options) else { return Vec::new() };
+    let end = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < end {
+        match events.try_recv() {
+            Ok(Event::Models(models)) => return models,
+            Ok(Event::Exited { .. }) | Err(async_channel::TryRecvError::Closed) => break,
+            Ok(_) => {}
+            Err(async_channel::TryRecvError::Empty) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
+    Vec::new()
 }
 
 impl Session {

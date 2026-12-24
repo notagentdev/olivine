@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 use gpui::{AnyElement, Context, Entity, EntityId, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
 use olivin_agent_view::{AgentView, AgentViewEvent, Host, MENU_HEIGHT, StartFn};
-use olivin_agents::{AgentKind, Attached, Conversation, Entry, History, Model, Program, StepKind};
+use olivin_agents::{
+    AgentKind, Attached, Conversation, Entry, History, Model, Program, Rights, StartOptions, StepKind,
+};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, icon, icon_button, theme};
 use olivin_vault::VaultEvent;
@@ -47,6 +49,8 @@ pub(super) struct Agents {
     /// The models each program named last, as kept beside the history; new conversations offer them before
     /// they start.
     models: Vec<(AgentKind, Vec<Model>)>,
+    /// The agents whose program is being asked for its models.
+    asking: Vec<AgentKind>,
     /// The setting changed in another window: close the conversations of agents that are off at the next frame.
     check_off: bool,
     /// Whether the panel was opened in this window, and the dock made 440 wide.
@@ -91,6 +95,17 @@ fn find_program(kind: AgentKind, configured: &str) -> Result<Program, String> {
 fn find_program(_: AgentKind, configured: &str) -> Result<Program, String> {
     let path = if configured.is_empty() { "claude" } else { configured };
     Ok(Program { path: PathBuf::from(path), version: "1.0.0".into() })
+}
+
+/// Asks a program for its models, off the main thread; no message is sent.
+#[cfg(not(test))]
+fn ask_models(kind: AgentKind, options: StartOptions) -> Vec<Model> {
+    olivin_agents::models(kind, options)
+}
+
+#[cfg(test)]
+fn ask_models(kind: AgentKind, _: StartOptions) -> Vec<Model> {
+    vec![Model { id: format!("{}-one", kind.id()), name: "One".into() }]
 }
 
 impl Workspace {
@@ -184,17 +199,55 @@ impl Workspace {
 
     fn agents_found(&mut self, found: Found, cx: &mut Context<Self>) {
         self.agents.found = Some(found.clone());
-        let host = self.agent_host();
-        for view in self.agents.open.clone() {
-            view.update(cx, |view, cx| view.set_host(host.clone(), cx));
-        }
+        self.share_agent_host(cx);
+        self.ask_agent_models(cx);
         if let Some(settings) = self.settings_view.clone() {
             settings.update(cx, |settings, cx| settings.set_agent_programs(found, cx));
         }
         cx.notify();
     }
 
-    fn agent_host(&self) -> Host {
+    fn share_agent_host(&mut self, cx: &mut Context<Self>) {
+        let host = self.agent_host();
+        for view in self.agents.open.clone() {
+            view.update(cx, |view, cx| view.set_host(host.clone(), cx));
+        }
+    }
+
+    /// An agent that is on and never ran here has no list of models yet: its program is asked once, so that a
+    /// model can be chosen before the first message.
+    fn ask_agent_models(&mut self, cx: &mut Context<Self>) {
+        let host = self.agent_host();
+        for (kind, program) in host.agents {
+            if !self.agent_models(kind).is_empty() || self.agents.asking.contains(&kind) {
+                continue;
+            }
+            self.agents.asking.push(kind);
+            let options = StartOptions {
+                program,
+                folder: host.folder.clone(),
+                data: host.data.clone(),
+                model: None,
+                rights: Rights::AskFirst,
+                resume: None,
+            };
+            let answer = cx.background_executor().spawn(async move { ask_models(kind, options) });
+            cx.spawn(async move |this, cx| {
+                let models = answer.await;
+                this.update(cx, |this, cx| {
+                    this.agents.asking.retain(|asked| *asked != kind);
+                    if !models.is_empty() && this.agent_models(kind).is_empty() {
+                        this.keep_agent_models(kind, models, cx);
+                        this.share_agent_host(cx);
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    fn agent_host(&mut self) -> Host {
         let stored = self.agent_setting();
         let agents = self
             .agents
@@ -203,9 +256,10 @@ impl Workspace {
             .flatten()
             .filter(|(kind, _)| agent_on(&stored, *kind))
             .filter_map(|(kind, found)| found.as_ref().ok().map(|program| (*kind, program.path.clone())))
-            .collect();
+            .collect::<Vec<_>>();
         let root = self.vault_root().to_owned();
         let mut host = Host::new(root.clone(), data_folder(&root).unwrap_or_default(), agents);
+        host.models = AgentKind::ALL.into_iter().map(|kind| (kind, self.agent_models(kind))).collect();
         if let Some(start) = &self.agents.start {
             host.start = start.clone();
         }
@@ -783,7 +837,7 @@ impl Workspace {
     }
 
     /// The agents that are on with their programs, as a session would get them.
-    pub(crate) fn agent_host_for_test(&self) -> Host {
+    pub(crate) fn agent_host_for_test(&mut self) -> Host {
         self.agent_host()
     }
 

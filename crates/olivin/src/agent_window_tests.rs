@@ -358,7 +358,7 @@ fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &
     // Both agents, with the program of their setting, in the order of `AgentKind::ALL`.
     let claude = (AgentKind::ClaudeCode, PathBuf::from("/agents/claude"));
     let codex = (AgentKind::Codex, PathBuf::from("/agents/codex"));
-    let host = cx.read(|app| ws.read(app).agent_host_for_test().agents.clone());
+    let host = ws.update(cx, |ws, _| ws.agent_host_for_test().agents);
     assert_eq!(host, [claude.clone(), codex.clone()]);
 
     // A conversation of each kind; the list under the title names both.
@@ -380,7 +380,7 @@ fn two_agents_on_reach_the_host_and_a_switch_closes_only_its_conversations(cx: &
         ws.read(app).agent_views_for_test().iter().map(|view| view.read(app).conversation().kind).collect()
     });
     assert_eq!(kinds, [AgentKind::ClaudeCode]);
-    assert_eq!(cx.read(|app| ws.read(app).agent_host_for_test().agents.clone()), [claude]);
+    assert_eq!(ws.update(cx, |ws, _| ws.agent_host_for_test().agents), [claude]);
 }
 
 #[gpui::test]
@@ -421,6 +421,27 @@ fn the_chips_follow_the_active_tab_and_its_selection(cx: &mut TestAppContext) {
     ask(cx, "Third");
     let third = script.written().into_iter().find(|line| line.contains("Third")).unwrap_or_default();
     assert!(third.contains("Open note: b.md") && !third.contains("Selected lines"), "the active tab: {third}");
+}
+
+#[gpui::test]
+fn every_agent_that_is_on_has_its_models_before_the_first_message(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, script) = open(cx, &fixture, both());
+    command(cx, "Agent: Open");
+    let ids = |cx: &VisualTestContext| -> Vec<String> {
+        let view = cx.read(|app| ws.read(app).agent_views_for_test()[0].clone());
+        cx.read(|app| view.read(app).conversation().models.iter().map(|model| model.id.clone()).collect())
+    };
+    assert_eq!(ids(cx), ["claude-code-one"]);
+    click(cx, "agent-kind");
+    click(cx, "agent-agent-1");
+    assert_eq!(ids(cx), ["codex-one"]);
+    click(cx, "agent-model");
+    click(cx, "agent-model-0");
+    ask(cx, "Hello");
+    assert_eq!(script.starts.get(), 1, "only the message started a session");
+    let model = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().model.clone());
+    assert_eq!(model.as_deref(), Some("codex-one"));
 }
 
 #[gpui::test]

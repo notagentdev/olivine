@@ -9,8 +9,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_channel::Receiver;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseDownEvent, SharedString, Stateful,
-    Task, Window, canvas, deferred, div, list, prelude::*, px, relative,
+    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Task, Window, canvas, deferred, div, list, prelude::*, px, relative,
 };
 use olivin_agents::{
     AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Model, Rights, Session,
@@ -263,6 +263,9 @@ impl AgentView {
             self.folders = Places::new(&host.folder);
         }
         self.host = host;
+        if self.conversation.models.is_empty() {
+            self.conversation.models = self.known_models();
+        }
         cx.notify();
     }
 
@@ -290,6 +293,7 @@ impl AgentView {
         let attached = self.chips();
         self.last_note = attached.iter().find(|part| matches!(part, Attached::Note(_))).cloned();
         self.removed.clear();
+        self.follow = true;
         if let Some(text) = self.conversation.ask(text, attached) {
             self.dispatch(text, cx);
         }
@@ -453,18 +457,18 @@ impl AgentView {
         cx.notify();
     }
 
+    /// The models the app knows for the agent of the conversation.
+    fn known_models(&self) -> Vec<Model> {
+        let kind = self.conversation.kind;
+        self.host.models.iter().find(|(known, _)| *known == kind).map(|(_, models)| models.clone()).unwrap_or_default()
+    }
+
     /// Before the first message: another agent, with its models and its default model.
     fn set_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
         self.menu = None;
         if self.conversation.turns.is_empty() && self.conversation.kind != kind {
             self.conversation.kind = kind;
-            self.conversation.models = self
-                .host
-                .models
-                .iter()
-                .find(|(known, _)| *known == kind)
-                .map(|(_, models)| models.clone())
-                .unwrap_or_default();
+            self.conversation.models = self.known_models();
             self.conversation.model = None;
         }
         cx.notify();
@@ -638,6 +642,11 @@ fn button(key: impl Into<String>, label: &str, background: Hsla, color: Hsla) ->
         .text_color(color)
         .cursor_pointer()
         .child(label.to_owned())
+}
+
+/// A press on a menu does not take the focus: what is typed next still goes into the input.
+fn keep_focus(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
 }
 
 /// The height of an editor's text from its last layout, `estimate` before it has one, between `min` and `max`.
@@ -1303,6 +1312,7 @@ impl AgentView {
     /// A button of the last row that opens `menu`; the open menu stands above it.
     fn menu_button(&self, key: &'static str, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
         named(div(), key)
+            .on_mouse_down(MouseButton::Left, keep_focus)
             .relative()
             .flex()
             .items_center()
@@ -1351,6 +1361,7 @@ impl AgentView {
             .occlude()
             .text_size(FONT_UI_SMALL)
             .text_color(t.text)
+            .on_mouse_down(MouseButton::Left, keep_focus)
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.menu = None;
                 cx.notify();

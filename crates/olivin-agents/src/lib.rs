@@ -18,7 +18,7 @@ pub use conversation::{Attached, Conversation, Step, Turn, summary};
 pub use diff::{DiffLine, counts, diff};
 pub use find::find;
 pub use history::{Entry, History};
-pub use session::Session;
+pub use session::{Session, models};
 
 /// The path relative to `folder` after following every symbolic link and `..`, the file's own too: what the user
 /// allows must be the file that is written. `Err`: outside, with the real path.
