@@ -9,6 +9,8 @@ use async_channel::{Receiver, Sender};
 use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use olivin_agent_api::{Otherwise, Profile, local_call, new_token};
 use olivin_agents::{AgentKind, Change, Event, Session, StepKind, TurnEnd};
+use olivin_core::VaultPath;
+use olivin_ui::IconName;
 use serde_json::{Map, Value, json};
 
 use super::panels::{Docks, PanelKind};
@@ -248,6 +250,22 @@ fn the_notes_are_saved_before_the_message_goes_out(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn every_open_conversation_is_told_that_olivine_wrote_the_file(cx: &mut TestAppContext) {
+    assert_eq!(PanelKind::Agent.chrome().0, IconName::Robot, "the agent wears the robot");
+
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    ws.update_in(cx, |ws, window, cx| ws.new_agent_of_for_test(AgentKind::ClaudeCode, window, cx));
+    repaint(cx);
+    assert_eq!(views(cx, &ws), 2);
+    let note = VaultPath::new("a.md").unwrap();
+    let told = ws.update(cx, |ws, cx| ws.tell_saved(&note, "one", cx));
+    let root = cx.read(|app| ws.read(app).vault_root().to_owned());
+    assert_eq!(told, [root.join("a.md"), root.join("a.md")], "the absolute path, once per open conversation");
+}
+
+#[gpui::test]
 fn undo_restores_deletes_a_new_file_and_leaves_a_changed_one(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "old"), ("b.md", "keep")]);
     let (ws, cx, script) = open(cx, &fixture, on());
@@ -322,6 +340,50 @@ fn undo_leaves_a_note_that_took_the_place_of_a_deleted_one(cx: &mut TestAppConte
     assert_eq!(disk(&fixture, "a.md"), "new");
     let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
     assert!(status.contains("not undone: a.md"), "{status}");
+}
+
+/// Turn 1 makes `c.md`; turn 2 changes it by a command.
+fn a_turn_and_a_command_after_it<'a>(
+    cx: &'a mut TestAppContext,
+    fixture: &Fixture,
+) -> (Entity<Workspace>, &'a mut VisualTestContext, Rc<Script>, PathBuf) {
+    let (ws, cx, script) = open(cx, fixture, on());
+    command(cx, "Agent: Open");
+    ask(cx, "Make c.md");
+    let root = cx.read(|app| ws.read(app).vault_root().to_owned());
+    fs::write(root.join("c.md"), "made").unwrap();
+    let made = Change { path: root.join("c.md"), before: None, after: Some("made".into()) };
+    script.send(Event::Step { id: "one".into(), step: StepKind::Write(made.path.clone()) });
+    script.send(Event::StepDone { id: "one".into(), ok: true, change: Some(made) });
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    ask(cx, "Change c.md");
+    fs::write(root.join("c.md"), "by a command").unwrap();
+    let commanded = Change { path: root.join("c.md"), before: Some("made".into()), after: Some("by a command".into()) };
+    script.send(Event::Changed(vec![commanded]));
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    (ws, cx, script, root)
+}
+
+#[gpui::test]
+fn a_command_change_after_a_turn_keeps_the_file_when_the_turn_is_undone(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "old")]);
+    let (ws, cx, _script, _) = a_turn_and_a_command_after_it(cx, &fixture);
+    click(cx, "agent-undo-0");
+    assert_eq!(disk(&fixture, "c.md"), "by a command", "a later change is never lost");
+    let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
+    assert!(status.contains("not undone: c.md"), "{status}");
+}
+
+#[gpui::test]
+fn undo_of_the_command_then_of_the_turn_before_takes_both_back(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "old")]);
+    let (_ws, cx, _, root) = a_turn_and_a_command_after_it(cx, &fixture);
+    click(cx, "agent-undo-1");
+    assert_eq!(disk(&fixture, "c.md"), "made");
+    click(cx, "agent-undo-0");
+    assert!(!root.join("c.md").exists(), "both changes are back");
 }
 
 #[gpui::test]

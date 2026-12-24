@@ -46,7 +46,7 @@ impl PanelKind {
             Self::Properties => (IconName::Info, "right-tab-properties", "Properties"),
             Self::Footnotes => (IconName::References, "right-tab-footnotes", "Footnotes"),
             Self::Git => (IconName::GitMerge, "right-tab-git", "Git"),
-            Self::Agent => (IconName::Lightbulb, "right-tab-agent", "Agent"),
+            Self::Agent => (IconName::Robot, "right-tab-agent", "Agent"),
         }
     }
 

@@ -10,9 +10,7 @@ use gpui::{
     prelude::*, px,
 };
 use olivin_agent_view::{AgentView, AgentViewEvent, Host, MENU_HEIGHT, StartFn};
-use olivin_agents::{
-    AgentKind, Attached, Conversation, Entry, History, Model, Program, Rights, StartOptions, StepKind,
-};
+use olivin_agents::{AgentKind, Attached, Conversation, Entry, History, Model, Program, Rights, StartOptions};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, icon, icon_button, theme};
 use olivin_vault::VaultEvent;
@@ -548,13 +546,23 @@ impl Workspace {
         }
     }
 
+    /// Olivine wrote a text file of the vault: every open conversation is told, so that Undo leaves the user's
+    /// own writes alone. Returns what it told, one path per conversation: a scripted session records nothing.
+    pub(super) fn tell_saved(&self, path: &VaultPath, text: &str, cx: &Context<Self>) -> Vec<PathBuf> {
+        let path = self.vault_root().join(path.as_str());
+        for view in &self.agents.open {
+            view.read(cx).saved(&path, text);
+        }
+        vec![path; self.agents.open.len()]
+    }
+
     /// Puts back every file of the turn inside the vault, last change first, and only while the file
     /// still holds what the agent wrote.
     fn undo_agent_turn(&mut self, view: &Entity<AgentView>, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(turn) = view.read(cx).conversation().turns.get(turn).cloned() else { return };
         let root = self.vault_root().to_owned();
         let mut kept = Vec::new();
-        let mut outside = turn.steps.iter().any(|step| matches!(step.step, StepKind::Run(_)));
+        let mut outside = false;
         for change in turn.changes.iter().rev() {
             // Compared after following links: the program may name the vault by another path than the app.
             let Some(path) = olivin_agents::relative(&change.path, &root)
@@ -573,6 +581,7 @@ impl Workspace {
                     };
                     if written {
                         self.apply_events(vec![VaultEvent::Changed(path.clone())], cx);
+                        self.tell_saved(&path, before, cx);
                     }
                     written
                 }
@@ -597,7 +606,7 @@ impl Workspace {
             format!("Changed since, so not undone: {}", kept.join(", "))
         };
         if outside {
-            notice.push_str(". Files outside the vault and what commands changed are not undone");
+            notice.push_str(". Files outside the vault are not undone");
         }
         self.report(notice, cx);
     }
@@ -696,7 +705,7 @@ impl Workspace {
             .px(px(10.))
             .border_b_1()
             .border_color(colors.border)
-            .child(icon(IconName::Lightbulb).text_color(colors.accent_text))
+            .child(icon(IconName::Robot).text_color(colors.accent_text))
             .child(
                 named(div(), format!("{key}-title"))
                     .flex()
