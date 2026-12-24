@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use crate::claude::SYSTEM_PROMPT;
 use crate::driver::{Driver, ReadFile};
 use crate::{
-    AgentError, Answer, Ask, Change, Event, Model, Question, QuestionOption, Request, Rights, StartOptions, StepKind,
-    TurnEnd,
+    AgentError, Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
+    StartOptions, StepKind, TurnEnd,
 };
 
 /// The extension that asks, written into `StartOptions::data` at every start.
@@ -84,9 +84,11 @@ pub(crate) struct Notagent {
     started: HashMap<String, Started>,
     running: bool,
     interrupted: bool,
-    /// The program is told to abort; its `agent_settled` is not a turn end of ours.
-    swallow: bool,
     had_text: bool,
+    /// A block of thoughts was announced.
+    thinking: bool,
+    /// The model is asked again after a failure: the next `agent_start` goes on.
+    retrying: bool,
     /// The text of the last message if it ended in an error.
     failure: Option<String>,
 }
@@ -112,8 +114,9 @@ impl Notagent {
             started: HashMap::new(),
             running: false,
             interrupted: false,
-            swallow: false,
             had_text: false,
+            thinking: false,
+            retrying: false,
             failure: None,
         }
     }
@@ -132,6 +135,8 @@ impl Notagent {
         self.running = true;
         self.interrupted = false;
         self.had_text = false;
+        self.thinking = false;
+        self.retrying = false;
         // A message that begins with `/` would be a command of the program.
         let message = if text.starts_with('/') { format!(" {text}") } else { text.to_owned() };
         let (id, line) = self.command(json!({"type": "prompt", "message": message}));
@@ -201,8 +206,8 @@ impl Notagent {
         }
         let turn = self.running || !self.waiting.is_empty();
         if self.running {
+            // Its `agent_settled` is no turn end of ours: `running` is false then.
             writes.push(self.command(json!({"type": "abort"})).1);
-            self.swallow = true;
         }
         self.check = Check::Failed;
         self.waiting.clear();
@@ -266,7 +271,7 @@ impl Notagent {
         }
     }
 
-    fn ui(&mut self, line: &Value, file: ReadFile<'_>, events: &mut Vec<Event>, writes: &mut Vec<String>) {
+    fn ui(&mut self, line: &Value, file: ReadFile<'_>, events: &mut Vec<Event>) {
         let id = text(line, "id");
         if id.is_empty() {
             return;
@@ -292,16 +297,25 @@ impl Notagent {
                 let question = Question { text: title, header: String::new(), options, many: false };
                 Request { id, step: None, ask: Ask::Questions(vec![question]) }
             }
-            "input" => {
+            "input" | "editor" => {
                 self.open.insert(id.clone(), Open::Input);
-                let question =
-                    Question { text: title, header: text(line, "placeholder"), options: Vec::new(), many: false };
+                let hint = [text(line, "placeholder"), text(line, "prefill")].into_iter().find(|hint| !hint.is_empty());
+                let text = match hint {
+                    Some(hint) => format!("{title}\n\n{hint}"),
+                    None => title,
+                };
+                let question = Question { text, header: String::new(), options: Vec::new(), many: false };
                 Request { id, step: None, ask: Ask::Questions(vec![question]) }
             }
-            "editor" => {
-                writes.push(cancelled(&id));
+            "notify" => {
+                if !message.is_empty() {
+                    events.push(Event::Notice(message));
+                }
                 return;
             }
+            // Status line, widgets, the terminal's title and the text of its input field: nothing of them is shown
+            // here, and none waits for an answer.
+            "setStatus" | "setWidget" | "setTitle" | "set_editor_text" => return,
             _ => return,
         };
         events.push(Event::Asks(request));
@@ -360,7 +374,8 @@ impl Notagent {
     }
 
     fn settled(&mut self, line: &Value, events: &mut Vec<Event>, writes: &mut Vec<String>) {
-        if std::mem::take(&mut self.swallow) {
+        // No message of ours runs: a compaction outside a turn, or the turn was already ended.
+        if !self.running {
             return;
         }
         let aborted = line.get("aborted").and_then(Value::as_bool).unwrap_or(false);
@@ -464,15 +479,61 @@ impl Driver for Notagent {
 
     fn read(&mut self, line: &Value, file: ReadFile<'_>) -> (Vec<Event>, Vec<String>) {
         let (mut events, mut writes) = (Vec::new(), Vec::new());
-        match text(line, "type").as_str() {
+        let kind = text(line, "type");
+        // A line of a helper: its text and thoughts change nothing, its steps are shown.
+        if line.get("parentToolCallId").is_some_and(|parent| !parent.is_null()) && !kind.starts_with("tool_execution_")
+        {
+            return (events, writes);
+        }
+        match kind.as_str() {
             "response" => self.response(line, &mut events, &mut writes),
-            "extension_ui_request" => self.ui(line, file, &mut events, &mut writes),
+            "extension_ui_request" => self.ui(line, file, &mut events),
             // Another extension of the user may fail; without ours nothing would ask.
             "extension_error" if ours(&text(line, "extensionPath")) => self.fail(&mut events, &mut writes),
-            "agent_start" => self.failure = None,
+            "agent_start" => {
+                self.failure = None;
+                if std::mem::take(&mut self.retrying) {
+                    events.push(Event::Doing(Doing::Waiting));
+                }
+            }
+            "auto_retry_start" | "summarization_retry_scheduled" => {
+                self.retrying = true;
+                let number = |key: &str| line.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
+                events.push(Event::Doing(Doing::Retry {
+                    attempt: number("attempt").unwrap_or_default(),
+                    of: number("maxAttempts").unwrap_or_default(),
+                    reason: text(line, "errorMessage"),
+                }));
+            }
+            "auto_retry_end" | "summarization_retry_finished" => {
+                self.retrying = false;
+                events.push(Event::Doing(Doing::Waiting));
+            }
+            "compaction_start" => events.push(Event::Doing(Doing::Compacting)),
+            "compaction_end" => {
+                events.push(Event::Doing(Doing::Waiting));
+                let error = text(line, "errorMessage");
+                if !error.is_empty() {
+                    events.push(Event::Notice(error));
+                }
+            }
+            // The program's own queue (we keep ours and never queue there), a saved entry of the session (its content
+            // came as messages already), the session's name (the conversation has its title), the thinking level
+            // (not set from here yet), and the output of a user's `!` command (we send none): nothing to tell.
+            "queue_update"
+            | "entry_appended"
+            | "session_info_changed"
+            | "thinking_level_changed"
+            | "bash_execution_update" => {}
             "message_update" => {
                 let update = line.get("assistantMessageEvent").unwrap_or(&Value::Null);
                 match text(update, "type").as_str() {
+                    "thinking_start" | "thinking_delta" if !self.thinking => {
+                        self.thinking = true;
+                        events.push(Event::Doing(Doing::Thinking));
+                    }
+                    "thinking_end" => self.thinking = false,
+                    "toolcall_start" => events.push(Event::Doing(Doing::Working)),
                     "text_start" if self.had_text => events.push(Event::TextBreak),
                     "text_delta" => {
                         let piece = text(update, "delta");
@@ -497,9 +558,11 @@ impl Driver for Notagent {
                 }
                 events.push(Event::Step { id, step });
             }
+            "tool_execution_update" => events.extend(output(line, "partialResult", false)),
             "tool_execution_end" => {
                 let id = text(line, "toolCallId");
                 let ok = !line.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                events.extend(output(line, "result", !ok));
                 let started = self.started.remove(&id);
                 let change = started.filter(|_| ok).and_then(|started| {
                     let after = file(&started.path)?;
@@ -532,6 +595,60 @@ fn text(value: &Value, key: &str) -> String {
 /// Whether an error names our extension, or none.
 fn ours(path: &str) -> bool {
     Path::new(path).file_name().is_none_or(|name| name == EXTENSION_FILE)
+}
+
+/// What a tool wrote, from the `content` blocks of the type `text` of `key`. Reading and editing tools have an
+/// output only when they failed: the error.
+fn output(line: &Value, key: &str, failed: bool) -> Option<Event> {
+    if !failed && matches!(text(line, "toolName").as_str(), "read" | "grep" | "find" | "ls" | "edit" | "write") {
+        return None;
+    }
+    let blocks = line.get(key)?.get("content")?.as_array()?;
+    let said: String =
+        blocks.iter().filter(|block| text(block, "type") == "text").map(|block| text(block, "text")).collect();
+    let said = tail(&plain(&said));
+    (!said.is_empty()).then(|| Event::Output { id: text(line, "toolCallId"), text: said })
+}
+
+/// The text without the control sequences of a terminal: escape sequences (CSI, OSC and the short ones) and every
+/// other control character but line feed and tab.
+fn plain(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters up to a final byte from `@` to `~`.
+                Some('[') => {
+                    for c in chars.by_ref() {
+                        if ('@'..='~').contains(&c) {
+                            break;
+                        }
+                    }
+                }
+                // OSC, DCS and the like: up to BEL or ESC `\`.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(c) = chars.next() {
+                        if c == '\u{7}' || (c == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(c),
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// At most `OUTPUT_MAX` bytes from the end, cut at the start of a character.
+fn tail(text: &str) -> String {
+    let start = text.len().saturating_sub(OUTPUT_MAX);
+    let start = (start..text.len()).find(|at| text.is_char_boundary(*at)).unwrap_or(text.len());
+    text.get(start..).unwrap_or_default().to_owned()
 }
 
 fn cancelled(id: &str) -> String {
