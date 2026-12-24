@@ -6,7 +6,10 @@ use std::time::SystemTime;
 
 use serde::Deserialize;
 
-use crate::{AgentKind, Conversation};
+use crate::{AgentKind, Conversation, Model, TurnEnd};
+
+/// The folder beside the conversations that keeps the models per agent.
+const MODELS: &str = "models";
 
 pub struct History {
     dir: PathBuf,
@@ -58,9 +61,33 @@ impl History {
         entries
     }
 
+    /// A turn that was saved while it ran (the app ended during it) is loaded as stopped.
     pub fn load(&self, id: &str) -> io::Result<Conversation> {
         let text = std::fs::read(self.file(id)?)?;
-        serde_json::from_slice(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        let mut conversation: Conversation =
+            serde_json::from_slice(&text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if let Some(turn) = conversation.turns.last_mut()
+            && turn.end.is_none()
+        {
+            turn.end = Some(TurnEnd::Stopped);
+        }
+        Ok(conversation)
+    }
+
+    /// Keeps the models the program of `kind` named last, so that a model can be chosen before the next start.
+    pub fn save_models(&self, kind: AgentKind, models: &[Model]) -> io::Result<()> {
+        let dir = self.dir.join(MODELS);
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join(format!("{}.json", kind.id()));
+        let temporary = path.with_extension("json.tmp");
+        std::fs::write(&temporary, serde_json::to_string(models).map_err(io::Error::other)?)?;
+        std::fs::rename(&temporary, &path)
+    }
+
+    /// The models the program of `kind` named last; none when it never ran.
+    pub fn models(&self, kind: AgentKind) -> Vec<Model> {
+        let path = self.dir.join(MODELS).join(format!("{}.json", kind.id()));
+        std::fs::read(path).ok().and_then(|text| serde_json::from_slice(&text).ok()).unwrap_or_default()
     }
 
     pub fn remove(&self, id: &str) -> io::Result<()> {

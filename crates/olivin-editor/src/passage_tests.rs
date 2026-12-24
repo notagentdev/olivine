@@ -308,7 +308,7 @@ fn changing_note_settings_updates_live_embeds_and_mentions(cx: &mut TestAppConte
 #[gpui::test]
 fn linked_mentions_are_grouped_editable_foldable_and_outside_note_text(cx: &mut TestAppContext) {
     let (host, cx) = open("Note body", cx);
-    let height = |cx: &mut TestAppContext| host.read_with(cx, |editor, _| editor.content_height());
+    let height = |cx: &mut TestAppContext| host.read_with(cx, |editor, _| editor.content_height().unwrap_or_default());
     let note_height = height(cx);
     assert_eq!(note_height, host.read_with(cx, |editor, _| editor.layout.borrow().height()));
     assert!(rows(&host, cx).is_empty());

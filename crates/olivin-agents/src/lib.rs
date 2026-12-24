@@ -7,7 +7,7 @@ mod find;
 mod history;
 mod session;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,26 @@ pub use diff::{DiffLine, counts, diff};
 pub use find::find;
 pub use history::{Entry, History};
 pub use session::Session;
+
+/// The path relative to `folder`, comparing after following symbolic links: a vault behind a link (`/tmp` on a
+/// Mac) is named by the program with its real path. The links of the file's folders are followed, not the file's
+/// own, so a linked note stays where it is. `None`: outside.
+pub fn relative(path: &Path, folder: &Path) -> Option<PathBuf> {
+    if let Ok(inside) = path.strip_prefix(folder) {
+        return Some(inside.to_path_buf());
+    }
+    let folder = folder.canonicalize().ok()?;
+    let mut names = Vec::new();
+    let mut at = path;
+    let real = loop {
+        names.push(at.file_name()?);
+        at = at.parent()?;
+        if let Ok(real) = at.canonicalize() {
+            break names.iter().rev().fold(real, |real, name| real.join(name));
+        }
+    };
+    real.strip_prefix(folder).ok().map(Path::to_path_buf)
+}
 
 /// A coding agent Olivine can drive. One driver (translation) per kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -129,6 +149,10 @@ pub enum Event {
         percent: u8,
     },
     TurnEnded(TurnEnd),
+    /// The agent took the request back: it needs no answer any more.
+    Withdrawn {
+        id: String,
+    },
     /// The last event; `None`: we closed it.
     Exited {
         message: Option<String>,

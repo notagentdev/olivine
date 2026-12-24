@@ -137,14 +137,24 @@ impl Claude {
     }
 
     /// One line from the program: the events it means, and a line to write back.
+    #[cfg(test)]
     pub(crate) fn read(&mut self, line: &str, read: &dyn Fn(&Path) -> Option<String>) -> (Vec<Event>, Option<String>) {
-        let Ok(object) = serde_json::from_str::<Value>(line) else { return (Vec::new(), None) };
+        let Some(object) = parse(line) else { return (Vec::new(), None) };
+        self.read_value(&object, read)
+    }
+
+    /// A parsed line: the events it means, and a line to write back. `read` gives a file the line names.
+    pub(crate) fn read_value(
+        &mut self,
+        object: &Value,
+        read: &dyn Fn(&Path) -> Option<String>,
+    ) -> (Vec<Event>, Option<String>) {
         let helper = !object.get("parent_tool_use_id").is_none_or(Value::is_null);
         let mut events = Vec::new();
         let mut write = None;
         match object.get("type").and_then(Value::as_str) {
             Some("system") if object.get("subtype").and_then(Value::as_str) == Some("init") => {
-                let session = text(&object, "session_id");
+                let session = text(object, "session_id");
                 if !session.is_empty() && self.session.as_deref() != Some(session.as_str()) {
                     self.session = Some(session.clone());
                     events.push(Event::Started { session });
@@ -172,7 +182,7 @@ impl Claude {
                 }
             }
             Some("assistant") => {
-                for block in blocks(&object) {
+                for block in blocks(object) {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use") {
                         let input = block.get("input").unwrap_or(&Value::Null);
                         events.push(Event::Step { id: text(block, "id"), step: step(&text(block, "name"), input) });
@@ -180,7 +190,7 @@ impl Claude {
                 }
             }
             Some("user") => {
-                for block in blocks(&object) {
+                for block in blocks(object) {
                     if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                         let ok = !block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                         let change = ok.then(|| done_change(object.get("tool_use_result"), read)).flatten();
@@ -191,7 +201,7 @@ impl Claude {
             Some("control_request") => {
                 let request = object.get("request").unwrap_or(&Value::Null);
                 if request.get("subtype").and_then(Value::as_str) == Some("can_use_tool") {
-                    let id = text(&object, "request_id");
+                    let id = text(object, "request_id");
                     let tool = text(request, "tool_name");
                     let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
                     let ask = ask(&tool, &input, request, read);
@@ -201,7 +211,10 @@ impl Claude {
                 }
             }
             Some("control_cancel_request") => {
-                self.inputs.remove(&text(&object, "request_id"));
+                let id = text(object, "request_id");
+                if self.inputs.remove(&id).is_some() {
+                    events.push(Event::Withdrawn { id });
+                }
             }
             Some("control_response") => {
                 let response = object.get("response").unwrap_or(&Value::Null);
@@ -228,12 +241,12 @@ impl Claude {
             }
             Some("result") => {
                 let error = object.get("is_error").and_then(Value::as_bool).unwrap_or(false)
-                    || text(&object, "subtype") != "success";
+                    || text(object, "subtype") != "success";
                 let aborted = object.get("terminal_reason").and_then(Value::as_str) == Some("aborted_streaming");
                 let end = if aborted || (error && self.interrupted) {
                     TurnEnd::Stopped
                 } else if error {
-                    TurnEnd::Failed(failure(&object))
+                    TurnEnd::Failed(failure(object))
                 } else {
                     TurnEnd::Done
                 };
@@ -247,6 +260,20 @@ impl Claude {
         }
         (events, write)
     }
+}
+
+pub(crate) fn parse(line: &str) -> Option<Value> {
+    serde_json::from_str(line).ok()
+}
+
+/// The files a line names whose text a `Change` needs: read them before the translation, outside its lock.
+pub(crate) fn files(object: &Value) -> Vec<PathBuf> {
+    [object.pointer("/request/input/file_path"), object.pointer("/tool_use_result/filePath")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(PathBuf::from)
+        .collect()
 }
 
 fn line(value: Value) -> String {

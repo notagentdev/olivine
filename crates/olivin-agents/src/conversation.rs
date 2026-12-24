@@ -158,6 +158,7 @@ impl Conversation {
                     turn.requests.push(request);
                 }
             }
+            Event::Withdrawn { id } => self.answered(&id),
             Event::Context { percent } => self.context = Some(percent),
             Event::TurnEnded(end) => {
                 let done = end == TurnEnd::Done;
@@ -238,9 +239,9 @@ fn compose(message: &str, attached: &[Attached]) -> String {
 
 /// "Read 4 notes, ran 1 search".
 pub fn summary(turn: &Turn) -> String {
-    let count = |pick: fn(&StepKind) -> Option<&Path>| {
-        turn.steps.iter().filter_map(|step| pick(&step.step)).collect::<Vec<_>>()
-    };
+    // A refused or failed step did nothing.
+    let done = || turn.steps.iter().filter(|step| step.done == Some(true));
+    let count = |pick: fn(&StepKind) -> Option<&Path>| done().filter_map(|step| pick(&step.step)).collect::<Vec<_>>();
     let notes = |paths: &[&Path]| {
         let all_notes = paths.iter().all(|path| path.extension().is_some_and(|ext| ext == "md"));
         let n = paths.len();
@@ -251,7 +252,7 @@ pub fn summary(turn: &Turn) -> String {
             (false, _) => format!("{n} files"),
         }
     };
-    let others = |pick: fn(&StepKind) -> bool| turn.steps.iter().filter(|step| pick(&step.step)).count();
+    let others = |pick: fn(&StepKind) -> bool| done().filter(|step| pick(&step.step)).count();
     let plural = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
 
     let mut parts = Vec::new();

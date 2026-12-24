@@ -2,8 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use async_channel::{Receiver, Sender};
-use gpui::{AnyView, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, point, px, size};
-use olivin_agents::{AgentKind, Attached, Change, Conversation, Event, Request, Session, TurnEnd};
+use std::time::Duration;
+
+use gpui::{AnyView, Entity, Focusable, ListOffset, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use olivin_agents::{AgentKind, Ask, Attached, Change, Conversation, Event, Model, Request, Session, TurnEnd};
 use olivin_core::VaultPath;
 use serde_json::Value;
 
@@ -15,6 +17,7 @@ struct Script {
     events: RefCell<Option<Sender<Event>>>,
     starts: Cell<usize>,
     resume: RefCell<Option<String>>,
+    model: RefCell<Option<String>>,
     written: RefCell<Vec<String>>,
 }
 
@@ -43,6 +46,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
             *shared.events.borrow_mut() = Some(sender);
             shared.starts.set(shared.starts.get() + 1);
             *shared.resume.borrow_mut() = options.resume;
+            *shared.model.borrow_mut() = options.model;
             Ok((session, events))
         }),
     };
@@ -309,7 +313,7 @@ fn a_chip_is_taken_away(cx: &mut TestAppContext) {
     ui.cx.update(|_, app| view.update(app, |view, cx| view.attach(vec![note], cx)));
     ui.paint();
     ui.click("agent-chip-remove-0");
-    assert!(ui.read(|view| view.attached.is_empty()));
+    assert!(ui.read(|view| view.chips().is_empty()));
     ui.send("hi");
     assert_eq!(ui.user_texts(), ["hi"]);
 }
@@ -364,4 +368,219 @@ fn a_process_that_ended_is_started_again_with_resume(cx: &mut TestAppContext) {
     assert_eq!(ui.script.starts.get(), 2);
     assert_eq!(ui.script.resume.borrow().as_deref(), Some("s1"));
     assert_eq!(ui.user_texts(), ["two"], "the new process got the message");
+}
+
+fn height(ui: &mut Ui<'_>, key: &'static str) -> f32 {
+    f32::from(ui.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}")).size.height)
+}
+
+#[gpui::test]
+fn the_answer_and_the_input_are_as_high_as_their_text(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Write");
+    ui.push(Event::Text("# A heading\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```\ncode\n```\n\nThe end.".into()));
+    // The first frame lays the answer out; the second draws the box at that height.
+    ui.paint();
+    let reader = ui.read(|view| view.readers.first().cloned().flatten()).expect("a reader");
+    let content = ui.cx.update(|_, app| reader.read(app).content_height().map(f32::from)).expect("laid out");
+    assert!((height(&mut ui, "agent-reader-0") - content).abs() < 1., "the box is as high as the laid out text");
+
+    ui.focus_input();
+    ui.type_text("one");
+    ui.keys("shift-enter");
+    ui.type_text("two");
+    ui.paint();
+    let input = ui.read(|view| view.input.clone());
+    let two = ui.cx.update(|_, app| input.read(app).content_height().map(f32::from)).expect("laid out");
+    assert!((height(&mut ui, "agent-input-box") - two).abs() < 1.);
+    for _ in 0..12 {
+        ui.keys("shift-enter");
+        ui.type_text("more");
+    }
+    ui.paint();
+    let most = super::INPUT_LINES as f32 * super::ANSWER_LINE;
+    assert!((height(&mut ui, "agent-input-box") - most).abs() < 1., "8 lines at most, then it scrolls");
+}
+
+fn ended_with_a_change(ui: &mut Ui<'_>) {
+    ui.send("Edit it");
+    ui.push(Event::StepDone {
+        id: "toolu_1".into(),
+        ok: true,
+        change: Some(Change { path: "/vault/Soundings.md".into(), before: Some("a\n".into()), after: "a\nb\n".into() }),
+    });
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+}
+
+#[gpui::test]
+fn counts_and_diffs_are_worked_out_once(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ended_with_a_change(&mut ui);
+    let first = ui.read(|view| view.worked.get(&0).cloned()).expect("worked out");
+    assert_eq!((first.added, first.removed), (1, 0));
+    ui.click("agent-diff-0");
+    ui.paint();
+    let again = ui.read(|view| view.worked.get(&0).cloned()).expect("kept");
+    assert!(Rc::ptr_eq(&first, &again), "not worked out again in the next frames");
+
+    ui.send("Edit again");
+    ui.push(change_request("r1"));
+    let asked = ui.read(|view| view.asked.clone()).expect("the request's counts");
+    assert_eq!(asked.0, "r1");
+    ui.paint();
+    let kept = ui.read(|view| view.asked.clone()).expect("kept");
+    assert!(Rc::ptr_eq(&asked.1, &kept.1));
+}
+
+#[gpui::test]
+fn a_chip_taken_away_stays_away_until_sent_and_a_note_goes_along_once(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    let note = Attached::Note(VaultPath::new("Manuscript/Soundings.md").expect("path"));
+    let other = Attached::Note(VaultPath::new("Journal.md").expect("path"));
+    let attach = |ui: &mut Ui<'_>, part: &Attached| {
+        let part = part.clone();
+        ui.cx.update(|_, app| view.update(app, |view, cx| view.attach(vec![part], cx)));
+        ui.paint();
+    };
+    attach(&mut ui, &note);
+    ui.click("agent-chip-remove-0");
+    attach(&mut ui, &other);
+    assert_eq!(ui.read(|view| view.chips()), std::slice::from_ref(&other), "the chips follow the active tab");
+    attach(&mut ui, &note);
+    assert!(ui.read(|view| view.chips()).is_empty(), "a chip taken away stays away until the message is sent");
+    ui.send("one");
+    assert_eq!(ui.user_texts(), ["one"]);
+    assert_eq!(ui.read(|view| view.chips()), std::slice::from_ref(&note), "after the message it comes back");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.send("two");
+    assert!(ui.user_texts()[1].contains("Open note: Manuscript/Soundings.md"));
+    assert!(ui.read(|view| view.chips()).is_empty(), "the note of the message before does not go along again");
+    attach(&mut ui, &other);
+    assert_eq!(ui.read(|view| view.chips()), [other]);
+}
+
+#[gpui::test]
+fn a_model_is_chosen_before_the_first_message(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    // The models the app kept from the program's last start.
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, _| view.conversation.models = vec![Model { id: "opus".into(), name: "Opus".into() }])
+    });
+    ui.click("agent-model");
+    ui.click("agent-model-0");
+    assert_eq!(ui.read(|view| view.conversation.model.clone()).as_deref(), Some("opus"));
+    assert_eq!(ui.script.starts.get(), 0);
+    ui.send("hi");
+    assert_eq!(ui.script.model.borrow().as_deref(), Some("opus"), "the program starts with it");
+}
+
+fn run_request(command: &str) -> Event {
+    Event::Asks(Request { id: "r1".into(), step: None, ask: Ask::Run { command: command.into(), note: String::new() } })
+}
+
+#[gpui::test]
+fn the_bar_says_how_many_lines_of_a_command_are_hidden(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Run it");
+    ui.push(run_request("git status"));
+    assert!(ui.cx.debug_bounds("agent-request-more").is_none());
+    ui.push(Event::Withdrawn { id: "r1".into() });
+    ui.push(run_request("cd notes\nrm -rf old\nls"));
+    assert!(ui.cx.debug_bounds("agent-request-more").is_some());
+}
+
+#[gpui::test]
+fn a_withdrawn_request_takes_the_bar_away(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Edit it");
+    ui.push(change_request("r1"));
+    assert!(ui.cx.debug_bounds("agent-allow").is_some());
+    ui.push(Event::Withdrawn { id: "r1".into() });
+    assert!(ui.read(|view| view.conversation.turns[0].requests.is_empty()));
+    // gpui keeps the bounds of elements that are gone: a click where Allow stood must answer nothing.
+    ui.click("agent-allow");
+    assert!(ui.responses().is_empty(), "a withdrawn request is not answered");
+}
+
+#[gpui::test]
+fn the_clock_runs_only_while_a_turn_runs(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let drawn = Rc::new(Cell::new(0));
+    let count = drawn.clone();
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| app.observe(&view, move |_, _| count.set(count.get() + 1)).detach());
+    ui.send("Count");
+    assert!(ui.read(|view| view.clock.is_some()));
+    let before = drawn.get();
+    ui.cx.executor().advance_clock(Duration::from_secs(1));
+    ui.cx.run_until_parked();
+    assert!(drawn.get() > before, "drawn again after a second");
+
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    assert!(ui.read(|view| view.clock.is_none()));
+    let ended = drawn.get();
+    ui.cx.executor().advance_clock(Duration::from_secs(3));
+    ui.cx.run_until_parked();
+    assert_eq!(drawn.get(), ended, "no clock after the turn");
+}
+
+#[gpui::test]
+fn in_a_tab_new_text_keeps_the_end_in_view_unless_scrolled_up(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| view.update(app, |view, cx| view.set_tab(true, cx)));
+    ui.send("Long");
+    for _ in 0..60 {
+        ui.push(Event::Text("A line of the answer.\n\n".into()));
+    }
+    ui.paint();
+    let list = ui.read(|view| view.list.clone());
+    let last = list.item_count() - 1;
+    let end = list.bounds_for_item(last).expect("drawn").bottom();
+    assert!(end <= list.viewport_bounds().bottom() + px(1.), "the end is in view");
+    assert!(list.logical_scroll_top().item_ix > 0 || list.logical_scroll_top().offset_in_item > px(0.));
+
+    list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+    ui.paint();
+    ui.push(Event::Text("More.\n\n".into()));
+    assert_eq!(list.logical_scroll_top().item_ix, 0, "scrolled up: it stays");
+    assert_eq!(list.logical_scroll_top().offset_in_item, px(0.));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_vault_behind_a_link_names_its_files_by_name() {
+    let dir = std::env::temp_dir().join(format!("olivin-agent-view-link-{}", std::process::id()));
+    let real = dir.join("real");
+    std::fs::create_dir_all(real.join("Notes")).expect("dir");
+    let link = dir.join("link");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&real, &link).expect("link");
+    let real = real.canonicalize().expect("real");
+    // The vault opened through the link, the program naming the real path, and the other way round.
+    for (folder, file) in
+        [(&link, real.join("Notes").join("Soundings.md")), (&real, link.join("Notes").join("Soundings.md"))]
+    {
+        let places = super::Places::new(folder);
+        assert_eq!(super::name(&file, &places), "Soundings");
+        assert_eq!(super::crumbs(&file, &places), "Notes / Soundings");
+        assert_eq!(super::name(std::path::Path::new("/elsewhere/a.md"), &places), "/elsewhere/a.md");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[gpui::test]
+fn a_long_menu_is_320_high_at_most(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, _| {
+            view.conversation.models =
+                (0..40).map(|index| Model { id: format!("m{index}"), name: format!("Model {index}") }).collect();
+        })
+    });
+    ui.click("agent-model");
+    assert!(height(&mut ui, "agent-menu-list") <= super::MENU_HEIGHT + 0.5);
 }

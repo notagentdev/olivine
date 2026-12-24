@@ -5,9 +5,9 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Entity, EntityId, Focusable, FontWeight, Window, div, prelude::*, px};
-use olivin_agent_view::{AgentView, AgentViewEvent, Host, StartFn};
-use olivin_agents::{AgentKind, Attached, Conversation, Entry, History, Program, StepKind};
+use gpui::{AnyElement, Context, Entity, EntityId, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use olivin_agent_view::{AgentView, AgentViewEvent, Host, MENU_HEIGHT, StartFn};
+use olivin_agents::{AgentKind, Attached, Conversation, Entry, History, Model, Program, StepKind};
 use olivin_core::VaultPath;
 use olivin_ui::{FONT_UI_SMALL, FONT_UI_SMALLER, IconName, RADIUS_M, RADIUS_S, icon, icon_button, theme};
 use olivin_vault::VaultEvent;
@@ -39,14 +39,25 @@ pub(super) struct Agents {
     /// How a session starts; `None`: the real program (tests put a script here).
     start: Option<StartFn>,
     history: Option<History>,
-    menu: Option<Menu>,
+    /// The open menu, and the conversation whose head opened it (`None`: the panel's empty head).
+    menu: Option<(Option<EntityId>, Menu)>,
     next_tab: u32,
+    /// What goes along: the open note and its selected lines, and what they were worked out from.
+    context: Option<(ContextKey, Vec<Attached>)>,
+    /// The models each program named last, as kept beside the history; new conversations offer them before
+    /// they start.
+    models: Vec<(AgentKind, Vec<Model>)>,
+    /// The setting changed in another window: close the conversations of agents that are off at the next frame.
+    check_off: bool,
     /// Whether the panel was opened in this window, and the dock made 440 wide.
     widened: bool,
 }
 
 /// The width of the panel when it is first opened.
 const PANEL_WIDTH: f32 = 440.;
+
+/// The open note, its selection and the length of its text: the chips are worked out again when one changes.
+type ContextKey = (Option<VaultPath>, std::ops::Range<usize>, usize);
 
 impl Agents {
     pub(super) fn new(root: &Path) -> Self {
@@ -112,6 +123,25 @@ impl Workspace {
 
     /// Closes the conversations of agents that are off and looks for the programs again.
     pub(super) fn agents_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_off_agents(window, cx);
+        self.find_agents(cx);
+        cx.notify();
+    }
+
+    /// The setting was changed in another window: its agents that are off are closed here at the next frame.
+    pub(super) fn agent_setting_changed_elsewhere(&mut self) {
+        self.agents.check_off = true;
+    }
+
+    /// Work of every frame: conversations of agents turned off elsewhere close, and the chips follow the active tab.
+    pub(super) fn agent_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.agents.check_off) {
+            self.close_off_agents(window, cx);
+        }
+        self.sync_agent_context(cx);
+    }
+
+    fn close_off_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let stored = self.agent_setting();
         let off: Vec<_> = self
             .agents
@@ -123,8 +153,6 @@ impl Workspace {
         for view in off {
             self.close_agent(&view, window, cx);
         }
-        self.find_agents(cx);
-        cx.notify();
     }
 
     /// Looks for every agent's program off the main thread, then hands the result to the views.
@@ -179,10 +207,13 @@ impl Workspace {
 
     fn new_agent_view(
         &mut self,
-        conversation: Conversation,
+        mut conversation: Conversation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<AgentView> {
+        if conversation.turns.is_empty() {
+            conversation.models = self.agent_models(conversation.kind);
+        }
         let host = self.agent_host();
         let view = cx.new(|cx| AgentView::new(conversation, host, window, cx));
         cx.subscribe_in(&view, window, |this, view, event: &AgentViewEvent, window, cx| {
@@ -215,26 +246,49 @@ impl Workspace {
         }
     }
 
-    /// The open note as a chip, and with `selection` the selected lines as a second one.
-    fn attach_active(&self, view: &Entity<AgentView>, selection: bool, cx: &mut Context<Self>) {
-        let mut attached = Vec::new();
-        if let Some(Tab { target: Target::File(path), kind: TabKind::Note(editor), .. }) =
-            self.active.and_then(|index| self.tabs.get(index))
-        {
-            attached.push(Attached::Note(path.clone()));
-            let editor = editor.read(cx);
-            let range = editor.selection();
-            let text = editor.text().to_string();
-            if selection
-                && range.start < range.end
-                && let (Some(chosen), Some(before)) = (text.get(range.clone()), text.get(..range.start))
-            {
-                let first = before.matches('\n').count() + 1;
-                let last = first + chosen.trim_end_matches('\n').matches('\n').count();
-                attached.push(Attached::Lines { path: path.clone(), first, last, text: chosen.to_owned() });
-            }
+    /// The chips of every conversation follow the active tab: its note, and its selected lines when there are any.
+    fn sync_agent_context(&mut self, cx: &mut Context<Self>) {
+        if self.agents.open.is_empty() {
+            return;
         }
-        view.update(cx, |view, cx| view.attach(attached, cx));
+        let Some(attached) = self.active_context(cx) else { return };
+        for view in &self.agents.open {
+            view.update(cx, |view, cx| view.attach(attached.clone(), cx));
+        }
+    }
+
+    /// What goes along from the active tab; `None` while the agent window itself is the active tab: then what
+    /// went along before stays.
+    fn active_context(&mut self, cx: &mut Context<Self>) -> Option<Vec<Attached>> {
+        let tab = self.active.and_then(|index| self.tabs.get(index));
+        if matches!(tab, Some(Tab { kind: TabKind::Agent(_) | TabKind::Panel(PanelKind::Agent), .. })) {
+            return None;
+        }
+        let Some(Tab { target: Target::File(path), kind: TabKind::Note(editor), .. }) = tab else {
+            self.agents.context = None;
+            return Some(Vec::new());
+        };
+        let editor = editor.read(cx);
+        let range = editor.selection();
+        let text = editor.text();
+        // shortcut: an edit that keeps the length and the selection keeps the old lines; worked out per frame
+        // otherwise, which costs a count of the lines before the selection.
+        let key = (Some(path.clone()), range.clone(), text.len());
+        if let Some((known, attached)) = &self.agents.context
+            && *known == key
+        {
+            return Some(attached.clone());
+        }
+        let mut attached = vec![Attached::Note(path.clone())];
+        if range.start < range.end
+            && let (Some(chosen), Some(before)) = (text.get(range.clone()), text.get(..range.start))
+        {
+            let first = before.matches('\n').count() + 1;
+            let last = first + chosen.trim_end_matches('\n').matches('\n').count();
+            attached.push(Attached::Lines { path: path.clone(), first, last, text: chosen.to_owned() });
+        }
+        self.agents.context = Some((key, attached.clone()));
+        Some(attached)
     }
 
     fn focus_agent(&self, view: &Entity<AgentView>, window: &mut Window, cx: &mut Context<Self>) {
@@ -271,7 +325,7 @@ impl Workspace {
             None => self.new_agent_view(Conversation::new(kind), window, cx),
         };
         self.agents.shown = Some(view.entity_id());
-        self.attach_active(&view, false, cx);
+        self.sync_agent_context(cx);
         self.show_panel(PanelKind::Agent, window, cx);
     }
 
@@ -279,8 +333,8 @@ impl Workspace {
     pub(super) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = self.agent_kind() else { return self.open_agent(window, cx) };
         self.agents.menu = None;
-        let view = self.new_agent_view(Conversation::new(kind), window, cx);
-        self.attach_active(&view, false, cx);
+        self.new_agent_view(Conversation::new(kind), window, cx);
+        self.sync_agent_context(cx);
         self.show_panel(PanelKind::Agent, window, cx);
     }
 
@@ -296,16 +350,23 @@ impl Workspace {
         let target = Target::Agent(self.agents.next_tab);
         self.agents.next_tab = self.agents.next_tab.wrapping_add(1);
         self.push_tab(target, TabKind::Agent(view.clone()), SaveState::default(), self.groups.focused(), window, cx);
+        self.title_agent_tab(&view, cx);
         self.focus_agent(&view, window, cx);
     }
 
-    /// `agent:ask-selection`: the panel with the open note and the selected lines as chips.
-    pub(super) fn ask_agent_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let note = self.active;
-        self.open_agent(window, cx);
-        if let Some(view) = self.panel_agent().filter(|_| self.active == note) {
-            self.attach_active(&view, true, cx);
+    /// The tab of a conversation is called by its title.
+    fn title_agent_tab(&mut self, view: &Entity<AgentView>, cx: &mut Context<Self>) {
+        let title = agent_title(Some(view), cx);
+        if let Some(tab) = self.agent_tab(view).and_then(|index| self.tabs.get_mut(index)) {
+            // The tab's own title, which a terminal also sets.
+            tab.terminal_title = Some(title);
         }
+    }
+
+    /// `agent:ask-selection`: the panel with the open note and the selected lines as chips (they follow the
+    /// selection anyway).
+    pub(super) fn ask_agent_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_agent(window, cx);
     }
 
     /// `agent:stop`.
@@ -352,6 +413,26 @@ impl Workspace {
         }
     }
 
+    /// The models the program of `kind` named last: from this window, else from beside the history.
+    fn agent_models(&mut self, kind: AgentKind) -> Vec<Model> {
+        if let Some((_, models)) = self.agents.models.iter().find(|(known, _)| *known == kind) {
+            return models.clone();
+        }
+        let models = self.agents.history.as_ref().map(|history| history.models(kind)).unwrap_or_default();
+        self.agents.models.push((kind, models.clone()));
+        models
+    }
+
+    fn keep_agent_models(&mut self, kind: AgentKind, models: Vec<Model>, cx: &mut Context<Self>) {
+        if let Some(history) = &self.agents.history
+            && let Err(error) = history.save_models(kind, &models)
+        {
+            self.report(format!("cannot keep the models of the agent: {error}"), cx);
+        }
+        self.agents.models.retain(|(known, _)| *known != kind);
+        self.agents.models.push((kind, models));
+    }
+
     fn agent_event(
         &mut self,
         view: &Entity<AgentView>,
@@ -364,6 +445,12 @@ impl Workspace {
             AgentViewEvent::BeforeSend => self.save_all(cx),
             AgentViewEvent::Changed => {
                 self.save_agent_history(view, cx);
+                let conversation = view.read(cx).conversation();
+                let (kind, models) = (conversation.kind, conversation.models.clone());
+                if !models.is_empty() && self.agent_models(kind) != models {
+                    self.keep_agent_models(kind, models, cx);
+                }
+                self.title_agent_tab(view, cx);
                 cx.notify();
             }
             AgentViewEvent::Undo { turn } => self.undo_agent_turn(view, *turn, window, cx),
@@ -386,7 +473,10 @@ impl Workspace {
         let mut kept = Vec::new();
         let mut outside = turn.steps.iter().any(|step| matches!(step.step, StepKind::Run(_)));
         for change in turn.changes.iter().rev() {
-            let Some(path) = VaultPath::from_fs(&root, &change.path) else {
+            // Compared after following links: the program may name the vault by another path than the app.
+            let Some(path) = olivin_agents::relative(&change.path, &root)
+                .and_then(|inside| VaultPath::from_fs(&root, &root.join(inside)))
+            else {
                 outside = true;
                 continue;
             };
@@ -455,29 +545,64 @@ impl Workspace {
         self.show_panel(PanelKind::Agent, window, cx);
     }
 
-    fn toggle_agent_menu(&mut self, menu: Menu, cx: &mut Context<Self>) {
+    fn toggle_agent_menu(&mut self, owner: Option<EntityId>, menu: Menu, cx: &mut Context<Self>) {
         let same = matches!(
             (&self.agents.menu, &menu),
-            (Some(Menu::Conversations), Menu::Conversations)
-                | (Some(Menu::History(_)), Menu::History(_))
-                | (Some(Menu::More), Menu::More)
-        );
-        self.agents.menu = if same { None } else { Some(menu) };
+            (Some((_, Menu::Conversations)), Menu::Conversations)
+                | (Some((_, Menu::History(_))), Menu::History(_))
+                | (Some((_, Menu::More)), Menu::More)
+        ) && self.agents.menu.as_ref().is_some_and(|(known, _)| *known == owner);
+        self.agents.menu = if same { None } else { Some((owner, menu)) };
         cx.notify();
     }
 
-    /// The panel: the head with the title and its buttons, the conversation, and the open menu.
+    /// The panel: the head, the conversation and the open menu, on `surface`.
     pub(super) fn agent_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         let colors = theme(cx).clone();
         let view = self.panel_agent();
-        let title = view.as_ref().map_or_else(
-            || "Agent".to_owned(),
-            |view| {
-                let title = &view.read(cx).conversation().title;
-                if title.is_empty() { "New conversation".to_owned() } else { title.clone() }
-            },
-        );
-        let head = div()
+        let body = match &view {
+            Some(view) => view.clone().into_any_element(),
+            None => div()
+                .p(px(16.))
+                .text_size(FONT_UI_SMALL)
+                .text_color(colors.text_faint)
+                .child("No conversation")
+                .into_any_element(),
+        };
+        named(div(), "agent-panel")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.surface)
+            .child(self.agent_head("agent-head", view.as_ref(), cx))
+            .child(div().flex_1().min_h(px(0.)).child(body))
+            .children(self.agent_menu(view.as_ref(), cx))
+            .into_any_element()
+    }
+
+    /// A conversation in a tab: the same head as the panel's, on `background`.
+    pub(super) fn agent_tab_document(&self, view: &Entity<AgentView>, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme(cx).clone();
+        named(div(), "agent-tab")
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .child(self.agent_head("agent-tab-head", Some(view), cx))
+            .child(div().flex_1().min_h(px(0.)).child(view.clone()))
+            .children(self.agent_menu(Some(view), cx))
+            .into_any_element()
+    }
+
+    /// The head of the panel and of a tab: the icon, the title with the list of open conversations, History,
+    /// Add and Ellipsis. `key` starts the names of its parts.
+    fn agent_head(&self, key: &str, view: Option<&Entity<AgentView>>, cx: &mut Context<Self>) -> AnyElement {
+        let colors = theme(cx).clone();
+        let owner = view.map(Entity::entity_id);
+        let title = agent_title(view, cx);
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -488,7 +613,7 @@ impl Workspace {
             .border_color(colors.border)
             .child(icon(IconName::Lightbulb).text_color(colors.accent_text))
             .child(
-                named(div(), "agent-head-title")
+                named(div(), format!("{key}-title"))
                     .flex()
                     .flex_1()
                     .min_w(px(0.))
@@ -505,51 +630,43 @@ impl Workspace {
                             .child(title),
                     )
                     .child(icon(IconName::ChevronDown).text_color(colors.text_muted))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_agent_menu(Menu::Conversations, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_agent_menu(owner, Menu::Conversations, cx)),
+                    ),
             )
-            .child(
-                icon_button("agent-head-history", IconName::History, cx)
-                    .debug_selector(|| "agent-head-history".into())
-                    .on_click(cx.listener(|this, _, _, cx| {
+            .child({
+                let id = format!("{key}-history");
+                icon_button(SharedString::from(id.clone()), IconName::History, cx).debug_selector(move || id).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         let entries = this.agents.history.as_ref().map(History::list).unwrap_or_default();
-                        this.toggle_agent_menu(Menu::History(entries), cx);
-                    })),
-            )
-            .child(
-                icon_button("agent-head-new", IconName::Add, cx)
-                    .debug_selector(|| "agent-head-new".into())
-                    .on_click(cx.listener(|this, _, window, cx| this.new_agent(window, cx))),
-            )
-            .child(
-                icon_button("agent-head-more", IconName::Ellipsis, cx)
-                    .debug_selector(|| "agent-head-more".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_agent_menu(Menu::More, cx))),
-            );
-        let body = match &view {
-            Some(view) => view.clone().into_any_element(),
-            None => div()
-                .p(px(16.))
-                .text_size(FONT_UI_SMALL)
-                .text_color(colors.text_faint)
-                .child("No conversation")
-                .into_any_element(),
-        };
-        named(div(), "agent-panel")
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(colors.background)
-            .child(head)
-            .child(div().flex_1().min_h(px(0.)).child(body))
-            .children(self.agents.menu.as_ref().map(|menu| self.agent_menu(menu, cx)))
+                        this.toggle_agent_menu(owner, Menu::History(entries), cx);
+                    }),
+                )
+            })
+            .child({
+                let id = format!("{key}-new");
+                icon_button(SharedString::from(id.clone()), IconName::Add, cx)
+                    .debug_selector(move || id)
+                    .on_click(cx.listener(|this, _, window, cx| this.new_agent(window, cx)))
+            })
+            .child({
+                let id = format!("{key}-more");
+                icon_button(SharedString::from(id.clone()), IconName::Ellipsis, cx)
+                    .debug_selector(move || id)
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_agent_menu(owner, Menu::More, cx)))
+            })
             .into_any_element()
     }
 
-    fn agent_menu(&self, menu: &Menu, cx: &mut Context<Self>) -> AnyElement {
+    /// The open menu, when the head of `view` opened it: 320 high at most, then it scrolls.
+    fn agent_menu(&self, view: Option<&Entity<AgentView>>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let owner = view.map(Entity::entity_id);
+        let (_, menu) = self.agents.menu.as_ref().filter(|(known, _)| *known == owner)?;
+        let in_tab = view.is_some_and(|view| self.agent_tab(view).is_some());
         let colors = theme(cx).clone();
         let row = |id: String, label: String| {
             named(div(), id)
+                .flex_none()
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(RADIUS_S)
@@ -564,12 +681,7 @@ impl Workspace {
         match menu {
             Menu::Conversations => {
                 for (index, view) in self.agents.open.iter().enumerate() {
-                    let conversation = view.read(cx).conversation();
-                    let label = if conversation.title.is_empty() {
-                        "New conversation".to_owned()
-                    } else {
-                        conversation.title.clone()
-                    };
+                    let label = agent_title(Some(view), cx);
                     let view = view.clone();
                     rows.push(
                         row(format!("agent-menu-conversation-{index}"), label)
@@ -591,20 +703,20 @@ impl Workspace {
                 }
             }
             Menu::More => {
-                rows.push(
-                    row("agent-menu-tab".into(), "Open in a tab".into())
-                        .on_click(cx.listener(|this, _, window, cx| this.open_agent_tab(window, cx)))
-                        .into_any_element(),
-                );
-                rows.push(
-                    row("agent-menu-close".into(), "Close conversation".into())
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(view) = this.panel_agent() {
-                                this.close_agent(&view, window, cx);
-                            }
-                        }))
-                        .into_any_element(),
-                );
+                if !in_tab {
+                    rows.push(
+                        row("agent-menu-tab".into(), "Open in a tab".into())
+                            .on_click(cx.listener(|this, _, window, cx| this.open_agent_tab(window, cx)))
+                            .into_any_element(),
+                    );
+                }
+                if let Some(view) = view.cloned() {
+                    rows.push(
+                        row("agent-menu-close".into(), "Close conversation".into())
+                            .on_click(cx.listener(move |this, _, window, cx| this.close_agent(&view, window, cx)))
+                            .into_any_element(),
+                    );
+                }
             }
         }
         if rows.is_empty() {
@@ -618,21 +730,34 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        named(div(), "agent-menu")
-            .absolute()
-            .top(px(40.))
-            .left(px(8.))
-            .right(px(8.))
-            .p(px(4.))
-            .flex()
-            .flex_col()
-            .rounded(RADIUS_M)
-            .bg(colors.surface)
-            .border_1()
-            .border_color(colors.border)
-            .shadow_md()
-            .children(rows)
-            .into_any_element()
+        Some(
+            named(div(), "agent-menu")
+                .absolute()
+                .top(px(40.))
+                .left(px(8.))
+                .right(px(8.))
+                .max_h(px(MENU_HEIGHT))
+                .overflow_y_scroll()
+                .p(px(4.))
+                .flex()
+                .flex_col()
+                .rounded(RADIUS_M)
+                .bg(colors.surface)
+                .border_1()
+                .border_color(colors.border)
+                .shadow_md()
+                .children(rows)
+                .into_any_element(),
+        )
+    }
+}
+
+/// The title of a conversation, "New conversation" before its first message, "Agent" without one.
+fn agent_title(view: Option<&Entity<AgentView>>, cx: &gpui::App) -> String {
+    match view.map(|view| view.read(cx).conversation().title.as_str()) {
+        None => "Agent".to_owned(),
+        Some("") => "New conversation".to_owned(),
+        Some(title) => title.to_owned(),
     }
 }
 

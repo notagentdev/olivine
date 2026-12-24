@@ -1865,10 +1865,12 @@ impl Workspace {
         self.settings_base = settings::to_json(&settings);
         let agents_changed = self.settings.as_ref().is_none_or(|(_, old)| old.agent_window != settings.agent_window);
         self.settings = Some((file, settings));
-        // shortcut: an agent turned off in another window closes its conversations here only when
-        // this window changes the switch itself; close them here too if that turns out confusing.
-        if agents_changed && self.agents_on() {
-            self.find_agents(cx);
+        if agents_changed {
+            // An agent turned off in another window closes its conversations here too.
+            self.agent_setting_changed_elsewhere();
+            if self.agents_on() {
+                self.find_agents(cx);
+            }
         }
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
@@ -3982,6 +3984,7 @@ impl Render for Workspace {
         self.preview_check();
         self.sync_web_address_fields(window, cx);
         self.sync_web_visibility(cx);
+        self.agent_frame(window, cx);
         let content = self.slides_element(cx).unwrap_or_else(|| self.render_workspace(window, cx));
         let dialog = self.agent_asks.dialog();
         if let Some(dialog) = dialog {

@@ -5,7 +5,7 @@ use std::fs;
 use std::rc::Rc;
 
 use async_channel::{Receiver, Sender};
-use gpui::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui::{Entity, Focusable, TestAppContext, VisualTestContext, px, size};
 use olivin_agent_api::{Otherwise, Profile, local_call, new_token};
 use olivin_agents::{Change, Event, Session, StepKind, TurnEnd};
 use serde_json::{Map, Value, json};
@@ -278,6 +278,114 @@ fn turning_the_agent_off_closes_its_conversations(cx: &mut TestAppContext) {
     click(cx, "settings-agent-claude-code-on");
     assert_eq!(views(cx, &ws), 0);
     assert!(!cx.read(|app| ws.read(app).agents_on_for_test()));
+}
+
+#[gpui::test]
+fn the_chips_follow_the_active_tab_and_its_selection(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one\ntwo"), ("b.md", "three")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    keys(cx, "secondary-a");
+    command(cx, "Agent: Open");
+    ask(cx, "First");
+    let first = script.written().into_iter().find(|line| line.contains("First")).unwrap_or_default();
+    assert!(first.contains("Open note: a.md") && first.contains("Selected lines 1-2 of a.md"), "{first}");
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    ask(cx, "Second");
+    let second = script.written().into_iter().find(|line| line.contains("Second")).unwrap_or_default();
+    assert!(second.contains("Selected lines 1-2"), "the selection goes along for every message: {second}");
+    assert!(!second.contains("Open note: a.md"), "the note of the message before does not: {second}");
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    let b = crate::ui_tests::path("b.md");
+    ws.update_in(cx, |ws, window, cx| ws.open_file(&b, false, window, cx));
+    repaint(cx);
+    let view = cx.read(|app| ws.read(app).agent_views_for_test()[0].clone());
+    let input = cx.read(|app| view.read(app).input().clone());
+    cx.update(|window, app| window.focus(&input.focus_handle(app)));
+    ask(cx, "Third");
+    let third = script.written().into_iter().find(|line| line.contains("Third")).unwrap_or_default();
+    assert!(third.contains("Open note: b.md") && !third.contains("Selected lines"), "the active tab: {third}");
+}
+
+#[gpui::test]
+fn a_new_conversation_offers_the_models_the_program_named(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    ask(cx, "Hello");
+    let named = vec![olivin_agents::Model { id: "fable".into(), name: "Fable 5.2".into() }];
+    script.send(Event::Models(named.clone()));
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    command(cx, "Agent: New conversation");
+    let models = cx.read(|app| ws.read(app).agent_views_for_test()[1].read(app).conversation().models.clone());
+    assert_eq!(models, named);
+    // Kept beside the history, for the next start of the app.
+    let kept =
+        olivin_agents::History::open(fixture.dir.path().join("history")).models(olivin_agents::AgentKind::ClaudeCode);
+    assert_eq!(kept, named);
+}
+
+#[gpui::test]
+fn a_tab_has_the_head_and_the_title_of_its_conversation(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, on());
+    command(cx, "Agent: Open conversation in a tab");
+    bounds(cx, "agent-tab-head-title");
+    bounds(cx, "agent-tab-head-history");
+    ask(cx, "Weekly review");
+    let title = cx.read(|app| {
+        let ws = ws.read(app);
+        ws.tabs.iter().find(|tab| matches!(tab.kind, TabKind::Agent(_))).map(|tab| tab.title())
+    });
+    assert_eq!(title.as_deref(), Some("Weekly review"));
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn undo_follows_links_to_the_vault(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "old")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    ask(cx, "Edit");
+    let root = cx.read(|app| ws.read(app).vault_root().to_owned());
+    let link = fixture.dir.path().join("link");
+    std::os::unix::fs::symlink(&root, &link).unwrap();
+    fs::write(root.join("a.md"), "new").unwrap();
+    let change = Change { path: link.join("a.md"), before: Some("old".into()), after: "new".into() };
+    script.send(Event::Step { id: "t".into(), step: StepKind::Edit(change.path.clone()) });
+    script.send(Event::StepDone { id: "t".into(), ok: true, change: Some(change) });
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    click(cx, "agent-undo-0");
+    assert_eq!(disk(&fixture, "a.md"), "old", "a path through a link is inside the vault");
+}
+
+#[gpui::test]
+fn a_long_list_of_conversations_is_320_high_at_most(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, on());
+    for _ in 0..30 {
+        ws.update_in(cx, |ws, window, cx| ws.new_agent(window, cx));
+    }
+    repaint(cx);
+    click(cx, "agent-head-title");
+    let menu = bounds(cx, "agent-menu");
+    assert!(menu.size.height <= px(olivin_agent_view::MENU_HEIGHT + 0.5), "{menu:?}");
+}
+
+#[gpui::test]
+fn an_agent_turned_off_in_another_window_closes_here(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, on());
+    command(cx, "Agent: New conversation");
+    assert_eq!(views(cx, &ws), 1);
+    // Another window saved the switch off.
+    let file = fixture.dir.path().join("settings.json");
+    fs::write(&file, json!({"agent_window": {"claude-code": {"on": false, "program": ""}}}).to_string()).unwrap();
+    ws.update(cx, |ws, cx| ws.settings_file_changed(&file, cx));
+    repaint(cx);
+    assert_eq!(views(cx, &ws), 0);
 }
 
 #[test]

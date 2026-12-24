@@ -1,20 +1,20 @@
 //! The agent window: messages, approvals, input. The head (title, conversations, history) is the app's.
 
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Hsla,
-    IntoElement, KeyDownEvent, ListAlignment, ListState, SharedString, Stateful, Task, Window, canvas, div, list,
-    prelude::*, px, relative,
+    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight,
+    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, SharedString, Stateful, Task, Window,
+    canvas, div, list, prelude::*, px, relative,
 };
 use olivin_agents::{
-    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Request, Rights, Session,
-    StartOptions, StepKind, Turn, TurnEnd, counts, diff, summary,
+    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Rights, Session, StartOptions,
+    StepKind, Turn, TurnEnd, diff, summary,
 };
 use olivin_editor::{Editor, EditorEvent, Mode};
 use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme};
@@ -62,6 +62,8 @@ const ANSWER_LINE: f32 = ANSWER_FONT * 1.5;
 /// The editor keeps this much room around its text; a card takes it back.
 const EDITOR_PADDING: f32 = 32.;
 const INPUT_LINES: usize = 8;
+/// The greatest height of a menu; a longer one scrolls.
+pub const MENU_HEIGHT: f32 = 320.;
 const TAB_WIDTH: f32 = 760.;
 const MONOSPACE: &str = if cfg!(target_os = "macos") {
     "Menlo"
@@ -80,12 +82,34 @@ enum Menu {
 /// A question request being answered: its id, the labels chosen per question, a field per question.
 type QuestionState = (String, Vec<Vec<String>>, Vec<Entity<Editor>>);
 
+/// What the changes of a turn or a request come to, worked out once per change and not in every frame.
+struct Worked {
+    added: usize,
+    removed: usize,
+    /// One diff per change, in their order.
+    diffs: Vec<Vec<DiffLine>>,
+}
+
+impl Worked {
+    fn new<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Self {
+        let diffs: Vec<Vec<DiffLine>> = changes
+            .into_iter()
+            .map(|change| diff(change.before.as_deref().unwrap_or_default(), &change.after, 3))
+            .collect();
+        let count = |pick: fn(&DiffLine) -> bool| diffs.iter().flatten().filter(|line| pick(line)).count();
+        Worked {
+            added: count(|line| matches!(line, DiffLine::Added(_))),
+            removed: count(|line| matches!(line, DiffLine::Removed(_))),
+            diffs,
+        }
+    }
+}
+
 pub struct AgentView {
     conversation: Conversation,
     session: Option<Session>,
     host: Host,
     input: Entity<Editor>,
-    attached: Vec<Attached>,
     readers: Vec<Option<Entity<Editor>>>,
     list: ListState,
     focus: FocusHandle,
@@ -99,8 +123,22 @@ pub struct AgentView {
     question: Option<QuestionState>,
     menu: Option<Menu>,
     pump: Option<Task<()>>,
+    /// Draws the clock of a running turn once a second; only while a turn runs.
+    clock: Option<Task<()>>,
     tab: bool,
     width: Rc<Cell<f32>>,
+    /// The vault folder as the host names it and with its links followed: the program names the real path.
+    folders: Places,
+    /// The parts the app last said go along: the active tab and its selection.
+    context: Vec<Attached>,
+    /// Chips the user took away; they stay away until the message is sent.
+    removed: Vec<Attached>,
+    /// The note that went along with the message before: it does not go along again.
+    last_note: Option<Attached>,
+    /// The counts and diffs of ended turns, by turn.
+    worked: HashMap<usize, Rc<Worked>>,
+    /// The counts and diff of the request in the approval bar, by its id.
+    asked: Option<(String, Rc<Worked>)>,
 }
 
 impl EventEmitter<AgentViewEvent> for AgentView {}
@@ -125,13 +163,13 @@ impl AgentView {
         })
         .detach();
         let count = conversation.turns.len() * 2;
+        let folders = Places::new(&host.folder);
         AgentView {
             readers: Vec::new(),
             conversation,
             session: None,
             host,
             input,
-            attached: Vec::new(),
             list: ListState::new(count, ListAlignment::Bottom, px(400.)),
             focus: cx.focus_handle(),
             open_steps: HashSet::new(),
@@ -140,8 +178,15 @@ impl AgentView {
             question: None,
             menu: None,
             pump: None,
+            clock: None,
             tab: false,
             width: Rc::new(Cell::new(400.)),
+            folders,
+            context: Vec::new(),
+            removed: Vec::new(),
+            last_note: None,
+            worked: HashMap::new(),
+            asked: None,
         }
     }
 
@@ -149,10 +194,22 @@ impl AgentView {
         &self.conversation
     }
 
-    /// The parts that go along with the next message, as chips.
+    /// What may go along with the next message: the active tab and its selection. The app calls it whenever they
+    /// may have changed.
     pub fn attach(&mut self, attached: Vec<Attached>, cx: &mut Context<Self>) {
-        self.attached = attached;
-        cx.notify();
+        if attached != self.context {
+            self.context = attached;
+            cx.notify();
+        }
+    }
+
+    /// The chips: what may go along, without those the user took away and the note of the message before.
+    fn chips(&self) -> Vec<Attached> {
+        self.context
+            .iter()
+            .filter(|part| !self.removed.contains(part) && self.last_note.as_ref() != Some(*part))
+            .cloned()
+            .collect()
     }
 
     /// Ends the process; open requests are denied. The conversation stays.
@@ -188,6 +245,9 @@ impl AgentView {
 
     /// The agents that are on may change while the view is open.
     pub fn set_host(&mut self, host: Host, cx: &mut Context<Self>) {
+        if host.folder != self.host.folder {
+            self.folders = Places::new(&host.folder);
+        }
         self.host = host;
         cx.notify();
     }
@@ -213,7 +273,9 @@ impl AgentView {
             return;
         }
         self.input.update(cx, |input, cx| input.set_text(String::new(), cx));
-        let attached = std::mem::take(&mut self.attached);
+        let attached = self.chips();
+        self.last_note = attached.iter().find(|part| matches!(part, Attached::Note(_))).cloned();
+        self.removed.clear();
         if let Some(text) = self.conversation.ask(text, attached) {
             self.dispatch(text, cx);
         }
@@ -297,6 +359,10 @@ impl AgentView {
                 self.dispatch(next, cx);
             }
         }
+        // Only the last turn changes; its counts are worked out again once.
+        if let Some(last) = self.conversation.turns.len().checked_sub(1) {
+            self.worked.remove(&last);
+        }
         self.sync_list();
         if changed {
             cx.emit(AgentViewEvent::Changed);
@@ -310,7 +376,7 @@ impl AgentView {
         if count > old {
             self.list.splice(old..old, count - old);
             if self.tab {
-                self.list.scroll_to_reveal_item(count - 1);
+                self.list.scroll_to(ListOffset { item_ix: count, offset_in_item: px(0.) });
             }
         } else if count < old {
             self.list.reset(count);
@@ -387,6 +453,38 @@ impl AgentView {
         cx.notify();
     }
 
+    /// While a turn runs, the view is drawn once a second for its clock; otherwise not.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if !self.conversation.running() {
+            self.clock = None;
+            return;
+        }
+        if self.clock.is_none() {
+            self.clock = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let running = view.update(cx, |view, cx| {
+                        cx.notify();
+                        view.conversation.running()
+                    });
+                    if !running.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
+    /// In a tab, new text keeps the end in view while the end was in view: the user did not scroll up. (In the
+    /// panel the list stands at the bottom and does this itself.)
+    fn follow_end(&mut self) {
+        let Some(last) = self.list.item_count().checked_sub(1).filter(|_| self.tab) else { return };
+        let viewport = self.list.viewport_bounds();
+        if self.list.bounds_for_item(last).is_some_and(|item| item.bottom() <= viewport.bottom() + px(1.)) {
+            self.list.scroll_to(ListOffset { item_ix: last + 1, offset_in_item: px(0.) });
+        }
+    }
+
     fn reader(&mut self, turn: usize, cx: &mut Context<Self>) -> Option<Entity<Editor>> {
         let text = self.conversation.turns.get(turn)?.text.clone();
         if self.readers.len() <= turn {
@@ -423,18 +521,40 @@ impl AgentView {
     }
 }
 
+/// The vault folder, and what each path the agent named is in it: compared after following links, once per path.
+struct Places {
+    folder: PathBuf,
+    known: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+}
+
+impl Places {
+    fn new(folder: &Path) -> Self {
+        Places { folder: folder.to_path_buf(), known: RefCell::default() }
+    }
+
+    /// The path inside the vault; `None`: outside.
+    fn inside(&self, path: &Path) -> Option<PathBuf> {
+        if let Some(known) = self.known.borrow().get(path) {
+            return known.clone();
+        }
+        let inside = olivin_agents::relative(path, &self.folder);
+        self.known.borrow_mut().insert(path.to_path_buf(), inside.clone());
+        inside
+    }
+}
+
 /// A file inside the vault by its name, one outside by its whole path.
-fn name(path: &Path, folder: &Path) -> String {
-    match path.strip_prefix(folder) {
-        Ok(_) => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
-        Err(_) => path.display().to_string(),
+fn name(path: &Path, folders: &Places) -> String {
+    match folders.inside(path) {
+        Some(_) => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
+        None => path.display().to_string(),
     }
 }
 
 /// "Tasks / Next week" for a file inside the vault.
-fn crumbs(path: &Path, folder: &Path) -> String {
-    match path.strip_prefix(folder) {
-        Ok(relative) => {
+fn crumbs(path: &Path, folders: &Places) -> String {
+    match folders.inside(path) {
+        Some(relative) => {
             let relative = relative.with_extension("");
             relative
                 .components()
@@ -442,7 +562,7 @@ fn crumbs(path: &Path, folder: &Path) -> String {
                 .collect::<Vec<_>>()
                 .join(" / ")
         }
-        Err(_) => path.display().to_string(),
+        None => path.display().to_string(),
     }
 }
 
@@ -458,11 +578,11 @@ fn step_icon(step: &StepKind) -> IconName {
 }
 
 /// "Read The cast"; with `doing`, "Reading The cast".
-fn step_label(step: &StepKind, folder: &Path, doing: bool) -> String {
+fn step_label(step: &StepKind, folders: &Places, doing: bool) -> String {
     let (verb, ing, what) = match step {
-        StepKind::Read(path) => ("Read", "Reading", name(path, folder)),
-        StepKind::Edit(path) => ("Edit", "Editing", name(path, folder)),
-        StepKind::Write(path) => ("Write", "Writing", name(path, folder)),
+        StepKind::Read(path) => ("Read", "Reading", name(path, folders)),
+        StepKind::Edit(path) => ("Edit", "Editing", name(path, folders)),
+        StepKind::Write(path) => ("Write", "Writing", name(path, folders)),
         StepKind::Search(text) => ("Search", "Searching", text.clone()),
         StepKind::Run(text) => ("Run", "Running", text.clone()),
         StepKind::Web(text) => ("Look up", "Looking up", text.clone()),
@@ -500,13 +620,34 @@ fn button(key: impl Into<String>, label: &str, background: Hsla, color: Hsla) ->
         .child(label.to_owned())
 }
 
-/// The editor's own room taken back: a box of `lines` lines of text.
-fn editor_box(editor: Entity<Editor>, lines: usize) -> Div {
-    let height = lines.max(1) as f32 * ANSWER_LINE;
-    div().h(px(height)).child(div().m(px(-EDITOR_PADDING)).h(px(height + 2. * EDITOR_PADDING)).child(editor))
+/// The height of an editor's text from its last layout, `estimate` before it has one, `max` at most.
+fn fit(editor: &Editor, estimate: f32, max: f32) -> f32 {
+    editor.content_height().map_or(estimate, f32::from).min(max)
 }
 
-/// How many lines a text takes at `width`; Markdown is drawn a little shorter than its source, so this errs high.
+/// The editor's own room taken back: a box as high as its text was in the last frame. When the text came out at
+/// another height (headings, tables, code, wide characters), the view is drawn again.
+fn editor_box(key: String, editor: Entity<Editor>, estimate: f32, max: f32, view: EntityId, cx: &App) -> Stateful<Div> {
+    let height = fit(editor.read(cx), estimate, max);
+    let laid_out = editor.clone();
+    let check = canvas(
+        |_, _, _| {},
+        move |_, (), _, cx| {
+            if (fit(laid_out.read(cx), estimate, max) - height).abs() > 0.5 {
+                cx.defer(move |cx| cx.notify(view));
+            }
+        },
+    )
+    .absolute()
+    .size_0();
+    named(div(), key)
+        .relative()
+        .h(px(height))
+        .child(div().m(px(-EDITOR_PADDING)).h(px(height + 2. * EDITOR_PADDING)).child(editor))
+        .child(check)
+}
+
+/// How many lines a text takes at `width`, before its editor has laid it out.
 fn lines_of(text: &str, width: f32) -> usize {
     let per_line = ((width / (ANSWER_FONT * 0.5)).floor() as usize).max(8);
     let mut lines: usize = text.lines().map(|line| line.chars().count().div_ceil(per_line).max(1)).sum();
@@ -516,9 +657,8 @@ fn lines_of(text: &str, width: f32) -> usize {
     lines
 }
 
-fn diff_block(change: &Change, folder: &Path, cx: &App) -> Div {
+fn diff_block(path: &Path, lines: &[DiffLine], folders: &Places, cx: &App) -> Div {
     let t = theme(cx);
-    let lines = diff(change.before.as_deref().unwrap_or_default(), &change.after, 3);
     let green = t.hue(Hue::Green).opacity(0.13);
     let red = t.hue(Hue::Red).opacity(0.13);
     div()
@@ -530,9 +670,9 @@ fn diff_block(change: &Change, folder: &Path, cx: &App) -> Div {
                 .py(px(7.))
                 .text_color(t.text_muted)
                 .text_size(FONT_UI_SMALLER)
-                .child(crumbs(&change.path, folder)),
+                .child(crumbs(path, folders)),
         )
-        .child(div().font_family(MONOSPACE).text_size(px(12.)).pb(px(4.)).children(lines.into_iter().map(|line| {
+        .child(div().font_family(MONOSPACE).text_size(px(12.)).pb(px(4.)).children(lines.iter().map(|line| {
             let row = div().px(px(13.)).whitespace_nowrap().overflow_hidden();
             match line {
                 DiffLine::Same(text) => row.child(format!("  {text}")),
@@ -579,14 +719,23 @@ impl AgentView {
             .into_any_element()
     }
 
+    /// The counts and diffs of an ended turn, worked out the first time they are drawn.
+    fn worked(&mut self, index: usize) -> Option<Rc<Worked>> {
+        let turn = self.conversation.turns.get(index).filter(|turn| turn.end.is_some() && !turn.changes.is_empty())?;
+        Some(self.worked.entry(index).or_insert_with(|| Rc::new(Worked::new(&turn.changes))).clone())
+    }
+
     fn card(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let Some(turn) = self.conversation.turns.get(index).cloned() else { return div().into_any_element() };
-        let folder = self.host.folder.clone();
+        let has_text = self.conversation.turns.get(index).is_some_and(|turn| !turn.text.is_empty());
+        let reader = if has_text { self.reader(index, cx) } else { None };
+        let worked = self.worked(index);
+        let view = cx.entity_id();
+        let Some(turn) = self.conversation.turns.get(index) else { return div().into_any_element() };
+        let folders = &self.folders;
         let running = turn.end.is_none();
         let open = running || self.open_steps.contains(&index);
-        let waiting: Vec<String> = turn.requests.iter().filter_map(|request| request.step.clone()).collect();
+        let waiting: Vec<&str> = turn.requests.iter().filter_map(|request| request.step.as_deref()).collect();
         let seconds = if running { now().saturating_sub(turn.started) } else { turn.seconds };
-        let reader = if turn.text.is_empty() { None } else { self.reader(index, cx) };
         let width = self.width.get() - 2. * 13. - 2. * 14.;
         let cx = &*cx;
         let t = theme(cx);
@@ -611,23 +760,26 @@ impl AgentView {
                 .iter()
                 .rev()
                 .find(|step| step.done.is_none())
-                .map_or_else(|| "Thinking".to_owned(), |step| step_label(&step.step, &folder, true));
+                .map_or_else(|| "Thinking".to_owned(), |step| step_label(&step.step, folders, true));
             head = head
                 .child(div().flex_none().size(px(8.)).rounded(px(4.)).bg(t.accent))
                 .child(div().text_color(t.text).overflow_hidden().whitespace_nowrap().child(doing));
         } else {
-            head = head.child(div().overflow_hidden().whitespace_nowrap().child(summary(&turn)));
+            head = head.child(div().overflow_hidden().whitespace_nowrap().child(summary(turn)));
         }
-        head = head.child(div().flex_1()).child(duration(seconds)).child(
-            icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                .size(px(12.))
-                .text_color(t.text_muted),
-        );
+        head = head
+            .child(div().flex_1())
+            .child(named(div(), format!("agent-clock-{index}")).child(duration(seconds)))
+            .child(
+                icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
+                    .size(px(12.))
+                    .text_color(t.text_muted),
+            );
 
         let steps = div().px(px(13.)).pb(px(10.)).flex().flex_col().gap(px(6.)).text_color(t.text_muted).children(
             turn.steps.iter().map(|step| {
                 let active = step.done.is_none() && running;
-                let waits = waiting.contains(&step.id);
+                let waits = waiting.contains(&step.id.as_str());
                 div()
                     .flex()
                     .items_center()
@@ -638,7 +790,7 @@ impl AgentView {
                     } else {
                         t.text_muted
                     }))
-                    .child(div().overflow_hidden().whitespace_nowrap().child(step_label(&step.step, &folder, false)))
+                    .child(div().overflow_hidden().whitespace_nowrap().child(step_label(&step.step, folders, false)))
                     .when(waits, |row| row.child(div().text_color(t.text_faint).child("waits for you")))
             }),
         );
@@ -653,8 +805,15 @@ impl AgentView {
             .child(head)
             .when(open && !turn.steps.is_empty(), |card| card.child(steps));
         if let Some(reader) = reader {
-            card = card
-                .child(div().px(px(13.)).pt(px(4.)).pb(px(12.)).child(editor_box(reader, lines_of(&turn.text, width))));
+            let estimate = lines_of(&turn.text, width) as f32 * ANSWER_LINE;
+            card = card.child(div().px(px(13.)).pt(px(4.)).pb(px(12.)).child(editor_box(
+                format!("agent-reader-{index}"),
+                reader,
+                estimate,
+                f32::INFINITY,
+                view,
+                cx,
+            )));
         }
         match &turn.end {
             Some(TurnEnd::Failed(sentence)) => {
@@ -665,11 +824,7 @@ impl AgentView {
             }
             _ => {}
         }
-        if !running && !turn.changes.is_empty() {
-            let (added, removed) = turn.changes.iter().fold((0, 0), |(a, r), change| {
-                let (add, rem) = counts(change.before.as_deref().unwrap_or_default(), &change.after);
-                (a + add, r + rem)
-            });
+        if let Some(worked) = worked {
             let notes = turn.changes.iter().all(|change| change.path.extension().is_some_and(|ext| ext == "md"));
             let count = turn.changes.len();
             let label = match (count, notes) {
@@ -690,7 +845,7 @@ impl AgentView {
                 .child(icon(IconName::SourceControl).size(px(14.)).text_color(t.text_muted))
                 .child(div().font_weight(FontWeight::MEDIUM).child(label))
                 .child(div().flex_1())
-                .child(counts_label(added, removed, cx));
+                .child(counts_label(worked.added, worked.removed, cx));
             row = if turn.undone {
                 row.child(div().text_color(t.text_muted).child("Undone"))
             } else {
@@ -722,7 +877,12 @@ impl AgentView {
             );
             card = card.child(row);
             if diff_open {
-                card = card.children(turn.changes.iter().map(|change| diff_block(change, &folder, cx)));
+                card = card.children(
+                    turn.changes
+                        .iter()
+                        .zip(&worked.diffs)
+                        .map(|(change, lines)| diff_block(&change.path, lines, folders, cx)),
+                );
             }
         }
         card.into_any_element()
@@ -750,10 +910,7 @@ impl AgentView {
     }
 
     fn approval(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let turn = self.conversation.turns.last()?;
-        let request: Request = turn.requests.first()?.clone();
-        let total = turn.requests.len();
-        let folder = self.host.folder.clone();
+        let request = self.conversation.turns.last()?.requests.first()?;
         if let Ask::Questions(questions) = &request.ask
             && self.question.as_ref().is_none_or(|(id, _, _)| *id != request.id)
         {
@@ -763,6 +920,16 @@ impl AgentView {
                 .collect();
             self.question = Some((request.id.clone(), vec![Vec::new(); questions.len()], fields));
         }
+        if let Ask::Change(change) = &request.ask
+            && self.asked.as_ref().is_none_or(|(id, _)| *id != request.id)
+        {
+            self.asked = Some((request.id.clone(), Rc::new(Worked::new([change]))));
+        }
+        let turn = self.conversation.turns.last()?;
+        let request = turn.requests.first()?;
+        let total = turn.requests.len();
+        let folders = &self.folders;
+        let worked = self.asked.as_ref().filter(|(id, _)| *id == request.id).map(|(_, worked)| worked.clone());
         let cx = &*cx;
         let t = theme(cx);
         let frame = div().border_1().border_color(t.border).rounded(RADIUS_L).bg(t.background).text_size(FONT_UI_SMALL);
@@ -825,31 +992,37 @@ impl AgentView {
 
         let viewing = self.viewing.as_deref() == Some(request.id.as_str());
         let what: AnyElement = match &request.ask {
-            Ask::Change(change) => {
-                let (added, removed) = counts(change.before.as_deref().unwrap_or_default(), &change.after);
+            Ask::Change(change) => div()
+                .flex()
+                .gap(px(5.))
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .child(if change.before.is_some() { "Edit" } else { "Create" })
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name(&change.path, folders)))
+                .when_some(worked.as_ref(), |row, worked| row.child(counts_label(worked.added, worked.removed, cx)))
+                .into_any_element(),
+            Ask::Run { command, .. } => {
+                let mut lines = command.lines();
+                let first = lines.next().unwrap_or_default().to_owned();
+                let more = lines.count();
                 div()
                     .flex()
                     .gap(px(5.))
                     .overflow_hidden()
                     .whitespace_nowrap()
-                    .child(if change.before.is_some() { "Edit" } else { "Create" })
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name(&change.path, &folder)))
-                    .child(counts_label(added, removed, cx))
+                    .child("Run")
+                    .child(div().font_family(MONOSPACE).text_size(px(12.)).overflow_hidden().child(first))
+                    .when(more > 0, |row| {
+                        row.child(
+                            named(div(), "agent-request-more").flex_none().text_color(t.warning).child(if more == 1 {
+                                "+1 line".to_owned()
+                            } else {
+                                format!("+{more} lines")
+                            }),
+                        )
+                    })
                     .into_any_element()
             }
-            Ask::Run { command, .. } => div()
-                .flex()
-                .gap(px(5.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .child("Run")
-                .child(
-                    div()
-                        .font_family(MONOSPACE)
-                        .text_size(px(12.))
-                        .child(command.lines().next().unwrap_or_default().to_owned()),
-                )
-                .into_any_element(),
             Ask::Other { name, detail } => div()
                 .overflow_hidden()
                 .whitespace_nowrap()
@@ -897,7 +1070,10 @@ impl AgentView {
         );
         if viewing {
             let detail: AnyElement = match &request.ask {
-                Ask::Change(change) => diff_block(change, &folder, cx).into_any_element(),
+                Ask::Change(change) => match worked.as_ref().and_then(|worked| worked.diffs.first()) {
+                    Some(lines) => diff_block(&change.path, lines, folders, cx).into_any_element(),
+                    None => div().into_any_element(),
+                },
                 Ask::Run { command, note } => div()
                     .border_t_1()
                     .border_color(t.border)
@@ -954,8 +1130,10 @@ impl AgentView {
         let t = theme(cx);
         let running = self.conversation.running();
         let text = self.input.read(cx).text().to_owned();
-        let chips = div().flex().flex_wrap().gap(px(6.)).pb(px(4.)).children(self.attached.iter().enumerate().map(
+        let attached = self.chips();
+        let chips = div().flex().flex_wrap().gap(px(6.)).pb(px(4.)).children(attached.iter().enumerate().map(
             |(index, part)| {
+                let taken = part.clone();
                 let glyph = match part {
                     Attached::Note(_) => IconName::FileText,
                     Attached::Lines { .. } => IconName::Quote,
@@ -985,23 +1163,31 @@ impl AgentView {
                                     .group_hover(group, |style| style.text_color(t.text_muted)),
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                if index < this.attached.len() {
-                                    this.attached.remove(index);
-                                }
+                                this.removed.push(taken.clone());
                                 cx.notify();
                             })),
                     )
             },
         ));
         let width = self.width.get() - 2. * 14. - 2. * 12.;
-        let lines = lines_of(&text, width).min(INPUT_LINES);
+        let estimate = lines_of(&text, width) as f32 * ANSWER_LINE;
         let placeholder = if running {
             "Add to the queue\u{2026}".to_owned()
         } else {
             format!("Message {}\u{2026}", self.conversation.kind.name())
         };
-        let field =
-            div().relative().py(px(6.)).child(editor_box(self.input.clone(), lines)).when(text.is_empty(), |field| {
+        let field = div()
+            .relative()
+            .py(px(6.))
+            .child(editor_box(
+                "agent-input-box".into(),
+                self.input.clone(),
+                estimate,
+                INPUT_LINES as f32 * ANSWER_LINE,
+                cx.entity_id(),
+                cx,
+            ))
+            .when(text.is_empty(), |field| {
                 field.child(
                     div()
                         .absolute()
@@ -1102,13 +1288,13 @@ impl AgentView {
             .py(px(10.))
             .flex()
             .flex_col()
-            .when(!self.attached.is_empty(), |composer| composer.child(chips))
+            .when(!attached.is_empty(), |composer| composer.child(chips))
             .child(field)
             .child(row)
             .when_some(self.menu, |composer, menu| composer.child(self.menu_list(menu, cx)))
     }
 
-    fn menu_list(&self, menu: Menu, cx: &Context<Self>) -> Div {
+    fn menu_list(&self, menu: Menu, cx: &Context<Self>) -> Stateful<Div> {
         let t = theme(cx);
         let entry = |key: String, label: String, chosen: bool| {
             named(div(), key)
@@ -1127,11 +1313,13 @@ impl AgentView {
                 }))
                 .child(label)
         };
-        let mut items = div()
+        let mut items = named(div(), "agent-menu-list")
             .absolute()
             .bottom(px(44.))
             .left(px(12.))
             .w(px(220.))
+            .max_h(px(MENU_HEIGHT))
+            .overflow_y_scroll()
             .p(px(4.))
             .rounded(RADIUS_M)
             .border_1()
@@ -1179,6 +1367,8 @@ impl AgentView {
 
 impl Render for AgentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick(cx);
+        self.follow_end();
         let (text, muted) = (theme(cx).text, theme(cx).text_muted);
         let width = self.width.clone();
         let measure =

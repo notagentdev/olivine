@@ -1,7 +1,7 @@
 //! The process of an agent: one per conversation, open until the session is dropped.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
@@ -74,7 +74,7 @@ impl Session {
 
     /// Translates a line as if the program had written it, for a scripted session: the events it means.
     pub fn read_line(&self, line: &str) -> Vec<Event> {
-        lock(&self.state).read(line, &|path: &Path| std::fs::read_to_string(path).ok()).0
+        translate(&self.state, line).0
     }
 
     pub fn kind(&self) -> AgentKind {
@@ -201,7 +201,6 @@ fn spawn_threads(
     thread::Builder::new().name("agent-stdout".into()).spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut buffer = Vec::new();
-        let read_file = |path: &Path| std::fs::read_to_string(path).ok();
         loop {
             buffer.clear();
             match reader.read_until(b'\n', &mut buffer) {
@@ -209,7 +208,7 @@ fn spawn_threads(
                 Ok(_) => {}
             }
             let line = String::from_utf8_lossy(&buffer);
-            let (out, write) = lock(&state).read(line.trim_end(), &read_file);
+            let (out, write) = translate(&state, line.trim_end());
             for event in out {
                 let _ = events.try_send(event);
             }
@@ -226,6 +225,34 @@ fn spawn_threads(
         let _ = events.try_send(Event::Exited { message });
     })?;
     Ok(())
+}
+
+/// The largest file a `Change` reads.
+const MAX_FILE: u64 = 16 * 1024 * 1024;
+
+/// One line through the translation. The files it names are read first, without the lock that `send` and
+/// `answer` on the main thread need.
+fn translate(state: &Mutex<Claude>, line: &str) -> (Vec<Event>, Option<String>) {
+    let Some(object) = claude::parse(line) else { return (Vec::new(), None) };
+    let files: Vec<(PathBuf, Option<String>)> =
+        claude::files(&object).into_iter().map(|path| (path.clone(), read_regular(&path))).collect();
+    let read = |path: &Path| files.iter().find(|(known, _)| known == path).and_then(|(_, text)| text.clone());
+    lock(state).read_value(&object, &read)
+}
+
+/// The text of a regular file of 16 MB at most; a pipe, a device or a larger file gives nothing.
+pub(crate) fn read_regular(path: &Path) -> Option<String> {
+    let regular = |meta: std::fs::Metadata| meta.is_file() && meta.len() <= MAX_FILE;
+    if !std::fs::metadata(path).is_ok_and(regular) {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().is_ok_and(regular) {
+        return None;
+    }
+    let mut text = String::new();
+    file.take(MAX_FILE).read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

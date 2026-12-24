@@ -368,6 +368,9 @@ fn changes_of_one_file_merge_and_the_summary_counts_steps() {
     for (id, step) in steps {
         conversation.apply(Event::Step { id: id.into(), step });
     }
+    for id in ["1", "2", "3"] {
+        conversation.apply(Event::StepDone { id: id.into(), ok: true, change: None });
+    }
     let change = |before: Option<&str>, after: &str| Change {
         path: "/v/a.md".into(),
         before: before.map(str::to_owned),
@@ -379,6 +382,81 @@ fn changes_of_one_file_merge_and_the_summary_counts_steps() {
     assert_eq!(turn.changes, vec![change(Some("a"), "c")]);
     assert_eq!(summary(turn), "Read 2 notes, edited 2 notes, ran 1 search");
     assert_eq!(summary(&Turn::default()), "");
+}
+
+#[test]
+fn the_summary_counts_only_steps_that_were_done() {
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    conversation.ask("go".into(), Vec::new());
+    conversation.apply(Event::Step { id: "1".into(), step: StepKind::Read("/v/a.md".into()) });
+    conversation.apply(Event::Step { id: "2".into(), step: StepKind::Edit("/v/a.md".into()) });
+    conversation.apply(Event::Step { id: "3".into(), step: StepKind::Run("ls".into()) });
+    conversation.apply(Event::StepDone { id: "1".into(), ok: true, change: None });
+    // The user denied the edit; the command still runs.
+    conversation.apply(Event::StepDone { id: "2".into(), ok: false, change: None });
+    let turn = conversation.turns.last().expect("turn");
+    assert_eq!(summary(turn), "Read 1 note");
+}
+
+#[test]
+fn a_withdrawn_request_leaves_the_turn() {
+    let mut claude = Claude::default();
+    let read = |_: &Path| None;
+    let ask = r#"{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}"#;
+    let cancel = r#"{"type":"control_cancel_request","request_id":"r1"}"#;
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    conversation.ask("go".into(), Vec::new());
+    for event in claude.read(ask, &read).0 {
+        conversation.apply(event);
+    }
+    assert_eq!(conversation.turns.last().map(|turn| turn.requests.len()), Some(1));
+    let events = claude.read(cancel, &read).0;
+    assert_eq!(events, vec![Event::Withdrawn { id: "r1".into() }]);
+    for event in events {
+        conversation.apply(event);
+    }
+    assert_eq!(conversation.turns.last().map(|turn| turn.requests.len()), Some(0));
+    assert!(claude.read(cancel, &read).0.is_empty(), "an unknown request is passed over");
+}
+
+#[test]
+fn the_models_are_kept_beside_the_history() {
+    let dir = tempfile::tempdir().expect("dir");
+    let history = History::open(dir.path().join("agents"));
+    assert!(history.models(AgentKind::ClaudeCode).is_empty(), "none before the program ran");
+    let models = vec![Model { id: "opus".into(), name: "Opus 5.6".into() }];
+    history.save_models(AgentKind::ClaudeCode, &models).expect("save");
+    assert_eq!(History::open(dir.path().join("agents")).models(AgentKind::ClaudeCode), models);
+    let mut conversation = Conversation::new(AgentKind::ClaudeCode);
+    conversation.ask("one".into(), Vec::new());
+    history.save(&conversation).expect("save");
+    assert_eq!(history.list().len(), 1, "the models are no conversation");
+}
+
+#[test]
+fn a_change_reads_only_regular_files_up_to_16_mb() {
+    let dir = tempfile::tempdir().expect("dir");
+    let note = dir.path().join("note.md");
+    std::fs::write(&note, "text").expect("write");
+    assert_eq!(crate::session::read_regular(&note).as_deref(), Some("text"));
+    assert_eq!(crate::session::read_regular(dir.path()), None, "a folder");
+    let big = dir.path().join("big.md");
+    std::fs::File::create(&big).and_then(|file| file.set_len(17 * 1024 * 1024)).expect("big");
+    assert_eq!(crate::session::read_regular(&big), None, "larger than 16 MB");
+    #[cfg(unix)]
+    {
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status().expect("mkfifo");
+        assert!(made.success());
+        assert_eq!(crate::session::read_regular(&pipe), None, "a pipe would block");
+    }
+    // Through a scripted session: the tool result names the file, and the change holds its text.
+    let (session, _lines) = Session::script(AgentKind::ClaudeCode);
+    let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "is_error": false}]},
+        "tool_use_result": {"filePath": note, "originalFile": "old"}})
+    .to_string();
+    let change = Change { path: note.clone(), before: Some("old".into()), after: "text".into() };
+    assert_eq!(session.read_line(&line), vec![Event::StepDone { id: "t".into(), ok: true, change: Some(change) }]);
 }
 
 #[test]
@@ -394,12 +472,16 @@ fn history_saves_lists_loads_and_passes_over_a_broken_file() {
     std::thread::sleep(Duration::from_millis(20));
     let mut second = Conversation::new(AgentKind::ClaudeCode);
     second.ask("Second".into(), Vec::new());
+    // Saved while its turn runs: the app may end before the turn does.
     history.save(&second).expect("save");
     std::fs::write(dir.path().join("agents").join("broken.json"), "{ not json").expect("write");
 
     let list = history.list();
     assert_eq!(list.iter().map(|entry| entry.title.as_str()).collect::<Vec<_>>(), ["Second", "First"]);
     assert_eq!(history.load(&first.id).expect("load"), first);
+    let loaded = history.load(&second.id).expect("load");
+    assert_eq!(loaded.turns.last().and_then(|turn| turn.end.clone()), Some(TurnEnd::Stopped));
+    assert!(!loaded.running(), "a message after it is sent, not queued for ever");
     assert!(history.load("broken").is_err());
     assert!(history.load("../etc/passwd").is_err());
     history.remove(&first.id).expect("remove");

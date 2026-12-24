@@ -1020,7 +1020,7 @@ impl Editor {
                 let editor = reader.read(cx);
                 let area = editor.suggest.bounds.get();
                 let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
-                (area, editor.content_height() + margin, editor.scroll.get())
+                (area, editor.content_height().unwrap_or_default() + margin, editor.scroll.get())
             },
             move |offset, cx| {
                 writer.update(cx, |editor, cx| {
@@ -2018,6 +2018,21 @@ mod ui_tests {
     /// `count` paragraphs of a document longer than any window.
     fn paragraphs(count: usize) -> String {
         (0..count).map(|index| format!("paragraph {index}\n")).collect()
+    }
+
+    #[gpui::test]
+    fn the_content_height_is_that_of_the_last_layout(cx: &mut TestAppContext) {
+        let (view, cx) = open("One line", cx);
+        let fresh = cx.new(|cx| Editor::new("Never drawn".to_owned(), cx));
+        assert_eq!(fresh.read_with(cx, |view, _| view.content_height()), None, "no frame yet");
+        let one = view.read_with(cx, |view, _| view.content_height()).expect("laid out");
+        assert_eq!(one, height(&view, cx));
+        assert!(one > px(0.));
+        set_text(&view, cx, "# A heading\n\nOne line\n\nTwo lines");
+        paint(&view, cx);
+        let more = view.read_with(cx, |view, _| view.content_height()).expect("laid out");
+        assert_eq!(more, height(&view, cx));
+        assert!(more > one * 3., "a heading and three paragraphs are higher than one line: {more:?} {one:?}");
     }
 
     #[gpui::test]

@@ -385,8 +385,11 @@ impl Editor {
         (Viewport { width, height: visible.size.height }, visible.top() - bounds.top())
     }
 
-    pub(crate) fn content_height(&self) -> Pixels {
-        self.layout.borrow().height() + self.passages.height()
+    /// The height of the text and its embedded passages in the most recent layout, in window pixels, without the
+    /// room the editor keeps around it; `None` before the first frame.
+    pub fn content_height(&self) -> Option<Pixels> {
+        let layout = self.layout.borrow();
+        layout.text_family().map(|_| layout.height() + self.passages.height())
     }
 
     pub(crate) fn mentions_element(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
