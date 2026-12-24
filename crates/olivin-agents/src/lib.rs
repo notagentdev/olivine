@@ -1,10 +1,13 @@
 //! The agent window without its look: a coding agent driven as a process, the conversation, the diff, the history.
 
 mod claude;
+mod codex;
 mod conversation;
 mod diff;
+mod driver;
 mod find;
 mod history;
+mod notagent;
 mod session;
 
 use std::path::{Path, PathBuf};
@@ -45,14 +48,18 @@ fn real_path(path: &Path) -> Option<PathBuf> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AgentKind {
     ClaudeCode,
+    Codex,
+    NotagentLite,
 }
 
 impl AgentKind {
-    pub const ALL: [AgentKind; 1] = [AgentKind::ClaudeCode];
+    pub const ALL: [AgentKind; 3] = [AgentKind::ClaudeCode, AgentKind::Codex, AgentKind::NotagentLite];
 
     pub fn id(self) -> &'static str {
         match self {
             AgentKind::ClaudeCode => "claude-code",
+            AgentKind::Codex => "codex",
+            AgentKind::NotagentLite => "notagent-lite",
         }
     }
 
@@ -63,6 +70,8 @@ impl AgentKind {
     pub fn name(self) -> &'static str {
         match self {
             AgentKind::ClaudeCode => "Claude Code",
+            AgentKind::Codex => "Codex",
+            AgentKind::NotagentLite => "notagent-lite",
         }
     }
 }
@@ -100,6 +109,8 @@ pub struct Model {
 pub struct StartOptions {
     pub program: PathBuf,
     pub folder: PathBuf,
+    /// A folder of the app, outside the vault, for a file the program needs.
+    pub data: PathBuf,
     pub model: Option<String>,
     pub rights: Rights,
     pub resume: Option<String>,
@@ -181,12 +192,12 @@ pub enum StepKind {
     Other(String),
 }
 
-/// `before` None: a new file.
+/// `before` None: a new file. `after` None: a deleted one.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub path: PathBuf,
     pub before: Option<String>,
-    pub after: String,
+    pub after: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

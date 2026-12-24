@@ -847,7 +847,7 @@ in the middle). All (c).
 
 - **Head**, 40 high, a border of 1 below: the icon in `accent_text`, the title semibold with `ChevronDown` (the open
   conversations), at the right `History`, `Add` (new conversation), `Ellipsis` (open in a tab, close conversation).
-- **Messages**, 14 apart, padding 16 and 14; they stand at the bottom in the panel and start at the top in a tab. New
+- **Messages**, 14 apart, padding 16 and 14; they start at the top, in the panel and in a tab. New
   text keeps the end in view, unless the user scrolled up.
   - The user's message: at the right, 84 % wide at most, `control`, `RADIUS_L`, padding 9 and 13, 14 px.
   - One card per turn of the agent: a border of 1 in `border`, `RADIUS_L`, `background`.
@@ -868,7 +868,7 @@ in the middle). All (c).
   choose, a field for another answer, and "Send".
 - **Input**, the frame of a card, padding 10 and 12: the chips (22 high, `control`, `RADIUS_S`, 12 px, a cross on hover);
   the text, 14 px, 8 lines at most, then it scrolls; the placeholder "Message Claude Code…", while a turn runs "Add to the
-  queue…"; the last row, 12 px: agent (a choice only before the first message), model, rights ("Ask first", "Edit
+  queue…"; the last row, 12 px: agent (a menu before the first message when more than one is on, after it only the name), model, rights ("Ask first", "Edit
   freely") as menus, at the right how full the context is ("38%", `text_faint`), and the button of 28, `accent`: `ArrowUp`,
   while a turn runs a filled square of 10 (stop). Enter sends, Shift+Enter is a new line, Escape stops a running turn.
 - Waiting messages stand between the approval bar and the input as rows of 26 in `text_muted` with a cross.

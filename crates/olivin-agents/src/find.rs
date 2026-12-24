@@ -27,6 +27,10 @@ fn names(kind: AgentKind) -> &'static [&'static str] {
     match kind {
         AgentKind::ClaudeCode if cfg!(windows) => &["claude.exe", "claude.cmd"],
         AgentKind::ClaudeCode => &["claude"],
+        AgentKind::Codex if cfg!(windows) => &["codex.exe", "codex.cmd"],
+        AgentKind::Codex => &["codex"],
+        AgentKind::NotagentLite if cfg!(windows) => &["notagent-lite.exe", "notagent-lite.cmd"],
+        AgentKind::NotagentLite => &["notagent-lite"],
     }
 }
 

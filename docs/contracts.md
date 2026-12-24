@@ -6219,8 +6219,8 @@ pub fn remove_tag(text: &str, tag: &str) -> Vec<Edit>;
 ## Stage 20: the agent window (olivin-agents, olivin-agent-view, olivin)
 
 A window for the coding agents the user already has on the computer. Olivine starts the agent's own program, shows the
-conversation and asks the user before a change. This stage has Claude Code; Codex and notagent-lite follow, each as one
-more `AgentKind` with its own driver. An agent that has no driver yet is shown nowhere.
+conversation and asks the user before a change. The agents are Claude Code, Codex and notagent-lite, each an `AgentKind`
+with its own translation behind `Driver` (`driver.rs`); the rest of the window knows no difference between them.
 
 "Agent window" is this; "agent API" (`olivin-agent-api`) is the port through which programs steer Olivine.
 
@@ -6231,14 +6231,14 @@ opened again later, and for the message after the program ended by itself.
 ### olivin-agents (no gpui)
 
 ```rust
-pub enum AgentKind { ClaudeCode }                     // ALL, id() "claude-code", from_id, name() "Claude Code"
+pub enum AgentKind { ClaudeCode, Codex, NotagentLite }   // ALL, id() "claude-code" "codex" "notagent-lite", from_id, name()
 pub struct Program { pub path: PathBuf, pub version: String }
 /// Looks for the program; `configured` wins when it is not empty. Blocks: call it off the main thread.
 pub fn find(kind: AgentKind, configured: &str) -> Result<Program, AgentError>;
 
 pub enum Rights { AskFirst, EditFreely }              // default AskFirst
 pub struct Model { pub id: String, pub name: String }
-pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub model: Option<String>, pub rights: Rights, pub resume: Option<String> }
+pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub data: PathBuf, pub model: Option<String>, pub rights: Rights, pub resume: Option<String> }
 
 pub struct Session { /* the process and its writer */ }
 impl Session {
@@ -6264,7 +6264,7 @@ pub enum Event {
     Exited { message: Option<String> },               // the last event; `None`: we closed it
 }
 pub enum StepKind { Read(PathBuf), Edit(PathBuf), Write(PathBuf), Search(String), Run(String), Web(String), Other(String) }
-pub struct Change { pub path: PathBuf, pub before: Option<String>, pub after: String }   // `before` None: a new file
+pub struct Change { pub path: PathBuf, pub before: Option<String>, pub after: Option<String> }   // `before` None: a new file; `after` None: a deleted one
 pub struct Request { pub id: String, pub step: Option<String>, pub ask: Ask }
 pub enum Ask {
     Change(Change),                                   // the file as it would be
@@ -6329,6 +6329,68 @@ impl History { open(dir), save(&Conversation), list() -> Vec<Entry>, load(&id), 
   gets the `PATH` the program was found with. A path inside the vault is never taken.
 - Nothing of the conversation, of the account in the answer to `initialize`, or of the environment is logged.
 
+**Codex.** Measured with 0.177.1. The program is `codex app-server`: JSON-RPC lines without the member `jsonrpc`. The
+recording `codex-stream.jsonl` has every message below ("> " to the program, "< " from it, several processes).
+
+- Start: `initialize {clientInfo: {name, title, version}}`; after its answer the notification `initialized`, then
+  `model/list {}` (`data[]` with `id`, `displayName`) and `thread/start {cwd, approvalPolicy, sandbox,
+  developerInstructions, model?}`, or `thread/resume` with `threadId` for a conversation opened again. The id of the
+  answered thread is `Started`. `developerInstructions` is the constant text of the system prompt of Claude Code.
+- A message: `turn/start {threadId, input: [{type: "text", text}], approvalPolicy, sandboxPolicy, model?}`. It waits in
+  the driver until the thread is there. Every turn names policy and sandbox, so a change of rights or model needs no
+  message of its own; "Default model" is the one the thread started with.
+- **Rights are a security rule.** `approvalPolicy` is always `on-request`. "Ask first": sandbox `read-only`
+  (`{"type": "readOnly", "networkAccess": false}`): reading runs, every write asks. "Edit freely": sandbox
+  `workspace-write` (`{"type": "workspaceWrite", "networkAccess": false}`): writes inside the vault run, also those of a
+  command, everything else asks. Both are sent always, so that no configuration file decides them.
+- Requests of the program have `id` and `method`. `item/commandExecution/requestApproval` (`command`, `reason`) is
+  `Run`; the shell around it (`/bin/zsh -lc '…'`) is taken off only when that is certain, else the whole line is shown.
+  `item/fileChange/requestApproval` has only `itemId`: the changes are in the `item/started` before it. Both are answered
+  with `{"id": …, "result": {"decision": "accept" | "decline"}}`; never `acceptForSession`. `item/tool/requestUserInput`
+  is `Questions`, answered with `{"answers": {<question id>: {"answers": [labels]}}}`. Every other request is refused at
+  once: `mcpServer/elicitation/request` with `{"action": "decline"}`, the rest with a JSON-RPC error. None may hang.
+  `serverRequest/resolved` for a request that is still open is `Withdrawn`.
+- Items: `commandExecution` (`Run`; one whose `commandActions` are all `read` or `search` is `Read` or `Search`),
+  `fileChange` (one step per file: `Edit`, `Write` for `add`), `webSearch` (`Web`), `mcpToolCall` and others (`Other`).
+  `status` `completed` is ok; `declined` and `failed` are not. `reasoning`, `userMessage` and `agentMessage` are no steps.
+- `fileChange.changes[]`: `kind.type` `add` (`diff` is the whole text), `delete`, `update` (`diff` is unified hunks,
+  `move_path`). The text before is read at `item/started`, before the program writes; the text after is the hunks
+  applied to it. A hunk that does not fit gives no change. A change of several files asks once: `Request` shows the first
+  file, or `Other` with the list of paths when there is more than one.
+- `item/agentMessage/delta` is `Text`, a new `agentMessage` item `TextBreak`. `thread/tokenUsage/updated`: `Context` is
+  `last.totalTokens` of `modelContextWindow`. `turn/completed`: `status` `completed`, `interrupted` (`Stopped`), `failed`
+  (`error.message`). Stop is `turn/interrupt {threadId, turnId}`.
+- An error answer to `thread/start`, `thread/resume` or `turn/start` ends the turn as `Failed`.
+
+**notagent-lite.** Measured with 0.1.9. The program is `notagent-lite --mode rpc --no-trust -e <extension>
+--append-system-prompt <text> [--session-id <session>]`: JSON lines with `type`. The recording is
+`notagent-stream.jsonl`.
+
+- **It never asks by itself, so an extension of ours does: a security rule.** The file `notagent-ask.mjs`, compiled in,
+  is written into `StartOptions::data` at every start (`args` does it; an empty `data`, one inside the vault, or a failed
+  write is an error and nothing starts). On the event `tool_call` it lets `read`, `grep`, `find` and `ls` through, with
+  "Edit freely" also `edit` and `write` inside the working folder after links are followed, and asks for everything else
+  with `ctx.ui.confirm("olivine-approval", <JSON of id, tool, input>)`. No answer, a refusal or an error blocks the call.
+- **No message goes out before the extension answered.** After the start the driver asks `get_commands`; only when the
+  command `olivine-rights` is there with `source` `extension` are waiting messages sent. Else the turn is `Failed` with
+  "notagent-lite did not load Olivine's approval extension". An `extension_error` fails the turn in the same way.
+- `--no-trust` is a security rule too: settings, hooks and extensions inside a vault are never loaded.
+- Start: `get_state` (`sessionId` is `Started`), `get_commands`, `get_available_models` (`Model::id` is
+  `provider/id` split at the first `/`), then the wanted `set_model {provider, modelId}` and the rights: a `prompt` with
+  `/olivine-rights ask` or `/olivine-rights edit`, answered with `disposition` `handled`: no turn.
+- A message is `prompt {message}`; one that begins with `/` gets a space in front, so that it is no command. Stop is
+  `abort`. An answer with `success: false` to a `prompt` ends the turn as `Failed`.
+- `extension_ui_request`: `confirm` with the title `olivine-approval` is a request, answered with
+  `{"type": "extension_ui_response", "id", "confirmed"}`; `select`, `input` and other `confirm`s are `Questions` or
+  `Other`; `editor` is cancelled at once; the methods without an answer are passed over.
+- Steps from `tool_execution_start` and `_end` (`toolCallId`, `toolName`, `args`, `isError`): `read`, `edit`, `write`,
+  `grep`/`find`/`ls` (`Search`), `bash`/`powershell` (`Run`), others `Other`. `path` is relative to the vault. For `edit`
+  (`edits[{oldText, newText}]`) and `write` (`content`) the text before is read when the call starts, the text after is
+  worked out for the request, and read from the file at the end of the call.
+- `message_update` with `text_delta` is `Text`, `text_start` after an earlier text `TextBreak`. `agent_settled` ends the
+  turn (`aborted`: `Stopped`); a turn whose last message has the stop reason `error` is `Failed` with its text. After it
+  `get_session_stats` gives `Context` (`contextUsage.percent`).
+
 **Conversation.** A message while a turn runs waits in the queue and goes out alone when the turn ended with `Done`. After
 `Stopped` or `Failed` the queue stays and waits for the user. The text that is sent is the attached parts in a block
 `<olivine-context>` (path, and for lines their numbers and text), then the message; the conversation shows the message
@@ -6351,18 +6413,24 @@ impl AgentView {
 }
 ```
 
-- `Host` holds what the app knows: the vault folder, the agents that are on with their programs, and how a session is
+- `Host` holds what the app knows: the vault folder, the app's own folder for a file a program needs, the agents that are on with their programs, and how a session is
   started (a function, so that a test puts a scripted one in its place).
 - Look: `docs/design.md`, "Agent window". The answer is drawn by `Editor` in `Mode::Reading`. What the agent writes is
   text of a stranger: it loads no picture from the web, and a link opens only after a click.
 - Nothing allows a request but a click on "Allow". No key does it, and no request is answered by closing its view:
   closing denies it.
+- The agent is chosen in a menu, as the model and the rights are. Choosing another one takes its list of models.
+- Text of the agent and the input are drawn by an editor without its own background and without the room around the
+  text (`Editor::set_bare`): nothing of an editor covers what stands beside it, to the eye or to the mouse.
 - A long conversation stays fluid: only what is on the screen is laid out, `Text` events are drawn at most once a
   frame, and a diff and its counts are worked out once per change, not in every frame.
 - An answer has exactly the height of its text: `Editor::content_height` of the last frame, an estimate only before the
   first one. Nothing of an answer is cut off.
 
-### olivin-editor: the height of a text
+### olivin-editor: a bare editor and the height of a text
+
+`Editor::set_bare(&mut self, bare: bool, cx)`: the editor paints no background and keeps no room around its text; its
+text starts at its own top left corner. Off by default.
 
 `Editor::content_height(&self) -> Option<Pixels>`: how high the whole text was in the last frame, without the room the
 editor keeps around it; `None` before the first frame.
@@ -6373,7 +6441,7 @@ editor keeps around it; `None` before the first frame.
   name, a switch, and below it the program that was found with its version, or "Not found on this computer" in `error`;
   while the switch is on, a row "Program" with a text field (empty: found automatically). **Every agent is off until the
   user turns it on.** The page is there also without a profiles file; the cards of the agent API are not. App setting
-  `agent_window`: `{"claude-code": {"on": false, "program": ""}}`. The agent API can neither read nor change it: an
+  `agent_window`: `{"claude-code": {"on": false, "program": ""}}`, one entry per agent. The agent API can neither read nor change it: an
   agent must not turn an agent on or name a program to start.
 - **Places.** A panel `PanelKind::Agent` (right side by default, name "agent", title "Agent") and a tab
   `Target::Agent(u32)`. Both, the ribbon button (`agent`, `ribbon-agent`, icon `Lightbulb`) and the commands are there

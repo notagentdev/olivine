@@ -16,6 +16,7 @@ fn options() -> StartOptions {
     StartOptions {
         program: PathBuf::from("/bin/claude"),
         folder: PathBuf::from("/vault"),
+        data: std::env::temp_dir(),
         model: None,
         rights: Rights::AskFirst,
         resume: None,
@@ -91,7 +92,7 @@ fn the_recording_gives_the_expected_events() {
             ask: Ask::Change(Change {
                 path: "/vault/note.md".into(),
                 before: Some("# Note\n\nOne line.\n".into()),
-                after: "# Note\n\nOne line.\nTwo lines.\n".into(),
+                after: Some("# Note\n\nOne line.\nTwo lines.\n".into()),
             }),
         })
     );
@@ -109,13 +110,13 @@ fn the_recording_gives_the_expected_events() {
             Some(Change {
                 path: "/vault/note.md".into(),
                 before: Some("# Note\n\nOne line.\n".into()),
-                after: "# Note\n\nOne line.\nTwo lines.\n".into(),
+                after: Some("# Note\n\nOne line.\nTwo lines.\n".into()),
             })
         ))
     );
     assert_eq!(
         done("toolu_266"),
-        Some((true, Some(Change { path: "/vault/new.md".into(), before: None, after: "hello\n".into() })))
+        Some((true, Some(Change { path: "/vault/new.md".into(), before: None, after: Some("hello\n".into()) })))
     );
     assert_eq!(done("toolu_271"), Some((false, None)), "the refusal");
     assert!(events.iter().any(|(_, event)| matches!(
@@ -374,7 +375,7 @@ fn changes_of_one_file_merge_and_the_summary_counts_steps() {
     let change = |before: Option<&str>, after: &str| Change {
         path: "/v/a.md".into(),
         before: before.map(str::to_owned),
-        after: after.into(),
+        after: Some(after.into()),
     };
     conversation.apply(Event::StepDone { id: "4".into(), ok: true, change: Some(change(Some("a"), "b")) });
     conversation.apply(Event::StepDone { id: "5".into(), ok: true, change: Some(change(Some("b"), "c")) });
@@ -455,7 +456,7 @@ fn a_change_reads_only_regular_files_up_to_16_mb() {
     let line = json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t", "is_error": false}]},
         "tool_use_result": {"filePath": note, "originalFile": "old"}})
     .to_string();
-    let change = Change { path: note.clone(), before: Some("old".into()), after: "text".into() };
+    let change = Change { path: note.clone(), before: Some("old".into()), after: Some("text".into()) };
     assert_eq!(session.read_line(&line), vec![Event::StepDone { id: "t".into(), ok: true, change: Some(change) }]);
 }
 

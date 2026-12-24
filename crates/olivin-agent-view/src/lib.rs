@@ -30,14 +30,16 @@ pub type StartFn = Rc<dyn Fn(AgentKind, StartOptions) -> Result<(Session, Receiv
 pub struct Host {
     /// The vault folder: the agent works there.
     pub folder: PathBuf,
+    /// A folder of the app, outside the vault, for a file a program needs.
+    pub data: PathBuf,
     /// The agents that are on, with their programs.
     pub agents: Vec<(AgentKind, PathBuf)>,
     pub start: StartFn,
 }
 
 impl Host {
-    pub fn new(folder: PathBuf, agents: Vec<(AgentKind, PathBuf)>) -> Self {
-        Host { folder, agents, start: Rc::new(Session::start) }
+    pub fn new(folder: PathBuf, data: PathBuf, agents: Vec<(AgentKind, PathBuf)>) -> Self {
+        Host { folder, data, agents, start: Rc::new(Session::start) }
     }
 }
 
@@ -94,7 +96,9 @@ impl Worked {
     fn new<'a>(changes: impl IntoIterator<Item = &'a Change>) -> Self {
         let diffs: Vec<Vec<DiffLine>> = changes
             .into_iter()
-            .map(|change| diff(change.before.as_deref().unwrap_or_default(), &change.after, 3))
+            .map(|change| {
+                diff(change.before.as_deref().unwrap_or_default(), change.after.as_deref().unwrap_or_default(), 3)
+            })
             .collect();
         let count = |pick: fn(&DiffLine) -> bool| diffs.iter().flatten().filter(|line| pick(line)).count();
         Worked {
@@ -323,6 +327,7 @@ impl AgentView {
         let options = StartOptions {
             program,
             folder: self.host.folder.clone(),
+            data: self.host.data.clone(),
             model: self.conversation.model.clone(),
             rights: self.conversation.rights,
             resume: self.conversation.session.clone(),
@@ -997,7 +1002,11 @@ impl AgentView {
                 .gap(px(5.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .child(if change.before.is_some() { "Edit" } else { "Create" })
+                .child(match (&change.before, &change.after) {
+                    (_, None) => "Delete",
+                    (None, _) => "Create",
+                    _ => "Edit",
+                })
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(name(&change.path, folders)))
                 .when_some(worked.as_ref(), |row, worked| row.child(counts_label(worked.added, worked.removed, cx)))
                 .into_any_element(),

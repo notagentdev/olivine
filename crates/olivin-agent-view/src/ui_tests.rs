@@ -37,6 +37,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
     let shared = script.clone();
     let host = Host {
         folder: "/vault".into(),
+        data: std::env::temp_dir(),
         agents: vec![(AgentKind::ClaudeCode, "/bin/claude".into())],
         start: Rc::new(move |kind, options| {
             assert!(options.folder.ends_with("vault"));
@@ -163,7 +164,7 @@ fn change_request(id: &str) -> Event {
         ask: olivin_agents::Ask::Change(Change {
             path: "/vault/Soundings.md".into(),
             before: Some("# Soundings\n\nOne line.\n".into()),
-            after: "# Soundings\n\nOne line.\nTwo lines.\n".into(),
+            after: Some("# Soundings\n\nOne line.\nTwo lines.\n".into()),
         }),
     })
 }
@@ -252,7 +253,11 @@ fn a_finished_turn_shows_its_diff_and_undo(cx: &mut TestAppContext) {
     ui.push(Event::StepDone {
         id: "toolu_1".into(),
         ok: true,
-        change: Some(Change { path: "/vault/Soundings.md".into(), before: Some("a\n".into()), after: "a\nb\n".into() }),
+        change: Some(Change {
+            path: "/vault/Soundings.md".into(),
+            before: Some("a\n".into()),
+            after: Some("a\nb\n".into()),
+        }),
     });
     ui.push(Event::TurnEnded(TurnEnd::Done));
     ui.click("agent-diff-0");
@@ -407,7 +412,11 @@ fn ended_with_a_change(ui: &mut Ui<'_>) {
     ui.push(Event::StepDone {
         id: "toolu_1".into(),
         ok: true,
-        change: Some(Change { path: "/vault/Soundings.md".into(), before: Some("a\n".into()), after: "a\nb\n".into() }),
+        change: Some(Change {
+            path: "/vault/Soundings.md".into(),
+            before: Some("a\n".into()),
+            after: Some("a\nb\n".into()),
+        }),
     });
     ui.push(Event::TurnEnded(TurnEnd::Done));
 }

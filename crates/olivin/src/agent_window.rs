@@ -73,6 +73,12 @@ fn history_folder(root: &Path) -> Option<PathBuf> {
     Some(snapshots.parent()?.parent()?.join("agent-history").join(id))
 }
 
+/// Where a file goes that a program needs at its start; `None` when the app has no data folder.
+fn data_folder(root: &Path) -> Option<PathBuf> {
+    let snapshots = super::recovery::snapshot_folder(root)?;
+    Some(snapshots.parent()?.parent()?.join("agent-window"))
+}
+
 /// Looks for the program of `kind`. Off the main thread: it starts the program for its version.
 #[cfg(not(test))]
 fn find_program(kind: AgentKind, configured: &str) -> Result<Program, String> {
@@ -198,7 +204,8 @@ impl Workspace {
             .filter(|(kind, _)| agent_on(&stored, *kind))
             .filter_map(|(kind, found)| found.as_ref().ok().map(|program| (*kind, program.path.clone())))
             .collect();
-        let mut host = Host::new(self.vault_root().to_owned(), agents);
+        let root = self.vault_root().to_owned();
+        let mut host = Host::new(root.clone(), data_folder(&root).unwrap_or_default(), agents);
         if let Some(start) = &self.agents.start {
             host.start = start.clone();
         }
@@ -481,16 +488,21 @@ impl Workspace {
                 outside = true;
                 continue;
             };
-            let undone = match &change.before {
-                Some(before) => {
-                    let written = self.session.vault().replace(&path, &change.after, before).is_ok();
+            let undone = match (&change.before, &change.after) {
+                (Some(before), after) => {
+                    let vault = self.session.vault();
+                    let written = match after {
+                        Some(after) => vault.replace(&path, after, before).is_ok(),
+                        None => vault.create_new(&path, before).is_ok(),
+                    };
                     if written {
                         self.apply_events(vec![VaultEvent::Changed(path.clone())], cx);
                     }
                     written
                 }
-                None => {
-                    let unchanged = self.session.vault().read(&path).is_ok_and(|text| text == change.after);
+                (None, None) => true,
+                (None, Some(after)) => {
+                    let unchanged = self.session.vault().read(&path).is_ok_and(|text| text == *after);
                     // The session learns of the new file first, in case the watcher has not told it yet.
                     unchanged && {
                         self.apply_events(vec![VaultEvent::Changed(path.clone())], cx);

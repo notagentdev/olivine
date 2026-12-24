@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 
 use async_channel::{Receiver, Sender};
 
-use crate::claude::{self, Claude};
+use crate::driver::{self, Driver};
 use crate::{AgentError, AgentKind, Answer, Event, Rights, StartOptions, find};
+
+type State = Arc<Mutex<Box<dyn Driver>>>;
 
 pub struct Session {
     kind: AgentKind,
-    state: Arc<Mutex<Claude>>,
+    state: State,
     writer: Sender<String>,
     process: Option<(Child, Arc<AtomicBool>)>,
 }
@@ -25,9 +27,7 @@ impl Session {
         if inside(&options.program, &options.folder) {
             return Err(AgentError::NotFound("A program inside the vault is never started".to_owned()));
         }
-        let args = match kind {
-            AgentKind::ClaudeCode => claude::args(&options),
-        };
+        let args = driver::args(kind, &options)?;
         let mut command = Command::new(&options.program);
         command
             .args(&args)
@@ -53,11 +53,13 @@ impl Session {
             return Err(AgentError::Start("The pipes of the agent are missing".to_owned()));
         };
 
-        let state = Arc::new(Mutex::new(Claude::default()));
+        let state = Arc::new(Mutex::new(driver::driver(kind, Some(options))));
         let (writer, lines) = async_channel::unbounded::<String>();
         let (events_out, events) = async_channel::unbounded();
         let closed = Arc::new(AtomicBool::new(false));
-        let _ = writer.try_send(lock(&state).initialize());
+        for line in lock(&state).open() {
+            let _ = writer.try_send(line);
+        }
 
         let spawned =
             spawn_threads((stdin, stdout, stderr), lines, writer.clone(), events_out, state.clone(), closed.clone());
@@ -69,7 +71,7 @@ impl Session {
     /// A session without a process, for tests: the lines it would write to the program come out of the receiver.
     pub fn script(kind: AgentKind) -> (Self, Receiver<String>) {
         let (writer, lines) = async_channel::unbounded();
-        (Session { kind, state: Arc::default(), writer, process: None }, lines)
+        (Session { kind, state: Arc::new(Mutex::new(driver::driver(kind, None))), writer, process: None }, lines)
     }
 
     /// Translates a line as if the program had written it, for a scripted session: the events it means.
@@ -82,33 +84,36 @@ impl Session {
     }
 
     pub fn send(&self, text: &str) -> Result<(), AgentError> {
-        let line = lock(&self.state).user(text);
-        self.write(line)
+        let lines = lock(&self.state).user(text);
+        self.write(lines)
     }
 
     pub fn answer(&self, request: &str, answer: Answer) -> Result<(), AgentError> {
-        let line = lock(&self.state).answer(request, answer);
-        self.write(line)
+        let lines = lock(&self.state).answer(request, answer);
+        self.write(lines)
     }
 
     /// Ends the turn, not the process.
     pub fn stop(&self) -> Result<(), AgentError> {
-        let line = lock(&self.state).interrupt();
-        self.write(line)
+        let lines = lock(&self.state).stop();
+        self.write(lines)
     }
 
     pub fn set_rights(&self, rights: Rights) -> Result<(), AgentError> {
-        let line = lock(&self.state).set_rights(rights);
-        self.write(line)
+        let lines = lock(&self.state).set_rights(rights);
+        self.write(lines)
     }
 
     pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError> {
-        let line = lock(&self.state).set_model(model);
-        self.write(line)
+        let lines = lock(&self.state).set_model(model);
+        self.write(lines)
     }
 
-    fn write(&self, line: String) -> Result<(), AgentError> {
-        self.writer.try_send(line).map_err(|_| AgentError::Closed)
+    fn write(&self, lines: Vec<String>) -> Result<(), AgentError> {
+        if self.writer.is_closed() {
+            return Err(AgentError::Closed);
+        }
+        lines.into_iter().try_for_each(|line| self.writer.try_send(line).map_err(|_| AgentError::Closed))
     }
 
     #[cfg(test)]
@@ -168,7 +173,7 @@ fn spawn_threads(
     lines: Receiver<String>,
     writer: Sender<String>,
     events: Sender<Event>,
-    state: Arc<Mutex<Claude>>,
+    state: State,
     closed: Arc<AtomicBool>,
 ) -> std::io::Result<()> {
     thread::Builder::new().name("agent-stdin".into()).spawn(move || {
@@ -212,7 +217,7 @@ fn spawn_threads(
             for event in out {
                 let _ = events.try_send(event);
             }
-            if let Some(write) = write {
+            for write in write {
                 let _ = writer.try_send(write);
             }
         }
@@ -232,12 +237,12 @@ const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 /// One line through the translation. The files it names are read first, without the lock that `send` and
 /// `answer` on the main thread need.
-fn translate(state: &Mutex<Claude>, line: &str) -> (Vec<Event>, Option<String>) {
-    let Some(object) = claude::parse(line) else { return (Vec::new(), None) };
+fn translate(state: &Mutex<Box<dyn Driver>>, line: &str) -> (Vec<Event>, Vec<String>) {
+    let Ok(object) = serde_json::from_str(line) else { return Default::default() };
     let files: Vec<(PathBuf, Option<String>)> =
-        claude::files(&object).into_iter().map(|path| (path.clone(), read_regular(&path))).collect();
+        lock(state).files(&object).into_iter().map(|path| (path.clone(), read_regular(&path))).collect();
     let read = |path: &Path| files.iter().find(|(known, _)| known == path).and_then(|(_, text)| text.clone());
-    lock(state).read_value(&object, &read)
+    lock(state).read(&object, &read)
 }
 
 /// The text of a regular file of 16 MB at most; a pipe, a device or a larger file gives nothing.

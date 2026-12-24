@@ -216,7 +216,7 @@ fn undo_restores_deletes_a_new_file_and_leaves_a_changed_one(cx: &mut TestAppCon
     let change = |name: &str, before: Option<&str>, after: &str| Change {
         path: root.join(name),
         before: before.map(str::to_owned),
-        after: after.to_owned(),
+        after: Some(after.to_owned()),
     };
     fs::write(root.join("a.md"), "new").unwrap();
     fs::write(root.join("c.md"), "made").unwrap();
@@ -352,7 +352,7 @@ fn undo_follows_links_to_the_vault(cx: &mut TestAppContext) {
     let link = fixture.dir.path().join("link");
     std::os::unix::fs::symlink(&root, &link).unwrap();
     fs::write(root.join("a.md"), "new").unwrap();
-    let change = Change { path: link.join("a.md"), before: Some("old".into()), after: "new".into() };
+    let change = Change { path: link.join("a.md"), before: Some("old".into()), after: Some("new".into()) };
     script.send(Event::Step { id: "t".into(), step: StepKind::Edit(change.path.clone()) });
     script.send(Event::StepDone { id: "t".into(), ok: true, change: Some(change) });
     script.send(Event::TurnEnded(TurnEnd::Done));

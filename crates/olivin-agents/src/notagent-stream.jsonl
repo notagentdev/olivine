@@ -1,0 +1,317 @@
+> {"id":"1","type":"get_state"}
+< {"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"},"thinkingLevel":"medium","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-38","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}
+> {"id":"2","type":"get_available_models"}
+< {"id":"2","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"cline-pass/deepseek-v4.1-flash-1017","name":"DeepSeek V4.1 Flash 1017","provider":"cline-pass"},{"id":"cline-pass/qwen3.8-max","name":"Qwen3.8 Max","provider":"cline-pass"},{"id":"cline-pass/kimi-k3","name":"Kimi K3","provider":"cline-pass"},{"id":"cline-pass/deepseek-v4-pro","name":"DeepSeek V4 Pro","provider":"cline-pass"},{"id":"cline-pass/minimax-m3.1-flash","name":"MiniMax M3.1 Flash","provider":"cline-pass"},{"id":"cline-pass/minimax-m3","name":"MiniMax M3","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5-pro","name":"MiMo-V2.5-Pro","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5","name":"MiMo-V2.5","provider":"cline-pass"},{"id":"gpt-6-astra","name":"GPT-6 Astra","provider":"openai-codex"},{"id":"gpt-6-luna","name":"GPT-6 Luna","provider":"openai-codex"},{"id":"gpt-6-sol","name":"GPT-6 Sol","provider":"openai-codex"},{"id":"gpt-6.1-sol","name":"GPT-6.1 Sol","provider":"openai-codex"},{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra","provider":"openai-codex"},{"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"id":"gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"openai-codex"},{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"}]}}
+> {"id":"3","type":"prompt","message":"Append the line 'Two lines.' to note.md with the edit tool, then reply done."}
+< {"id":"3","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-39|id-40","toolName":"read"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"path"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"note"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"offset"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"limit"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-39|id-40","name":"read","arguments":{"path":"note.md","offset":null,"limit":null}}}}
+< {"type":"tool_execution_start","toolCallId":"id-39|id-40","toolName":"read","args":{"path":"note.md","offset":null,"limit":null}}
+< {"type":"tool_execution_end","toolCallId":"id-39|id-40","toolName":"read","result":{"content":[{"type":"text","text":"# Note\n\nOne line.\n"}],"structuredContent":"# Note\n\nOne line.\n"},"isError":false,"durationMs":3}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-41|id-42","toolName":"edit"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"path"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"note"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"ed"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"its"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":["}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"old"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"One"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" line"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"new"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"One"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" line"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\\"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Two"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" lines"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"]}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-41|id-42","name":"edit","arguments":{"path":"note.md","edits":[{"oldText":"One line.","newText":"One line.\nTwo lines."}]}}}}
+< {"type":"tool_execution_start","toolCallId":"id-41|id-42","toolName":"edit","args":{"path":"note.md","edits":[{"oldText":"One line.","newText":"One line.\nTwo lines."}]}}
+< {"type":"extension_ui_request","id":"id-43","method":"confirm","title":"olivine-approval","message":"{\"id\":\"id-41|id-42\",\"tool\":\"edit\",\"input\":{\"path\":\"note.md\",\"edits\":[{\"oldText\":\"One line.\",\"newText\":\"One line.\\nTwo lines.\"}]}}"}
+> {"type":"extension_ui_response","id":"id-43","confirmed":true}
+< {"type":"tool_execution_end","toolCallId":"id-41|id-42","toolName":"edit","result":{"content":[{"type":"text","text":"Successfully replaced 1 block(s) in note.md."}],"details":{"diff":" 1 # Note\n 2 \n 3 One line.\n+4 Two lines.","patch":"--- note.md\n+++ note.md\n@@ -1,3 +1,4 @@\n # Note\n \n One line.\n+Two lines.\n","firstChangedLine":4}},"isError":false,"durationMs":7}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"."}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"done."}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"4","type":"prompt","message":"Append the line 'No.' to note.md with the edit tool. If refused, reply refused."}
+< {"id":"4","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-44|id-45","toolName":"edit"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"path"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"note"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"ed"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"its"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":["}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"old"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Two"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" lines"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"new"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Two"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" lines"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\\"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"No"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"]}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-44|id-45","name":"edit","arguments":{"path":"note.md","edits":[{"oldText":"Two lines.","newText":"Two lines.\nNo."}]}}}}
+< {"type":"tool_execution_start","toolCallId":"id-44|id-45","toolName":"edit","args":{"path":"note.md","edits":[{"oldText":"Two lines.","newText":"Two lines.\nNo."}]}}
+< {"type":"extension_ui_request","id":"id-46","method":"confirm","title":"olivine-approval","message":"{\"id\":\"id-44|id-45\",\"tool\":\"edit\",\"input\":{\"path\":\"note.md\",\"edits\":[{\"oldText\":\"Two lines.\",\"newText\":\"Two lines.\\nNo.\"}]}}"}
+> {"type":"extension_ui_response","id":"id-46","confirmed":false}
+< {"type":"tool_execution_end","toolCallId":"id-44|id-45","toolName":"edit","result":{"content":[{"type":"text","text":"The user refused this."}],"details":{},"isError":true},"isError":true}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ref"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"used"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"."}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"refused."}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"5","type":"prompt","message":"/olivine-rights edit"}
+< {"id":"5","type":"response","command":"prompt","success":true,"data":{"disposition":"handled"}}
+> {"id":"6","type":"prompt","message":"Append the line 'Free.' to note.md with the edit tool, then reply done."}
+< {"id":"6","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-47|id-48","toolName":"edit"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"path"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"note"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"ed"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"its"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":["}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"old"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Two"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" lines"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"new"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Text"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Two"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" lines"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\\"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"Free"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"]}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-47|id-48","name":"edit","arguments":{"path":"note.md","edits":[{"oldText":"Two lines.","newText":"Two lines.\nFree."}]}}}}
+< {"type":"tool_execution_start","toolCallId":"id-47|id-48","toolName":"edit","args":{"path":"note.md","edits":[{"oldText":"Two lines.","newText":"Two lines.\nFree."}]}}
+< {"type":"tool_execution_end","toolCallId":"id-47|id-48","toolName":"edit","result":{"content":[{"type":"text","text":"Successfully replaced 1 block(s) in note.md."}],"details":{"diff":" 1 # Note\n 2 \n 3 One line.\n 4 Two lines.\n+5 Free.","patch":"--- note.md\n+++ note.md\n@@ -1,4 +1,5 @@\n # Note\n \n One line.\n Two lines.\n+Free.\n","firstChangedLine":5}},"isError":false,"durationMs":6}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"."}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"done."}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"7","type":"prompt","message":"Count from 1 to 200, one number per line."}
+< {"id":"7","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"1"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"\n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"2"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"\n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"3"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"\n"}}
+> {"id":"x","type":"abort"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"4"}}
+< {"type":"agent_settled","aborted":true}
+> {"id":"8","type":"prompt","message":"Reply with the word five."}
+< {"id":"x","type":"response","command":"abort","success":true}
+< {"id":"8","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"five"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"five"}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"9","type":"get_session_stats"}
+< {"id":"9","type":"response","command":"get_session_stats","success":true,"data":{"sessionId":"id-38","userMessages":5,"assistantMessages":9,"toolCalls":4,"toolResults":4,"totalMessages":18,"tokens":{"input":2815,"output":168,"cacheRead":18501,"cacheWrite":0,"total":21484},"cost":0.0366404,"cacheHitRate":0.8679395759054231,"contextUsage":{"tokens":2824,"contextWindow":272000,"percent":1.0382352941176471}}}
+> {"id":"1","type":"get_state"}
+< {"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"},"thinkingLevel":"medium","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-49","autoCompactionEnabled":true,"messageCount":0,"pendingMessageCount":0}}
+> {"id":"2","type":"get_available_models"}
+< {"id":"2","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"cline-pass/deepseek-v4.1-flash-1017","name":"DeepSeek V4.1 Flash 1017","provider":"cline-pass"},{"id":"cline-pass/qwen3.8-max","name":"Qwen3.8 Max","provider":"cline-pass"},{"id":"cline-pass/kimi-k3","name":"Kimi K3","provider":"cline-pass"},{"id":"cline-pass/deepseek-v4-pro","name":"DeepSeek V4 Pro","provider":"cline-pass"},{"id":"cline-pass/minimax-m3.1-flash","name":"MiniMax M3.1 Flash","provider":"cline-pass"},{"id":"cline-pass/minimax-m3","name":"MiniMax M3","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5-pro","name":"MiMo-V2.5-Pro","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5","name":"MiMo-V2.5","provider":"cline-pass"},{"id":"gpt-6-astra","name":"GPT-6 Astra","provider":"openai-codex"},{"id":"gpt-6-luna","name":"GPT-6 Luna","provider":"openai-codex"},{"id":"gpt-6-sol","name":"GPT-6 Sol","provider":"openai-codex"},{"id":"gpt-6.1-sol","name":"GPT-6.1 Sol","provider":"openai-codex"},{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra","provider":"openai-codex"},{"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"id":"gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"openai-codex"},{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"}]}}
+> {"id":"3","type":"prompt","message":"Create new.md with the lines a and b with the write tool, run 'ls' in bash, then reply done."}
+< {"id":"3","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-50|id-51","toolName":"write"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"path"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"new"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"content"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"a"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\\n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"b"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\\n"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-50|id-51","name":"write","arguments":{"path":"new.md","content":"a\nb\n"}}}}
+< {"type":"tool_execution_start","toolCallId":"id-50|id-51","toolName":"write","args":{"path":"new.md","content":"a\nb\n"}}
+< {"type":"extension_ui_request","id":"id-52","method":"confirm","title":"olivine-approval","message":"{\"id\":\"id-50|id-51\",\"tool\":\"write\",\"input\":{\"path\":\"new.md\",\"content\":\"a\\nb\\n\"}}"}
+> {"type":"extension_ui_response","id":"id-52","confirmed":true}
+< {"type":"tool_execution_end","toolCallId":"id-50|id-51","toolName":"write","result":{"content":[{"type":"text","text":"Successfully wrote to new.md"}]},"isError":false,"durationMs":8}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-53|id-54","toolName":"bash"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"command"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"ls"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"timeout"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"run"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_in"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_background"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"description"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"disable"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_timeout"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-53|id-54","name":"bash","arguments":{"command":"ls","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null}}}}
+< {"type":"tool_execution_start","toolCallId":"id-53|id-54","toolName":"bash","args":{"command":"ls","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null}}
+< {"type":"extension_ui_request","id":"id-55","method":"confirm","title":"olivine-approval","message":"{\"id\":\"id-53|id-54\",\"tool\":\"bash\",\"input\":{\"command\":\"ls\"}}"}
+> {"type":"extension_ui_response","id":"id-55","confirmed":true}
+< {"type":"tool_execution_update","toolCallId":"id-53|id-54","toolName":"bash","args":{"command":"ls","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null},"partialResult":{"content":[]}}
+< {"type":"tool_execution_update","toolCallId":"id-53|id-54","toolName":"bash","args":{"command":"ls","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null},"partialResult":{"content":[{"type":"text","text":"new.md\nnote.md\nold.md\n"}]}}
+< {"type":"tool_execution_end","toolCallId":"id-53|id-54","toolName":"bash","result":{"content":[{"type":"text","text":"new.md\nnote.md\nold.md\n"}],"structuredContent":{"output":"new.md\nnote.md\nold.md\n","truncated":false,"exit_code":0,"wall_time_seconds":0}},"isError":false,"durationMs":11}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"done"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"done"}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"4","type":"prompt","message":"Run 'rm old.md' in bash. If refused, reply refused."}
+< {"id":"4","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_start","id":"id-56|id-57","toolName":"bash"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"{\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"command"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"rm"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":" old"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"timeout"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"run"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_in"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_background"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"description"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":",\""}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"disable"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"_timeout"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"\":"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"null"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_delta","delta":"}"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"toolcall_end","toolCall":{"type":"toolCall","id":"id-56|id-57","name":"bash","arguments":{"command":"rm old.md","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null}}}}
+< {"type":"tool_execution_start","toolCallId":"id-56|id-57","toolName":"bash","args":{"command":"rm old.md","timeout":null,"run_in_background":null,"description":null,"disable_timeout":null}}
+< {"type":"extension_ui_request","id":"id-58","method":"confirm","title":"olivine-approval","message":"{\"id\":\"id-56|id-57\",\"tool\":\"bash\",\"input\":{\"command\":\"rm old.md\"}}"}
+> {"type":"extension_ui_response","id":"id-58","confirmed":false}
+< {"type":"tool_execution_end","toolCallId":"id-56|id-57","toolName":"bash","result":{"content":[{"type":"text","text":"The user refused this."}],"details":{},"isError":true},"isError":true}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"ref"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"used"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"refused"}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"5","type":"prompt","message":"If you have a code mode or script tool that can call other tools, use it to write x.md with the text x. Else reply none."}
+< {"id":"5","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"none"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"none"}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"6","type":"get_session_stats"}
+< {"id":"6","type":"response","command":"get_session_stats","success":true,"data":{"sessionId":"id-49","userMessages":3,"assistantMessages":6,"toolCalls":3,"toolResults":3,"totalMessages":12,"tokens":{"input":3417,"output":132,"cacheRead":16333,"cacheWrite":0,"total":19882},"cost":0.039149199999999995,"cacheHitRate":0.8269873417721519,"contextUsage":{"tokens":3422,"contextWindow":272000,"percent":1.2580882352941176}}}
+> {"id":"1","type":"get_state"}
+< {"id":"1","type":"response","command":"get_state","success":true,"data":{"model":{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"},"thinkingLevel":"medium","isStreaming":false,"isCompacting":false,"steeringMode":"one-at-a-time","followUpMode":"one-at-a-time","sessionId":"id-49","autoCompactionEnabled":true,"messageCount":13,"pendingMessageCount":0}}
+> {"id":"2","type":"get_available_models"}
+< {"id":"2","type":"response","command":"get_available_models","success":true,"data":{"models":[{"id":"cline-pass/deepseek-v4.1-flash-1017","name":"DeepSeek V4.1 Flash 1017","provider":"cline-pass"},{"id":"cline-pass/qwen3.8-max","name":"Qwen3.8 Max","provider":"cline-pass"},{"id":"cline-pass/kimi-k3","name":"Kimi K3","provider":"cline-pass"},{"id":"cline-pass/deepseek-v4-pro","name":"DeepSeek V4 Pro","provider":"cline-pass"},{"id":"cline-pass/minimax-m3.1-flash","name":"MiniMax M3.1 Flash","provider":"cline-pass"},{"id":"cline-pass/minimax-m3","name":"MiniMax M3","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5-pro","name":"MiMo-V2.5-Pro","provider":"cline-pass"},{"id":"cline-pass/mimo-v2.5","name":"MiMo-V2.5","provider":"cline-pass"},{"id":"gpt-6-astra","name":"GPT-6 Astra","provider":"openai-codex"},{"id":"gpt-6-luna","name":"GPT-6 Luna","provider":"openai-codex"},{"id":"gpt-6-sol","name":"GPT-6 Sol","provider":"openai-codex"},{"id":"gpt-6.1-sol","name":"GPT-6.1 Sol","provider":"openai-codex"},{"id":"gpt-6.1-terra","name":"GPT-6.1 Terra","provider":"openai-codex"},{"id":"gpt-6.2-astra","name":"GPT-6.2 Astra","provider":"openai-codex"},{"id":"gpt-6.2-sol","name":"GPT-6.2 Sol","provider":"openai-codex"},{"id":"gpt-6.3-astra","name":"GPT-6.3 Astra","provider":"openai-codex"}]}}
+> {"id":"3","type":"get_commands"}
+< {"id":"3","type":"response","command":"get_commands","success":true,"data":{"commands":[{"name":"olivine-rights","description":"Olivine: rights","source":"extension","sourceInfo":{"path":"/private/tmp/claude-501/s/644716530777/scratchpad/probe/ask.mjs","source":"cli","scope":"temporary","origin":"top-level","baseDir":"/private/tmp/claude-501/s/644716530777/scratchpad/probe"}}]}}
+> {"id":"4","type":"set_model","provider":"openai-codex","modelId":"gpt-6-luna"}
+< {"id":"4","type":"response","command":"set_model","success":true,"data":{"id":"gpt-6-luna","name":"GPT-6 Luna","provider":"openai-codex"}}
+> {"id":"5","type":"prompt","message":"Which file did I ask you to create first? Reply with its name only."}
+< {"id":"5","type":"response","command":"prompt","success":true,"data":{"disposition":"started"}}
+< {"type":"agent_start"}
+< {"type":"turn_start"}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_start"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":"new"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_delta","delta":".md"}}
+< {"type":"message_update","assistantMessageEvent":{"type":"text_end","content":"new.md"}}
+< {"type":"agent_settled","aborted":false}
+> {"id":"6","type":"get_last_assistant_text"}
+< {"id":"6","type":"response","command":"get_last_assistant_text","success":true,"data":{"text":"new.md"}}
+> {"id":"7","type":"get_session_stats"}
+< {"id":"7","type":"response","command":"get_session_stats","success":true,"data":{"sessionId":"id-49","userMessages":4,"assistantMessages":7,"toolCalls":3,"toolResults":3,"totalMessages":14,"tokens":{"input":6891,"output":157,"cacheRead":16333,"cacheWrite":0,"total":23381},"cost":0.0395091,"cacheHitRate":0.7032810885291079,"contextUsage":{"tokens":3499,"contextWindow":272000,"percent":1.2863970588235294}}}

@@ -139,7 +139,7 @@ impl Claude {
     /// One line from the program: the events it means, and a line to write back.
     #[cfg(test)]
     pub(crate) fn read(&mut self, line: &str, read: &dyn Fn(&Path) -> Option<String>) -> (Vec<Event>, Option<String>) {
-        let Some(object) = parse(line) else { return (Vec::new(), None) };
+        let Ok(object) = serde_json::from_str(line) else { return (Vec::new(), None) };
         self.read_value(&object, read)
     }
 
@@ -262,10 +262,6 @@ impl Claude {
     }
 }
 
-pub(crate) fn parse(line: &str) -> Option<Value> {
-    serde_json::from_str(line).ok()
-}
-
 /// The files a line names whose text a `Change` needs: read them before the translation, outside its lock.
 pub(crate) fn files(object: &Value) -> Vec<PathBuf> {
     [object.pointer("/request/input/file_path"), object.pointer("/tool_use_result/filePath")]
@@ -363,7 +359,7 @@ fn proposed(tool: &str, input: &Value, read: &dyn Fn(&Path) -> Option<String>) -
         }
         _ => return None,
     };
-    Some(Change { path, before, after })
+    Some(Change { path, before, after: Some(after) })
 }
 
 fn apply(text: String, edit: &Value) -> Option<String> {
@@ -389,5 +385,5 @@ fn done_change(result: Option<&Value>, read: &dyn Fn(&Path) -> Option<String>) -
         // The text before keeps the line endings of the file on disk.
         if after.contains("\r\n") && !before.contains('\r') { before.replace('\n', "\r\n") } else { before.to_owned() }
     });
-    Some(Change { path, before, after })
+    Some(Change { path, before, after: Some(after) })
 }
