@@ -1589,3 +1589,200 @@ fn a_press_on_a_control_does_not_reach_the_board(cx: &mut TestAppContext) {
     assert_eq!(selected(&view, cx), vec![one], "a press on a control leaves the selection alone");
     assert_eq!(board_of(&view, cx), before, "and changes nothing on the board");
 }
+
+/// The selected links as the view has them.
+fn links_now(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> Vec<String> {
+    view.read_with(cx, |view, _| view.links.clone())
+}
+
+fn use_tool(view: &Entity<WhiteboardView>, cx: &mut VisualTestContext, tool: Tool) {
+    view.update(cx, |view, cx| view.set_tool(tool, cx));
+    paint(view, cx);
+}
+
+/// The ends of the only link of the board: from, its side, to, its side.
+fn only_link(view: &Entity<WhiteboardView>, cx: &TestAppContext) -> (String, Option<Side>, String, Option<Side>) {
+    let doc = board_of(view, cx);
+    let [link] = doc.edges.as_slice() else {
+        panic!("one link, not {}", doc.edges.len());
+    };
+    assert!(!link.is_branch(), "a link drawn by hand is an ordinary one");
+    (link.from_node.clone(), link.from_side, link.to_node.clone(), link.to_side)
+}
+
+#[gpui::test]
+fn the_ports_of_the_card_under_the_pointer_work_without_a_selection(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let log = events(&view, cx);
+
+    // Over the right port of the first card, which is not selected.
+    cx.simulate_mouse_move(at(camera(), Vec2::new(103.0, 50.0)), None, Modifiers::none());
+    paint(&view, cx);
+    let hot = view.read_with(cx, |view, _| (view.hover_card.clone(), view.hot_port.clone()));
+    assert_eq!(hot, (Some(one.clone()), Some((one.clone(), Side::Right))), "its ports show, the one under the pointer");
+
+    drag(&view, cx, at(camera(), Vec2::new(103.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    assert_eq!(only_link(&view, cx), (one, Some(Side::Right), two, None), "the side at the far card stays open");
+    assert!(selected(&view, cx).is_empty(), "a press on a port selects nothing");
+    assert_eq!(*log.borrow(), vec!["changed".to_owned()]);
+}
+
+#[gpui::test]
+fn a_link_let_go_near_a_port_ends_at_that_side_and_beside_it_leaves_the_side_open(cx: &mut TestAppContext) {
+    let (doc, one, two) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    use_tool(&view, cx, Tool::Connector);
+
+    // Ten view pixels left of the left port of the second card, outside it.
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(190.0, 50.0)));
+    assert_eq!(only_link(&view, cx), (one.clone(), None, two.clone(), Some(Side::Left)));
+
+    keys(&view, cx, "secondary-z");
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(260.0, 70.0)));
+    assert_eq!(only_link(&view, cx), (one, None, two, None), "on the card away from its ports");
+}
+
+#[gpui::test]
+fn the_tool_links_any_card_and_marks_the_one_it_would_end_at(cx: &mut TestAppContext) {
+    let (mut doc, one, _) = board();
+    doc.nodes.push(file_card(
+        "ink",
+        Rect::from_origin_size(Vec2::new(0.0, 200.0), Vec2::new(100.0, 100.0)),
+        "Ink/a.svg",
+    ));
+    let stroke = olivin_canvas::Stroke {
+        points: vec![Vec2::new(0.0, 50.0), Vec2::new(100.0, 50.0)],
+        color: "#000000".to_owned(),
+        width: 2.0,
+        opacity: 1.0,
+    };
+    let view_box = Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0));
+    doc.drawings.insert("ink".to_owned(), olivin_canvas::Drawing { view: view_box, strokes: vec![stroke] });
+    doc.nodes.insert(0, group("frame", Rect::from_origin_size(Vec2::new(300.0, 150.0), Vec2::new(200.0, 200.0)), "G"));
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    use_tool(&view, cx, Tool::Connector);
+
+    // While it is drawn, the card under the pointer is the one marked.
+    cx.simulate_mouse_down(at(camera(), Vec2::new(50.0, 50.0)), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(at(camera(), Vec2::new(50.0, 250.0)), Some(MouseButton::Left), Modifiers::none());
+    paint(&view, cx);
+    let preview = view.read_with(cx, |view, _| view.drag.as_ref().and_then(interact::Drag::preview));
+    assert_eq!(preview.map(|(start, side, _)| (start, side)), Some((Vec2::new(50.0, 100.0), Side::Bottom)));
+    cx.simulate_mouse_up(at(camera(), Vec2::new(50.0, 250.0)), MouseButton::Left, Modifiers::none());
+    paint(&view, cx);
+    assert_eq!(only_link(&view, cx), (one.clone(), None, "ink".to_owned(), None), "a drawing is an end");
+
+    // A group is one as well.
+    keys(&view, cx, "secondary-z");
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(450.0, 300.0)));
+    assert_eq!(only_link(&view, cx), (one.clone(), None, "frame".to_owned(), None), "a group is an end");
+
+    // Let go on the card it began at: nothing.
+    let before = board_of(&view, cx);
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(70.0, 30.0)));
+    assert_eq!(board_of(&view, cx), before, "a link to itself is no link");
+
+    // A press on the empty board does nothing, and the tool stays.
+    drag(&view, cx, at(camera(), Vec2::new(-150.0, -150.0)), at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(board_of(&view, cx), before);
+    assert_eq!(view.read_with(cx, |view, _| view.tool()), Tool::Connector);
+}
+
+#[gpui::test]
+fn the_tool_let_go_on_the_empty_board_leaves_a_card_to_write(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    use_tool(&view, cx, Tool::Connector);
+    let before = board_of(&view, cx);
+
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(50.0, 300.0)));
+    let board = board_of(&view, cx);
+    let Some(card) = board.nodes.last() else {
+        panic!("a card is left there");
+    };
+    assert_eq!(card.rect().center(), Vec2::new(50.0, 300.0));
+    assert_eq!(only_link(&view, cx), (one, None, card.id.clone(), None), "no side is fixed at its start");
+    assert_eq!(editing(&view, cx), Some((card.id.clone(), String::new())), "its text is written at once");
+
+    keys(&view, cx, "escape");
+    keys(&view, cx, "secondary-z");
+    assert_eq!(board_of(&view, cx), before, "one step takes away the card and its link");
+}
+
+#[gpui::test]
+fn a_second_link_between_the_same_two_cards_selects_the_first(cx: &mut TestAppContext) {
+    let (doc, _, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    use_tool(&view, cx, Tool::Connector);
+    drag(&view, cx, at(camera(), Vec2::new(50.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    let first = board_of(&view, cx).edges.first().map(|edge| edge.id.clone());
+    let log = events(&view, cx);
+
+    drag(&view, cx, at(camera(), Vec2::new(30.0, 70.0)), at(camera(), Vec2::new(270.0, 30.0)));
+    assert_eq!(board_of(&view, cx).edges.len(), 1, "no second link is made");
+    assert_eq!(Some(links_now(&view, cx)), first.map(|id| vec![id]), "the one there is selected");
+    assert!(log.borrow().is_empty(), "and nothing changed");
+
+    // The other way round is a link of its own.
+    drag(&view, cx, at(camera(), Vec2::new(250.0, 50.0)), at(camera(), Vec2::new(50.0, 50.0)));
+    assert_eq!(board_of(&view, cx).edges.len(), 2);
+}
+
+#[gpui::test]
+fn a_read_only_board_has_no_ports_and_draws_no_link(cx: &mut TestAppContext) {
+    let (doc, one, _) = board();
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    view.update(cx, |view, cx| view.set_settings(BoardSettings { read_only: true, ..BoardSettings::default() }, cx));
+    use_tool(&view, cx, Tool::Connector);
+    assert_eq!(view.read_with(cx, |view, _| view.tool()), Tool::Select, "only Select on a read-only board");
+    let before = board_of(&view, cx);
+
+    cx.simulate_mouse_move(at(camera(), Vec2::new(100.0, 50.0)), None, Modifiers::none());
+    paint(&view, cx);
+    let shown = view.read_with(cx, |view, _| (view.port_card(), view.hot_port.clone()));
+    assert_eq!(shown, (None, None), "no ports show");
+
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    click(&view, cx, at(camera(), Vec2::new(50.0, 50.0)));
+    drag(&view, cx, at(camera(), Vec2::new(100.0, 50.0)), at(camera(), Vec2::new(250.0, 50.0)));
+    assert_eq!(board_of(&view, cx), before, "no link and no card are made");
+    assert_eq!(selected(&view, cx), vec![one], "the board still selects");
+}
+
+#[gpui::test]
+fn every_way_and_stroke_paints(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    let mut ids = Vec::new();
+    for (index, (dash, way)) in [
+        (Dash::Solid, Way::Square),
+        (Dash::Dotted, Way::Straight),
+        (Dash::Short, Way::Curved),
+        (Dash::Long, Way::Square),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (from, to) = if index % 2 == 0 { (&one, &two) } else { (&two, &one) };
+        let id = doc.add_edge(from, to);
+        if let Some(edge) = edge_mut(&mut doc, id.as_deref()) {
+            edge.set_dash(dash);
+            edge.set_way(way);
+            edge.label = Some(format!("label {index}"));
+        }
+        ids.extend(id);
+    }
+    let (view, cx) = open(doc, cx);
+    for zoom in [0.5, 1.0, 3.0] {
+        place(&view, cx, Camera { zoom, ..camera() });
+        assert_eq!(counted::EDGE_PATHS.take(), 4, "every link is drawn at zoom {zoom}");
+    }
+    assert!(text_size(&view, cx, "label 3").is_some(), "the label of a square link stands at its middle");
+    assert_eq!(ids.len(), 4);
+}

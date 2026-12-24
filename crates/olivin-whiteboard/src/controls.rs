@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, BoxShadow, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Stateful, Window, div, point,
     prelude::*, px,
 };
-use olivin_canvas::{CanvasDoc, NodeType};
+use olivin_canvas::{CanvasDoc, Dash, NodeType, Way};
 use olivin_core::{Rect, Vec2};
 use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, RADIUS_S, Theme, icon, icon_button, tooltip};
 
@@ -45,6 +45,7 @@ pub(crate) enum Panel {
     Arrange,
     Direction,
     Shape,
+    Line,
 }
 
 /// What a click on a control does.
@@ -384,7 +385,7 @@ impl WhiteboardView {
             bar = bar.child(control(button.id, button.icon, button.tip, BAR_BUTTON, cx, button.action));
         }
         let open = match self.panel {
-            Some(open @ (Panel::Color | Panel::Arrange | Panel::Direction | Panel::Shape)) => Some(open),
+            Some(open @ (Panel::Color | Panel::Arrange | Panel::Direction | Panel::Shape | Panel::Line)) => Some(open),
             _ => None,
         };
         if let Some(open) = open
@@ -393,6 +394,7 @@ impl WhiteboardView {
             let content = match open {
                 Panel::Arrange => arrange_panel(palette, cx),
                 Panel::Direction => direction_panel(self, palette, cx),
+                Panel::Line => line_panel(self, palette, cx),
                 Panel::Shape => self.shape_panel(Choice::Selection, palette, cx),
                 _ => color_panel(self, palette, cx),
             };
@@ -476,6 +478,14 @@ impl WhiteboardView {
 
     fn direction_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.toggle_panel(Panel::Direction, cx);
+    }
+
+    fn line_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_panel(Panel::Line, cx);
+    }
+
+    fn connect_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.connect_selection(cx);
     }
 
     fn zoom_click(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
@@ -565,6 +575,12 @@ pub(crate) fn bar_buttons(view: &WhiteboardView) -> Vec<Button> {
     }
     if view.selected.len() >= 2 {
         buttons.push(Button {
+            id: "selection-connect",
+            icon: IconName::Link,
+            tip: "Connect",
+            action: WhiteboardView::connect_click,
+        });
+        buttons.push(Button {
             id: "selection-align",
             icon: IconName::Layout,
             tip: "Align",
@@ -577,6 +593,12 @@ pub(crate) fn bar_buttons(view: &WhiteboardView) -> Vec<Button> {
             icon: IconName::ArrowSwap,
             tip: "Line direction",
             action: WhiteboardView::direction_click,
+        });
+        buttons.push(Button {
+            id: "selection-line",
+            icon: IconName::Paintcan,
+            tip: "Line",
+            action: WhiteboardView::line_click,
         });
     }
     if one_link && links_without_card {
@@ -680,6 +702,25 @@ pub(crate) fn direction_rows() -> [(&'static str, &'static str, LinkDirection); 
     ]
 }
 
+/// The strokes of "Line": their debug names, their names and the stroke.
+pub(crate) fn dash_rows() -> [(&'static str, &'static str, Dash); 4] {
+    [
+        ("line-solid", "Solid", Dash::Solid),
+        ("line-dotted", "Dotted", Dash::Dotted),
+        ("line-short", "Short dashes", Dash::Short),
+        ("line-long", "Long dashes", Dash::Long),
+    ]
+}
+
+/// The ways of "Line": their debug names, their names and the way.
+pub(crate) fn way_rows() -> [(&'static str, &'static str, Way); 3] {
+    [
+        ("line-curved", "Curved", Way::Curved),
+        ("line-straight", "Straight", Way::Straight),
+        ("line-square", "Square", Way::Square),
+    ]
+}
+
 /// The colour every selected card and link has: `None` when nothing is
 /// selected or when they differ.
 pub(crate) fn common_color(doc: &CanvasDoc, selected: &[String], links: &[String]) -> Option<Option<String>> {
@@ -705,6 +746,7 @@ fn panel_button(panel: Panel) -> &'static str {
         Panel::Arrange => "selection-align",
         Panel::Direction => "selection-direction",
         Panel::Shape => "selection-shape",
+        Panel::Line => "selection-line",
     }
 }
 
@@ -870,6 +912,35 @@ fn direction_panel(view: &WhiteboardView, palette: &Theme, cx: &mut Context<Whit
             cx.notify();
         });
         panel = panel.child(row(palette, id, name, current == Some(direction), action));
+    }
+    panel
+}
+
+/// The panel of "Line": the strokes, a line, then the ways; what all selected
+/// links have is checked. A click sets it on all of them and closes the panel.
+fn line_panel(view: &WhiteboardView, palette: &Theme, cx: &mut Context<WhiteboardView>) -> Div {
+    let dash = links::common(&view.doc, &view.links, olivin_canvas::Edge::dash);
+    let way = links::common(&view.doc, &view.links, olivin_canvas::Edge::way);
+    let mut panel = panel(palette)
+        .w(px(NARROW_PANEL))
+        .debug_selector(|| "selection-line-panel".to_owned())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    for (id, name, stroke) in dash_rows() {
+        let action = cx.listener(move |view: &mut WhiteboardView, _: &ClickEvent, _: &mut Window, cx| {
+            view.set_link_dash(stroke, cx);
+            view.panel = None;
+            cx.notify();
+        });
+        panel = panel.child(row(palette, id, name, dash == Some(stroke), action));
+    }
+    panel = panel.child(div().h(px(1.0)).w_full().bg(palette.border));
+    for (id, name, kind) in way_rows() {
+        let action = cx.listener(move |view: &mut WhiteboardView, _: &ClickEvent, _: &mut Window, cx| {
+            view.set_link_way(kind, cx);
+            view.panel = None;
+            cx.notify();
+        });
+        panel = panel.child(row(palette, id, name, way == Some(kind), action));
     }
     panel
 }

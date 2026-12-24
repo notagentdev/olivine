@@ -2,7 +2,7 @@
 //! bottom, the bar over the selection with its panels, and the right button.
 
 use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext, point, px};
-use olivin_canvas::{Edge, End};
+use olivin_canvas::{Dash, Edge, End, Way};
 
 use super::*;
 use crate::controls::*;
@@ -102,7 +102,14 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
     select(&view, cx, &[&one, &two], &[]);
     assert_eq!(
         bar_ids(&view, cx),
-        ["selection-remove", "selection-color", "selection-zoom", "selection-shape", "selection-align"]
+        [
+            "selection-remove",
+            "selection-color",
+            "selection-zoom",
+            "selection-shape",
+            "selection-connect",
+            "selection-align"
+        ]
     );
 
     // A card and a link together: no align, no line direction, no edit.
@@ -113,7 +120,14 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
     select(&view, cx, &[], &["ab"]);
     assert_eq!(
         bar_ids(&view, cx),
-        ["selection-remove", "selection-color", "selection-zoom", "selection-direction", "selection-edit-label"]
+        [
+            "selection-remove",
+            "selection-color",
+            "selection-zoom",
+            "selection-direction",
+            "selection-line",
+            "selection-edit-label"
+        ]
     );
 
     // A label can be removed once one is there.
@@ -132,6 +146,7 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
             "selection-color",
             "selection-zoom",
             "selection-direction",
+            "selection-line",
             "selection-edit-label",
             "selection-remove-label",
         ]
@@ -148,7 +163,14 @@ fn the_bar_shows_the_buttons_the_selection_asks_for(cx: &mut TestAppContext) {
     select(&view, cx, &[], &["ab", "ba"]);
     assert_eq!(
         bar_ids(&view, cx),
-        ["selection-remove", "selection-color", "selection-zoom", "selection-direction", "selection-remove-label"],
+        [
+            "selection-remove",
+            "selection-color",
+            "selection-zoom",
+            "selection-direction",
+            "selection-line",
+            "selection-remove-label"
+        ],
         "the label of the first link can still be removed"
     );
 
@@ -624,4 +646,73 @@ fn a_press_on_the_bar_or_a_panel_row_does_not_reach_the_board(cx: &mut TestAppCo
     assert!(selected(&view, cx).as_slice() == std::slice::from_ref(&one), "a row of the settings keeps the selection");
     assert_eq!(rect_of(&view, cx, &one), before, "and moves no card");
     assert!(!settings_of(&view, cx).snap_to_grid, "but it does flip the setting");
+}
+
+#[gpui::test]
+fn connect_links_three_cards_in_their_order_as_one_undo_step(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = board();
+    let three = doc.add_text_node(Rect::from_origin_size(Vec2::new(0.0, 200.0), Vec2::new(100.0, 100.0)), "three");
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    let before = board_of(&view, cx);
+    let log = events(&view, cx);
+    select(&view, cx, &[&two, &one, &three], &[]);
+
+    press_control(&view, cx, "selection-connect");
+    let pairs: Vec<(String, String)> =
+        board_of(&view, cx).edges.iter().map(|edge| (edge.from_node.clone(), edge.to_node.clone())).collect();
+    assert_eq!(
+        pairs,
+        vec![(two.clone(), one.clone()), (one.clone(), three.clone())],
+        "the first to the second, the second to the third"
+    );
+    assert!(board_of(&view, cx).edges.iter().all(|edge| !edge.is_branch()));
+    assert_eq!(*log.borrow(), vec!["changed".to_owned()]);
+
+    // Again: every link is there, so nothing is made twice.
+    press_control(&view, cx, "selection-connect");
+    assert_eq!(board_of(&view, cx).edges.len(), 2);
+
+    press_control(&view, cx, "board-undo");
+    assert_eq!(board_of(&view, cx), before, "one undo step takes both links away");
+}
+
+#[gpui::test]
+fn the_line_panel_checks_what_the_links_share_and_sets_stroke_and_way(cx: &mut TestAppContext) {
+    let (mut doc, one, two) = linked();
+    doc.edges.push(edge("ba", &two, &one));
+    if let Some(link) = doc.edges.iter_mut().find(|link| link.id == "ba") {
+        link.set_dash(Dash::Long);
+    }
+    let (view, cx) = open(doc, cx);
+    place(&view, cx, camera());
+    select(&view, cx, &[], &["ab", "ba"]);
+    let style = |view: &Entity<WhiteboardView>, cx: &TestAppContext| {
+        view.read_with(cx, |view, _| view.doc.edges.iter().map(|edge| (edge.dash(), edge.way())).collect::<Vec<_>>())
+    };
+
+    press_control(&view, cx, "selection-line");
+    assert_eq!(panel_of(&view, cx), Some(Panel::Line));
+    for (id, _, _) in dash_rows().into_iter().chain(way_rows().into_iter().map(|(id, name, _)| (id, name, Dash::Solid)))
+    {
+        assert_eq!(control_bounds(cx, id).size.height, px(ROW), "the row {id} is one row high");
+    }
+    let shared = view.read_with(cx, |view, _| {
+        (links::common(&view.doc, &view.links, Edge::dash), links::common(&view.doc, &view.links, Edge::way))
+    });
+    assert_eq!(shared, (None, Some(Way::Curved)), "the strokes differ, the way is the same");
+
+    press_control(&view, cx, "line-dotted");
+    assert_eq!(style(&view, cx), vec![(Dash::Dotted, Way::Curved); 2], "both links get the stroke");
+    assert_eq!(panel_of(&view, cx), None, "the panel closes on a choice");
+
+    press_control(&view, cx, "selection-line");
+    press_control(&view, cx, "line-square");
+    assert_eq!(style(&view, cx), vec![(Dash::Dotted, Way::Square); 2], "and the way");
+    // The handles stand at the ends of the square way.
+    let ends = view.read_with(cx, |view, _| links::line(&view.doc, "ab").map(|line| (line.start, line.end)));
+    assert_eq!(ends, Some((Vec2::new(100.0, 50.0), Vec2::new(200.0, 50.0))));
+
+    press_control(&view, cx, "board-undo");
+    assert_eq!(style(&view, cx), vec![(Dash::Dotted, Way::Curved); 2], "one click is one undo step");
 }
