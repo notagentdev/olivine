@@ -144,9 +144,12 @@ impl Workspace {
             Err(error) => Err(error),
         };
         match result {
+            Ok(()) if manual => {
+                self.wrote_file(&path, &text, cx);
+                self.report(format!("Exported {path}"), cx)
+            }
+            Ok(()) => self.wrote_file(&path, &text, cx),
             Err(error) => self.report(format!("{path}: {error}"), cx),
-            Ok(()) if manual => self.report(format!("Exported {path}"), cx),
-            _ => (),
         }
     }
     pub(super) fn calendar_event(&mut self, event: &CalendarEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -160,7 +163,10 @@ impl Workspace {
                         return;
                     }
                     match self.session.create_new(&path, "") {
-                        Ok(change) => self.changed(change, cx),
+                        Ok(change) => {
+                            self.wrote_file(&path, "", cx);
+                            self.changed(change, cx);
+                        }
                         Err(e) => return self.report(format!("{path}: {e}"), cx),
                     }
                 }
@@ -188,6 +194,7 @@ impl Workspace {
                 let content = format!("---\nicsEventId: [{id}]\ntags: [ics_event]\n---\n{body}");
                 match self.session.create_numbered(folder.as_ref(), &name, "md", &content) {
                     Ok((path, change)) => {
+                        self.wrote_file(&path, &content, cx);
                         self.changed(change, cx);
                         self.open_path(&path, window, cx);
                     }

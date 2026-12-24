@@ -525,6 +525,10 @@ pub struct Workspace {
     tabs: Vec<Tab>,
     #[cfg(test)]
     note_writes: usize,
+    /// The files Olivine told the open agent conversations it wrote, one per conversation, for the tests of the
+    /// call sites.
+    #[cfg(test)]
+    told_files: std::cell::RefCell<Vec<std::path::PathBuf>>,
     /// The background the window was last asked for, so it is asked for once.
     background: Option<gpui::WindowBackgroundAppearance>,
     #[cfg(test)]
@@ -791,6 +795,8 @@ impl Workspace {
             tabs: Vec::new(),
             #[cfg(test)]
             note_writes: 0,
+            #[cfg(test)]
+            told_files: Default::default(),
             background: None,
             #[cfg(test)]
             background_requests: 0,
@@ -1214,6 +1220,15 @@ impl Workspace {
         self.update_save_state(&target, |save| save.saved(true));
         self.saved_document(path, text, result, cx);
         Ok(())
+    }
+
+    /// Olivine wrote a text file of the vault: every open conversation is told, so that the agent's Undo leaves
+    /// the user's own writes alone. A test keeps what was told, as the callers do not pass it on.
+    pub(super) fn wrote_file(&self, path: &VaultPath, text: &str, cx: &Context<Self>) {
+        #[cfg(test)]
+        self.told_files.borrow_mut().extend(self.tell_saved(path, text, cx));
+        #[cfg(not(test))]
+        self.tell_saved(path, text, cx);
     }
 
     fn saved_document(&mut self, path: VaultPath, text: String, result: TabWrite, cx: &mut Context<Self>) {
@@ -3795,7 +3810,11 @@ impl Workspace {
 
     fn create_canvas(&mut self, folder: Option<&VaultPath>, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         match self.session.create_canvas(folder, name) {
-            Ok(path) => self.opened(path, cx, window),
+            Ok(path) => {
+                // A new canvas is an empty JSON document.
+                self.wrote_file(&path, "", cx);
+                self.opened(path, cx, window)
+            }
             Err(error) => self.report(format!("cannot create {name}: {error}"), cx),
         }
     }
@@ -4366,6 +4385,10 @@ impl Workspace {
 
 #[cfg(test)]
 impl Workspace {
+    pub(crate) fn told_files_for_test(&self) -> Vec<std::path::PathBuf> {
+        self.told_files.borrow().clone()
+    }
+
     pub(crate) fn chrome_colors_for_test(&self, cx: &App) -> [gpui::Hsla; 6] {
         let theme = olivin_ui::theme(cx);
         [

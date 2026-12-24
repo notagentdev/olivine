@@ -230,13 +230,14 @@ impl List {
         list
     }
 
-    fn save(&self, vault: &Vault) -> Result<(), String> {
+    fn save(&self, vault: &Vault) -> Result<(VaultPath, String), String> {
         let mut map = self.rest.clone();
         let items = self.items.iter().map(Bookmark::to_json).chain(self.foreign.iter().cloned()).collect();
         map.insert("items".into(), Value::Array(items));
         let text = serde_json::to_string_pretty(&Value::Object(map)).map_err(|error| error.to_string())?;
         let path = file_path().ok_or("no path")?;
-        vault.write(&path, &text).map_err(|error| error.to_string())
+        vault.write(&path, &text).map_err(|error| error.to_string())?;
+        Ok((path, text))
     }
 
     /// The items `path` names: the file's own for an empty path.
@@ -476,7 +477,7 @@ impl BookmarksPanel {
         self.list.paths()
     }
 
-    pub(super) fn save(&self, vault: &Vault) -> Result<(), String> {
+    pub(super) fn save(&self, vault: &Vault) -> Result<(VaultPath, String), String> {
         self.list.save(vault)
     }
 
@@ -1021,8 +1022,9 @@ impl Workspace {
             }
             BookmarksEvent::AddActive => self.bookmark_active(cx),
             BookmarksEvent::Changed => {
-                if let Err(error) = self.bookmarks.read(cx).save(self.session.vault()) {
-                    self.report(format!("cannot save the bookmarks: {error}"), cx);
+                match self.bookmarks.read(cx).save(self.session.vault()) {
+                    Ok((path, text)) => self.wrote_file(&path, &text, cx),
+                    Err(error) => self.report(format!("cannot save the bookmarks: {error}"), cx),
                 }
                 self.sync_bookmarks(cx);
             }

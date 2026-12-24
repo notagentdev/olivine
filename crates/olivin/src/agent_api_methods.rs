@@ -296,6 +296,7 @@ impl Workspace {
                 TabKind::Kanban(view) => {
                     let view = view.clone();
                     let change = self.session.save_file(path, new_text).map_err(session_err)?;
+                    self.wrote_file(path, new_text, cx);
                     self.set_save_base(&target, new_text);
                     self.update_save_state(&target, |save| save.saved(true));
                     self.reload_kanban(&view, path, new_text, cx);
@@ -305,6 +306,7 @@ impl Workspace {
                 }
                 TabKind::File(_) => {
                     let change = self.session.save_file(path, new_text).map_err(session_err)?;
+                    self.wrote_file(path, new_text, cx);
                     self.reload_file_tabs(path, cx);
                     self.changed(change, cx);
                     self.emit_file_event("file.changed", path);
@@ -321,6 +323,7 @@ impl Workspace {
             }
         }
         let change = self.session.save_file(path, new_text).map_err(session_err)?;
+        self.wrote_file(path, new_text, cx);
         self.discard_passage(path, cx);
         self.changed(change, cx);
         self.emit_file_event("file.changed", path);
@@ -492,6 +495,7 @@ impl Workspace {
             return Err(ApiError::new(ErrorCode::Exists, format!("{path} already exists")));
         }
         let change = self.session.create_new(&path, text).map_err(session_err)?;
+        self.wrote_file(&path, text, cx);
         self.changed(change, cx);
         self.emit_file_event("file.created", &path);
         if open {

@@ -83,6 +83,7 @@ impl Workspace {
             let text = fill(&template, path.stem(), &created, &config.templates);
             match self.session.vault().create_new(&path, &text) {
                 Ok(()) => {
+                    self.wrote_file(&path, &text, cx);
                     return match self.session.apply(&VaultEvent::Changed(path.clone())) {
                         Ok(change) => {
                             self.changed(change, cx);

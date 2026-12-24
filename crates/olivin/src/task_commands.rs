@@ -279,6 +279,7 @@ impl Workspace {
         let text = format!("---\n{yaml}---\n{details}");
         match self.session.create_numbered(folder.as_ref(), stem, "md", &text) {
             Ok((path, change)) => {
+                self.wrote_file(&path, &text, cx);
                 self.changed(change, cx);
                 self.open_path(&path, window, cx);
             }

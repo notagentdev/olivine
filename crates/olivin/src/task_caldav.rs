@@ -602,9 +602,13 @@ impl Workspace {
                 if manual || !synced.skipped.is_empty() {
                     this.report(synced.report("CalDAV sync complete".into()), cx);
                 }
-                for write in synced.writes.into_iter().filter(|w| w.path.extension() == Some("md")) {
-                    this.disk_event(&write.path, cx);
-                    this.saved_document(write.path, write.after, TabWrite::Written, cx);
+                for write in synced.writes {
+                    if write.path.extension() == Some("md") {
+                        this.disk_event(&write.path, cx);
+                        this.saved_document(write.path, write.after, TabWrite::Written, cx);
+                    } else {
+                        this.wrote_file(&write.path, &write.after, cx);
+                    }
                 }
             });
         })

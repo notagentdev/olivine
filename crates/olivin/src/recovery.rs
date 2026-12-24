@@ -347,6 +347,7 @@ impl Workspace {
                 Ok(change) => change,
                 Err(error) => return self.report(format!("Cannot restore {path}: {error}"), cx),
             };
+            self.wrote_file(path, text, cx);
             if let Some((index, canvas)) = index.zip(canvas) {
                 self.set_board_doc(index, canvas, cx);
                 self.set_save_base(&Target::File(path.clone()), text);

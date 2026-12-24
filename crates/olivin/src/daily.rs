@@ -141,6 +141,7 @@ impl Workspace {
                     .unwrap_or_default();
                 match self.session.create_new(&path, &text) {
                     Ok(change) => {
+                        self.wrote_file(&path, &text, cx);
                         self.changed(change, cx);
                         self.open_path(&path, window, cx);
                     }

@@ -145,6 +145,7 @@ impl Workspace {
         }
         match self.session.create_numbered(folder, "Untitled", "md", &text) {
             Ok((path, change)) => {
+                self.wrote_file(&path, &text, cx);
                 self.changed(change, cx);
                 self.open_path(&path, window, cx);
             }

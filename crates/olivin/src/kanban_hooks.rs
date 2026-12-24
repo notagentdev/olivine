@@ -77,8 +77,10 @@ impl Workspace {
     pub(super) fn create_kanban(&mut self, folder: Option<VaultPath>, window: &mut Window, cx: &mut Context<Self>) {
         let folder = folder
             .or_else(|| self.active.and_then(|i| self.tabs.get(i)).and_then(Tab::path).and_then(VaultPath::parent));
-        match self.session.create_numbered(folder.as_ref(), "Untitled Kanban", "md", &codec::new_board()) {
+        let code = codec::new_board();
+        match self.session.create_numbered(folder.as_ref(), "Untitled Kanban", "md", &code) {
             Ok((path, change)) => {
+                self.wrote_file(&path, &code, cx);
                 self.changed(change, cx);
                 self.open_path(&path, window, cx);
             }

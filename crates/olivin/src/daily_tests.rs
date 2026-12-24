@@ -106,6 +106,20 @@ fn today_nested_path_and_template(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_new_daily_note_is_told_to_the_agent_conversations(cx: &mut TestAppContext) {
+    use olivin_agents::AgentKind;
+    fixed_time();
+    let fixture = Fixture::new(&[("note.md", "")]);
+    let (root, cx) = start(cx, &fixture, opening(&fixture));
+    let workspace = workspace(cx, &root);
+    workspace.update_in(cx, |ws, window, cx| ws.new_agent_of_for_test(AgentKind::ClaudeCode, window, cx));
+    command(cx, "Open today's daily note");
+    let told = workspace.read_with(cx, |ws, _| ws.told_files_for_test());
+    assert_eq!(told, [fixture.root.join("2024-01-03.md")], "the new note, told once for the open conversation");
+    TEST_MOMENT.set(None);
+}
+
+#[gpui::test]
 fn today_existing_is_not_changed(cx: &mut TestAppContext) {
     fixed_time();
     let fixture = Fixture::new(&[("2024-01-03.md", "existing")]);
