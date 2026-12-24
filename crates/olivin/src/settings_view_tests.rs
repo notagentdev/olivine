@@ -2201,6 +2201,7 @@ fn agents_rules_add_validate_deduplicate_and_remove(cx: &mut TestAppContext) {
     initial.save_to(&agents.agents_file).expect("save initial");
 
     let view = open_agents_section(cx, &agents);
+    scroll_settings_body(cx, -100.);
 
     // Adding a valid rule by Enter writes it to that list.
     type_in(cx, "agent-rule-0-deny", "files.*(Private/**)");

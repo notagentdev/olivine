@@ -6373,7 +6373,8 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
   with `ctx.ui.confirm("olivine-approval", <JSON of id, tool, input>)`. No answer, a refusal or an error blocks the call.
 - **No message goes out before the extension answered.** After the start the driver asks `get_commands`; only when the
   command `olivine-rights` is there with `source` `extension` are waiting messages sent. Else the turn is `Failed` with
-  "notagent-lite did not load Olivine's approval extension". An `extension_error` fails the turn in the same way.
+  "notagent-lite did not load Olivine's approval extension". An `extension_error` of our own
+  extension (`extensionPath`) fails the turn in the same way.
 - `--no-trust` is a security rule too: settings, hooks and extensions inside a vault are never loaded.
 - Start: `get_state` (`sessionId` is `Started`), `get_commands`, `get_available_models` (`Model::id` is
   `provider/id` split at the first `/`), then the wanted `set_model {provider, modelId}` and the rights: a `prompt` with

@@ -1,7 +1,7 @@
 //! notagent-lite: the pure translation between the JSON lines of its RPC mode and our events and actions.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -467,7 +467,8 @@ impl Driver for Notagent {
         match text(line, "type").as_str() {
             "response" => self.response(line, &mut events, &mut writes),
             "extension_ui_request" => self.ui(line, file, &mut events, &mut writes),
-            "extension_error" => self.fail(&mut events, &mut writes),
+            // Another extension of the user may fail; without ours nothing would ask.
+            "extension_error" if ours(&text(line, "extensionPath")) => self.fail(&mut events, &mut writes),
             "agent_start" => self.failure = None,
             "message_update" => {
                 let update = line.get("assistantMessageEvent").unwrap_or(&Value::Null);
@@ -526,6 +527,11 @@ impl Driver for Notagent {
 
 fn text(value: &Value, key: &str) -> String {
     value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Whether an error names our extension, or none.
+fn ours(path: &str) -> bool {
+    Path::new(path).file_name().is_none_or(|name| name == EXTENSION_FILE)
 }
 
 fn cancelled(id: &str) -> String {

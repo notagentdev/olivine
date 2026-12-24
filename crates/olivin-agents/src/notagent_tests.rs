@@ -313,6 +313,13 @@ fn without_the_extension_the_turn_fails_and_nothing_is_sent() {
 }
 
 #[test]
+fn only_an_error_of_our_extension_counts() {
+    assert!(ours("/data/notagent-ask.mjs"));
+    assert!(ours(""), "an error that names none");
+    assert!(!ours("/home/user/.notagent-lite/agent/extensions/other.mjs"));
+}
+
+#[test]
 fn an_extension_error_fails_the_turn() {
     let error =
         r#"{"type":"extension_error","extensionPath":"/data/notagent-ask.mjs","event":"tool_call","error":"boom"}"#;

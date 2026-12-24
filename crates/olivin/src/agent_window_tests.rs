@@ -306,6 +306,25 @@ fn undo_brings_back_the_note_the_agent_deleted(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_leaves_a_note_that_took_the_place_of_a_deleted_one(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "new"), ("b.md", "keep")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    ask(cx, "Delete a.md");
+    let path = cx.read(|app| ws.read(app).vault_root().join("a.md"));
+    let change = Change { path: path.clone(), before: Some("gone".into()), after: None };
+    script.send(Event::Step { id: "t".into(), step: StepKind::Edit(path) });
+    script.send(Event::StepDone { id: "t".into(), ok: true, change: Some(change) });
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+
+    click(cx, "agent-undo-0");
+    assert_eq!(disk(&fixture, "a.md"), "new");
+    let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
+    assert!(status.contains("not undone: a.md"), "{status}");
+}
+
+#[gpui::test]
 fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (ws, cx, script) = open(cx, &fixture, on());

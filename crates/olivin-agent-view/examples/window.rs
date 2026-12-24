@@ -1,4 +1,5 @@
-//! The agent window in a window of its own: `cargo run -p olivin-agent-view --example window`.
+//! The agent window in a window of its own, without the focus:
+//! `cargo run -p olivin-agent-view --example window -- <panel|tab> <dark|light>`.
 //!
 //! No program starts: the conversation is made here, so a turn that ended with its footer and one that runs with
 //! the approval bar are both there at once.
@@ -15,7 +16,7 @@ use gpui::{
 };
 use olivin_agent_view::{AgentView, Host, StartFn};
 use olivin_agents::{AgentKind, Ask, Change, Conversation, Event, Request, Session, StepKind, TurnEnd};
-use olivin_ui::{Assets, init, theme};
+use olivin_ui::{Assets, ThemeMode, init, set_theme_mode, theme};
 
 struct Demo {
     view: Entity<AgentView>,
@@ -129,19 +130,28 @@ fn main() {
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         init(cx);
         olivin_editor::init(cx);
+        let has = |word: &str| std::env::args().skip(1).any(|argument| argument == word);
+        let tab = !has("panel");
+        set_theme_mode(if has("light") { ThemeMode::Light } else { ThemeMode::Dark }, cx);
         let folder = std::env::current_dir().unwrap_or_default();
+        let agents = AgentKind::ALL.into_iter().map(|kind| (kind, folder.join(kind.id()))).collect();
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(820.), px(900.)), cx))),
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(if tab { 1100. } else { 440. }), px(900.)),
+                cx,
+            ))),
             titlebar: Some(TitlebarOptions { title: Some("Olivine agent window".into()), ..Default::default() }),
+            focus: false,
             ..Default::default()
         };
         let opened = cx.open_window(options, move |window, cx| {
-            let mut host = Host::new(folder.clone(), folder.join(".agent-window"), Vec::new());
+            let mut host = Host::new(folder.clone(), folder.join(".agent-window"), agents);
             host.start = scripted_start();
             let folder = folder.clone();
             let view = cx.new(|cx| {
                 let mut view = AgentView::new(conversation(&folder), host, window, cx);
-                view.set_tab(true, cx);
+                view.set_tab(tab, cx);
                 view
             });
             cx.new(|_| Demo { view })
