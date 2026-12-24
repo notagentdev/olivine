@@ -6351,7 +6351,8 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
   once: `mcpServer/elicitation/request` with `{"action": "decline"}`, the rest with a JSON-RPC error. None may hang.
   `serverRequest/resolved` for a request that is still open is `Withdrawn`.
 - Items: `commandExecution` (`Run`; one whose `commandActions` are all `read` or `search` is `Read` or `Search`),
-  `fileChange` (one step per file: `Edit`, `Write` for `add`), `webSearch` (`Web`), `mcpToolCall` and others (`Other`).
+  `fileChange` (one step per file: `Edit`, `Write` for `add`), `webSearch` (`Web`), `imageView` (`Read`), `mcpToolCall`,
+  `dynamicToolCall`, `imageGeneration` and `collabAgentToolCall` (`Other`); every other item is no step.
   `status` `completed` is ok; `declined` and `failed` are not. `reasoning`, `userMessage` and `agentMessage` are no steps.
 - `fileChange.changes[]`: `kind.type` `add` (`diff` is the whole text), `delete`, `update` (`diff` is unified hunks,
   `move_path`). The text before is read at `item/started`, before the program writes; the text after is the hunks

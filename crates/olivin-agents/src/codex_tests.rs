@@ -593,7 +593,7 @@ fn steps_of_every_kind_of_item() {
     let step = |kind: StepKind| vec![Event::Step { id: "i".into(), step: kind }];
     assert_eq!(item(r#"{"type":"webSearch","id":"i","query":"rust"}"#), step(StepKind::Web("rust".into())));
     assert_eq!(item(r#"{"type":"mcpToolCall","id":"i","server":"s","tool":"t"}"#), step(StepKind::Other("t".into())));
-    assert_eq!(item(r#"{"type":"plan","id":"i"}"#), step(StepKind::Other("plan".into())));
+    assert_eq!(item(r#"{"type":"plan","id":"i"}"#), vec![], "what the program does for itself");
     let read = r#"{"type":"commandExecution","id":"i","command":"cat a","commandActions":[{"type":"read","command":"cat a","name":"a","path":"/v/a"}]}"#;
     assert_eq!(item(read), step(StepKind::Read("/v/a".into())));
     let search = r#"{"type":"commandExecution","id":"i","command":"rg x","commandActions":[{"type":"search","command":"rg x","query":"x"},{"type":"read","command":"cat a","name":"a","path":"/v/a"}]}"#;

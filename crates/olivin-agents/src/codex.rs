@@ -415,8 +415,6 @@ impl Codex {
                 }
                 return;
             }
-            "reasoning" | "userMessage" => return,
-            "commandExecution" => command_step(item),
             "fileChange" => {
                 let files = files_of(item, file);
                 for (index, file) in files.iter().enumerate() {
@@ -427,9 +425,10 @@ impl Codex {
                 self.changes.insert(id, files);
                 return;
             }
-            "webSearch" => StepKind::Web(text(item, "query")),
-            "mcpToolCall" | "dynamicToolCall" => StepKind::Other(text(item, "tool")),
-            other => StepKind::Other(other.to_owned()),
+            _ => match plain_step(item) {
+                Some(step) => step,
+                None => return,
+            },
         };
         out.events.push(Event::Step { id, step });
     }
@@ -438,7 +437,6 @@ impl Codex {
         let id = text(item, "id");
         let ok = !matches!(text(item, "status").as_str(), "declined" | "failed");
         match text(item, "type").as_str() {
-            "agentMessage" | "reasoning" | "userMessage" => {}
             "fileChange" => {
                 let files = self.changes.remove(&id).unwrap_or_else(|| files_of(item, &|_: &Path| None));
                 for (index, file) in files.iter().enumerate() {
@@ -446,7 +444,8 @@ impl Codex {
                     out.events.push(Event::StepDone { id: step_id(&id, index), ok, change });
                 }
             }
-            _ => out.events.push(Event::StepDone { id, ok, change: None }),
+            _ if plain_step(item).is_some() => out.events.push(Event::StepDone { id, ok, change: None }),
+            _ => {}
         }
     }
 }
@@ -545,6 +544,19 @@ fn id_text(id: &Value) -> String {
 /// The first file of a change keeps the id of its item, so that the request names a step.
 fn step_id(item: &str, index: usize) -> String {
     if index == 0 { item.to_owned() } else { format!("{item}#{index}") }
+}
+
+/// The step of an item that is no message and no file change; `None` for what the program does for itself.
+fn plain_step(item: &Value) -> Option<StepKind> {
+    Some(match text(item, "type").as_str() {
+        "commandExecution" => command_step(item),
+        "webSearch" => StepKind::Web(text(item, "query")),
+        "mcpToolCall" | "dynamicToolCall" => StepKind::Other(text(item, "tool")),
+        "imageView" => StepKind::Read(PathBuf::from(text(item, "path"))),
+        "imageGeneration" => StepKind::Other("image generation".to_owned()),
+        "collabAgentToolCall" => StepKind::Other("a helper".to_owned()),
+        _ => return None,
+    })
 }
 
 fn command_step(item: &Value) -> StepKind {
