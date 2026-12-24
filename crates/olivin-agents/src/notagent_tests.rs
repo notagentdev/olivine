@@ -1,14 +1,1010 @@
+use std::collections::HashMap;
+use std::path::Path;
+
 use super::*;
 
-#[test]
-fn resources_of_a_vault_are_never_trusted() {
-    let options = StartOptions {
+const RECORDING: &str = include_str!("notagent-stream.jsonl");
+
+fn options() -> StartOptions {
+    StartOptions {
         program: "/bin/notagent-lite".into(),
         folder: "/vault".into(),
         data: std::env::temp_dir(),
         model: None,
         rights: Rights::AskFirst,
         resume: None,
+    }
+}
+
+type Files = HashMap<PathBuf, String>;
+
+fn feed(driver: &mut Notagent, line: &str, files: &Files) -> (Vec<Event>, Vec<String>) {
+    let value: Value = serde_json::from_str(line).expect("json");
+    driver.read(&value, &|path: &Path| files.get(path).cloned())
+}
+
+fn commands(source: &str, success: bool) -> String {
+    json!({"type": "response", "id": "2", "command": "get_commands", "success": success,
+        "data": {"commands": [{"name": "olivine-rights", "description": "x", "source": source}]}})
+    .to_string()
+}
+
+/// A driver whose extension is confirmed. The lines of the start are returned too.
+fn ready(options: Option<StartOptions>) -> (Notagent, Vec<String>) {
+    let mut driver = Notagent::new(options);
+    assert_eq!(driver.open().len(), 3);
+    let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    assert!(events.is_empty());
+    (driver, writes)
+}
+
+fn json_of(line: &str) -> Value {
+    serde_json::from_str(line).expect("json")
+}
+
+fn without_id(line: &str) -> Value {
+    let mut value = json_of(line);
+    value.as_object_mut().expect("object").remove("id");
+    value
+}
+
+fn kind(line: &str) -> String {
+    json_of(line)["type"].as_str().unwrap_or_default().to_owned()
+}
+
+/// Replays the recording: what we write is checked against the "> " lines, the "< " lines give the events.
+fn replay() -> Vec<Event> {
+    let mut files = Files::new();
+    let mut driver = Notagent::new(None);
+    let mut events = Vec::new();
+    for line in RECORDING.lines() {
+        let (direction, body) = line.split_at(2);
+        let value = json_of(body);
+        let kind = value["type"].as_str().unwrap_or_default();
+        if direction == "> " {
+            let lines = match kind {
+                "get_state" => {
+                    // A new process; the first two were recorded before `get_commands` was asked.
+                    driver = Notagent::new(Some(options()));
+                    files.insert("/vault/note.md".into(), "# Note\n\nOne line.\n".into());
+                    assert_eq!(
+                        driver.open().iter().map(|line| self::kind(line)).collect::<Vec<_>>(),
+                        ["get_state", "get_commands", "get_available_models"]
+                    );
+                    let (events, writes) = feed(&mut driver, &commands("extension", true), &files);
+                    assert!(events.is_empty());
+                    assert_eq!(writes.len(), 1, "the rights, no model");
+                    assert_eq!(without_id(&writes[0]), json!({"type": "prompt", "message": "/olivine-rights ask"}));
+                    continue;
+                }
+                "prompt" => {
+                    let message = value["message"].as_str().expect("message");
+                    match message.strip_prefix("/olivine-rights ") {
+                        Some(rights) => {
+                            driver.set_rights(if rights == "edit" { Rights::EditFreely } else { Rights::AskFirst })
+                        }
+                        None => driver.user(message),
+                    }
+                }
+                "abort" => driver.stop(),
+                "set_model" => {
+                    let model =
+                        format!("{}/{}", value["provider"].as_str().unwrap(), value["modelId"].as_str().unwrap());
+                    driver.set_model(Some(&model))
+                }
+                "extension_ui_response" => {
+                    let id = value["id"].as_str().expect("id");
+                    driver.answer(id, if value["confirmed"] == true { Answer::Allow } else { Answer::Deny })
+                }
+                _ => continue,
+            };
+            assert_eq!(lines.len(), 1, "{body}");
+            assert_eq!(without_id(&lines[0]), without_id(body), "{body}");
+            continue;
+        }
+        match (kind, value["toolCallId"].as_str().unwrap_or_default()) {
+            ("tool_execution_end", "id-41|id-42") => {
+                drop(files.insert("/vault/note.md".into(), "# Note\n\nOne line.\nTwo lines.\n".into()))
+            }
+            ("tool_execution_end", "id-47|id-48") => {
+                drop(files.insert("/vault/note.md".into(), "# Note\n\nOne line.\nTwo lines.\nFree.\n".into()))
+            }
+            ("tool_execution_end", "id-50|id-51") => drop(files.insert("/vault/new.md".into(), "a\nb\n".into())),
+            _ => {}
+        }
+        let (out, writes) = feed(&mut driver, body, &files);
+        if kind == "agent_settled" {
+            assert_eq!(writes.iter().map(|line| self::kind(line)).collect::<Vec<_>>(), ["get_session_stats"]);
+        }
+        events.extend(out);
+    }
+    events
+}
+
+#[test]
+fn the_recording_gives_the_expected_events() {
+    let events = replay();
+    let only = |pick: fn(&Event) -> bool| events.iter().filter(|event| pick(event)).cloned().collect::<Vec<_>>();
+
+    let models = only(|event| matches!(event, Event::Models(_)));
+    assert_eq!(models.len(), 3);
+    let Some(Event::Models(list)) = models.first() else { panic!("models") };
+    assert_eq!(list.len(), 16);
+    assert_eq!(list[8], Model { id: "openai-codex/gpt-6-astra".into(), name: "GPT-6 Astra".into() });
+    assert_eq!(
+        only(|event| matches!(event, Event::Started { .. })),
+        ["id-38", "id-49", "id-49"].map(|session| Event::Started { session: session.into() }).to_vec()
+    );
+    use TurnEnd::*;
+    assert_eq!(
+        only(|event| matches!(event, Event::TurnEnded(_))),
+        [Done, Done, Done, Stopped, Done, Done, Done, Done, Done].map(Event::TurnEnded).to_vec()
+    );
+    assert_eq!(
+        only(|event| matches!(event, Event::Context { .. })),
+        vec![Event::Context { percent: 1 }, Event::Context { percent: 1 }, Event::Context { percent: 1 }]
+    );
+    let text: String =
+        events.iter().filter_map(|event| if let Event::Text(t) = event { Some(t.as_str()) } else { None }).collect();
+    assert!(text.starts_with("done.refused.done."), "{text}");
+    assert!(text.contains("five") && text.ends_with("new.md"), "{text}");
+
+    let request = |id: &str| {
+        events.iter().find_map(|event| match event {
+            Event::Asks(request) if request.id == id => Some(request.clone()),
+            _ => None,
+        })
     };
-    assert!(args(&options).expect("arguments").contains(&"--no-trust".to_owned()));
+    let note = "# Note\n\nOne line.\n";
+    assert_eq!(
+        request("id-43"),
+        Some(Request {
+            id: "id-43".into(),
+            step: Some("id-41|id-42".into()),
+            ask: Ask::Change(Change {
+                path: "/vault/note.md".into(),
+                before: Some(note.into()),
+                after: Some("# Note\n\nOne line.\nTwo lines.\n".into()),
+            }),
+        })
+    );
+    assert!(matches!(request("id-46"), Some(Request { ask: Ask::Change(_), .. })));
+    assert_eq!(
+        request("id-52").map(|request| request.ask),
+        Some(Ask::Change(Change { path: "/vault/new.md".into(), before: None, after: Some("a\nb\n".into()) }))
+    );
+    assert_eq!(
+        request("id-55").map(|request| request.ask),
+        Some(Ask::Run { command: "ls".into(), note: String::new() })
+    );
+    assert_eq!(
+        request("id-58").map(|request| request.ask),
+        Some(Ask::Run { command: "rm old.md".into(), note: String::new() })
+    );
+    assert_eq!(events.iter().filter(|event| matches!(event, Event::Asks(_))).count(), 5);
+
+    let done = |id: &str| {
+        events.iter().find_map(|event| match event {
+            Event::StepDone { id: done, ok, change } if done == id => Some((*ok, change.clone())),
+            _ => None,
+        })
+    };
+    assert_eq!(done("id-39|id-40"), Some((true, None)), "a read has no change");
+    assert_eq!(
+        done("id-41|id-42"),
+        Some((
+            true,
+            Some(Change {
+                path: "/vault/note.md".into(),
+                before: Some(note.into()),
+                after: Some("# Note\n\nOne line.\nTwo lines.\n".into()),
+            })
+        ))
+    );
+    assert_eq!(done("id-44|id-45"), Some((false, None)), "the refusal");
+    assert_eq!(
+        done("id-47|id-48"),
+        Some((
+            true,
+            Some(Change {
+                path: "/vault/note.md".into(),
+                before: Some("# Note\n\nOne line.\nTwo lines.\n".into()),
+                after: Some("# Note\n\nOne line.\nTwo lines.\nFree.\n".into()),
+            })
+        )),
+        "edit freely: no request, a change"
+    );
+    assert_eq!(
+        done("id-50|id-51"),
+        Some((true, Some(Change { path: "/vault/new.md".into(), before: None, after: Some("a\nb\n".into()) })))
+    );
+    assert_eq!(done("id-53|id-54"), Some((true, None)), "a command has no change");
+    assert_eq!(done("id-56|id-57"), Some((false, None)));
+    let step = |id: &str| {
+        events.iter().find_map(|event| match event {
+            Event::Step { id: found, step } if found == id => Some(step.clone()),
+            _ => None,
+        })
+    };
+    assert_eq!(step("id-39|id-40"), Some(StepKind::Read("/vault/note.md".into())));
+    assert_eq!(step("id-41|id-42"), Some(StepKind::Edit("/vault/note.md".into())));
+    assert_eq!(step("id-50|id-51"), Some(StepKind::Write("/vault/new.md".into())));
+    assert_eq!(step("id-53|id-54"), Some(StepKind::Run("ls".into())));
+    assert!(events.iter().all(|event| !matches!(event, Event::Withdrawn { .. })), "every request was answered");
+}
+
+#[test]
+fn no_message_leaves_before_the_extension_is_confirmed() {
+    let mut driver = Notagent::new(Some(StartOptions {
+        model: Some("openai-codex/gpt-6-luna".into()),
+        rights: Rights::EditFreely,
+        ..options()
+    }));
+    let start = driver.open();
+    assert_eq!(
+        start.iter().map(|line| kind(line)).collect::<Vec<_>>(),
+        ["get_state", "get_commands", "get_available_models"]
+    );
+    assert!(driver.user("one").is_empty());
+    assert!(driver.set_rights(Rights::EditFreely).is_empty());
+    assert!(driver.set_model(Some("openai-codex/gpt-6-luna")).is_empty());
+    assert!(driver.user("two").is_empty());
+    let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    assert!(events.is_empty());
+    let sent: Vec<Value> = writes.iter().map(|line| without_id(line)).collect();
+    assert_eq!(
+        sent,
+        vec![
+            json!({"type": "set_model", "provider": "openai-codex", "modelId": "gpt-6-luna"}),
+            json!({"type": "prompt", "message": "/olivine-rights edit"}),
+            json!({"type": "prompt", "message": "one"}),
+            json!({"type": "prompt", "message": "two"}),
+        ]
+    );
+    // After the check it goes out at once, and a command of the program cannot be named.
+    assert_eq!(without_id(&driver.user("/quit")[0]), json!({"type": "prompt", "message": " /quit"}));
+    assert_eq!(without_id(&driver.user("fine")[0]), json!({"type": "prompt", "message": "fine"}));
+}
+
+#[test]
+fn a_scripted_session_has_the_folder_no_model_and_asks_first() {
+    let mut driver = Notagent::new(None);
+    assert_eq!(driver.folder, Path::new("/vault"));
+    assert_eq!(driver.model, None);
+    assert_eq!(driver.rights, Rights::AskFirst);
+    assert_eq!(driver.open().len(), 3);
+    assert!(driver.user("hi").is_empty(), "the check is the same");
+    let (_, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    let sent: Vec<Value> = writes.iter().map(|line| without_id(line)).collect();
+    assert_eq!(
+        sent,
+        vec![json!({"type": "prompt", "message": "/olivine-rights ask"}), json!({"type": "prompt", "message": "hi"})]
+    );
+}
+
+#[test]
+fn without_the_extension_the_turn_fails_and_nothing_is_sent() {
+    let missing =
+        json!({"type": "response", "id": "2", "command": "get_commands", "success": true, "data": {"commands": []}})
+            .to_string();
+    let failed =
+        json!({"type": "response", "id": "2", "command": "get_commands", "success": false, "error": "no"}).to_string();
+    for answer in [missing, commands("prompt", true), commands("skill", true), failed] {
+        let mut driver = Notagent::new(None);
+        driver.open();
+        assert!(driver.user("hi").is_empty());
+        let (events, writes) = feed(&mut driver, &answer, &Files::new());
+        assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))], "{answer}");
+        assert!(writes.is_empty(), "no message, no rights: {writes:?}");
+        // The next message is refused the same way, and still nothing is sent.
+        let lines = driver.user("again");
+        assert_eq!(lines.iter().map(|line| kind(line)).collect::<Vec<_>>(), ["get_state"]);
+        let id = json_of(&lines[0])["id"].as_str().expect("id").to_owned();
+        let state =
+            json!({"type": "response", "id": id, "command": "get_state", "success": true, "data": {"sessionId": "s"}});
+        let (events, writes) = feed(&mut driver, &state.to_string(), &Files::new());
+        assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))]);
+        assert!(writes.is_empty());
+    }
+    // No message was waiting: no turn to end.
+    let mut driver = Notagent::new(None);
+    driver.open();
+    assert!(feed(&mut driver, &commands("prompt", true), &Files::new()).0.is_empty());
+}
+
+#[test]
+fn an_extension_error_fails_the_turn() {
+    let error =
+        r#"{"type":"extension_error","extensionPath":"/data/notagent-ask.mjs","event":"tool_call","error":"boom"}"#;
+    // Before the check, with a message waiting.
+    let mut driver = Notagent::new(None);
+    driver.open();
+    driver.user("hi");
+    let (events, writes) = feed(&mut driver, error, &Files::new());
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))]);
+    assert!(writes.is_empty());
+    assert!(
+        feed(&mut driver, &commands("extension", true), &Files::new()).1.is_empty(),
+        "a late answer changes nothing"
+    );
+    // During a turn: the program is told to stop, and its end of turn is not ours.
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let (events, writes) = feed(&mut driver, error, &Files::new());
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Failed(NOT_LOADED.into()))]);
+    assert_eq!(writes.iter().map(|line| kind(line)).collect::<Vec<_>>(), ["abort"]);
+    assert_eq!(
+        feed(&mut driver, r#"{"type":"agent_settled","aborted":true}"#, &Files::new()),
+        (Vec::new(), Vec::new())
+    );
+    assert_eq!(driver.user("again").iter().map(|line| kind(line)).collect::<Vec<_>>(), ["get_state"]);
+}
+
+#[test]
+fn every_kind_of_extension_ui_request() {
+    let (mut driver, _) = ready(None);
+    let files = Files::new();
+    let ask = |driver: &mut Notagent, request: Value| feed(driver, &request.to_string(), &files);
+
+    // confirm of ours: tested in the recording; here a call that is neither a change nor a command.
+    let message = json!({"id": "t1", "tool": "mcp_tool", "input": {"a": 1}}).to_string();
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u1", "method": "confirm", "title": APPROVAL, "message": message}),
+    );
+    assert_eq!(
+        events,
+        vec![Event::Asks(Request {
+            id: "u1".into(),
+            step: Some("t1".into()),
+            ask: Ask::Other { name: "mcp_tool".into(), detail: "{\n  \"a\": 1\n}".into() },
+        })]
+    );
+    assert_eq!(
+        without_id(&driver.answer("u1", Answer::Allow)[0]),
+        json!({"type": "extension_ui_response", "confirmed": true})
+    );
+    assert!(driver.answer("u1", Answer::Allow).is_empty(), "answered once");
+
+    // A command, with the note.
+    let message = json!({"id": "t2", "tool": "bash", "input": {"command": "ls", "description": "List"}}).to_string();
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u2", "method": "confirm", "title": APPROVAL, "message": message}),
+    );
+    assert_eq!(
+        events,
+        vec![Event::Asks(Request {
+            id: "u2".into(),
+            step: Some("t2".into()),
+            ask: Ask::Run { command: "ls".into(), note: "List".into() },
+        })]
+    );
+    assert_eq!(
+        without_id(&driver.answer("u2", Answer::Deny)[0]),
+        json!({"type": "extension_ui_response", "confirmed": false})
+    );
+
+    // A message that is no JSON: shown as it is.
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u3", "method": "confirm", "title": APPROVAL, "message": "plain"}),
+    );
+    assert_eq!(
+        events,
+        vec![Event::Asks(Request {
+            id: "u3".into(),
+            step: None,
+            ask: Ask::Other { name: APPROVAL.into(), detail: "plain".into() }
+        })]
+    );
+    driver.answer("u3", Answer::Deny);
+
+    // Another confirm: `Other`; only "Allow" confirms, an answer of questions does not.
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u4", "method": "confirm", "title": "Sure?", "message": "Delete it"}),
+    );
+    assert_eq!(
+        events,
+        vec![Event::Asks(Request {
+            id: "u4".into(),
+            step: None,
+            ask: Ask::Other { name: "Sure?".into(), detail: "Delete it".into() }
+        })]
+    );
+    assert_eq!(
+        without_id(&driver.answer("u4", Answer::Answers(vec![vec!["x".into()]]))[0]),
+        json!({"type": "extension_ui_response", "confirmed": false})
+    );
+
+    // select: questions, answered with the label.
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u5", "method": "select", "title": "Which?", "options": ["Tea", "Coffee"]}),
+    );
+    let question = Question {
+        text: "Which?".into(),
+        header: String::new(),
+        options: ["Tea", "Coffee"]
+            .map(|label| QuestionOption { label: label.into(), description: String::new() })
+            .to_vec(),
+        many: false,
+    };
+    assert_eq!(events, vec![Event::Asks(Request { id: "u5".into(), step: None, ask: Ask::Questions(vec![question]) })]);
+    assert_eq!(
+        without_id(&driver.answer("u5", Answer::Answers(vec![vec!["Coffee".into()]]))[0]),
+        json!({"type": "extension_ui_response", "value": "Coffee"})
+    );
+
+    // input: a question without options.
+    let (events, _) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u6", "method": "input", "title": "Name?", "placeholder": "a name"}),
+    );
+    let question = Question { text: "Name?".into(), header: "a name".into(), options: Vec::new(), many: false };
+    assert_eq!(events, vec![Event::Asks(Request { id: "u6".into(), step: None, ask: Ask::Questions(vec![question]) })]);
+    assert_eq!(
+        without_id(&driver.answer("u6", Answer::Deny)[0]),
+        json!({"type": "extension_ui_response", "cancelled": true})
+    );
+    ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u7", "method": "select", "title": "Which?", "options": []}),
+    );
+    assert_eq!(
+        without_id(&driver.answer("u7", Answer::Answers(vec![Vec::new()]))[0]),
+        json!({"type": "extension_ui_response", "cancelled": true})
+    );
+
+    // editor: cancelled at once, no request.
+    let (events, writes) =
+        ask(&mut driver, json!({"type": "extension_ui_request", "id": "u8", "method": "editor", "title": "Edit"}));
+    assert!(events.is_empty());
+    assert_eq!(
+        writes.iter().map(|line| json_of(line)).collect::<Vec<_>>(),
+        vec![json!({"type": "extension_ui_response", "id": "u8", "cancelled": true})]
+    );
+
+    // The methods without an answer, an unknown one, and one without an id are passed over.
+    for method in ["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "mystery"] {
+        let (events, writes) =
+            ask(&mut driver, json!({"type": "extension_ui_request", "id": "n", "method": method, "message": "x"}));
+        assert!((events, writes) == (Vec::new(), Vec::new()), "{method}");
+    }
+    assert_eq!(
+        ask(&mut driver, json!({"type": "extension_ui_request", "method": "confirm", "title": "x"})),
+        (Vec::new(), Vec::new())
+    );
+}
+
+#[test]
+fn edits_are_applied_as_the_program_does() {
+    let note = "# Note\n\nOne line.\nTwo lines.\n";
+    let mut files = Files::new();
+    files.insert("/vault/note.md".into(), note.into());
+    let (mut driver, _) = ready(None);
+    let mut request = |id: &str, tool: &str, input: Value, files: &Files| {
+        let message = json!({"id": id, "tool": tool, "input": input}).to_string();
+        let line = json!({"type": "extension_ui_request", "id": format!("u-{id}"), "method": "confirm", "title": APPROVAL, "message": message});
+        match feed(&mut driver, &line.to_string(), files).0.pop() {
+            Some(Event::Asks(request)) => request.ask,
+            other => panic!("{other:?}"),
+        }
+    };
+    let edit = |edits: Value| json!({"path": "note.md", "edits": edits});
+    let change = |after: &str| {
+        Ask::Change(Change { path: "/vault/note.md".into(), before: Some(note.into()), after: Some(after.into()) })
+    };
+
+    // Two edits, both found in the original, in any order.
+    let two = edit(json!([{"oldText": "Two lines.", "newText": "2"}, {"oldText": "# Note", "newText": "# N"}]));
+    assert_eq!(request("a", "edit", two, &files), change("# N\n\nOne line.\n2\n"));
+    // An edit does not see the text another one wrote.
+    let chained =
+        edit(json!([{"oldText": "One line.", "newText": "Two lines."}, {"oldText": "Two lines.", "newText": "x"}]));
+    assert_eq!(request("b", "edit", chained, &files), change("# Note\n\nTwo lines.\nx\n"));
+    // Not found, found twice, empty, overlapping, no `edits`, wrong types: no change, the raw input.
+    let wrong = [
+        edit(json!([{"oldText": "Three", "newText": "x"}])),
+        edit(json!([{"oldText": "line", "newText": "x"}])),
+        edit(json!([{"oldText": "", "newText": "x"}])),
+        edit(json!([{"oldText": "One line.\nTwo", "newText": "x"}, {"oldText": "Two lines.", "newText": "y"}])),
+        edit(json!([])),
+        json!({"path": "note.md", "oldText": "One", "newText": "x"}),
+        edit(json!([{"oldText": 1, "newText": "x"}])),
+        json!({"path": "missing.md", "edits": [{"oldText": "a", "newText": "b"}]}),
+        json!({"edits": [{"oldText": "One", "newText": "x"}]}),
+    ];
+    for (index, input) in wrong.into_iter().enumerate() {
+        let ask = request(&format!("w{index}"), "edit", input.clone(), &files);
+        let Ask::Other { name, detail } = ask else { panic!("{input}") };
+        assert_eq!(name, "edit");
+        assert_eq!(json_of(&detail), input, "the raw input");
+    }
+    // The line endings of the file stay.
+    files.insert("/vault/crlf.md".into(), "a\r\nb\r\n".into());
+    let crlf = json!({"path": "crlf.md", "edits": [{"oldText": "a\nb", "newText": "a\nc"}]});
+    assert_eq!(
+        request("c", "edit", crlf, &files),
+        Ask::Change(Change {
+            path: "/vault/crlf.md".into(),
+            before: Some("a\r\nb\r\n".into()),
+            after: Some("a\r\nc\r\n".into())
+        })
+    );
+    // `write`: the whole text, over a file or as a new one.
+    let write = json!({"path": "note.md", "content": "x\n"});
+    assert_eq!(
+        request("d", "write", write, &files),
+        Ask::Change(Change { path: "/vault/note.md".into(), before: Some(note.into()), after: Some("x\n".into()) })
+    );
+    let new = json!({"path": "sub/new.md", "content": "y\n"});
+    assert_eq!(
+        request("e", "write", new, &files),
+        Ask::Change(Change { path: "/vault/sub/new.md".into(), before: None, after: Some("y\n".into()) })
+    );
+    assert!(matches!(request("f", "write", json!({"path": "x.md"}), &files), Ask::Other { .. }), "no content");
+}
+
+#[test]
+fn the_files_a_line_names_for_a_change() {
+    let (mut driver, _) = ready(None);
+    let start = json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "edit", "args": {"path": "a/n.md", "edits": []}});
+    assert_eq!(driver.files(&start), vec![PathBuf::from("/vault/a/n.md")]);
+    let read =
+        json!({"type": "tool_execution_start", "toolCallId": "c0", "toolName": "read", "args": {"path": "n.md"}});
+    assert!(driver.files(&read).is_empty());
+    let mut files = Files::new();
+    files.insert("/vault/a/n.md".into(), "x".into());
+    feed(&mut driver, &start.to_string(), &files);
+    let end =
+        json!({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "edit", "result": {}, "isError": false});
+    assert_eq!(driver.files(&end), vec![PathBuf::from("/vault/a/n.md")]);
+    let message = json!({"id": "c2", "tool": "write", "input": {"path": "b.md", "content": ""}}).to_string();
+    let ask =
+        json!({"type": "extension_ui_request", "id": "u", "method": "confirm", "title": APPROVAL, "message": message});
+    assert_eq!(driver.files(&ask), vec![PathBuf::from("/vault/b.md")]);
+    assert!(driver.files(&json!({"type": "agent_settled"})).is_empty());
+}
+
+#[test]
+fn the_end_of_a_turn() {
+    let (mut driver, _) = ready(None);
+    let files = Files::new();
+    let run = |driver: &mut Notagent, lines: &[&str]| -> Vec<Event> {
+        lines.iter().flat_map(|text| feed(driver, text, &files).0).collect()
+    };
+    let settled = r#"{"type":"agent_settled","aborted":false}"#;
+    let error = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"429 too many","content":[]}}"#;
+
+    // A text block after an earlier text starts a paragraph.
+    driver.user("go");
+    let events = run(
+        &mut driver,
+        &[
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}"#,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"a"}}"#,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":""}}"#,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":1}}"#,
+            r#"{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":1,"delta":"b"}}"#,
+            settled,
+        ],
+    );
+    assert_eq!(
+        events,
+        vec![Event::Text("a".into()), Event::TextBreak, Event::Text("b".into()), Event::TurnEnded(TurnEnd::Done)]
+    );
+    // The paragraph break is per turn.
+    driver.user("again");
+    assert_eq!(
+        run(&mut driver, &[r#"{"type":"message_update","assistantMessageEvent":{"type":"text_start"}}"#]),
+        Vec::new()
+    );
+
+    // The last message ended in an error: failed, with its text.
+    assert_eq!(run(&mut driver, &[error, settled]), vec![Event::TurnEnded(TurnEnd::Failed("429 too many".into()))]);
+    // An error that a later message made good is none.
+    driver.user("retry");
+    let good = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}"#;
+    assert_eq!(run(&mut driver, &[error, good, settled]), vec![Event::TurnEnded(TurnEnd::Done)]);
+    // Without `errorMessage` the text of the message; the other places the message comes in.
+    driver.user("again");
+    let said = r#"{"type":"turn_end","message":{"role":"assistant","stopReason":"error","content":[{"type":"text","text":" Overloaded "}]}}"#;
+    assert_eq!(run(&mut driver, &[said, settled]), vec![Event::TurnEnded(TurnEnd::Failed("Overloaded".into()))]);
+    driver.user("again");
+    let end = r#"{"type":"agent_end","messages":[{"role":"user"},{"role":"assistant","stopReason":"error"}],"willRetry":false}"#;
+    assert_eq!(run(&mut driver, &[end, settled]), vec![Event::TurnEnded(TurnEnd::Failed("The turn failed".into()))]);
+    driver.user("again");
+    let update = r#"{"type":"message_update","assistantMessageEvent":{"type":"error","reason":"error","error":{"role":"assistant","stopReason":"error","errorMessage":"down"}}}"#;
+    assert_eq!(run(&mut driver, &[update, settled]), vec![Event::TurnEnded(TurnEnd::Failed("down".into()))]);
+
+    // A new run forgets the error of the one before.
+    driver.user("again");
+    assert_eq!(run(&mut driver, &[error, r#"{"type":"agent_start"}"#, settled]), vec![Event::TurnEnded(TurnEnd::Done)]);
+
+    // Stop: `abort`, the turn is stopped, also when the last message was the error of the abort.
+    driver.user("long");
+    assert_eq!(driver.stop().iter().map(|line| kind(line)).collect::<Vec<_>>(), ["abort"]);
+    assert_eq!(run(&mut driver, &[error, settled]), vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    driver.user("long");
+    assert_eq!(
+        run(&mut driver, &[r#"{"type":"agent_settled","aborted":true}"#]),
+        vec![Event::TurnEnded(TurnEnd::Stopped)]
+    );
+    // The flag of a stop is forgotten with the next message.
+    driver.stop();
+    driver.user("next");
+    assert_eq!(run(&mut driver, &[error, settled]), vec![Event::TurnEnded(TurnEnd::Failed("429 too many".into()))]);
+}
+
+#[test]
+fn the_context_is_asked_after_every_turn_and_answered() {
+    let (mut driver, _) = ready(None);
+    let (events, writes) = feed(&mut driver, r#"{"type":"agent_settled","aborted":false}"#, &Files::new());
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert_eq!(writes.iter().map(|line| kind(line)).collect::<Vec<_>>(), ["get_session_stats"]);
+    for (percent, shown) in [(38.4, 38), (150.0, 100), (0.4, 0)] {
+        let stats = json!({"type": "response", "id": "9", "command": "get_session_stats", "success": true, "data": {"contextUsage": {"tokens": 1, "contextWindow": 2, "percent": percent}}});
+        let events = feed(&mut driver, &stats.to_string(), &Files::new()).0;
+        assert_eq!(events, vec![Event::Context { percent: shown }]);
+    }
+    let none = r#"{"type":"response","id":"9","command":"get_session_stats","success":true,"data":{"contextUsage":{"tokens":null,"contextWindow":2,"percent":null}}}"#;
+    assert!(feed(&mut driver, none, &Files::new()).0.is_empty());
+}
+
+#[test]
+fn a_failed_prompt_ends_the_turn() {
+    let (mut driver, _) = ready(None);
+    let lines = driver.user("hi");
+    let id = json_of(&lines[0])["id"].as_str().expect("id").to_owned();
+    let failed =
+        json!({"type": "response", "id": id, "command": "prompt", "success": false, "error": "No model selected"});
+    assert_eq!(
+        feed(&mut driver, &failed.to_string(), &Files::new()).0,
+        vec![Event::TurnEnded(TurnEnd::Failed("No model selected".into()))]
+    );
+    // The same answer to the rights or to a stray id is not the end of a turn.
+    let rights = driver.set_rights(Rights::EditFreely);
+    let id = json_of(&rights[0])["id"].as_str().expect("id").to_owned();
+    let failed = json!({"type": "response", "id": id, "command": "prompt", "success": false, "error": "x"});
+    assert!(feed(&mut driver, &failed.to_string(), &Files::new()).0.is_empty());
+}
+
+#[test]
+fn model_and_rights_while_it_runs() {
+    let (mut driver, writes) = ready(Some(StartOptions { model: Some(String::new()), ..options() }));
+    assert_eq!(
+        writes.iter().map(|line| without_id(line)).collect::<Vec<_>>(),
+        vec![json!({"type": "prompt", "message": "/olivine-rights ask"})]
+    );
+    let state = r#"{"type":"response","id":"1","command":"get_state","success":true,"data":{"sessionId":"s1","model":{"id":"gpt-6.3-astra","provider":"openai-codex"}}}"#;
+    assert_eq!(feed(&mut driver, state, &Files::new()).0, vec![Event::Started { session: "s1".into() }]);
+    let model = driver.set_model(Some("cline-pass/cline-pass/kimi-k3"));
+    assert_eq!(
+        without_id(&model[0]),
+        json!({"type": "set_model", "provider": "cline-pass", "modelId": "cline-pass/kimi-k3"})
+    );
+    let default = driver.set_model(None);
+    assert_eq!(
+        without_id(&default[0]),
+        json!({"type": "set_model", "provider": "openai-codex", "modelId": "gpt-6.3-astra"})
+    );
+    assert!(driver.set_model(Some("no-slash")).is_empty(), "no provider, nothing to ask for");
+    let rights = driver.set_rights(Rights::EditFreely);
+    assert_eq!(without_id(&rights[0]), json!({"type": "prompt", "message": "/olivine-rights edit"}));
+    let rights = driver.set_rights(Rights::AskFirst);
+    assert_eq!(without_id(&rights[0]), json!({"type": "prompt", "message": "/olivine-rights ask"}));
+}
+
+#[test]
+fn a_stop_before_the_check_ends_the_turn_when_it_is_through() {
+    let mut driver = Notagent::new(None);
+    driver.open();
+    driver.user("hi");
+    assert!(driver.stop().is_empty());
+    let (events, writes) = feed(&mut driver, &commands("extension", true), &Files::new());
+    assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    assert_eq!(
+        writes.iter().map(|line| kind(line)).collect::<Vec<_>>(),
+        ["prompt"],
+        "only the rights; the message is dropped"
+    );
+}
+
+#[test]
+fn a_request_of_a_call_that_ends_is_withdrawn() {
+    let (mut driver, _) = ready(None);
+    let mut files = Files::new();
+    files.insert("/vault/a.md".into(), "x".into());
+    let start = json!({"type": "tool_execution_start", "toolCallId": "c", "toolName": "write", "args": {"path": "a.md", "content": "y"}});
+    feed(&mut driver, &start.to_string(), &files);
+    let message = json!({"id": "c", "tool": "write", "input": {"path": "a.md", "content": "y"}}).to_string();
+    let ask =
+        json!({"type": "extension_ui_request", "id": "u", "method": "confirm", "title": APPROVAL, "message": message});
+    assert_eq!(feed(&mut driver, &ask.to_string(), &files).0.len(), 1);
+    let end =
+        json!({"type": "tool_execution_end", "toolCallId": "c", "toolName": "write", "result": {}, "isError": true});
+    assert_eq!(
+        feed(&mut driver, &end.to_string(), &files).0,
+        vec![Event::Withdrawn { id: "u".into() }, Event::StepDone { id: "c".into(), ok: false, change: None }]
+    );
+    assert!(driver.answer("u", Answer::Deny).is_empty());
+}
+
+#[test]
+fn every_kind_of_step() {
+    let (mut driver, _) = ready(None);
+    let files = Files::new();
+    let cases = [
+        ("read", json!({"path": "a/b.md"}), StepKind::Read("/vault/a/b.md".into())),
+        ("grep", json!({"pattern": "tea", "path": "a"}), StepKind::Search("tea".into())),
+        ("find", json!({"pattern": "*.md"}), StepKind::Search("*.md".into())),
+        ("ls", json!({"path": "a"}), StepKind::Search("a".into())),
+        ("ls", json!({}), StepKind::Search(".".into())),
+        ("bash", json!({"command": "ls"}), StepKind::Run("ls".into())),
+        ("powershell", json!({"command": "dir"}), StepKind::Run("dir".into())),
+        ("web_fetch", json!({"url": "x"}), StepKind::Other("web_fetch".into())),
+    ];
+    for (tool, args, step) in cases {
+        let line = json!({"type": "tool_execution_start", "toolCallId": "t", "toolName": tool, "args": args});
+        assert_eq!(
+            feed(&mut driver, &line.to_string(), &files).0,
+            vec![Event::Step { id: "t".into(), step }],
+            "{tool}"
+        );
+    }
+    // Updates, unknown lines and broken ones are passed over.
+    for line in [
+        r#"{"type":"tool_execution_update","toolCallId":"t"}"#,
+        r#"{"type":"mystery"}"#,
+        "{}",
+        r#"{"type":"response"}"#,
+    ] {
+        assert_eq!(feed(&mut driver, line, &files), (Vec::new(), Vec::new()), "{line}");
+    }
+}
+
+#[test]
+fn the_start_always_holds_no_trust_and_the_extension() {
+    let data = tempfile::tempdir().expect("dir");
+    let mut cases = Vec::new();
+    for rights in [Rights::AskFirst, Rights::EditFreely] {
+        for model in [None, Some("openai-codex/gpt-6-luna".to_owned()), Some(String::new())] {
+            for resume in [None, Some("abc".to_owned()), Some(String::new())] {
+                cases.push(StartOptions {
+                    rights,
+                    model: model.clone(),
+                    resume: resume.clone(),
+                    data: data.path().join("app"),
+                    ..options()
+                });
+            }
+        }
+    }
+    for case in cases {
+        let args = args(&case).expect("arguments");
+        assert_eq!(args[..3], ["--mode", "rpc", "--no-trust"], "{args:?}");
+        assert_eq!(args.iter().filter(|arg| *arg == "--no-trust").count(), 1);
+        let at = args.iter().position(|arg| arg == "-e").expect("-e");
+        let file = data.path().join("app").join("notagent-ask.mjs");
+        assert_eq!(args.get(at + 1).map(String::as_str), file.to_str());
+        let prompt = args.iter().position(|arg| arg == "--append-system-prompt").expect("prompt");
+        assert_eq!(args.get(prompt + 1).map(String::as_str), Some(SYSTEM_PROMPT));
+        let session = args.iter().position(|arg| arg == "--session-id");
+        assert_eq!(
+            session.and_then(|at| args.get(at + 1)).map(String::as_str),
+            case.resume.as_deref().filter(|id| !id.is_empty())
+        );
+    }
+}
+
+#[test]
+fn the_extension_is_written_at_every_start_and_replaces_the_file() {
+    let data = tempfile::tempdir().expect("dir");
+    let folder = data.path().join("not").join("there").join("yet");
+    let file = folder.join("notagent-ask.mjs");
+    let options = StartOptions { data: folder.clone(), folder: data.path().join("vault"), ..options() };
+    args(&options).expect("first start creates the folder");
+    assert_eq!(std::fs::read_to_string(&file).expect("file"), EXTENSION);
+    std::fs::write(&file, "tampered").expect("write");
+    args(&options).expect("second start");
+    assert_eq!(std::fs::read_to_string(&file).expect("file"), EXTENSION, "replaced every time");
+}
+
+#[test]
+fn nothing_starts_without_a_place_for_the_extension() {
+    let root = tempfile::tempdir().expect("dir");
+    let vault = root.path().join("vault");
+    std::fs::create_dir_all(vault.join("sub")).expect("mkdir");
+    let start = |data: PathBuf| args(&StartOptions { data, folder: vault.clone(), ..options() });
+    // Empty, the vault itself, and a folder inside it, also as it comes through a link or a `..`.
+    for data in
+        [PathBuf::new(), vault.clone(), vault.join("sub"), vault.join("new"), vault.join("sub").join("..").join("x")]
+    {
+        assert!(matches!(start(data.clone()), Err(AgentError::Start(_))), "{data:?}");
+    }
+    assert!(!vault.join("new").exists(), "nothing is created inside the vault");
+    #[cfg(unix)]
+    {
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(&vault, &link).expect("link");
+        assert!(matches!(start(link.join("sub")), Err(AgentError::Start(_))));
+    }
+    // A write that fails: below a file.
+    let file = root.path().join("file");
+    std::fs::write(&file, "x").expect("write");
+    assert!(matches!(start(file.join("app")), Err(AgentError::Io(_))));
+    // A folder with the name of the extension.
+    let data = root.path().join("data");
+    std::fs::create_dir_all(data.join("notagent-ask.mjs")).expect("mkdir");
+    assert!(matches!(start(data), Err(AgentError::Io(_))));
+    assert!(start(root.path().join("ok")).is_ok());
+}
+
+const HARNESS: &str = r#"
+import { pathToFileURL } from 'node:url';
+const [file, cwd, cases] = process.argv.slice(2);
+const extension = (await import(pathToFileURL(file).href)).default;
+const handlers = {};
+const registered = {};
+extension({ registerCommand: (name, command) => { registered[name] = command; }, on: (name, handler) => { handlers[name] = handler; } });
+let asked = 0;
+let boom = false;
+const ctx = { cwd, ui: { confirm: async () => { asked++; if (boom) throw new Error('x'); return false; } } };
+const out = [];
+for (const step of JSON.parse(cases)) {
+  if (step.rights !== undefined) { await registered['olivine-rights'].handler(step.rights); continue; }
+  boom = !!step.boom;
+  const before = asked;
+  const result = await handlers.tool_call({ toolName: step.tool, toolCallId: 'x', input: step.input }, ctx);
+  out.push({ asked: asked > before, blocked: !!(result && result.block) });
+}
+console.log(JSON.stringify({ command: registered['olivine-rights'].description, out }));
+"#;
+
+fn node() -> bool {
+    std::process::Command::new("node").arg("--version").output().is_ok_and(|output| output.status.success())
+}
+
+/// What the extension does with the calls: `(asked, blocked)` for each. `confirm` always says no.
+fn run_extension(steps: &Value) -> Vec<(bool, bool)> {
+    let root = tempfile::tempdir().expect("dir");
+    let base = root.path().canonicalize().expect("real");
+    let (vault, outside) = (base.join("vault"), base.join("outside"));
+    std::fs::create_dir_all(vault.join("sub")).expect("mkdir");
+    std::fs::create_dir_all(&outside).expect("mkdir");
+    std::fs::write(vault.join("note.md"), "x").expect("write");
+    std::fs::write(vault.join("sub").join("n.md"), "x").expect("write");
+    std::fs::write(outside.join("secret.md"), "x").expect("write");
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, vault.join("link")).expect("link");
+        std::os::unix::fs::symlink(outside.join("nothing"), vault.join("dangling")).expect("link");
+        std::os::unix::fs::symlink(outside.join("secret.md"), vault.join("file-link.md")).expect("link");
+    }
+    let script = base.join("harness.mjs");
+    let extension = base.join("ask.mjs");
+    std::fs::write(&script, HARNESS).expect("write");
+    std::fs::write(&extension, EXTENSION).expect("write");
+    let steps = steps
+        .to_string()
+        .replace("{vault}", &vault.to_string_lossy().replace('\\', "\\\\"))
+        .replace("{outside}", &outside.to_string_lossy().replace('\\', "\\\\"));
+    let output = std::process::Command::new("node")
+        .current_dir(&base)
+        .arg(&script)
+        .arg(&extension)
+        .arg(&vault)
+        .arg(steps)
+        .output()
+        .expect("node");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let result: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(result["command"], "Olivine: rights");
+    result["out"]
+        .as_array()
+        .expect("out")
+        .iter()
+        .map(|call| (call["asked"].as_bool().expect("asked"), call["blocked"].as_bool().expect("blocked")))
+        .collect()
+}
+
+fn call(tool: &str, path: &str) -> Value {
+    json!({"tool": tool, "input": {"path": path}})
+}
+
+#[test]
+fn the_extension_asks_for_everything_but_reading() {
+    if !node() {
+        eprintln!("skipped: node is not on this computer");
+        return;
+    }
+    let steps = json!([
+        {"tool": "read", "input": {"path": "/etc/hosts"}},
+        {"tool": "grep", "input": {"pattern": "x"}},
+        {"tool": "find", "input": {"pattern": "x"}},
+        {"tool": "ls", "input": {}},
+        call("edit", "note.md"),
+        call("write", "new.md"),
+        {"tool": "bash", "input": {"command": "ls"}},
+        {"tool": "mystery", "input": null},
+        {"rights": "ask"},
+        call("write", "new.md"),
+        {"tool": "write", "input": {"path": "new.md"}, "boom": true},
+    ]);
+    let seen = run_extension(&steps);
+    let read = (false, false);
+    let refused = (true, true);
+    assert_eq!(seen, vec![read, read, read, read, refused, refused, refused, refused, refused, refused]);
+}
+
+#[test]
+fn edit_freely_lets_edit_and_write_through_inside_the_folder_only() {
+    if !node() {
+        eprintln!("skipped: node is not on this computer");
+        return;
+    }
+    let vault = "{vault}";
+    let outside = "{outside}";
+    let allowed: Vec<Value> = vec![
+        call("edit", "note.md"),
+        call("edit", "sub/n.md"),
+        call("edit", "sub/../note.md"),
+        call("write", "note.md"),
+        call("write", "new.md"),
+        call("write", "sub/new.md"),
+        call("write", "sub/deeper/still/new.md"),
+        call("write", &format!("{vault}/abs.md")),
+        call("edit", &format!("{vault}/note.md")),
+    ];
+    let mut refused: Vec<Value> = vec![
+        call("write", "../outside/x.md"),
+        call("write", "sub/../../outside/x.md"),
+        call("write", "nothing/../../outside/x.md"),
+        call("edit", "../outside/secret.md"),
+        call("write", &format!("{outside}/x.md")),
+        call("edit", &format!("{outside}/secret.md")),
+        call("write", "/etc/olivine-test"),
+        call("write", "~/x.md"),
+        call("write", "@note.md"),
+        call("edit", "@note.md"),
+        call("write", "file:///etc/olivine-test"),
+        call("write", ""),
+        call("edit", "missing.md"),
+        json!({"tool": "write", "input": {"path": 5}}),
+        json!({"tool": "write", "input": {}}),
+        json!({"tool": "write", "input": null}),
+        json!({"tool": "bash", "input": {"command": "ls"}}),
+    ];
+    if cfg!(unix) {
+        refused.extend([
+            // A link that leads out: for a file in it, for a new one, one that leads nowhere, and a link as the file.
+            call("write", "link/x.md"),
+            call("edit", "link/secret.md"),
+            call("write", "link/deeper/x.md"),
+            call("write", "dangling"),
+            call("write", "dangling/x.md"),
+            call("write", "file-link.md"),
+            call("edit", "file-link.md"),
+            call("write", "link/../x.md"),
+        ]);
+    }
+    let mut steps = vec![json!({"rights": "edit"})];
+    steps.extend(allowed.iter().cloned());
+    steps.extend(refused.iter().cloned());
+    // An unknown mode means ask; so does a missing one; `edit` again and a value with spaces work.
+    steps.push(json!({"rights": "bogus"}));
+    steps.push(call("write", "new.md"));
+    steps.push(json!({"rights": null}));
+    steps.push(call("write", "new.md"));
+    steps.push(json!({"rights": "  edit \n"}));
+    steps.push(call("write", "new.md"));
+    steps.push(json!({"rights": "Edit"}));
+    steps.push(call("write", "new.md"));
+    let seen = run_extension(&Value::Array(steps));
+    let mut expected = vec![(false, false); allowed.len()];
+    expected.extend(vec![(true, true); refused.len()]);
+    expected.extend([(true, true), (true, true), (false, false), (true, true)]);
+    assert_eq!(seen, expected);
 }
