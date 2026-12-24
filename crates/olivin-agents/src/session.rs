@@ -1,9 +1,10 @@
 //! The process of an agent: one per conversation, open until the session is dropped.
 
+use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -11,7 +12,10 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 
 use crate::driver::{self, Driver};
-use crate::{AgentError, AgentKind, Answer, Event, Image, Model, Rights, StartOptions, find};
+use crate::snapshot::Snapshot;
+use crate::{
+    AgentError, AgentKind, Answer, Ask, Change, Event, Image, Model, Request, Rights, StartOptions, StepKind, find,
+};
 
 type State = Arc<Mutex<Box<dyn Driver>>>;
 
@@ -20,6 +24,8 @@ pub struct Session {
     state: State,
     writer: Sender<String>,
     process: Option<(Child, Arc<AtomicBool>)>,
+    /// What commands change; `None` in a scripted session.
+    watch: Option<Watch>,
 }
 
 /// The models the program names at its start, without a message: it costs nothing. Empty when it names none
@@ -69,17 +75,34 @@ impl Session {
             return Err(AgentError::Start("The pipes of the agent are missing".to_owned()));
         };
 
+        let options_folder = options.folder.clone();
         let state = Arc::new(Mutex::new(driver::driver(kind, Some(options))));
         let (writer, lines) = async_channel::unbounded::<String>();
         let (events_out, events) = async_channel::unbounded();
         let closed = Arc::new(AtomicBool::new(false));
+        let watch = Watch::start(options_folder, closed.clone()).map_err(|error| AgentError::Start(error.to_string()));
+        let watch = match watch {
+            Ok(watch) => watch,
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         for line in lock(&state).open() {
             let _ = writer.try_send(line);
         }
 
-        let spawned =
-            spawn_threads((stdin, stdout, stderr), lines, writer.clone(), events_out, state.clone(), closed.clone());
-        let session = Session { kind, state, writer, process: Some((child, closed)) };
+        let spawned = spawn_threads(
+            (stdin, stdout, stderr),
+            lines,
+            writer.clone(),
+            events_out,
+            state.clone(),
+            closed.clone(),
+            watch.clone(),
+        );
+        let session = Session { kind, state, writer, process: Some((child, closed)), watch: Some(watch) };
         spawned.map_err(|error| AgentError::Start(error.to_string()))?;
         Ok((session, events))
     }
@@ -87,7 +110,8 @@ impl Session {
     /// A session without a process, for tests: the lines it would write to the program come out of the receiver.
     pub fn script(kind: AgentKind) -> (Self, Receiver<String>) {
         let (writer, lines) = async_channel::unbounded();
-        (Session { kind, state: Arc::new(Mutex::new(driver::driver(kind, None))), writer, process: None }, lines)
+        let state = Arc::new(Mutex::new(driver::driver(kind, None)));
+        (Session { kind, state, writer, process: None, watch: None }, lines)
     }
 
     /// Translates a line as if the program had written it, for a scripted session: the events it means.
@@ -100,6 +124,9 @@ impl Session {
     }
 
     pub fn send(&self, text: &str) -> Result<(), AgentError> {
+        if let Some(watch) = &self.watch {
+            watch.look();
+        }
         let lines = lock(&self.state).user(text);
         self.write(lines)
     }
@@ -127,6 +154,9 @@ impl Session {
 
     /// A message with pictures.
     pub fn send_with(&self, text: &str, images: &[Image]) -> Result<(), AgentError> {
+        if let Some(watch) = &self.watch {
+            watch.look();
+        }
         let lines = lock(&self.state).user_with(text, images);
         self.write(lines)
     }
@@ -149,7 +179,11 @@ impl Session {
     }
 
     /// Olivine itself wrote a file of the vault: this is no change of the agent.
-    pub fn saved(&self, _path: &Path, _text: &str) {}
+    pub fn saved(&self, path: &Path, text: &str) {
+        if let Some(watch) = &self.watch {
+            lock(&watch.saved).push((path.to_owned(), text.to_owned()));
+        }
+    }
 
     fn write(&self, lines: Vec<String>) -> Result<(), AgentError> {
         if self.writer.is_closed() {
@@ -217,6 +251,7 @@ fn spawn_threads(
     events: Sender<Event>,
     state: State,
     closed: Arc<AtomicBool>,
+    watch: Watch,
 ) -> std::io::Result<()> {
     thread::Builder::new().name("agent-stdin".into()).spawn(move || {
         while let Ok(line) = lines.recv_blocking() {
@@ -248,6 +283,7 @@ fn spawn_threads(
     thread::Builder::new().name("agent-stdout".into()).spawn(move || {
         let mut reader = BufReader::new(stdout);
         let mut buffer = Vec::new();
+        let mut commands = Commands::default();
         loop {
             buffer.clear();
             match reader.read_until(b'\n', &mut buffer) {
@@ -256,7 +292,7 @@ fn spawn_threads(
             }
             let line = String::from_utf8_lossy(&buffer);
             let (out, write) = translate(&state, line.trim_end());
-            for event in out {
+            for event in out.into_iter().flat_map(|event| commands.pass(&watch, event)) {
                 let _ = events.try_send(event);
             }
             for write in write {
@@ -272,6 +308,122 @@ fn spawn_threads(
         let _ = events.try_send(Event::Exited { message });
     })?;
     Ok(())
+}
+
+enum Job {
+    /// A look whose changes nobody needs; passed over when a command started since it was asked for.
+    Look(u64),
+    /// A look whose changes are sent back.
+    Compare(mpsc::Sender<Vec<Change>>),
+    /// A change a driver reported.
+    Taken(Change),
+}
+
+/// The thread that looks at the vault. It ends when every `Watch` is gone or the session is closed.
+#[derive(Clone)]
+struct Watch {
+    jobs: mpsc::Sender<Job>,
+    /// One more at every command that starts: a look asked for before it is not taken.
+    generation: Arc<AtomicU64>,
+    /// What Olivine wrote itself: a short lock, never held during a look.
+    saved: Arc<Mutex<Vec<(PathBuf, String)>>>,
+}
+
+impl Watch {
+    fn start(folder: PathBuf, closed: Arc<AtomicBool>) -> std::io::Result<Self> {
+        let (jobs, inbox) = mpsc::channel();
+        let watch = Watch { jobs, generation: Arc::default(), saved: Arc::default() };
+        let (generation, saved) = (watch.generation.clone(), watch.saved.clone());
+        thread::Builder::new().name("agent-looks".into()).spawn(move || {
+            let mut snapshot = Snapshot::new(folder);
+            let look = |snapshot: &mut Snapshot, asked: Option<u64>| {
+                let taken = |asked: Option<u64>| asked.is_none_or(|asked| asked == generation.load(Ordering::SeqCst));
+                if !taken(asked) {
+                    return Vec::new();
+                }
+                let Some(scan) = snapshot.scan(&closed).filter(|_| taken(asked)) else { return Vec::new() };
+                for (path, text) in lock(&saved).drain(..) {
+                    snapshot.saved(&path, text);
+                }
+                snapshot.take(scan)
+            };
+            look(&mut snapshot, None);
+            while let Ok(job) = inbox.recv() {
+                if closed.load(Ordering::SeqCst) {
+                    break;
+                }
+                match job {
+                    Job::Look(asked) => drop(look(&mut snapshot, Some(asked))),
+                    Job::Compare(reply) => drop(reply.send(look(&mut snapshot, None))),
+                    Job::Taken(change) => snapshot.taken(&change),
+                }
+            }
+        })?;
+        Ok(watch)
+    }
+
+    /// A look in the background.
+    fn look(&self) {
+        let _ = self.jobs.send(Job::Look(self.generation.load(Ordering::SeqCst)));
+    }
+
+    /// A look now: waits for it, and for the first look.
+    fn compare(&self) -> Vec<Change> {
+        let (reply, answer) = mpsc::channel();
+        let _ = self.jobs.send(Job::Compare(reply));
+        answer.recv().unwrap_or_default()
+    }
+}
+
+/// What the thread that reads the program's lines knows of the commands of a turn.
+#[derive(Default)]
+struct Commands {
+    running: HashSet<String>,
+    /// The turn had a command: from now on no look drops a change, one may come from a command that goes on.
+    had: bool,
+}
+
+impl Commands {
+    /// The event, with what commands changed, in the order it goes out.
+    fn pass(&mut self, watch: &Watch, event: Event) -> Vec<Event> {
+        match &event {
+            // The command waits for the answer: the vault as it is now is the state before it.
+            Event::Asks(Request { ask: Ask::Run { .. }, .. }) if !self.had => drop(watch.compare()),
+            // It may run already: the last look stays the state before it.
+            Event::Step { id, step: StepKind::Run(_) } => {
+                watch.generation.fetch_add(1, Ordering::SeqCst);
+                self.running.insert(id.clone());
+                self.had = true;
+            }
+            Event::StepDone { id, change, .. } => {
+                if let Some(change) = change {
+                    let _ = watch.jobs.send(Job::Taken(change.clone()));
+                }
+                if self.running.remove(id) {
+                    return with_changes(event, watch.compare(), false);
+                }
+                if !self.had {
+                    watch.look();
+                }
+            }
+            Event::TurnEnded(_) => {
+                let had = std::mem::take(self).had;
+                if had {
+                    return with_changes(event, watch.compare(), true);
+                }
+            }
+            _ => {}
+        }
+        vec![event]
+    }
+}
+
+/// `Changed` after the event, or before it; none for no change.
+fn with_changes(event: Event, changes: Vec<Change>, before: bool) -> Vec<Event> {
+    if changes.is_empty() {
+        return vec![event];
+    }
+    if before { vec![Event::Changed(changes), event] } else { vec![event, Event::Changed(changes)] }
 }
 
 /// The largest file a `Change` reads.
