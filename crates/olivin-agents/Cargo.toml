@@ -1,0 +1,22 @@
+[package]
+name = "olivin-agents"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-channel = "2.5"
+olivin-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { version = "0.31", default-features = false, features = ["system"] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.29", features = ["process", "signal"] }
+
+[dev-dependencies]
+tempfile = "3"

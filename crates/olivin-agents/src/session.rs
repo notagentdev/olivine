@@ -1,0 +1,266 @@
+//! The process of an agent: one per conversation, open until the session is dropped.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use async_channel::{Receiver, Sender};
+
+use crate::claude::{self, Claude};
+use crate::{AgentError, AgentKind, Answer, Event, Rights, StartOptions, find};
+
+pub struct Session {
+    kind: AgentKind,
+    state: Arc<Mutex<Claude>>,
+    writer: Sender<String>,
+    process: Option<(Child, Arc<AtomicBool>)>,
+}
+
+impl Session {
+    pub fn start(kind: AgentKind, options: StartOptions) -> Result<(Self, Receiver<Event>), AgentError> {
+        if inside(&options.program, &options.folder) {
+            return Err(AgentError::NotFound("A program inside the vault is never started".to_owned()));
+        }
+        let args = match kind {
+            AgentKind::ClaudeCode => claude::args(&options),
+        };
+        let mut command = Command::new(&options.program);
+        command
+            .args(&args)
+            .current_dir(&options.folder)
+            .env_remove("CLAUDECODE")
+            .env("PATH", find::process_path(&options.program))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        // Its own process group, so that it and its children can be ended together.
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        // CREATE_NO_WINDOW: no console window flashes up.
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, 0x0800_0000);
+        let mut child = command
+            .spawn()
+            .map_err(|error| AgentError::Start(format!("Cannot start {}: {error}", options.program.display())))?;
+        let (Some(stdin), Some(stdout), Some(stderr)) = (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(AgentError::Start("The pipes of the agent are missing".to_owned()));
+        };
+
+        let state = Arc::new(Mutex::new(Claude::default()));
+        let (writer, lines) = async_channel::unbounded::<String>();
+        let (events_out, events) = async_channel::unbounded();
+        let closed = Arc::new(AtomicBool::new(false));
+        let _ = writer.try_send(lock(&state).initialize());
+
+        let spawned =
+            spawn_threads((stdin, stdout, stderr), lines, writer.clone(), events_out, state.clone(), closed.clone());
+        let session = Session { kind, state, writer, process: Some((child, closed)) };
+        spawned.map_err(|error| AgentError::Start(error.to_string()))?;
+        Ok((session, events))
+    }
+
+    /// A session without a process, for tests: the lines it would write to the program come out of the receiver.
+    pub fn script(kind: AgentKind) -> (Self, Receiver<String>) {
+        let (writer, lines) = async_channel::unbounded();
+        (Session { kind, state: Arc::default(), writer, process: None }, lines)
+    }
+
+    pub fn kind(&self) -> AgentKind {
+        self.kind
+    }
+
+    pub fn send(&self, text: &str) -> Result<(), AgentError> {
+        let line = lock(&self.state).user(text);
+        self.write(line)
+    }
+
+    pub fn answer(&self, request: &str, answer: Answer) -> Result<(), AgentError> {
+        let line = lock(&self.state).answer(request, answer);
+        self.write(line)
+    }
+
+    /// Ends the turn, not the process.
+    pub fn stop(&self) -> Result<(), AgentError> {
+        let line = lock(&self.state).interrupt();
+        self.write(line)
+    }
+
+    pub fn set_rights(&self, rights: Rights) -> Result<(), AgentError> {
+        let line = lock(&self.state).set_rights(rights);
+        self.write(line)
+    }
+
+    pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError> {
+        let line = lock(&self.state).set_model(model);
+        self.write(line)
+    }
+
+    fn write(&self, line: String) -> Result<(), AgentError> {
+        self.writer.try_send(line).map_err(|_| AgentError::Closed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.process.as_ref().map(|(child, _)| child.id())
+    }
+}
+
+/// Closes stdin and kills what is left after 2 s, off the caller's thread.
+impl Drop for Session {
+    fn drop(&mut self) {
+        let Some((child, closed)) = self.process.take() else {
+            self.writer.close();
+            return;
+        };
+        closed.store(true, Ordering::SeqCst);
+        let writer = self.writer.clone();
+        let cell = Arc::new(Mutex::new(Some(child)));
+        let taken = cell.clone();
+        let spawned = thread::Builder::new().name("agent-end".into()).spawn(move || {
+            if let Some(child) = lock(&taken).take() {
+                end_process(child, &writer);
+            }
+        });
+        if spawned.is_err()
+            && let Some(mut child) = lock(&cell).take()
+        {
+            self.writer.close();
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn end_process(mut child: Child, writer: &Sender<String>) {
+    let pid = child.id();
+    // Taken while the process still runs: children it leaves behind lose their parent link when it ends.
+    let descendants = descendants(pid);
+    writer.close();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    #[cfg(unix)]
+    if let Ok(group) = i32::try_from(pid)
+        && group > 0
+    {
+        let _ = nix::sys::signal::killpg(nix::unistd::Pid::from_raw(group), nix::sys::signal::Signal::SIGKILL);
+    }
+    kill(&descendants);
+}
+
+fn spawn_threads(
+    (mut stdin, stdout, stderr): (impl Write + Send + 'static, impl Read + Send + 'static, impl Read + Send + 'static),
+    lines: Receiver<String>,
+    writer: Sender<String>,
+    events: Sender<Event>,
+    state: Arc<Mutex<Claude>>,
+    closed: Arc<AtomicBool>,
+) -> std::io::Result<()> {
+    thread::Builder::new().name("agent-stdin".into()).spawn(move || {
+        while let Ok(line) = lines.recv_blocking() {
+            if stdin
+                .write_all(line.as_bytes())
+                .and_then(|()| stdin.write_all(b"\n"))
+                .and_then(|()| stdin.flush())
+                .is_err()
+            {
+                break;
+            }
+        }
+        lines.close();
+    })?;
+
+    let last_error = Arc::new(Mutex::new(String::new()));
+    let (stderr_done, stderr_end) = mpsc::channel();
+    let last = last_error.clone();
+    thread::Builder::new().name("agent-stderr".into()).spawn(move || {
+        for line in BufReader::new(stderr).lines() {
+            let Ok(line) = line else { break };
+            if !line.trim().is_empty() {
+                *lock(&last) = line.trim().to_owned();
+            }
+        }
+        let _ = stderr_done.send(());
+    })?;
+
+    thread::Builder::new().name("agent-stdout".into()).spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        let mut buffer = Vec::new();
+        let read_file = |path: &Path| std::fs::read_to_string(path).ok();
+        loop {
+            buffer.clear();
+            match reader.read_until(b'\n', &mut buffer) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {}
+            }
+            let line = String::from_utf8_lossy(&buffer);
+            let (out, write) = lock(&state).read(line.trim_end(), &read_file);
+            for event in out {
+                let _ = events.try_send(event);
+            }
+            if let Some(write) = write {
+                let _ = writer.try_send(write);
+            }
+        }
+        let _ = stderr_end.recv_timeout(Duration::from_millis(300));
+        let message = (!closed.load(Ordering::SeqCst)).then(|| {
+            let last = lock(&last_error).clone();
+            if last.is_empty() { "The agent ended".to_owned() } else { last }
+        });
+        writer.close();
+        let _ = events.try_send(Event::Exited { message });
+    })?;
+    Ok(())
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A program inside the vault is never taken: a vault can come from somebody else.
+pub(crate) fn inside(program: &Path, folder: &Path) -> bool {
+    let program = program.canonicalize().unwrap_or_else(|_| program.to_path_buf());
+    let folder = folder.canonicalize().unwrap_or_else(|_| folder.to_path_buf());
+    program.starts_with(folder)
+}
+
+fn descendants(root: u32) -> Vec<sysinfo::Pid> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, ProcessRefreshKind::new());
+    let mut pending = vec![Pid::from_u32(root)];
+    let mut found = Vec::new();
+    while let Some(parent) = pending.pop() {
+        for (pid, process) in system.processes() {
+            if process.parent() == Some(parent) && !found.contains(pid) {
+                found.push(*pid);
+                pending.push(*pid);
+            }
+        }
+    }
+    found
+}
+
+fn kill(pids: &[sysinfo::Pid]) {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
+    if pids.is_empty() {
+        return;
+    }
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(pids), ProcessRefreshKind::new());
+    for pid in pids.iter().rev() {
+        if let Some(process) = system.process(*pid) {
+            process.kill();
+        }
+    }
+}

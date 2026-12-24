@@ -34,6 +34,8 @@ olivin-pdf = { path = "crates/olivin-pdf" }
 olivin-pdf-view = { path = "crates/olivin-pdf-view" }
 olivin-epub = { path = "crates/olivin-epub" }
 olivin-epub-view = { path = "crates/olivin-epub-view" }
+olivin-agents = { path = "crates/olivin-agents" }
+olivin-agent-view = { path = "crates/olivin-agent-view" }
 
 gpui = "0.2.2"
 serde = { version = "1", features = ["derive"] }
