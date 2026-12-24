@@ -1,19 +1,26 @@
 //! What the view draws: pure data, changed by events and by what the user does.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use olivin_core::VaultPath;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, Change, Doing, Event, Model, Request, Rights, StepKind, TurnEnd};
+use crate::{AgentKind, Change, Command, Doing, Event, Model, Request, Rights, StepKind, TurnEnd};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attached {
     Note(VaultPath),
-    Lines { path: VaultPath, first: usize, last: usize, text: String },
+    Lines {
+        path: VaultPath,
+        first: usize,
+        last: usize,
+        text: String,
+    },
     Folder(VaultPath),
+    /// A picture, by the absolute path of its file.
+    Image(PathBuf),
 }
 
 impl Attached {
@@ -26,6 +33,7 @@ impl Attached {
                 if count == 1 { "1 line".to_owned() } else { format!("{count} lines") }
             }
             Attached::Folder(path) => path.file_name().to_owned(),
+            Attached::Image(path) => path.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         }
     }
 }
@@ -56,6 +64,12 @@ pub struct Turn {
     pub message: String,
     /// The names of the attached parts.
     pub attached: Vec<String>,
+    /// The pictures among them.
+    #[serde(default)]
+    pub images: Vec<PathBuf>,
+    /// Messages the user sent into the running turn.
+    #[serde(default)]
+    pub steered: Vec<String>,
     pub steps: Vec<Step>,
     pub text: String,
     /// `None` while it runs.
@@ -121,6 +135,13 @@ pub struct Conversation {
     pub context: Option<u8>,
     #[serde(default)]
     pub models: Vec<Model>,
+    /// `None`: the program's own choice.
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default)]
+    pub commands: Vec<Command>,
 }
 
 impl Conversation {
@@ -138,6 +159,9 @@ impl Conversation {
             session: None,
             context: None,
             models: Vec::new(),
+            effort: None,
+            efforts: Vec::new(),
+            commands: Vec::new(),
         }
     }
 
@@ -155,6 +179,13 @@ impl Conversation {
         (index < self.queue.len()).then(|| self.queue.remove(index).message)
     }
 
+    /// A message went into the running turn.
+    pub fn steered(&mut self, text: String) {
+        if let Some(turn) = self.current() {
+            turn.steered.push(text);
+        }
+    }
+
     /// A queued text that is to be sent now.
     pub fn apply(&mut self, event: Event) -> Option<String> {
         if let Some(turn) = self.current() {
@@ -162,6 +193,8 @@ impl Conversation {
         }
         match event {
             Event::Models(models) => self.models = models,
+            Event::Efforts(efforts) => self.efforts = efforts,
+            Event::Commands(commands) => self.commands = commands,
             Event::Started { session } => self.session = Some(session),
             Event::Text(text) => {
                 if let Some(turn) = self.current() {
@@ -263,6 +296,10 @@ impl Conversation {
         self.turns.push(Turn {
             message,
             attached: attached.iter().map(Attached::name).collect(),
+            images: attached
+                .iter()
+                .filter_map(|part| if let Attached::Image(path) = part { Some(path.clone()) } else { None })
+                .collect(),
             started: now(),
             heard: now(),
             ..Turn::default()
@@ -285,7 +322,7 @@ fn now() -> u64 {
 
 /// The attached parts in a block `<olivine-context>`, then the message.
 fn compose(message: &str, attached: &[Attached]) -> String {
-    if attached.is_empty() {
+    if attached.iter().all(|part| matches!(part, Attached::Image(_))) {
         return message.to_owned();
     }
     let mut text = String::from("<olivine-context>\n");
@@ -296,6 +333,7 @@ fn compose(message: &str, attached: &[Attached]) -> String {
                 text.push_str(&format!("Selected lines {first}-{last} of {path}:\n{lines}\n"));
             }
             Attached::Folder(path) => text.push_str(&format!("Folder: {path}\n")),
+            Attached::Image(_) => {}
         }
     }
     text.push_str("</olivine-context>\n\n");

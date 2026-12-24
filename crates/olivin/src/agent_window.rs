@@ -239,6 +239,7 @@ impl Workspace {
                 folder: host.folder.clone(),
                 data: host.data.clone(),
                 model: None,
+                effort: None,
                 rights: Rights::AskFirst,
                 resume: None,
             };

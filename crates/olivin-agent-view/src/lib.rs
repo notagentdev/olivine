@@ -350,6 +350,7 @@ impl AgentView {
             folder: self.host.folder.clone(),
             data: self.host.data.clone(),
             model: self.conversation.model.clone(),
+            effort: self.conversation.effort.clone(),
             rights: self.conversation.rights,
             resume: self.conversation.session.clone(),
         };
@@ -1182,6 +1183,7 @@ impl AgentView {
                     Attached::Note(_) => IconName::FileText,
                     Attached::Lines { .. } => IconName::Quote,
                     Attached::Folder(_) => IconName::Folder,
+                    Attached::Image(_) => IconName::FileMedia,
                 };
                 let group: SharedString = format!("agent-chip-{index}").into();
                 named(div(), format!("agent-chip-{index}"))

@@ -105,6 +105,23 @@ pub struct Model {
     pub name: String,
 }
 
+/// A command of the program that is written as a message, "/name".
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Command {
+    /// Without the "/".
+    pub name: String,
+    pub description: String,
+}
+
+/// A picture that goes along with a message.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub path: PathBuf,
+    /// "image/png", "image/jpeg", "image/gif" or "image/webp".
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StartOptions {
     pub program: PathBuf,
@@ -112,6 +129,7 @@ pub struct StartOptions {
     /// A folder of the app, outside the vault, for a file the program needs.
     pub data: PathBuf,
     pub model: Option<String>,
+    pub effort: Option<String>,
     pub rights: Rights,
     pub resume: Option<String>,
 }
@@ -141,6 +159,9 @@ impl std::error::Error for AgentError {}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     Models(Vec<Model>),
+    /// How much the model may think, from little to much; empty when it cannot be chosen.
+    Efforts(Vec<String>),
+    Commands(Vec<Command>),
     /// The id for `resume`.
     Started {
         session: String,

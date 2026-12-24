@@ -235,6 +235,7 @@ fn options() -> StartOptions {
         folder: PathBuf::from("/work"),
         data: std::env::temp_dir(),
         model: None,
+        effort: None,
         rights: Rights::AskFirst,
         resume: None,
     }

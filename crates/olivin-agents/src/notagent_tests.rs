@@ -11,6 +11,7 @@ fn options() -> StartOptions {
         folder: "/vault".into(),
         data: std::env::temp_dir(),
         model: None,
+        effort: None,
         rights: Rights::AskFirst,
         resume: None,
     }

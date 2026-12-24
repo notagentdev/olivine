@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 
 use crate::driver::{self, Driver};
-use crate::{AgentError, AgentKind, Answer, Event, Model, Rights, StartOptions, find};
+use crate::{AgentError, AgentKind, Answer, Event, Image, Model, Rights, StartOptions, find};
 
 type State = Arc<Mutex<Box<dyn Driver>>>;
 
@@ -122,6 +122,29 @@ impl Session {
 
     pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError> {
         let lines = lock(&self.state).set_model(model);
+        self.write(lines)
+    }
+
+    /// A message with pictures.
+    pub fn send_with(&self, text: &str, images: &[Image]) -> Result<(), AgentError> {
+        let lines = lock(&self.state).user_with(text, images);
+        self.write(lines)
+    }
+
+    /// A message into the running turn; `false`: the program cannot, nothing was sent.
+    pub fn steer(&self, text: &str) -> Result<bool, AgentError> {
+        let Some(lines) = lock(&self.state).steer(text) else { return Ok(false) };
+        self.write(lines).map(|()| true)
+    }
+
+    pub fn set_effort(&self, effort: Option<&str>) -> Result<(), AgentError> {
+        let lines = lock(&self.state).set_effort(effort);
+        self.write(lines)
+    }
+
+    /// Summarizes the conversation, to make room.
+    pub fn compact(&self) -> Result<(), AgentError> {
+        let lines = lock(&self.state).compact();
         self.write(lines)
     }
 

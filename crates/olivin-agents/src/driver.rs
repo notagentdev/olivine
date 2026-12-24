@@ -7,7 +7,7 @@ use serde_json::Value;
 use crate::claude::{self, Claude};
 use crate::codex::{self, Codex};
 use crate::notagent::{self, Notagent};
-use crate::{AgentError, AgentKind, Answer, Event, Rights, StartOptions};
+use crate::{AgentError, AgentKind, Answer, Event, Image, Rights, StartOptions};
 
 /// The text of a file the program's line names, read before the translation.
 pub(crate) type ReadFile<'a> = &'a dyn Fn(&Path) -> Option<String>;
@@ -21,6 +21,22 @@ pub(crate) trait Driver: Send {
     fn stop(&mut self) -> Vec<String>;
     fn set_rights(&mut self, rights: Rights) -> Vec<String>;
     fn set_model(&mut self, model: Option<&str>) -> Vec<String>;
+    /// A message with pictures, given by the paths of their files and their bytes.
+    fn user_with(&mut self, text: &str, _images: &[Image]) -> Vec<String> {
+        self.user(text)
+    }
+    /// A message into the running turn. `None`: the program cannot, or no turn runs.
+    fn steer(&mut self, _text: &str) -> Option<Vec<String>> {
+        None
+    }
+    /// `None`: the program's own choice.
+    fn set_effort(&mut self, _effort: Option<&str>) -> Vec<String> {
+        Vec::new()
+    }
+    /// Summarizes the conversation, to make room.
+    fn compact(&mut self) -> Vec<String> {
+        Vec::new()
+    }
     /// The files whose text `read` needs for this line.
     fn files(&self, line: &Value) -> Vec<PathBuf>;
     /// One line of the program: the events it means, and lines to write back.

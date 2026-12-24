@@ -6238,7 +6238,9 @@ pub fn find(kind: AgentKind, configured: &str) -> Result<Program, AgentError>;
 
 pub enum Rights { AskFirst, EditFreely }              // default AskFirst
 pub struct Model { pub id: String, pub name: String }
-pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub data: PathBuf, pub model: Option<String>, pub rights: Rights, pub resume: Option<String> }
+pub struct StartOptions { pub program: PathBuf, pub folder: PathBuf, pub data: PathBuf, pub model: Option<String>, pub effort: Option<String>, pub rights: Rights, pub resume: Option<String> }
+pub struct Command { pub name: String, pub description: String }          // written as a message "/name"
+pub struct Image { pub path: PathBuf, pub mime: &'static str, pub bytes: Vec<u8> }
 
 /// The models the program names at its start, without a message. Blocks, 15 s at most.
 pub fn models(kind: AgentKind, options: StartOptions) -> Vec<Model>;
@@ -6251,11 +6253,17 @@ impl Session {
     pub fn stop(&self) -> Result<(), AgentError>;     // ends the turn, not the process
     pub fn set_rights(&self, rights: Rights) -> Result<(), AgentError>;
     pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError>;
+    pub fn send_with(&self, text: &str, images: &[Image]) -> Result<(), AgentError>;
+    pub fn steer(&self, text: &str) -> Result<bool, AgentError>;    // into the running turn; false: the program cannot
+    pub fn set_effort(&self, effort: Option<&str>) -> Result<(), AgentError>;
+    pub fn compact(&self) -> Result<(), AgentError>;                // summarizes the conversation
     pub fn saved(&self, path: &Path, text: &str);     // Olivine wrote this file itself
 }                                                     // dropping it closes stdin and kills what is left after 2 s, off the caller's thread
 
 pub enum Event {
     Models(Vec<Model>),
+    Efforts(Vec<String>),                             // how much the chosen model may think, little to much; empty: no choice
+    Commands(Vec<Command>),
     Started { session: String },                      // the id for `resume`
     Text(String),                                     // a piece of the answer
     TextBreak,                                        // the next `Text` starts a new paragraph
@@ -6317,6 +6325,25 @@ and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends th
   else once before `StepDone`. Control sequences of a terminal are taken out. A failed step has the error as output.
 
 `Turn::heard` is the time of the last event: the view says how long the agent has been silent.
+
+**What the user can do beside a message, the same for every agent.**
+
+- **Steer:** a message sent while a turn runs waits in the queue as before; its row has a button that sends it into the
+  running turn (`steer`). `true`: it leaves the queue and stands under the user's message (`Conversation::steered`).
+- **Effort:** `None` is the program's own choice and is never sent at a start. `Efforts` follow the chosen model.
+- **Commands** are what the program names, without `olivine-rights` and without what only its own window can do. A message
+  that begins with "/" and the name of a known command goes out as it is; any other "/" at the start is text.
+- **Compact:** only between two turns; `Doing(Compacting)` begins a turn without a message, which ends as every turn does.
+- **Pictures:** PNG, JPEG, GIF, WebP of 5 MB at most, read off the main thread.
+
+| | Claude Code | Codex | notagent-lite |
+|---|---|---|---|
+| steer | the `user` line, during the turn | `turn/steer {threadId, input, expectedTurnId}` | `steer {message}` |
+| efforts | `models[].supportedEffortLevels` of the answer to `initialize` | `supportedReasoningEfforts[].reasoningEffort` of `model/list` | `get_available_thinking_levels`, asked again after each `set_model` |
+| set effort | `apply_flag_settings {settings: {effortLevel}}`, `null` for none; at the start `--effort` | `effort` of the next `turn/start` | `set_thinking_level {level}`; at the start `--thinking` |
+| commands | `commands` of the answer to `initialize` | none | `get_commands` |
+| compact | the message `/compact` | `thread/compact/start {threadId}` | `compact` |
+| pictures | a block `image` with a `base64` source | `localImage {path}` | `images: [{type: "image", data, mimeType}]` |
 
 **What a command changed.** A driver knows only the changes of its edit tools. The session compares the text files of the
 vault before and after every step of the kind `Run`, and at the end of a turn that had one (a command may go on in the
@@ -6413,11 +6440,11 @@ recording `codex-stream.jsonl` has every message below ("> " to the program, "< 
 - Start: `get_state` (`sessionId` is `Started`), `get_commands`, `get_available_models` (`Model::id` is
   `provider/id` split at the first `/`), then the wanted `set_model {provider, modelId}` and the rights: a `prompt` with
   `/olivine-rights ask` or `/olivine-rights edit`, answered with `disposition` `handled`: no turn.
-- A message is `prompt {message}`; one that begins with `/` gets a space in front, so that it is no command. Stop is
+- A message is `prompt {message}`; one that begins with `/` and no known command gets a space in front. Stop is
   `abort`. An answer with `success: false` to a `prompt` ends the turn as `Failed`.
 - `extension_ui_request`: `confirm` with the title `olivine-approval` is a request, answered with
-  `{"type": "extension_ui_response", "id", "confirmed"}`; `select`, `input` and other `confirm`s are `Questions` or
-  `Other`; `editor` is cancelled at once; the methods without an answer are passed over.
+  `{"type": "extension_ui_response", "id", "confirmed"}`; `select`, `input`, `editor` and other `confirm`s are
+  `Questions` or `Other`; `notify` is a `Notice`; the other methods without an answer are passed over.
 - Steps from `tool_execution_start` and `_end` (`toolCallId`, `toolName`, `args`, `isError`): `read`, `edit`, `write`,
   `grep`/`find`/`ls` (`Search`), `bash`/`powershell` (`Run`), others `Other`. `path` is relative to the vault. For `edit`
   (`edits[{oldText, newText}]`) and `write` (`content`) the text before is read when the call starts, the text after is
