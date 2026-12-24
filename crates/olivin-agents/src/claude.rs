@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use base64::Engine;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights, StartOptions,
-    StepKind, TurnEnd,
+    Answer, Ask, Change, Command, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
+    StartOptions, StepKind, TurnEnd,
 };
 
 /// The same text in every start, so that the prompt cache holds. What changes goes into the message.
@@ -48,6 +49,10 @@ pub(crate) fn args(options: &StartOptions) -> Vec<String> {
         args.push("--model".to_owned());
         args.push(model.to_owned());
     }
+    if let Some(effort) = options.effort.as_deref().filter(|effort| !effort.is_empty()) {
+        args.push("--effort".to_owned());
+        args.push(effort.to_owned());
+    }
     if let Some(session) = &options.resume {
         args.push(format!("--resume={session}"));
     }
@@ -69,6 +74,19 @@ pub(crate) struct Claude {
     /// A retry was shown: the next line that goes on is `Waiting` unless it names a state.
     retrying: bool,
     compacting: bool,
+    /// The chosen model; `None`: the program's default.
+    model: Option<String>,
+    /// The effort levels of every model by its `value`, from the answer to `initialize`.
+    efforts: HashMap<String, Vec<String>>,
+    /// `set_model` requests: their answer sends the efforts of the new model.
+    model_requests: HashSet<String>,
+    /// A turn of ours runs: from a message until its `TurnEnded` went out.
+    running: bool,
+    /// The `uuid`s of steered messages that no `result` named yet.
+    steered: Vec<String>,
+    /// A `result` came while a steered message was open: the program starts the next turn with it by itself,
+    /// and that one ends our turn.
+    held: bool,
 }
 
 impl Claude {
@@ -78,13 +96,41 @@ impl Claude {
         )
     }
 
+    /// `options`: `None` in a scripted session.
+    pub(crate) fn new(options: Option<&StartOptions>) -> Self {
+        let model = options.and_then(|options| options.model.clone()).filter(|model| !model.is_empty());
+        Claude { model, ..Claude::default() }
+    }
+
     pub(crate) fn user(&mut self, text: &str) -> String {
+        self.user_with(text, &[])
+    }
+
+    /// The pictures go before the text, as base64 blocks.
+    pub(crate) fn user_with(&mut self, text: &str, images: &[Image]) -> String {
         self.interrupted = false;
-        line(json!({
-            "type": "user",
-            "message": {"role": "user", "content": [{"type": "text", "text": text}]},
-            "parent_tool_use_id": null,
-        }))
+        self.running = true;
+        message(text, images, None)
+    }
+
+    /// The same line as a message, with a `uuid`: the `result` that names it says it was read in the turn.
+    pub(crate) fn steer(&mut self, text: &str) -> Option<String> {
+        if !self.running {
+            return None;
+        }
+        let id = uuid();
+        self.steered.push(id.clone());
+        Some(message(text, &[], Some(id)))
+    }
+
+    pub(crate) fn set_effort(&mut self, effort: Option<&str>) -> String {
+        self.control(json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}})).1
+    }
+
+    /// The efforts of the chosen model; `default` stands for the program's default.
+    fn efforts_now(&self) -> Event {
+        let model = self.model.as_deref().unwrap_or("default");
+        Event::Efforts(self.efforts.get(model).cloned().unwrap_or_default())
     }
 
     fn control(&mut self, request: Value) -> (String, String) {
@@ -93,9 +139,10 @@ impl Claude {
         (id.clone(), line(json!({"type": "control_request", "request_id": id, "request": request})))
     }
 
+    /// `cancel_queued`: a steered message that was not read yet does not start a turn after the stop.
     pub(crate) fn interrupt(&mut self) -> String {
         self.interrupted = true;
-        self.control(json!({"subtype": "interrupt"})).1
+        self.control(json!({"subtype": "interrupt", "cancel_queued": true})).1
     }
 
     pub(crate) fn set_rights(&mut self, rights: Rights) -> String {
@@ -107,7 +154,10 @@ impl Claude {
     }
 
     pub(crate) fn set_model(&mut self, model: Option<&str>) -> String {
-        self.control(json!({"subtype": "set_model", "model": model.unwrap_or("default")})).1
+        self.model = model.filter(|model| !model.is_empty()).map(str::to_owned);
+        let (id, line) = self.control(json!({"subtype": "set_model", "model": model.unwrap_or("default")}));
+        self.model_requests.insert(id);
+        line
     }
 
     pub(crate) fn context(&mut self) -> String {
@@ -270,18 +320,42 @@ impl Claude {
                 let id = text(response, "request_id");
                 let body = response.get("response").unwrap_or(&Value::Null);
                 if id == "init" {
-                    let models = body
-                        .get("models")
-                        .and_then(Value::as_array)
-                        .map(|models| {
-                            models
-                                .iter()
-                                .map(|model| Model { id: text(model, "value"), name: text(model, "displayName") })
-                                .filter(|model| !model.id.is_empty())
-                                .collect()
+                    let listed = body.get("models").and_then(Value::as_array).into_iter().flatten();
+                    let mut models = Vec::new();
+                    for model in listed {
+                        let id = text(model, "value");
+                        let efforts = if model.get("supportsEffort").and_then(Value::as_bool) == Some(true) {
+                            strings(model.get("supportedEffortLevels"))
+                        } else {
+                            Vec::new()
+                        };
+                        self.efforts.insert(id.clone(), efforts);
+                        if !id.is_empty() {
+                            models.push(Model { id, name: text(model, "displayName") });
+                        }
+                    }
+                    let commands = body.get("commands").and_then(Value::as_array).into_iter().flatten();
+                    let commands = commands
+                        .map(|command| Command {
+                            name: text(command, "name"),
+                            description: text(command, "description"),
                         })
-                        .unwrap_or_default();
+                        .filter(|command| !command.name.is_empty())
+                        .collect();
                     events.push(Event::Models(models));
+                    events.push(self.efforts_now());
+                    events.push(Event::Commands(commands));
+                } else if self.model_requests.remove(&id) {
+                    events.push(self.efforts_now());
+                } else if let Some(cancelled) = body.get("cancelled").and_then(Value::as_array) {
+                    // The receipt of a stop: steered messages that will not run.
+                    self.steered.retain(|id| !cancelled.iter().any(|done| done.as_str() == Some(id)));
+                    if self.held && self.steered.is_empty() {
+                        self.held = false;
+                        self.running = false;
+                        self.interrupted = false;
+                        events.push(Event::TurnEnded(TurnEnd::Stopped));
+                    }
                 } else if self.contexts.remove(&id)
                     && let Some(percent) = body.get("percentage").and_then(Value::as_f64)
                 {
@@ -299,13 +373,28 @@ impl Claude {
                 } else {
                     TurnEnd::Done
                 };
+                let mut answered = strings(object.get("user_message_uuids"));
+                answered.push(text(object, "user_message_uuid"));
+                self.steered.retain(|id| !answered.contains(id));
                 self.interrupted = false;
                 self.had_text = false;
                 self.retrying = false;
                 self.compacting = false;
                 self.inputs.clear();
                 self.tools.clear();
-                events.push(Event::TurnEnded(end));
+                if self.steered.is_empty() || end == TurnEnd::Stopped {
+                    self.steered.clear();
+                    self.held = false;
+                    self.running = false;
+                    events.push(Event::TurnEnded(end));
+                } else {
+                    // A steered message came too late for this turn: the program answers it in the next one, which
+                    // the window shows as this turn going on.
+                    self.held = true;
+                    if let TurnEnd::Failed(message) = end {
+                        events.push(Event::Notice(message));
+                    }
+                }
                 write = Some(self.context());
             }
             _ => {}
@@ -427,6 +516,47 @@ pub(crate) fn files(object: &Value) -> Vec<PathBuf> {
 
 fn line(value: Value) -> String {
     value.to_string()
+}
+
+/// A `user` line: the pictures as base64 blocks, then the text.
+fn message(text: &str, images: &[Image], uuid: Option<String>) -> String {
+    let mut content: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            let data = base64::engine::general_purpose::STANDARD.encode(&image.bytes);
+            json!({"type": "image", "source": {"type": "base64", "media_type": image.mime, "data": data}})
+        })
+        .collect();
+    content.push(json!({"type": "text", "text": text}));
+    let mut message = json!({
+        "type": "user",
+        "message": {"role": "user", "content": content},
+        "parent_tool_use_id": null,
+    });
+    if let (Some(uuid), Some(object)) = (uuid, message.as_object_mut()) {
+        object.insert("uuid".to_owned(), json!(uuid));
+    }
+    line(message)
+}
+
+/// A random version 4 UUID, from the random keys the standard library gives every hasher.
+fn uuid() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let random = || std::collections::hash_map::RandomState::new().build_hasher().finish();
+    let (high, low) = (random(), random());
+    format!(
+        "{:08x}-{:04x}-4{:03x}-{:04x}-{:012x}",
+        high >> 32,
+        (high >> 16) & 0xffff,
+        high & 0xfff,
+        0x8000 | ((low >> 48) & 0x3fff),
+        low & 0xffff_ffff_ffff
+    )
+}
+
+/// The strings of a JSON array; empty when it is none.
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
 }
 
 fn text(value: &Value, key: &str) -> String {

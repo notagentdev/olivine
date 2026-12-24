@@ -776,3 +776,180 @@ fn a_path_is_inside_only_when_its_real_file_is() {
     assert!(relative("vault/dangling.md").is_err());
     assert!(relative("vault/New/../../secret").is_err());
 }
+
+fn line_of(text: &str) -> Value {
+    serde_json::from_str(text).expect("json")
+}
+
+/// The answer to `initialize` as Claude Code 2.1.358 gives it, shortened.
+fn init_answer() -> String {
+    json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init", "response": {
+        "commands": [
+            {"name": "create-plan", "description": "Make a plan", "argumentHint": "", "source": "user"},
+            {"name": "compact", "description": "Summarize the conversation", "argumentHint": "", "source": "builtin"},
+        ],
+        "models": [
+            {"value": "default", "displayName": "Default", "supportsEffort": true,
+                "supportedEffortLevels": ["low", "medium", "high", "xhigh", "max"]},
+            {"value": "opus", "displayName": "Opus", "supportsEffort": true, "supportedEffortLevels": ["low", "high"]},
+            {"value": "haiku", "displayName": "Haiku", "supportedEffortLevels": ["low"]},
+        ],
+    }}})
+    .to_string()
+}
+
+fn efforts(levels: &[&str]) -> Event {
+    Event::Efforts(levels.iter().map(|level| (*level).to_owned()).collect())
+}
+
+#[test]
+fn efforts_follow_the_chosen_model() {
+    let read = |_: &Path| None;
+    let mut claude = Claude::default();
+    let events = claude.read(&init_answer(), &read).0;
+    assert_eq!(events.get(1), Some(&efforts(&["low", "medium", "high", "xhigh", "max"])), "default without a model");
+
+    let mut claude = Claude::new(Some(&StartOptions { model: Some("opus".into()), ..options() }));
+    assert_eq!(claude.read(&init_answer(), &read).0.get(1), Some(&efforts(&["low", "high"])), "the model of the start");
+    let change = line_of(&claude.set_model(Some("haiku")));
+    let id = change["request_id"].as_str().expect("id");
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": id}});
+    assert_eq!(claude.read(&answer.to_string(), &read).0, vec![efforts(&[])], "no supportsEffort: no choice");
+    let change = line_of(&claude.set_model(None));
+    let id = change["request_id"].as_str().expect("id");
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": id}});
+    assert_eq!(claude.read(&answer.to_string(), &read).0, vec![efforts(&["low", "medium", "high", "xhigh", "max"])]);
+}
+
+#[test]
+fn an_effort_goes_out_at_the_start_and_as_flag_settings() {
+    let args = claude::args(&StartOptions { effort: Some("high".into()), ..options() });
+    assert!(args.windows(2).any(|pair| pair == ["--effort", "high"]));
+    assert!(!claude::args(&options()).contains(&"--effort".to_owned()), "never at a start without one");
+
+    let mut claude = Claude::default();
+    let before = line_of(&claude.set_effort(Some("max")));
+    assert_eq!(before["type"], "control_request");
+    assert_eq!(before["request"], json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": "max"}}));
+    claude.user("Hi");
+    let change = line_of(&claude.set_model(Some("opus")));
+    let after = line_of(&claude.set_effort(None));
+    assert_eq!(after["request"], json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": null}}));
+    assert_ne!(change["request_id"], after["request_id"]);
+}
+
+#[test]
+fn the_commands_come_from_the_answer_to_initialize() {
+    let mut claude = Claude::default();
+    let events = claude.read(&init_answer(), &|_: &Path| None).0;
+    assert_eq!(
+        events.get(2),
+        Some(&Event::Commands(vec![
+            Command { name: "create-plan".into(), description: "Make a plan".into() },
+            Command { name: "compact".into(), description: "Summarize the conversation".into() },
+        ]))
+    );
+    let message = line_of(&claude.user("/create-plan a garden"));
+    assert_eq!(message["message"]["content"][0]["text"], "/create-plan a garden", "goes out as it is");
+}
+
+fn result_naming(uuids: &[&str]) -> String {
+    json!({"type": "result", "subtype": "success", "is_error": false, "result": "ok",
+        "user_message_uuid": uuids.last(), "user_message_uuids": uuids})
+    .to_string()
+}
+
+#[test]
+fn a_steered_message_read_in_the_turn() {
+    let read = |_: &Path| None;
+    let mut claude = Claude::default();
+    assert_eq!(claude.steer("too early"), None, "no turn runs");
+    claude.user("Hi");
+    let steered = line_of(&claude.steer("and the tests").expect("a turn runs"));
+    assert_eq!(steered["type"], "user");
+    assert_eq!(steered["message"]["content"][0]["text"], "and the tests");
+    let uuid = steered["uuid"].as_str().expect("uuid");
+    assert_eq!(uuid.len(), 36);
+    let second = line_of(&claude.steer("again").expect("steer"));
+    let second = second["uuid"].as_str().expect("uuid").to_owned();
+    assert_ne!(uuid, second, "every one its own");
+    let third = line_of(&claude.steer("third").expect("steer"));
+    let others = [uuid, "x", third["uuid"].as_str().expect("uuid")];
+    // The second one is named by a later result only: the turn is held back until then.
+    assert!(claude.read(&result_naming(&others), &read).0.is_empty());
+    assert_eq!(claude.read(&result_naming(&[&second]), &read).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+    assert_eq!(claude.steer("after"), None, "the turn ended");
+}
+
+#[test]
+fn a_steered_message_that_comes_too_late_goes_on_in_the_next_turn() {
+    let read = |_: &Path| None;
+    let mut claude = Claude::default();
+    claude.user("Hi");
+    let uuid = line_of(&claude.steer("late").expect("steer"))["uuid"].as_str().expect("uuid").to_owned();
+    assert!(claude.read(&result_naming(&["first"]), &read).0.is_empty(), "no TurnEnded: the program goes on");
+    let text = stream(r#"{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Late."}}"#);
+    assert_eq!(events_of(&mut claude, &text), vec![Event::Text("Late.".into())], "the next turn is this one");
+    let open = line_of(&claude.steer("once more").expect("the turn still runs"));
+    let open = open["uuid"].as_str().expect("uuid");
+    assert_eq!(claude.read(&result_naming(&[&uuid, open]), &read).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+
+    claude.user("Again");
+    claude.steer("late").expect("steer");
+    let failed = r#"{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["boom"]}"#;
+    assert_eq!(claude.read(failed, &read).0, vec![Event::Notice("boom".into())], "a failure is kept as a notice");
+}
+
+#[test]
+fn a_steered_message_after_a_stop_is_cancelled() {
+    let read = |_: &Path| None;
+    let mut claude = Claude::default();
+    claude.user("Hi");
+    claude.steer("never").expect("steer");
+    let stop = line_of(&claude.interrupt());
+    assert_eq!(stop["request"], json!({"subtype": "interrupt", "cancel_queued": true}));
+    let aborted =
+        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming"}"#;
+    assert_eq!(claude.read(aborted, &read).0, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+
+    // Stopped between the turn that ended and the one the program would start: the receipt ends it.
+    claude.user("Again");
+    let uuid = line_of(&claude.steer("later").expect("steer"))["uuid"].as_str().expect("uuid").to_owned();
+    assert!(claude.read(&result_naming(&[]), &read).0.is_empty());
+    let stop = line_of(&claude.interrupt());
+    let receipt = json!({"type": "control_response", "response": {"subtype": "success",
+        "request_id": stop["request_id"], "response": {"still_queued": [], "cancelled": [uuid]}}});
+    assert_eq!(claude.read(&receipt.to_string(), &read).0, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    assert_eq!(claude.steer("no"), None);
+}
+
+#[test]
+fn two_compactions_are_two_turns() {
+    let read = |_: &Path| None;
+    let mut claude = Claude::default();
+    let status = |value: &str| format!(r#"{{"type":"system","subtype":"status","status":{value},"session_id":"s"}}"#);
+    let boundary = r#"{"type":"system","subtype":"compact_boundary","uuid":"u","session_id":"s","compact_metadata":{"trigger":"manual","pre_tokens":9000}}"#;
+    for _ in 0..2 {
+        let lines = crate::driver::Driver::compact(&mut claude);
+        let [line] = lines.as_slice() else { panic!("one line") };
+        assert_eq!(line_of(line)["message"]["content"][0]["text"], "/compact");
+        assert_eq!(events_of(&mut claude, &status(r#""compacting""#)), vec![Event::Doing(Doing::Compacting)]);
+        assert!(events_of(&mut claude, boundary).is_empty());
+        assert_eq!(events_of(&mut claude, &status("null")), vec![Event::Doing(Doing::Waiting)]);
+        assert_eq!(claude.read(&result_naming(&[]), &read).0, vec![Event::TurnEnded(TurnEnd::Done)]);
+    }
+}
+
+#[test]
+fn pictures_go_before_the_text_as_base64() {
+    let mut claude = Claude::default();
+    let image = Image { path: "/vault/a.png".into(), mime: "image/png", bytes: b"png!".to_vec() };
+    let message = line_of(&claude.user_with("Look", &[image]));
+    assert_eq!(
+        message["message"]["content"],
+        json!([
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "cG5nIQ=="}},
+            {"type": "text", "text": "Look"},
+        ])
+    );
+}

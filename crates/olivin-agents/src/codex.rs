@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
 use crate::{
-    Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights, StartOptions,
-    StepKind, TurnEnd,
+    Answer, Ask, Change, Doing, Event, Image, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights,
+    StartOptions, StepKind, TurnEnd,
 };
 
 /// A security rule: every thread and every turn names it, so that no configuration file decides.
@@ -26,6 +26,25 @@ enum Pending {
     Thread,
     Turn,
     Interrupt,
+    /// The text of a message sent into the running turn.
+    Steer(String),
+    Compact,
+}
+
+/// What waits for the thread or for the running turn to end.
+enum Waiting {
+    /// A message: its text and the paths of its pictures.
+    Message(String, Vec<PathBuf>),
+    Compact,
+}
+
+/// The reasoning efforts of a model of `model/list`.
+struct Efforts {
+    id: String,
+    default: bool,
+    levels: Vec<String>,
+    /// `defaultReasoningEffort`.
+    own: String,
 }
 
 /// A request of the program that waits for the user.
@@ -67,7 +86,8 @@ pub(crate) struct Codex {
     default_model: Option<String>,
     /// The model the next turn runs with unless a turn names another one.
     current_model: Option<String>,
-    waiting: VecDeque<String>,
+    /// Messages that wait for the thread or the turn: text and the paths of pictures.
+    waiting: VecDeque<Waiting>,
     running: bool,
     turn: Option<String>,
     stop_wanted: bool,
@@ -84,16 +104,25 @@ pub(crate) struct Codex {
     tries: u32,
     /// What the commands that run have written so far, by item id.
     outputs: HashMap<String, String>,
+    /// The chosen effort; `None`: the model's own.
+    effort: Option<String>,
+    /// A turn named an effort: it stays for the turns after it until another names the model's own.
+    effort_named: bool,
+    efforts: Vec<Efforts>,
 }
 
 impl Codex {
     /// `options`: `None` in a scripted session.
     pub(crate) fn new(options: Option<StartOptions>) -> Self {
-        let (folder, model, rights, resume) = match options {
-            Some(options) => {
-                (options.folder, options.model.filter(|model| !model.is_empty()), options.rights, options.resume)
-            }
-            None => (PathBuf::from("/vault"), None, Rights::AskFirst, None),
+        let (folder, model, effort, rights, resume) = match options {
+            Some(options) => (
+                options.folder,
+                options.model.filter(|model| !model.is_empty()),
+                options.effort.filter(|effort| !effort.is_empty()),
+                options.rights,
+                options.resume,
+            ),
+            None => (PathBuf::from("/vault"), None, None, Rights::AskFirst, None),
         };
         Codex {
             folder,
@@ -118,6 +147,17 @@ impl Codex {
             retrying: false,
             tries: 0,
             outputs: HashMap::new(),
+            effort,
+            effort_named: false,
+            efforts: Vec::new(),
+        }
+    }
+
+    /// The efforts of the chosen model, or of the default one.
+    fn model_efforts(&self) -> Option<&Efforts> {
+        match &self.model {
+            Some(model) => self.efforts.iter().find(|efforts| &efforts.id == model),
+            None => self.efforts.iter().find(|efforts| efforts.default),
         }
     }
 
@@ -150,13 +190,23 @@ impl Codex {
         self.request(if resume.is_some() { "thread/resume" } else { "thread/start" }, params, Pending::Thread)
     }
 
-    /// Sends the next waiting message when the thread is there and no turn runs.
+    /// Sends the next waiting message, or the compaction, when the thread is there and no turn runs.
     fn start_turn(&mut self, out: &mut Out) {
         let (Some(thread), false) = (self.thread.clone(), self.running) else { return };
-        let Some(text) = self.waiting.pop_front() else { return };
+        let (text, images) = match self.waiting.pop_front() {
+            None => return,
+            Some(Waiting::Message(text, images)) => (text, images),
+            // A turn without a message: `turn/started`, a `contextCompaction` item, `turn/completed`.
+            Some(Waiting::Compact) => {
+                self.running = true;
+                let line = self.request("thread/compact/start", json!({"threadId": thread}), Pending::Compact);
+                out.lines.push(line);
+                return;
+            }
+        };
         let mut params = json!({
             "threadId": thread,
-            "input": [{"type": "text", "text": text}],
+            "input": input(&text, &images),
             "approvalPolicy": APPROVAL,
             "sandboxPolicy": match self.rights {
                 Rights::AskFirst => json!({"type": "readOnly", "networkAccess": false}),
@@ -171,9 +221,30 @@ impl Codex {
             object.insert("model".to_owned(), json!(model));
             self.current_model = wanted;
         }
+        let effort = match &self.effort {
+            Some(effort) => Some(effort.clone()),
+            // Back to the model's own: named once, because the effort of a turn stays for the turns after it.
+            None if self.effort_named => self.model_efforts().map(|efforts| efforts.own.clone()),
+            None => None,
+        };
+        self.effort_named = self.effort.is_some();
+        if let (Some(effort), Some(object)) = (effort, params.as_object_mut()) {
+            object.insert("effort".to_owned(), json!(effort));
+        }
         self.running = true;
         let line = self.request("turn/start", params, Pending::Turn);
         out.lines.push(line);
+    }
+
+    /// The next waiting turn goes out, or the thread is asked for first.
+    fn send_waiting(&mut self) -> Vec<String> {
+        let mut out = Out::default();
+        if self.thread.is_some() {
+            self.start_turn(&mut out);
+        } else if self.ready && !self.thread_asked {
+            out.lines.push(self.thread_request());
+        }
+        out.lines
     }
 
     /// The turn id is known: an interrupt that waited can go out.
@@ -228,6 +299,23 @@ impl Codex {
             }
             Pending::Models => {
                 let models: Vec<&Value> = result.get("data").and_then(Value::as_array).into_iter().flatten().collect();
+                self.efforts = models
+                    .iter()
+                    .map(|model| Efforts {
+                        id: text(model, "id"),
+                        default: model.get("isDefault").and_then(Value::as_bool) == Some(true),
+                        levels: model
+                            .get("supportedReasoningEfforts")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .map(|option| text(option, "reasoningEffort"))
+                            // `persistent` is no amount of thinking.
+                            .filter(|level| !level.is_empty() && level != "persistent")
+                            .collect(),
+                        own: text(model, "defaultReasoningEffort"),
+                    })
+                    .collect();
                 if self.default_model.is_none() {
                     self.default_model = models
                         .iter()
@@ -245,6 +333,7 @@ impl Codex {
                         .filter(|model| !model.id.is_empty())
                         .collect(),
                 ));
+                out.events.push(Event::Efforts(self.model_efforts().map(|e| e.levels.clone()).unwrap_or_default()));
             }
             Pending::Thread => {
                 if let Some(error) = error {
@@ -276,6 +365,25 @@ impl Codex {
                 }
             }
             Pending::Interrupt => {}
+            Pending::Steer(steered) => {
+                if let Some(error) = error {
+                    let message = text(error, "message");
+                    out.events.push(Event::Notice(format!(
+                        "The message did not reach the running turn: {message}\n\n{steered}"
+                    )));
+                }
+            }
+            // A compaction that does not start has no `turn/completed`: its turn ends here.
+            Pending::Compact => {
+                if let Some(error) = error
+                    && self.running
+                {
+                    let message = text(error, "message");
+                    let message = if message.is_empty() { "The compaction failed".to_owned() } else { message };
+                    self.end_turn(TurnEnd::Failed(message), out);
+                    self.start_turn(out);
+                }
+            }
         }
     }
 
@@ -547,14 +655,14 @@ impl Driver for Codex {
     }
 
     fn user(&mut self, text: &str) -> Vec<String> {
-        self.waiting.push_back(text.to_owned());
-        let mut out = Out::default();
-        if self.thread.is_some() {
-            self.start_turn(&mut out);
-        } else if self.ready && !self.thread_asked {
-            out.lines.push(self.thread_request());
-        }
-        out.lines
+        self.user_with(text, &[])
+    }
+
+    fn user_with(&mut self, text: &str, images: &[Image]) -> Vec<String> {
+        // A path that is already absolute stays as it is.
+        let paths = images.iter().map(|image| self.folder.join(&image.path)).collect();
+        self.waiting.push_back(Waiting::Message(text.to_owned(), paths));
+        self.send_waiting()
     }
 
     fn answer(&mut self, request: &str, answer: Answer) -> Vec<String> {
@@ -587,9 +695,32 @@ impl Driver for Codex {
         Vec::new()
     }
 
+    /// The models are listed again: their answer sends the efforts of the new model.
     fn set_model(&mut self, model: Option<&str>) -> Vec<String> {
         self.model = model.filter(|model| !model.is_empty()).map(str::to_owned);
+        if !self.ready {
+            return Vec::new();
+        }
+        vec![self.request("model/list", json!({}), Pending::Models)]
+    }
+
+    fn steer(&mut self, text: &str) -> Option<Vec<String>> {
+        let (Some(thread), Some(turn), true) = (self.thread.clone(), self.turn.clone(), self.running) else {
+            return None;
+        };
+        let params = json!({"threadId": thread, "input": input(text, &[]), "expectedTurnId": turn});
+        Some(vec![self.request("turn/steer", params, Pending::Steer(text.to_owned()))])
+    }
+
+    fn set_effort(&mut self, effort: Option<&str>) -> Vec<String> {
+        self.effort = effort.filter(|effort| !effort.is_empty()).map(str::to_owned);
         Vec::new()
+    }
+
+    /// The view has begun the turn already: it waits like a message until the thread is there.
+    fn compact(&mut self) -> Vec<String> {
+        self.waiting.push_back(Waiting::Compact);
+        self.send_waiting()
     }
 
     fn files(&self, line: &Value) -> Vec<PathBuf> {
@@ -637,6 +768,14 @@ fn mcp_output(item: &Value) -> Option<String> {
     }
     let content = item.pointer("/result/content")?.as_array()?;
     Some(content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+}
+
+/// The `input` of a turn: the pictures by their paths, then the text.
+fn input(text: &str, images: &[PathBuf]) -> Value {
+    let mut input: Vec<Value> =
+        images.iter().map(|path| json!({"type": "localImage", "path": path.to_string_lossy()})).collect();
+    input.push(json!({"type": "text", "text": text}));
+    Value::Array(input)
 }
 
 fn text(value: &Value, key: &str) -> String {
