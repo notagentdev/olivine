@@ -1,8 +1,9 @@
 //! The agent window in a window of its own, without the focus:
-//! `cargo run -p olivin-agent-view --example window -- <panel|tab> <dark|light>`.
+//! `cargo run -p olivin-agent-view --example window -- <panel|tab> <dark|light> [retry|ask]`.
 //!
-//! No program starts: the conversation is made here, so a turn that ended with its footer and one that runs with
-//! the approval bar are both there at once.
+//! No program starts: the conversation is made here, so a turn that ended with its footer and one that runs are both
+//! there at once. The running turn has text and runs a command with output; with `retry` the model is asked again
+//! instead, with `ask` it waits for the approval of an edit.
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -15,7 +16,7 @@ use gpui::{
     WindowOptions, div, prelude::*, px, size,
 };
 use olivin_agent_view::{AgentView, Host, StartFn};
-use olivin_agents::{AgentKind, Ask, Change, Conversation, Event, Request, Session, StepKind, TurnEnd};
+use olivin_agents::{AgentKind, Ask, Change, Conversation, Doing, Event, Request, Session, StepKind, TurnEnd};
 use olivin_ui::{Assets, ThemeMode, init, set_theme_mode, theme};
 
 struct Demo {
@@ -78,7 +79,7 @@ fn after_paragraph() -> String {
         .to_owned()
 }
 
-fn conversation(folder: &Path) -> Conversation {
+fn conversation(folder: &Path, then: &str) -> Conversation {
     let mut conversation = Conversation::new(AgentKind::ClaudeCode);
     // A turn that ended: four notes read, one search, two files changed, and what it answered.
     let _ = conversation
@@ -98,27 +99,45 @@ fn conversation(folder: &Path) -> Conversation {
          moved the five open tasks to next week."
             .to_owned(),
     ));
+    conversation.apply(Event::Notice("Claude Code compacted the conversation.".to_owned()));
     conversation.apply(Event::TurnEnded(TurnEnd::Done));
     if let Some(turn) = conversation.turns.last_mut() {
         turn.seconds = 41;
     }
 
-    // A turn that runs: it reads the two notes and waits for the edit of the paragraph to be allowed.
+    // A turn that runs: it reads the two notes and writes; then a command, a retry or an edit to allow.
     let _ = conversation.ask(
         "Good. Which notes back up the argument there? Work both into the paragraph I marked and link them.".to_owned(),
         Vec::new(),
     );
     read(&mut conversation, "cast", folder.join("The cast.md"));
     read(&mut conversation, "seas", folder.join("Paper seas.md"));
-    let paragraph = folder.join("Soundings.md");
-    conversation.apply(Event::Step { id: "edit".to_owned(), step: StepKind::Edit(paragraph.clone()) });
     conversation.apply(Event::Text("I keep your question and answer it with the two notes.".to_owned()));
-    let change = Change { path: paragraph, before: Some(before_paragraph()), after: Some(after_paragraph()) };
-    conversation.apply(Event::Asks(Request {
-        id: "ask-1".to_owned(),
-        step: Some("edit".to_owned()),
-        ask: Ask::Change(change),
-    }));
+    if then == "ask" {
+        let paragraph = folder.join("Soundings.md");
+        conversation.apply(Event::Step { id: "edit".to_owned(), step: StepKind::Edit(paragraph.clone()) });
+        let change = Change { path: paragraph, before: Some(before_paragraph()), after: Some(after_paragraph()) };
+        conversation.apply(Event::Asks(Request {
+            id: "ask-1".to_owned(),
+            step: Some("edit".to_owned()),
+            ask: Ask::Change(change),
+        }));
+    } else if then == "retry" {
+        conversation.apply(Event::Doing(Doing::Retry {
+            attempt: 2,
+            of: 5,
+            reason: "The model is overloaded".to_owned(),
+        }));
+    } else {
+        conversation
+            .apply(Event::Step { id: "test".to_owned(), step: StepKind::Run("cargo test -p soundings".to_owned()) });
+        conversation.apply(Event::Output {
+            id: "test".to_owned(),
+            text: "   Compiling soundings v0.1.0\n    Finished test profile\n     Running unittests src/lib.rs\n\
+                   running 12 tests\ntest tides::twice_a_day ... ok\n"
+                .to_owned(),
+        });
+    }
     conversation.apply(Event::Context { percent: 12 });
     if let Some(turn) = conversation.turns.last_mut() {
         turn.started = now().saturating_sub(14);
@@ -132,6 +151,13 @@ fn main() {
         olivin_editor::init(cx);
         let has = |word: &str| std::env::args().skip(1).any(|argument| argument == word);
         let tab = !has("panel");
+        let then = if has("retry") {
+            "retry"
+        } else if has("ask") {
+            "ask"
+        } else {
+            "run"
+        };
         set_theme_mode(if has("light") { ThemeMode::Light } else { ThemeMode::Dark }, cx);
         let folder = std::env::current_dir().unwrap_or_default();
         let agents = AgentKind::ALL.into_iter().map(|kind| (kind, folder.join(kind.id()))).collect();
@@ -150,7 +176,7 @@ fn main() {
             host.start = scripted_start();
             let folder = folder.clone();
             let view = cx.new(|cx| {
-                let mut view = AgentView::new(conversation(&folder), host, window, cx);
+                let mut view = AgentView::new(conversation(&folder, then), host, window, cx);
                 view.set_tab(tab, cx);
                 view
             });

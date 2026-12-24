@@ -29,6 +29,7 @@ struct Ui<'a> {
     cx: &'a mut VisualTestContext,
     script: Rc<Script>,
     emitted: Rc<RefCell<Vec<(AgentViewEvent, usize)>>>,
+    width: f32,
 }
 
 fn open(cx: &mut TestAppContext) -> Ui<'_> {
@@ -69,7 +70,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
         })
         .detach()
     });
-    let mut ui = Ui { view, cx, script, emitted };
+    let mut ui = Ui { view, cx, script, emitted, width: 440. };
     ui.paint();
     ui
 }
@@ -77,12 +78,20 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
 impl Ui<'_> {
     fn paint(&mut self) {
         self.cx.run_until_parked();
-        self.cx.draw(point(px(0.), px(0.)), size(px(440.), px(800.)), |_, _| AnyView::from(self.view.clone()));
+        self.cx.draw(point(px(0.), px(0.)), size(px(self.width), px(800.)), |_, _| AnyView::from(self.view.clone()));
         self.cx.update(|window, _| window.refresh());
     }
 
-    fn click(&mut self, key: &'static str) {
-        let at = self.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}")).center();
+    fn resize(&mut self, width: f32) {
+        self.width = width;
+        self.cx.simulate_resize(size(px(width), px(800.)));
+        self.paint();
+        // The first frame measures the width, the second lays the row out for it.
+        self.paint();
+    }
+
+    fn click(&mut self, key: &str) {
+        let at = self.cx.debug_bounds(key.to_owned().leak()).unwrap_or_else(|| panic!("missing {key}")).center();
         self.cx.simulate_mouse_move(at, None, Modifiers::none());
         self.cx.simulate_click(at, Modifiers::none());
         self.paint();
@@ -379,8 +388,8 @@ fn a_process_that_ended_is_started_again_with_resume(cx: &mut TestAppContext) {
     assert_eq!(ui.user_texts(), ["two"], "the new process got the message");
 }
 
-fn height(ui: &mut Ui<'_>, key: &'static str) -> f32 {
-    f32::from(ui.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}")).size.height)
+fn height(ui: &mut Ui<'_>, key: &str) -> f32 {
+    f32::from(ui.cx.debug_bounds(key.to_owned().leak()).unwrap_or_else(|| panic!("missing {key}")).size.height)
 }
 
 #[gpui::test]
@@ -518,25 +527,18 @@ fn a_withdrawn_request_takes_the_bar_away(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn the_clock_runs_only_while_a_turn_runs(cx: &mut TestAppContext) {
+fn nothing_is_drawn_again_while_no_turn_runs(cx: &mut TestAppContext) {
     let mut ui = open(cx);
     let drawn = Rc::new(Cell::new(0));
     let count = drawn.clone();
     let view = ui.view.clone();
     ui.cx.update(|_, app| app.observe(&view, move |_, _| count.set(count.get() + 1)).detach());
     ui.send("Count");
-    assert!(ui.read(|view| view.clock.is_some()));
-    let before = drawn.get();
-    ui.cx.executor().advance_clock(Duration::from_secs(1));
-    ui.cx.run_until_parked();
-    assert!(drawn.get() > before, "drawn again after a second");
-
     ui.push(Event::TurnEnded(TurnEnd::Done));
-    assert!(ui.read(|view| view.clock.is_none()));
     let ended = drawn.get();
     ui.cx.executor().advance_clock(Duration::from_secs(3));
     ui.cx.run_until_parked();
-    assert_eq!(drawn.get(), ended, "no clock after the turn");
+    assert_eq!(drawn.get(), ended, "no timer after the turn");
 }
 
 #[gpui::test]
@@ -631,8 +633,8 @@ fn a_long_menu_is_320_high_at_most(cx: &mut TestAppContext) {
     assert!(height(&mut ui, "agent-menu-list") <= super::MENU_HEIGHT + 0.5);
 }
 
-fn bounds(ui: &mut Ui<'_>, key: &'static str) -> Bounds<Pixels> {
-    ui.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}"))
+fn bounds(ui: &mut Ui<'_>, key: &str) -> Bounds<Pixels> {
+    ui.cx.debug_bounds(key.to_owned().leak()).unwrap_or_else(|| panic!("missing {key}"))
 }
 
 const LONG_ANSWER: &str = "# A heading\n\nA paragraph that wraps over several lines because it is long, much longer than the card is \
@@ -805,4 +807,236 @@ fn the_agent_is_a_menu_before_the_first_message(cx: &mut TestAppContext) {
     ui.click("agent-kind");
     assert_eq!(ui.read(|view| view.menu), None, "after the first message it is only a name");
     assert_eq!(ui.read(|view| view.conversation.kind), AgentKind::Codex);
+}
+
+fn set_turn(ui: &mut Ui<'_>, change: impl FnOnce(&mut olivin_agents::Turn)) {
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, _| {
+            if let Some(turn) = view.conversation.turns.last_mut() {
+                change(turn);
+            }
+        })
+    });
+    ui.paint();
+}
+
+/// The state line lies below the answer and inside the card.
+fn assert_state_line_below_the_answer(ui: &mut Ui<'_>, what: &str) {
+    ui.paint();
+    let line = bounds(ui, "agent-now-0");
+    let answer = bounds(ui, "agent-reader-0");
+    let card = bounds(ui, "agent-card-0");
+    assert!(line.top() >= answer.bottom() - px(0.5), "{what}: {line:?} below {answer:?}");
+    assert!(line.bottom() <= card.bottom() + px(0.5), "{what}: {line:?} inside {card:?}");
+}
+
+#[gpui::test]
+fn the_state_line_is_the_last_line_of_a_running_card(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Work");
+    ui.push(Event::Text("A first line of the answer.".into()));
+    let states = [
+        Event::Doing(olivin_agents::Doing::Waiting),
+        Event::Doing(olivin_agents::Doing::Thinking),
+        Event::Text(" More.".into()),
+        Event::Doing(olivin_agents::Doing::Working),
+        Event::Doing(olivin_agents::Doing::Compacting),
+        Event::Doing(olivin_agents::Doing::Retry { attempt: 2, of: 5, reason: "Overloaded".into() }),
+        Event::Step { id: "run".into(), step: olivin_agents::StepKind::Run("cargo test".into()) },
+        change_request("r1"),
+    ];
+    for state in states {
+        let what = format!("{state:?}");
+        ui.push(state);
+        assert_state_line_below_the_answer(&mut ui, &what);
+    }
+    set_turn(&mut ui, |turn| turn.heard = turn.heard.saturating_sub(45));
+    assert_state_line_below_the_answer(&mut ui, "silent");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.paint();
+    // Gone: the card ends 12 below the answer again.
+    let answer = bounds(&mut ui, "agent-reader-0");
+    let card = bounds(&mut ui, "agent-card-0");
+    assert!((card.bottom() - answer.bottom() - px(13.)).abs() <= px(0.5), "{answer:?} {card:?}");
+}
+
+#[test]
+fn the_state_line_says_what_happens_now() {
+    let places = super::Places::new(std::path::Path::new("/vault"));
+    let mut turn = olivin_agents::Turn { heard: 100, started: 90, ..Default::default() };
+    let label = |turn: &olivin_agents::Turn| super::now_label(turn, "Codex", &places).map(|(words, _)| words);
+    assert_eq!(label(&turn).as_deref(), Some("Waiting for Codex"));
+    turn.doing = olivin_agents::Doing::Retry { attempt: 2, of: 0, reason: String::new() };
+    assert_eq!(label(&turn).as_deref(), Some("Retry 2"));
+    turn.doing = olivin_agents::Doing::Retry { attempt: 2, of: 5, reason: "Overloaded".into() };
+    assert_eq!(super::now_label(&turn, "Codex", &places), Some(("Retry 2 of 5".into(), Some("Overloaded".into()))));
+    turn.doing = olivin_agents::Doing::Compacting;
+    assert_eq!(label(&turn).as_deref(), Some("Summarizing the conversation"));
+    assert_eq!(super::silent(&turn, 119), None);
+    assert_eq!(super::silent(&turn, 145), Some(45));
+    turn.steps.push(olivin_agents::Step {
+        id: "s".into(),
+        step: olivin_agents::StepKind::Run("cargo test".into()),
+        done: None,
+        output: String::new(),
+    });
+    assert_eq!(label(&turn).as_deref(), Some("Running cargo test"));
+    assert_eq!(super::silent(&turn, 145), None, "a step runs: no silence");
+    turn.end = Some(TurnEnd::Done);
+    assert_eq!(label(&turn), None);
+}
+
+#[gpui::test]
+fn after_20_s_without_a_sign_stop_is_offered(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Work");
+    ui.push(Event::Text("An answer.".into()));
+    set_turn(&mut ui, |turn| turn.heard = turn.heard.saturating_sub(45));
+    ui.click("agent-now-stop-0");
+    assert!(ui.lines().iter().any(|line| line["request"]["subtype"] == "interrupt"));
+}
+
+#[gpui::test]
+fn a_running_turn_without_steps_has_no_head(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Work");
+    ui.push(Event::Text("An answer.".into()));
+    ui.paint();
+    let card = bounds(&mut ui, "agent-card-0");
+    let answer = bounds(&mut ui, "agent-reader-0");
+    assert!(answer.top() - card.top() <= px(6.), "the answer starts the card: {answer:?} {card:?}");
+}
+
+#[gpui::test]
+fn a_step_opens_to_its_command_and_output(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Test");
+    ui.push(Event::Step { id: "run".into(), step: olivin_agents::StepKind::Run("cargo test".into()) });
+    ui.push(Event::Output { id: "run".into(), text: "running 1 test\ntest ok".into() });
+    ui.click("agent-step-0-0");
+    ui.paint();
+    let detail = bounds(&mut ui, "agent-step-detail-0-0");
+    let command = bounds(&mut ui, "agent-line-0-0-0");
+    let last = bounds(&mut ui, "agent-line-0-0-2");
+    assert!(command.top() >= detail.top() && last.bottom() <= detail.bottom() + px(0.5), "{detail:?}");
+    assert!(last.top() > command.top());
+    let shown = ui.read(|view| view.open_outputs.get(&(0, "run".to_owned())).map(|shown| shown.lines.clone()));
+    let lines: Vec<String> = shown.expect("open").iter().map(|(line, _)| line.to_string()).collect();
+    assert_eq!(lines, ["cargo test", "running 1 test", "test ok"]);
+
+    // The output of the running step grows in place.
+    ui.push(Event::Output { id: "run".into(), text: "running 1 test\ntest ok\ndone".into() });
+    let shown = ui.read(|view| view.open_outputs.get(&(0, "run".to_owned())).map(|shown| shown.lines.len()));
+    assert_eq!(shown, Some(4));
+
+    // 64 KB of output: 240 high at most, the end in view.
+    let long: String = (0..10_000).map(|n| format!("line {n}\n")).collect();
+    let long = long.get(long.len() - olivin_agents::OUTPUT_MAX..).expect("ascii").to_owned();
+    let count = long.lines().count();
+    ui.push(Event::Output { id: "run".into(), text: long });
+    ui.paint();
+    let detail = bounds(&mut ui, "agent-step-detail-0-0");
+    assert!(detail.size.height <= px(super::OUTPUT_HEIGHT + 8.5), "{detail:?}");
+    let last = bounds(&mut ui, &format!("agent-line-0-0-{count}"));
+    assert!(last.bottom() <= detail.bottom() + px(0.5) && last.top() >= detail.top(), "{last:?} {detail:?}");
+    ui.click("agent-step-0-0");
+    assert!(ui.read(|view| view.open_outputs.is_empty()), "a second click closes it");
+}
+
+/// The button whole inside the composer, every part of the row inside it, none on another.
+fn check_row(ui: &mut Ui<'_>, width: f32) {
+    let composer = bounds(ui, "agent-composer");
+    let send = bounds(ui, "agent-send");
+    assert!(composer.left() <= send.left() && send.right() <= composer.right() - px(12.) + px(0.5), "{width}");
+    assert!((send.size.width - px(28.)).abs() < px(0.5), "{width}: the button is whole");
+    let keys = ["agent-kind", "agent-model", "agent-rights", "agent-context", "agent-send"];
+    let parts: Vec<_> = keys.iter().map(|key| bounds(ui, key)).collect();
+    for (a, first) in parts.iter().enumerate() {
+        assert!(first.left() >= composer.left() && first.right() <= composer.right(), "{width}: {}", keys[a]);
+        for (b, second) in parts.iter().enumerate().skip(a + 1) {
+            assert!(!first.intersects(second), "{width}: {} and {} overlap", keys[a], keys[b]);
+        }
+    }
+}
+
+#[gpui::test]
+fn the_bottom_row_fits_at_every_width(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    let mut host = ui.read(|view| view.host.clone());
+    host.agents = AgentKind::ALL.into_iter().map(|kind| (kind, format!("/bin/{}", kind.id()).into())).collect();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            view.set_host(host, cx);
+            view.conversation.models = vec![Model { id: "flash".into(), name: "DeepSeek V4.1 Flash 1017".into() }];
+            view.conversation.model = Some("flash".into());
+            view.conversation.context = Some(38);
+        })
+    });
+    let widths = [240., 280., 340., 440., 760.];
+    for width in widths {
+        ui.resize(width);
+        for (index, kind) in AgentKind::ALL.into_iter().enumerate() {
+            ui.click("agent-kind");
+            ui.click(&format!("agent-agent-{index}"));
+            assert_eq!(ui.read(|view| view.conversation.kind), kind);
+            let view = ui.view.clone();
+            ui.cx.update(|_, app| {
+                view.update(app, |view, _| {
+                    view.conversation.models =
+                        vec![Model { id: "flash".into(), name: "DeepSeek V4.1 Flash 1017".into() }];
+                    view.conversation.model = Some("flash".into());
+                })
+            });
+            ui.paint();
+            check_row(&mut ui, width);
+            for (key, menu) in [
+                ("agent-kind", super::Menu::Agent),
+                ("agent-model", super::Menu::Model),
+                ("agent-rights", super::Menu::Rights),
+            ] {
+                ui.click(key);
+                assert_eq!(ui.read(|view| view.menu), Some(menu), "{width}: {key} opens");
+                let list = bounds(&mut ui, "agent-menu-list");
+                assert!(list.left() >= px(0.) && list.right() <= px(width), "{width}: the menu stays in the window");
+                ui.click(key);
+                assert_eq!(ui.read(|view| view.menu), None);
+            }
+        }
+    }
+    // Claude Code's stop is `interrupt`.
+    ui.click("agent-kind");
+    ui.click("agent-agent-0");
+    ui.send("Work");
+    for width in widths {
+        ui.resize(width);
+        check_row(&mut ui, width);
+        let before = ui.lines().iter().filter(|line| line["request"]["subtype"] == "interrupt").count();
+        ui.click("agent-send");
+        let after = ui.lines().iter().filter(|line| line["request"]["subtype"] == "interrupt").count();
+        assert_eq!(after, before + 1, "{width}: a click on the button stops the turn");
+    }
+}
+
+#[gpui::test]
+fn the_approval_bar_and_the_changes_row_fit_at_every_width(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ended_with_a_change(&mut ui);
+    ui.send("Edit again");
+    ui.push(change_request("r1"));
+    for width in [240., 280., 340., 440., 760.] {
+        ui.resize(width);
+        let card = bounds(&mut ui, "agent-card-0");
+        for key in ["agent-undo-0", "agent-diff-0"] {
+            let part = bounds(&mut ui, key);
+            assert!(part.left() >= card.left() && part.right() <= card.right(), "{width}: {key} inside the card");
+        }
+        let composer = bounds(&mut ui, "agent-composer");
+        for key in ["agent-view-request", "agent-deny", "agent-allow"] {
+            let part = bounds(&mut ui, key);
+            assert!(part.right() <= composer.right() + px(0.5) && part.left() >= composer.left(), "{width}: {key}");
+        }
+        assert!(!bounds(&mut ui, "agent-deny").intersects(&bounds(&mut ui, "agent-allow")), "{width}");
+    }
 }

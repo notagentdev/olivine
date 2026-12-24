@@ -8,16 +8,20 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable, FontWeight,
-    Hsla, IntoElement, KeyDownEvent, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, SharedString,
-    Stateful, Task, Window, canvas, deferred, div, list, prelude::*, px, relative,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Corner, Div, Entity, EntityId, EventEmitter,
+    FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior,
+    ListOffset, ListState, MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Stateful, Task,
+    UniformListScrollHandle, Window, anchored, canvas, deferred, div, list, point, prelude::*, px, relative,
+    uniform_list,
 };
 use olivin_agents::{
-    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Event, Model, Rights, Session,
-    StartOptions, StepKind, Turn, TurnEnd, diff, summary,
+    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Doing, Event, Model, Now, Rights,
+    Session, StartOptions, Step, StepKind, Turn, TurnEnd, diff, summary,
 };
 use olivin_editor::{Editor, EditorEvent, Mode};
-use olivin_ui::{FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme};
+use olivin_ui::{
+    FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme, tooltip,
+};
 
 #[cfg(test)]
 mod ui_tests;
@@ -67,6 +71,11 @@ const INPUT_LINES: usize = 8;
 /// The greatest height of a menu; a longer one scrolls.
 pub const MENU_HEIGHT: f32 = 320.;
 const TAB_WIDTH: f32 = 760.;
+/// After this long without a sign of the agent, the state line says so and offers "Stop".
+const SILENT: u64 = 20;
+/// The line height of a command and its output.
+const OUTPUT_LINE: f32 = 17.;
+const OUTPUT_HEIGHT: f32 = 240.;
 const MONOSPACE: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else if cfg!(target_os = "windows") {
@@ -80,6 +89,23 @@ enum Menu {
     Agent,
     Model,
     Rights,
+}
+
+/// How the last row of the input shows its menus at the width it has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowForm {
+    Full,
+    Short,
+    Icons,
+}
+
+/// The lines of an open step, made again only when its command or output changed.
+struct Shown {
+    source: String,
+    /// Each line, and whether it is the command (else the output).
+    lines: Rc<Vec<(SharedString, bool)>>,
+    longest: usize,
+    scroll: UniformListScrollHandle,
 }
 
 /// A question request being answered: its id, the labels chosen per question, a field per question.
@@ -124,6 +150,8 @@ pub struct AgentView {
     focus: FocusHandle,
     /// Turns whose steps are shown after they ended.
     open_steps: HashSet<usize>,
+    /// Steps whose command and output are shown, by turn and step id.
+    open_outputs: HashMap<(usize, String), Shown>,
     /// Turns whose diff is shown.
     open_diff: HashSet<usize>,
     /// The request whose diff or command the approval bar shows.
@@ -132,8 +160,6 @@ pub struct AgentView {
     question: Option<QuestionState>,
     menu: Option<Menu>,
     pump: Option<Task<()>>,
-    /// Draws the clock of a running turn once a second; only while a turn runs.
-    clock: Option<Task<()>>,
     tab: bool,
     width: Rc<Cell<f32>>,
     /// The vault folder as the host names it and with its links followed: the program names the real path.
@@ -189,12 +215,12 @@ impl AgentView {
             follow: true,
             focus: cx.focus_handle(),
             open_steps: HashSet::new(),
+            open_outputs: HashMap::new(),
             open_diff: HashSet::new(),
             viewing: None,
             question: None,
             menu: None,
             pump: None,
-            clock: None,
             tab: false,
             width: Rc::new(Cell::new(400.)),
             folders,
@@ -482,28 +508,6 @@ impl AgentView {
         cx.notify();
     }
 
-    /// While a turn runs, the view is drawn once a second for its clock; otherwise not.
-    fn tick(&mut self, cx: &mut Context<Self>) {
-        if !self.conversation.running() {
-            self.clock = None;
-            return;
-        }
-        if self.clock.is_none() {
-            self.clock = Some(cx.spawn(async move |view, cx| {
-                loop {
-                    cx.background_executor().timer(Duration::from_secs(1)).await;
-                    let running = view.update(cx, |view, cx| {
-                        cx.notify();
-                        view.conversation.running()
-                    });
-                    if !running.unwrap_or(false) {
-                        break;
-                    }
-                }
-            }));
-        }
-    }
-
     /// New text keeps the end in view, unless the user scrolled up. Whether the user follows is decided when they
     /// scroll, not from the last frame: by then the last card may have grown past the end of the view.
     fn follow_end(&mut self) {
@@ -630,6 +634,85 @@ fn duration(seconds: u64) -> String {
 
 fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_secs())
+}
+
+/// What a running turn does now, in words, and the reason of a retry; `None` once it ended.
+fn now_label(turn: &Turn, agent: &str, folders: &Places) -> Option<(String, Option<String>)> {
+    Some(match turn.now()? {
+        Now::You => ("Waiting for you".to_owned(), None),
+        Now::Step(step) => (step_label(&step.step, folders, true), None),
+        Now::Doing(doing) => match doing {
+            Doing::Waiting => (format!("Waiting for {agent}"), None),
+            Doing::Thinking => ("Thinking".to_owned(), None),
+            Doing::Writing => ("Writing".to_owned(), None),
+            Doing::Working => ("Working".to_owned(), None),
+            Doing::Compacting => ("Summarizing the conversation".to_owned(), None),
+            Doing::Retry { attempt, of, reason } => {
+                let words = if *of == 0 { format!("Retry {attempt}") } else { format!("Retry {attempt} of {of}") };
+                (words, (!reason.is_empty()).then(|| reason.clone()))
+            }
+        },
+    })
+}
+
+/// How long the agent has said nothing, once that is `SILENT` or more; never while the user or a step is waited for.
+fn silent(turn: &Turn, at: u64) -> Option<u64> {
+    let quiet = at.saturating_sub(turn.heard);
+    (turn.heard > 0 && quiet >= SILENT && matches!(turn.now(), Some(Now::Doing(_)))).then_some(quiet)
+}
+
+/// The whole text a step names: its command, search, path.
+fn step_text(step: &StepKind) -> String {
+    match step {
+        StepKind::Read(path) | StepKind::Edit(path) | StepKind::Write(path) => path.display().to_string(),
+        StepKind::Search(text) | StepKind::Run(text) | StepKind::Web(text) | StepKind::Other(text) => text.clone(),
+    }
+}
+
+/// A step has more to show than its row: an output, or a command that its row cuts off.
+fn has_detail(step: &Step, row_width: f32) -> bool {
+    let text = step_text(&step.step);
+    !step.output.is_empty() || text.lines().count() > 1 || text_width(&text) > row_width
+}
+
+/// About how wide a text of 12 or 13 px is; a little more rather than less.
+fn text_width(text: &str) -> f32 {
+    text.chars().count() as f32 * 7.
+}
+
+/// The form of the last row of the input at `width`, from the widths of its menus with their names in full, and
+/// whether the percentage still fits.
+fn row_form(width: f32, menus: [f32; 3], has_percent: bool) -> (RowForm, bool) {
+    let gaps = 14. * (menus.len() - 1) as f32;
+    // The button, the gap before it, and the percentage with its gap.
+    let right = 28. + 14.;
+    let percent = if has_percent { 26. + 14. } else { 0. };
+    let left = width - right - percent;
+    if left >= menus.iter().sum::<f32>() + gaps {
+        (RowForm::Full, true)
+    } else if left >= 48. * menus.len() as f32 + gaps {
+        (RowForm::Short, true)
+    } else {
+        (RowForm::Icons, width - right >= 13. * menus.len() as f32 + gaps + percent)
+    }
+}
+
+/// Three dots of 5 that swell one after the other.
+fn dots(accent: Hsla) -> Div {
+    div().flex().flex_none().items_center().gap(px(2.)).children((0..3).map(move |dot| {
+        let offset = dot as f32 / 6.;
+        div().flex().items_center().justify_center().size(px(7.)).child(
+            div().size(px(5.)).rounded_full().bg(accent).with_animation(
+                SharedString::from(format!("agent-dot-{dot}")),
+                Animation::new(Duration::from_millis(1200)).repeat(),
+                move |dot, delta| {
+                    let phase = (delta - offset).rem_euclid(1.);
+                    let swell = if phase < 0.5 { (phase * std::f32::consts::TAU).sin().max(0.) } else { 0. };
+                    dot.size(px(5. + 2. * swell))
+                },
+            ),
+        )
+    }))
 }
 
 fn named(element: Div, key: impl Into<String>) -> Stateful<Div> {
@@ -766,22 +849,110 @@ impl AgentView {
         Some(self.worked.entry(index).or_insert_with(|| Rc::new(Worked::new(&turn.changes))).clone())
     }
 
+    /// The width of the column of messages and of the input.
+    fn column(&self) -> f32 {
+        let width = self.width.get() - 2. * 14.;
+        if self.tab { width.min(TAB_WIDTH) } else { width }
+    }
+
+    /// The lines of the open steps of a turn, made again where the command or the output changed.
+    fn refresh_outputs(&mut self, index: usize) {
+        let Some(turn) = self.conversation.turns.get(index) else { return };
+        for ((at, id), shown) in self.open_outputs.iter_mut() {
+            if *at != index {
+                continue;
+            }
+            let Some(step) = turn.steps.iter().find(|step| step.id == *id) else { continue };
+            let command = step_text(&step.step);
+            if shown.source.len() == command.len() + step.output.len()
+                && shown.source.starts_with(&command)
+                && shown.source.ends_with(&step.output)
+            {
+                continue;
+            }
+            let lines: Vec<(SharedString, bool)> = command
+                .lines()
+                .map(|line| (SharedString::from(line.to_owned()), true))
+                .chain(step.output.lines().map(|line| (SharedString::from(line.to_owned()), false)))
+                .collect();
+            shown.longest =
+                lines.iter().enumerate().max_by_key(|(_, (line, _))| line.chars().count()).map_or(0, |(at, _)| at);
+            shown.scroll.scroll_to_item(lines.len().saturating_sub(1), ScrollStrategy::Bottom);
+            shown.lines = Rc::new(lines);
+            shown.source = format!("{command}{}", step.output);
+        }
+    }
+
+    fn toggle_output(&mut self, index: usize, id: String, cx: &mut Context<Self>) {
+        let key = (index, id);
+        if self.open_outputs.remove(&key).is_none() {
+            let shown = Shown {
+                source: String::new(),
+                lines: Rc::default(),
+                longest: 0,
+                scroll: UniformListScrollHandle::new(),
+            };
+            self.open_outputs.insert(key, shown);
+            // An empty source never matches: the first frame makes the lines.
+            self.refresh_outputs(index);
+        }
+        cx.notify();
+    }
+
+    /// The whole command and the output of an open step: only the lines in view are laid out.
+    fn output_box(&self, index: usize, s: usize, shown: &Shown, cx: &App) -> Stateful<Div> {
+        let t = theme(cx);
+        let lines = shown.lines.clone();
+        let height = (lines.len() as f32 * OUTPUT_LINE).min(OUTPUT_HEIGHT);
+        let rows =
+            uniform_list(SharedString::from(format!("agent-output-{index}-{s}")), lines.len(), move |range, _, cx| {
+                let t = theme(cx);
+                range
+                    .filter_map(|at| {
+                        let (line, command) = lines.get(at)?;
+                        Some(
+                            named(div(), format!("agent-line-{index}-{s}-{at}"))
+                                .h(px(OUTPUT_LINE))
+                                .px(px(8.))
+                                .whitespace_nowrap()
+                                .text_color(if *command { t.text } else { t.text_muted })
+                                .child(line.clone()),
+                        )
+                    })
+                    .collect()
+            })
+            .track_scroll(shown.scroll.clone())
+            .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+            .with_width_from_item(Some(shown.longest))
+            .h(px(height));
+        named(div(), format!("agent-step-detail-{index}-{s}"))
+            .mt(px(4.))
+            .py(px(4.))
+            .rounded(RADIUS_S)
+            .bg(t.surface)
+            .font_family(MONOSPACE)
+            .text_size(px(12.))
+            .line_height(px(OUTPUT_LINE))
+            .child(rows)
+    }
+
     fn card(&mut self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let has_text = self.conversation.turns.get(index).is_some_and(|turn| !turn.text.is_empty());
         let reader = if has_text { self.reader(index, cx) } else { None };
         let worked = self.worked(index);
+        self.refresh_outputs(index);
         let view = cx.entity_id();
+        let column = self.column();
         let Some(turn) = self.conversation.turns.get(index) else { return div().into_any_element() };
         let folders = &self.folders;
         let running = turn.end.is_none();
         let open = running || self.open_steps.contains(&index);
         let waiting: Vec<&str> = turn.requests.iter().filter_map(|request| request.step.as_deref()).collect();
-        let seconds = if running { now().saturating_sub(turn.started) } else { turn.seconds };
         let width = self.width.get() - 2. * 13. - 2. * 14.;
         let cx = &*cx;
         let t = theme(cx);
 
-        let mut head = named(div(), format!("agent-card-head-{index}"))
+        let head = named(div(), format!("agent-card-head-{index}"))
             .flex()
             .items_center()
             .gap(px(8.))
@@ -794,45 +965,56 @@ impl AgentView {
                     this.open_steps.insert(index);
                 }
                 cx.notify();
-            }));
-        if running {
-            let doing = turn
-                .steps
-                .iter()
-                .rev()
-                .find(|step| step.done.is_none())
-                .map_or_else(|| "Thinking".to_owned(), |step| step_label(&step.step, folders, true));
-            head = head
-                .child(div().flex_none().size(px(8.)).rounded(px(4.)).bg(t.accent))
-                .child(div().text_color(t.text).overflow_hidden().whitespace_nowrap().child(doing));
-        } else {
-            head = head.child(div().overflow_hidden().whitespace_nowrap().child(summary(turn)));
-        }
-        head = head
-            .child(div().flex_1())
-            .child(named(div(), format!("agent-clock-{index}")).child(duration(seconds)))
+            }))
+            .child(div().flex_1().min_w(px(0.)).truncate().child(summary(turn)))
+            .when(!running, |head| {
+                head.child(named(div(), format!("agent-clock-{index}")).flex_none().child(duration(turn.seconds)))
+            })
             .child(
                 icon(if open { IconName::ChevronDown } else { IconName::ChevronRight })
                     .size(px(12.))
                     .text_color(t.text_muted),
             );
 
+        // The room of a step's label: the card, its padding, the icon and the chevron.
+        let row_width = column - 2. - 2. * 13. - 13. - 8. - 20.;
         let steps = div().px(px(13.)).pb(px(10.)).flex().flex_col().gap(px(6.)).text_color(t.text_muted).children(
-            turn.steps.iter().map(|step| {
+            turn.steps.iter().enumerate().map(|(s, step)| {
                 let active = step.done.is_none() && running;
                 let waits = waiting.contains(&step.id.as_str());
+                let detail = has_detail(step, row_width);
+                let shown = self.open_outputs.get(&(index, step.id.clone()));
+                let id = step.id.clone();
+                let row =
+                    named(div(), format!("agent-step-{index}-{s}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .when(active, |row| row.text_color(t.text))
+                        .child(icon(step_icon(&step.step)).size(px(13.)).text_color(if active {
+                            t.text
+                        } else {
+                            t.text_muted
+                        }))
+                        .child(div().min_w(px(0.)).truncate().child(step_label(&step.step, folders, false)))
+                        .when(waits, |row| row.child(div().flex_none().text_color(t.text_faint).child("waits for you")))
+                        .when(detail, |row| {
+                            row.cursor_pointer()
+                                .child(div().flex_1())
+                                .child(
+                                    icon(if shown.is_some() { IconName::ChevronDown } else { IconName::ChevronRight })
+                                        .size(px(12.))
+                                        .text_color(t.text_muted),
+                                )
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.toggle_output(index, id.clone(), cx)
+                                }))
+                        });
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .when(active, |row| row.text_color(t.text))
-                    .child(icon(step_icon(&step.step)).size(px(13.)).text_color(if active {
-                        t.text
-                    } else {
-                        t.text_muted
-                    }))
-                    .child(div().overflow_hidden().whitespace_nowrap().child(step_label(&step.step, folders, false)))
-                    .when(waits, |row| row.child(div().text_color(t.text_faint).child("waits for you")))
+                    .flex_col()
+                    .child(row)
+                    .when_some(shown, |item, shown| item.child(self.output_box(index, s, shown, cx)))
             }),
         );
 
@@ -843,11 +1025,11 @@ impl AgentView {
             .bg(t.background)
             .overflow_hidden()
             .text_size(FONT_UI_SMALL)
-            .child(head)
+            .when(!running || !turn.steps.is_empty(), |card| card.child(head))
             .when(open && !turn.steps.is_empty(), |card| card.child(steps));
         if let Some(reader) = reader {
             let estimate = lines_of(&turn.text, width) as f32 * ANSWER_LINE;
-            card = card.child(div().px(px(13.)).pt(px(4.)).pb(px(12.)).child(editor_box(
+            card = card.child(div().px(px(13.)).pt(px(4.)).pb(px(if running { 6. } else { 12. })).child(editor_box(
                 format!("agent-reader-{index}"),
                 reader,
                 estimate,
@@ -855,6 +1037,50 @@ impl AgentView {
                 view,
                 cx,
             )));
+        }
+        for (n, notice) in turn.notices.iter().enumerate() {
+            card = card.child(
+                named(div(), format!("agent-notice-{index}-{n}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(13.))
+                    .pb(px(8.))
+                    .text_color(t.text_muted)
+                    .child(icon(IconName::Info).size(px(13.)).text_color(t.text_muted))
+                    .child(div().min_w(px(0.)).child(notice.clone())),
+            );
+        }
+        if let Some((words, reason)) = now_label(turn, self.conversation.kind.name(), folders) {
+            let at = now();
+            let quiet = silent(turn, at);
+            let words = quiet.map_or(words, |quiet| format!("No answer for {quiet} s"));
+            card = card.child(
+                named(div(), format!("agent-now-{index}"))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(13.))
+                    .py(px(9.))
+                    .text_color(t.text_muted)
+                    .child(dots(t.accent))
+                    .child(div().min_w(px(0.)).truncate().child(words))
+                    .when_some(reason.filter(|_| quiet.is_none()), |line, reason| {
+                        line.child(div().min_w(px(0.)).truncate().text_color(t.warning).child(reason))
+                    })
+                    .child(div().flex_1())
+                    .when(quiet.is_some(), |line| {
+                        line.child(
+                            button(format!("agent-now-stop-{index}"), "Stop", t.control, t.text)
+                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx))),
+                        )
+                    })
+                    .child(
+                        named(div(), format!("agent-now-clock-{index}"))
+                            .flex_none()
+                            .child(duration(at.saturating_sub(turn.started))),
+                    ),
+            );
         }
         match &turn.end {
             Some(TurnEnd::Failed(sentence)) => {
@@ -884,11 +1110,10 @@ impl AgentView {
                 .px(px(13.))
                 .py(px(9.))
                 .child(icon(IconName::SourceControl).size(px(14.)).text_color(t.text_muted))
-                .child(div().font_weight(FontWeight::MEDIUM).child(label))
-                .child(div().flex_1())
-                .child(counts_label(worked.added, worked.removed, cx));
+                .child(div().flex_1().min_w(px(0.)).truncate().font_weight(FontWeight::MEDIUM).child(label))
+                .child(counts_label(worked.added, worked.removed, cx).flex_none());
             row = if turn.undone {
-                row.child(div().text_color(t.text_muted).child("Undone"))
+                row.child(div().flex_none().text_color(t.text_muted).child("Undone"))
             } else {
                 row.child(button(format!("agent-undo-{index}"), "Undo", t.control, t.text).on_click(cx.listener(
                     move |this, _: &ClickEvent, _, cx| {
@@ -903,6 +1128,7 @@ impl AgentView {
             };
             row = row.child(
                 named(div(), format!("agent-diff-{index}"))
+                    .flex_none()
                     .cursor_pointer()
                     .child(
                         icon(if diff_open { IconName::ChevronUp } else { IconName::ChevronDown })
@@ -1078,41 +1304,55 @@ impl AgentView {
         let id = request.id.clone();
         let deny_id = request.id.clone();
         let view_id = request.id.clone();
-        let mut bar = frame.flex().flex_col().child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .pl(px(13.))
-                .pr(px(10.))
-                .py(px(9.))
-                .child(icon(IconName::Lock).size(px(14.)).text_color(t.text))
-                .child(div().flex_1().overflow_hidden().child(what))
-                .when(total > 1, |row| row.child(div().text_color(t.text_faint).child(format!("1 of {total}"))))
-                .child(
-                    named(div(), "agent-view-request")
-                        .px(px(6.))
-                        .text_color(t.text_muted)
-                        .cursor_pointer()
-                        .child("View")
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.viewing = if this.viewing.as_deref() == Some(view_id.as_str()) {
-                                None
-                            } else {
-                                Some(view_id.clone())
-                            };
-                            cx.notify();
-                        })),
-                )
-                .child(button("agent-deny", "Deny", t.control, t.text).on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(deny_id.clone(), Answer::Deny, cx)),
-                ))
-                .child(
-                    button("agent-allow", "Allow", t.accent, t.on_accent).font_weight(FontWeight::SEMIBOLD).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(id.clone(), Answer::Allow, cx)),
-                    ),
+        let buttons = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                named(div(), "agent-view-request")
+                    .px(px(6.))
+                    .text_color(t.text_muted)
+                    .cursor_pointer()
+                    .child("View")
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.viewing = if this.viewing.as_deref() == Some(view_id.as_str()) {
+                            None
+                        } else {
+                            Some(view_id.clone())
+                        };
+                        cx.notify();
+                    })),
+            )
+            .child(button("agent-deny", "Deny", t.control, t.text).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(deny_id.clone(), Answer::Deny, cx)),
+            ))
+            .child(
+                button("agent-allow", "Allow", t.accent, t.on_accent).font_weight(FontWeight::SEMIBOLD).on_click(
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.answer(id.clone(), Answer::Allow, cx)),
                 ),
-        );
+            );
+        // Too narrow for what is asked and the buttons in one row: the buttons go below it.
+        let narrow = self.column() < 360.;
+        let asked = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(13.))
+            .pr(px(10.))
+            .py(px(9.))
+            .child(icon(IconName::Lock).size(px(14.)).text_color(t.text))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().child(what))
+            .when(total > 1, |row| {
+                row.child(div().flex_none().text_color(t.text_faint).child(format!("1 of {total}")))
+            });
+        let mut bar = frame.flex().flex_col().map(|bar| {
+            if narrow {
+                bar.child(asked).child(div().flex().justify_end().pr(px(10.)).pb(px(9.)).child(buttons))
+            } else {
+                bar.child(asked.child(buttons))
+            }
+        });
         if viewing {
             let detail: AnyElement = match &request.ask {
                 Ask::Change(change) => match worked.as_ref().and_then(|worked| worked.diffs.first()) {
@@ -1155,12 +1395,13 @@ impl AgentView {
                 .child(
                     div()
                         .flex_1()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
+                        .min_w(px(0.))
+                        .truncate()
                         .child(queued.message.lines().next().unwrap_or_default().to_owned()),
                 )
                 .child(
                     named(div(), format!("agent-unqueue-{index}"))
+                        .flex_none()
                         .cursor_pointer()
                         .child(icon(IconName::Close).size(px(12.)).text_color(t.text_muted))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1254,7 +1495,7 @@ impl AgentView {
                 .find(|model| model.id == *id)
                 .map_or_else(|| id.clone(), |model| model.name.clone()),
         };
-        let chevron = || icon(IconName::ChevronDown).size(px(10.)).text_color(t.text_faint);
+        let chevron_icon = || icon(IconName::ChevronDown).size(px(10.)).text_color(t.text_faint);
         let choosing_agent = self.conversation.turns.is_empty() && self.host.agents.len() > 1;
         let send = named(div(), "agent-send")
             .flex()
@@ -1277,30 +1518,63 @@ impl AgentView {
                     this.submit(cx);
                 }
             }));
+        let agent = self.conversation.kind.name();
+        let rights = self.conversation.rights.name();
+        let (form, percent) = row_form(
+            self.column() - 2. - 2. * 12.,
+            [
+                text_width(agent) + if choosing_agent { 15. } else { 0. },
+                text_width(&model_name) + 15.,
+                13. + 5. + text_width(rights) + 15.,
+            ],
+            self.conversation.context.is_some(),
+        );
+        // One menu of the row in its form: its icon, its name, its chevron.
+        let part = |part: Stateful<Div>, glyph: Option<IconName>, name: &str, chevron: bool| {
+            let name = SharedString::from(name.to_owned());
+            if form == RowForm::Icons {
+                let glyph = glyph.unwrap_or(IconName::Robot);
+                return part
+                    .flex_none()
+                    .child(icon(glyph).size(px(13.)).text_color(t.text_muted))
+                    .tooltip(tooltip(name));
+            }
+            part.min_w(px(0.))
+                .flex_shrink()
+                .when_some(glyph, |part, glyph| part.child(icon(glyph).size(px(13.)).text_color(t.text_muted)))
+                .child(div().min_w(px(0.)).truncate().child(name))
+                .when(chevron, |part| part.child(chevron_icon()))
+        };
+        let kind = if choosing_agent {
+            self.menu_button("agent-kind", Menu::Agent, cx)
+        } else {
+            named(div(), "agent-kind").flex().items_center()
+        };
+        let menus = div()
+            .flex()
+            .flex_1()
+            .min_w(px(0.))
+            .items_center()
+            .gap(px(14.))
+            .child(part(kind.text_color(t.text), None, agent, choosing_agent))
+            .child(part(
+                self.menu_button("agent-model", Menu::Model, cx),
+                (form == RowForm::Icons).then_some(IconName::Chip),
+                &model_name,
+                true,
+            ))
+            .child(part(self.menu_button("agent-rights", Menu::Rights, cx), Some(IconName::Lock), rights, true));
         let row = div()
             .flex()
             .items_center()
             .gap(px(14.))
             .text_size(FONT_UI_SMALLER)
             .text_color(t.text_muted)
-            .child(if choosing_agent {
-                self.menu_button("agent-kind", Menu::Agent, cx)
-                    .text_color(t.text)
-                    .child(self.conversation.kind.name())
-                    .child(chevron())
-            } else {
-                named(div(), "agent-kind").text_color(t.text).child(self.conversation.kind.name())
-            })
-            .child(self.menu_button("agent-model", Menu::Model, cx).child(model_name).child(chevron()))
-            .child(
-                self.menu_button("agent-rights", Menu::Rights, cx)
-                    .child(icon(IconName::Lock).size(px(13.)).text_color(t.text_muted))
-                    .child(self.conversation.rights.name())
-                    .child(chevron()),
-            )
-            .child(div().flex_1())
-            .when_some(self.conversation.context, |row, percent| {
-                row.child(div().text_color(t.text_faint).child(format!("{percent}%")))
+            .child(menus)
+            .when_some(self.conversation.context.filter(|_| percent), |row, percent| {
+                row.child(
+                    named(div(), "agent-context").flex_none().text_color(t.text_faint).child(format!("{percent}%")),
+                )
             })
             .child(send);
         named(div(), "agent-composer")
@@ -1355,9 +1629,6 @@ impl AgentView {
                 .child(label)
         };
         let mut items = named(div(), "agent-menu-list")
-            .absolute()
-            .bottom(px(22.))
-            .left(px(-8.))
             .w(px(220.))
             .max_h(px(MENU_HEIGHT))
             .overflow_y_scroll()
@@ -1417,13 +1688,18 @@ impl AgentView {
                 }
             }
         }
-        deferred(items).with_priority(2).into_any_element()
+        // Above the button's top left corner, moved back into the window where it would leave it.
+        let menu = anchored()
+            .anchor(Corner::BottomLeft)
+            .offset(point(px(-8.), px(-6.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(items);
+        div().absolute().top_0().left_0().child(deferred(menu).with_priority(2)).into_any_element()
     }
 }
 
 impl Render for AgentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.tick(cx);
         self.follow_end();
         let (text, muted) = (theme(cx).text, theme(cx).text_muted);
         let width = self.width.clone();
