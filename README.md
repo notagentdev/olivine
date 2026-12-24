@@ -203,10 +203,10 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
 - **Web viewer.** A web page opens in a tab, with back, forward, reload and the address.
 - **Terminal.** A shell in a tab (Cmd/Ctrl-Shift-`).
 - **Git.** Commands initialize a repository, commit, pull, push and sync; a panel shows the changes.
-- **Agent window.** Claude Code in a panel or a tab: it reads and edits the notes of the vault, asks before a change,
-  shows the diff and takes the changes of a turn back on request. It uses the Claude Code that is installed on the
-  computer. Settings and MCP servers that a vault brings along are not loaded. Off until it is switched on in
-  Settings → Agents.
+- **Agent window.** Claude Code, Codex and notagent-lite in a panel or a tab, with the same look: an agent reads and
+  edits the notes of the vault, asks before a change, shows the diff and takes the changes of a turn back on request.
+  The agent and its model are chosen at the message. Olivine uses the programs that are installed on the computer.
+  Settings that a vault brings along start nothing. Each agent is off until it is switched on in Settings → Agents.
 - **Agents.** An agent or a script steers the running app through a local connection with `olivin-cli`, which
   is also an MCP server. The user decides for each agent what it may do. The connection is off until it is
   switched on in Settings → Agents. An agent can also read a page of the web viewer and act on it: click, fill
