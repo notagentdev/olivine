@@ -1086,12 +1086,14 @@ impl WhiteboardView {
     /// Space held turns a drag of the board into a drag of the camera, and
     /// turns snapping off while a card moves or is sized.
     fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.edit.is_none() && self.label_edit.is_none() && !event.keystroke.modifiers.modified() {
-            if let Some(tool) = Tool::of_key(&event.keystroke.key) {
-                self.set_tool(tool, cx);
-                cx.stop_propagation();
-                return;
-            }
+        if self.edit.is_none()
+            && self.label_edit.is_none()
+            && !event.keystroke.modifiers.modified()
+            && let Some(tool) = Tool::of_key(&event.keystroke.key)
+        {
+            self.set_tool(tool, cx);
+            cx.stop_propagation();
+            return;
         }
         if event.keystroke.key == "space" && !self.space {
             self.space = true;

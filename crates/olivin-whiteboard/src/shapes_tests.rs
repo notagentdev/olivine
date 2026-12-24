@@ -48,7 +48,7 @@ fn every_shape_is_drawn_by_its_row_and_a_drag(cx: &mut TestAppContext) {
         assert_eq!(made, shape);
         assert_eq!(rect, Rect::new(Vec2::new(100.0, y), Vec2::new(220.0, y + 50.0)));
         let id = board_of(&view, cx).nodes.last().unwrap().id.clone();
-        assert_eq!(selected(&view, cx), [id.clone()]);
+        assert_eq!(selected(&view, cx), std::slice::from_ref(&id));
         assert_eq!(editing(&view, cx), Some((id, String::new())), "its text is written at once");
         assert_eq!(tool(&view, cx), Tool::Select);
     }

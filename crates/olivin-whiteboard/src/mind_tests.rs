@@ -84,11 +84,11 @@ fn a_map_is_written_by_tool_tab_and_enter_and_undone_back_to_an_empty_board(cx: 
     assert_eq!(ra.min.x, rr.max.x + 60.0);
     assert_eq!(rb.min.y - ra.max.y, 28.0);
     assert!(ra.width() >= 80.0 && ra.height() >= 40.0 && rr.width() <= 280.0);
-    assert_eq!(selected(&view, cx), [b.clone()]);
+    assert_eq!(selected(&view, cx), std::slice::from_ref(b));
 
     for (key, to) in [("up", a), ("left", &root), ("right", a), ("down", b), ("down", b)] {
         keys(&view, cx, key);
-        assert_eq!(selected(&view, cx), [to.clone()], "{key}");
+        assert_eq!(selected(&view, cx), std::slice::from_ref(to), "{key}");
     }
     assert_eq!(board_of(&view, cx), board, "the arrows change nothing");
 

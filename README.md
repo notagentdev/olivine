@@ -186,7 +186,9 @@ between the notes form a knowledge graph, and free-form canvases are *whiteboard
   only the most connected edges: at most 20,000, fewer in a very large window. At rest it draws them all.
 - **Whiteboards.** `.canvas` files in the open JSON Canvas format: cards, groups and edges; select, move, resize,
   connect, delete, undo; double-click to write on a card or to create one. A note can be put on a board as a
-  card that shows its text. Buttons on the board zoom, fit, undo, redo and add a card.
+  card that shows its text. Cards are connected by a drag from the dots at their sides or with the Connect tool;
+  a line is curved, straight or square, solid or dashed. Text cards have eight shapes for flow charts. Mind maps are
+  written with Tab and Enter and keep themselves in order. A pen draws smooth ink, saved as SVG files.
 - **Bases.** A `.base` file is a view over the notes of the vault and their properties, with filters and
   formulas: a table, cards, a list or a Kanban board. A base can be put into a note. The file format is
   that of Obsidian's Bases.
@@ -221,7 +223,7 @@ palette, comma settings, Shift-F search, F find in the note, H replace in the no
 theme, E Live Preview or Source mode, B bold, I italics, K link, L tick a task, / comment, Shift-K delete line,
 [ and ] back and forward, Q quit; Alt-Up and Alt-Down move a line; F2 renames the open file. Every key can be
 changed in the settings. On a whiteboard, Shift-1 fits the board and
-Shift-2 the selection.
+Shift-2 the selection; V select, L connect, S shape, M mind map, P pen, H highlighter, E eraser.
 
 Not there yet: sync between devices, publishing notes as a website, recording audio, and plugins.
 
