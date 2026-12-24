@@ -8,11 +8,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use gpui::{
-    Animation, AnimationExt, AnyElement, App, ClickEvent, Context, Corner, Div, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, FontWeight, Hsla, IntoElement, KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior,
-    ListOffset, ListState, MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Stateful, Task,
-    UniformListScrollHandle, Window, anchored, canvas, deferred, div, list, point, prelude::*, px, relative,
-    uniform_list,
+    AnyElement, App, ClickEvent, Context, Corner, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    FontWeight, Hsla, IntoElement, KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState,
+    MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
+    anchored, canvas, deferred, div, list, point, prelude::*, px, relative, uniform_list,
 };
 use olivin_agents::{
     AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Doing, Event, Model, Now, Rights,
@@ -73,6 +72,8 @@ pub const MENU_HEIGHT: f32 = 320.;
 const TAB_WIDTH: f32 = 760.;
 /// After this long without a sign of the agent, the state line says so and offers "Stop".
 const SILENT: u64 = 20;
+/// The time between two frames of the state line.
+const FRAME: Duration = Duration::from_millis(125);
 /// The line height of a command and its output.
 const OUTPUT_LINE: f32 = 17.;
 const OUTPUT_HEIGHT: f32 = 240.;
@@ -160,6 +161,8 @@ pub struct AgentView {
     question: Option<QuestionState>,
     menu: Option<Menu>,
     pump: Option<Task<()>>,
+    /// Only while a turn runs.
+    clock: Option<Task<()>>,
     tab: bool,
     width: Rc<Cell<f32>>,
     /// The vault folder as the host names it and with its links followed: the program names the real path.
@@ -221,6 +224,7 @@ impl AgentView {
             question: None,
             menu: None,
             pump: None,
+            clock: None,
             tab: false,
             width: Rc::new(Cell::new(400.)),
             folders,
@@ -508,6 +512,28 @@ impl AgentView {
         cx.notify();
     }
 
+    /// While a turn runs, the view is drawn `FRAME` by `FRAME` for its dots and its clock; otherwise not.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        if !self.conversation.running() {
+            self.clock = None;
+            return;
+        }
+        if self.clock.is_none() {
+            self.clock = Some(cx.spawn(async move |view, cx| {
+                loop {
+                    cx.background_executor().timer(FRAME).await;
+                    let running = view.update(cx, |view, cx| {
+                        cx.notify();
+                        view.conversation.running()
+                    });
+                    if !running.unwrap_or(false) {
+                        break;
+                    }
+                }
+            }));
+        }
+    }
+
     /// New text keeps the end in view, unless the user scrolled up. Whether the user follows is decided when they
     /// scroll, not from the last frame: by then the last card may have grown past the end of the view.
     fn follow_end(&mut self) {
@@ -697,21 +723,19 @@ fn row_form(width: f32, menus: [f32; 3], has_percent: bool) -> (RowForm, bool) {
     }
 }
 
-/// Three dots of 5 that swell one after the other.
+/// Three dots of 5 that swell one after the other. Drawn from the time, at the pace of `AgentView::tick`: an animation
+/// of gpui would draw the whole window at the full rate of the screen for as long as the agent works.
 fn dots(accent: Hsla) -> Div {
+    let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |time| time.as_millis() % 1200) as f32 / 1200.;
     div().flex().flex_none().items_center().gap(px(2.)).children((0..3).map(move |dot| {
-        let offset = dot as f32 / 6.;
-        div().flex().items_center().justify_center().size(px(7.)).child(
-            div().size(px(5.)).rounded_full().bg(accent).with_animation(
-                SharedString::from(format!("agent-dot-{dot}")),
-                Animation::new(Duration::from_millis(1200)).repeat(),
-                move |dot, delta| {
-                    let phase = (delta - offset).rem_euclid(1.);
-                    let swell = if phase < 0.5 { (phase * std::f32::consts::TAU).sin().max(0.) } else { 0. };
-                    dot.size(px(5. + 2. * swell))
-                },
-            ),
-        )
+        let phase = (at - dot as f32 / 6.).rem_euclid(1.);
+        let swell = if phase < 0.5 { (phase * std::f32::consts::TAU).sin().max(0.) } else { 0. };
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(7.))
+            .child(div().size(px(5. + 2. * swell)).rounded_full().bg(accent.opacity(0.45 + 0.55 * swell)))
     }))
 }
 
@@ -1700,6 +1724,7 @@ impl AgentView {
 
 impl Render for AgentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tick(cx);
         self.follow_end();
         let (text, muted) = (theme(cx).text, theme(cx).text_muted);
         let width = self.width.clone();
