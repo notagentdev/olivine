@@ -1658,6 +1658,7 @@ fn the_tool_links_any_card_and_marks_the_one_it_would_end_at(cx: &mut TestAppCon
         color: "#000000".to_owned(),
         width: 2.0,
         opacity: 1.0,
+        smooth: false,
     };
     let view_box = Rect::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 100.0));
     doc.drawings.insert("ink".to_owned(), olivin_canvas::Drawing { view: view_box, strokes: vec![stroke] });

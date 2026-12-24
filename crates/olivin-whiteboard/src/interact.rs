@@ -574,11 +574,22 @@ pub fn connect_from(doc: &CanvasDoc, id: &str, world: Vec2) -> Option<Drag> {
     Some(Drag::Connect { from: id.to_owned(), side: None, rect, cursor: world })
 }
 
+/// The card a link can begin or end at: the one under the pointer, and a drawing anywhere in its box, not only near
+/// its ink. A group comes last.
+pub fn card_at(doc: &CanvasDoc, world: Vec2) -> Option<&Node> {
+    let hit = doc.node_at(world);
+    if hit.is_some_and(|node| node.kind != NodeType::Group) {
+        return hit;
+    }
+    let drawing = |node: &&Node| !node.hidden() && doc.drawings.contains_key(&node.id) && node.rect().contains(world);
+    doc.nodes.iter().rev().find(drawing).or(hit)
+}
+
 /// The card a link let go at `world` ends at, and the side of the port within
 /// reach, if any: the card under the pointer, or one whose port is near it.
 pub fn end_at(doc: &CanvasDoc, world: Vec2, zoom: f32) -> Option<(String, Option<Side>)> {
     let near = |node: &&Node| !node.hidden() && port_at(node.rect(), world, zoom).is_some();
-    let node = doc.node_at(world).or_else(|| doc.nodes.iter().rev().find(near))?;
+    let node = card_at(doc, world).or_else(|| doc.nodes.iter().rev().find(near))?;
     Some((node.id.clone(), port_at(node.rect(), world, zoom)))
 }
 
@@ -929,6 +940,19 @@ mod tests {
         };
         assert!(!release(&mut doc, &mut history, &mut camera(), VIEWPORT, drag, Vec2::new(150.0, 50.0)));
         assert!(doc.edges.is_empty());
+    }
+
+    #[test]
+    fn a_link_ends_at_a_drawing_anywhere_in_its_box() {
+        let (mut doc, one, _) = board();
+        let frame = [(400.0, 400.0), (600.0, 400.0), (600.0, 600.0), (400.0, 600.0)];
+        let points = frame.map(|(x, y)| Vec2::new(x, y)).to_vec();
+        let stroke = Stroke { points, color: "#000000".to_owned(), width: 2.0, opacity: 1.0, smooth: false };
+        let drawing = doc.add_stroke(None, stroke, "");
+        let middle = Vec2::new(500.0, 500.0);
+        assert!(doc.node_at(middle).is_none(), "no ink there");
+        assert_eq!(end_at(&doc, middle, 1.0), Some((drawing, None)));
+        assert_eq!(card_at(&doc, Vec2::new(50.0, 50.0)).map(|node| &node.id), Some(&one));
     }
 
     #[test]

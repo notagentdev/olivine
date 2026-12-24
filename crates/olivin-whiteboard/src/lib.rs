@@ -866,7 +866,7 @@ impl WhiteboardView {
             }
             // A drag from anywhere on a card draws a link; the empty board does nothing.
             Tool::Connector => {
-                if let Some(id) = self.doc.node_at(world).map(|node| node.id.clone()) {
+                if let Some(id) = interact::card_at(&self.doc, world).map(|node| node.id.clone()) {
                     self.drag = interact::connect_from(&self.doc, &id, world);
                     self.links.clear();
                     cx.notify();
@@ -1152,6 +1152,10 @@ impl WhiteboardView {
                     self.selected.clear();
                     self.links = vec![id];
                 }
+            } else if self.tool == Tool::Select {
+                // Let go where it began, a port is a part of its card: a click on it selects the card.
+                self.selected = vec![from.clone()];
+                self.links.clear();
             }
             cx.notify();
             return;

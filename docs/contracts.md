@@ -6571,7 +6571,8 @@ stay. A read-only board has only `Select`.
 - The card under the pointer is marked while the link is drawn. Let go within 12 view pixels of a port of it, the link
   ends at that side; anywhere else on it, the side stays open (`to_side: None`) and follows the cards. A link drawn with
   the tool has no fixed side at its start either. Let go on the empty board, a text card is made there and linked, and
-  its text is written at once. Let go on the card it began at: nothing.
+  its text is written at once. Let go on the card it began at: no link, and a click on a port
+  selects its card.
 - A second link between the same two cards in the same direction is not made; the one that is there gets selected.
 - "Connect" in the bar over two or more selected cards links the first with the second, the second with the third.
 - "Line" in the bar over selected links sets the stroke and the way of all of them, one undo step. The hit test, the
