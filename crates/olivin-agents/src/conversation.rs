@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use olivin_core::VaultPath;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, Change, Event, Model, Request, Rights, StepKind, TurnEnd};
+use crate::{AgentKind, Change, Doing, Event, Model, Request, Rights, StepKind, TurnEnd};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Attached {
@@ -36,6 +36,18 @@ pub struct Step {
     pub step: StepKind,
     /// `None` while it runs; `Some(ok)` when done.
     pub done: Option<bool>,
+    /// What the program wrote for it, the end of it when it is long.
+    #[serde(default)]
+    pub output: String,
+}
+
+/// What a running turn does at this moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Now<'a> {
+    /// It waits for an answer of the user.
+    You,
+    Step(&'a Step),
+    Doing(&'a Doing),
 }
 
 /// The user's message and the agent's answer to it.
@@ -57,6 +69,35 @@ pub struct Turn {
     pub started: u64,
     pub seconds: u64,
     pub undone: bool,
+    /// Sentences of the program for the user.
+    #[serde(default)]
+    pub notices: Vec<String>,
+    #[serde(skip)]
+    pub doing: Doing,
+    /// When the program last said something, in seconds since the Unix epoch.
+    #[serde(skip)]
+    pub heard: u64,
+}
+
+impl Turn {
+    /// `None`: the turn has ended.
+    pub fn now(&self) -> Option<Now<'_>> {
+        if self.end.is_some() {
+            return None;
+        }
+        if !self.requests.is_empty() {
+            return Some(Now::You);
+        }
+        let step = self.steps.iter().rev().find(|step| step.done.is_none());
+        Some(step.map_or(Now::Doing(&self.doing), Now::Step))
+    }
+
+    fn change(&mut self, change: Change) {
+        match self.changes.iter_mut().find(|known| known.path == change.path) {
+            Some(known) => known.after = change.after,
+            None => self.changes.push(change),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,12 +157,16 @@ impl Conversation {
 
     /// A queued text that is to be sent now.
     pub fn apply(&mut self, event: Event) -> Option<String> {
+        if let Some(turn) = self.current() {
+            turn.heard = now();
+        }
         match event {
             Event::Models(models) => self.models = models,
             Event::Started { session } => self.session = Some(session),
             Event::Text(text) => {
                 if let Some(turn) = self.current() {
                     turn.text.push_str(&text);
+                    turn.doing = Doing::Writing;
                 }
             }
             Event::TextBreak => {
@@ -136,7 +181,7 @@ impl Conversation {
                 if let Some(turn) = self.current() {
                     match turn.steps.iter_mut().find(|known| known.id == id) {
                         Some(known) => known.step = step,
-                        None => turn.steps.push(Step { id, step, done: None }),
+                        None => turn.steps.push(Step { id, step, done: None, output: String::new() }),
                     }
                 }
             }
@@ -145,12 +190,32 @@ impl Conversation {
                     if let Some(step) = turn.steps.iter_mut().find(|step| step.id == id) {
                         step.done = Some(ok);
                     }
+                    turn.doing = Doing::Waiting;
                     if let Some(change) = change {
-                        match turn.changes.iter_mut().find(|known| known.path == change.path) {
-                            Some(known) => known.after = change.after,
-                            None => turn.changes.push(change),
-                        }
+                        turn.change(change);
                     }
+                }
+            }
+            Event::Output { id, text } => {
+                if let Some(turn) = self.turns.last_mut()
+                    && let Some(step) = turn.steps.iter_mut().find(|step| step.id == id)
+                {
+                    step.output = text;
+                }
+            }
+            Event::Doing(doing) => {
+                if let Some(turn) = self.current() {
+                    turn.doing = doing;
+                }
+            }
+            Event::Changed(changes) => {
+                if let Some(turn) = self.turns.last_mut() {
+                    changes.into_iter().for_each(|change| turn.change(change));
+                }
+            }
+            Event::Notice(text) => {
+                if let Some(turn) = self.turns.last_mut() {
+                    turn.notices.push(text);
                 }
             }
             Event::Asks(request) => {
@@ -199,6 +264,7 @@ impl Conversation {
             message,
             attached: attached.iter().map(Attached::name).collect(),
             started: now(),
+            heard: now(),
             ..Turn::default()
         });
         text

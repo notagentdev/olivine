@@ -274,6 +274,13 @@ impl AgentView {
         &self.input
     }
 
+    /// Olivine itself wrote a file of the vault: this is no change of the agent.
+    pub fn saved(&self, path: &Path, text: &str) {
+        if let Some(session) = &self.session {
+            session.saved(path, text);
+        }
+    }
+
     /// Stops a running turn; the process stays.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         if self.conversation.running()

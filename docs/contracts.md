@@ -6251,6 +6251,7 @@ impl Session {
     pub fn stop(&self) -> Result<(), AgentError>;     // ends the turn, not the process
     pub fn set_rights(&self, rights: Rights) -> Result<(), AgentError>;
     pub fn set_model(&self, model: Option<&str>) -> Result<(), AgentError>;
+    pub fn saved(&self, path: &Path, text: &str);     // Olivine wrote this file itself
 }                                                     // dropping it closes stdin and kills what is left after 2 s, off the caller's thread
 
 pub enum Event {
@@ -6260,6 +6261,10 @@ pub enum Event {
     TextBreak,                                        // the next `Text` starts a new paragraph
     Step { id: String, step: StepKind },              // the same id again replaces the step
     StepDone { id: String, ok: bool, change: Option<Change> },
+    Output { id: String, text: String },              // what a step has written so far: the whole text, its last OUTPUT_MAX (64 KB) at most
+    Doing(Doing),                                     // Waiting, Thinking, Writing, Working, Compacting, Retry { attempt, of, reason }
+    Changed(Vec<Change>),                             // files a command changed; the session finds them, never a driver
+    Notice(String),                                   // a sentence of the program for the user
     Asks(Request),
     Withdrawn { id: String },                         // the agent took the request back
     Context { percent: u8 },
@@ -6298,6 +6303,31 @@ pub fn counts(before: &str, after: &str) -> (usize, usize);                     
 pub struct History { /* a folder */ }                 // one JSON file per conversation, written atomically
 impl History { open(dir), save(&Conversation), list() -> Vec<Entry>, load(&id), remove(&id) }
 ```
+
+**What happens now, the same for every agent.** The view draws from these events alone, with no branch per agent.
+`Turn::now()` gives `Now::You` while a request is open, else `Now::Step` while a step runs, else `Now::Doing`. A new turn
+and the end of a step mean `Waiting`, `Text` means `Writing`: no driver sends those two. A driver sends:
+
+- `Thinking` only when the program sends a thought (its text is not shown); once, not per piece.
+- `Working` when something else begins, as the arguments of a tool that arrive in pieces, and for every state the
+  program does not name. Never a guess.
+- `Retry` when the program asks the model again after a failure: the number of the try, how many there are, the sentence of
+  the program. When it goes on, `Waiting`. `Compacting` while the context is summarized, then `Waiting`.
+- `Output` for every step of the kind `Run`, and for `Other` when there is one: while it runs if the program sends pieces,
+  else once before `StepDone`. Control sequences of a terminal are taken out. A failed step has the error as output.
+
+`Turn::heard` is the time of the last event: the view says how long the agent has been silent.
+
+**What a command changed.** A driver knows only the changes of its edit tools. The session compares the text files of the
+vault before and after every step of the kind `Run`, and at the end of a turn that had one (a command may go on in the
+background), and sends `Changed` before the `TurnEnded`. It is the same for every agent and stays out of the drivers.
+
+- It keeps path, time, length and text of every text file of 1 MB at most, 256 MB in all; folders and files whose name
+  begins with a dot and links are left out. Later looks read only files whose time or length changed. First look off the
+  thread that reads the program's lines; a command that ends before it is done waits for it.
+- `Session::saved(path, text)`: Olivine wrote the file itself. It is no change of the agent, so that Undo never takes
+  back what the user typed.
+- A file that is not UTF-8, too large or beyond the 256 MB has no change. A rename is a deleted and a new file.
 
 **Claude Code.** Measured with 2.1.358. The program runs in the vault folder with
 

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub use conversation::{Attached, Conversation, Step, Turn, summary};
+pub use conversation::{Attached, Conversation, Now, Step, Turn, summary};
 pub use diff::{DiffLine, counts, diff};
 pub use find::find;
 pub use history::{Entry, History};
@@ -159,6 +159,17 @@ pub enum Event {
         ok: bool,
         change: Option<Change>,
     },
+    /// What the program has written so far for a step: the whole text, `OUTPUT_MAX` bytes from its end at most.
+    Output {
+        id: String,
+        text: String,
+    },
+    /// What the agent does between two steps. Text and steps say it by themselves.
+    Doing(Doing),
+    /// Files a command changed, found by the session; never sent by a driver.
+    Changed(Vec<Change>),
+    /// A sentence of the program for the user.
+    Notice(String),
     Asks(Request),
     Context {
         percent: u8,
@@ -172,6 +183,26 @@ pub enum Event {
     Exited {
         message: Option<String>,
     },
+}
+
+/// The most an `Event::Output` holds, in bytes.
+pub const OUTPUT_MAX: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Doing {
+    /// The model was asked and has sent nothing yet.
+    #[default]
+    Waiting,
+    /// Only while the program sends thoughts.
+    Thinking,
+    /// The answer arrives.
+    Writing,
+    /// Something else, or the program does not say what.
+    Working,
+    /// The context is being summarized.
+    Compacting,
+    /// The model failed and is asked again.
+    Retry { attempt: u32, of: u32, reason: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,5 +275,7 @@ pub enum Answer {
     Answers(Vec<Vec<String>>),
 }
 
+#[cfg(test)]
+mod conversation_tests;
 #[cfg(test)]
 mod tests;

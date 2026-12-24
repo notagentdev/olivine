@@ -845,17 +845,24 @@ tooltip names the swatch: "Default", "Red", "Orange", "Yellow", "Green", "Cyan",
 As a panel (at the side, 440 wide when it is first opened) or as a tab (the messages and the input in a column of 760
 in the middle). All (c).
 
-- **Head**, 40 high, a border of 1 below: the icon in `accent_text`, the title semibold with `ChevronDown` (the open
+- **Head**, 40 high, a border of 1 below: `Robot` in `accent_text` (the icon of the agent window everywhere), the title semibold with `ChevronDown` (the open
   conversations), at the right `History`, `Add` (new conversation), `Ellipsis` (open in a tab, close conversation).
 - **Messages**, 14 apart, padding 16 and 14; they start at the top, in the panel and in a tab. New
   text keeps the end in view, unless the user scrolled up.
   - The user's message: at the right, 84 % wide at most, `control`, `RADIUS_L`, padding 9 and 13, 14 px.
   - One card per turn of the agent: a border of 1 in `border`, `RADIUS_L`, `background`.
     - Its first row, `text_muted`, padding 9 and 13: the summary ("Read 4 notes, ran 1 search"), at the right the time and
-      `ChevronRight`; a click shows the steps. While the turn runs: a dot of 8 in `accent`, what happens now in `text`
-      ("Editing Soundings"), the steps below it, each with its icon of 13, the running one in `text`; one that waits for
-      the user has "waits for you" in `text_faint`.
+      `ChevronRight`; a click shows the steps, each with its icon of 13. While the turn runs the steps are shown, the
+      running one in `text`; one that waits for the user has "waits for you" in `text_faint`.
+    - A step that has an output or a command longer than its row has a chevron: a click shows the whole command and the
+      output, monospace 12 on `surface`, 240 high at most, scrolls, the end in view.
     - The answer, 14 px, padding 4, 13 and 12.
+    - **While the turn runs, the last line of the card, below the answer**: three dots of 5 in `accent` that swell one after the
+      other, then what happens now in `text_muted`: "Waiting for Claude Code", "Thinking", "Writing", "Working", "Running
+      `cargo test`", "Editing Soundings", "Summarizing the conversation", "Retry 2 of 5" with its reason in `warning`,
+      "Waiting for you"; at the right the time. After 20 s without a sign: "No answer for 45 s" and a button "Stop". The
+      line goes with the end of the turn. Nothing says what happens now above the answer.
+    - Sentences of the program: one row each with `Info` in `text_muted`.
     - After changes, over a border of 1: `SourceControl`, "2 changed notes", at the right the counts, a button "Undo" and
       a chevron that shows the diff. After Undo the button is gone and the row says "Undone".
     - A turn that failed has its sentence in `error`; a stopped one the word "Stopped" in `text_faint`.
@@ -870,6 +877,8 @@ in the middle). All (c).
   the text, 14 px, 8 lines at most, then it scrolls; the placeholder "Message Claude Code…", while a turn runs "Add to the
   queue…"; the last row, 12 px: agent (a menu before the first message when more than one is on, after it only the name), model, rights ("Ask first", "Edit
   freely") as menus, at the right how full the context is ("38%", `text_faint`), and the button of 28, `accent`: `ArrowUp`,
-  while a turn runs a filled square of 10 (stop). Enter sends, Shift+Enter is a new line, Escape stops a running turn.
+  while a turn runs a filled square of 10 (stop). **The button is in view at every width.** When the row gets too narrow,
+  the names shorten with "…", then each menu is only its icon (agent `Robot`, model `Chip`, rights `Lock`) with its name as
+  a tooltip, then the percentage goes. Enter sends, Shift+Enter is a new line, Escape stops a running turn.
 - Waiting messages stand between the approval bar and the input as rows of 26 in `text_muted` with a cross.
 - Nothing yet: in the middle "Ask about your vault" in `text_muted`.

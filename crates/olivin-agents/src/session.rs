@@ -125,6 +125,9 @@ impl Session {
         self.write(lines)
     }
 
+    /// Olivine itself wrote a file of the vault: this is no change of the agent.
+    pub fn saved(&self, _path: &Path, _text: &str) {}
+
     fn write(&self, lines: Vec<String>) -> Result<(), AgentError> {
         if self.writer.is_closed() {
             return Err(AgentError::Closed);

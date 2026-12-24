@@ -1,0 +1,52 @@
+use std::path::PathBuf;
+
+use crate::{AgentKind, Ask, Change, Conversation, Doing, Event, Now, Request, StepKind, TurnEnd};
+
+fn asked() -> Conversation {
+    let mut conversation = Conversation::new(AgentKind::Codex);
+    assert!(conversation.ask("Hello".into(), Vec::new()).is_some());
+    conversation
+}
+
+fn change(before: &str, after: &str) -> Change {
+    Change { path: PathBuf::from("a.md"), before: Some(before.into()), after: Some(after.into()) }
+}
+
+#[test]
+fn a_turn_names_what_happens_now() {
+    let mut conversation = asked();
+    let now = |conversation: &Conversation| match conversation.turns[0].now() {
+        None => "ended".to_owned(),
+        Some(Now::You) => "you".to_owned(),
+        Some(Now::Step(step)) => format!("step {}", step.id),
+        Some(Now::Doing(doing)) => format!("{doing:?}"),
+    };
+    assert_eq!(now(&conversation), "Waiting");
+    conversation.apply(Event::Doing(Doing::Thinking));
+    assert_eq!(now(&conversation), "Thinking");
+    conversation.apply(Event::Text("Hi".into()));
+    assert_eq!(now(&conversation), "Writing");
+    conversation.apply(Event::Step { id: "1".into(), step: StepKind::Run("ls".into()) });
+    assert_eq!(now(&conversation), "step 1");
+    let ask = Ask::Run { command: "ls".into(), note: String::new() };
+    conversation.apply(Event::Asks(Request { id: "r".into(), step: Some("1".into()), ask }));
+    assert_eq!(now(&conversation), "you");
+    conversation.answered("r");
+    assert_eq!(now(&conversation), "step 1");
+    conversation.apply(Event::StepDone { id: "1".into(), ok: true, change: None });
+    assert_eq!(now(&conversation), "Waiting", "the model has the result and is asked again");
+    conversation.apply(Event::TurnEnded(TurnEnd::Done));
+    assert_eq!(now(&conversation), "ended");
+}
+
+#[test]
+fn a_change_by_a_command_joins_the_change_of_the_same_file() {
+    let mut conversation = asked();
+    conversation.apply(Event::Step { id: "1".into(), step: StepKind::Run("x".into()) });
+    conversation.apply(Event::Output { id: "1".into(), text: "one".into() });
+    conversation.apply(Event::Output { id: "1".into(), text: "one two".into() });
+    conversation.apply(Event::StepDone { id: "1".into(), ok: true, change: Some(change("a", "b")) });
+    conversation.apply(Event::Changed(vec![change("b", "c")]));
+    assert_eq!(conversation.turns[0].steps[0].output, "one two");
+    assert_eq!(conversation.turns[0].changes, [change("a", "c")]);
+}
