@@ -504,13 +504,29 @@ fn undo_follows_links_to_the_vault(cx: &mut TestAppContext) {
 fn a_long_list_of_conversations_is_320_high_at_most(cx: &mut TestAppContext) {
     let fixture = Fixture::new(&[("a.md", "one")]);
     let (ws, cx, _) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
     for _ in 0..30 {
-        ws.update_in(cx, |ws, window, cx| ws.new_agent(window, cx));
+        ws.update_in(cx, |ws, window, cx| ws.new_agent_of_for_test(AgentKind::ClaudeCode, window, cx));
     }
     repaint(cx);
     click(cx, "agent-head-title");
     let menu = bounds(cx, "agent-menu");
-    assert!(menu.size.height <= px(olivin_agent_view::MENU_HEIGHT + 0.5), "{menu:?}");
+    assert!((menu.size.height - px(olivin_agent_view::MENU_HEIGHT)).abs() < px(1.), "{menu:?}");
+}
+
+#[gpui::test]
+fn a_press_beside_the_menu_of_the_head_closes_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, _) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    let is_open = |cx: &VisualTestContext| cx.read(|app| ws.read(app).agent_menu_open_for_test());
+    // In the conversation, on the button that opened it, and in the note.
+    for place in ["agent-input-box", "agent-head-title", "ribbon-agent"] {
+        click(cx, "agent-head-title");
+        assert!(is_open(cx), "{place}");
+        click(cx, place);
+        assert!(!is_open(cx), "{place}");
+    }
 }
 
 #[gpui::test]

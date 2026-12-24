@@ -5,7 +5,10 @@
 
 use std::path::{Path, PathBuf};
 
-use gpui::{AnyElement, Context, Entity, EntityId, Focusable, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{
+    AnyElement, Context, Entity, EntityId, Focusable, FontWeight, MouseDownEvent, SharedString, Window, div,
+    prelude::*, px,
+};
 use olivin_agent_view::{AgentView, AgentViewEvent, Host, MENU_HEIGHT, StartFn};
 use olivin_agents::{
     AgentKind, Attached, Conversation, Entry, History, Model, Program, Rights, StartOptions, StepKind,
@@ -812,25 +815,29 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        Some(
-            named(div(), "agent-menu")
-                .absolute()
-                .top(px(40.))
-                .left(px(8.))
-                .right(px(8.))
-                .max_h(px(MENU_HEIGHT))
-                .overflow_y_scroll()
-                .p(px(4.))
-                .flex()
-                .flex_col()
-                .rounded(RADIUS_M)
-                .bg(colors.surface)
-                .border_1()
-                .border_color(colors.border)
-                .shadow_md()
-                .children(rows)
-                .into_any_element(),
-        )
+        let menu = named(div(), "agent-menu")
+            .absolute()
+            .top(px(40.))
+            .left(px(8.))
+            .right(px(8.))
+            .max_h(px(MENU_HEIGHT))
+            .overflow_y_scroll()
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(RADIUS_M)
+            .bg(colors.surface)
+            .border_1()
+            .border_color(colors.border)
+            .shadow_md()
+            .occlude()
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.agents.menu = None;
+                cx.notify();
+            }))
+            .children(rows);
+        // It lies over the whole place: a press beside the menu only closes it.
+        Some(div().absolute().inset_0().occlude().child(menu).into_any_element())
     }
 }
 
@@ -864,6 +871,10 @@ impl Workspace {
 
     pub(crate) fn agent_views_for_test(&self) -> Vec<Entity<AgentView>> {
         self.agents.open.clone()
+    }
+
+    pub(crate) fn agent_menu_open_for_test(&self) -> bool {
+        self.agents.menu.is_some()
     }
 
     pub(crate) fn agents_on_for_test(&self) -> bool {
