@@ -776,6 +776,8 @@ impl WhiteboardView {
         if changed {
             self.mind_edited(&editing.edit.id, window, cx);
             cx.emit(WhiteboardEvent::Changed);
+        } else {
+            self.mind_unchanged(&editing.edit.id, cx);
         }
         cx.notify();
     }
@@ -815,7 +817,7 @@ impl WhiteboardView {
 
         match self.tool {
             Tool::Select => {
-                if !locked && self.mind_mark_press(world, cx) {
+                if !locked && self.mind_mark_press(world, window, cx) {
                     return;
                 }
             }
@@ -1236,6 +1238,7 @@ impl Render for WhiteboardView {
         let hover = self.hover.clone();
         let hover_card = self.hover_card.clone().filter(|_| !self.locked() && self.tool == Tool::Select);
         let editing_label = self.label_edit.as_ref().map(|label| label.edge.clone());
+        let locked = self.locked();
         let label = self.label_area().and_then(|area| {
             let label = self.label_edit.as_ref()?;
             Some((area, label.editor.clone()))
@@ -1307,6 +1310,7 @@ impl Render for WhiteboardView {
                             links: label_links,
                             hover,
                             hover_card,
+                            locked,
                             editing_label,
                             box_,
                             guides,
@@ -1535,6 +1539,8 @@ struct Board<'a> {
     hover: Option<String>,
     /// The card under the pointer or beside it.
     hover_card: Option<String>,
+    /// Nothing changes the document: no marks that change it.
+    locked: bool,
     /// The link whose label is being written, and so not painted.
     editing_label: Option<String>,
     /// The box the background drag is drawing, in world units.
