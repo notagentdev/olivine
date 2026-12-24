@@ -113,8 +113,10 @@ impl Workspace {
     pub(super) fn new_base_file(&mut self, folder: Option<&VaultPath>, cx: &mut Context<Self>) -> Option<VaultPath> {
         let mut file = BaseFile::default();
         file.views.push(table_view(&file));
-        match self.session.create_numbered(folder, "Untitled", "base", &file.to_yaml()) {
+        let yaml = file.to_yaml();
+        match self.session.create_numbered(folder, "Untitled", "base", &yaml) {
             Ok((path, change)) => {
+                self.wrote_file(&path, &yaml, cx);
                 self.changed(change, cx);
                 Some(path)
             }

@@ -268,8 +268,12 @@ impl Workspace {
         let view = base.current().and_then(|view| view.name.as_deref()).unwrap_or("Untitled view");
         let view = view.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "-");
         let name = format!("{} - {view}", path.stem());
-        match self.session.create_numbered(path.parent().as_ref(), &name, "csv", &delimited(result, ',')) {
-            Ok((_, change)) => self.changed(change, cx),
+        let text = delimited(result, ',');
+        match self.session.create_numbered(path.parent().as_ref(), &name, "csv", &text) {
+            Ok((path, change)) => {
+                self.wrote_file(&path, &text, cx);
+                self.changed(change, cx)
+            }
             Err(error) => self.report(format!("cannot export CSV: {error}"), cx),
         }
     }

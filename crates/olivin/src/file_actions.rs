@@ -109,7 +109,13 @@ impl Workspace {
         let Some(copy) = self.free_copy(path) else { return self.report(format!("cannot copy {path}"), cx) };
         let created = self.session.vault().create_new_bytes(&copy, &bytes).map_err(|error| error.to_string());
         match created.and_then(|()| self.session.apply(&VaultEvent::Changed(copy.clone())).map_err(|e| e.to_string())) {
-            Ok(_) => self.opened(copy, cx, window),
+            Ok(_) => {
+                // Only a text file is a file the agent conversations know: a copy of a picture or a PDF is not.
+                if let Ok(text) = std::str::from_utf8(&bytes) {
+                    self.wrote_file(&copy, text, cx);
+                }
+                self.opened(copy, cx, window)
+            }
             Err(error) => self.report(format!("cannot copy {path}: {error}"), cx),
         }
     }

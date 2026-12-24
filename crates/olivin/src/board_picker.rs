@@ -327,6 +327,7 @@ impl Workspace {
         let text = view.read(cx).doc().node(card).and_then(|node| node.text.clone()).unwrap_or_default();
         match self.session.create_new(&path, &text) {
             Ok(change) => {
+                self.wrote_file(&path, &text, cx);
                 self.changed(change, cx);
                 let file = path.as_str().to_owned();
                 view.update(cx, |view, cx| view.set_card_file(card, file, cx));

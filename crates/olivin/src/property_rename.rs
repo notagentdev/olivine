@@ -85,7 +85,8 @@ struct OpenEdit {
 }
 
 enum Renamed {
-    Disk,
+    /// The file on disk was written: the text it now holds.
+    Disk(String),
     Open(OpenEdit),
     Unchanged,
 }
@@ -93,7 +94,7 @@ enum Renamed {
 struct Intake {
     from: String,
     to: String,
-    disk: VecDeque<VaultPath>,
+    disk: VecDeque<(VaultPath, String)>,
     open: VecDeque<OpenEdit>,
     changed: usize,
     skipped: usize,
@@ -162,7 +163,7 @@ impl Work {
                     if let Ok(mut written) = self.written.lock() {
                         written.insert(path.clone());
                     }
-                    return Some(Renamed::Disk);
+                    return Some(Renamed::Disk(renamed));
                 }
                 return None;
             }
@@ -181,7 +182,7 @@ impl Work {
         for path in &self.paths {
             match vault.as_ref().and_then(|vault| self.rename(vault, path, &from, &to, snapshot)) {
                 Some(Renamed::Open(edit)) => open.push_back(edit),
-                Some(Renamed::Disk) => disk.push_back(path.clone()),
+                Some(Renamed::Disk(text)) => disk.push_back((path.clone(), text)),
                 Some(Renamed::Unchanged) => {}
                 None => failed = true,
             }
@@ -327,15 +328,19 @@ impl Workspace {
         let start = Instant::now();
         let take = result.batch.min(result.disk.len());
         if take > 0 {
-            let paths: Vec<_> = result.disk.drain(..take).collect();
+            let batch: Vec<_> = result.disk.drain(..take).collect();
             if let Some(written) = &self.property_rename.written
                 && let Ok(mut written) = written.lock()
             {
-                for path in &paths {
+                for (path, _) in &batch {
                     written.remove(path);
                 }
             }
-            self.apply_events(paths.into_iter().map(VaultEvent::Changed).collect(), cx);
+            // Olivine wrote these itself: every open conversation is told before the text goes.
+            for (path, text) in &batch {
+                self.wrote_file(path, text, cx);
+            }
+            self.apply_events(batch.into_iter().map(|(path, _)| VaultEvent::Changed(path)).collect(), cx);
             result.changed += take;
         } else if let Some(open) = result.open.pop_front() {
             if self.edit_open_property(&open, cx) {

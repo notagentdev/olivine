@@ -88,6 +88,7 @@ impl Workspace {
             Ok(created) => created,
             Err(error) => return self.report(error.to_string(), cx),
         };
+        self.wrote_file(&path, &text, cx);
         self.changed(change, cx);
         let link = self.session.index().link_markup(&path, from, &self.new_link());
         if let Err(error) = ops::link_note(&mut board, at, &link) {

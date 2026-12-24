@@ -289,6 +289,7 @@ impl Workspace {
         }
         .ok_or_else(|| format!("invalid note name {name:?}"))?;
         self.session.vault().create_new(&path, text).map_err(|error| error.to_string())?;
+        self.wrote_file(&path, text, cx);
         self.take_snapshot(path.clone(), text.to_owned(), cx);
         let change = self.session.apply(&VaultEvent::Changed(path.clone())).map_err(|error| error.to_string())?;
         self.changed(change, cx);
