@@ -313,7 +313,7 @@ It has not run yet: so far the code has been built and run on macOS only.
 | `olivin-epub` | An EPUB book read for the reader: package, reading order, table of contents, chapters as Markdown, resources, find. | no |
 | `olivin-epub-view` | The EPUB reader view. | yes |
 | `olivin-terminal-view` | The terminal view: the grid, keys, mouse, selection. | yes |
-| `olivin-agents` | The agent window without its look: Claude Code driven as a process, conversation, diff, history. | no |
+| `olivin-agents` | The agent window without its look: Claude Code, Codex and notagent-lite driven as processes, conversation, diff, history. | no |
 | `olivin-agent-view` | The agent window: messages, approvals, input. | yes |
 | `olivin-bases` | A `.base` file: the expression language, the file as data, the rows of a view. | no |
 | `olivin-base-view` | The base view: table, cards, list and Kanban. | yes |

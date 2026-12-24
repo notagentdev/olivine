@@ -782,6 +782,17 @@ impl Workspace {
         self.agents.history = history.map(History::open);
     }
 
+    /// The agents that are on with their programs, as a session would get them.
+    pub(crate) fn agent_host_for_test(&self) -> Host {
+        self.agent_host()
+    }
+
+    /// A conversation of `kind`: the window always takes the first agent that is on, so a test that needs two
+    /// kinds opens the second one here.
+    pub(crate) fn new_agent_of_for_test(&mut self, kind: AgentKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_agent_view(Conversation::new(kind), window, cx);
+    }
+
     pub(crate) fn agent_views_for_test(&self) -> Vec<Entity<AgentView>> {
         self.agents.open.clone()
     }
