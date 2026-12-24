@@ -1881,7 +1881,10 @@ fn the_filter_matches_titles_and_keys(cx: &mut TestAppContext) {
     let titles: Vec<_> = rows(cx, &view).iter().map(|row| row.0).collect();
     assert!(titles.contains(&"toolbar:to-table") && titles.contains(&"toolbar:to-list"));
     let mut tabs = titles.iter().filter(|id| {
-        !matches!(**id, "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table" | "kanban:view-table")
+        !matches!(
+            **id,
+            "toolbar:to-table" | "toolbar:to-list" | "editor:insert-table" | "kanban:view-table" | "agent:open-tab"
+        )
     });
     assert_eq!(tabs.clone().count(), 23);
     assert!(tabs.all(|id| id.starts_with("workspace:") || *id == "bookmarks:bookmark-current-view"), "{titles:?}");
@@ -1986,11 +1989,12 @@ pub(crate) fn reveal(cx: &mut VisualTestContext, key: &str) {
 }
 
 #[gpui::test]
-fn agents_section_only_shows_when_workspace_has_a_profiles_file(cx: &mut TestAppContext) {
+fn the_agents_page_is_always_there_and_its_profiles_need_a_profiles_file(cx: &mut TestAppContext) {
     let (plain, cx) = setup(cx, &[], &[]);
     let view = open_settings(cx, &plain);
     assert!(!cx.read(|app| view.read(app).has_agents_section_for_test()));
-    assert!(cx.debug_bounds("settings-section-agents").is_none());
+    // The card "Agent window" needs no profiles file (`settings_agent_window.rs`).
+    assert!(cx.debug_bounds("settings-section-agents").is_some());
     press(cx, "escape");
 
     let agents_file = plain.fixture.dir.path().join("agents.json");

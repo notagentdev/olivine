@@ -16,6 +16,11 @@ mod agent_api_methods;
 mod agent_api_tests;
 #[path = "agent_ask.rs"]
 mod agent_ask;
+#[path = "agent_window.rs"]
+mod agent_window;
+#[cfg(test)]
+#[path = "agent_window_tests.rs"]
+mod agent_window_tests;
 #[path = "attachments.rs"]
 mod attachments;
 #[path = "base_config.rs"]
@@ -238,6 +243,8 @@ enum Target {
     /// A web page, without a file in the vault.
     Web(String),
     Terminal(u32),
+    /// A conversation of the agent window (`agent_window.rs`); never restored after a restart.
+    Agent(u32),
     /// A task view (`task_tab.rs`).
     Tasks(task_tab::Kind),
     Panel(PanelKind),
@@ -250,7 +257,13 @@ impl Target {
     fn path(&self) -> Option<&VaultPath> {
         match self {
             Self::File(path) => Some(path),
-            Self::Graph | Self::Web(_) | Self::Terminal(_) | Self::Tasks(_) | Self::Panel(_) | Self::Empty => None,
+            Self::Graph
+            | Self::Web(_)
+            | Self::Terminal(_)
+            | Self::Agent(_)
+            | Self::Tasks(_)
+            | Self::Panel(_)
+            | Self::Empty => None,
         }
     }
 }
@@ -272,6 +285,7 @@ enum TabKind {
     Graph(Entity<GraphView>),
     Web(web_tab::WebTab),
     Terminal(Entity<TerminalView>),
+    Agent(Entity<olivin_agent_view::AgentView>),
     /// A note shown as a Kanban board (`kanban_tab.rs`).
     Kanban(Entity<olivin_kanban_view::KanbanView>),
     Tasks(task_tab::TaskTab),
@@ -354,6 +368,7 @@ impl Tab {
             | TabKind::Tasks(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
+            | TabKind::Agent(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::File(_)
@@ -460,6 +475,8 @@ pub struct Workspace {
     text_font: String,
     monospace_font: String,
     next_terminal: u32,
+    /// The open conversations of the agent window (`agent_window.rs`).
+    agents: agent_window::Agents,
     /// Whether the front matter block is hidden in the note editors.
     properties_hidden: bool,
     /// The width of a tab character, in spaces.
@@ -715,6 +732,7 @@ impl Workspace {
         let mut workspace = Self {
             title_bar,
             recovery: recovery::Recovery::new(session.vault().root(), cx),
+            agents: agent_window::Agents::new(session.vault().root()),
             slides: None,
             epub: epub_tab::Positions::load(session.vault(), cx),
             folds: folds::Folds::load(session.vault().root()),
@@ -890,7 +908,7 @@ impl Workspace {
     ) -> Option<(TabKind, SaveState)> {
         let path = match target {
             Target::Empty => return Some((TabKind::Empty, SaveState::default())),
-            Target::Terminal(_) => return None,
+            Target::Terminal(_) | Target::Agent(_) => return None,
             Target::Tasks(kind) => {
                 return self.build_task_tab(*kind, window, cx).map(|tab| (TabKind::Tasks(tab), SaveState::default()));
             }
@@ -1087,6 +1105,7 @@ impl Workspace {
             }
             TabKind::Web(web) => web.connect(cx),
             TabKind::Terminal(view) => self.connect_terminal(view, window, cx),
+            TabKind::Agent(_) => {}
             TabKind::Kanban(view) => self.connect_kanban(view, window, cx),
             TabKind::Tasks(tab) => self.connect_task_tab(tab, window, cx),
             TabKind::File(view) => {
@@ -1844,7 +1863,13 @@ impl Workspace {
         let load_web_pictures = settings.load_web_pictures;
         self.apply_search_settings(&settings.search, cx);
         self.settings_base = settings::to_json(&settings);
+        let agents_changed = self.settings.as_ref().is_none_or(|(_, old)| old.agent_window != settings.agent_window);
         self.settings = Some((file, settings));
+        // shortcut: an agent turned off in another window closes its conversations here only when
+        // this window changes the switch itself; close them here too if that turns out confusing.
+        if agents_changed && self.agents_on() {
+            self.find_agents(cx);
+        }
         self.refresh_terminal_fonts(cx);
         self.set_web_pictures_enabled(load_web_pictures, cx);
         self.show_mentions(cx);
@@ -2188,7 +2213,7 @@ impl Workspace {
         match target {
             Target::Graph | Target::Web(_) | Target::Panel(_) => true,
             Target::Empty => false,
-            Target::Terminal(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
+            Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => self.tab_of(target).is_some(),
             Target::File(path) => {
                 let entries = self.session.entries();
                 entries
@@ -2206,7 +2231,7 @@ impl Workspace {
             Target::File(path) => self.open_path(&path, window, cx),
             Target::Graph => self.open_graph(window, cx),
             Target::Web(address) => self.show_web(&address, window, cx),
-            Target::Terminal(_) | Target::Tasks(_) => {
+            Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => {
                 if let Some(index) = self.tab_of(&target) {
                     self.activate(index, window, cx);
                 }
@@ -2255,6 +2280,7 @@ impl Workspace {
             }
             TabKind::Web(_)
             | TabKind::Terminal(_)
+            | TabKind::Agent(_)
             | TabKind::Panel(_)
             | TabKind::Empty
             | TabKind::Kanban(_)
@@ -2291,8 +2317,15 @@ impl Workspace {
         use tab_drag::Hit;
 
         let theme = theme(cx).clone();
-        let names = self.ordered_ribbon().filter(|name| self.ribbon_button_shown(name));
-        let last = names.clone().last();
+        let mut names: Vec<&'static str> =
+            self.ordered_ribbon().filter(|name| *name != AGENT_RIBBON.0 && self.ribbon_button_shown(name)).collect();
+        // shortcut: the agent button stands before the theme button and cannot be hidden on its own;
+        // give it a row in RIBBON_BUTTONS when users ask to hide or move it for good.
+        if self.agents_on() {
+            let at = names.iter().position(|name| *name == "theme").unwrap_or(names.len());
+            names.insert(at, AGENT_RIBBON.0);
+        }
+        let last = names.last().copied();
         let ribbon = div()
             .flex()
             .flex_col()
@@ -2303,8 +2336,10 @@ impl Workspace {
             .bg(crate::chrome_color(theme.surface, cx))
             .border_r_1()
             .border_color(theme.border);
-        let ribbon = names.fold(ribbon, |ribbon, name| {
-            let Some((_, id, title)) = settings::RIBBON_BUTTONS.into_iter().find(|(known, _, _)| name == *known) else {
+        let ribbon = names.into_iter().fold(ribbon, |ribbon, name| {
+            let Some((_, id, title)) =
+                settings::RIBBON_BUTTONS.into_iter().chain([AGENT_RIBBON]).find(|(known, _, _)| name == *known)
+            else {
                 return ribbon;
             };
             let image = match name {
@@ -2313,6 +2348,7 @@ impl Workspace {
                 "whiteboard" => IconName::Layout,
                 "web-viewer" => IconName::Globe,
                 "terminal" => IconName::Terminal,
+                "agent" => IconName::Lightbulb,
                 _ => IconName::ColorMode,
             };
             let title = if name == "theme" { format!("Theme: {}", mode_name(&theme_mode(cx))) } else { title.into() };
@@ -2336,6 +2372,7 @@ impl Workspace {
                             this.focus_web_address(window, cx);
                         }
                         "terminal" => this.open_terminal(window, cx),
+                        "agent" => this.open_agent(window, cx),
                         "theme" => this.toggle_theme(cx),
                         _ => {}
                     }
@@ -2619,6 +2656,7 @@ impl Workspace {
             Some(Tab { kind: TabKind::Canvas(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Graph(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Terminal(view), .. }) => view.focus_handle(cx),
+            Some(Tab { kind: TabKind::Agent(view), .. }) => view.read(cx).input().focus_handle(cx),
             Some(Tab { kind: TabKind::Base(base), .. }) => base.view.focus_handle(cx),
             Some(Tab { kind: TabKind::Kanban(view), .. }) => view.focus_handle(cx),
             Some(Tab { kind: TabKind::Tasks(tab), .. }) => task_tab::focus(tab, cx),
@@ -2727,7 +2765,11 @@ impl Workspace {
         match event {
             PaletteEvent::Query(text) => {
                 if let Some(palette) = self.palette.clone() {
-                    let rows = palette::rows(text, &self.palette_recent, cx);
+                    let mut rows = palette::rows(text, &self.palette_recent, cx);
+                    // The agent commands are there only while an agent is on; `agent:open` leads to the switch.
+                    if !self.agents_on() {
+                        rows.retain(|row| !row.id.starts_with("agent:") || row.id == "agent:open");
+                    }
                     palette.update(cx, |palette, cx| palette.set_rows(rows, cx));
                 }
             }
@@ -2773,6 +2815,7 @@ impl Workspace {
         let data_dir = dirs::data_dir();
         #[cfg(test)]
         let data_dir = self.settings.as_ref().and_then(|(file, _)| file.parent().map(PathBuf::from));
+        let (agent_window, agent_programs) = self.agent_settings_initial();
         let initial = Initial {
             search: self.settings.as_ref().map(|(_, settings)| settings.search.clone()).unwrap_or_default(),
             ocr_dir: data_dir.map(|dir| dir.join("olivin").join("ocr")),
@@ -2829,6 +2872,8 @@ impl Workspace {
                 port: self.agent_port(),
                 error: self.agent_error().map(str::to_owned),
             }),
+            agent_window,
+            agent_programs,
         };
         let view = cx.new(|cx| SettingsView::new(initial, window, cx));
         cx.subscribe_in(&view, window, |this, _, event: &SettingsEvent, window, cx| {
@@ -2863,6 +2908,7 @@ impl Workspace {
                 cx.emit(WorkspaceEvent::ReloadVault);
                 return;
             }
+            SettingsEvent::AgentWindow(stored) => self.set_agent_window(stored.clone(), window, cx),
             SettingsEvent::AgentsToggled => {
                 agent_api::notify_agents_switch(cx);
                 return;
@@ -3565,6 +3611,7 @@ impl Workspace {
             TabKind::Graph(_)
             | TabKind::Web(_)
             | TabKind::Terminal(_)
+            | TabKind::Agent(_)
             | TabKind::Tasks(_)
             | TabKind::Panel(_)
             | TabKind::Empty
@@ -4119,6 +4166,15 @@ impl Workspace {
         .on_action(cx.listener(|this, _: &keys::ToggleTheme, _, cx| this.toggle_theme(cx)))
         .on_action(cx.listener(|this, _: &keys::ToggleEditorMode, _, cx| this.toggle_editor_mode(cx)))
         .on_action(cx.listener(|this, _: &keys::OpenTerminal, window, cx| this.open_terminal(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::AgentOpen, window, cx| this.open_agent(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::AgentNew, window, cx| this.new_agent(window, cx)))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::AgentOpenTab, window, cx| {
+            this.open_agent_tab(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::AgentAskSelection, window, cx| {
+            this.ask_agent_selection(window, cx);
+        }))
+        .on_action(cx.listener(|this, _: &crate::commands::actions::AgentStop, _, cx| this.stop_agent(cx)))
         .on_action(cx.listener(|this, _: &keys::FontSizeIncrease, window, cx| {
             this.settings_event(&SettingsEvent::FontSize(this.font_size + 1), window, cx);
         }))
@@ -4682,6 +4738,9 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
     }
 }
 
+/// The ribbon button of the agent window, there only while an agent is on.
+const AGENT_RIBBON: (&str, &str, &str) = ("agent", "ribbon-agent", "Agent");
+
 /// What the tab bar calls a tab.
 fn title(target: &Target) -> String {
     match target {
@@ -4690,6 +4749,7 @@ fn title(target: &Target) -> String {
         Target::Graph => "Graph".to_string(),
         Target::Web(address) => web_tab::address_title(address),
         Target::Terminal(_) => "Terminal".to_string(),
+        Target::Agent(_) => "Agent".to_string(),
         Target::Tasks(kind) => task_tab::title(*kind),
         Target::Empty => "New tab".to_string(),
         Target::Panel(panel) => panel.chrome().2.to_owned(),
@@ -4704,6 +4764,7 @@ fn tab_icon(target: &Target) -> Option<IconName> {
         Target::Graph => Some(IconName::RepoForked),
         Target::Web(_) => Some(IconName::Window),
         Target::Terminal(_) => Some(IconName::Terminal),
+        Target::Agent(_) => Some(IconName::Lightbulb),
         Target::Tasks(_) => Some(IconName::Checklist),
         Target::File(_) | Target::Empty => None,
         Target::Panel(panel) => Some(panel.chrome().0),
@@ -4726,7 +4787,7 @@ fn crumbs(target: &Target) -> Vec<(Crumb, String)> {
     let path = match target {
         Target::Graph => return vec![(Crumb::Name, "Graph".to_string())],
         Target::Web(address) => return vec![(Crumb::Name, web_tab::address_title(address))],
-        Target::Terminal(_) | Target::Tasks(_) => return vec![(Crumb::Name, title(target))],
+        Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => return vec![(Crumb::Name, title(target))],
         Target::Empty => return vec![(Crumb::Name, "New tab".to_string())],
         Target::Panel(panel) => return vec![(Crumb::Name, panel.chrome().2.to_owned())],
         Target::File(path) => path,

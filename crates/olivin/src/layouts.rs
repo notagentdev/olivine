@@ -103,14 +103,20 @@ impl Layout {
             number(value.get(key)?).map(|width| width.clamp(settings::MIN_PANEL_WIDTH, settings::MAX_PANEL_WIDTH))
         };
         let right_tab = settings::RightTab::from_name(value.get("right_tab")?.as_str()?)?;
-        let docks = match value.get("docks") {
+        let mut docks = match value.get("docks") {
             Some(value) => Docks::decode(value)?,
             None => Docks::legacy(right_tab),
         };
-        if !docks.valid(groups.iter().flat_map(|group| &group.tabs).filter_map(|tab| match tab {
-            Target::Panel(panel) => Some(*panel),
-            _ => None,
-        })) {
+        let centre: Vec<PanelKind> = groups
+            .iter()
+            .flat_map(|group| &group.tabs)
+            .filter_map(|tab| match tab {
+                Target::Panel(panel) => Some(*panel),
+                _ => None,
+            })
+            .collect();
+        docks.complete(&centre);
+        if !docks.valid(centre.into_iter()) {
             return None;
         }
         Some(Self {
@@ -140,7 +146,7 @@ impl Layout {
                     Target::Graph => Some(json!("graph")),
                     Target::Web(address) => Some(json!({ "web": address })),
                     Target::Panel(panel) => Some(json!({ "panel": panel.name() })),
-                    Target::Empty | Target::Terminal(_) | Target::Tasks(_) => None,
+                    Target::Empty | Target::Terminal(_) | Target::Agent(_) | Target::Tasks(_) => None,
                 })
                 .collect();
             let existing = if let Some(ids) = ids {

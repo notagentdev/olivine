@@ -112,6 +112,11 @@ commands! {
     GitPush, "git:push", "Git: Push", None;
     GitInit, "git:init", "Git: Initialize repository", None;
     GitShowChanges, "git:show-changes", "Git: Show changes", None;
+    AgentOpen, "agent:open", "Agent: Open", None;
+    AgentNew, "agent:new", "Agent: New conversation", None;
+    AgentOpenTab, "agent:open-tab", "Agent: Open conversation in a tab", None;
+    AgentAskSelection, "agent:ask-selection", "Agent: Ask about the selection", None;
+    AgentStop, "agent:stop", "Agent: Stop", None;
     ShowBookmarks, "bookmarks:open", "Show bookmarks", None;
     BookmarkCurrentView, "bookmarks:bookmark-current-view", "Bookmark the active tab", None;
     BookmarkCurrentSearch, "bookmarks:bookmark-current-search", "Bookmark the current search", None;

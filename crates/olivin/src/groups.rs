@@ -1054,6 +1054,7 @@ impl Workspace {
             TabKind::Graph(view) => Some(view.clone().into_any_element()),
             TabKind::Web(web) => Some(web.page.clone().into_any_element()),
             TabKind::Terminal(view) => Some(super::terminal_tab::document(view, cx)),
+            TabKind::Agent(view) => Some(view.clone().into_any_element()),
             TabKind::Kanban(view) => Some(super::kanban_tab::document(view, cx)),
             TabKind::Tasks(tab) => Some(super::task_tab::document(tab, cx)),
             TabKind::Panel(panel) => self.panel_body(*panel, cx),

@@ -34,6 +34,9 @@ pub(crate) const DEFAULT_INDENT_WIDTH: u8 = 4;
 pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
 pub(crate) const MAX_INDENT_WIDTH: u8 = 16;
 
+/// The key of the agent window's setting, which the agent API must not see.
+pub(crate) const AGENT_WINDOW: &str = "agent_window";
+
 /// The ribbon button names, settings row keys and titles, in ribbon order.
 pub(crate) const RIBBON_BUTTONS: [(&str, &str, &str); 6] = [
     ("switcher", "ribbon-switcher", "Quick switcher"),
@@ -293,6 +296,9 @@ pub(crate) struct Settings {
     pub task_notes: serde_json::Map<String, serde_json::Value>,
     /// The PDF settings, as stored under `pdf` (`pdf_tab.rs`, `settings_files.rs`).
     pub pdf: serde_json::Map<String, serde_json::Value>,
+    /// The agents of the agent window, as stored under `agent_window` (`agent_window.rs`): per agent id
+    /// `{"on": bool, "program": text}`. The agent API neither reads nor writes it.
+    pub agent_window: serde_json::Map<String, serde_json::Value>,
 }
 
 /// A feature whose settings are stored as one object of the settings file.
@@ -419,6 +425,7 @@ impl Default for Settings {
             accent: None,
             window_frame: WindowFrame::default(),
             kanban: serde_json::Map::new(),
+            agent_window: serde_json::Map::new(),
             tasks: serde_json::Map::new(),
             task_notes: serde_json::Map::new(),
             pdf: serde_json::Map::new(),
@@ -609,6 +616,7 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         tasks: object("tasks"),
         task_notes: object("task_notes"),
         pdf: object("pdf"),
+        agent_window: object("agent_window"),
     }
 }
 
@@ -709,6 +717,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert("tasks".into(), settings.tasks.clone().into());
         fields.insert("task_notes".into(), settings.task_notes.clone().into());
         fields.insert("pdf".into(), settings.pdf.clone().into());
+        fields.insert(AGENT_WINDOW.into(), settings.agent_window.clone().into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
         fields.insert("file_icons".into(), settings.file_icons.into());

@@ -19,16 +19,19 @@ pub(super) enum PanelKind {
     Properties,
     Footnotes,
     Git,
+    /// The agent window (`agent_window.rs`), there only while an agent is on.
+    Agent,
 }
 
 const LEFT: [PanelKind; 3] = [PanelKind::Files, PanelKind::Search, PanelKind::Bookmarks];
-const RIGHT: [PanelKind; 6] = [
+const RIGHT: [PanelKind; 7] = [
     PanelKind::Links,
     PanelKind::Outline,
     PanelKind::Tags,
     PanelKind::Properties,
     PanelKind::Footnotes,
     PanelKind::Git,
+    PanelKind::Agent,
 ];
 
 impl PanelKind {
@@ -43,6 +46,7 @@ impl PanelKind {
             Self::Properties => (IconName::Info, "right-tab-properties", "Properties"),
             Self::Footnotes => (IconName::References, "right-tab-footnotes", "Footnotes"),
             Self::Git => (IconName::GitMerge, "right-tab-git", "Git"),
+            Self::Agent => (IconName::Lightbulb, "right-tab-agent", "Agent"),
         }
     }
 
@@ -57,6 +61,7 @@ impl PanelKind {
             Self::Properties => "properties",
             Self::Footnotes => "footnotes",
             Self::Git => "git",
+            Self::Agent => "agent",
         }
     }
 
@@ -182,6 +187,21 @@ impl Docks {
         json!({"left": groups(Side::Left), "right": groups(Side::Right), "left_shown": self.left_shown})
     }
 
+    /// Puts every panel that is neither in a dock nor in `centre` at the end of the last group of
+    /// its home side: a layout saved before the panel existed stays valid.
+    pub(super) fn complete(&mut self, centre: &[PanelKind]) {
+        for panel in LEFT.into_iter().chain(RIGHT) {
+            if self.location(panel).is_some() || centre.contains(&panel) {
+                continue;
+            }
+            let groups = self.groups_mut(panel.home());
+            match groups.last_mut() {
+                Some(group) => group.panels.push(panel),
+                None => groups.push(DockGroup { panels: vec![panel], shown: panel, height: 1. }),
+            }
+        }
+    }
+
     pub(super) fn valid(&self, centre: impl Iterator<Item = PanelKind>) -> bool {
         let mut placed = HashSet::new();
         self.left.iter().chain(&self.right).all(|group| {
@@ -273,7 +293,11 @@ fn closing_a_centre_panel_restores_it_to_the_end_of_its_home_dock(cx: &mut gpui:
 
 impl Workspace {
     pub(super) fn panel_available(&self, panel: PanelKind) -> bool {
-        panel != PanelKind::Git || self.git_enabled()
+        match panel {
+            PanelKind::Git => self.git_enabled(),
+            PanelKind::Agent => self.agents_on(),
+            _ => true,
+        }
     }
 
     fn shown_panel(&self, group: &DockGroup) -> Option<PanelKind> {
@@ -342,6 +366,7 @@ impl Workspace {
             }
             PanelKind::Bookmarks => window.focus(&self.bookmarks.read(cx).focus),
             PanelKind::Git => self.refresh_git(cx),
+            PanelKind::Agent => self.agent_panel_shown(window, cx),
             _ => self.focus_active(window, cx),
         }
         self.panels_changed(cx);
@@ -547,6 +572,7 @@ impl Workspace {
             PanelKind::Properties => self.properties.clone().into_any_element(),
             PanelKind::Footnotes => self.footnotes.clone().into_any_element(),
             PanelKind::Git => self.git_panel(cx).into_any_element(),
+            PanelKind::Agent => self.agent_panel(cx),
         })
     }
 

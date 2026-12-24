@@ -313,6 +313,7 @@ impl Workspace {
                 TabKind::Graph(_)
                 | TabKind::Web(_)
                 | TabKind::Terminal(_)
+                | TabKind::Agent(_)
                 | TabKind::Tasks(_)
                 | TabKind::Panel(_)
                 | TabKind::Empty
@@ -1062,7 +1063,12 @@ impl Workspace {
     }
 
     pub(super) fn api_settings_get(&self, cx: &App) -> Result<Value, ApiError> {
-        Ok(settings::to_json(&self.current_settings(cx)))
+        let mut settings = settings::to_json(&self.current_settings(cx));
+        // An agent must not see which agents may start, nor turn one on (`agent_window.rs`).
+        if let Some(map) = settings.as_object_mut() {
+            map.remove(settings::AGENT_WINDOW);
+        }
+        Ok(settings)
     }
 
     pub(super) fn api_settings_set(
@@ -1078,7 +1084,7 @@ impl Workspace {
         let Some(map) = obj.as_object_mut() else {
             return Err(ApiError::new(ErrorCode::Failed, "settings is not an object"));
         };
-        if key != "ribbon_hidden" && !map.contains_key(key) {
+        if key == settings::AGENT_WINDOW || (key != "ribbon_hidden" && !map.contains_key(key)) {
             return Err(ApiError::new(ErrorCode::NotFound, format!("unknown setting: {key}")));
         }
         map.insert(key.to_owned(), value.clone());

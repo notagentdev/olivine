@@ -50,7 +50,7 @@ pub(crate) fn init(cx: &mut App) {
 
 /// The root has already been canonicalized by Vault::open. Use a fixed FNV-1a
 /// hash of the OS path, including any non-Unicode bytes, across app launches.
-fn snapshot_folder(root: &Path) -> Option<PathBuf> {
+pub(super) fn snapshot_folder(root: &Path) -> Option<PathBuf> {
     let id = root.as_os_str().as_encoded_bytes().iter().fold(0x6c62272e07bb014262b821756295c58d_u128, |hash, byte| {
         (hash ^ u128::from(*byte)).wrapping_mul(0x0000000001000000000000000000013b)
     });

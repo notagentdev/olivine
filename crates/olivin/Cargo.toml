@@ -27,6 +27,8 @@ olivin-editor.workspace = true
 olivin-agent-api.workspace = true
 olivin-terminal.workspace = true
 olivin-terminal-view.workspace = true
+olivin-agents.workspace = true
+olivin-agent-view.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 chrono-tz = "0.10"
 iana-time-zone = "0.1"

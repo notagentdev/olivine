@@ -5286,6 +5286,8 @@ dependencies = [
  "keyring",
  "log",
  "olivin-agent-api",
+ "olivin-agent-view",
+ "olivin-agents",
  "olivin-base-view",
  "olivin-bases",
  "olivin-canvas",

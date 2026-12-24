@@ -23,6 +23,8 @@ use crate::commands::{self, Command, Hotkeys};
 use crate::named;
 use crate::settings;
 
+#[path = "settings_agent_window.rs"]
+pub(crate) mod agent_window;
 #[path = "settings_agents.rs"]
 mod agents;
 #[path = "settings_appearance.rs"]
@@ -129,6 +131,8 @@ pub(crate) enum SettingsEvent {
     RebuildIndex,
     /// The stored object of a feature changed (`Settings::kanban` …): the whole new object.
     Feature(settings::Feature, serde_json::Map<String, serde_json::Value>),
+    /// The whole new setting `agent_window` (`settings_agent_window.rs`).
+    AgentWindow(serde_json::Map<String, serde_json::Value>),
 }
 
 /// What the modal starts from.
@@ -178,6 +182,9 @@ pub(crate) struct Initial {
     pub features: settings::Features,
     pub hotkeys: Hotkeys,
     pub agents: Option<AgentsInitial>,
+    /// The setting `agent_window`, and what the workspace found so far (`settings_agent_window.rs`).
+    pub agent_window: serde_json::Map<String, serde_json::Value>,
+    pub agent_programs: Option<agent_window::Found>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -567,6 +574,8 @@ pub(crate) struct SettingsView {
     waiting: Option<&'static str>,
     confirm_clear: bool,
     agents: Option<agents::AgentsSection>,
+    /// The card "Agent window" of the page "Agents".
+    agent_window: agent_window::Page,
     /// The stored objects of the features (`feature`, `set_feature`).
     features: settings::Features,
     /// The state of the page "Kanban" (`settings_kanban.rs`).
@@ -677,6 +686,7 @@ impl SettingsView {
             waiting: None,
             confirm_clear: false,
             agents: initial.agents.map(|init| agents::AgentsSection::new(init, window, cx)),
+            agent_window: agent_window::Page::new(initial.agent_window, initial.agent_programs, window, cx),
             kanban_page: kanban::Page::new(&initial.features, window, cx),
             tasks_page: tasks::Page::new(&initial.features, window, cx),
             features: initial.features,
@@ -1217,12 +1227,16 @@ impl SettingsView {
             Section::Kanban => self.kanban_items(window, cx),
             Section::Tasks => self.tasks_items(window, cx),
             Section::TaskNotes => self.task_notes_items(window, cx),
-            Section::Agents => self.agent_items(window, cx),
+            Section::Agents => {
+                let mut items = vec![Item::Custom(self.agent_window_card(window, cx))];
+                items.extend(self.agent_items(window, cx));
+                items
+            }
         }
     }
 
     fn sections(&self) -> impl Iterator<Item = SectionEntry> + '_ {
-        SECTIONS.into_iter().filter(|(section, ..)| *section != Section::Agents || self.agents.is_some())
+        SECTIONS.into_iter()
     }
 
     fn search_results(&self, query: &str, window: &Window, cx: &mut Context<Self>) -> Vec<Item> {

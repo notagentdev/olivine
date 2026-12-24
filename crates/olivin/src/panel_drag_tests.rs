@@ -68,7 +68,7 @@ fn a_panel_reorders_and_moves_to_the_other_strip_where_it_can_be_selected(cx: &m
     before(view, TAGS, FILES);
     let docks = layout(view, &ws)["docks"].clone();
     assert_eq!(docks["left"][0]["panels"], json!(["tags", "files", "search", "bookmarks"]));
-    assert_eq!(docks["right"][0]["panels"], json!(["outline", "links", "properties", "footnotes", "git"]));
+    assert_eq!(docks["right"][0]["panels"], json!(["outline", "links", "properties", "footnotes", "git", "agent"]));
     assert!(bounds(view, TAGS).left() < bounds(view, FILES).left());
     click(view, FILES);
     repaint(view);
@@ -118,7 +118,7 @@ fn opening_an_empty_dock_restores_its_default_panels_without_duplicates(cx: &mut
     let empty = layout(view, &ws);
     assert_eq!(empty["docks"]["left"], json!([]));
     assert_eq!(empty["docks"]["left_shown"], false);
-    assert_eq!(empty["docks"]["right"][0]["panels"].as_array().unwrap().len(), 9);
+    assert_eq!(empty["docks"]["right"][0]["panels"].as_array().unwrap().len(), 10);
 
     click(view, "left-dock-toggle");
     repaint(view);

@@ -462,7 +462,11 @@ impl Root {
     pub(crate) fn stop_agent_server(&mut self, cx: &mut Context<Self>) {
         if let Phase::Workspace(workspace) = &self.phase {
             let workspace = workspace.clone();
-            workspace.update(cx, |workspace, _| workspace.stop_agent_server());
+            workspace.update(cx, |workspace, cx| {
+                workspace.stop_agent_server();
+                // No agent process outlives the vault or the app.
+                workspace.close_agents(cx);
+            });
         }
     }
 
