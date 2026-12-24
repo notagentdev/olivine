@@ -4,7 +4,10 @@ use std::rc::Rc;
 use async_channel::{Receiver, Sender};
 use std::time::Duration;
 
-use gpui::{AnyView, Entity, Focusable, ListOffset, Modifiers, TestAppContext, VisualTestContext, point, px, size};
+use gpui::{
+    AnyView, Bounds, Entity, EntityInputHandler, Focusable, Modifiers, Pixels, ScrollDelta, ScrollWheelEvent,
+    TestAppContext, TouchPhase, VisualTestContext, point, px, size,
+};
 use olivin_agents::{AgentKind, Ask, Attached, Change, Conversation, Event, Model, Request, Session, TurnEnd};
 use olivin_core::VaultPath;
 use serde_json::Value;
@@ -39,6 +42,7 @@ fn open(cx: &mut TestAppContext) -> Ui<'_> {
         folder: "/vault".into(),
         data: std::env::temp_dir(),
         agents: vec![(AgentKind::ClaudeCode, "/bin/claude".into())],
+        models: Vec::new(),
         start: Rc::new(move |kind, options| {
             assert!(options.folder.ends_with("vault"));
             let (session, lines) = Session::script(kind);
@@ -537,9 +541,18 @@ fn the_clock_runs_only_while_a_turn_runs(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn in_a_tab_new_text_keeps_the_end_in_view_unless_scrolled_up(cx: &mut TestAppContext) {
-    let mut ui = open(cx);
+    let ui = open(cx);
     let view = ui.view.clone();
     ui.cx.update(|_, app| view.update(app, |view, cx| view.set_tab(true, cx)));
+    new_text_keeps_the_end_in_view_unless_scrolled_up(ui);
+}
+
+#[gpui::test]
+fn in_the_panel_new_text_keeps_the_end_in_view_unless_scrolled_up(cx: &mut TestAppContext) {
+    new_text_keeps_the_end_in_view_unless_scrolled_up(open(cx));
+}
+
+fn new_text_keeps_the_end_in_view_unless_scrolled_up(mut ui: Ui<'_>) {
     ui.send("Long");
     for _ in 0..60 {
         ui.push(Event::Text("A line of the answer.\n\n".into()));
@@ -551,11 +564,35 @@ fn in_a_tab_new_text_keeps_the_end_in_view_unless_scrolled_up(cx: &mut TestAppCo
     assert!(end <= list.viewport_bounds().bottom() + px(1.), "the end is in view");
     assert!(list.logical_scroll_top().item_ix > 0 || list.logical_scroll_top().offset_in_item > px(0.));
 
-    list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+    // A card that grows past the end in one step still keeps the end in view.
+    ui.push(Event::Text("A long piece of the answer.\n\n".repeat(20)));
     ui.paint();
+    let end = list.bounds_for_item(last).expect("drawn").bottom();
+    assert!((end - list.viewport_bounds().bottom()).abs() <= px(1.), "the end is in view: {end:?}");
+
+    wheel(&mut ui, 100_000.);
+    assert_eq!(list.logical_scroll_top().item_ix, 0, "scrolled to the top");
     ui.push(Event::Text("More.\n\n".into()));
     assert_eq!(list.logical_scroll_top().item_ix, 0, "scrolled up: it stays");
     assert_eq!(list.logical_scroll_top().offset_in_item, px(0.));
+
+    wheel(&mut ui, -100_000.);
+    ui.push(Event::Text("Again.\n\n".into()));
+    ui.paint();
+    let end = list.bounds_for_item(last).expect("drawn").bottom();
+    assert!((end - list.viewport_bounds().bottom()).abs() <= px(1.), "back at the end it follows again");
+}
+
+/// Turns the wheel over the messages; a positive `dy` scrolls up.
+fn wheel(ui: &mut Ui<'_>, dy: f32) {
+    let at = ui.read(|view| view.list.viewport_bounds()).center();
+    ui.cx.simulate_event(ScrollWheelEvent {
+        position: at,
+        delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+        modifiers: Modifiers::none(),
+        touch_phase: TouchPhase::Moved,
+    });
+    ui.paint();
 }
 
 #[cfg(unix)]
@@ -592,4 +629,180 @@ fn a_long_menu_is_320_high_at_most(cx: &mut TestAppContext) {
     });
     ui.click("agent-model");
     assert!(height(&mut ui, "agent-menu-list") <= super::MENU_HEIGHT + 0.5);
+}
+
+fn bounds(ui: &mut Ui<'_>, key: &'static str) -> Bounds<Pixels> {
+    ui.cx.debug_bounds(key).unwrap_or_else(|| panic!("missing {key}"))
+}
+
+const LONG_ANSWER: &str = "# A heading\n\nA paragraph that wraps over several lines because it is long, much longer than the card is \
+wide, and it goes on.\n\n- one\n- two\n- three\n\n| a | b |\n|---|---|\n| 1 | 2 |\n| 3 | 4 |\n\n```\ncode\nmore code\n```\n\n\
+Another paragraph that wraps over several lines because it is long, much longer than the card is wide. The last line.";
+
+/// Two turns: a long answer, and a second message with its answer below it.
+fn two_turns(ui: &mut Ui<'_>) {
+    ui.send("Write");
+    ui.push(Event::Text(LONG_ANSWER.into()));
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.send("Again");
+    ui.push(Event::Text("Short.".into()));
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.paint();
+}
+
+#[gpui::test]
+fn no_editor_covers_what_stands_beside_it(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| view.update(app, |view, cx| view.set_tab(true, cx)));
+    two_turns(&mut ui);
+    // Scrolled to the top, so that the first card and the message after it are on screen.
+    wheel(&mut ui, 100_000.);
+    let editor = bounds(&mut ui, "agent-reader-0-editor");
+    let card = bounds(&mut ui, "agent-card-0");
+    assert!(!editor.intersects(&bounds(&mut ui, "agent-card-head-0")), "the head row stays visible");
+    assert!(editor.bottom() <= card.bottom() - px(12.) + px(0.5), "the room below the answer stays free");
+    assert!(editor.left() >= card.left() + px(13.) - px(0.5) && editor.right() <= card.right() - px(13.) + px(0.5));
+    let next = ui.read(|view| view.list.bounds_for_item(2)).expect("the next message is drawn");
+    assert!(!editor.intersects(&next), "the next item stays free");
+
+    ui.focus_input();
+    ui.type_text("draft");
+    let input = bounds(&mut ui, "agent-input-box-editor");
+    for key in ["agent-kind", "agent-model", "agent-rights", "agent-send"] {
+        assert!(!input.intersects(&bounds(&mut ui, key)), "the input covers {key}");
+    }
+}
+
+#[gpui::test]
+fn the_last_line_of_a_long_answer_lies_inside_its_card(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Write");
+    // In pieces, as a program sends it.
+    for piece in LONG_ANSWER.split_inclusive("\n\n") {
+        ui.push(Event::Text(piece.into()));
+    }
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.paint();
+    let reader = ui.read(|view| view.readers.first().cloned().flatten()).expect("a reader");
+    let editor = bounds(&mut ui, "agent-reader-0-editor");
+    let card = bounds(&mut ui, "agent-card-0");
+    let len = LONG_ANSWER.encode_utf16().count();
+    let last = ui
+        .cx
+        .update(|window, app| {
+            reader.update(app, |reader, cx| reader.bounds_for_range(len - 1..len, editor, window, cx))
+        })
+        .expect("the last character");
+    assert!(last.top() >= card.top(), "{last:?} {card:?}");
+    assert!(
+        last.bottom() <= card.bottom() - px(12.) + px(0.5),
+        "the last line lies inside the card: {last:?} {card:?}"
+    );
+    assert!(last.bottom() >= editor.bottom() - px(1.), "and the box ends with it: {last:?} {editor:?}");
+}
+
+#[gpui::test]
+fn messages_start_at_the_top_of_the_panel(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("Short");
+    ui.push(Event::Text("An answer.".into()));
+    let list = ui.read(|view| view.list.clone());
+    let first = list.bounds_for_item(0).expect("drawn");
+    assert_eq!(first.top(), list.viewport_bounds().top());
+}
+
+#[gpui::test]
+fn an_empty_input_is_one_line_high_and_its_placeholder_stays_above_the_row(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    assert!((height(&mut ui, "agent-input-box") - super::ANSWER_LINE).abs() < 0.5);
+    let placeholder = bounds(&mut ui, "agent-placeholder");
+    for key in ["agent-kind", "agent-model", "agent-rights", "agent-send"] {
+        assert!(!placeholder.intersects(&bounds(&mut ui, key)), "the placeholder lies on {key}");
+    }
+}
+
+/// The models of the conversation, as the app gives them.
+fn models(ui: &mut Ui<'_>, count: usize) {
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, _| {
+            view.conversation.models =
+                (0..count).map(|index| Model { id: format!("m{index}"), name: format!("Model {index}") }).collect();
+        })
+    });
+    ui.paint();
+}
+
+#[gpui::test]
+fn the_model_is_chosen_with_a_card_above_and_text_in_the_input(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    two_turns(&mut ui);
+    models(&mut ui, 40);
+    ui.focus_input();
+    ui.type_text("draft");
+    assert!(bounds(&mut ui, "agent-model").size.width > px(0.));
+    ui.click("agent-model");
+    assert_eq!(ui.read(|view| view.menu), Some(super::Menu::Model), "the click reaches the button");
+    let menu = bounds(&mut ui, "agent-menu-list");
+    assert!(menu.top() < bounds(&mut ui, "agent-composer").top(), "the menu lies over the cards");
+    assert!(height(&mut ui, "agent-menu-list") <= super::MENU_HEIGHT + 0.5, "it scrolls at 320");
+    // The first entry is "Default model", with the tick while no model is chosen.
+    assert!(bounds(&mut ui, "agent-model-default").top() < bounds(&mut ui, "agent-model-0").top());
+    let entry = bounds(&mut ui, "agent-model-2");
+    assert!(entry.bottom() < bounds(&mut ui, "agent-composer").top(), "an entry over a card");
+    ui.click("agent-model-2");
+    assert_eq!(ui.read(|view| view.conversation.model.clone()).as_deref(), Some("m2"));
+    assert_eq!(ui.read(|view| view.menu), None, "a choice closes the menu");
+    assert_eq!(ui.read(|view| view.open_steps.len()), 0, "the card below the entry got no click");
+    assert_eq!(ui.input_text(), "draft");
+}
+
+#[gpui::test]
+fn a_menu_closes_on_a_press_elsewhere_and_on_escape(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.send("one");
+    ui.push(Event::Text("An answer.".into()));
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.click("agent-rights");
+    assert_eq!(ui.read(|view| view.menu), Some(super::Menu::Rights));
+    ui.click("agent-card-head-0");
+    assert_eq!(ui.read(|view| view.menu), None, "a press elsewhere closes it");
+    assert!(ui.read(|view| view.open_steps.is_empty()), "and does nothing else");
+
+    ui.click("agent-rights");
+    ui.click("agent-rights");
+    assert_eq!(ui.read(|view| view.menu), None, "a press on its button closes it");
+
+    ui.click("agent-model");
+    ui.focus_input();
+    ui.keys("escape");
+    assert_eq!(ui.read(|view| view.menu), None, "Escape closes it");
+}
+
+#[gpui::test]
+fn the_agent_is_a_menu_before_the_first_message(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let view = ui.view.clone();
+    let mut host = ui.read(|view| view.host.clone());
+    host.agents.push((AgentKind::Codex, "/bin/codex".into()));
+    host.models = vec![(AgentKind::Codex, vec![Model { id: "gpt".into(), name: "GPT".into() }])];
+    ui.cx.update(|_, app| view.update(app, |view, cx| view.set_host(host, cx)));
+    models(&mut ui, 2);
+    ui.click("agent-model");
+    ui.click("agent-model-1");
+    assert_eq!(ui.read(|view| view.conversation.model.clone()).as_deref(), Some("m1"));
+
+    ui.click("agent-kind");
+    assert_eq!(ui.read(|view| view.menu), Some(super::Menu::Agent));
+    ui.click("agent-agent-1");
+    assert_eq!(ui.read(|view| view.conversation.kind), AgentKind::Codex);
+    assert_eq!(ui.read(|view| view.conversation.models.clone()), [Model { id: "gpt".into(), name: "GPT".into() }]);
+    assert_eq!(ui.read(|view| view.conversation.model.clone()), None, "the chosen model is reset");
+    assert_eq!(ui.read(|view| view.menu), None);
+
+    ui.send("hi");
+    ui.click("agent-kind");
+    assert_eq!(ui.read(|view| view.menu), None, "after the first message it is only a name");
+    assert_eq!(ui.read(|view| view.conversation.kind), AgentKind::Codex);
 }

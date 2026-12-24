@@ -232,10 +232,6 @@ impl State {
         self.parent.is_some()
     }
 
-    pub(crate) fn padding(&self) -> Pixels {
-        if self.is_child() { px(0.) } else { px(PADDING) }
-    }
-
     pub(crate) fn height(&self) -> Pixels {
         if self.rows.is_empty() {
             px(0.)

@@ -104,7 +104,7 @@ impl Editor {
 
     /// First visible line in the last painted frame, in UTF-8 bytes.
     pub fn top_offset(&self) -> usize {
-        let top = (self.scroll.get() - px(crate::PADDING)).max(px(0.));
+        let top = (self.scroll.get() - self.padding()).max(px(0.));
         self.layout.borrow().index_for_point(point(px(0.), top))
     }
 

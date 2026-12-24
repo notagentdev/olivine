@@ -334,6 +334,8 @@ pub struct Editor {
     html_paste: Option<HtmlSource>,
     strict_line_breaks: bool,
     center_vertically: bool,
+    /// No background and no room around the text: see [`Editor::set_bare`].
+    bare: bool,
     /// The find bar, once it was opened.
     find: Option<find::State>,
     highlights: Vec<Range<usize>>,
@@ -393,6 +395,7 @@ impl Editor {
             html_paste: None,
             strict_line_breaks: false,
             center_vertically: false,
+            bare: false,
             find: None,
             highlights: Vec::new(),
             scroll_target: Cell::new(None),
@@ -534,6 +537,20 @@ impl Editor {
             self.center_vertically = center;
             cx.notify();
         }
+    }
+
+    /// A bare editor paints no background, no scroll bar and no line numbers, and keeps no room around its text:
+    /// the text starts at its own top left corner and is as wide as the editor. Off by default.
+    pub fn set_bare(&mut self, bare: bool, cx: &mut Context<Self>) {
+        if self.bare != bare {
+            self.bare = bare;
+            cx.notify();
+        }
+    }
+
+    /// The room kept around the text: none in a bare editor, `PADDING` otherwise.
+    pub(crate) fn padding(&self) -> Pixels {
+        px(if self.bare { 0. } else { PADDING })
     }
 
     pub fn text(&self) -> &str {
@@ -1019,7 +1036,8 @@ impl Editor {
             move |cx| {
                 let editor = reader.read(cx);
                 let area = editor.suggest.bounds.get();
-                let margin = if editor.center_vertically { px(2. * PADDING).min(area.size.height) } else { px(0.) };
+                let margin =
+                    if editor.center_vertically { (editor.padding() * 2.).min(area.size.height) } else { px(0.) };
                 (area, editor.content_height().unwrap_or_default() + margin, editor.scroll.get())
             },
             move |offset, cx| {
@@ -1301,7 +1319,7 @@ impl Editor {
         } else if self.is_input() {
             ((height - self.layout.borrow().line_height()) / 2.).max(px(0.))
         } else {
-            self.passages.padding()
+            self.padding()
         }
     }
 
@@ -1536,7 +1554,7 @@ impl Render for Editor {
             .track_focus(&self.focus_handle)
             .cursor(self.cursor_style())
             .size_full()
-            .when(!nested, |view| view.bg(background))
+            .when(!nested && !self.bare, |view| view.bg(background))
             .on_action(cx.listener(Self::escape_passage))
             .on_action(cx.listener(Self::vim_key))
             .on_action(cx.listener(Self::backspace))
@@ -1603,18 +1621,22 @@ impl Render for Editor {
                         let single_line = editor.input.is_some();
                         let options = editor.options();
                         let mut layout = prepaint_layout.borrow_mut();
-                        let available = (bounds.size.width - px(2. * PADDING)).max(px(0.));
+                        let available = (bounds.size.width - editor.padding() * 2.).max(px(0.));
                         let code_font = editor.code_font.clone().unwrap_or_else(|| MONOSPACE.into());
                         let gutter = layout.configure_gutter(
                             editor.text(),
-                            !single_line && !nested && options.line_numbers && !reading::on(editor.mode),
+                            !single_line
+                                && !nested
+                                && !editor.bare
+                                && options.line_numbers
+                                && !reading::on(editor.mode),
                             !single_line && options.indentation_guides && reading::formats(editor.mode),
                             (editor.scale, &code_font),
                             (available - px(1.)).max(px(0.)),
                             window.text_system(),
                         );
                         // A note stands in a centred column; a field fills the room it has.
-                        let width = if single_line || nested {
+                        let width = if single_line || nested || editor.bare {
                             bounds.size.width
                         } else if options.readable_line_length {
                             px(scaled_text_width(f32::from(bounds.size.width), editor.scale)).min(available - gutter)
@@ -1651,7 +1673,7 @@ impl Render for Editor {
                         let (mut viewport, scroll) =
                             editor.passage_viewport(bounds, width, prepaint_scroll.get(), window);
                         if editor.center_vertically && !nested {
-                            viewport.height = (viewport.height - px(2. * PADDING)).max(px(0.));
+                            viewport.height = (viewport.height - editor.padding() * 2.).max(px(0.));
                         }
                         let cursor = editor.buffer.cursor();
                         layout.fold.disabled = nested || single_line;
@@ -1680,7 +1702,7 @@ impl Render for Editor {
                         if let Some(offset) = editor.scroll_target.take() {
                             // First bring the paragraph into view, then use its measured wrap positions.
                             for _ in 0..2 {
-                                let wanted = layout.caret(offset).y + px(PADDING);
+                                let wanted = layout.caret(offset).y + editor.padding();
                                 prepared = layout.prepare(
                                     &editor.buffer,
                                     window.text_system(),
@@ -1692,7 +1714,7 @@ impl Render for Editor {
                             }
                         } else if prepaint_reveal.get() {
                             prepaint_reveal.set(false);
-                            let margin = px(PADDING);
+                            let margin = editor.padding();
                             let caret_y = layout.caret(cursor).y;
                             // A one-line field has one line: there is nothing to scroll up or down.
                             let wanted = if layout.single_line() {
@@ -1736,7 +1758,7 @@ impl Render for Editor {
                         }
                         blocks::diagram::launch(editor, prepaint_entity.downgrade(), cx);
                         if layout.single_line() {
-                            let end = layout.caret(editor.text().len()).x + px(PADDING);
+                            let end = layout.caret(editor.text().len()).x + editor.padding();
                             prepaint_scroll_x.set(prepaint_scroll_x.get().min((end - width).max(px(0.))));
                         }
                         prepaint_column.set(column);
@@ -1807,7 +1829,7 @@ impl Render for Editor {
             )
             .children(self.mentions_element(cx))
             .children(blocks::element(&mut self.state.borrow_mut(), cx, has_host_views))
-            .when(!nested && !self.is_input(), |view| view.child(self.scroll_bar(cx)))
+            .when(!nested && !self.bare && !self.is_input(), |view| view.child(self.scroll_bar(cx)))
             .children(bar);
         if let Some(layer) = host_views {
             // Focus inside the layer cannot dispatch through the editor's key handlers.
@@ -2033,6 +2055,39 @@ mod ui_tests {
         let more = view.read_with(cx, |view, _| view.content_height()).expect("laid out");
         assert_eq!(more, height(&view, cx));
         assert!(more > one * 3., "a heading and three paragraphs are higher than one line: {more:?} {one:?}");
+    }
+
+    #[gpui::test]
+    fn a_bare_editor_starts_its_text_at_its_corner_and_fills_its_width(cx: &mut TestAppContext) {
+        let source = "First line of the note\n\nSecond paragraph";
+        let (view, cx) = open(source, cx);
+        let note = view.read_with(cx, |view, _| (view.column.get(), view.text_origin(view.column.get())));
+        let note_height = view.read_with(cx, |view, _| view.content_height());
+        view.update(cx, |view, cx| view.set_bare(true, cx));
+        paint(&view, cx);
+        let (column, origin) = view.read_with(cx, |view, _| (view.column.get(), view.text_origin(view.column.get())));
+        assert_eq!(origin, point(px(0.), px(0.)), "the text starts at the editor's top left corner");
+        assert_eq!(column.size.width, px(WIDTH), "the text is as wide as the editor: no room, no scroll bar");
+        assert!(view.read_with(cx, |view, _| view.content_height()).is_some());
+
+        // The caret is painted where the hit test puts it: at the corner, and at the start of the second paragraph.
+        focus(&view, cx);
+        cx.simulate_click(point(px(1.), px(2.)), Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), 0);
+        let drawn = view.read_with(cx, |view, _| view.drawn_carets.borrow().first().copied()).expect("a caret");
+        assert_eq!(drawn.origin, point(px(0.), px(0.)), "the caret is painted at the corner");
+        let second = source.find("Second").expect("second");
+        let at = view.read_with(cx, |view, _| view.layout.borrow().caret(second));
+        cx.simulate_click(point(at.x + px(2.), at.y + px(3.)), Modifiers::none());
+        paint(&view, cx);
+        assert_eq!(caret(&view, cx), second, "a click on the text lands where the text is drawn");
+
+        // Back to a note: unchanged to the pixel.
+        view.update(cx, |view, cx| view.set_bare(false, cx));
+        paint(&view, cx);
+        assert_eq!(view.read_with(cx, |view, _| (view.column.get(), view.text_origin(view.column.get()))), note);
+        assert_eq!(view.read_with(cx, |view, _| view.content_height()), note_height);
     }
 
     #[gpui::test]
