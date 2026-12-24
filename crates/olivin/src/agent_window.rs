@@ -558,11 +558,12 @@ impl Workspace {
     }
 
     /// Puts back every file of the turn inside the vault, last change first, and only while the file
-    /// still holds what the agent wrote.
-    fn undo_agent_turn(&mut self, view: &Entity<AgentView>, turn: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(turn) = view.read(cx).conversation().turns.get(turn).cloned() else { return };
+    /// still holds what the agent wrote. The view says "Undone" only when a file was put back.
+    fn undo_agent_turn(&mut self, view: &Entity<AgentView>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(turn) = view.read(cx).conversation().turns.get(index).cloned() else { return };
         let root = self.vault_root().to_owned();
         let mut kept = Vec::new();
+        let mut put_back = 0;
         let mut outside = false;
         for change in turn.changes.iter().rev() {
             // Compared after following links: the program may name the vault by another path than the app.
@@ -597,9 +598,14 @@ impl Workspace {
                     }
                 }
             };
-            if !undone {
+            if undone {
+                put_back += 1;
+            } else {
                 kept.push(path.as_str().to_owned());
             }
+        }
+        if put_back > 0 {
+            view.update(cx, |view, cx| view.undone(index, cx));
         }
         let mut notice = if kept.is_empty() {
             "Undid the changes of the agent".to_owned()
@@ -802,6 +808,17 @@ impl Workspace {
                     rows.push(
                         row("agent-menu-tab".into(), "Open in a tab".into())
                             .on_click(cx.listener(|this, _, window, cx| this.open_agent_tab(window, cx)))
+                            .into_any_element(),
+                    );
+                }
+                if let Some(view) = view.filter(|view| view.read(cx).can_compact()).cloned() {
+                    rows.push(
+                        row("agent-menu-summarize".into(), "Summarize conversation".into())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.agents.menu = None;
+                                view.update(cx, |view, cx| view.compact(cx));
+                                cx.notify();
+                            }))
                             .into_any_element(),
                     );
                 }

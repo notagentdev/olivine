@@ -5351,6 +5351,7 @@ dependencies = [
  "olivin-editor",
  "olivin-ui",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

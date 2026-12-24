@@ -277,7 +277,12 @@ fn a_finished_turn_shows_its_diff_and_undo(cx: &mut TestAppContext) {
     assert!(ui.read(|view| view.open_diff.contains(&0)));
     ui.click("agent-undo-0");
     assert!(ui.emitted.borrow().iter().any(|(event, _)| *event == AgentViewEvent::Undo { turn: 0 }));
-    assert!(ui.read(|view| view.conversation.turns[0].undone));
+    assert!(!ui.read(|view| view.conversation.turns[0].undone), "the app says whether it could undo");
+    assert!(ui.cx.debug_bounds("agent-undo-0").is_some(), "the button stays until then");
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| view.update(app, |view, cx| view.undone(0, cx)));
+    ui.paint();
+    assert!(ui.read(|view| view.conversation.turns[0].undone), "the row says Undone");
 }
 
 #[gpui::test]
@@ -864,7 +869,7 @@ fn the_state_line_is_the_last_line_of_a_running_card(cx: &mut TestAppContext) {
 #[test]
 fn the_state_line_says_what_happens_now() {
     let places = super::Places::new(std::path::Path::new("/vault"));
-    let mut turn = olivin_agents::Turn { heard: 100, started: 90, ..Default::default() };
+    let mut turn = olivin_agents::Turn { message: "Hi".into(), heard: 100, started: 90, ..Default::default() };
     let label = |turn: &olivin_agents::Turn| super::now_label(turn, "Codex", &places).map(|(words, _)| words);
     assert_eq!(label(&turn).as_deref(), Some("Waiting for Codex"));
     turn.doing = olivin_agents::Doing::Retry { attempt: 2, of: 0, reason: String::new() };
@@ -971,6 +976,7 @@ fn the_bottom_row_fits_at_every_width(cx: &mut TestAppContext) {
             view.set_host(host, cx);
             view.conversation.models = vec![Model { id: "flash".into(), name: "DeepSeek V4.1 Flash 1017".into() }];
             view.conversation.model = Some("flash".into());
+            view.conversation.effort = Some("high".into());
             view.conversation.context = Some(38);
         })
     });
@@ -987,10 +993,14 @@ fn the_bottom_row_fits_at_every_width(cx: &mut TestAppContext) {
                     view.conversation.models =
                         vec![Model { id: "flash".into(), name: "DeepSeek V4.1 Flash 1017".into() }];
                     view.conversation.model = Some("flash".into());
+                    view.conversation.effort = Some("high".into());
                 })
             });
             ui.paint();
             check_row(&mut ui, width);
+            if width >= 760. {
+                assert!(ui.cx.debug_bounds("agent-model-level").is_some(), "{width}: the level stands behind the name");
+            }
             for (key, menu) in [
                 ("agent-kind", super::Menu::Agent),
                 ("agent-model", super::Menu::Model),
@@ -1039,4 +1049,290 @@ fn the_approval_bar_and_the_changes_row_fit_at_every_width(cx: &mut TestAppConte
         }
         assert!(!bounds(&mut ui, "agent-deny").intersects(&bounds(&mut ui, "agent-allow")), "{width}");
     }
+}
+
+fn update(ui: &mut Ui<'_>, change: impl FnOnce(&mut AgentView, &mut gpui::Context<AgentView>)) {
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| view.update(app, change));
+    ui.paint();
+}
+
+fn shown(ui: &mut Ui<'_>, key: &str) -> bool {
+    ui.cx.debug_bounds(key.to_owned().leak()).is_some()
+}
+
+#[gpui::test]
+fn a_waiting_message_is_sent_now_or_says_that_it_waits(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    assert!(!shown(&mut ui, "agent-steer-0"));
+    ui.send("one");
+    ui.send("two");
+    ui.send("three");
+    assert!(shown(&mut ui, "agent-steer-0"), "a waiting message has the button while a turn runs");
+    // Claude Code takes no message into a running turn here: it stays.
+    ui.click("agent-steer-0");
+    assert_eq!(ui.read(|view| view.conversation.queue.len()), 2);
+    assert!(shown(&mut ui, "agent-steer-refused"));
+    assert!(ui.emitted.borrow().iter().filter(|(event, _)| *event == AgentViewEvent::BeforeSend).count() >= 2);
+    // The program took it: it leaves the queue and stands under the message of the turn, in order.
+    update(&mut ui, |view, cx| view.steered(1, true, cx));
+    update(&mut ui, |view, cx| view.steered(0, true, cx));
+    assert!(ui.read(|view| view.conversation.queue.is_empty()));
+    assert_eq!(ui.read(|view| view.conversation.turns[0].steered.clone()), ["three", "two"]);
+    assert!(bounds(&mut ui, "agent-steered-0-0").top() > bounds(&mut ui, "agent-message-0").bottom());
+    assert!(bounds(&mut ui, "agent-steered-0-1").top() > bounds(&mut ui, "agent-steered-0-0").bottom());
+}
+
+#[gpui::test]
+fn the_thinking_level_is_chosen_in_the_model_menu(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    models(&mut ui, 2);
+    ui.click("agent-model");
+    assert!(!shown(&mut ui, "agent-thinking"), "no levels: no section");
+    ui.click("agent-model");
+    ui.send("one");
+    ui.push(Event::Efforts(vec!["low".into(), "medium".into(), "high".into()]));
+    ui.click("agent-model");
+    assert!(bounds(&mut ui, "agent-thinking").top() > bounds(&mut ui, "agent-model-1").bottom());
+    assert!(bounds(&mut ui, "agent-effort-default").top() > bounds(&mut ui, "agent-thinking").top());
+    ui.click("agent-effort-2");
+    assert_eq!(ui.read(|view| view.conversation.effort.clone()).as_deref(), Some("high"));
+    assert_eq!(ui.read(|view| view.menu), None);
+    assert!(shown(&mut ui, "agent-model-level"));
+    // Another model that has the level keeps it; one without it goes back to the program's choice.
+    ui.click("agent-model");
+    ui.click("agent-model-1");
+    ui.push(Event::Efforts(vec!["low".into(), "high".into()]));
+    assert_eq!(ui.read(|view| view.conversation.effort.clone()).as_deref(), Some("high"));
+    ui.push(Event::Efforts(vec!["low".into()]));
+    assert_eq!(ui.read(|view| view.conversation.effort.clone()), None);
+    ui.click("agent-model");
+    ui.click("agent-effort-0");
+    assert_eq!(ui.read(|view| view.conversation.effort.clone()).as_deref(), Some("low"));
+    ui.click("agent-model");
+    ui.click("agent-effort-default");
+    assert_eq!(ui.read(|view| view.conversation.effort.clone()), None);
+}
+
+/// The names in the list of commands, in its order.
+fn command_names(ui: &mut Ui<'_>) -> Vec<String> {
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        let view = view.read(app);
+        view.command_matches(app)
+            .iter()
+            .filter_map(|&at| view.conversation.commands.get(at).map(|command| command.name.clone()))
+            .collect()
+    })
+}
+
+fn commands(ui: &mut Ui<'_>) {
+    update(ui, |view, _| {
+        view.conversation.commands = ["review", "compact", "context", "cost"]
+            .into_iter()
+            .map(|name| olivin_agents::Command { name: name.into(), description: format!("About {name}") })
+            .collect();
+    });
+}
+
+#[gpui::test]
+fn the_list_of_commands_takes_up_down_tab_and_enter(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    ui.focus_input();
+    ui.type_text("/");
+    assert!(!shown(&mut ui, "agent-commands"), "no commands: no list");
+    ui.keys("backspace");
+    commands(&mut ui);
+    ui.type_text("/co");
+    assert!(bounds(&mut ui, "agent-commands").bottom() <= bounds(&mut ui, "agent-input-box").top());
+    // Names that start with it, then those that hold it.
+    assert_eq!(command_names(&mut ui), ["compact", "context", "cost"]);
+    ui.type_text("n");
+    assert_eq!(command_names(&mut ui), ["context"]);
+    ui.keys("backspace");
+    ui.keys("down");
+    ui.keys("down");
+    ui.keys("up");
+    ui.keys("enter");
+    assert_eq!(ui.input_text(), "/context ");
+    assert!(command_names(&mut ui).is_empty(), "after the first space it is gone");
+    assert!(ui.user_texts().is_empty(), "Enter on the list sends nothing");
+    ui.keys("enter");
+    assert_eq!(ui.user_texts(), ["/context"], "with the list closed, Enter sends");
+
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.type_text("/r");
+    ui.keys("up");
+    ui.keys("tab");
+    assert_eq!(ui.input_text(), "/review ");
+    ui.keys("secondary-a");
+    ui.keys("backspace");
+    ui.type_text("/c");
+    ui.click("agent-command-2");
+    assert_eq!(ui.input_text(), "/cost ");
+}
+
+#[gpui::test]
+fn escape_closes_the_list_and_does_not_stop_the_turn(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    commands(&mut ui);
+    ui.send("Work");
+    ui.type_text("/c");
+    assert!(shown(&mut ui, "agent-commands"));
+    ui.keys("escape");
+    assert!(command_names(&mut ui).is_empty(), "the list is closed");
+    assert!(!ui.lines().iter().any(|line| line["request"]["subtype"] == "interrupt"), "the turn runs on");
+    assert!(ui.read(|view| view.conversation.running()));
+    ui.keys("escape");
+    assert!(ui.lines().iter().any(|line| line["request"]["subtype"] == "interrupt"), "the next one stops it");
+}
+
+#[gpui::test]
+fn a_command_leaves_the_note_for_the_next_message(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    commands(&mut ui);
+    let note = Attached::Note(VaultPath::new("Manuscript/Soundings.md").expect("path"));
+    update(&mut ui, |view, cx| view.attach(vec![note.clone()], cx));
+    ui.send("/review now");
+    assert_eq!(ui.user_texts(), ["/review now"], "a command goes out as it is");
+    assert_eq!(ui.read(|view| view.chips()), [note.clone()], "the chip stays");
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    ui.send("And this?");
+    let texts = ui.user_texts();
+    assert!(texts[1].starts_with("<olivine-context>\nOpen note: Manuscript/Soundings.md"), "{texts:?}");
+}
+
+#[gpui::test]
+fn the_conversation_is_summarized_in_a_card_without_a_message(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    assert!(!ui.read(|view| view.can_compact()), "nothing to summarize yet");
+    ui.send("one");
+    assert!(!ui.read(|view| view.can_compact()), "not while a turn runs");
+    update(&mut ui, |view, cx| view.compact(cx));
+    assert_eq!(ui.read(|view| view.conversation.turns.len()), 1);
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    update(&mut ui, |view, cx| view.compact(cx));
+    assert_eq!(ui.read(|view| view.conversation.turns.len()), 2);
+    assert!(ui.read(|view| view.conversation.running()));
+    assert!(!shown(&mut ui, "agent-message-1"), "no bubble above the card");
+    assert_eq!(ui.script.starts.get(), 1, "the same process");
+    ui.push(Event::Doing(olivin_agents::Doing::Waiting));
+    let words = ui.read(|view| {
+        super::now_label(&view.conversation.turns[1], "Claude Code", &view.folders).map(|(words, _)| words)
+    });
+    assert_eq!(words.as_deref(), Some("Summarizing the conversation"));
+    assert!(shown(&mut ui, "agent-now-1"));
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    assert!(shown(&mut ui, "agent-summarized-1"), "Conversation summarized");
+    assert!(!shown(&mut ui, "agent-card-head-1"));
+}
+
+/// A view whose app folder is `data` and whose vault is `vault`.
+fn with_folders(ui: &mut Ui<'_>, data: &std::path::Path, vault: &std::path::Path) {
+    let mut host = ui.read(|view| view.host.clone());
+    host.data = data.to_path_buf();
+    host.folder = vault.to_path_buf();
+    host.start = {
+        let start = host.start.clone();
+        Rc::new(move |kind, mut options| {
+            options.folder = "/vault".into();
+            start(kind, options)
+        })
+    };
+    update(ui, |view, cx| view.set_host(host, cx));
+}
+
+fn paste_picture(ui: &mut Ui<'_>, format: gpui::ImageFormat, bytes: Vec<u8>) {
+    ui.focus_input();
+    ui.cx.update(|_, app| {
+        app.write_to_clipboard(gpui::ClipboardItem::new_image(&gpui::Image::from_bytes(format, bytes)))
+    });
+    ui.keys("secondary-v");
+    ui.paint();
+}
+
+#[gpui::test]
+fn a_pasted_picture_is_saved_and_goes_along(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), data.path());
+    paste_picture(&mut ui, gpui::ImageFormat::Png, vec![1, 2, 3]);
+    let chips = ui.read(|view| view.chips());
+    let [Attached::Image(path)] = chips.as_slice() else { panic!("{chips:?}") };
+    assert!(path.starts_with(data.path().join("pictures")));
+    assert_eq!(std::fs::read(path).expect("written"), [1, 2, 3]);
+    assert!(shown(&mut ui, "agent-chip-0"));
+    ui.type_text("What is it?");
+    ui.keys("enter");
+    assert_eq!(ui.user_texts(), ["What is it?"]);
+    assert_eq!(ui.read(|view| view.conversation.turns[0].images.clone()), [path.clone()]);
+    assert!(shown(&mut ui, "agent-picture-0-0"), "the picture as a chip under the bubble");
+    assert!(ui.read(|view| view.chips().is_empty()));
+    // A queued message keeps its picture and cannot be sent into the running turn.
+    paste_picture(&mut ui, gpui::ImageFormat::Gif, vec![4]);
+    ui.type_text("And this?");
+    ui.keys("enter");
+    assert_eq!(ui.read(|view| view.conversation.queue[0].attached.len()), 1);
+    assert!(!shown(&mut ui, "agent-steer-0"));
+    ui.push(Event::TurnEnded(TurnEnd::Done));
+    assert_eq!(ui.read(|view| view.conversation.turns[1].images.len()), 1);
+    assert_eq!(ui.user_texts(), ["What is it?", "And this?"]);
+}
+
+#[gpui::test]
+fn a_picture_that_is_too_large_or_of_another_kind_gives_a_sentence(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), data.path());
+    paste_picture(&mut ui, gpui::ImageFormat::Png, vec![0; 5 * 1024 * 1024 + 1]);
+    assert!(ui.read(|view| view.chips().is_empty()));
+    assert!(shown(&mut ui, "agent-attach-notice"));
+    paste_picture(&mut ui, gpui::ImageFormat::Bmp, vec![1]);
+    assert!(ui.read(|view| view.chips().is_empty()));
+    assert!(!data.path().join("pictures").exists(), "nothing was written");
+}
+
+#[gpui::test]
+fn dropped_pictures_notes_and_folders_go_along(cx: &mut TestAppContext) {
+    let vault = tempfile::tempdir().expect("dir");
+    let outside = tempfile::tempdir().expect("dir");
+    std::fs::create_dir(vault.path().join("Drafts")).expect("dir");
+    std::fs::write(vault.path().join("Drafts/One.md"), "one").expect("write");
+    std::fs::write(outside.path().join("photo.JPG"), [1, 2]).expect("write");
+    std::fs::write(outside.path().join("large.png"), vec![0; 5 * 1024 * 1024 + 1]).expect("write");
+    std::fs::write(outside.path().join("other.txt"), "x").expect("write");
+    let mut ui = open(cx);
+    with_folders(&mut ui, outside.path(), vault.path());
+    let paths = vec![
+        outside.path().join("photo.JPG"),
+        vault.path().join("Drafts/One.md"),
+        vault.path().join("Drafts"),
+        outside.path().join("large.png"),
+        outside.path().join("other.txt"),
+    ];
+    // The input tells of a drop as the editor does.
+    let input = ui.read(|view| view.input.clone());
+    ui.cx.update(|_, app| input.update(app, |_, cx| cx.emit(olivin_editor::EditorEvent::Dropped(paths))));
+    ui.paint();
+    assert_eq!(
+        ui.read(|view| view.chips()),
+        [
+            Attached::Image(outside.path().join("photo.JPG")),
+            Attached::Note(VaultPath::new("Drafts/One.md").expect("path")),
+            Attached::Folder(VaultPath::new("Drafts").expect("path")),
+        ]
+    );
+    assert!(shown(&mut ui, "agent-attach-notice"), "the large picture and the other file give a sentence");
+    ui.click("agent-chip-remove-0");
+    assert_eq!(ui.read(|view| view.chips().len()), 2, "a chip of a drop is taken away");
+}
+
+#[test]
+fn the_level_of_thinking_goes_first_when_the_row_gets_narrow() {
+    let menus = [91., 183., 96.];
+    assert_eq!(super::row_layout(700., menus, 33., true), (super::RowForm::Full, true, true));
+    // Room for the names, not for the level as well.
+    assert_eq!(super::row_layout(480., menus, 80., true), (super::RowForm::Full, true, false));
+    assert!(!super::row_layout(240., menus, 33., true).2);
+    assert_eq!(super::row_layout(700., menus, 0., true), (super::RowForm::Full, true, false), "no level chosen");
 }
