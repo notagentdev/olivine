@@ -6454,7 +6454,8 @@ editor keeps around it; `None` before the first frame.
   only while an agent is on. With none on, `agent:open` opens the settings page "Agents".
 - **Commands:** `agent:open` ("Agent: Open"), `agent:new` ("Agent: New conversation"), `agent:open-tab` ("Agent: Open
   conversation in a tab"), `agent:ask-selection` ("Agent: Ask about the selection"), `agent:stop` ("Agent: Stop").
-- The workspace holds the open conversations. The panel shows one of them; "New conversation" leaves the others open,
+- The workspace holds the open conversations. An open panel always shows one, a new empty one when there is none (after
+  a start of the app, after the last one was closed); "New conversation" leaves the others open,
   and the menu at the title lists them. "Close conversation" ends the process and keeps the history.
 - **What goes along.** The open note, and the selected lines when there are any, are chips. They follow the active tab and
   its selection while the user writes, for every message anew; a chip the user took away stays away until the message is

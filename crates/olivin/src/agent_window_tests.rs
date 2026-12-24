@@ -197,7 +197,7 @@ fn the_switch_brings_the_ribbon_button_the_panel_the_tab_and_the_commands(cx: &m
             .any(|tab| matches!(tab.target, Target::Agent(_)) && matches!(tab.kind, TabKind::Agent(_)))
     });
     assert!(in_tab);
-    assert_eq!(views(cx, &ws), 1);
+    assert_eq!(views(cx, &ws), 2, "the panel got a new one in its place");
     assert_eq!(script.starts.get(), 0, "no process before the first message");
 }
 
@@ -338,7 +338,10 @@ fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
 
     click(cx, "agent-head-more");
     click(cx, "agent-menu-close");
-    assert_eq!(views(cx, &ws), 0);
+    let title = |cx: &VisualTestContext| {
+        cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().title.clone())
+    };
+    assert_eq!((views(cx, &ws), title(cx)), (1, String::new()), "an open panel always has an input");
     assert!(script.lines.borrow().as_ref().unwrap().is_closed(), "the session ended");
 
     // Opened from the history, the conversation starts no process.
@@ -346,8 +349,7 @@ fn closing_ends_the_session_and_keeps_the_history(cx: &mut TestAppContext) {
     click(cx, "agent-menu-history-0");
     assert_eq!(views(cx, &ws), 1);
     assert_eq!(script.starts.get(), 1);
-    let title = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().title.clone());
-    assert_eq!(title, "Hello");
+    assert_eq!(title(cx), "Hello", "the empty one gave its place");
 }
 
 #[gpui::test]

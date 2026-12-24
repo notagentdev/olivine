@@ -154,10 +154,18 @@ impl Workspace {
         self.agents.check_off = true;
     }
 
-    /// Work of every frame: conversations of agents turned off elsewhere close, and the chips follow the active tab.
+    /// Work of every frame: conversations of agents turned off elsewhere close, an open panel has a conversation, and
+    /// the chips follow the active tab.
     pub(super) fn agent_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if std::mem::take(&mut self.agents.check_off) {
             self.close_off_agents(window, cx);
+        }
+        // An open panel always has an input: after a start of the app, and when its conversation was closed.
+        if self.panel_shown(PanelKind::Agent)
+            && self.panel_agent().is_none()
+            && let Some(kind) = self.agent_kind()
+        {
+            self.new_agent_view(Conversation::new(kind), window, cx);
         }
         self.sync_agent_context(cx);
     }
@@ -286,6 +294,16 @@ impl Workspace {
         view
     }
 
+    /// Conversations of the panel in which nothing was sent or typed do not pile up when another one takes the place.
+    fn drop_empty_agents(&mut self, cx: &mut Context<Self>) {
+        let empty = |view: &Entity<AgentView>| {
+            let view = view.read(cx);
+            view.conversation().turns.is_empty() && view.input().read(cx).text().is_empty()
+        };
+        let kept = self.agents.open.iter().filter(|view| self.agent_tab(view).is_some() || !empty(view));
+        self.agents.open = kept.cloned().collect();
+    }
+
     fn agent_tab(&self, view: &Entity<AgentView>) -> Option<usize> {
         self.tabs.iter().position(|tab| matches!(&tab.kind, TabKind::Agent(other) if other == view))
     }
@@ -394,6 +412,7 @@ impl Workspace {
     pub(super) fn new_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(kind) = self.agent_kind() else { return self.open_agent(window, cx) };
         self.agents.menu = None;
+        self.drop_empty_agents(cx);
         self.new_agent_view(Conversation::new(kind), window, cx);
         self.sync_agent_context(cx);
         self.show_panel(PanelKind::Agent, window, cx);
@@ -590,6 +609,7 @@ impl Workspace {
                 match history.load(id) {
                     Ok(conversation) if agent_on(&self.agent_setting(), conversation.kind) => {
                         // Opening starts no process: the view starts one at the next message.
+                        self.drop_empty_agents(cx);
                         self.new_agent_view(conversation, window, cx)
                     }
                     Ok(_) => return self.report("The agent of this conversation is off", cx),
@@ -629,12 +649,7 @@ impl Workspace {
         let view = self.panel_agent();
         let body = match &view {
             Some(view) => view.clone().into_any_element(),
-            None => div()
-                .p(px(16.))
-                .text_size(FONT_UI_SMALL)
-                .text_color(colors.text_faint)
-                .child("No conversation")
-                .into_any_element(),
+            None => div().into_any_element(),
         };
         named(div(), "agent-panel")
             .relative()
