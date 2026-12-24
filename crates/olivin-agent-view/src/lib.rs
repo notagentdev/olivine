@@ -196,6 +196,10 @@ pub struct AgentView {
     added: Vec<Attached>,
     /// Why a pasted or dropped file does not go along.
     notice: Option<String>,
+    /// The process was started before the message, once per agent: one that ends at once is not started at every key.
+    warmed: bool,
+    /// The pictures of the last turn, the one with this count, are being read: the program has no message yet.
+    reading: Option<usize>,
     /// The turn during which the program could not take a message into it.
     steer_refused: Option<usize>,
     /// The chosen entry of the list of commands, among those that fit.
@@ -225,6 +229,9 @@ impl AgentView {
             EditorEvent::Changed => {
                 this.commands_closed = false;
                 this.command_pick = 0;
+                if !this.input.read(cx).text().is_empty() {
+                    this.warm(cx);
+                }
                 cx.notify();
             }
             EditorEvent::Pasted(attachment) => this.paste_picture(attachment, cx),
@@ -266,6 +273,8 @@ impl AgentView {
             asked: None,
             added: Vec::new(),
             notice: None,
+            warmed: false,
+            reading: None,
             steer_refused: None,
             command_pick: 0,
             commands_closed: false,
@@ -524,6 +533,15 @@ impl AgentView {
 
     /// Stops a running turn; the process stays.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.reading.take().is_some() {
+            if let Some(next) = self.conversation.apply(Event::TurnEnded(TurnEnd::Stopped)) {
+                self.dispatch(next, cx);
+                self.sync_list();
+            }
+            cx.emit(AgentViewEvent::Changed);
+            cx.notify();
+            return;
+        }
         if self.conversation.running()
             && let Some(session) = &self.session
         {
@@ -581,10 +599,17 @@ impl AgentView {
             }
             return;
         }
+        let turns = self.conversation.turns.len();
+        self.reading = Some(turns);
         let read = cx.background_executor().spawn(async move { pictures.into_iter().map(read_picture).collect() });
         cx.spawn(async move |view, cx| {
             let images: Result<Vec<Image>, String> = read.await;
             let _ = view.update(cx, |view, cx| {
+                // Stopped while the pictures were read: nothing goes out.
+                if view.reading != Some(turns) {
+                    return;
+                }
+                view.reading = None;
                 let sent = match images {
                     Ok(images) => view
                         .session
@@ -608,6 +633,14 @@ impl AgentView {
         self.conversation.apply(Event::TurnEnded(TurnEnd::Failed(error.to_string())));
         cx.emit(AgentViewEvent::Changed);
         cx.notify();
+    }
+
+    /// Starts the process before the message, when the user begins to write or opens the model menu: it names the levels
+    /// of thinking and the commands then. No message goes out. What fails here is told when the message is sent.
+    fn warm(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() && !self.conversation.running() && !std::mem::replace(&mut self.warmed, true) {
+            let _ = self.start(cx);
+        }
     }
 
     fn start(&mut self, cx: &mut Context<Self>) -> Result<(), AgentError> {
@@ -758,6 +791,12 @@ impl AgentView {
     fn set_agent(&mut self, kind: AgentKind, cx: &mut Context<Self>) {
         self.menu = None;
         if self.conversation.turns.is_empty() && self.conversation.kind != kind {
+            // The process of the agent before, if it runs already.
+            self.session = None;
+            self.pump = None;
+            self.warmed = false;
+            self.conversation.session = None;
+            self.conversation.context = None;
             self.conversation.kind = kind;
             self.conversation.models = self.known_models();
             self.conversation.model = None;
@@ -2105,6 +2144,9 @@ impl AgentView {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.menu = Some(menu);
+                if menu == Menu::Model {
+                    this.warm(cx);
+                }
                 cx.notify();
             }))
             .when(self.menu == Some(menu), |button| button.child(self.menu_list(menu, cx)))

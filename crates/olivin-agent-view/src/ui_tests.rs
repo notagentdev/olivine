@@ -10,7 +10,7 @@ use gpui::{
 };
 use olivin_agents::{AgentKind, Ask, Attached, Change, Conversation, Event, Model, Request, Session, TurnEnd};
 use olivin_core::VaultPath;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::{AgentView, AgentViewEvent, Host};
 
@@ -136,7 +136,7 @@ impl Ui<'_> {
         self.lines()
             .into_iter()
             .filter(|line| line["type"] == "user")
-            .map(|line| line["message"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+            .filter_map(|line| line["message"]["content"].as_array()?.last()?["text"].as_str().map(str::to_owned))
             .collect()
     }
 
@@ -498,9 +498,11 @@ fn a_model_is_chosen_before_the_first_message(cx: &mut TestAppContext) {
     ui.click("agent-model");
     ui.click("agent-model-0");
     assert_eq!(ui.read(|view| view.conversation.model.clone()).as_deref(), Some("opus"));
-    assert_eq!(ui.script.starts.get(), 0);
+    assert_eq!(ui.script.starts.get(), 1, "the menu starts the program: it names its levels of thinking");
+    let chosen = |line: &Value| line["request"]["subtype"] == "set_model" && line["request"]["model"] == "opus";
+    assert!(ui.lines().iter().any(chosen), "it is told before the message");
     ui.send("hi");
-    assert_eq!(ui.script.model.borrow().as_deref(), Some("opus"), "the program starts with it");
+    assert_eq!(ui.script.starts.get(), 1);
 }
 
 fn run_request(command: &str) -> Event {
@@ -994,6 +996,7 @@ fn the_bottom_row_fits_at_every_width(cx: &mut TestAppContext) {
                         vec![Model { id: "flash".into(), name: "DeepSeek V4.1 Flash 1017".into() }];
                     view.conversation.model = Some("flash".into());
                     view.conversation.effort = Some("high".into());
+                    view.conversation.context = Some(38);
                 })
             });
             ui.paint();
@@ -1018,6 +1021,7 @@ fn the_bottom_row_fits_at_every_width(cx: &mut TestAppContext) {
     // Claude Code's stop is `interrupt`.
     ui.click("agent-kind");
     ui.click("agent-agent-0");
+    update(&mut ui, |view, _| view.conversation.context = Some(38));
     ui.send("Work");
     for width in widths {
         ui.resize(width);
@@ -1069,8 +1073,12 @@ fn a_waiting_message_is_sent_now_or_says_that_it_waits(cx: &mut TestAppContext) 
     ui.send("two");
     ui.send("three");
     assert!(shown(&mut ui, "agent-steer-0"), "a waiting message has the button while a turn runs");
-    // Claude Code takes no message into a running turn here: it stays.
-    ui.click("agent-steer-0");
+    ui.send("four");
+    ui.click("agent-steer-2");
+    assert_eq!(ui.user_texts(), ["one", "four"], "it goes out during the turn");
+    assert_eq!(ui.read(|view| view.conversation.turns[0].steered.clone()), ["four"]);
+    // The program takes no message now: it stays.
+    update(&mut ui, |view, cx| view.steered(0, false, cx));
     assert_eq!(ui.read(|view| view.conversation.queue.len()), 2);
     assert!(shown(&mut ui, "agent-steer-refused"));
     assert!(ui.emitted.borrow().iter().filter(|(event, _)| *event == AgentViewEvent::BeforeSend).count() >= 2);
@@ -1078,7 +1086,7 @@ fn a_waiting_message_is_sent_now_or_says_that_it_waits(cx: &mut TestAppContext) 
     update(&mut ui, |view, cx| view.steered(1, true, cx));
     update(&mut ui, |view, cx| view.steered(0, true, cx));
     assert!(ui.read(|view| view.conversation.queue.is_empty()));
-    assert_eq!(ui.read(|view| view.conversation.turns[0].steered.clone()), ["three", "two"]);
+    assert_eq!(ui.read(|view| view.conversation.turns[0].steered.clone()), ["four", "three", "two"]);
     assert!(bounds(&mut ui, "agent-steered-0-0").top() > bounds(&mut ui, "agent-message-0").bottom());
     assert!(bounds(&mut ui, "agent-steered-0-1").top() > bounds(&mut ui, "agent-steered-0-0").bottom());
 }
@@ -1126,13 +1134,16 @@ fn command_names(ui: &mut Ui<'_>) -> Vec<String> {
     })
 }
 
+/// The program names its commands, as in the answer to `initialize`.
 fn commands(ui: &mut Ui<'_>) {
-    update(ui, |view, _| {
-        view.conversation.commands = ["review", "compact", "context", "cost"]
-            .into_iter()
-            .map(|name| olivin_agents::Command { name: name.into(), description: format!("About {name}") })
-            .collect();
-    });
+    update(ui, |view, cx| view.warm(cx));
+    let commands: Vec<Value> = ["review", "compact", "context", "cost"]
+        .into_iter()
+        .map(|name| json!({"name": name, "description": format!("About {name}")}))
+        .collect();
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init",
+        "response": {"models": [], "commands": commands}}});
+    ui.program(&answer.to_string());
 }
 
 #[gpui::test]
@@ -1335,4 +1346,58 @@ fn the_level_of_thinking_goes_first_when_the_row_gets_narrow() {
     assert_eq!(super::row_layout(480., menus, 80., true), (super::RowForm::Full, true, false));
     assert!(!super::row_layout(240., menus, 33., true).2);
     assert_eq!(super::row_layout(700., menus, 0., true), (super::RowForm::Full, true, false), "no level chosen");
+}
+
+#[gpui::test]
+fn the_process_starts_once_when_the_user_begins_to_write(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    assert_eq!(ui.script.starts.get(), 0);
+    ui.focus_input();
+    ui.type_text("/");
+    assert_eq!(ui.script.starts.get(), 1);
+    assert!(ui.lines().iter().all(|line| line["type"] != "user"), "no message goes out");
+    ui.push(Event::Efforts(vec!["low".into(), "high".into()]));
+    ui.push(Event::Commands(vec![olivin_agents::Command { name: "review".into(), description: "Reviews".into() }]));
+    assert!(shown(&mut ui, "agent-command-0"), "the commands stand there before the first message");
+    // It ends at once: the next keys do not start it again, the message does.
+    ui.push(Event::Exited { message: None });
+    ui.type_text("rev");
+    assert_eq!(ui.script.starts.get(), 1);
+    ui.keys("escape enter");
+    assert_eq!(ui.script.starts.get(), 2);
+}
+
+#[gpui::test]
+fn another_agent_ends_the_process_that_waited(cx: &mut TestAppContext) {
+    let mut ui = open(cx);
+    let mut host = ui.read(|view| view.host.clone());
+    host.agents = vec![(AgentKind::ClaudeCode, "/bin/claude".into()), (AgentKind::Codex, "/bin/codex".into())];
+    update(&mut ui, |view, cx| view.set_host(host, cx));
+    ui.focus_input();
+    ui.type_text("a");
+    ui.push(Event::Started { session: "s".into() });
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| view.update(app, |view, cx| view.set_agent(AgentKind::Codex, cx)));
+    assert!(ui.read(|view| view.session.is_none() && view.conversation.session.is_none()));
+    ui.type_text("b");
+    assert_eq!(ui.script.starts.get(), 2);
+}
+
+#[gpui::test]
+fn a_stop_while_a_picture_is_read_ends_the_turn_and_sends_nothing(cx: &mut TestAppContext) {
+    let data = tempfile::tempdir().expect("dir");
+    let mut ui = open(cx);
+    with_folders(&mut ui, data.path(), data.path());
+    paste_picture(&mut ui, gpui::ImageFormat::Png, vec![1]);
+    let view = ui.view.clone();
+    ui.cx.update(|_, app| {
+        view.update(app, |view, cx| {
+            let text = view.conversation.ask("Look".into(), view.chips()).expect("no turn runs");
+            view.transmit(text, cx);
+            view.stop(cx);
+        })
+    });
+    ui.paint();
+    assert_eq!(ui.read(|view| view.conversation.turns[0].end.clone()), Some(TurnEnd::Stopped));
+    assert!(ui.user_texts().is_empty());
 }
