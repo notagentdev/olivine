@@ -72,6 +72,11 @@ impl Session {
         (Session { kind, state: Arc::default(), writer, process: None }, lines)
     }
 
+    /// Translates a line as if the program had written it, for a scripted session: the events it means.
+    pub fn read_line(&self, line: &str) -> Vec<Event> {
+        lock(&self.state).read(line, &|path: &Path| std::fs::read_to_string(path).ok()).0
+    }
+
     pub fn kind(&self) -> AgentKind {
         self.kind
     }

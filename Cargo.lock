@@ -5339,6 +5339,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "olivin-agent-view"
+version = "0.1.0"
+dependencies = [
+ "async-channel 2.5.0",
+ "gpui",
+ "olivin-agents",
+ "olivin-core",
+ "olivin-editor",
+ "olivin-ui",
+ "serde_json",
+]
+
+[[package]]
 name = "olivin-agents"
 version = "0.1.0"
 dependencies = [
