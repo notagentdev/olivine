@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use crate::claude::SYSTEM_PROMPT;
+use crate::claude::{SYSTEM_PROMPT, output_text};
 use crate::driver::{Driver, ReadFile};
 use crate::{
-    Answer, Ask, Change, Event, Model, Question, QuestionOption, Request, Rights, StartOptions, StepKind, TurnEnd,
+    Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights, StartOptions,
+    StepKind, TurnEnd,
 };
 
 /// A security rule: every thread and every turn names it, so that no configuration file decides.
@@ -75,6 +76,14 @@ pub(crate) struct Codex {
     /// The files of the `fileChange` items that run, until they end.
     changes: HashMap<String, Vec<File>>,
     had_text: bool,
+    /// `Thinking` was sent for the reasoning that runs.
+    thinking: bool,
+    /// A retry was shown: the next item is `Waiting` unless it names a state.
+    retrying: bool,
+    /// The retries of this turn, for a message that does not count them.
+    tries: u32,
+    /// What the commands that run have written so far, by item id.
+    outputs: HashMap<String, String>,
 }
 
 impl Codex {
@@ -105,6 +114,10 @@ impl Codex {
             open: HashMap::new(),
             changes: HashMap::new(),
             had_text: false,
+            thinking: false,
+            retrying: false,
+            tries: 0,
+            outputs: HashMap::new(),
         }
     }
 
@@ -180,8 +193,12 @@ impl Codex {
         self.turn = None;
         self.stop_wanted = false;
         self.had_text = false;
+        self.thinking = false;
+        self.retrying = false;
+        self.tries = 0;
         self.open.clear();
         self.changes.clear();
+        self.outputs.clear();
         out.events.push(Event::TurnEnded(end));
     }
 
@@ -356,6 +373,8 @@ impl Codex {
             return;
         }
         let item = params.get("item").unwrap_or(&Value::Null);
+        let goes_on = self.retrying && method.starts_with("item/");
+        let start = out.events.len();
         match method {
             "turn/started" => {
                 let turn = text(params.get("turn").unwrap_or(&Value::Null), "id");
@@ -365,6 +384,41 @@ impl Codex {
             }
             "item/started" => self.item_started(item, file, out),
             "item/completed" => self.item_completed(item, out),
+            "item/reasoning/summaryTextDelta" | "item/reasoning/textDelta" if !self.thinking => {
+                self.thinking = true;
+                out.events.push(Event::Doing(Doing::Thinking));
+            }
+            "item/commandExecution/outputDelta" => {
+                let id = text(params, "itemId");
+                let whole = self.outputs.entry(id.clone()).or_default();
+                whole.push_str(&text(params, "delta"));
+                // Only the end is ever shown: keep it from growing without end.
+                if whole.len() > 2 * OUTPUT_MAX {
+                    let cut = (whole.len() - OUTPUT_MAX..).find(|at| whole.is_char_boundary(*at)).unwrap_or_default();
+                    whole.drain(..cut);
+                }
+                out.events.push(Event::Output { id, text: output_text(whole) });
+            }
+            "error" if params.get("willRetry").and_then(Value::as_bool) == Some(true) => {
+                let error = params.get("error").unwrap_or(&Value::Null);
+                let message = text(error, "message");
+                self.tries += 1;
+                let (attempt, of) = counted(&message).unwrap_or((self.tries, 0));
+                let details = text(error, "additionalDetails");
+                let reason = if details.is_empty() { message } else { details };
+                self.retrying = true;
+                out.events.push(Event::Doing(Doing::Retry { attempt, of, reason }));
+            }
+            // The end of a compaction, in the older form.
+            "thread/compacted" => out.events.push(Event::Doing(Doing::Waiting)),
+            // A message for the user about this thread or the session. `configWarning` is about a file of the
+            // computer, not the conversation: it is passed over.
+            "warning" => {
+                let message = text(params, "message");
+                if !message.is_empty() {
+                    out.events.push(Event::Notice(message));
+                }
+            }
             "item/agentMessage/delta" => {
                 let piece = text(params, "delta");
                 if !piece.is_empty() {
@@ -404,6 +458,15 @@ impl Codex {
             }
             _ => {}
         }
+        if goes_on {
+            self.retrying = false;
+            let named = out.events.iter().skip(start).any(|event| {
+                matches!(event, Event::Doing(_) | Event::Text(_) | Event::Step { .. } | Event::TurnEnded(_))
+            });
+            if !named {
+                out.events.insert(start, Event::Doing(Doing::Waiting));
+            }
+        }
     }
 
     fn item_started(&mut self, item: &Value, file: ReadFile<'_>, out: &mut Out) {
@@ -413,6 +476,16 @@ impl Codex {
                 if self.had_text {
                     out.events.push(Event::TextBreak);
                 }
+                return;
+            }
+            "userMessage" | "hookPrompt" => return,
+            "reasoning" => {
+                self.thinking = true;
+                out.events.push(Event::Doing(Doing::Thinking));
+                return;
+            }
+            "contextCompaction" => {
+                out.events.push(Event::Doing(Doing::Compacting));
                 return;
             }
             "fileChange" => {
@@ -427,7 +500,10 @@ impl Codex {
             }
             _ => match plain_step(item) {
                 Some(step) => step,
-                None => return,
+                None => {
+                    out.events.push(Event::Doing(Doing::Working));
+                    return;
+                }
             },
         };
         out.events.push(Event::Step { id, step });
@@ -444,7 +520,21 @@ impl Codex {
                     out.events.push(Event::StepDone { id: step_id(&id, index), ok, change });
                 }
             }
-            _ if plain_step(item).is_some() => out.events.push(Event::StepDone { id, ok, change: None }),
+            "reasoning" => self.thinking = false,
+            "contextCompaction" => out.events.push(Event::Doing(Doing::Waiting)),
+            _ if plain_step(item).is_some() => {
+                // The whole output is the last word; without it, what the pieces gave stays.
+                let output = match text(item, "type").as_str() {
+                    "commandExecution" => item.get("aggregatedOutput").and_then(Value::as_str).map(str::to_owned),
+                    "mcpToolCall" => mcp_output(item),
+                    _ => None,
+                };
+                self.outputs.remove(&id);
+                if let Some(output) = output.filter(|output| !output.is_empty()) {
+                    out.events.push(Event::Output { id: id.clone(), text: output_text(&output) });
+                }
+                out.events.push(Event::StepDone { id, ok, change: None });
+            }
             _ => {}
         }
     }
@@ -530,6 +620,23 @@ impl Driver for Codex {
         }
         (out.events, out.lines)
     }
+}
+
+/// The try and the number of tries when the message names them, as in "Reconnecting... 2/5".
+fn counted(message: &str) -> Option<(u32, u32)> {
+    message.split_whitespace().find_map(|word| {
+        let (attempt, of) = word.trim_matches(|char: char| !char.is_ascii_digit()).split_once('/')?;
+        Some((attempt.parse().ok()?, of.parse().ok()?))
+    })
+}
+
+/// The text of an `mcpToolCall` result, or its error.
+fn mcp_output(item: &Value) -> Option<String> {
+    if let Some(message) = item.pointer("/error/message").and_then(Value::as_str) {
+        return Some(message.to_owned());
+    }
+    let content = item.pointer("/result/content")?.as_array()?;
+    Some(content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
 }
 
 fn text(value: &Value, key: &str) -> String {

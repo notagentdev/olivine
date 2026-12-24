@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    Answer, Ask, Change, Event, Model, Question, QuestionOption, Request, Rights, StartOptions, StepKind, TurnEnd,
+    Answer, Ask, Change, Doing, Event, Model, OUTPUT_MAX, Question, QuestionOption, Request, Rights, StartOptions,
+    StepKind, TurnEnd,
 };
 
 /// The same text in every start, so that the prompt cache holds. What changes goes into the message.
@@ -63,6 +64,11 @@ pub(crate) struct Claude {
     interrupted: bool,
     had_text: bool,
     next: u64,
+    /// The tool of every step of the turn, by its id: the output of its result depends on it.
+    tools: HashMap<String, String>,
+    /// A retry was shown: the next line that goes on is `Waiting` unless it names a state.
+    retrying: bool,
+    compacting: bool,
 }
 
 impl Claude {
@@ -152,23 +158,52 @@ impl Claude {
         let helper = !object.get("parent_tool_use_id").is_none_or(Value::is_null);
         let mut events = Vec::new();
         let mut write = None;
-        match object.get("type").and_then(Value::as_str) {
-            Some("system") if object.get("subtype").and_then(Value::as_str) == Some("init") => {
-                let session = text(object, "session_id");
-                if !session.is_empty() && self.session.as_deref() != Some(session.as_str()) {
-                    self.session = Some(session.clone());
-                    events.push(Event::Started { session });
+        let kind = object.get("type").and_then(Value::as_str);
+        let goes_on = !helper && matches!(kind, Some("stream_event" | "assistant"));
+        match kind {
+            Some("system") => match object.get("subtype").and_then(Value::as_str) {
+                Some("init") => {
+                    let session = text(object, "session_id");
+                    if !session.is_empty() && self.session.as_deref() != Some(session.as_str()) {
+                        self.session = Some(session.clone());
+                        events.push(Event::Started { session });
+                    }
                 }
-            }
+                Some("thinking_tokens") if !helper => events.push(Event::Doing(Doing::Thinking)),
+                Some("api_retry") if !helper => {
+                    let number = |key: &str| {
+                        object.get(key).and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok()).unwrap_or_default()
+                    };
+                    self.retrying = true;
+                    events.push(Event::Doing(Doing::Retry {
+                        attempt: number("attempt"),
+                        of: number("max_retries"),
+                        reason: retry_reason(object),
+                    }));
+                }
+                // `requesting` (the model is asked) says only what a new turn says already.
+                Some("status") if !helper => match object.get("status").and_then(Value::as_str) {
+                    Some("compacting") => {
+                        self.compacting = true;
+                        events.push(Event::Doing(Doing::Compacting));
+                    }
+                    None if self.compacting => {
+                        self.compacting = false;
+                        events.push(Event::Doing(Doing::Waiting));
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
             Some("stream_event") if !helper => {
                 let event = object.get("event").unwrap_or(&Value::Null);
                 match event.get("type").and_then(Value::as_str) {
-                    Some("content_block_start")
-                        if event.pointer("/content_block/type").and_then(Value::as_str) == Some("text")
-                            && self.had_text =>
-                    {
-                        events.push(Event::TextBreak);
-                    }
+                    Some("content_block_start") => match event.pointer("/content_block/type").and_then(Value::as_str) {
+                        Some("text") if self.had_text => events.push(Event::TextBreak),
+                        Some("thinking" | "redacted_thinking") => events.push(Event::Doing(Doing::Thinking)),
+                        Some("tool_use" | "server_tool_use") => events.push(Event::Doing(Doing::Working)),
+                        _ => {}
+                    },
                     Some("content_block_delta")
                         if event.pointer("/delta/type").and_then(Value::as_str) == Some("text_delta") =>
                     {
@@ -185,7 +220,9 @@ impl Claude {
                 for block in blocks(object) {
                     if block.get("type").and_then(Value::as_str) == Some("tool_use") {
                         let input = block.get("input").unwrap_or(&Value::Null);
-                        events.push(Event::Step { id: text(block, "id"), step: step(&text(block, "name"), input) });
+                        let (id, name) = (text(block, "id"), text(block, "name"));
+                        events.push(Event::Step { id: id.clone(), step: step(&name, input) });
+                        self.tools.insert(id, name);
                     }
                 }
             }
@@ -194,7 +231,19 @@ impl Claude {
                     if block.get("type").and_then(Value::as_str) == Some("tool_result") {
                         let ok = !block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
                         let change = ok.then(|| done_change(object.get("tool_use_result"), read)).flatten();
-                        events.push(Event::StepDone { id: text(block, "tool_use_id"), ok, change });
+                        let id = text(block, "tool_use_id");
+                        let output = match self.tools.remove(&id).as_deref() {
+                            _ if !ok => result_text(block),
+                            Some("Bash") => {
+                                bash_output(object.get("tool_use_result")).unwrap_or_else(|| result_text(block))
+                            }
+                            Some(name) if matches!(step(name, &Value::Null), StepKind::Other(_)) => result_text(block),
+                            _ => String::new(),
+                        };
+                        if !output.is_empty() {
+                            events.push(Event::Output { id: id.clone(), text: output_text(&output) });
+                        }
+                        events.push(Event::StepDone { id, ok, change });
                     }
                 }
             }
@@ -252,13 +301,117 @@ impl Claude {
                 };
                 self.interrupted = false;
                 self.had_text = false;
+                self.retrying = false;
+                self.compacting = false;
                 self.inputs.clear();
+                self.tools.clear();
                 events.push(Event::TurnEnded(end));
                 write = Some(self.context());
             }
             _ => {}
         }
+        if goes_on && self.retrying {
+            self.retrying = false;
+            if !events.iter().any(|event| matches!(event, Event::Doing(_) | Event::Text(_) | Event::Step { .. })) {
+                events.insert(0, Event::Doing(Doing::Waiting));
+            }
+        }
         (events, write)
+    }
+}
+
+/// What a step has written, for `Event::Output`: without the control sequences of a terminal, its last
+/// `OUTPUT_MAX` bytes at most, cut at a character boundary.
+pub(crate) fn output_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(char) = chars.next() {
+        match char {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters up to a final byte.
+                Some('[') => {
+                    for char in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&char) {
+                            break;
+                        }
+                    }
+                }
+                // OSC and the other strings: up to BEL or ESC \.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(char) = chars.next() {
+                        if char == '\u{7}' {
+                            break;
+                        }
+                        if char == '\u{1b}' {
+                            chars.next_if_eq(&'\\');
+                            break;
+                        }
+                    }
+                }
+                // A character set: one more character.
+                Some('(' | ')' | '*' | '+') => {
+                    chars.next();
+                }
+                _ => {}
+            },
+            '\n' | '\t' => out.push(char),
+            char if char.is_control() => {}
+            char => out.push(char),
+        }
+    }
+    let mut start = out.len().saturating_sub(OUTPUT_MAX);
+    while !out.is_char_boundary(start) {
+        start += 1;
+    }
+    out.split_off(start)
+}
+
+/// The text of a `tool_result` block: a string, or text blocks.
+fn result_text(block: &Value) -> String {
+    match block.get("content") {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(items)) => {
+            items.iter().filter_map(|item| item.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n")
+        }
+        _ => String::new(),
+    }
+}
+
+/// `stdout` and `stderr` of the `tool_use_result` of `Bash`; `None` when it has neither.
+fn bash_output(result: Option<&Value>) -> Option<String> {
+    let result = result?;
+    let field = |key: &str| result.get(key).and_then(Value::as_str);
+    let (stdout, stderr) = (field("stdout"), field("stderr"));
+    if stdout.is_none() && stderr.is_none() {
+        return None;
+    }
+    let (stdout, stderr) = (stdout.unwrap_or_default(), stderr.unwrap_or_default());
+    let gap = if stdout.is_empty() || stderr.is_empty() || stdout.ends_with('\n') { "" } else { "\n" };
+    Some(format!("{stdout}{gap}{stderr}"))
+}
+
+/// The sentence of a `system/api_retry`: its `error` in words, and the HTTP status.
+fn retry_reason(object: &Value) -> String {
+    let error = text(object, "error");
+    let sentence = match error.as_str() {
+        "authentication_failed" => "The sign-in failed",
+        "oauth_org_not_allowed" => "The organization is not allowed",
+        "account_on_hold" => "The account is on hold",
+        "billing_error" => "A billing error",
+        "rate_limit" => "The rate limit is reached",
+        "overloaded" => "The model is overloaded",
+        "invalid_request" => "The request is invalid",
+        "model_not_found" => "The model was not found",
+        "server_error" => "An error of the server",
+        "max_output_tokens" => "The answer was too long",
+        "cloud_credential_error" => "The cloud credentials failed",
+        "unknown" => "An unknown error",
+        other => other,
+    };
+    match object.get("error_status").and_then(Value::as_u64) {
+        Some(status) if !sentence.is_empty() => format!("{sentence} ({status})"),
+        Some(status) => status.to_string(),
+        None => sentence.to_owned(),
     }
 }
 

@@ -215,6 +215,14 @@ fn the_recording_gives_the_expected_events() {
             ask: Ask::Run { command: "tail -n 3 note.md".into(), note: String::new() }
         })
     );
+
+    // What happens now: five reasoning items; the commands that ended with an output give it.
+    assert_eq!(only(|event| matches!(event, Event::Doing(_))), vec![Event::Doing(Doing::Thinking); 5]);
+    let output = |id: &str| Event::Output { id: id.into(), text: "…".into() };
+    assert_eq!(
+        only(|event| matches!(event, Event::Output { .. })),
+        vec![output("exec-id-5"), output("exec-id-20"), output("exec-id-22")]
+    );
 }
 
 #[test]
@@ -400,7 +408,6 @@ fn unknown_notifications_and_other_threads_are_passed_over() {
         r#"{"method":"mystery/happened","params":{"x":1}}"#,
         r#"{"method":"thread/started","params":{"thread":{"id":"t1"}}}"#,
         r#"{"method":"item/agentMessage/delta","params":{"threadId":"other","delta":"hidden"}}"#,
-        r#"{"method":"item/started","params":{"threadId":"t1","item":{"type":"reasoning","id":"r"}}}"#,
         r#"{"method":"item/completed","params":{"threadId":"t1","item":{"type":"userMessage","id":"u"}}}"#,
         r#"{"id":99,"result":{}}"#,
         "{}",
@@ -593,7 +600,9 @@ fn steps_of_every_kind_of_item() {
     let step = |kind: StepKind| vec![Event::Step { id: "i".into(), step: kind }];
     assert_eq!(item(r#"{"type":"webSearch","id":"i","query":"rust"}"#), step(StepKind::Web("rust".into())));
     assert_eq!(item(r#"{"type":"mcpToolCall","id":"i","server":"s","tool":"t"}"#), step(StepKind::Other("t".into())));
-    assert_eq!(item(r#"{"type":"plan","id":"i"}"#), vec![], "what the program does for itself");
+    let working = vec![Event::Doing(Doing::Working)];
+    assert_eq!(item(r#"{"type":"plan","id":"i"}"#), working, "no step and no message");
+    assert_eq!(item(r#"{"type":"userMessage","id":"i"}"#), vec![], "a message");
     let read = r#"{"type":"commandExecution","id":"i","command":"cat a","commandActions":[{"type":"read","command":"cat a","name":"a","path":"/v/a"}]}"#;
     assert_eq!(item(read), step(StepKind::Read("/v/a".into())));
     let search = r#"{"type":"commandExecution","id":"i","command":"rg x","commandActions":[{"type":"search","command":"rg x","query":"x"},{"type":"read","command":"cat a","name":"a","path":"/v/a"}]}"#;
@@ -724,4 +733,156 @@ fn a_hunk_that_does_not_fit_gives_nothing() {
     ] {
         assert_eq!(apply_hunks(before, diff), None, "{diff}");
     }
+}
+
+/// A notification of the thread `t1`.
+fn note(codex: &mut Codex, method: &str, params: &str) -> Vec<Event> {
+    let params = format!(r#"{{"threadId":"t1","turnId":"turn1",{}"#, params.trim_start_matches('{'));
+    feed(codex, &format!(r#"{{"method":"{method}","params":{params}}}"#)).0
+}
+
+#[test]
+fn reasoning_is_thinking_once_and_an_item_of_the_program_is_working() {
+    let mut codex = ready();
+    let thinking = vec![Event::Doing(Doing::Thinking)];
+    assert_eq!(
+        note(&mut codex, "item/started", r#"{"item":{"type":"reasoning","id":"r","summary":[],"content":[]}}"#),
+        thinking
+    );
+    let delta = r#"{"itemId":"r","delta":"a","summaryIndex":0}"#;
+    assert!(note(&mut codex, "item/reasoning/summaryTextDelta", delta).is_empty(), "once, not per piece");
+    assert!(note(&mut codex, "item/reasoning/textDelta", r#"{"itemId":"r","delta":"b","contentIndex":0}"#).is_empty());
+    assert!(note(&mut codex, "item/completed", r#"{"item":{"type":"reasoning","id":"r"}}"#).is_empty());
+    assert_eq!(note(&mut codex, "item/reasoning/summaryTextDelta", delta), thinking, "a new thought without its item");
+    assert_eq!(
+        note(&mut codex, "item/started", r#"{"item":{"type":"sleep","id":"s"}}"#),
+        vec![Event::Doing(Doing::Working)]
+    );
+}
+
+#[test]
+fn a_retry_counts_the_tries_and_then_the_agent_waits() {
+    let mut codex = ready();
+    let error = |message: &str, details: &str, retry: bool| {
+        format!(
+            r#"{{"error":{{"message":"{message}","codexErrorInfo":null,"additionalDetails":{details}}},"willRetry":{retry}}}"#
+        )
+    };
+    let retry =
+        |attempt: u32, of: u32, reason: &str| vec![Event::Doing(Doing::Retry { attempt, of, reason: reason.into() })];
+    let named = error("Reconnecting... 2/5", r#""stream disconnected before completion""#, true);
+    assert_eq!(note(&mut codex, "error", &named), retry(2, 5, "stream disconnected before completion"));
+    let message = r#"{"item":{"type":"agentMessage","id":"a","text":""}}"#;
+    assert_eq!(note(&mut codex, "item/started", message), vec![Event::Doing(Doing::Waiting)]);
+    assert!(note(&mut codex, "item/completed", message).is_empty(), "once");
+
+    let plain = error("Server is busy", "null", true);
+    // The named try was the first of this turn.
+    assert_eq!(note(&mut codex, "error", &plain), retry(2, 0, "Server is busy"));
+    assert_eq!(note(&mut codex, "error", &plain), retry(3, 0, "Server is busy"), "counted in this turn");
+    let reasoning = r#"{"item":{"type":"reasoning","id":"r"}}"#;
+    assert_eq!(note(&mut codex, "item/started", reasoning), vec![Event::Doing(Doing::Thinking)], "a state by itself");
+    assert!(note(&mut codex, "error", &error("It failed", "null", false)).is_empty(), "the end of the turn says it");
+
+    note(&mut codex, "turn/completed", r#"{"turn":{"id":"turn1","status":"failed","error":{"message":"It failed"}}}"#);
+    assert_eq!(note(&mut codex, "error", &plain), retry(1, 0, "Server is busy"), "a new turn counts anew");
+}
+
+#[test]
+fn a_command_gives_its_output_while_it_runs_and_the_whole_at_the_end() {
+    let mut codex = ready();
+    let output = |id: &str, text: &str| Event::Output { id: id.into(), text: text.into() };
+    let command =
+        r#"{"item":{"type":"commandExecution","id":"c","command":"make","commandActions":[],"status":"inProgress"}}"#;
+    note(&mut codex, "item/started", command);
+    let delta = |text: &str| format!(r#"{{"itemId":"c","delta":"{text}"}}"#);
+    assert_eq!(note(&mut codex, "item/commandExecution/outputDelta", &delta("one\\n")), vec![output("c", "one\n")]);
+    assert_eq!(
+        note(&mut codex, "item/commandExecution/outputDelta", &delta("\\u001b[32mtwo\\u001b[0m\\n")),
+        vec![output("c", "one\ntwo\n")]
+    );
+    let completed = r#"{"item":{"type":"commandExecution","id":"c","command":"make","status":"failed","aggregatedOutput":"one\ntwo\nerror\n"}}"#;
+    assert_eq!(
+        note(&mut codex, "item/completed", completed),
+        vec![output("c", "one\ntwo\nerror\n"), Event::StepDone { id: "c".into(), ok: false, change: None }]
+    );
+
+    let mcp = |id: &str, end: &str| {
+        format!(
+            r#"{{"item":{{"type":"mcpToolCall","id":"{id}","server":"s","tool":"find","status":"completed",{end}}}}}"#
+        )
+    };
+    let result =
+        mcp("m", r#""result":{"content":[{"type":"text","text":"one"},{"type":"text","text":"two"}]},"error":null"#);
+    assert_eq!(
+        note(&mut codex, "item/completed", &result),
+        vec![output("m", "one\ntwo"), Event::StepDone { id: "m".into(), ok: true, change: None }]
+    );
+    let error = mcp("n", r#""result":null,"error":{"message":"no such note"}"#);
+    assert_eq!(note(&mut codex, "item/completed", &error).first(), Some(&output("n", "no such note")));
+}
+
+#[test]
+fn compaction_and_warnings() {
+    let mut codex = ready();
+    let item = r#"{"item":{"type":"contextCompaction","id":"k"}}"#;
+    assert_eq!(note(&mut codex, "item/started", item), vec![Event::Doing(Doing::Compacting)]);
+    assert_eq!(note(&mut codex, "item/completed", item), vec![Event::Doing(Doing::Waiting)]);
+    assert_eq!(note(&mut codex, "thread/compacted", r#"{"turnId":"turn1"}"#), vec![Event::Doing(Doing::Waiting)]);
+    assert_eq!(
+        note(&mut codex, "warning", r#"{"message":"The model was changed"}"#),
+        vec![Event::Notice("The model was changed".into())]
+    );
+    let config =
+        r#"{"method":"configWarning","params":{"summary":"Bad key","details":null,"path":"/home/config.toml"}}"#;
+    assert_eq!(feed(&mut codex, config), (Vec::new(), Vec::new()), "about the computer, not the conversation");
+}
+
+#[test]
+fn the_common_turn() {
+    let mut codex = ready();
+    let mut events = Vec::new();
+    codex.user("Which notes are there?");
+    events.extend(feed(&mut codex, r#"{"id":4,"result":{"turn":{"id":"turn1","status":"inProgress"}}}"#).0);
+    for (method, params) in [
+        ("turn/started", r#"{"turn":{"id":"turn1","status":"inProgress"}}"#),
+        ("item/started", r#"{"item":{"type":"userMessage","id":"u","content":[]}}"#),
+        ("item/completed", r#"{"item":{"type":"userMessage","id":"u","content":[]}}"#),
+        ("item/started", r#"{"item":{"type":"reasoning","id":"r","summary":[],"content":[]}}"#),
+        ("item/reasoning/summaryTextDelta", r#"{"itemId":"r","delta":"List ","summaryIndex":0}"#),
+        ("item/reasoning/summaryTextDelta", r#"{"itemId":"r","delta":"them.","summaryIndex":0}"#),
+        ("item/completed", r#"{"item":{"type":"reasoning","id":"r","summary":["List them."],"content":[]}}"#),
+        (
+            "item/started",
+            r#"{"item":{"type":"commandExecution","id":"c","command":"/bin/zsh -lc 'ls'","cwd":"/vault","status":"inProgress","commandActions":[{"type":"listFiles","command":"ls","path":null}],"aggregatedOutput":null}}"#,
+        ),
+        ("item/commandExecution/outputDelta", r#"{"itemId":"c","delta":"a.md\n"}"#),
+        ("item/commandExecution/outputDelta", r#"{"itemId":"c","delta":"b.md\n"}"#),
+        (
+            "item/completed",
+            r#"{"item":{"type":"commandExecution","id":"c","command":"/bin/zsh -lc 'ls'","cwd":"/vault","status":"completed","commandActions":[{"type":"listFiles","command":"ls","path":null}],"aggregatedOutput":"a.md\nb.md\n","exitCode":0}}"#,
+        ),
+        ("thread/tokenUsage/updated", r#"{"tokenUsage":{"last":{"totalTokens":1000},"modelContextWindow":100000}}"#),
+        ("item/started", r#"{"item":{"type":"agentMessage","id":"a","text":""}}"#),
+        ("item/agentMessage/delta", r#"{"itemId":"a","delta":"Two "}"#),
+        ("item/agentMessage/delta", r#"{"itemId":"a","delta":"notes."}"#),
+        ("item/completed", r#"{"item":{"type":"agentMessage","id":"a","text":"Two notes."}}"#),
+        ("turn/completed", r#"{"turn":{"id":"turn1","status":"completed","error":null}}"#),
+    ] {
+        events.extend(note(&mut codex, method, params));
+    }
+    let output = |text: &str| Event::Output { id: "c".into(), text: text.into() };
+    assert_eq!(
+        crate::tests::common(events),
+        vec![
+            Event::Doing(Doing::Thinking),
+            Event::Step { id: "c".into(), step: StepKind::Run("ls".into()) },
+            output("a.md\n"),
+            output("a.md\nb.md\n"),
+            Event::StepDone { id: "c".into(), ok: true, change: None },
+            Event::Text("Two ".into()),
+            Event::Text("notes.".into()),
+            Event::TurnEnded(TurnEnd::Done),
+        ]
+    );
 }
