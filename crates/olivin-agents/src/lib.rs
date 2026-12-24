@@ -17,24 +17,28 @@ pub use find::find;
 pub use history::{Entry, History};
 pub use session::Session;
 
-/// The path relative to `folder`, comparing after following symbolic links: a vault behind a link (`/tmp` on a
-/// Mac) is named by the program with its real path. The links of the file's folders are followed, not the file's
-/// own, so a linked note stays where it is. `None`: outside.
-pub fn relative(path: &Path, folder: &Path) -> Option<PathBuf> {
-    if let Ok(inside) = path.strip_prefix(folder) {
-        return Some(inside.to_path_buf());
-    }
-    let folder = folder.canonicalize().ok()?;
+/// The path relative to `folder` after following every symbolic link and `..`, the file's own too: what the user
+/// allows must be the file that is written. `Err`: outside, with the real path.
+pub fn relative(path: &Path, folder: &Path) -> Result<PathBuf, PathBuf> {
+    let real = real_path(path).ok_or_else(|| path.to_path_buf())?;
+    let folder = real_path(folder).unwrap_or_else(|| folder.to_path_buf());
+    real.strip_prefix(folder).map(Path::to_path_buf).map_err(|_| real.clone())
+}
+
+/// The real path of a file that may not be there yet. `None`: a link to nothing, or `..` in what is not there.
+fn real_path(path: &Path) -> Option<PathBuf> {
     let mut names = Vec::new();
     let mut at = path;
-    let real = loop {
+    loop {
+        if let Ok(real) = at.canonicalize() {
+            return Some(names.iter().rev().fold(real, |real, name| real.join(name)));
+        }
+        if at.is_symlink() {
+            return None;
+        }
         names.push(at.file_name()?);
         at = at.parent()?;
-        if let Ok(real) = at.canonicalize() {
-            break names.iter().rev().fold(real, |real, name| real.join(name));
-        }
-    };
-    real.strip_prefix(folder).ok().map(Path::to_path_buf)
+    }
 }
 
 /// A coding agent Olivine can drive. One driver (translation) per kind.

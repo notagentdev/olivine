@@ -524,7 +524,7 @@ impl AgentView {
 /// The vault folder, and what each path the agent named is in it: compared after following links, once per path.
 struct Places {
     folder: PathBuf,
-    known: RefCell<HashMap<PathBuf, Option<PathBuf>>>,
+    known: RefCell<HashMap<PathBuf, Result<PathBuf, PathBuf>>>,
 }
 
 impl Places {
@@ -532,8 +532,8 @@ impl Places {
         Places { folder: folder.to_path_buf(), known: RefCell::default() }
     }
 
-    /// The path inside the vault; `None`: outside.
-    fn inside(&self, path: &Path) -> Option<PathBuf> {
+    /// The path inside the vault; `Err`: outside, with the real path.
+    fn inside(&self, path: &Path) -> Result<PathBuf, PathBuf> {
         if let Some(known) = self.known.borrow().get(path) {
             return known.clone();
         }
@@ -546,15 +546,15 @@ impl Places {
 /// A file inside the vault by its name, one outside by its whole path.
 fn name(path: &Path, folders: &Places) -> String {
     match folders.inside(path) {
-        Some(_) => path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
-        None => path.display().to_string(),
+        Ok(inside) => inside.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default(),
+        Err(real) => real.display().to_string(),
     }
 }
 
 /// "Tasks / Next week" for a file inside the vault.
 fn crumbs(path: &Path, folders: &Places) -> String {
     match folders.inside(path) {
-        Some(relative) => {
+        Ok(relative) => {
             let relative = relative.with_extension("");
             relative
                 .components()
@@ -562,7 +562,7 @@ fn crumbs(path: &Path, folders: &Places) -> String {
                 .collect::<Vec<_>>()
                 .join(" / ")
         }
-        None => path.display().to_string(),
+        Err(real) => real.display().to_string(),
     }
 }
 

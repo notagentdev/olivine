@@ -475,6 +475,7 @@ impl Workspace {
         for change in turn.changes.iter().rev() {
             // Compared after following links: the program may name the vault by another path than the app.
             let Some(path) = olivin_agents::relative(&change.path, &root)
+                .ok()
                 .and_then(|inside| VaultPath::from_fs(&root, &root.join(inside)))
             else {
                 outside = true;

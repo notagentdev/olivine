@@ -567,3 +567,25 @@ fn a_scripted_session_shows_the_lines() {
     drop(session);
     assert!(lines.try_recv().is_err());
 }
+
+#[cfg(unix)]
+#[test]
+fn a_path_is_inside_only_when_its_real_file_is() {
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let vault = base.join("vault");
+    std::fs::create_dir_all(vault.join("Notes")).unwrap();
+    std::fs::write(vault.join("Notes/a.md"), "a").unwrap();
+    std::fs::write(base.join("secret"), "s").unwrap();
+    std::os::unix::fs::symlink(&vault, base.join("linked")).unwrap();
+    std::os::unix::fs::symlink(base.join("secret"), vault.join("todo.md")).unwrap();
+    std::os::unix::fs::symlink(base.join("nothing"), vault.join("dangling.md")).unwrap();
+    let relative = |path: &str| crate::relative(&base.join(path), &vault);
+    assert_eq!(relative("vault/Notes/a.md"), Ok("Notes/a.md".into()));
+    assert_eq!(relative("linked/Notes/a.md"), Ok("Notes/a.md".into()));
+    assert_eq!(relative("vault/New/b.md"), Ok("New/b.md".into()), "not there yet");
+    assert_eq!(relative("vault/../secret"), Err(base.join("secret")));
+    assert_eq!(relative("vault/todo.md"), Err(base.join("secret")), "a link shows the file it writes");
+    assert!(relative("vault/dangling.md").is_err());
+    assert!(relative("vault/New/../../secret").is_err());
+}
