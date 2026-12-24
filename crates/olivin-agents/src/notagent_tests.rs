@@ -230,6 +230,24 @@ fn the_recording_gives_the_expected_events() {
     assert_eq!(step("id-41|id-42"), Some(StepKind::Edit("/vault/note.md".into())));
     assert_eq!(step("id-50|id-51"), Some(StepKind::Write("/vault/new.md".into())));
     assert_eq!(step("id-53|id-54"), Some(StepKind::Run("ls".into())));
+    let outputs = only(|event| matches!(event, Event::Output { .. }));
+    let ls = "new.md\nnote.md\nold.md\n";
+    let refused = "The user refused this.";
+    assert_eq!(
+        outputs,
+        [("id-44|id-45", refused), ("id-53|id-54", ls), ("id-53|id-54", ls), ("id-56|id-57", refused)]
+            .map(|(id, text)| Event::Output { id: id.into(), text: text.into() })
+            .to_vec(),
+        "the empty first piece gives none, a read or an edit that worked none"
+    );
+    let index = |pick: &dyn Fn(&Event) -> bool| events.iter().position(|event| pick(event)).expect("event");
+    assert!(
+        index(&|event| matches!(event, Event::Output { id, .. } if id == "id-53|id-54"))
+            < index(&|event| matches!(event, Event::StepDone { id, .. } if id == "id-53|id-54")),
+        "the output comes before the end of the step"
+    );
+    assert_eq!(only(|event| *event == Event::Doing(Doing::Working)).len(), 7, "one per tool call");
+    assert!(only(|event| matches!(event, Event::Notice(_))).is_empty());
     assert!(events.iter().all(|event| !matches!(event, Event::Withdrawn { .. })), "every request was answered");
 }
 
@@ -449,7 +467,7 @@ fn every_kind_of_extension_ui_request() {
         &mut driver,
         json!({"type": "extension_ui_request", "id": "u6", "method": "input", "title": "Name?", "placeholder": "a name"}),
     );
-    let question = Question { text: "Name?".into(), header: "a name".into(), options: Vec::new(), many: false };
+    let question = Question { text: "Name?\n\na name".into(), header: String::new(), options: Vec::new(), many: false };
     assert_eq!(events, vec![Event::Asks(Request { id: "u6".into(), step: None, ask: Ask::Questions(vec![question]) })]);
     assert_eq!(
         without_id(&driver.answer("u6", Answer::Deny)[0]),
@@ -464,17 +482,46 @@ fn every_kind_of_extension_ui_request() {
         json!({"type": "extension_ui_response", "cancelled": true})
     );
 
-    // editor: cancelled at once, no request.
-    let (events, writes) =
-        ask(&mut driver, json!({"type": "extension_ui_request", "id": "u8", "method": "editor", "title": "Edit"}));
-    assert!(events.is_empty());
+    // input without a placeholder: the title alone; the answer goes back as `value`.
+    let (events, _) =
+        ask(&mut driver, json!({"type": "extension_ui_request", "id": "u9", "method": "input", "title": "Name?"}));
+    let question = Question { text: "Name?".into(), header: String::new(), options: Vec::new(), many: false };
+    assert_eq!(events, vec![Event::Asks(Request { id: "u9".into(), step: None, ask: Ask::Questions(vec![question]) })]);
     assert_eq!(
-        writes.iter().map(|line| json_of(line)).collect::<Vec<_>>(),
-        vec![json!({"type": "extension_ui_response", "id": "u8", "cancelled": true})]
+        without_id(&driver.answer("u9", Answer::Answers(vec![vec!["Ada".into()]]))[0]),
+        json!({"type": "extension_ui_response", "value": "Ada"})
+    );
+
+    // editor: the same question, with the text it starts with.
+    let (events, writes) = ask(
+        &mut driver,
+        json!({"type": "extension_ui_request", "id": "u8", "method": "editor", "title": "Edit", "prefill": "line 1\nline 2"}),
+    );
+    assert!(writes.is_empty());
+    let question =
+        Question { text: "Edit\n\nline 1\nline 2".into(), header: String::new(), options: Vec::new(), many: false };
+    assert_eq!(events, vec![Event::Asks(Request { id: "u8".into(), step: None, ask: Ask::Questions(vec![question]) })]);
+    assert_eq!(
+        driver
+            .answer("u8", Answer::Answers(vec![vec!["new text".into()]]))
+            .iter()
+            .map(|line| json_of(line))
+            .collect::<Vec<_>>(),
+        vec![json!({"type": "extension_ui_response", "id": "u8", "value": "new text"})]
+    );
+
+    // notify: a notice with the text as it is, whatever its type; an empty one is nothing.
+    for kind in ["info", "warning", "error"] {
+        let notify = json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": "Disk full", "notifyType": kind});
+        assert_eq!(ask(&mut driver, notify), (vec![Event::Notice("Disk full".into())], Vec::new()), "{kind}");
+    }
+    assert_eq!(
+        ask(&mut driver, json!({"type": "extension_ui_request", "id": "n", "method": "notify", "message": ""})),
+        (Vec::new(), Vec::new())
     );
 
     // The methods without an answer, an unknown one, and one without an id are passed over.
-    for method in ["notify", "setStatus", "setWidget", "setTitle", "set_editor_text", "mystery"] {
+    for method in ["setStatus", "setWidget", "setTitle", "set_editor_text", "mystery"] {
         let (events, writes) =
             ask(&mut driver, json!({"type": "extension_ui_request", "id": "n", "method": method, "message": "x"}));
         assert!((events, writes) == (Vec::new(), Vec::new()), "{method}");
@@ -648,6 +695,7 @@ fn the_end_of_a_turn() {
 #[test]
 fn the_context_is_asked_after_every_turn_and_answered() {
     let (mut driver, _) = ready(None);
+    driver.user("hi");
     let (events, writes) = feed(&mut driver, r#"{"type":"agent_settled","aborted":false}"#, &Files::new());
     assert_eq!(events, vec![Event::TurnEnded(TurnEnd::Done)]);
     assert_eq!(writes.iter().map(|line| kind(line)).collect::<Vec<_>>(), ["get_session_stats"]);
@@ -1014,4 +1062,363 @@ fn edit_freely_lets_edit_and_write_through_inside_the_folder_only() {
     expected.extend(vec![(true, true); refused.len()]);
     expected.extend([(true, true), (true, true), (false, false), (true, true)]);
     assert_eq!(seen, expected);
+}
+
+/// Feeds lines; the events.
+fn lines(driver: &mut Notagent, lines: &[Value]) -> Vec<Event> {
+    lines.iter().flat_map(|line| feed(driver, &line.to_string(), &Files::new()).0).collect()
+}
+
+fn update(event: Value) -> Value {
+    json!({"type": "message_update", "assistantMessageEvent": event})
+}
+
+fn settled(aborted: bool) -> Value {
+    json!({"type": "agent_settled", "aborted": aborted})
+}
+
+fn agent_end(stop: &str, will_retry: bool) -> Value {
+    let message = json!({"role": "assistant", "stopReason": stop, "errorMessage": "529 overloaded", "content": []});
+    json!({"type": "agent_end", "messages": [message], "willRetry": will_retry})
+}
+
+fn retry_start(attempt: u32) -> Value {
+    json!({"type": "auto_retry_start", "attempt": attempt, "maxAttempts": 3, "delayMs": 2000, "errorMessage": "529 overloaded"})
+}
+
+fn retry(attempt: u32) -> Event {
+    Event::Doing(Doing::Retry { attempt, of: 3, reason: "529 overloaded".into() })
+}
+
+#[test]
+fn thoughts_and_tool_calls_are_announced_once_per_block() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let events = lines(
+        &mut driver,
+        &[
+            update(json!({"type": "thinking_start", "contentIndex": 0})),
+            update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": "Hm"})),
+            update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": "m."})),
+            update(json!({"type": "thinking_end", "contentIndex": 0, "content": "Hmm."})),
+            update(json!({"type": "toolcall_start", "contentIndex": 1, "id": "c1", "toolName": "ls"})),
+            update(json!({"type": "toolcall_delta", "contentIndex": 1, "delta": "{}"})),
+            update(json!({"type": "toolcall_end", "contentIndex": 1})),
+            // A second block of thoughts, whose start was not sent.
+            update(json!({"type": "thinking_delta", "contentIndex": 2, "delta": "Again"})),
+            update(json!({"type": "thinking_delta", "contentIndex": 2, "delta": "."})),
+            update(json!({"type": "text_delta", "contentIndex": 3, "delta": "Hi"})),
+        ],
+    );
+    assert_eq!(
+        events,
+        vec![
+            Event::Doing(Doing::Thinking),
+            Event::Doing(Doing::Working),
+            Event::Doing(Doing::Thinking),
+            Event::Text("Hi".into())
+        ]
+    );
+    // A new turn announces its thoughts again.
+    lines(&mut driver, &[settled(false)]);
+    driver.user("again");
+    assert_eq!(
+        lines(&mut driver, &[update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": "x"}))]),
+        vec![Event::Doing(Doing::Thinking)]
+    );
+}
+
+#[test]
+fn a_retry_that_works_is_no_failure() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let error = json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorMessage": "529 overloaded", "content": []}});
+    let events = lines(
+        &mut driver,
+        &[
+            json!({"type": "agent_start"}),
+            error.clone(),
+            agent_end("error", true),
+            retry_start(1),
+            json!({"type": "agent_start"}),
+            error,
+            agent_end("error", true),
+            retry_start(2),
+            json!({"type": "agent_start"}),
+            update(json!({"type": "text_delta", "contentIndex": 0, "delta": "Hi"})),
+            agent_end("stop", false),
+            json!({"type": "auto_retry_end", "success": true, "attempt": 2}),
+            settled(false),
+        ],
+    );
+    let waiting = Event::Doing(Doing::Waiting);
+    assert_eq!(
+        events,
+        vec![
+            retry(1),
+            waiting.clone(),
+            retry(2),
+            waiting.clone(),
+            Event::Text("Hi".into()),
+            waiting,
+            Event::TurnEnded(TurnEnd::Done)
+        ]
+    );
+}
+
+#[test]
+fn a_retry_whose_last_try_fails_fails_the_turn() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let events = lines(
+        &mut driver,
+        &[
+            json!({"type": "agent_start"}),
+            agent_end("error", true),
+            retry_start(1),
+            json!({"type": "agent_start"}),
+            agent_end("error", false),
+            json!({"type": "auto_retry_end", "success": false, "attempt": 1, "finalError": "529 overloaded"}),
+            settled(false),
+        ],
+    );
+    assert_eq!(
+        events,
+        vec![
+            retry(1),
+            Event::Doing(Doing::Waiting),
+            Event::Doing(Doing::Waiting),
+            Event::TurnEnded(TurnEnd::Failed("529 overloaded".into()))
+        ]
+    );
+    // The flag of the retry is gone: the first `agent_start` of the next turn says nothing.
+    driver.user("again");
+    assert!(lines(&mut driver, &[json!({"type": "agent_start"})]).is_empty());
+}
+
+#[test]
+fn a_turn_stopped_while_a_retry_waits_is_stopped() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    assert_eq!(
+        lines(&mut driver, &[json!({"type": "agent_start"}), agent_end("error", true), retry_start(1)]),
+        vec![retry(1)]
+    );
+    assert_eq!(driver.stop().iter().map(|line| kind(line)).collect::<Vec<_>>(), ["abort"]);
+    let events = lines(
+        &mut driver,
+        &[
+            json!({"type": "auto_retry_end", "success": false, "attempt": 1, "finalError": "Retry cancelled"}),
+            settled(true),
+        ],
+    );
+    assert_eq!(events, vec![Event::Doing(Doing::Waiting), Event::TurnEnded(TurnEnd::Stopped)]);
+}
+
+#[test]
+fn a_compaction_is_shown_and_ends_no_turn_by_itself() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let start = json!({"type": "compaction_start", "reason": "threshold"});
+    let end = json!({"type": "compaction_end", "reason": "threshold", "result": {"summary": "s"}, "aborted": false, "willRetry": false});
+    assert_eq!(
+        lines(&mut driver, &[start.clone(), end.clone()]),
+        vec![Event::Doing(Doing::Compacting), Event::Doing(Doing::Waiting)]
+    );
+    // A failed compaction says why; an error of its summary that is tried again is a retry.
+    let failed = json!({"type": "compaction_end", "reason": "threshold", "aborted": false, "willRetry": false, "errorMessage": "No model"});
+    let scheduled = json!({"type": "summarization_retry_scheduled", "attempt": 1, "maxAttempts": 3, "delayMs": 1, "errorMessage": "529 overloaded"});
+    assert_eq!(
+        lines(&mut driver, &[start.clone(), scheduled, json!({"type": "summarization_retry_finished"}), failed]),
+        vec![
+            Event::Doing(Doing::Compacting),
+            retry(1),
+            Event::Doing(Doing::Waiting),
+            Event::Doing(Doing::Waiting),
+            Event::Notice("No model".into())
+        ]
+    );
+    assert_eq!(lines(&mut driver, &[settled(false)]), vec![Event::TurnEnded(TurnEnd::Done)]);
+    // Outside a turn: the state, and no end of a turn.
+    let (events, writes) = {
+        let mut writes = Vec::new();
+        let mut events = Vec::new();
+        for line in [start, end, settled(false)] {
+            let (out, lines) = feed(&mut driver, &line.to_string(), &Files::new());
+            events.extend(out);
+            writes.extend(lines);
+        }
+        (events, writes)
+    };
+    assert_eq!(events, vec![Event::Doing(Doing::Compacting), Event::Doing(Doing::Waiting)]);
+    assert!(writes.is_empty());
+}
+
+#[test]
+fn what_a_tool_writes_is_its_output() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let result = |text: &str| json!({"content": [{"type": "text", "text": text}, {"type": "image", "data": "x"}]});
+    let piece = |tool: &str, text: &str| json!({"type": "tool_execution_update", "toolCallId": "t", "toolName": tool, "args": {}, "partialResult": result(text)});
+    let end = |tool: &str, text: &str, error: bool| json!({"type": "tool_execution_end", "toolCallId": "t", "toolName": tool, "result": result(text), "isError": error});
+    let output = |text: &str| Event::Output { id: "t".into(), text: text.into() };
+    let done = |ok: bool| Event::StepDone { id: "t".into(), ok, change: None };
+
+    // A command: every piece, then the whole text before its end; control sequences of a terminal taken out.
+    assert_eq!(
+        lines(
+            &mut driver,
+            &[piece("bash", "\u{1b}[1;32ma.md\u{1b}[0m\r\n"), end("bash", "\u{1b}]0;title\u{7}a.md\nb.md\n", false)]
+        ),
+        vec![output("a.md\n"), output("a.md\nb.md\n"), done(true)]
+    );
+    // Another tool: the same; a failed command has its error.
+    assert_eq!(lines(&mut driver, &[piece("web_fetch", "<html>")]), vec![output("<html>")]);
+    assert_eq!(lines(&mut driver, &[end("bash", "exit 1", true)]), vec![output("exit 1"), done(false)]);
+    // Reading and editing tools only when they failed.
+    for tool in ["read", "grep", "find", "ls", "edit", "write"] {
+        assert_eq!(lines(&mut driver, &[piece(tool, "x"), end(tool, "x", false)]), vec![done(true)], "{tool}");
+        assert_eq!(
+            lines(&mut driver, &[end(tool, "No such file", true)]),
+            vec![output("No such file"), done(false)],
+            "{tool}"
+        );
+    }
+    // No text, no output.
+    assert_eq!(lines(&mut driver, &[piece("bash", "\u{1b}[2K")]), Vec::new());
+}
+
+#[test]
+fn control_sequences_are_taken_out() {
+    assert_eq!(plain("\u{1b}[31mred\u{1b}[0m \u{1b}[?25lx"), "red x");
+    assert_eq!(plain("\u{1b}]8;;http://a\u{1b}\\link\u{1b}]8;;\u{1b}\\"), "link");
+    assert_eq!(plain("a\u{8}\u{7}b\r\n\tc\u{1b}7d"), "ab\n\tcd");
+    assert_eq!(plain("ünï ✓"), "ünï ✓");
+}
+
+#[test]
+fn a_long_output_keeps_its_end_and_whole_characters() {
+    // `ä` is two bytes: the cut falls into the middle of one and moves to the next character.
+    let text = format!("{}{}", "ä".repeat(OUTPUT_MAX / 2), "z");
+    let cut = tail(&text);
+    assert_eq!(cut.len(), OUTPUT_MAX - 1);
+    assert!(cut.ends_with("äz") && cut.starts_with('ä'));
+    let exact = "a".repeat(OUTPUT_MAX + 10);
+    assert_eq!(tail(&exact).len(), OUTPUT_MAX);
+    assert_eq!(tail("short"), "short");
+}
+
+#[test]
+fn lines_that_tell_the_user_nothing_give_nothing() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let quiet = [
+        json!({"type": "queue_update", "steering": ["a"], "followUp": []}),
+        json!({"type": "entry_appended", "entry": {"type": "message", "id": "e1"}}),
+        json!({"type": "session_info_changed", "name": "Notes"}),
+        json!({"type": "thinking_level_changed", "level": "high"}),
+        json!({"type": "bash_execution_update", "id": "b", "delta": "out"}),
+        json!({"type": "summarization_retry_attempt_start", "source": "compaction", "reason": "threshold"}),
+    ];
+    for line in quiet {
+        assert_eq!(feed(&mut driver, &line.to_string(), &Files::new()), (Vec::new(), Vec::new()), "{line}");
+    }
+}
+
+#[test]
+fn the_lines_of_a_helper_show_only_its_steps() {
+    let (mut driver, _) = ready(None);
+    driver.user("hi");
+    let parent = "p1";
+    let events = lines(
+        &mut driver,
+        &[
+            json!({"type": "message_update", "parentToolCallId": parent, "assistantMessageEvent": {"type": "thinking_start", "contentIndex": 0}}),
+            json!({"type": "message_update", "parentToolCallId": parent, "assistantMessageEvent": {"type": "text_delta", "contentIndex": 0, "delta": "inner"}}),
+            json!({"type": "message_end", "parentToolCallId": parent, "message": {"role": "assistant", "stopReason": "error", "errorMessage": "inner failure"}}),
+            json!({"type": "tool_execution_start", "parentToolCallId": parent, "toolCallId": "h", "toolName": "bash", "args": {"command": "ls"}}),
+            json!({"type": "tool_execution_update", "parentToolCallId": parent, "toolCallId": "h", "toolName": "bash", "partialResult": {"content": [{"type": "text", "text": "a"}]}}),
+            json!({"type": "tool_execution_end", "parentToolCallId": parent, "toolCallId": "h", "toolName": "bash", "result": {"content": [{"type": "text", "text": "a"}]}, "isError": false}),
+            json!({"type": "tool_execution_start", "parentToolCallId": null, "toolCallId": "o", "toolName": "read", "args": {"path": "a.md"}}),
+            settled(false),
+        ],
+    );
+    assert_eq!(
+        events,
+        vec![
+            Event::Step { id: "h".into(), step: StepKind::Run("ls".into()) },
+            Event::Output { id: "h".into(), text: "a".into() },
+            Event::Output { id: "h".into(), text: "a".into() },
+            Event::StepDone { id: "h".into(), ok: true, change: None },
+            Event::Step { id: "o".into(), step: StepKind::Read("/vault/a.md".into()) },
+            Event::TurnEnded(TurnEnd::Done),
+        ]
+    );
+}
+
+/// "The common turn" of the contract, told in the lines of notagent-lite.
+#[test]
+fn the_common_turn() {
+    let (mut driver, _) = ready(None);
+    driver.user("Which notes are there?");
+    let user = json!({"role": "user", "content": [{"type": "text", "text": "Which notes are there?"}]});
+    let call = json!({"type": "toolCall", "id": "c1", "name": "bash", "arguments": {"command": "ls"}});
+    let ls = |key: &str, text: &str| {
+        json!({"type": if key == "result" { "tool_execution_end" } else { "tool_execution_update" }, "toolCallId": "c1",
+            "toolName": "bash", "args": {"command": "ls"}, key: {"content": [{"type": "text", "text": text}]}, "isError": false})
+    };
+    let answer =
+        json!({"role": "assistant", "stopReason": "stop", "content": [{"type": "text", "text": "Two notes."}]});
+    let events = lines(
+        &mut driver,
+        &[
+            json!({"type": "agent_start"}),
+            json!({"type": "turn_start"}),
+            json!({"type": "message_start", "message": user}),
+            json!({"type": "message_end", "message": user}),
+            json!({"type": "message_start", "message": {"role": "assistant", "content": []}}),
+            update(json!({"type": "thinking_start", "contentIndex": 0})),
+            update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": "Let me "})),
+            update(json!({"type": "thinking_delta", "contentIndex": 0, "delta": "look."})),
+            update(json!({"type": "thinking_end", "contentIndex": 0, "content": "Let me look."})),
+            update(json!({"type": "toolcall_start", "contentIndex": 1, "id": "c1", "toolName": "bash"})),
+            update(json!({"type": "toolcall_delta", "contentIndex": 1, "delta": "{\"command\":\"ls\"}"})),
+            update(json!({"type": "toolcall_end", "contentIndex": 1, "toolCall": call})),
+            json!({"type": "message_end", "message": {"role": "assistant", "stopReason": "toolUse", "content": [call]}}),
+            json!({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "bash", "args": {"command": "ls"}}),
+            json!({"type": "tool_execution_update", "toolCallId": "c1", "toolName": "bash", "args": {"command": "ls"}, "partialResult": {"content": []}}),
+            ls("partialResult", "a.md\n"),
+            ls("partialResult", "a.md\nb.md\n"),
+            ls("result", "a.md\nb.md\n"),
+            json!({"type": "turn_end", "message": {"role": "assistant", "stopReason": "toolUse", "content": [call]}}),
+            json!({"type": "turn_start"}),
+            update(json!({"type": "text_start", "contentIndex": 0})),
+            update(json!({"type": "text_delta", "contentIndex": 0, "delta": "Two "})),
+            update(json!({"type": "text_delta", "contentIndex": 0, "delta": "notes."})),
+            update(json!({"type": "text_end", "contentIndex": 0, "content": "Two notes."})),
+            json!({"type": "message_end", "message": answer}),
+            json!({"type": "turn_end", "message": answer}),
+            json!({"type": "agent_end", "messages": [user, answer], "willRetry": false}),
+            settled(false),
+        ],
+    );
+    let mut events: Vec<Event> = events
+        .into_iter()
+        .filter(|event| !matches!(event, Event::Started { .. } | Event::Models(_) | Event::Context { .. }))
+        .collect();
+    events.dedup();
+    assert_eq!(
+        events,
+        vec![
+            Event::Doing(Doing::Thinking),
+            Event::Doing(Doing::Working),
+            Event::Step { id: "c1".into(), step: StepKind::Run("ls".into()) },
+            Event::Output { id: "c1".into(), text: "a.md\n".into() },
+            Event::Output { id: "c1".into(), text: "a.md\nb.md\n".into() },
+            Event::StepDone { id: "c1".into(), ok: true, change: None },
+            Event::Text("Two ".into()),
+            Event::Text("notes.".into()),
+            Event::TurnEnded(TurnEnd::Done),
+        ]
+    );
 }
