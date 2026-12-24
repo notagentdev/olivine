@@ -317,6 +317,8 @@ fn undo_brings_back_the_note_the_agent_deleted(cx: &mut TestAppContext) {
     assert!(!root.join("a.md").exists());
 
     click(cx, "agent-undo-0");
+    let undone = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().turns[0].undone);
+    assert!(undone, "the row says Undone");
     assert_eq!(disk(&fixture, "a.md"), "gone", "the deleted note is back with what it held");
     assert_eq!(disk(&fixture, "b.md"), "keep", "the notes of the turn that it did not touch stay");
     let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
@@ -340,6 +342,46 @@ fn undo_leaves_a_note_that_took_the_place_of_a_deleted_one(cx: &mut TestAppConte
     assert_eq!(disk(&fixture, "a.md"), "new");
     let status = cx.read(|app| ws.read(app).status.clone()).unwrap_or_default();
     assert!(status.contains("not undone: a.md"), "{status}");
+    let undone = cx.read(|app| ws.read(app).agent_views_for_test()[0].read(app).conversation().turns[0].undone);
+    assert!(!undone, "nothing was undone: the button stays");
+}
+
+#[gpui::test]
+fn summarize_is_in_the_menu_of_the_head_between_two_turns(cx: &mut TestAppContext) {
+    let fixture = Fixture::new(&[("a.md", "one")]);
+    let (ws, cx, script) = open(cx, &fixture, on());
+    command(cx, "Agent: Open");
+    click(cx, "agent-head-more");
+    assert!(cx.debug_bounds(selector("agent-menu-summarize")).is_none(), "no turn yet");
+    click(cx, "agent-head-more");
+    ask(cx, "Read a");
+    click(cx, "agent-head-more");
+    assert!(cx.debug_bounds(selector("agent-menu-summarize")).is_none(), "not while a turn runs");
+    click(cx, "agent-head-more");
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    click(cx, "agent-head-more");
+    click(cx, "agent-menu-summarize");
+    assert!(!cx.read(|app| ws.read(app).agent_menu_open_for_test()));
+    let turns = |cx: &VisualTestContext| {
+        cx.read(|app| {
+            let view = ws.read(app).agent_views_for_test()[0].clone();
+            let conversation = view.read(app).conversation();
+            conversation.turns.iter().map(|turn| (turn.message.clone(), turn.end.is_none())).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(turns(cx), [("Read a".to_owned(), false), (String::new(), true)], "a turn without a message");
+    assert_eq!(script.starts.get(), 1, "the same process");
+    script.send(Event::TurnEnded(TurnEnd::Done));
+    repaint(cx);
+    bounds(cx, "agent-summarized-1");
+
+    // The tab has the same menu.
+    command(cx, "Agent: Open conversation in a tab");
+    repaint(cx);
+    click(cx, "agent-tab-head-more");
+    click(cx, "agent-menu-summarize");
+    assert_eq!(turns(cx).len(), 3, "summarized from the tab");
 }
 
 /// Turn 1 makes `c.md`; turn 2 changes it by a command.

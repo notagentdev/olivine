@@ -12,10 +12,11 @@ workspace = true
 async-channel = "2.5"
 gpui.workspace = true
 olivin-agents.workspace = true
+olivin-core.workspace = true
 olivin-editor.workspace = true
 olivin-ui.workspace = true
 
 [dev-dependencies]
-olivin-core.workspace = true
+tempfile = "3"
 serde_json.workspace = true
 gpui = { workspace = true, features = ["test-support"] }

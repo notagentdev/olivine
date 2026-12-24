@@ -4,20 +4,22 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_channel::Receiver;
 use gpui::{
     AnyElement, App, ClickEvent, Context, Corner, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
     FontWeight, Hsla, IntoElement, KeyDownEvent, ListAlignment, ListHorizontalSizingBehavior, ListOffset, ListState,
-    MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle, Window,
-    anchored, canvas, deferred, div, list, point, prelude::*, px, relative, uniform_list,
+    MouseButton, MouseDownEvent, ScrollHandle, ScrollStrategy, SharedString, Stateful, Task, UniformListScrollHandle,
+    Window, anchored, canvas, deferred, div, list, point, prelude::*, px, relative, uniform_list,
 };
 use olivin_agents::{
-    AgentError, AgentKind, Answer, Ask, Attached, Change, Conversation, DiffLine, Doing, Event, Model, Now, Rights,
-    Session, StartOptions, Step, StepKind, Turn, TurnEnd, diff, summary,
+    AgentError, AgentKind, Answer, Ask, Attached, Change, Command, Conversation, DiffLine, Doing, Event, Image, Model,
+    Now, Rights, Session, StartOptions, Step, StepKind, Turn, TurnEnd, diff, summary,
 };
-use olivin_editor::{Editor, EditorEvent, Mode};
+use olivin_core::VaultPath;
+use olivin_editor::{Attachment, Editor, EditorEvent, Mode};
 use olivin_ui::{
     FONT_TEXT, FONT_UI_SMALL, FONT_UI_SMALLER, Hue, IconName, RADIUS_L, RADIUS_M, RADIUS_S, icon, theme, tooltip,
 };
@@ -77,6 +79,10 @@ const FRAME: Duration = Duration::from_millis(125);
 /// The line height of a command and its output.
 const OUTPUT_LINE: f32 = 17.;
 const OUTPUT_HEIGHT: f32 = 240.;
+/// The most a picture that goes along may have, in bytes.
+const PICTURE_MAX: u64 = 5 * 1024 * 1024;
+const REFUSED: &str =
+    "Only PNG, JPEG, GIF and WebP pictures of 5 MB at most, and notes and folders of the vault, go along";
 const MONOSPACE: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else if cfg!(target_os = "windows") {
@@ -90,6 +96,15 @@ enum Menu {
     Agent,
     Model,
     Rights,
+}
+
+/// A key on the open list of commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListKey {
+    Up,
+    Down,
+    /// Tab and Enter: the chosen command goes into the input.
+    Take,
 }
 
 /// How the last row of the input shows its menus at the width it has.
@@ -177,6 +192,17 @@ pub struct AgentView {
     worked: HashMap<usize, Rc<Worked>>,
     /// The counts and diff of the request in the approval bar, by its id.
     asked: Option<(String, Rc<Worked>)>,
+    /// Pictures, notes and folders the user pasted or dropped for the next message.
+    added: Vec<Attached>,
+    /// Why a pasted or dropped file does not go along.
+    notice: Option<String>,
+    /// The turn during which the program could not take a message into it.
+    steer_refused: Option<usize>,
+    /// The chosen entry of the list of commands, among those that fit.
+    command_pick: usize,
+    /// Escape closed the list of commands until the input changes.
+    commands_closed: bool,
+    commands_scroll: ScrollHandle,
 }
 
 impl EventEmitter<AgentViewEvent> for AgentView {}
@@ -195,10 +221,15 @@ impl AgentView {
             editor.set_bare(true, cx);
             editor
         });
-        cx.subscribe(&input, |_, _, event, cx| {
-            if matches!(event, EditorEvent::Changed) {
+        cx.subscribe(&input, |this, _, event, cx| match event {
+            EditorEvent::Changed => {
+                this.commands_closed = false;
+                this.command_pick = 0;
                 cx.notify();
             }
+            EditorEvent::Pasted(attachment) => this.paste_picture(attachment, cx),
+            EditorEvent::Dropped(paths) => this.drop_files(paths.clone(), cx),
+            _ => {}
         })
         .detach();
         let count = conversation.turns.len() * 2;
@@ -233,6 +264,12 @@ impl AgentView {
             last_note: None,
             worked: HashMap::new(),
             asked: None,
+            added: Vec::new(),
+            notice: None,
+            steer_refused: None,
+            command_pick: 0,
+            commands_closed: false,
+            commands_scroll: ScrollHandle::new(),
         }
     }
 
@@ -249,13 +286,187 @@ impl AgentView {
         }
     }
 
-    /// The chips: what may go along, without those the user took away and the note of the message before.
+    /// The chips: what may go along, without those the user took away and the note of the message before, then
+    /// what the user pasted or dropped.
     fn chips(&self) -> Vec<Attached> {
         self.context
             .iter()
             .filter(|part| !self.removed.contains(part) && self.last_note.as_ref() != Some(*part))
+            .chain(&self.added)
             .cloned()
             .collect()
+    }
+
+    /// A pasted picture is written below `Host::data`, off the main thread, and goes along as a chip.
+    fn paste_picture(&mut self, attachment: &Attachment, cx: &mut Context<Self>) {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let name = Path::new(&attachment.name);
+        let extension = name.extension().map(|ext| ext.to_string_lossy().to_lowercase());
+        let (Some(extension), Some(_)) = (extension, picture_mime(name)) else { return self.refuse(cx) };
+        if attachment.bytes.len() as u64 > PICTURE_MAX {
+            return self.refuse(cx);
+        }
+        let folder = self.host.data.join("pictures");
+        let file = folder.join(format!("{}-{}.{extension}", now(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let bytes = attachment.bytes.clone();
+        let write = cx.background_executor().spawn(async move {
+            std::fs::create_dir_all(&folder).and_then(|()| std::fs::write(&file, bytes)).map(|()| file)
+        });
+        cx.spawn(async move |view, cx| {
+            let written = write.await;
+            let _ = view.update(cx, |view, cx| match written {
+                Ok(file) => view.add(vec![Attached::Image(file)], false, cx),
+                Err(error) => {
+                    view.notice = Some(format!("The picture could not be saved: {error}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Dropped pictures go along, and notes and folders of the vault; they are looked at off the main thread.
+    fn drop_files(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let folder = self.host.folder.clone();
+        let look = cx.background_executor().spawn(async move {
+            let mut parts = Vec::new();
+            let mut refused = false;
+            for path in paths {
+                match dropped(&path, &folder) {
+                    Some(part) => parts.push(part),
+                    None => refused = true,
+                }
+            }
+            (parts, refused)
+        });
+        cx.spawn(async move |view, cx| {
+            let (parts, refused) = look.await;
+            let _ = view.update(cx, |view, cx| view.add(parts, refused, cx));
+        })
+        .detach();
+    }
+
+    fn add(&mut self, parts: Vec<Attached>, refused: bool, cx: &mut Context<Self>) {
+        for part in parts {
+            if !self.added.contains(&part) {
+                self.added.push(part);
+            }
+        }
+        self.notice = refused.then(|| REFUSED.to_owned());
+        cx.notify();
+    }
+
+    fn refuse(&mut self, cx: &mut Context<Self>) {
+        self.notice = Some(REFUSED.to_owned());
+        cx.notify();
+    }
+
+    /// Summarizes the conversation in a turn without a message: only between two turns, after the first.
+    pub fn compact(&mut self, cx: &mut Context<Self>) {
+        if !self.can_compact() || !self.conversation.compact() {
+            return;
+        }
+        let started = if self.session.is_none() { self.start(cx) } else { Ok(()) };
+        let sent = started.and_then(|()| self.session.as_ref().map_or(Err(AgentError::Closed), Session::compact));
+        if let Err(error) = sent {
+            self.fail(error, cx);
+        }
+        self.follow = true;
+        self.sync_list();
+        cx.emit(AgentViewEvent::Changed);
+        cx.notify();
+    }
+
+    /// No turn runs and the conversation has one: it can be summarized.
+    pub fn can_compact(&self) -> bool {
+        !self.conversation.running() && !self.conversation.turns.is_empty()
+    }
+
+    /// The app undid files of `turn`: its row says "Undone".
+    pub fn undone(&mut self, turn: usize, cx: &mut Context<Self>) {
+        if let Some(turn) = self.conversation.turns.get_mut(turn) {
+            turn.undone = true;
+            cx.emit(AgentViewEvent::Changed);
+            cx.notify();
+        }
+    }
+
+    /// A waiting message goes into the running turn, after `BeforeSend`, as a message does.
+    fn steer(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(text) = self.conversation.queued_text(index) else { return };
+        cx.emit(AgentViewEvent::BeforeSend);
+        let view = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = view.update(cx, |view, cx| {
+                let taken = view.conversation.running()
+                    && view.session.as_ref().is_some_and(|session| session.steer(&text).unwrap_or(false));
+                view.steered(index, taken, cx);
+            });
+        });
+    }
+
+    /// `taken`: the message leaves the queue and stands under the message of the turn; else a sentence says that it
+    /// waits for the end of the turn.
+    fn steered(&mut self, index: usize, taken: bool, cx: &mut Context<Self>) {
+        if taken {
+            if let Some(message) = self.conversation.unqueue(index) {
+                self.conversation.steered(message);
+            }
+            cx.emit(AgentViewEvent::Changed);
+        } else if self.conversation.running() {
+            self.steer_refused = self.conversation.turns.len().checked_sub(1);
+        }
+        cx.notify();
+    }
+
+    fn set_effort(&mut self, effort: Option<String>, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            let _ = session.set_effort(effort.as_deref());
+        }
+        self.conversation.effort = effort;
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// The commands that fit the input, by their index: while it is "/" and a word, those whose name starts with
+    /// the word first, then those that hold it. Empty: no list.
+    fn command_matches(&self, cx: &App) -> Vec<usize> {
+        if self.commands_closed {
+            return Vec::new();
+        }
+        matching(&self.conversation.commands, self.input.read(cx).text())
+    }
+
+    /// Up, Down, Tab and Enter while the list of commands is open act on the list; `false`: it is not open.
+    fn command_key(&mut self, key: ListKey, window: &Window, cx: &mut Context<Self>) -> bool {
+        if !self.input.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let matches = self.command_matches(cx);
+        let Some(last) = matches.len().checked_sub(1) else { return false };
+        let pick = self.command_pick.min(last);
+        match key {
+            ListKey::Up => self.command_pick = pick.checked_sub(1).unwrap_or(last),
+            ListKey::Down => self.command_pick = if pick == last { 0 } else { pick + 1 },
+            ListKey::Take => {
+                if let Some(&command) = matches.get(pick) {
+                    self.take_command(command, cx);
+                }
+            }
+        }
+        self.commands_scroll.scroll_to_item(self.command_pick);
+        cx.notify();
+        true
+    }
+
+    /// "/name " goes into the input.
+    fn take_command(&mut self, command: usize, cx: &mut Context<Self>) {
+        let Some(name) = self.conversation.commands.get(command).map(|command| command.name.clone()) else { return };
+        self.input.update(cx, |input, cx| {
+            input.set_text(String::new(), cx);
+            input.insert(&format!("/{name} "), cx);
+        });
+        cx.notify();
     }
 
     /// Ends the process; open requests are denied. The conversation stays.
@@ -328,8 +539,15 @@ impl AgentView {
         }
         self.input.update(cx, |input, cx| input.set_text(String::new(), cx));
         let attached = self.chips();
-        self.last_note = attached.iter().find(|part| matches!(part, Attached::Note(_))).cloned();
-        self.removed.clear();
+        if self.conversation.is_command(&text) {
+            // A command takes only its pictures: notes, lines and folders stay for the next message.
+            self.added.retain(|part| !matches!(part, Attached::Image(_)));
+        } else {
+            self.last_note = attached.iter().find(|part| matches!(part, Attached::Note(_))).cloned();
+            self.removed.clear();
+            self.added.clear();
+        }
+        self.notice = None;
         self.follow = true;
         if let Some(text) = self.conversation.ask(text, attached) {
             self.dispatch(text, cx);
@@ -348,22 +566,48 @@ impl AgentView {
         });
     }
 
+    /// The text of the turn that began last; its pictures are read off the main thread first.
     fn transmit(&mut self, text: String, cx: &mut Context<Self>) {
         if self.session.is_none()
             && let Err(error) = self.start(cx)
         {
-            self.conversation.apply(Event::TurnEnded(TurnEnd::Failed(error.to_string())));
-            cx.emit(AgentViewEvent::Changed);
-            cx.notify();
+            return self.fail(error, cx);
+        }
+        let pictures = self.conversation.turns.last().map(|turn| turn.images.clone()).unwrap_or_default();
+        if pictures.is_empty() {
+            let sent = self.session.as_ref().map(|session| session.send(&text));
+            if let Some(Err(error)) = sent {
+                self.fail(error, cx);
+            }
             return;
         }
-        if let Some(session) = &self.session
-            && session.send(&text).is_err()
-        {
+        let read = cx.background_executor().spawn(async move { pictures.into_iter().map(read_picture).collect() });
+        cx.spawn(async move |view, cx| {
+            let images: Result<Vec<Image>, String> = read.await;
+            let _ = view.update(cx, |view, cx| {
+                let sent = match images {
+                    Ok(images) => view
+                        .session
+                        .as_ref()
+                        .map_or(Err(AgentError::Closed), |session| session.send_with(&text, &images)),
+                    Err(sentence) => Err(AgentError::Io(sentence)),
+                };
+                if let Err(error) = sent {
+                    view.fail(error, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The turn fails with `error`; a closed process is started again with the next message.
+    fn fail(&mut self, error: AgentError, cx: &mut Context<Self>) {
+        if error == AgentError::Closed {
             self.session = None;
-            self.conversation.apply(Event::TurnEnded(TurnEnd::Failed(AgentError::Closed.to_string())));
-            cx.notify();
         }
+        self.conversation.apply(Event::TurnEnded(TurnEnd::Failed(error.to_string())));
+        cx.emit(AgentViewEvent::Changed);
+        cx.notify();
     }
 
     fn start(&mut self, cx: &mut Context<Self>) -> Result<(), AgentError> {
@@ -410,6 +654,15 @@ impl AgentView {
                     changed = true;
                 }
                 Event::TurnEnded(_) => changed = true,
+                // A model without the chosen level goes back to the program's own choice.
+                Event::Efforts(efforts) => {
+                    if self.conversation.effort.as_ref().is_some_and(|effort| !efforts.contains(effort)) {
+                        self.conversation.effort = None;
+                        if let Some(session) = &self.session {
+                            let _ = session.set_effort(None);
+                        }
+                    }
+                }
                 _ => {}
             }
             if let Some(next) = self.conversation.apply(event) {
@@ -508,6 +761,9 @@ impl AgentView {
             self.conversation.kind = kind;
             self.conversation.models = self.known_models();
             self.conversation.model = None;
+            self.conversation.effort = None;
+            self.conversation.efforts.clear();
+            self.conversation.commands.clear();
         }
         cx.notify();
     }
@@ -628,6 +884,64 @@ fn crumbs(path: &Path, folders: &Places) -> String {
     }
 }
 
+/// The type of a picture that may go along, by its extension.
+fn picture_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        _ => None,
+    }
+}
+
+/// What a dropped file is as a chip: a picture of 5 MB at most, a note or a folder of the vault. Blocks.
+fn dropped(path: &Path, folder: &Path) -> Option<Attached> {
+    if picture_mime(path).is_some() {
+        let size = std::fs::metadata(path).ok().filter(|meta| meta.is_file())?.len();
+        return (size <= PICTURE_MAX).then(|| Attached::Image(path.to_path_buf()));
+    }
+    let inside = olivin_agents::relative(path, folder).ok()?;
+    let vault = VaultPath::from_fs(folder, &folder.join(inside))?;
+    if path.is_dir() {
+        Some(Attached::Folder(vault))
+    } else {
+        path.extension().is_some_and(|ext| ext == "md").then_some(Attached::Note(vault))
+    }
+}
+
+/// The bytes of a picture that goes along. Blocks.
+fn read_picture(path: PathBuf) -> Result<Image, String> {
+    let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mime = picture_mime(&path).ok_or_else(|| format!("{name} is no PNG, JPEG, GIF or WebP picture"))?;
+    let bytes = std::fs::read(&path).map_err(|error| format!("{name} could not be read: {error}"))?;
+    if bytes.len() as u64 > PICTURE_MAX {
+        return Err(format!("{name} is larger than 5 MB"));
+    }
+    Ok(Image { path, mime, bytes })
+}
+
+/// The commands that fit `text`, "/" and a word, by their index: names that start with the word first, then names
+/// that hold it. Empty after the first space.
+fn matching(commands: &[Command], text: &str) -> Vec<usize> {
+    let Some(word) = text.strip_prefix('/') else { return Vec::new() };
+    if word.contains(char::is_whitespace) {
+        return Vec::new();
+    }
+    let word = word.to_lowercase();
+    let names: Vec<String> = commands.iter().map(|command| command.name.to_lowercase()).collect();
+    let starts = names.iter().enumerate().filter(|(_, name)| name.starts_with(&word)).map(|(at, _)| at);
+    let holds =
+        names.iter().enumerate().filter(|(_, name)| !name.starts_with(&word) && name.contains(&word)).map(|(at, _)| at);
+    starts.chain(holds).collect()
+}
+
+/// "high" → "High".
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+}
+
 fn step_icon(step: &StepKind) -> IconName {
     match step {
         StepKind::Read(_) => IconName::FileText,
@@ -667,6 +981,10 @@ fn now_label(turn: &Turn, agent: &str, folders: &Places) -> Option<(String, Opti
     Some(match turn.now()? {
         Now::You => ("Waiting for you".to_owned(), None),
         Now::Step(step) => (step_label(&step.step, folders, true), None),
+        // A turn without a message summarizes the conversation.
+        Now::Doing(doing) if turn.message.is_empty() && !matches!(doing, Doing::Retry { .. }) => {
+            ("Summarizing the conversation".to_owned(), None)
+        }
         Now::Doing(doing) => match doing {
             Doing::Waiting => (format!("Waiting for {agent}"), None),
             Doing::Thinking => ("Thinking".to_owned(), None),
@@ -721,6 +1039,18 @@ fn row_form(width: f32, menus: [f32; 3], has_percent: bool) -> (RowForm, bool) {
     } else {
         (RowForm::Icons, width - right >= 13. * menus.len() as f32 + gaps + percent)
     }
+}
+
+/// `row_form`, and whether the level of thinking, `level` wide, stands behind the model's name: it goes first when
+/// the row gets narrow, before the names shorten.
+fn row_layout(width: f32, menus: [f32; 3], level: f32, has_percent: bool) -> (RowForm, bool, bool) {
+    let [agent, model, rights] = menus;
+    let (form, percent) = row_form(width, [agent, model + level, rights], has_percent);
+    if level > 0. && form == RowForm::Full {
+        return (form, percent, true);
+    }
+    let (form, percent) = row_form(width, menus, has_percent);
+    (form, percent, false)
 }
 
 /// Three dots of 5 that swell one after the other. Drawn from the time, at the pace of `AgentView::tick`: an animation
@@ -831,6 +1161,23 @@ fn diff_block(path: &Path, lines: &[DiffLine], folders: &Places, cx: &App) -> Di
         })))
 }
 
+/// A chip of 22: its icon and its name.
+fn chip(key: String, glyph: IconName, name: String, cx: &App) -> Stateful<Div> {
+    let t = theme(cx);
+    named(div(), key)
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .h(px(22.))
+        .px(px(7.))
+        .rounded(RADIUS_S)
+        .bg(t.control)
+        .text_size(FONT_UI_SMALLER)
+        .text_color(t.text_muted)
+        .child(icon(glyph).size(px(12.)).text_color(t.text_muted))
+        .child(name)
+}
+
 fn counts_label(added: usize, removed: usize, cx: &App) -> Div {
     let t = theme(cx);
     div()
@@ -841,28 +1188,53 @@ fn counts_label(added: usize, removed: usize, cx: &App) -> Div {
 }
 
 impl AgentView {
-    fn user_message(&self, turn: &Turn, cx: &App) -> AnyElement {
+    /// The message, its pictures as chips under it, then what the user sent into the running turn.
+    fn user_message(&self, index: usize, turn: &Turn, cx: &App) -> AnyElement {
         let t = theme(cx);
+        let bubble = |key: String| {
+            named(div(), key)
+                .max_w(relative(0.84))
+                .bg(t.control)
+                .rounded(RADIUS_L)
+                .px(px(13.))
+                .py(px(9.))
+                .text_size(px(14.))
+        };
+        let pictures: Vec<String> = turn
+            .images
+            .iter()
+            .map(|path| path.file_name().unwrap_or_default().to_string_lossy().into_owned())
+            .collect();
+        let names: Vec<&str> =
+            turn.attached.iter().filter(|name| !pictures.contains(name)).map(String::as_str).collect();
         div()
             .flex()
-            .justify_end()
-            .child(
-                div()
-                    .max_w(relative(0.84))
-                    .bg(t.control)
-                    .rounded(RADIUS_L)
-                    .px(px(13.))
-                    .py(px(9.))
-                    .text_size(px(14.))
-                    .when(!turn.attached.is_empty(), |bubble| {
-                        bubble.child(
-                            div()
-                                .text_size(FONT_UI_SMALLER)
-                                .text_color(t.text_muted)
-                                .child(turn.attached.join(" \u{b7} ")),
-                        )
-                    })
-                    .child(turn.message.clone()),
+            .flex_col()
+            .items_end()
+            .gap(px(6.))
+            .when(!turn.message.is_empty(), |column| {
+                column.child(
+                    bubble(format!("agent-message-{index}"))
+                        .when(!names.is_empty(), |bubble| {
+                            bubble.child(
+                                div().text_size(FONT_UI_SMALLER).text_color(t.text_muted).child(names.join(" \u{b7} ")),
+                            )
+                        })
+                        .child(turn.message.clone()),
+                )
+            })
+            .when(!pictures.is_empty(), |column| {
+                column.child(div().flex().flex_wrap().justify_end().gap(px(6.)).children(
+                    pictures.iter().enumerate().map(|(at, name)| {
+                        chip(format!("agent-picture-{index}-{at}"), IconName::FileMedia, name.clone(), cx)
+                    }),
+                ))
+            })
+            .children(
+                turn.steered
+                    .iter()
+                    .enumerate()
+                    .map(|(at, text)| bubble(format!("agent-steered-{index}-{at}")).child(text.clone())),
             )
             .into_any_element()
     }
@@ -970,6 +1342,7 @@ impl AgentView {
         let Some(turn) = self.conversation.turns.get(index) else { return div().into_any_element() };
         let folders = &self.folders;
         let running = turn.end.is_none();
+        let compaction = turn.message.is_empty();
         let open = running || self.open_steps.contains(&index);
         let waiting: Vec<&str> = turn.requests.iter().filter_map(|request| request.step.as_deref()).collect();
         let width = self.width.get() - 2. * 13. - 2. * 14.;
@@ -1049,7 +1422,7 @@ impl AgentView {
             .bg(t.background)
             .overflow_hidden()
             .text_size(FONT_UI_SMALL)
-            .when(!running || !turn.steps.is_empty(), |card| card.child(head))
+            .when((!running && !compaction) || !turn.steps.is_empty(), |card| card.child(head))
             .when(open && !turn.steps.is_empty(), |card| card.child(steps));
         if let Some(reader) = reader {
             let estimate = lines_of(&turn.text, width) as f32 * ANSWER_LINE;
@@ -1113,6 +1486,19 @@ impl AgentView {
             Some(TurnEnd::Stopped) => {
                 card = card.child(div().px(px(13.)).pb(px(12.)).text_color(t.text_faint).child("Stopped"));
             }
+            Some(TurnEnd::Done) if compaction => {
+                card = card.child(
+                    named(div(), format!("agent-summarized-{index}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(13.))
+                        .py(px(9.))
+                        .text_color(t.text_muted)
+                        .child(div().flex_1().min_w(px(0.)).truncate().child("Conversation summarized"))
+                        .child(div().flex_none().child(duration(turn.seconds))),
+                );
+            }
             _ => {}
         }
         if let Some(worked) = worked {
@@ -1140,14 +1526,8 @@ impl AgentView {
                 row.child(div().flex_none().text_color(t.text_muted).child("Undone"))
             } else {
                 row.child(button(format!("agent-undo-{index}"), "Undo", t.control, t.text).on_click(cx.listener(
-                    move |this, _: &ClickEvent, _, cx| {
-                        if let Some(turn) = this.conversation.turns.get_mut(index) {
-                            turn.undone = true;
-                        }
-                        cx.emit(AgentViewEvent::Undo { turn: index });
-                        cx.emit(AgentViewEvent::Changed);
-                        cx.notify();
-                    },
+                    // The row says "Undone" once the app could undo a file: `AgentView::undone`.
+                    move |_, _: &ClickEvent, _, cx| cx.emit(AgentViewEvent::Undo { turn: index }),
                 )))
             };
             row = row.child(
@@ -1183,7 +1563,9 @@ impl AgentView {
         let turn = index / 2;
         let content = if index.is_multiple_of(2) {
             match self.conversation.turns.get(turn) {
-                Some(turn) => self.user_message(turn, cx),
+                // A summary of the conversation has no message above its card.
+                Some(of) if of.message.is_empty() && of.steered.is_empty() => return div().into_any_element(),
+                Some(of) => self.user_message(turn, of, cx),
                 None => div().into_any_element(),
             }
         } else {
@@ -1407,7 +1789,13 @@ impl AgentView {
 
     fn queue(&self, cx: &Context<Self>) -> Div {
         let t = theme(cx);
-        div().flex().flex_col().children(self.conversation.queue.iter().enumerate().map(|(index, queued)| {
+        let running = self.conversation.running();
+        let refused = running
+            && self.steer_refused.is_some()
+            && self.steer_refused == self.conversation.turns.len().checked_sub(1);
+        let rows = self.conversation.queue.iter().enumerate().map(|(index, queued)| {
+            // A message with pictures cannot go into a running turn.
+            let steer = running && !queued.attached.iter().any(|part| matches!(part, Attached::Image(_)));
             div()
                 .flex()
                 .items_center()
@@ -1423,6 +1811,16 @@ impl AgentView {
                         .truncate()
                         .child(queued.message.lines().next().unwrap_or_default().to_owned()),
                 )
+                .when(steer, |row| {
+                    row.child(
+                        named(div(), format!("agent-steer-{index}"))
+                            .flex_none()
+                            .cursor_pointer()
+                            .child(icon(IconName::ArrowUp).size(px(12.)).text_color(t.text_muted))
+                            .tooltip(tooltip("Send now"))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.steer(index, cx))),
+                    )
+                })
                 .child(
                     named(div(), format!("agent-unqueue-{index}"))
                         .flex_none()
@@ -1433,7 +1831,17 @@ impl AgentView {
                             cx.notify();
                         })),
                 )
-        }))
+        });
+        div().flex().flex_col().children(rows).when(refused, |queue| {
+            queue.child(
+                named(div(), "agent-steer-refused")
+                    .px(px(13.))
+                    .pb(px(4.))
+                    .text_size(FONT_UI_SMALLER)
+                    .text_color(t.text_faint)
+                    .child(format!("{} takes it after this turn", self.conversation.kind.name())),
+            )
+        })
     }
 
     fn composer(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -1474,7 +1882,10 @@ impl AgentView {
                                     .group_hover(group, |style| style.text_color(t.text_muted)),
                             )
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                this.removed.push(taken.clone());
+                                match this.added.iter().position(|part| *part == taken) {
+                                    Some(at) => drop(this.added.remove(at)),
+                                    None => this.removed.push(taken.clone()),
+                                }
                                 cx.notify();
                             })),
                     )
@@ -1519,6 +1930,7 @@ impl AgentView {
                 .find(|model| model.id == *id)
                 .map_or_else(|| id.clone(), |model| model.name.clone()),
         };
+        let effort = self.conversation.effort.as_deref().map(capitalized);
         let chevron_icon = || icon(IconName::ChevronDown).size(px(10.)).text_color(t.text_faint);
         let choosing_agent = self.conversation.turns.is_empty() && self.host.agents.len() > 1;
         let send = named(div(), "agent-send")
@@ -1544,17 +1956,17 @@ impl AgentView {
             }));
         let agent = self.conversation.kind.name();
         let rights = self.conversation.rights.name();
-        let (form, percent) = row_form(
-            self.column() - 2. - 2. * 12.,
-            [
-                text_width(agent) + if choosing_agent { 15. } else { 0. },
-                text_width(&model_name) + 15.,
-                13. + 5. + text_width(rights) + 15.,
-            ],
-            self.conversation.context.is_some(),
-        );
-        // One menu of the row in its form: its icon, its name, its chevron.
-        let part = |part: Stateful<Div>, glyph: Option<IconName>, name: &str, chevron: bool| {
+        let row_width = self.column() - 2. - 2. * 12.;
+        let widths = [
+            text_width(agent) + if choosing_agent { 15. } else { 0. },
+            text_width(&model_name) + 15.,
+            13. + 5. + text_width(rights) + 15.,
+        ];
+        let level = effort.as_deref().map_or(0., |effort| 5. + text_width(effort));
+        let (form, percent, with_level) = row_layout(row_width, widths, level, self.conversation.context.is_some());
+        let effort = effort.filter(|_| with_level);
+        // One menu of the row in its form: its icon, its name, a faint word after it, its chevron.
+        let part = |part: Stateful<Div>, glyph: Option<IconName>, name: &str, faint: Option<&str>, chevron: bool| {
             let name = SharedString::from(name.to_owned());
             if form == RowForm::Icons {
                 let glyph = glyph.unwrap_or(IconName::Robot);
@@ -1567,6 +1979,9 @@ impl AgentView {
                 .flex_shrink()
                 .when_some(glyph, |part, glyph| part.child(icon(glyph).size(px(13.)).text_color(t.text_muted)))
                 .child(div().min_w(px(0.)).truncate().child(name))
+                .when_some(faint.map(str::to_owned), |part, faint| {
+                    part.child(named(div(), "agent-model-level").flex_none().text_color(t.text_faint).child(faint))
+                })
                 .when(chevron, |part| part.child(chevron_icon()))
         };
         let kind = if choosing_agent {
@@ -1580,14 +1995,15 @@ impl AgentView {
             .min_w(px(0.))
             .items_center()
             .gap(px(14.))
-            .child(part(kind.text_color(t.text), None, agent, choosing_agent))
+            .child(part(kind.text_color(t.text), None, agent, None, choosing_agent))
             .child(part(
                 self.menu_button("agent-model", Menu::Model, cx),
                 (form == RowForm::Icons).then_some(IconName::Chip),
                 &model_name,
+                effort.as_deref(),
                 true,
             ))
-            .child(part(self.menu_button("agent-rights", Menu::Rights, cx), Some(IconName::Lock), rights, true));
+            .child(part(self.menu_button("agent-rights", Menu::Rights, cx), Some(IconName::Lock), rights, None, true));
         let row = div()
             .flex()
             .items_center()
@@ -1611,9 +2027,71 @@ impl AgentView {
             .py(px(10.))
             .flex()
             .flex_col()
+            .children(self.command_list(cx))
+            .when_some(self.notice.clone(), |composer, notice| {
+                composer.child(
+                    named(div(), "agent-attach-notice")
+                        .pb(px(4.))
+                        .text_size(FONT_UI_SMALLER)
+                        .text_color(t.text_muted)
+                        .child(notice),
+                )
+            })
             .when(!attached.is_empty(), |composer| composer.child(chips))
             .child(field)
             .child(row)
+    }
+
+    /// The commands that fit what is typed, over the input: name and description on one line, 320 high at most.
+    fn command_list(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let matches = self.command_matches(cx);
+        let last = matches.len().checked_sub(1)?;
+        let pick = self.command_pick.min(last);
+        let t = theme(cx);
+        let rows = matches.iter().enumerate().filter_map(|(at, &index)| {
+            let command = self.conversation.commands.get(index)?;
+            Some(
+                named(div(), format!("agent-command-{at}"))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(26.))
+                    .px(px(8.))
+                    .rounded(RADIUS_S)
+                    .whitespace_nowrap()
+                    .cursor_pointer()
+                    .when(at == pick, |row| row.bg(t.surface_hover))
+                    .hover(|row| row.bg(t.surface_hover))
+                    .child(div().flex_none().text_color(t.text).child(format!("/{}", command.name)))
+                    .child(div().min_w(px(0.)).truncate().text_color(t.text_muted).child(command.description.clone()))
+                    .on_mouse_down(MouseButton::Left, keep_focus)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.take_command(index, cx))),
+            )
+        });
+        let list = named(div(), "agent-commands")
+            .w(px(self.column()))
+            .max_h(px(MENU_HEIGHT))
+            .overflow_y_scroll()
+            .track_scroll(&self.commands_scroll)
+            .flex()
+            .flex_col()
+            .p(px(4.))
+            .rounded(RADIUS_M)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.surface)
+            .shadow_lg()
+            .occlude()
+            .text_size(FONT_UI_SMALL)
+            .children(rows);
+        // Above the input's top left corner, moved back into the window where it would leave it.
+        let anchored = anchored()
+            .anchor(Corner::BottomLeft)
+            .offset(point(px(-13.), px(-16.)))
+            .snap_to_window_with_margin(px(8.))
+            .child(list);
+        Some(div().absolute().top_0().left_0().child(deferred(anchored).with_priority(2)).into_any_element())
     }
 
     /// A button of the last row that opens `menu`; the open menu stands above it.
@@ -1710,6 +2188,35 @@ impl AgentView {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.set_model(Some(id.clone()), cx))),
                     );
                 }
+                if !self.conversation.efforts.is_empty() {
+                    items = items.child(
+                        named(div(), "agent-thinking")
+                            .mt(px(4.))
+                            .pt(px(4.))
+                            .px(px(8.))
+                            .h(px(26.))
+                            .flex()
+                            .items_center()
+                            .border_t_1()
+                            .border_color(t.border)
+                            .text_size(FONT_UI_SMALLER)
+                            .text_color(t.text_faint)
+                            .child("Thinking"),
+                    );
+                    items = items.child(
+                        entry("agent-effort-default".into(), "Default".into(), self.conversation.effort.is_none())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_effort(None, cx))),
+                    );
+                    for (index, effort) in self.conversation.efforts.iter().enumerate() {
+                        let chosen = self.conversation.effort.as_ref() == Some(effort);
+                        let effort = effort.clone();
+                        items = items.child(
+                            entry(format!("agent-effort-{index}"), capitalized(&effort), chosen).on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| this.set_effort(Some(effort.clone()), cx),
+                            )),
+                        );
+                    }
+                }
             }
         }
         // Above the button's top left corner, moved back into the window where it would leave it.
@@ -1768,9 +2275,26 @@ impl Render for AgentView {
             .flex_col()
             .text_color(text)
             .capture_action(cx.listener(|this, _: &olivin_editor::Enter, window, cx| {
-                if this.input.focus_handle(cx).is_focused(window) {
+                if this.command_key(ListKey::Take, window, cx) {
+                    cx.stop_propagation();
+                } else if this.input.focus_handle(cx).is_focused(window) {
                     cx.stop_propagation();
                     this.submit(cx);
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &olivin_editor::Tab, window, cx| {
+                if this.command_key(ListKey::Take, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &olivin_editor::Up, window, cx| {
+                if this.command_key(ListKey::Up, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &olivin_editor::Down, window, cx| {
+                if this.command_key(ListKey::Down, window, cx) {
+                    cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &olivin_editor::ShiftEnter, window, cx| {
@@ -1782,6 +2306,11 @@ impl Render for AgentView {
             .capture_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" {
                     if this.menu.take().is_some() {
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if !this.command_matches(cx).is_empty() {
+                        // It closes the list of commands and stops no turn.
+                        this.commands_closed = true;
                         cx.stop_propagation();
                         cx.notify();
                     } else if this.conversation.running() {
