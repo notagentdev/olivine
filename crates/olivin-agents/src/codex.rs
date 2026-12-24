@@ -268,10 +268,25 @@ impl Codex {
         let ask = match method {
             "item/commandExecution/requestApproval" => {
                 let reason = text(params, "reason");
-                match params.get("command").and_then(Value::as_str) {
-                    Some(command) => Ask::Run { command: unwrapped(command).to_owned(), note: reason },
-                    None => Ask::Other { name: "Command".to_owned(), detail: reason },
+                let host = params.pointer("/networkApprovalContext/host").and_then(Value::as_str);
+                match (host, params.get("command").and_then(Value::as_str)) {
+                    (Some(host), command) => {
+                        let lines = [host, command.unwrap_or_default(), &reason];
+                        let detail = lines.into_iter().filter(|line| !line.is_empty()).collect::<Vec<_>>().join("\n");
+                        Ask::Other { name: "the network".to_owned(), detail }
+                    }
+                    (None, Some(command)) => Ask::Run { command: unwrapped(command).to_owned(), note: reason },
+                    // Nobody can judge a command that is not named.
+                    (None, None) => {
+                        out.lines.push(json!({"id": id, "result": {"decision": "decline"}}).to_string());
+                        return;
+                    }
                 }
+            }
+            // Asks for a whole folder for the rest of the session: more than the change that is shown.
+            "item/fileChange/requestApproval" if params.get("grantRoot").is_some_and(|root| !root.is_null()) => {
+                out.lines.push(json!({"id": id, "result": {"decision": "decline"}}).to_string());
+                return;
             }
             "item/fileChange/requestApproval" => self.file_ask(step.as_deref().unwrap_or_default()),
             "item/tool/requestUserInput" => {
@@ -317,7 +332,7 @@ impl Codex {
         out.events.push(Event::Asks(Request { id: id_text(id), step, ask }));
     }
 
-    /// The change a file change item asks for: its only file, or the list of paths.
+    /// The change a file change item asks for: its only file, or every path with its diff.
     fn file_ask(&self, item: &str) -> Ask {
         let files = self.changes.get(item).map(Vec::as_slice).unwrap_or_default();
         if let [file] = files
@@ -325,7 +340,11 @@ impl Codex {
         {
             return Ask::Change(change);
         }
-        let detail = files.iter().map(|file| file.path.display().to_string()).collect::<Vec<_>>().join("\n");
+        let one = |file: &File| {
+            let moved = file.moved.as_ref().map(|path| format!(" to {}", path.display())).unwrap_or_default();
+            format!("{} {}{moved}\n{}", file.kind, file.path.display(), file.diff.trim_end())
+        };
+        let detail = files.iter().map(one).collect::<Vec<_>>().join("\n\n");
         Ask::Other { name: "Change files".to_owned(), detail }
     }
 

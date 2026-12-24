@@ -160,7 +160,7 @@ fn the_recording_gives_the_expected_events() {
     assert_eq!(done("exec-id-13"), Some((false, None)), "declined");
     assert_eq!(done("exec-id-5"), Some((true, None)));
 
-    // Three files, one request: the list of paths; each file is a step with its own change.
+    // Three files, one request: every path with its diff; each file is a step with its own change.
     assert_eq!(step("exec-id-6"), Some(StepKind::Write("/vault/new.md".into())));
     assert_eq!(step("exec-id-6#1"), Some(StepKind::Edit("/vault/note.md".into())));
     assert_eq!(step("exec-id-6#2"), Some(StepKind::Edit("/vault/old.md".into())));
@@ -171,7 +171,8 @@ fn the_recording_gives_the_expected_events() {
             step: Some("exec-id-6".into()),
             ask: Ask::Other {
                 name: "Change files".into(),
-                detail: "/vault/new.md\n/vault/note.md\n/vault/old.md".into()
+                detail: "add /vault/new.md\na\nb\n\nupdate /vault/note.md\n@@ -2,2 +2,2 @@\n \n-One line.\n+1 line.\n\ndelete /vault/old.md\ngone"
+                    .into()
             },
         })
     );
@@ -433,6 +434,24 @@ fn every_other_request_is_refused_at_once() {
 }
 
 #[test]
+fn a_request_that_asks_for_more_than_it_shows_is_refused() {
+    let mut codex = ready();
+    for ask in [
+        r#"{"method":"item/fileChange/requestApproval","id":4,"params":{"itemId":"f","grantRoot":"/"}}"#,
+        r#"{"method":"item/commandExecution/requestApproval","id":4,"params":{"itemId":"c","command":null}}"#,
+    ] {
+        let (events, lines) = feed(&mut codex, ask);
+        assert!(events.is_empty(), "{ask}");
+        assert_eq!(lines, vec![json!({"id": 4, "result": {"decision": "decline"}})]);
+    }
+    let network = r#"{"method":"item/commandExecution/requestApproval","id":4,"params":{"itemId":"c","command":"curl x",
+        "networkApprovalContext":{"host":"example.com","protocol":"https"}}}"#;
+    let (events, _) = feed(&mut codex, network);
+    let ask = Ask::Other { name: "the network".into(), detail: "example.com\ncurl x".into() };
+    assert_eq!(events, vec![Event::Asks(Request { id: "4".into(), step: Some("c".into()), ask })]);
+}
+
+#[test]
 fn a_command_is_allowed_or_declined_and_only_allow_accepts() {
     let ask = r#"{"method":"item/commandExecution/requestApproval","id":5,"params":{"itemId":"c1","reason":"why","command":"/bin/bash -c 'ls -l'"}}"#;
     let mut codex = ready();
@@ -558,7 +577,7 @@ fn a_change_that_does_not_fit_asks_with_the_path() {
         vec![Event::Asks(Request {
             id: "1".into(),
             step: Some("f".into()),
-            ask: Ask::Other { name: "Change files".into(), detail: "/v/a.md".into() }
+            ask: Ask::Other { name: "Change files".into(), detail: "update /v/a.md\n@@ -1 +1 @@\n-old\n+new".into() }
         })]
     );
 }
