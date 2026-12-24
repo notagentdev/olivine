@@ -100,7 +100,7 @@ impl Driver for Claude {
 
     /// A turn of ours: `compact_boundary` and `status` come in it, its `result` ends it.
     fn compact(&mut self) -> Vec<String> {
-        vec![Claude::user(self, "/compact")]
+        vec![Claude::compact(self)]
     }
 
     fn files(&self, line: &Value) -> Vec<PathBuf> {

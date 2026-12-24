@@ -82,8 +82,10 @@ pub(crate) struct Claude {
     model_requests: HashSet<String>,
     /// A turn of ours runs: from a message until its `TurnEnded` went out.
     running: bool,
-    /// The `uuid`s of steered messages that no `result` named yet.
-    steered: Vec<String>,
+    /// The `uuid` and the text of steered messages that no `result` named yet.
+    steered: Vec<(String, String)>,
+    /// The names of the program's commands.
+    commands: HashSet<String>,
     /// A `result` came while a steered message was open: the program starts the next turn with it by itself,
     /// and that one ends our turn.
     held: bool,
@@ -110,7 +112,7 @@ impl Claude {
     pub(crate) fn user_with(&mut self, text: &str, images: &[Image]) -> String {
         self.interrupted = false;
         self.running = true;
-        message(text, images, None)
+        message(&self.told(text), images, None)
     }
 
     /// The same line as a message, with a `uuid`: the `result` that names it says it was read in the turn.
@@ -119,8 +121,20 @@ impl Claude {
             return None;
         }
         let id = uuid();
-        self.steered.push(id.clone());
-        Some(message(text, &[], Some(id)))
+        self.steered.push((id.clone(), text.to_owned()));
+        Some(message(&self.told(text), &[], Some(id)))
+    }
+
+    /// A message that begins with `/` and no known command gets a space in front, so it is text.
+    fn told(&self, text: &str) -> String {
+        let name = text.strip_prefix('/').map(|rest| rest.split_whitespace().next().unwrap_or_default());
+        if name.is_some_and(|name| !self.commands.contains(name)) { format!(" {text}") } else { text.to_owned() }
+    }
+
+    /// The steered messages the program will not read.
+    fn not_delivered(&mut self, events: &mut Vec<Event>) {
+        let lost = self.steered.drain(..);
+        events.extend(lost.map(|(_, text)| Event::Notice(format!("Not delivered (stopped): {text}"))));
     }
 
     pub(crate) fn set_effort(&mut self, effort: Option<&str>) -> String {
@@ -137,6 +151,12 @@ impl Claude {
         self.next += 1;
         let id = format!("olivine-{}", self.next);
         (id.clone(), line(json!({"type": "control_request", "request_id": id, "request": request})))
+    }
+
+    pub(crate) fn compact(&mut self) -> String {
+        self.interrupted = false;
+        self.running = true;
+        message("/compact", &[], None)
     }
 
     /// `cancel_queued`: a steered message that was not read yet does not start a turn after the stop.
@@ -335,7 +355,7 @@ impl Claude {
                         }
                     }
                     let commands = body.get("commands").and_then(Value::as_array).into_iter().flatten();
-                    let commands = commands
+                    let commands: Vec<Command> = commands
                         .map(|command| Command {
                             name: text(command, "name"),
                             description: text(command, "description"),
@@ -344,13 +364,15 @@ impl Claude {
                         .collect();
                     events.push(Event::Models(models));
                     events.push(self.efforts_now());
+                    self.commands = commands.iter().map(|command| command.name.clone()).collect();
                     events.push(Event::Commands(commands));
                 } else if self.model_requests.remove(&id) {
                     events.push(self.efforts_now());
                 } else if let Some(cancelled) = body.get("cancelled").and_then(Value::as_array) {
                     // The receipt of a stop: steered messages that will not run.
-                    self.steered.retain(|id| !cancelled.iter().any(|done| done.as_str() == Some(id)));
-                    if self.held && self.steered.is_empty() {
+                    let gone = |id: &str| cancelled.iter().any(|done| done.as_str() == Some(id));
+                    if self.held && self.steered.iter().all(|(id, _)| gone(id)) {
+                        self.not_delivered(&mut events);
                         self.held = false;
                         self.running = false;
                         self.interrupted = false;
@@ -375,7 +397,7 @@ impl Claude {
                 };
                 let mut answered = strings(object.get("user_message_uuids"));
                 answered.push(text(object, "user_message_uuid"));
-                self.steered.retain(|id| !answered.contains(id));
+                self.steered.retain(|(id, _)| !answered.contains(id));
                 self.interrupted = false;
                 self.had_text = false;
                 self.retrying = false;
@@ -383,7 +405,7 @@ impl Claude {
                 self.inputs.clear();
                 self.tools.clear();
                 if self.steered.is_empty() || end == TurnEnd::Stopped {
-                    self.steered.clear();
+                    self.not_delivered(&mut events);
                     self.held = false;
                     self.running = false;
                     events.push(Event::TurnEnded(end));

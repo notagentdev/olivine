@@ -910,7 +910,8 @@ fn a_steered_message_after_a_stop_is_cancelled() {
     assert_eq!(stop["request"], json!({"subtype": "interrupt", "cancel_queued": true}));
     let aborted =
         r#"{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming"}"#;
-    assert_eq!(claude.read(aborted, &read).0, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    let lost = |text: &str| Event::Notice(format!("Not delivered (stopped): {text}"));
+    assert_eq!(claude.read(aborted, &read).0, vec![lost("never"), Event::TurnEnded(TurnEnd::Stopped)]);
 
     // Stopped between the turn that ended and the one the program would start: the receipt ends it.
     claude.user("Again");
@@ -919,8 +920,22 @@ fn a_steered_message_after_a_stop_is_cancelled() {
     let stop = line_of(&claude.interrupt());
     let receipt = json!({"type": "control_response", "response": {"subtype": "success",
         "request_id": stop["request_id"], "response": {"still_queued": [], "cancelled": [uuid]}}});
-    assert_eq!(claude.read(&receipt.to_string(), &read).0, vec![Event::TurnEnded(TurnEnd::Stopped)]);
+    assert_eq!(claude.read(&receipt.to_string(), &read).0, vec![lost("later"), Event::TurnEnded(TurnEnd::Stopped)]);
     assert_eq!(claude.steer("no"), None);
+}
+
+#[test]
+fn only_a_known_command_goes_out_with_its_slash() {
+    let mut claude = Claude::default();
+    let answer = json!({"type": "control_response", "response": {"subtype": "success", "request_id": "init",
+        "response": {"models": [], "commands": [{"name": "review", "description": "Reviews"}]}}});
+    events_of(&mut claude, &answer.to_string());
+    for (typed, sent) in
+        [("/review this", "/review this"), ("/Users/a is a path", " /Users/a is a path"), ("a/b", "a/b")]
+    {
+        assert_eq!(line_of(&claude.user(typed))["message"]["content"][0]["text"], sent);
+        assert_eq!(line_of(&claude.steer(typed).unwrap())["message"]["content"][0]["text"], sent);
+    }
 }
 
 #[test]
