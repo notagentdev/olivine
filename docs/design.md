@@ -731,7 +731,8 @@ shorter than twice its height too, the others the card without the parts named h
 28, 150 wide, each with the shape as an outline of 20 by 14 in `text_muted` and its name; the chosen one has `Check`.
 While a shape is drawn: its outline, 2 in `accent` (c).
 
-**Whiteboard: mind maps.** The root is a pill with its fill in the colour at 20 % alpha instead of 7. The branches of
+**Whiteboard: mind maps.** The root is a pill with its fill in the colour at 20 % alpha instead of 7,
+`text_muted` when it has none. The branches of
 the root take the preset colours 1 to 6 in turn, and every card and link below a branch has its colour. A link of a
 branch has no arrowhead. The marks: circles of 18 view pixels at the outer side of a card, their middle 20 from it,
 border 1 and the sign in the colour of the card, fill `background`. "+" on the one selected card adds a card under it;

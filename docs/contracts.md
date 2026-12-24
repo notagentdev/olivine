@@ -6557,7 +6557,7 @@ editor keeps around it; `None` before the first frame.
 
 The file stays JSON Canvas 1.0. What the format does not have stands in fields of its own, which every other app keeps
 or ignores: `styleAttributes` with the names and values of the Obsidian plugin Advanced Canvas (`olivin_canvas::Shape`,
-`Dash`, `Way`), `olivinBranch` on a link, `olivinMindMap` and `olivinHidden` on a card.
+`Dash`, `Way`), `olivinBranch` on a link, `olivinMindMap`, `olivinFolded` and `olivinHidden` on a card.
 
 **Tools** (`olivin_whiteboard::Tool`): `Select` V, `Connector` L, `Shape(Shape)` S, `MindMap` M, `Pen` P,
 `Highlighter` H, `Eraser` E; the commands `canvas:tool-connector`, `canvas:tool-shape`, `canvas:tool-mind-map` beside
@@ -6587,9 +6587,12 @@ step. A shape keeps its text, colour and links. The tool remembers the last shap
 **Mind maps** (`olivin_canvas::mindmap`, no gpui):
 ```rust
 impl Edge { pub fn is_branch(&self) -> bool; pub fn set_branch(&mut self, branch: bool); }
+impl Node { pub fn is_mind_root(&self) -> bool; pub fn mind_folded(&self) -> bool; }
 impl CanvasDoc {
     /// The card is in a mind map: the root made as one, or a card with a branch above it.
     pub fn in_mind_map(&self, id: &str) -> bool;
+    /// The parent of every card that has one, from one look at the links.
+    pub fn mind_parents(&self) -> HashMap<&str, &str>;
     /// The mark `olivinMindMap` of a root.
     pub fn set_mind_root(&mut self, id: &str, root: bool);
     pub fn mind_root<'a>(&'a self, id: &'a str) -> &'a str;
@@ -6618,9 +6621,9 @@ impl CanvasDoc {
 - In the view, with one selected card of a mind map: Tab adds a card under it, Enter one after it (at the root: under
   it), the arrow keys go to the parent, the children, the card above and below; the new card is written at once. While it
   is written, Enter ends the writing, Tab ends it and adds a card under it, shift-enter makes a line. Tab on a selected
-  text card outside a mind map makes it a root. With no use for a key the board goes on as before: Enter writes the
+  text card outside a mind map makes it a root and adds its first card, as one step. The view follows a new card. With no use for a key the board goes on as before: Enter writes the
   selected card. A new card that stays empty goes again when its writing ends.
-- A card is as big as its text: at most 280 wide, then it wraps, at least 80 by 40; measured when its writing ends.
+- A card is as big as its text: at most 280 wide, then it wraps, at least 80 by 40, more where its shape needs it; measured when its writing ends.
   The size the user gave by a handle stays until the text is written again.
 - `MindMap`: a press on the empty board makes a root "Central topic", its text written at once and selected as a whole;
   a press on a text card makes this card a root.

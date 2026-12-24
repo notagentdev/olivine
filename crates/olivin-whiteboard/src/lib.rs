@@ -99,6 +99,8 @@ const SCROLL_LINE_HEIGHT: f32 = 20.0;
 const BORDER_ALPHA: f32 = 0.7;
 /// How much of a card colour its fill shows, over the background.
 const FILL_ALPHA: f32 = 0.07;
+/// How much of its colour the fill of the root of a mind map shows, of `text_muted` without one.
+const ROOT_ALPHA: f32 = 0.2;
 /// Space between a card's top edge and the label written above it, in board
 /// units.
 const ABOVE_GAP: f32 = 4.0;
@@ -821,6 +823,8 @@ impl WhiteboardView {
         if changed {
             self.mind_edited(&editing.edit.id, window, cx);
             cx.emit(WhiteboardEvent::Changed);
+        } else {
+            self.mind_unchanged(&editing.edit.id, cx);
         }
         cx.notify();
     }
@@ -860,7 +864,7 @@ impl WhiteboardView {
 
         match self.tool {
             Tool::Select => {
-                if !locked && self.mind_mark_press(world, cx) {
+                if !locked && self.mind_mark_press(world, window, cx) {
                     return;
                 }
             }
@@ -1332,6 +1336,7 @@ impl Render for WhiteboardView {
             _ => None,
         };
         let editing_label = self.label_edit.as_ref().map(|label| label.edge.clone());
+        let locked = self.locked();
         let label = self.label_area().and_then(|area| {
             let label = self.label_edit.as_ref()?;
             Some((area, label.editor.clone()))
@@ -1405,6 +1410,7 @@ impl Render for WhiteboardView {
                             hover_card,
                             hot_port,
                             aim,
+                            locked,
                             editing_label,
                             box_,
                             guides,
@@ -1604,6 +1610,10 @@ fn node_colour(palette: &Theme, node: &Node) -> Option<Hsla> {
 
 /// The background a node is painted with.
 fn fill(palette: &Theme, node: &Node) -> Hsla {
+    if node.is_mind_root() {
+        let color = node_colour(palette, node).unwrap_or(palette.text_muted);
+        return palette.background.blend(color.opacity(ROOT_ALPHA));
+    }
     node_colour(palette, node).map_or(palette.background, |color| palette.background.blend(color.opacity(FILL_ALPHA)))
 }
 
@@ -1652,6 +1662,8 @@ struct Board<'a> {
     /// The card a link being drawn would end at, and the side of the port it
     /// is near.
     aim: Option<(String, Option<Side>)>,
+    /// Nothing changes the document: no marks that change it.
+    locked: bool,
     /// The link whose label is being written, and so not painted.
     editing_label: Option<String>,
     /// The box the background drag is drawing, in world units.
