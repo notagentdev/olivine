@@ -311,6 +311,8 @@ impl Conversation {
         if let Some(turn) = self.current() {
             turn.end = Some(end);
             turn.requests.clear();
+            turn.doing = Doing::default();
+            turn.heard = 0;
             turn.seconds = now().saturating_sub(turn.started);
         }
     }
