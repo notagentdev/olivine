@@ -110,6 +110,7 @@ fn escape_during_the_drag_makes_no_card(cx: &mut TestAppContext) {
     cx.simulate_mouse_move(pos(200.0, 80.0), Some(MouseButton::Left), Modifiers::none());
     paint(&view, cx);
     keys(&view, cx, "escape");
+    assert!(view.read_with(cx, |view, _| view.drag.is_none()), "the outline is gone at once");
     cx.simulate_mouse_up(pos(200.0, 80.0), MouseButton::Left, Modifiers::none());
     paint(&view, cx);
     assert!(board_of(&view, cx).nodes.is_empty());

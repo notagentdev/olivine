@@ -270,6 +270,10 @@ pub(crate) fn text_area(shape: Shape, rect: Rect, scale: f32) -> Rect {
     let inset = |x: f32, y: f32| Rect::new(rect.min + Vec2::new(x, y), rect.max - Vec2::new(x, y));
     match shape {
         Shape::Card => rect,
+        // Nearly a circle, the round ends would leave no room between them.
+        Shape::Pill if width.max(height) < 2.0 * width.min(height) => {
+            Rect::from_center_size(rect.center(), rect.size() * 0.7)
+        }
         Shape::Pill => {
             let radius = width.min(height) / 2.0;
             if width >= height { inset(radius, 0.0) } else { inset(0.0, radius) }

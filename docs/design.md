@@ -726,7 +726,8 @@ right by 20 % of the width, at most half of the height. Process: a card with a l
 in, at most 16. Document: the bottom is one wave, 10 % of the height, at most 16. Database: the top and the bottom are
 arcs of 12 % of the height each, at most 20, and the arc of the top is drawn whole. The text of a shape stands in the
 middle, in both directions, inside the area where it cannot cross the outline: a diamond the middle half of width and
-height, an ellipse 70 % of both, the others the card without the parts named here. The panel of shapes: eight rows of
+height, an ellipse 70 % of both, a pill
+shorter than twice its height too, the others the card without the parts named here. The panel of shapes: eight rows of
 28, 150 wide, each with the shape as an outline of 20 by 14 in `text_muted` and its name; the chosen one has `Check`.
 While a shape is drawn: its outline, 2 in `accent` (c).
 

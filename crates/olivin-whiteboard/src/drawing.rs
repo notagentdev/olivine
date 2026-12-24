@@ -63,7 +63,7 @@ pub(crate) struct Session {
 impl WhiteboardView {
     /// An eraser preview, unlike pen ink, has already changed the document.
     pub(super) fn cancel_drawing(&mut self) {
-        if matches!(self.drag, Some(Drag::Draw { .. } | Drag::Erase { .. })) {
+        if matches!(self.drag, Some(Drag::Draw { .. } | Drag::Erase { .. } | Drag::Shape { .. })) {
             let drag = self.drag.take();
             if let Some(Drag::Erase { before, .. }) = drag {
                 self.doc = before;

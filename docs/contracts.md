@@ -6091,6 +6091,20 @@ pub struct Stroke {
     pub width: f32,
     /// 0..=1; a highlighter stroke is below 1.
     pub opacity: f32,
+    /// Quadratic pieces, not straight ones (stage 21).
+    pub smooth: bool,
+}
+
+/// Board units from its ink within which `node_at` hits a drawing.
+pub const INK_REACH: f32 = 8.0;
+/// The points of a smooth stroke for the points of the pointer, at `zoom` view pixels per board unit.
+pub fn smooth_points(raw: &[Vec2], zoom: f32) -> Vec<Vec2>;
+
+impl Stroke {
+    /// The line that is seen after the first point: `(control, end)`, a straight piece without a control.
+    pub fn pieces(&self) -> impl Iterator<Item = (Option<Vec2>, Vec2)>;
+    /// The same line cut into straight pieces.
+    pub fn line(&self) -> Vec<Vec2>;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -6103,6 +6117,7 @@ pub struct Drawing {
 impl Drawing {
     pub fn to_svg(&self, card_size: Vec2) -> String;
     pub fn from_svg(text: &str) -> Option<Drawing>;
+    pub fn touches(&self, card: Rect, at: Vec2, reach: f32) -> bool;
 }
 
 pub struct CanvasDoc {
@@ -6124,7 +6139,7 @@ impl CanvasDoc {
 }
 ```
 
-- A stroke is simplified when it is added (Ramer–Douglas–Peucker, tolerance 0.5 board units); a stroke of one point
+- A stroke that is not smooth is simplified when it is added (Ramer–Douglas–Peucker, tolerance 0.5 board units); a stroke of one point
   is a dot (two equal points).
 - Moving a drawing card moves its drawing (points are relative). Resizing it scales the drawing with it (the `view`
   stays, the card size changes: `preserveAspectRatio="none"`).
@@ -6152,8 +6167,8 @@ impl WhiteboardView {
   colour first, then the six presets of `Theme::canvas_color`, as `#rrggbb` of the current theme) and three widths
   (pen 2, 4, 8; highlighter 12, 20, 32 board units at zoom 1); the choice stays per tool while the app runs. A press
   and drag with the left button draws a stroke that follows the pointer, drawn live; the release adds it
-  (`add_stroke`) as one undo step and emits `Changed`. A stroke that starts on a drawing card goes into that card;
-  otherwise it makes a new one. The highlighter draws with opacity 0.35. Wheel and pinch still pan and zoom; no card
+  (`add_stroke`) as one undo step and emits `Changed`. Which drawing it goes
+  into: stage 21, "Ink". The highlighter draws with opacity 0.35. Wheel and pinch still pan and zoom; no card
   is selected or moved while drawing.
 - **Eraser.** A press and drag removes the strokes the pointer passes over (radius 8 view pixels, `erase_at`); one
   drag is one undo step; `Changed` once at the release when something was removed. The pointer shows a circle of
