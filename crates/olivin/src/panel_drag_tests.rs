@@ -67,7 +67,7 @@ fn a_panel_reorders_and_moves_to_the_other_strip_where_it_can_be_selected(cx: &m
 
     before(view, TAGS, FILES);
     let docks = layout(view, &ws)["docks"].clone();
-    assert_eq!(docks["left"][0]["panels"], json!(["tags", "files", "search", "bookmarks"]));
+    assert_eq!(docks["left"][0]["panels"], json!(["tags", "files", "search", "bookmarks", "widgets"]));
     assert_eq!(docks["right"][0]["panels"], json!(["outline", "links", "properties", "footnotes", "git", "agent"]));
     assert!(bounds(view, TAGS).left() < bounds(view, FILES).left());
     click(view, FILES);
