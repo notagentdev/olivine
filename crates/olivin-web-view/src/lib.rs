@@ -127,11 +127,7 @@ impl WebView {
 
     /// Allows the native child to show when the element is painted in an unclipped area.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
-        if self.shown != shown {
-            self.shown = shown;
-            if !shown && let Ok(host) = &self.host {
-                host.borrow_mut().hide();
-            }
+        if page::set_shown(&mut self.shown, shown, self.host.as_ref().ok()) {
             cx.notify();
         }
     }
@@ -218,3 +214,5 @@ fn approved_address(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod web_view_tests;
+#[cfg(test)]
+mod widget_tests;

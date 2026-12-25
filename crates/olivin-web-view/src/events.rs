@@ -10,9 +10,18 @@ pub(crate) enum NativeMessage {
 
 /// The callbacks know only about the channel. The task runs updates on the gpui thread.
 pub(crate) fn listen(receive: Receiver<NativeMessage>, cx: &mut Context<WebView>) -> Task<()> {
+    forward(receive, cx, WebView::receive)
+}
+
+/// Hands every message of `receive` to `handle` on the gpui thread, until the entity is gone.
+pub(crate) fn forward<T: 'static, M: 'static>(
+    receive: Receiver<M>,
+    cx: &mut Context<T>,
+    handle: fn(&mut T, M, &mut Context<T>),
+) -> Task<()> {
     cx.spawn(async move |this, cx| {
         while let Ok(message) = receive.recv().await {
-            if this.update(cx, |page, cx| page.receive(message, cx)).is_err() {
+            if this.update(cx, |entity, cx| handle(entity, message, cx)).is_err() {
                 break;
             }
         }

@@ -1,12 +1,34 @@
+use std::borrow::Cow;
 use std::cell::Cell;
 
 use async_channel::Sender;
 use gpui::{Bounds, Context, Pixels, Window};
 use wry::dpi::{LogicalPosition, LogicalSize};
+use wry::http::{HeaderValue, Response, header::CONTENT_TYPE};
 use wry::{NewWindowResponse, PageLoadEvent, Rect, WebViewBuilder};
 
-use crate::events::{NativeMessage, listen};
-use crate::{BLANK, Native, NativeView, WebView, WebViewEvent, allows_navigation};
+use crate::events::{NativeMessage, forward, listen};
+use crate::{BLANK, Native, NativeView, WebView, WebViewEvent, WidgetFrame, allows_navigation};
+
+/// The scheme the shell of a widget is served from: its address must be one the message handler can read.
+const SCHEME: &str = "olivine-widget";
+/// Where the shell stands. wry gives a custom scheme this address on Windows and the plain one elsewhere.
+#[cfg(target_os = "windows")]
+const SHELL: &str = "http://olivine-widget.shell/";
+#[cfg(not(target_os = "windows"))]
+const SHELL: &str = "olivine-widget://shell/";
+/// The address of the widget's frame inside the shell.
+const FRAME: &str = "about:srcdoc";
+
+/// What every native view starts as: hidden, without the keyboard, without downloads.
+fn hidden() -> WebViewBuilder<'static> {
+    WebViewBuilder::new()
+        .with_visible(false)
+        .with_focused(false)
+        .with_bounds(Rect::default())
+        .with_devtools(false)
+        .with_download_started_handler(|_, _| false)
+}
 
 pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -> Result<Native, String> {
     let (send, receive) = async_channel::unbounded();
@@ -14,13 +36,8 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
     let popup = send.clone();
     let started = Cell::new(false);
     let initial_blank = Cell::new(address.is_empty());
-    let view = WebViewBuilder::new()
-        .with_visible(false)
-        .with_focused(false)
-        .with_bounds(Rect::default())
-        .with_devtools(false)
+    let view = hidden()
         .with_navigation_handler(|address| allows_navigation(&address))
-        .with_download_started_handler(|_, _| false)
         .with_new_window_req_handler(move |address, _| {
             if allows_navigation(&address) {
                 let _ = popup.try_send(NativeMessage::Open(address));
@@ -60,6 +77,30 @@ pub(crate) fn build(address: &str, window: &Window, cx: &mut Context<WebView>) -
         .build_as_child(window)
         .map_err(|error| format!("Cannot open the native web view: {error}"))?;
     Ok((Box::new(Child(view)), listen(receive, cx)))
+}
+
+/// The native view of a widget: the shell, loaded once, and a message handler that hears the shell only.
+pub(crate) fn build_widget(window: &mut Window, cx: &mut Context<WidgetFrame>) -> Result<Native, String> {
+    let (send, receive) = async_channel::unbounded::<String>();
+    let loaded = Cell::new(false);
+    let view = hidden()
+        .with_custom_protocol(SCHEME.to_owned(), |_, _| {
+            let mut response = Response::new(Cow::Borrowed(olivin_widgets::shell().as_bytes()));
+            response.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+            response
+        })
+        // The shell once; then only the frame's own document, which the shell makes for every widget it opens.
+        .with_navigation_handler(move |address| address == FRAME || (address == SHELL && !loaded.replace(true)))
+        .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
+        .with_ipc_handler(move |request| {
+            if request.uri().to_string().starts_with(SHELL) {
+                let _ = send.try_send(request.into_body());
+            }
+        })
+        .with_url(SHELL)
+        .build_as_child(window)
+        .map_err(|error| format!("Cannot open the native web view: {error}"))?;
+    Ok((Box::new(Child(view)), forward(receive, cx, WidgetFrame::receive_text)))
 }
 
 struct Child(wry::WebView);
