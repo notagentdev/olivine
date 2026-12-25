@@ -8,6 +8,7 @@ use olivin_ui::{FONT_UI_SMALL, IconName, RADIUS_M, icon, theme};
 use olivin_web_view::WidgetFrame;
 use olivin_widgets::DEFAULT_STATE;
 
+use super::widget_net::{QUESTION, question_row};
 use super::{TabKind, Workspace};
 use crate::named;
 
@@ -37,11 +38,14 @@ struct HostedWidget {
     frame: Option<Entity<WidgetFrame>>,
     /// The height of the frame, without the bar and the border.
     height: f32,
+    /// The question for the internet, while it is asked.
+    question: Option<String>,
 }
 
 impl HostedWidget {
     fn answer(&self) -> HostView {
-        HostView { view: self.view.clone().into(), height: px(BAR + self.height + BORDER) }
+        let question = if self.question.is_some() { QUESTION } else { 0. };
+        HostView { view: self.view.clone().into(), height: px(BAR + question + self.height + BORDER) }
     }
 }
 
@@ -50,6 +54,7 @@ struct EmbeddedWidget {
     path: VaultPath,
     state: String,
     frame: Option<WeakEntity<WidgetFrame>>,
+    question: Option<String>,
 }
 
 impl Render for EmbeddedWidget {
@@ -76,6 +81,10 @@ impl Render for EmbeddedWidget {
             .child(icon(IconName::Extensions).size(px(14.)).text_color(muted))
             .child(name)
             .children(state);
+        let question = self
+            .question
+            .clone()
+            .map(|text| question_row("widget-embed", text, self.workspace.clone(), &self.path, colors));
         let frame = self.frame.as_ref().and_then(WeakEntity::upgrade);
         named(div(), "widget-embed")
             .size_full()
@@ -86,6 +95,7 @@ impl Render for EmbeddedWidget {
             .border_color(border)
             .rounded(RADIUS_M)
             .child(bar)
+            .children(question)
             .child(div().flex_1().min_h_0().children(frame))
     }
 }
@@ -133,9 +143,15 @@ impl Workspace {
                 Some(at) => previous.remove(at),
                 None => {
                     let workspace = cx.weak_entity();
-                    let view =
-                        cx.new(|_| EmbeddedWidget { workspace, path: path.clone(), state: state.clone(), frame: None });
-                    HostedWidget { path: path.clone(), state, view, frame: None, height: UNKNOWN }
+                    let question = self.widgets.net.question(path);
+                    let view = cx.new(|_| EmbeddedWidget {
+                        workspace,
+                        path: path.clone(),
+                        state: state.clone(),
+                        frame: None,
+                        question: question.clone(),
+                    });
+                    HostedWidget { path: path.clone(), state, view, frame: None, height: UNKNOWN, question }
                 }
             };
             *answer = Embed::View(host.answer());
@@ -183,6 +199,28 @@ impl Workspace {
             host.frame = Some(frame);
         }
         cx.notify();
+    }
+
+    /// Every widget in a note shows the question for the internet while it is asked, and its height grows by it.
+    pub(super) fn sync_widget_questions(&mut self, cx: &mut Context<Self>) {
+        let mut changed = Vec::new();
+        for (index, tab) in self.tabs.iter_mut().enumerate() {
+            for host in &mut tab.note_widgets.hosts {
+                let question = self.widgets.net.question(&host.path);
+                if host.question != question {
+                    host.question.clone_from(&question);
+                    host.view.update(cx, |view, cx| {
+                        view.question = question;
+                        cx.notify();
+                    });
+                    changed.push(index);
+                }
+            }
+        }
+        changed.dedup();
+        for index in changed {
+            self.refresh_embeds(index, true, cx);
+        }
     }
 
     fn widget_height_changed(&mut self, frame: &Entity<WidgetFrame>, cx: &mut Context<Self>) {
