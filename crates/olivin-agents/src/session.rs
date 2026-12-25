@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use async_channel::{Receiver, Sender};
 
 use crate::driver::{self, Driver};
+use crate::picture::Home;
 use crate::snapshot::Snapshot;
 use crate::{
     AgentError, AgentKind, Answer, Ask, Change, Event, Image, Model, Request, Rights, StartOptions, StepKind, find,
@@ -26,6 +27,8 @@ pub struct Session {
     process: Option<(Child, Arc<AtomicBool>)>,
     /// What commands change; `None` in a scripted session.
     watch: Option<Watch>,
+    /// Where pictures go; `None` in a scripted session, which leaves them as the driver gave them.
+    home: Option<Home>,
 }
 
 /// The models the program names at its start, without a message: it costs nothing. Empty when it names none
@@ -76,6 +79,7 @@ impl Session {
         };
 
         let options_folder = options.folder.clone();
+        let home = Home { folder: options.folder.clone(), data: options.data.clone() };
         let state = Arc::new(Mutex::new(driver::driver(kind, Some(options))));
         let (writer, lines) = async_channel::unbounded::<String>();
         let (events_out, events) = async_channel::unbounded();
@@ -97,12 +101,13 @@ impl Session {
             (stdin, stdout, stderr),
             lines,
             writer.clone(),
-            events_out,
+            (events_out, home.clone()),
             state.clone(),
             closed.clone(),
             watch.clone(),
         );
-        let session = Session { kind, state, writer, process: Some((child, closed)), watch: Some(watch) };
+        let session =
+            Session { kind, state, writer, process: Some((child, closed)), watch: Some(watch), home: Some(home) };
         spawned.map_err(|error| AgentError::Start(error.to_string()))?;
         Ok((session, events))
     }
@@ -111,12 +116,20 @@ impl Session {
     pub fn script(kind: AgentKind) -> (Self, Receiver<String>) {
         let (writer, lines) = async_channel::unbounded();
         let state = Arc::new(Mutex::new(driver::driver(kind, None)));
-        (Session { kind, state, writer, process: None, watch: None }, lines)
+        (Session { kind, state, writer, process: None, watch: None, home: None }, lines)
+    }
+
+    /// A scripted session that keeps pictures as a started one does.
+    #[cfg(test)]
+    pub(crate) fn script_in(kind: AgentKind, home: Home) -> (Self, Receiver<String>) {
+        let (mut session, lines) = Self::script(kind);
+        session.home = Some(home);
+        (session, lines)
     }
 
     /// Translates a line as if the program had written it, for a scripted session: the events it means.
     pub fn read_line(&self, line: &str) -> Vec<Event> {
-        translate(&self.state, line).0
+        translate(&self.state, self.home.as_ref(), line).0
     }
 
     pub fn kind(&self) -> AgentKind {
@@ -248,7 +261,7 @@ fn spawn_threads(
     (mut stdin, stdout, stderr): (impl Write + Send + 'static, impl Read + Send + 'static, impl Read + Send + 'static),
     lines: Receiver<String>,
     writer: Sender<String>,
-    events: Sender<Event>,
+    (events, home): (Sender<Event>, Home),
     state: State,
     closed: Arc<AtomicBool>,
     watch: Watch,
@@ -291,7 +304,7 @@ fn spawn_threads(
                 Ok(_) => {}
             }
             let line = String::from_utf8_lossy(&buffer);
-            let (out, write) = translate(&state, line.trim_end());
+            let (out, write) = translate(&state, Some(&home), line.trim_end());
             for event in out.into_iter().flat_map(|event| commands.pass(&watch, event)) {
                 let _ = events.try_send(event);
             }
@@ -430,13 +443,19 @@ fn with_changes(event: Event, changes: Vec<Change>, before: bool) -> Vec<Event> 
 const MAX_FILE: u64 = 16 * 1024 * 1024;
 
 /// One line through the translation. The files it names are read first, without the lock that `send` and
-/// `answer` on the main thread need.
-fn translate(state: &Mutex<Box<dyn Driver>>, line: &str) -> (Vec<Event>, Vec<String>) {
+/// `answer` on the main thread need; the pictures it gives are written after it.
+fn translate(state: &Mutex<Box<dyn Driver>>, home: Option<&Home>, line: &str) -> (Vec<Event>, Vec<String>) {
     let Ok(object) = serde_json::from_str(line) else { return Default::default() };
     let files: Vec<(PathBuf, Option<String>)> =
         lock(state).files(&object).into_iter().map(|path| (path.clone(), read_regular(&path))).collect();
     let read = |path: &Path| files.iter().find(|(known, _)| known == path).and_then(|(_, text)| text.clone());
-    lock(state).read(&object, &read)
+    let (events, writes) = lock(state).read(&object, &read);
+    // Pictures become files here, after the lock: a driver never writes one.
+    let events = match home {
+        Some(home) => events.into_iter().filter_map(|event| home.keep(event)).collect(),
+        None => events,
+    };
+    (events, writes)
 }
 
 /// The text of a regular file of 16 MB at most; a pipe, a device or a larger file gives nothing.
