@@ -933,6 +933,7 @@ fn the_state_line_says_what_happens_now() {
         step: olivin_agents::StepKind::Run("cargo test".into()),
         done: None,
         output: String::new(),
+        pictures: Vec::new(),
     });
     assert_eq!(label(&turn).as_deref(), Some("Running cargo test"));
     assert_eq!(super::silent(&turn, 145), None, "a step runs: no silence");

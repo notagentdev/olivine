@@ -306,6 +306,17 @@ impl Workspace {
             Message::Wheel { dx, dy } => self.scroll_widget_host(frame, *dx, *dy, cx),
             // An older version uses the same answer: it counts for the widget.
             Message::Fetch { id: fetch, request } => self.widget_fetch(&path, frame, *fetch, request, cx),
+            Message::Alert { id: alert_id, alert } => {
+                let result =
+                    if version.is_some() { Err(OLDER.to_owned()) } else { self.widget_alert(&path, &state, alert, cx) };
+                frame.update(cx, |frame, cx| frame.settle(*alert_id, result, cx));
+            }
+            Message::Background { id: asked, on } if version.is_none() => {
+                self.widget_background(&path, &state, frame, *asked, *on, cx);
+            }
+            Message::Background { id: asked, .. } => {
+                frame.update(cx, |frame, cx| frame.settle(*asked, Err(OLDER.to_owned()), cx));
+            }
             _ => {}
         }
     }
@@ -427,6 +438,8 @@ impl Workspace {
     pub(super) fn widgets_moved(&mut self, moves: &[(VaultPath, VaultPath)], cx: &mut Context<Self>) {
         if moves.iter().any(|(from, _)| olivin_widgets::is_widget(from)) {
             self.widget_internet_moved(moves, cx);
+            self.widget_alerts_moved(moves, cx);
+            self.widget_background_moved(moves, cx);
         }
         for (from, to) in moves.iter().filter(|(from, _)| olivin_widgets::is_widget(from)) {
             if let Some(doc) = self.widgets.docs.remove(from) {
@@ -472,6 +485,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.widget_internet_deleted(path, cx);
+        self.widget_alerts_deleted(path, cx);
+        self.widget_background_deleted(path, cx);
         let Some(state) = state_path(path) else { return };
         if !self.session.entries().iter().any(|entry| entry.path == state) {
             return;

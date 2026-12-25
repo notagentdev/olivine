@@ -944,3 +944,25 @@ The icon of a widget everywhere is `Extensions`. All (c).
   `border` below, padding 8: `Globe` in `accent_text`, "Bitcoin wants to use the internet (api.coinbase.com)" in `text` at
   `FONT_UI_SMALL`, cut with an ellipsis; at the right "Don't allow" as a text button in `text_muted` and "Allow" as a button in
   `accent`, both 24 high and in view at every width. The widget is pushed down, nothing lies over it. (c)
+- **The warning for the background** has the look of the question for the internet, with `Warning` in `warning` in place of `Globe`.
+- **A widget that runs in the background** has in the panel "Widgets", at the right of its name, `CircleSmallFilled` of 10 in `accent_text` with the tooltip "Runs
+  in the background". (c)
+- **The bell** in the window header: `Bell` as every button there, `text_muted`, `text` under the pointer, `accent_text` while its list is open. The number: a
+  round mark at the upper right corner of the icon, 14 high and at least 14 wide, `accent`, `on_accent`, 9 px, weight 600. (c)
+- **The list of alerts** hangs under the bell, its right edge at that of the bell, 360 wide, 480 high at most, then it scrolls; `surface`, `RADIUS_M`, a border of 1, a
+  shadow. Its head, 32 high: "Alerts" in `text` at `FONT_UI_SMALL`, weight 600, at the right "Clear all" as a text button in `text_muted`, a line below. A row,
+  padding 8 and 10: `Extensions` of 14 in `text_muted` (`accent_text` while new), the title in `text`, at the right the time in `text_faint` ("now",
+  "5 min", "14:20", "Dec 24"), below it the text in `text_muted`, three lines at most, and the name of the widget in `text_faint` at `FONT_UI_SMALLER`. `surface_hover` under
+  the pointer, there with `Close` in place of the time. Empty: "No alerts" in `text_faint`, centered, 80 high. (c)
+
+## Pictures in the agent window
+
+All (c). A picture has `RADIUS_S` and a border of 1 in `border`, never cut in the message, always whole.
+
+- **In the input and in the queue**: 56 high, at most 100 wide, cut to fill; the cross in a round mark of 16, `surface` with a border, at its upper right corner under the pointer.
+- **In a message**: under the bubble, at the right, 160 high and 260 wide at most, side by side while they fit.
+- **Under a step**: 120 high and 220 wide at most, at the left where the text of the step begins.
+- **In an answer**: as the reading view draws it, not wider than the answer, 420 high at most.
+- **Large**: over the whole agent window, `background` at 90 %, the picture in the middle with 24 around it, its name below in `text_muted`, `Close` at the upper right.
+- **While files are over the window**: a line of 2 in `accent` around the input card and "Drop to attach" in its place of the placeholder.
+- The button `Add` of the input stands at the left of the send button, `text_muted`, tooltip "Attach pictures or files". When the row gets too narrow it stays.

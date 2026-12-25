@@ -29,6 +29,8 @@ pub(crate) const MAX_PANEL_WIDTH: f32 = 600.;
 pub(crate) const DEFAULT_FONT_SIZE: u32 = 16;
 pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 13;
 pub(crate) const MIN_FONT_SIZE: u32 = 10;
+pub(crate) const DEFAULT_BACKGROUND_WIDGETS: u32 = 6;
+pub(crate) const MAX_BACKGROUND_WIDGETS: u32 = 50;
 pub(crate) const MAX_FONT_SIZE: u32 = 30;
 pub(crate) const DEFAULT_INDENT_WIDTH: u8 = 4;
 pub(crate) const MIN_INDENT_WIDTH: u8 = 1;
@@ -266,6 +268,8 @@ pub(crate) struct Settings {
     pub ribbon: bool,
     pub translucent_window: bool,
     pub startup_notice: bool,
+    /// How many widgets run in the background before the next one has to ask.
+    pub max_background_widgets: u32,
     pub ribbon_hidden: BTreeSet<&'static str>,
     pub ribbon_order: Vec<&'static str>,
     pub mode_in_status: bool,
@@ -404,6 +408,7 @@ impl Default for Settings {
             ribbon: true,
             translucent_window: false,
             startup_notice: false,
+            max_background_widgets: DEFAULT_BACKGROUND_WIDGETS,
             ribbon_hidden: BTreeSet::new(),
             ribbon_order: Vec::new(),
             mode_in_status: false,
@@ -553,6 +558,9 @@ pub(crate) fn from_json(json: &serde_json::Value, themes: &ThemeCatalog) -> Sett
         ribbon: flag("ribbon", true),
         translucent_window: flag("translucent_window", false),
         startup_notice: flag("startup_notice", false),
+        max_background_widgets: json.get("max_background_widgets").map_or(DEFAULT_BACKGROUND_WIDGETS, |value| {
+            clamped(value, u64::from(DEFAULT_BACKGROUND_WIDGETS), 0, u64::from(MAX_BACKGROUND_WIDGETS)) as u32
+        }),
         ribbon_hidden: json
             .get("ribbon_hidden")
             .and_then(serde_json::Value::as_array)
@@ -720,6 +728,7 @@ pub(crate) fn to_json(settings: &Settings) -> serde_json::Value {
         fields.insert(AGENT_WINDOW.into(), settings.agent_window.clone().into());
         fields.insert("translucent_window".into(), settings.translucent_window.into());
         fields.insert("startup_notice".into(), settings.startup_notice.into());
+        fields.insert("max_background_widgets".into(), settings.max_background_widgets.into());
         fields.insert("file_icons".into(), settings.file_icons.into());
         fields.insert("editing_toolbar".into(), serde_json::json!(settings.editing_toolbar));
         fields.insert("inline_title".into(), settings.inline_title.into());
@@ -1033,6 +1042,19 @@ mod tests {
             assert_eq!(get(&settings), default, "{key}");
             assert_eq!(get(&Settings::default()), default, "{key}");
         }
+    }
+
+    #[test]
+    fn the_number_of_background_widgets_is_6_and_stays_within_0_and_50() {
+        let (_dir, file) = temporary();
+        for (given, expected) in [("null", 6), ("\"x\"", 6), ("0", 0), ("9", 9), ("99", 50)] {
+            written(&file, &format!("{{\"max_background_widgets\": {given}}}"));
+            assert_eq!(load_from(&file).max_background_widgets, expected, "{given}");
+        }
+        assert_eq!(
+            to_json(&Settings { max_background_widgets: 9, ..Settings::default() })["max_background_widgets"],
+            9
+        );
     }
 
     #[test]

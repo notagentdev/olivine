@@ -221,6 +221,12 @@ pub enum Event {
         id: String,
         text: String,
     },
+    /// A picture a step gave: one it read, a screenshot, one it made. The session writes `Picture::Bytes` to a file, so
+    /// that only `Picture::File` leaves it.
+    Picture {
+        id: String,
+        picture: Picture,
+    },
     /// What the agent does between two steps. Text and steps say it by themselves.
     Doing(Doing),
     /// Files a command changed, found by the session; never sent by a driver.
@@ -240,6 +246,12 @@ pub enum Event {
     Exited {
         message: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Picture {
+    File(PathBuf),
+    Bytes { mime: String, bytes: Vec<u8> },
 }
 
 /// The most an `Event::Output` holds, in bytes.

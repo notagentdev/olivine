@@ -7,7 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use olivin_core::VaultPath;
 use serde::{Deserialize, Serialize};
 
-use crate::{AgentKind, Change, Command, Doing, Event, Model, Request, Rights, StepKind, TurnEnd};
+use crate::{AgentKind, Change, Command, Doing, Event, Model, Picture, Request, Rights, StepKind, TurnEnd};
 
 /// The longest error that goes along, in characters.
 const ERROR_MAX: usize = 500;
@@ -55,6 +55,9 @@ pub struct Step {
     /// What the program wrote for it, the end of it when it is long.
     #[serde(default)]
     pub output: String,
+    /// The pictures it gave, by the absolute path of their files.
+    #[serde(default)]
+    pub pictures: Vec<PathBuf>,
 }
 
 /// What a running turn does at this moment.
@@ -248,7 +251,9 @@ impl Conversation {
                 if let Some(turn) = self.current() {
                     match turn.steps.iter_mut().find(|known| known.id == id) {
                         Some(known) => known.step = step,
-                        None => turn.steps.push(Step { id, step, done: None, output: String::new() }),
+                        None => {
+                            turn.steps.push(Step { id, step, done: None, output: String::new(), pictures: Vec::new() })
+                        }
                     }
                 }
             }
@@ -263,6 +268,15 @@ impl Conversation {
                     }
                 }
             }
+            Event::Picture { id, picture: Picture::File(file) } => {
+                let steps = self.turns.last_mut().map(|turn| &mut turn.steps);
+                if let Some(step) = steps.and_then(|steps| steps.iter_mut().find(|step| step.id == id))
+                    && !step.pictures.contains(&file)
+                {
+                    step.pictures.push(file);
+                }
+            }
+            Event::Picture { .. } => {}
             Event::Output { id, text } => {
                 if let Some(turn) = self.turns.last_mut()
                     && let Some(step) = turn.steps.iter_mut().find(|step| step.id == id)

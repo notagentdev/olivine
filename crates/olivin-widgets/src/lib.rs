@@ -155,12 +155,33 @@ pub enum Message {
         id: u64,
         request: Request,
     },
+    /// `olivine.alert`: something the user wants to know now.
+    Alert {
+        id: u64,
+        alert: Alert,
+    },
+    /// `olivine.background`: the widget wants to run on while no place shows it, or no longer.
+    Background {
+        id: u64,
+        on: bool,
+    },
     /// The answer to `Post::Run`.
     Answer {
         id: u64,
         value: Option<Value>,
         error: Option<String>,
     },
+}
+
+/// An alert of a widget. `message` cuts the texts.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Alert {
+    #[serde(default)]
+    pub title: Option<String>,
+    pub text: String,
+    /// A new alert with the key of an older one takes its place; without a key the text is the key.
+    #[serde(default)]
+    pub key: Option<String>,
 }
 
 /// A request of a widget. A body is base64.

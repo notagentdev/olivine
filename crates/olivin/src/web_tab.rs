@@ -284,6 +284,7 @@ impl Workspace {
             || (self.panel_shown(PanelKind::Bookmarks) && self.bookmarks.read(cx).covers_content())
             || (self.panel_shown(PanelKind::Widgets) && self.library.covers_content())
             || self.widgets.covers_content()
+            || self.alerts.covers_content()
             || (self.panel_shown(PanelKind::Files) && self.sidebar.read(cx).covers_content())
             || (self.panel_shown(PanelKind::Properties) && self.properties.read(cx).all.menu_open())
             || self.preview_shown()
