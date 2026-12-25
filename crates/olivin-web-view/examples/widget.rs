@@ -1,0 +1,340 @@
+//! A widget in a real native web view, checked in a window that is never shown:
+//! `cargo run -p olivin-web-view --example widget`. One line per check; exit code 1 when one failed. It ends by itself
+//! within 20 seconds.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, Application, AsyncApp, Bounds, Context, Entity, IntoElement, Render, Window, WindowBounds, WindowHandle,
+    WindowOptions, div, prelude::*, px, size,
+};
+use olivin_ui::{Assets, init};
+use olivin_web_view::WidgetFrame;
+use olivin_widgets::{DEFAULT_STATE, GUIDE, Look, Message, Op, States};
+use serde_json::{Value, json};
+
+const REFUSED: &str = "Refused by the proof";
+
+/// A widget that probes its frame: what runs before it, what goes wrong in it.
+const PROBE: &str = r#"<!doctype html>
+<script>window.early = typeof olivine;</script>
+<p>Probe</p>
+<script>
+  console.error("probe console error");
+  fetch("https://example.invalid/data").catch(() => {});
+  setTimeout(() => { throw new Error("probe uncaught error"); }, 0);
+</script>
+"#;
+
+/// The app around the frame: it keeps the state, settles changes and sends, and refuses a change of `refuse`.
+struct Proof {
+    frame: Entity<WidgetFrame>,
+    states: States,
+    messages: Rc<RefCell<Vec<Message>>>,
+}
+
+impl Proof {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let frame = cx.new(|cx| {
+            let mut frame = WidgetFrame::new(window, cx);
+            frame.set_look(look("#3366cc"), cx);
+            frame.set_state(json!({}), cx);
+            frame.open(guide_example(), cx);
+            frame.set_shown(true, cx);
+            frame
+        });
+        cx.subscribe(&frame, |proof, frame, message: &Message, cx| {
+            proof.messages.borrow_mut().push(message.clone());
+            match message {
+                Message::Change { id, ops } => {
+                    let refused = ops.iter().any(|op| match op {
+                        Op::Set { set: path, .. } | Op::Delete { delete: path } => {
+                            path.iter().any(|key| key == "refuse")
+                        }
+                    });
+                    let result =
+                        if refused { Err(REFUSED.to_owned()) } else { proof.states.change(DEFAULT_STATE, ops) };
+                    let state = proof.states.get(DEFAULT_STATE);
+                    frame.update(cx, |frame, cx| {
+                        if result.is_ok() {
+                            frame.set_state(state, cx);
+                        }
+                        frame.settle(*id, result, cx);
+                    });
+                }
+                Message::Send { id, .. } => frame.update(cx, |frame, cx| frame.settle(*id, Ok(()), cx)),
+                _ => {}
+            }
+        })
+        .detach();
+        Self { frame, states: States::default(), messages: Rc::default() }
+    }
+}
+
+impl Render for Proof {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(self.frame.clone())
+    }
+}
+
+fn look(accent: &str) -> Look {
+    Look {
+        dark: true,
+        background: "#1e1e1e".into(),
+        surface: "#252526".into(),
+        control: "#333333".into(),
+        border: "#3c3c3c".into(),
+        text: "#dddddd".into(),
+        text_muted: "#999999".into(),
+        accent: accent.into(),
+        error: "#f14c4c".into(),
+        font: "Inter".into(),
+    }
+}
+
+/// The example at the end of the guide for agents.
+fn guide_example() -> &'static str {
+    GUIDE.split_once("```html\n").and_then(|(_, rest)| rest.split_once("```")).map_or("", |(html, _)| html)
+}
+
+struct Checks {
+    handle: WindowHandle<Proof>,
+    failed: bool,
+}
+
+impl Checks {
+    fn check(&mut self, name: &str, ok: bool, detail: impl std::fmt::Debug) {
+        if ok {
+            println!("ok    {name}");
+        } else {
+            self.failed = true;
+            println!("FAIL  {name}: {detail:?}");
+        }
+    }
+
+    fn frame(&self, cx: &mut AsyncApp) -> Option<Entity<WidgetFrame>> {
+        self.handle.update(cx, |proof, _, _| proof.frame.clone()).ok()
+    }
+
+    fn update(&self, cx: &mut AsyncApp, f: impl FnOnce(&mut WidgetFrame, &mut Context<WidgetFrame>)) {
+        if let Some(frame) = self.frame(cx) {
+            let _ = frame.update(cx, f);
+        }
+    }
+
+    fn height(&self, cx: &mut AsyncApp) -> Option<f32> {
+        self.handle.update(cx, |proof, _, cx| proof.frame.read(cx).height()).ok().flatten()
+    }
+
+    fn messages(&self, cx: &mut AsyncApp) -> Vec<Message> {
+        self.handle.update(cx, |proof, _, _| proof.messages.borrow().clone()).unwrap_or_default()
+    }
+
+    fn errors(&self, cx: &mut AsyncApp) -> Vec<String> {
+        let errors = self.messages(cx).into_iter().filter_map(|message| match message {
+            Message::Error { text } => Some(text),
+            _ => None,
+        });
+        errors.collect()
+    }
+
+    /// Runs `code` in the widget; gives up after three seconds.
+    async fn run(&self, code: &str, cx: &mut AsyncApp) -> Result<Value, String> {
+        let answer: Rc<RefCell<Option<Result<Value, String>>>> = Rc::default();
+        let task = self.handle.update(cx, |proof, _, cx| proof.frame.update(cx, |frame, cx| frame.run(code, cx)));
+        let Ok(task) = task else { return Err("The window is gone.".to_owned()) };
+        let into = answer.clone();
+        cx.spawn(async move |_| *into.borrow_mut() = Some(task.await)).detach();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Some(answer) = answer.borrow_mut().take() {
+                return answer;
+            }
+            pause(cx, 20).await;
+        }
+        Err("No answer within three seconds.".to_owned())
+    }
+
+    /// Waits up to `seconds` for `done`.
+    async fn until(&self, cx: &mut AsyncApp, seconds: u64, done: impl Fn(&Self, &mut AsyncApp) -> bool) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        while Instant::now() < deadline {
+            if done(self, cx) {
+                return true;
+            }
+            pause(cx, 50).await;
+        }
+        done(self, cx)
+    }
+}
+
+async fn pause(cx: &mut AsyncApp, ms: u64) {
+    cx.background_executor().timer(Duration::from_millis(ms)).await;
+}
+
+async fn prove(checks: &mut Checks, cx: &mut AsyncApp) {
+    let running = checks.until(cx, 10, |checks, cx| checks.height(cx).is_some()).await;
+    checks.check("the hidden web view runs the widget (it told its height)", running, "no message from the page");
+    if !running {
+        return;
+    }
+
+    let mode = checks.run("return document.compatMode", cx).await;
+    checks.check("the widget runs in standards mode", mode == Ok(json!("CSS1Compat")), &mode);
+
+    let drawn = checks
+        .run("return [typeof olivine, Object.isFrozen(olivine), document.querySelectorAll('input').length]", cx)
+        .await;
+    let quiet = checks.errors(cx);
+    checks.check(
+        "the guide's example drew from olivine.state.watch at once, without an error",
+        drawn == Ok(json!(["object", true, 2])) && quiet.is_empty(),
+        (&drawn, &quiet),
+    );
+
+    let ticked = checks
+        .run("document.querySelector('input').click(); await new Promise((r) => setTimeout(r, 300)); return olivine.state.value", cx)
+        .await;
+    let ops = checks.messages(cx).into_iter().find_map(|message| match message {
+        Message::Change { ops, .. } => Some(ops),
+        _ => None,
+    });
+    let saved = checks.handle.update(cx, |proof, _, _| proof.states.get(DEFAULT_STATE)).ok();
+    checks.check(
+        "a change comes out as ops and is saved",
+        ticked == Ok(json!({"done:passport": true}))
+            && ops == Some(vec![Op::Set { set: vec!["done:passport".into()], to: json!(true) }])
+            && saved == Some(json!({"done:passport": true})),
+        (&ticked, &ops, &saved),
+    );
+    let settled = checks.run("await olivine.state.change((draft) => { draft.count = 1; }); return 'settled'", cx).await;
+    checks.check("the promise of a change is fulfilled when it is settled", settled == Ok(json!("settled")), &settled);
+
+    let refused = checks
+        .run(
+            "try { await olivine.state.change((draft) => { draft.refuse = true; }); return 'kept'; } \
+             catch (error) { return [error.message, 'refuse' in olivine.state.value]; }",
+            cx,
+        )
+        .await;
+    checks.check("a refused change is rejected and taken back", refused == Ok(json!([REFUSED, false])), &refused);
+
+    let watching =
+        checks.run("window.seen = []; olivine.state.watch((state) => seen.push(state.outside)); return 1", cx).await;
+    checks.update(cx, |frame, cx| frame.set_state(json!({"outside": 42}), cx));
+    pause(cx, 300).await;
+    let seen = checks.run("return seen", cx).await;
+    checks.check(
+        "a state from outside reaches watch",
+        watching.is_ok()
+            && seen.as_ref().is_ok_and(|seen| seen.as_array().is_some_and(|seen| seen.contains(&json!(42)))),
+        &seen,
+    );
+
+    let marked = checks.run("window.marker = 'kept'; return 1", cx).await;
+    checks.update(cx, |frame, cx| frame.set_look(look("#123456"), cx));
+    pause(cx, 300).await;
+    let looked = checks
+        .run(
+            "return [window.marker, getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()]",
+            cx,
+        )
+        .await;
+    checks.check(
+        "a look changes a CSS variable without a reload",
+        marked.is_ok() && looked == Ok(json!(["kept", "#123456"])),
+        &looked,
+    );
+
+    checks.update(cx, |frame, cx| frame.open(PROBE, cx));
+    let early = checks.run("await new Promise((r) => setTimeout(r, 200)); return window.early", cx).await;
+    checks.check("olivine is there before the widget's first script", early == Ok(json!("object")), &early);
+
+    let wanted = ["probe console error", "probe uncaught error", "example.invalid"];
+    let all = checks
+        .until(cx, 3, |checks, cx| {
+            let errors = checks.errors(cx);
+            wanted.iter().all(|want| errors.iter().any(|error| error.contains(want)))
+        })
+        .await;
+    checks.check("an uncaught error, console.error and a blocked fetch come out as errors", all, checks.errors(cx));
+
+    let moved = checks
+        .run(
+            "window.marker = 'kept'; setTimeout(() => { location.href = 'https://example.invalid/'; }, 0); return 1",
+            cx,
+        )
+        .await;
+    pause(cx, 800).await;
+    let stayed = checks.run("return [window.marker, location.href]", cx).await;
+    checks.check(
+        "location = \"https://example.invalid/\" loads nothing",
+        moved.is_ok() && stayed == Ok(json!(["kept", "about:srcdoc"])),
+        &stayed,
+    );
+
+    let opened = checks.run("return window.open('https://example.invalid/') === null", cx).await;
+    checks.check("window.open loads nothing", opened == Ok(json!(true)), &opened);
+
+    let parent =
+        checks.run("try { return parent.document.title + ' was read'; } catch (error) { return 'blocked'; }", cx).await;
+    checks.check("the parent document cannot be read", parent == Ok(json!("blocked")), &parent);
+
+    let storage = checks.run("try { return localStorage.length; } catch (error) { return 'throws'; }", cx).await;
+    checks.check(
+        "localStorage throws or is empty",
+        storage == Ok(json!("throws")) || storage == Ok(json!(0)),
+        &storage,
+    );
+
+    let value = checks.run("return 6 * 7", cx).await;
+    let error = checks.run("throw new Error('boom')", cx).await;
+    checks.check(
+        "run returns a value and an error",
+        value == Ok(json!(42)) && error.as_ref().is_err_and(|error| error.contains("boom")),
+        (&value, &error),
+    );
+
+    let grown = checks
+        .run("const tall = document.createElement('div'); tall.id = 'tall'; tall.style.height = '900px'; document.body.append(tall); return 1", cx)
+        .await;
+    let grew =
+        grown.is_ok() && checks.until(cx, 3, |checks, cx| checks.height(cx).is_some_and(|height| height > 900.0)).await;
+    let taller = checks.height(cx);
+    let shrunk = checks.run("document.getElementById('tall').remove(); return 1", cx).await;
+    let shrank = shrunk.is_ok()
+        && checks.until(cx, 3, |checks, cx| checks.height(cx).is_some_and(|height| height < 300.0)).await;
+    checks.check("the height grows and shrinks", grew && shrank, (taller, checks.height(cx)));
+}
+
+fn main() {
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(20));
+        println!("FAIL  the proof did not end within 20 seconds");
+        std::process::exit(1);
+    });
+    Application::new().with_assets(Assets).run(|cx: &mut App| {
+        init(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(480.0), px(640.0)), cx))),
+            show: false,
+            focus: false,
+            ..Default::default()
+        };
+        match cx.open_window(options, |window, cx| cx.new(|cx| Proof::new(window, cx))) {
+            Ok(handle) => cx
+                .spawn(async move |cx| {
+                    let mut checks = Checks { handle, failed: false };
+                    prove(&mut checks, cx).await;
+                    std::process::exit(i32::from(checks.failed));
+                })
+                .detach(),
+            Err(error) => {
+                println!("FAIL  cannot open the window: {error}");
+                std::process::exit(1);
+            }
+        }
+    });
+}

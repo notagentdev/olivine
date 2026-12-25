@@ -8,7 +8,7 @@ use super::*;
 use crate::events::{NativeMessage, listen};
 
 #[derive(Debug, PartialEq, Eq)]
-enum Call {
+pub(crate) enum Call {
     Bounds(Bounds<Pixels>),
     Visible(bool),
     Focus,
@@ -19,10 +19,10 @@ enum Call {
     Drop,
 }
 
-type Calls = Rc<RefCell<Vec<Call>>>;
-type Answers = Rc<RefCell<Vec<Sender<String>>>>;
+pub(crate) type Calls = Rc<RefCell<Vec<Call>>>;
+pub(crate) type Answers = Rc<RefCell<Vec<Sender<String>>>>;
 
-struct Fake(Calls, Rc<Cell<bool>>, Answers);
+pub(crate) struct Fake(pub(crate) Calls, pub(crate) Rc<Cell<bool>>, pub(crate) Answers);
 
 impl NativeView for Fake {
     fn set_bounds(&self, bounds: Bounds<Pixels>) -> bool {

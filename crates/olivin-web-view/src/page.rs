@@ -3,11 +3,24 @@ use std::rc::{Rc, Weak};
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, HitboxBehavior, Hsla, InspectorElementId,
-    IntoElement, LayoutId, MouseDownEvent, Pixels, Point, Task, Window, div, prelude::*, px,
+    IntoElement, LayoutId, MouseDownEvent, Pixels, Point, Task, WeakEntity, Window, div, prelude::*, px,
 };
-use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, theme};
+use olivin_ui::{FONT_UI_MEDIUM, FONT_UI_SMALL, IconName, icon, theme};
 
-use crate::{NativeView, WebView};
+use crate::{NativeView, WebView, WidgetFrame};
+
+/// The three-way rule of being shown, for a web page and a widget: the owner allows it, the element is painted, it is
+/// not clipped away. Gives whether the request changed; the caller notifies.
+pub(crate) fn set_shown(owner: &mut bool, shown: bool, host: Option<&Rc<RefCell<NativeHost>>>) -> bool {
+    if *owner == shown {
+        return false;
+    }
+    *owner = shown;
+    if !shown && let Some(host) = host {
+        host.borrow_mut().hide();
+    }
+    true
+}
 
 pub(crate) struct NativeHost {
     native: Box<dyn NativeView>,
@@ -102,14 +115,27 @@ pub(crate) struct Page {
     stand_in: AnyElement,
     host: Weak<RefCell<NativeHost>>,
     shown: bool,
+    /// A widget builds its native view at its first paint that may be shown, and learns where it lies.
+    widget: Option<WeakEntity<WidgetFrame>>,
 }
 
 impl Page {
     pub(crate) fn new(view: &WebView, cx: &App) -> Self {
         Self {
-            stand_in: stand_in(view, cx).into_any_element(),
+            stand_in: stand_in(None, view.title(), Some(view.address()), view.unavailable(), cx).into_any_element(),
             host: view.host.as_ref().map(Rc::downgrade).unwrap_or_default(),
             shown: view.shown(),
+            widget: None,
+        }
+    }
+
+    pub(crate) fn widget(frame: &WidgetFrame, entity: WeakEntity<WidgetFrame>, cx: &App) -> Self {
+        let mark = icon(IconName::Extensions).size(px(32.0)).text_color(theme(cx).text_faint);
+        Self {
+            stand_in: stand_in(Some(mark.into_any_element()), None, None, frame.unavailable(), cx).into_any_element(),
+            host: frame.host().map(Rc::downgrade).unwrap_or_default(),
+            shown: frame.shown(),
+            widget: Some(entity),
         }
     }
 }
@@ -124,7 +150,8 @@ impl IntoElement for Page {
 
 impl Element for Page {
     type RequestLayoutState = ();
-    type PrepaintState = Bounds<Pixels>;
+    /// The whole element and the part of it that is not clipped.
+    type PrepaintState = (Bounds<Pixels>, Bounds<Pixels>);
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -152,13 +179,20 @@ impl Element for Page {
         (): &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) -> Bounds<Pixels> {
+    ) -> (Bounds<Pixels>, Bounds<Pixels>) {
         self.stand_in.prepaint(window, cx);
         let clipped = bounds.intersect(&window.content_mask().bounds);
+        if self.shown
+            && !clipped.is_empty()
+            && self.host.strong_count() == 0
+            && let Some(widget) = &self.widget
+        {
+            self.host = widget.update(cx, |frame, cx| frame.build_native(window, cx)).unwrap_or_default();
+        }
         if self.shown && self.host.strong_count() > 0 && !clipped.is_empty() {
             window.insert_hitbox(clipped, HitboxBehavior::Normal);
         }
-        clipped
+        (bounds, clipped)
     }
 
     fn paint(
@@ -167,7 +201,7 @@ impl Element for Page {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         (): &mut (),
-        clipped: &mut Bounds<Pixels>,
+        (whole, clipped): &mut (Bounds<Pixels>, Bounds<Pixels>),
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -175,7 +209,14 @@ impl Element for Page {
             let mut host = host.borrow_mut();
             host.paint = host.paint.wrapping_add(1);
             if host.place(*clipped, self.shown) {
-                let presence = FramePresence { host: self.host.clone(), paint: host.paint };
+                let paint = host.paint;
+                // The widget may post its place, which reaches the native view: the host is free again.
+                drop(host);
+                if let Some(widget) = &self.widget {
+                    let (whole, clipped) = (*whole, *clipped);
+                    let _ = widget.update(cx, |frame, _| frame.set_place(whole, clipped));
+                }
+                let presence = FramePresence { host: self.host.clone(), paint };
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, _, _| {
                     if phase.capture() {
                         presence.focus_parent_outside(event.position);
@@ -188,7 +229,14 @@ impl Element for Page {
     }
 }
 
-fn stand_in(view: &WebView, cx: &App) -> impl IntoElement {
+/// The look of a page without its native view: a mark, its title and address when it has them, the reason.
+fn stand_in(
+    mark: Option<AnyElement>,
+    title: Option<&str>,
+    address: Option<&str>,
+    reason: Option<&str>,
+    cx: &App,
+) -> impl IntoElement {
     let theme = theme(cx);
     let line = |text: &str, color: Hsla, font: Pixels, _kind: &str| {
         let text = text.replace(['\n', '\r'], " ");
@@ -204,11 +252,11 @@ fn stand_in(view: &WebView, cx: &App) -> impl IntoElement {
             .w_full()
             .max_w(px(480.0))
             .min_w_0()
+            .items_center()
             .gap(px(6.0))
-            .when_some(view.title(), |div, title| div.child(line(title, theme.text, FONT_UI_MEDIUM, "title")))
-            .child(line(view.address(), theme.text_muted, FONT_UI_SMALL, "address"))
-            .when_some(view.unavailable(), |div, reason| {
-                div.child(line(reason, theme.text_faint, FONT_UI_SMALL, "reason"))
-            }),
+            .children(mark)
+            .when_some(title, |div, title| div.child(line(title, theme.text, FONT_UI_MEDIUM, "title")))
+            .when_some(address, |div, address| div.child(line(address, theme.text_muted, FONT_UI_SMALL, "address")))
+            .when_some(reason, |div, reason| div.child(line(reason, theme.text_faint, FONT_UI_SMALL, "reason"))),
     )
 }
